@@ -73,9 +73,104 @@ def ticket01_structure_violations(path, source):
             break
 
 
+def ticket02_structure_violations(path, tree):
+    """Check explicit production boundaries; dynamic permission and recovery stay in behavior tests."""
+    modules = {}
+    assignments = {}
+    nodes = list(ast.walk(tree))
+    parents = {child: node for node in nodes for child in ast.iter_child_nodes(node)}
+
+    def scope(node):
+        while node in parents:
+            node = parents[node]
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                break
+        return node
+
+    package = path.removesuffix(".py").replace("/", ".").rpartition(".")[0]
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            modules.update((x.asname or x.name.split(".")[0], x.name if x.asname else x.name.split(".")[0])
+                           for x in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            origin = resolve_name("." * node.level + (node.module or ""), package) if node.level else node.module
+            modules.update((x.asname or x.name, f"{origin}.{x.name}") for x in node.names)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assignments.setdefault((scope(node), target.id), []).append(node.value)
+
+    def symbol(node):
+        if isinstance(node, ast.Name):
+            return modules.get(node.id, node.id)
+        if isinstance(node, ast.Attribute):
+            return f"{symbol(node.value)}.{node.attr}"
+        return ""
+
+    def ledger_names(expr, seen=frozenset()):
+        for part in ast.walk(expr):
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                yield part.value.replace(chr(92), "/").rsplit("/", 1)[-1]
+            elif isinstance(part, ast.Name) and part.id not in seen:
+                nearest = scope(part)
+                values = assignments.get((nearest, part.id), ())
+                if not values and nearest is not tree:
+                    values = assignments.get((tree, part.id), ())
+                for value in values:
+                    yield from ledger_names(value, seen | {part.id})
+
+    if path == "veil/core/veil_agent.py":
+        chat = next((item for item in tree.body if isinstance(item, ast.ClassDef) and item.name == "Chat"), None)
+        if chat:
+            assembly = {"veil.tools.tools_agent." + name for name in ("FilesystemTools", "mount_tools", "open_tool_services")}
+            for expr in ast.walk(chat):
+                if isinstance(expr, (ast.Name, ast.Attribute)) and symbol(expr) in assembly:
+                    yield f"{path}:{expr.lineno}: assemble the tool directory before constructing Chat"
+
+    # Search may join evidence supplied by its owner, never write or adjudicate operations.
+    owners = {"tools.jsonl": "veil/tools/tool_facts.py", "costs.jsonl": "veil/core/budget.py"}
+    search = path == "veil/chat/chat_search.py"
+    for node in nodes:
+        if isinstance(node, ast.ClassDef) and (path.startswith("veil/tools/") or path in {
+                "veil/core/budget.py", "veil/core/model_routing.py", "veil/core/model_settings.py",
+                "veil/brain/memory_native.py"}):
+            if any(isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                   and item.name in {"__getattr__", "__setattr__"} for item in node.body):
+                yield f"{path}: {node.name} must not proxy attributes"
+        if not isinstance(node, ast.Call):
+            continue
+        name = symbol(node.func)
+        if (name in {"getattr", "builtins.getattr"} and len(node.args) >= 2
+                and isinstance(node.args[1], ast.Constant) and node.args[1].value == "files"):
+            yield f"{path}:{node.lineno}: pass the file capability explicitly"
+        if search and name in {"veil.tools.tool_facts.append_tool_receipt", "veil.tools.tool_facts.record_tool_activity",
+                               "veil.tools.tool_facts.verify_autonomous_action"}:
+            yield f"{path}:{node.lineno}: search must not modify operation facts"
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "append" and len(node.args) >= 2:
+            target = node.args[0]  # JsonlStore.append(path, row)
+        elif name.rsplit(".", 1)[-1] == "open":
+            builtin = name in {"open", "builtins.open", "io.open"}
+            args = node.args[1:] if builtin else node.args
+            mode = next((kw.value for kw in node.keywords if kw.arg == "mode"), args[0] if args else None)
+            if not (isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "a" in mode.value):
+                continue
+            if builtin and node.args:
+                target = node.args[0]
+            elif not builtin and isinstance(node.func, ast.Attribute):
+                target = node.func.value  # Path.open("a")
+            else:
+                continue
+        else:
+            continue
+        for ledger in set(ledger_names(target)) & owners.keys():
+            if path != owners[ledger]:
+                yield f"{path}:{node.lineno}: {owners[ledger]} owns {ledger} appends"
+
+
 def boundary_violations(path, before, after):
     """Protect the runtime entry direction and avoid new SQLite connections outside storage."""
     yield from ticket01_structure_violations(path, after)
+    yield from ticket02_structure_violations(path, ast.parse(after))
     def imports_and_sqlite(source):
         tree = ast.parse(source)
         module = path.removesuffix(".py").replace("/", ".")

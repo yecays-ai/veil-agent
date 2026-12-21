@@ -5,7 +5,6 @@ No network and no paid call.
 """
 import copy
 from types import SimpleNamespace
-from unittest.mock import Mock
 import unittest
 
 from tests.test_free_reply import _text_message, _tool_message
@@ -20,18 +19,12 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
         first = _tool_message(('call-1', 'lab_file_digest', {'path': 'lab/x.txt'}))
         final = _text_message('Done with the fictional file.')
         model.side_effect = [(first, 100, 20, 0), (final, 120, 5, 0)]
-        files = SimpleNamespace(
-            tools=[SimpleNamespace(name='lab_file_digest', description='Read one lab file.',
-                                   inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}}})],
-            description='Fictional Lab tool.', startup_notice=None, enabled=True, client=object(),
-            capability_event=None, capability_event_model=None, capability_record=None,
-            consume_capability_event=Mock())
-        tools = SimpleNamespace(
-            tools=files.tools, files=files, description=files.description,
-            capability_event=None, capability_event_model=None, capability_record=None,
-            consume_capability_event=Mock(),
-            invoke=Mock(return_value=('BIG-RESULT ' + 'Z' * 30000, '成功', 'lab/x.txt')))
-        chat.tools = tools
+        from veil.tools.tool_access import ToolBinding, ToolDirectory
+        schema = SimpleNamespace(name='lab_file_digest', description='Read one lab file.',
+                                 inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}}})
+        chat.tools = ToolDirectory([ToolBinding(
+            lambda: [schema], lambda *args: ('BIG-RESULT ' + 'Z' * 30000, '成功', 'lab/x.txt'),
+            lambda n, a: a['path'])], description='Fictional Lab tool.')
         chat.send("你还记得第一次挑视频 video 那次吗", message_id='tool-q')
         self.assertGreaterEqual(len(model.call_args_list), 2)
         second = model.call_args_list[-1].args[0]

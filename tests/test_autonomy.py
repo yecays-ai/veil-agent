@@ -13,11 +13,29 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.file_tool_fixture import file_tool_options
 from tests.test_wake_control import write_wake_character
 
 from veil.autonomy.autonomy import AutonomyController
 from veil.core.veil_agent import ActivityState, Budget, BudgetExceeded, Chat, RequestFailed, Store, UserError
 from veil.server.web_agent import Hub
+from veil.tools.tool_access import ToolBinding, ToolDirectory
+
+
+def _fake_tools(*names, result=None, preview=lambda name, _: name):
+    return SimpleNamespace(
+        tools=[SimpleNamespace(name=name, description=name, inputSchema={}) for name in names],
+        invoke=Mock(return_value=result), preview_summary=Mock(side_effect=preview))
+
+
+def _directory(service=None):
+    bindings = []
+    if service is not None:
+        bindings.append(ToolBinding(
+            lambda: service.tools,
+            lambda name, args, approval, stop, _: service.invoke(name, args, approval, should_stop=stop),
+            service.preview_summary))
+    return ToolDirectory(bindings)
 
 
 class AutonomyTests(unittest.TestCase):
@@ -419,7 +437,7 @@ daily_budget_cny = "2"
             ('read-1', 'read_text_file', {'path': 'lab/draft.md'}))
         model = Mock(side_effect=[(first, 100, 30, 0), (second, 100, 30, 0),
                                   (_text_message('The draft is ready.'), 100, 20, 0)])
-        chat = Chat(cfg, self.store, self.budget, model, tools=files, approval=approval, output=self.hub.output)
+        chat = Chat(cfg, self.store, self.budget, model, approval=approval, output=self.hub.output, **file_tool_options(files))
         self.activity.set(True)
 
         AutonomyController(chat, self.hub).run()
@@ -454,13 +472,9 @@ daily_budget_cny = "2"
                                       model_dump=lambda **_: {'role': 'assistant', 'tool_calls': []})
             return message, 10, completion, 0
         model = Mock(side_effect=reply)
-        tools = SimpleNamespace(
-            tools=[SimpleNamespace(name='read_text_file', description='Read.', inputSchema={})],
-            capability_event=None, capability_event_model=None,
-            description='Authorized tools are available. ',
-            preview_summary=Mock(return_value='lab/note.md'),
-            invoke=Mock(return_value=('ok', '成功', 'lab/note.md')))
-        chat = Chat(cfg, self.store, self.budget, model, tools=tools, output=lambda *_: None)
+        tools = _fake_tools('read_text_file', result=('ok', '成功', 'lab/note.md'),
+                            preview=lambda *_: 'lab/note.md')
+        chat = Chat(cfg, self.store, self.budget, model, tools=_directory(tools), output=lambda *_: None)
         controller = AutonomyController(chat, self.hub)
         if limits:
             self.save_activity_limits(chat, limits)
@@ -874,7 +888,7 @@ daily_budget_cny = "2"
         self.assertEqual(restarted.status()['scheduled_wakes'], [])
 
     def test_peter_manages_own_life_records_and_old_alarms_through_model_requests(self):
-        from veil.tools.tools_agent import tool_policy
+        from veil.tools.tool_access import tool_policy
 
         self.assertIn('set_next_wake', {tool['function']['name'] for tool in chat_tools.tool_schemas(self.chat)})
         self.assertEqual(tool_policy('set_next_wake'), 'allow')
@@ -884,8 +898,6 @@ daily_budget_cny = "2"
                       autonomy={**self.cfg.autonomy, 'daily_max_runs': 6})
         received = []
         steps = []
-        tools = SimpleNamespace(tools=[], description='', startup_notice=None, capability_event=None,
-                                capability_event_model=None, capability_record=None)
 
         def model(messages, **options):
             received.append(list(messages))
@@ -903,7 +915,7 @@ daily_budget_cny = "2"
 
         def wake(*operations):
             steps.extend(operations)
-            chat = Chat(cfg, self.store, self.budget, model, tools=tools)
+            chat = Chat(cfg, self.store, self.budget, model, tools=_directory())
             controller = AutonomyController(chat, self.hub)
             controller.run()
             self.assertFalse(steps, controller.rows)
@@ -930,7 +942,7 @@ daily_budget_cny = "2"
         self.assertIn('Cancelled 1', receipt())
         self.assertFalse(controller.status()['scheduled_wakes'])
         self.assertEqual([r['title'] for r in chat.life_records.read()], ['User note'])
-        from veil.chat.chat_search import autonomous_action_receipts
+        from veil.tools.tool_facts import autonomous_action_receipts
         receipts = list(autonomous_action_receipts(self.store, 'peter'))
         self.assertEqual([row['tool'] for row, _ in receipts],
                          ['life_record', 'set_next_wake', 'life_record', 'set_next_wake'])
@@ -1039,12 +1051,9 @@ daily_budget_cny = "2"
             return SimpleNamespace(tool_calls=[], content='Finished my work.'), 100, 20, 0
 
         model = Mock(side_effect=step)
-        tools = SimpleNamespace(
-            tools=[SimpleNamespace(name='write_file', description='Write or append.', inputSchema={})],
-            capability_event=None, capability_event_model=None, description='Available',
-            preview_summary=lambda name, args: args.get('path', ''),
-            invoke=Mock(return_value=('saved', '成功', 'lab/note.md')))
-        chat = Chat(cfg, self.store, self.budget, model, tools=tools, output=self.hub.output)
+        tools = _fake_tools('write_file', result=('saved', '成功', 'lab/note.md'),
+                            preview=lambda _, args: args.get('path', ''))
+        chat = Chat(cfg, self.store, self.budget, model, tools=_directory(tools), output=self.hub.output)
         controller = AutonomyController(chat, self.hub)
         self.hub.chat, self.hub.autonomy = chat, controller
         chat.claim_steer, chat.steer_pending = self.hub.claim_steer, self.hub.steer_pending
@@ -1103,12 +1112,9 @@ daily_budget_cny = "2"
 
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8, 'max_output_tokens': 50})
         model = Mock(side_effect=reply)
-        tools = SimpleNamespace(
-            tools=[SimpleNamespace(name='read_file', description='Read.', inputSchema={})],
-            capability_event=None, capability_event_model=None, description='Available',
-            preview_summary=lambda name, args: args.get('path', ''),
-            invoke=Mock(return_value=('contents', '\u6210\u529f', 'lab/a.txt')))
-        chat = Chat(cfg, self.store, self.budget, model, tools=tools, output=self.hub.output)
+        tools = _fake_tools('read_file', result=('contents', '成功', 'lab/a.txt'),
+                            preview=lambda _, args: args.get('path', ''))
+        chat = Chat(cfg, self.store, self.budget, model, tools=_directory(tools), output=self.hub.output)
         chat.message_receipt_output = self.hub.output
         glance = GlanceController(chat, self.hub)
         self.hub.chat = chat
@@ -1187,12 +1193,9 @@ daily_budget_cny = "2"
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4, 'max_output_tokens': 50})
         call = helper.tool_call('write_file', '{"operation":"append","path":"lab/progress.md","content":"fixture"}', 'a')
         model = Mock(side_effect=[(helper.message([call]), 100, 20, 0), followup])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='write_file', description='Write or append', inputSchema={})]
-        tools.capability_event = None
-        tools.invoke.return_value = ('saved', '成功', 'lab/progress.md')
+        tools = _fake_tools('write_file', result=('saved', '成功', 'lab/progress.md'))
         self.activity.set(True)
-        chat = Chat(cfg, self.store, self.budget, model, tools=tools)
+        chat = Chat(cfg, self.store, self.budget, model, tools=_directory(tools))
         return AutonomyController(chat, self.hub), model, tools
 
     def test_unverified_ledger_neither_dispatches_nor_asks_for_budget(self):
@@ -1443,12 +1446,9 @@ daily_budget_cny = "2"
             with target.open('a', encoding='utf-8') as stream:
                 stream.write('confirmed\n')
             return 'receipt' * 1800, '成功', 'lab/progress.md'
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name=name, description=name, inputSchema={})
-                       for name in ('read_text_file', 'write_file')]
-        tools.capability_event = None
+        tools = _fake_tools('read_text_file', 'write_file')
         tools.invoke.side_effect = invoke
-        chat = Chat(cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+        chat = Chat(cfg, self.store, self.budget, model, tools=_directory(tools), output=lambda _: None)
         controller = AutonomyController(chat, self.hub)
         run_id = self.budget.clock()
         chat.bg = BackgroundContext(run_id=run_id)
@@ -1522,9 +1522,7 @@ daily_budget_cny = "2"
             offered.append(kwargs.get('tools'))
             return (first, 100, 30, 0) if len(offered) == 1 else (final, 100, 20, 0)
 
-        tools = SimpleNamespace(tools=[], description='', startup_notice=None, capability_event=None,
-                                capability_event_model=None, capability_record=None)
-        chat = Chat(cfg, self.store, self.budget, model, tools=tools)
+        chat = Chat(cfg, self.store, self.budget, model, tools=_directory())
         root = self.root / 'stickers'
         chat.sticker_library = StickerLibrary(root)
         original = chat.sticker_library.add_bytes('own', 'draft', b'\x89PNG\r\n\x1a\n' + b'0' * 20,

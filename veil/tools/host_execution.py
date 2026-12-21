@@ -16,7 +16,7 @@ import time
 from types import SimpleNamespace
 
 from veil.tools.host_files import DEFAULT_MAX_RESULT_BYTES, HOST_FILE_TOOLS, resolve_host_path
-from veil.tools.tool_access import current_subagent_id
+from veil.tools.host_turn import current_subagent_id
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
 HOST_COMMAND_TOOL_NAME = 'run_command'

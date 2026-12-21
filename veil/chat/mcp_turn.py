@@ -38,8 +38,7 @@ def project_recent_print(chat, history, events, wrap, labels):
     if not callable(chat.attachment_reader) or not isinstance(config, dict):
         return
     service = next((row for row in config['services'] if row['id'] == 'printer'), None)
-    files = getattr(chat.tools, 'files', chat.tools)
-    lab = getattr(files, 'lab', None)
+    lab = chat.files.lab if chat.files else None
     args = service.get('args', []) if service else []
     if not lab or len(args) < 2 or Path(args[0]).name != 'veil_printer_mcp.py':
         return
@@ -100,7 +99,7 @@ def invoke_mcp(self, name, args, request_id, tool_call_id, autonomy):
 
 
 def _can_manage(chat, inventory=False):
-    return (getattr(chat.tools, 'host_execution_enabled', False) is True
+    return (chat.files is not None and chat.files.host_execution_enabled
             and (chat.cfg.tools or {}).get('enabled', True)
             and (inventory or chat.host_turn.owner_job_controls()))
 
@@ -144,8 +143,7 @@ def connection_tool(chat, function, autonomy):
         args = decode_tool_arguments(function.arguments)
         if not isinstance(args, dict):
             raise MCPConfigError('Expected a JSON object.')
-        files = getattr(chat.tools, 'files', chat.tools)
-        folder = Path(files.workspace).resolve() / 'mcp-local'
+        folder = chat.files.workspace.resolve() / 'mcp-local'
         if not args:
             with services.lock:
                 result = f'python={sys.executable}\nrevision={services.revision}\nscript folder={folder}'

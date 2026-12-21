@@ -285,9 +285,9 @@ class HistoryCompactionTests(unittest.TestCase):
         _seed_rounds(chat, 23)
         saved, = compact_pending_chunks(chat, sync=True)
         self.assertIn(f'[chat:{wanted}]', saved['summary'])
-        from veil.chat.chat_search import execute_chat_search
+        from veil.chat.chat_search import query_chat_history
         from veil.core.facts import wrap_untrusted_tool_data
-        out, *_ = execute_chat_search(chat, {'message_id': wanted}, wrap_untrusted_tool_data)
+        out, *_ = query_chat_history(chat, {'message_id': wanted}, wrap_untrusted_tool_data)
         self.assertIn(old['content'], out)
 
     def test_provider_over_bound_settles_and_saves(self):

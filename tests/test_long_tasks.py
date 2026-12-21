@@ -8,6 +8,8 @@ from unittest.mock import Mock, patch
 from tests.test_free_reply import _text_message, _tool_message
 from tests.test_wake_control import write_wake_character
 from veil.autonomy.long_tasks import LongTaskStore
+from tests.file_tool_fixture import file_tool_options
+from veil.tools.tool_access import ToolBinding, ToolDirectory
 from veil.tools.tools_agent import FilesystemTools
 from veil.chat.request_context import model_tool_result
 from veil.core.agent_types import RequestFailed
@@ -132,12 +134,12 @@ max_result_bytes = 4096
 
     def test_autonomous_trace_checkpoints_the_memory_id_not_changed_display_title(self):
         cfg = self.tool_character()
-        fake_tools = SimpleNamespace(
-            tools=[SimpleNamespace(name='trace', description='edit memory', inputSchema={
-                'type': 'object', 'properties': {'bucket_id': {'type': 'string'}, 'content': {'type': 'string'}}})],
-            capability_event=None,
-            preview_summary=lambda name, args: 'Fictional old title',
-            invoke=lambda name, args, approval, *, should_stop: ('Memory changed.', '成功', 'Fictional new title（旧版本已留档）'))
+        schema = SimpleNamespace(name='trace', description='edit memory', inputSchema={
+            'type': 'object', 'properties': {'bucket_id': {'type': 'string'}, 'content': {'type': 'string'}}})
+        fake_tools = ToolDirectory([ToolBinding(
+            lambda: (schema,),
+            lambda *_: ('Memory changed.', '成功', 'Fictional new title（旧版本已留档）'),
+            lambda name, args: 'Fictional old title')])
         call = _tool_message(('trace-one', 'trace', {'bucket_id': 'memory-001', 'content': 'Corrected fictional memory.'}))
         model = Mock(side_effect=[(call, 100, 10, 0), (_text_message('Memory updated.'), 100, 10, 0)])
         budget = Budget(self.store)
@@ -169,7 +171,8 @@ max_result_bytes = 4096
             (_tool_message(('write', 'write_file', {'path': 'checkpoint.txt', 'content': 'FICTIONAL_EFFECT'})), 100, 10, 0),
             RuntimeError('fictional provider disconnect'),
         ])
-        chat = Chat(cfg, self.store, budget, first_model, tools=files, approval=lambda _prompt: 'y', output=lambda *_: None)
+        chat = Chat(cfg, self.store, budget, first_model, approval=lambda _prompt: 'y', output=lambda *_: None,
+                    **file_tool_options(files))
         from veil.autonomy.long_tasks import MAX_PROGRESS_ITEMS
 
         task_id = self.create()
@@ -197,7 +200,8 @@ max_result_bytes = 4096
                   if row.get('canonical_name') == 'write_file' and row.get('state') == '成功']
         self.assertEqual(len(writes), 1)
 
-        resumed = Chat(cfg, self.store, budget, None, tools=files, approval=lambda _prompt: 'y', output=lambda *_: None)
+        resumed = Chat(cfg, self.store, budget, None, approval=lambda _prompt: 'y', output=lambda *_: None,
+                    **file_tool_options(files))
         resumed.model = Mock(side_effect=[
             (_tool_message(('complete', 'long_task_update', completion)), 100, 10, 0),
             (_text_message('Fictional task completed.'), 100, 10, 0),

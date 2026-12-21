@@ -306,7 +306,7 @@ class LedgerTotals:
 
     def __init__(self):
         self.gen, self.seen = None, 0
-        self.reserves, self.settles = {}, {}
+        self.reserves, self.settles, self.dispatches = {}, {}, {}
         self.day, self.month = {}, {}          # settled spend by 'YYYY-MM-DD' / 'YYYY-MM'
         self.pending = Decimal(0)
         self.cat_day, self.cat_pending = {}, {}  # (category, character[, date]) -> Decimal
@@ -361,7 +361,13 @@ class LedgerTotals:
                     self._apply(key, -1)
                     (self.reserves if kind == 'reserve' else self.settles)[key] = row
                     self._apply(key, 1)
-                elif kind != 'dispatch':
+                elif kind == 'dispatch':
+                    key, claim = row['id'], row.get('grant_claim')
+                    if claim:
+                        self.dispatches[key] = frozenset(self.dispatches.get(key, ())) | {claim}
+                    else:
+                        self.dispatches.setdefault(key, ())
+                else:
                     raise ValueError('unknown cost event')
                 self.seen += 1
         except (KeyError, ValueError, TypeError, ArithmeticError):

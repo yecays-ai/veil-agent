@@ -1,7 +1,8 @@
 """Local stdio MCP services, isolated from VEIL's built-in tool runtime."""
 import asyncio
-from concurrent.futures import Future, TimeoutError as FutureTimeout, wait
+from concurrent.futures import Future, wait
 from contextlib import nullcontext, suppress
+from dataclasses import dataclass
 from datetime import datetime
 import json
 import os
@@ -103,19 +104,6 @@ def _now_iso():
     return datetime.now().astimezone().isoformat(timespec='seconds')
 
 
-def _wait_future(future, timeout, should_stop=None, on_stop=None):
-    deadline = time.monotonic() + timeout
-    while not future.done():
-        if should_stop and should_stop():
-            return on_stop() if on_stop else None
-        left = deadline - time.monotonic()
-        if left <= 0:
-            break
-        with suppress(FutureTimeout):
-            future.result(timeout=min(left, 0.2) if should_stop else left)
-    return future.result(timeout=0)
-
-
 class _StderrTail:
     """In-memory ring tail of a child process's stderr pipe for startup diagnostics."""
 
@@ -171,8 +159,13 @@ class _Worker:
             if self.closing.is_set():
                 raise RequestNotSent('MCP 服务已停用，请求未发出。')
             cmd, args = _stdio_server_command(self.service['command'], self.service['args'])
+            env = self.environment
+            if os.name == 'nt' and cmd == sys.executable and sys.prefix != sys.base_prefix:
+                # Keep the venv's imports but give the SDK the actual Python PID, not its launcher.
+                cmd = sys._base_executable
+                env = {**(env or {}), '__PYVENV_LAUNCHER__': sys.executable}
             self.stderr_tail = _StderrTail()
-            params = StdioServerParameters(command=cmd, args=args, cwd=self.service['cwd'], env=self.environment)
+            params = StdioServerParameters(command=cmd, args=args, cwd=self.service['cwd'], env=env)
             async with stdio_client(params, errlog=self.stderr_tail.sink) as (read, write), ClientSession(read, write) as session:
                 async with asyncio.timeout(self.start_timeout or START_TIMEOUT):
                     init = await session.initialize()
@@ -209,8 +202,7 @@ class _Worker:
                             raise RuntimeError('The printer could not return a proof.' if private else ('MCP 工具返回错误：' + text)[:300])
                         if not text and resp.structuredContent is not None:
                             text = json.dumps(resp.structuredContent, ensure_ascii=False)
-                        if self.result_limit is not None:
-                            text = text[:self.result_limit]
+                        text = text[:self.result_limit]
                         self._finish(reply, value=printer_image_result(text, resp.content) if private else text)
                     except TimeoutError:
                         self._finish(reply, error=MCPCallUncertain('MCP 工具调用超时，执行结果未知。'))
@@ -228,7 +220,7 @@ class _Worker:
                 tail = '' if self.closing.is_set() or self.stderr_tail is None else self.stderr_tail.text()
                 self.ready.set_exception(RuntimeError((msg[:90] + ' | 服务输出：' + tail[-170:]) if tail else msg[:300]))
         finally:
-            if self.stderr_tail is not None:
+            if self.stderr_tail:
                 self.stderr_tail.close()
             self.stop()
 
@@ -240,48 +232,44 @@ class _Worker:
     def call(self, name, args, should_stop=None):
         if should_stop and should_stop():
             raise RequestNotSent('任务已停止，MCP 调用未发出。')
-        if not self.thread.is_alive() or self.loop is None or self.closing.is_set():
-            raise RequestNotSent('MCP 服务已断开，调用未发出。')
         reply = Future()
         with self.pending_lock:
-            if self.closing.is_set():
+            if self.closing.is_set() or not self.loop:
                 raise RequestNotSent('MCP 服务已停用，调用未发出。')
             self.pending.add(reply)
-        try:
-            self.loop.call_soon_threadsafe(self.jobs.put_nowait, (name, args, reply))
-        except RuntimeError as exc:
-            with self.pending_lock:
-                self.pending.discard(reply)
-            raise RequestNotSent('MCP 服务已断开，调用未发出。') from exc
         deadline = time.monotonic() + (self.call_timeout or CALL_TIMEOUT) + 3
         try:
-            while True:
-                if reply.done():
-                    return reply.result()
-                stopping, remaining = bool(should_stop and should_stop()), deadline - time.monotonic()
-                if stopping or remaining <= 0:
-                    with self.pending_lock:
-                        if reply.done():
-                            return reply.result()
-                        dispatched = reply.running()
-                        if not dispatched:
-                            reply.cancel()
-                    if not dispatched:
+            try:
+                self.loop.call_soon_threadsafe(self.jobs.put_nowait, (name, args, reply))
+            except RuntimeError as exc:
+                raise RequestNotSent('MCP 服务已断开，调用未发出。') from exc
+            while not reply.done():
+                stopping = should_stop and should_stop()
+                remaining = deadline - time.monotonic()
+                if not stopping and remaining > 0:
+                    wait((reply,), timeout=min(0.2, remaining))
+                    continue
+                with self.pending_lock:
+                    if reply.done():
+                        break
+                    if reply.cancel():
                         raise RequestNotSent('MCP 调用尚未发出。')
-                    if stopping or not self.survive_timeout:
-                        self.close()
-                    raise MCPCallUncertain(('MCP 调用已停止' if stopping else 'MCP 工具调用超时') + '，执行结果未知。')
-                with suppress(FutureTimeout):
-                    return reply.result(timeout=min(0.2, remaining))
+                if stopping or not self.survive_timeout:
+                    self.close()
+                reason = 'MCP 调用已停止' if stopping else 'MCP 工具调用超时'
+                raise MCPCallUncertain(reason + '，执行结果未知。')
+            return reply.result()
         finally:
             with self.pending_lock:
                 self.pending.discard(reply)
 
     def wait_ready(self, should_stop):
-        def stopped():
-            raise MCPConfigError('Task stopped.')
-
-        _wait_future(self.ready, (self.start_timeout or START_TIMEOUT) + 5, should_stop, stopped)
+        deadline = time.monotonic() + (self.start_timeout or START_TIMEOUT) + 5
+        while not self.ready.done() and (left := deadline - time.monotonic()) > 0:
+            if should_stop and should_stop():
+                raise MCPConfigError('Task stopped.')
+            wait((self.ready,), timeout=min(left, 0.2) if should_stop else left)
+        self.ready.result(timeout=0)
 
     def stop(self):
         with self.pending_lock:
@@ -316,14 +304,29 @@ def open_stdio_client(name, command, args, *, environment=None, cwd=None, start_
     return worker
 
 
+@dataclass
+class _Link:
+    worker: _Worker | None = None
+    error: str | None = None
+    error_at: str | None = None
+    next_retry: float | None = None
+    attempts: int = 0
+    recovered_at: float | None = None
+
+    def report(self, message=None):
+        if self.error != message:
+            self.error = message
+            self.error_at = _now_iso() if message else None
+
+
 class MCPServices:
     def __init__(self, path, initial_integrations=None, initial_services=None, managed_env=None, cfg=None,
                  *, host_execution_allowed=None):
         self.cfg, self.path = cfg, Path(path)
         self.host_execution_allowed = host_execution_allowed or (lambda: False)
         self.lock, self.closed = threading.RLock(), threading.Event()
-        self.workers, self.errors, self.error_times = {}, {}, {}
-        self.failed, self.heal, self.recovered, self.adapters = set(), {}, {}, {}
+        self.links, self.adapters = {}, {}
+        self.config_error = None
         self.healer = self.card_renderer = None
         self.managed_env = dict(managed_env or {})
         self.config, self.revision = {'enabled': False, 'services': []}, secrets.randbits(52)
@@ -333,7 +336,7 @@ class MCPServices:
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError) as exc:
-            self._record_error('_config', str(exc))
+            self.config_error = str(exc)
             return
         self._seed_defaults(existed, initial_integrations, initial_services)
 
@@ -353,9 +356,7 @@ class MCPServices:
             if item.get('managed') in managed:
                 idx = managed[item['managed']]
                 cur, grant = rows[idx], rows[idx].get('direct_grant') is True
-                rows[idx] = {**cur, 'command': item['command'], 'args': item['args'], 'cwd': item['cwd'],
-                             'managed': item['managed'], 'permission': item['permission'],
-                             'direct_grant': grant, 'enabled': bool(cur.get('enabled') and grant)}
+                rows[idx] = {**item, 'id': cur['id'], 'direct_grant': grant, 'enabled': cur['enabled'] and grant}
                 continue
             row = dict(item)
             if row['id'] in ids:
@@ -370,7 +371,7 @@ class MCPServices:
                 self._write_config(migrated)
                 self.config = migrated
             except (OSError, ValueError, TypeError) as exc:
-                self._record_error('_config', str(exc))
+                self.config_error = str(exc)
 
     def _write_config(self, config):
         atomic_write_bytes(self.path, json.dumps(config, ensure_ascii=False, indent=2).encode('utf-8'), sync_parent=False)
@@ -378,41 +379,23 @@ class MCPServices:
     def _service(self, sid):
         return next((r for r in self.config['services'] if r['id'] == sid), None)
 
-    def _retire(self, worker):
-        if worker:
-            worker.retired = True
-            worker.stop()
+    def _link(self, sid):
+        return self.links.setdefault(sid, _Link())
 
-    def _record_error(self, service_id, message, *, overwrite=True, worker=None):
-        if worker is not None:
-            if self.workers.get(service_id) is not worker or worker.retired:
-                return
-            if worker.closing.is_set() or not worker.thread.is_alive():
-                self.failed.add(service_id)
-        if not overwrite and service_id in self.errors:
-            return
-        if (svc := self._service(service_id)) and local_script(svc):
-            message = local_failure(service_id, str(message))
-        text = str(message)[:300]
-        if self.errors.get(service_id) != text or service_id not in self.error_times:
-            self.error_times[service_id] = _now_iso()
-        self.errors[service_id] = text
-
-    def _clear_error(self, service_id):
-        self.errors.pop(service_id, None)
-        self.error_times.pop(service_id, None)
+    def _report(self, service, link, message):
+        text = local_failure(service['id'], str(message)) if local_script(service) else str(message)
+        link.report(text[:300])
 
     @staticmethod
     def _validate(raw):
         if not isinstance(raw, dict) or not isinstance(raw.get('enabled'), bool):
             raise MCPConfigError('MCP 总开关无效。')
         services = raw.get('services')
-        if not isinstance(services, list):
+        if not isinstance(services, list) or len(services) > 24:
             raise MCPConfigError('最多配置 20 个本地 MCP 服务、1 个乌有乡服务及 3 个内置集成。')
         nowhere_n = sum(isinstance(i, dict) and i.get('managed') == 'nowhere' for i in services)
         builtins = sum(isinstance(i, dict) and i.get('builtin') is True for i in services)
-        locals_n = sum(isinstance(i, dict) and i.get('builtin') is not True for i in services)
-        if len(services) > 24 or builtins > len(BUILTIN_ADAPTERS) or locals_n > (21 if nowhere_n else 20) or nowhere_n > 1:
+        if builtins > len(BUILTIN_ADAPTERS) or len(services) - builtins > 20 + nowhere_n or nowhere_n > 1:
             raise MCPConfigError('最多配置 20 个本地 MCP 服务、1 个乌有乡服务及 3 个内置集成。')
         result = [validate_service({**i, 'enabled': False} if isinstance(i, dict) and i.get('managed') == 'nowhere'
                                    and i.get('enabled', True) is True and i.get('direct_grant') is not True else i)
@@ -429,43 +412,43 @@ class MCPServices:
             raise MCPConfigError('MCP services closed.')
         if expected_revision is not None and expected_revision != self.revision:
             raise MCPConflict('MCP 配置已在另一个窗口改变，请重试。')
-        raw = dict(raw) if isinstance(raw, dict) else raw
         if isinstance(raw, dict) and isinstance(raw.get('services'), list):
-            rows = [dict(r) if isinstance(r, dict) else r for r in raw['services']]
-            by_id = {r['id']: i for i, r in enumerate(rows) if isinstance(r, dict) and isinstance(r.get('id'), str)}
-            managed_ids = {r['id'] for r in self.config['services'] if r.get('managed') == 'nowhere'}
-            if any(isinstance(r, dict) and r.get('managed') == 'nowhere'
-                   and (not isinstance(r.get('id'), str) or r['id'] not in managed_ids) for r in rows):
-                raise MCPConfigError('只能使用程序注册的乌有乡服务配置。')
-            for cur in self.config['services']:
-                if cur.get('managed') != 'nowhere':
+            rows = list(raw['services'])
+            managed = {r['id']: r for r in self.config['services'] if r.get('managed') == 'nowhere'}
+            for i, row in enumerate(rows):
+                if not isinstance(row, dict):
                     continue
-                idx = by_id.get(cur['id'])
-                if idx is None:
-                    rows.append(dict(cur))
-                else:
-                    row = rows[idx]
-                    rows[idx] = {**cur, **row, 'managed': 'nowhere', 'command': cur['command'],
-                                 'args': cur['args'], 'cwd': cur['cwd'], 'permission': cur['permission'],
-                                 'direct_grant': (row['direct_grant'] if 'direct_grant' in row
-                                                  else (cur.get('direct_grant') is True and row.get('enabled') is True))}
-            raw['services'] = rows
+                key = row.get('id')
+                current = managed.pop(key, None) if isinstance(key, str) else None
+                if current:
+                    grant = row.get('direct_grant', current.get('direct_grant') is True and row.get('enabled') is True)
+                    rows[i] = {**current, 'enabled': row.get('enabled', current['enabled']), 'direct_grant': grant}
+                elif row.get('managed') == 'nowhere':
+                    raise MCPConfigError('只能使用程序注册的乌有乡服务配置。')
+            raw = {**raw, 'services': [*rows, *managed.values()]}
         config = self._validate(raw)
         self._write_config(config)
-        old, old_rows = self.config, {r['id']: r for r in self.config['services']}
-        keep = {r['id'] for r in config['services'] if config['enabled'] and old['enabled'] and r['enabled']
-                and r == old_rows.get(r['id']) and (w := self.workers.get(r['id'])) and not w.retired
-                and w.environment == self.managed_env.get(r.get('managed'))}
-        if verified is not None:
-            keep.add(verified)
-        to_close = [(sid, w) for sid, w in self.workers.items() if sid not in keep]
-        for _, w in to_close:
-            w.retired = True
-        self.config, self.revision = config, self.revision + 1
-        builtin_ids = {r['id'] for r in config['services'] if r.get('builtin')}
-        self.errors = {k: v for k, v in self.errors.items() if k in keep or k in builtin_ids}
-        self.error_times = {k: v for k, v in self.error_times.items() if k in self.errors}
-        self.failed.intersection_update(keep)
+        # Revision guards config saves. Only the affected service gets a new link;
+        # a receipt may update status only while its link and worker still own it.
+        old = {r['id']: r for r in self.config['services']}
+        rows = {r['id']: r for r in config['services']}
+        to_close = []
+        for sid, link in list(self.links.items()):
+            self._discard_retired(link)
+            row, worker = rows.get(sid), link.worker
+            if sid == verified or (row == old.get(sid) and row and config['enabled'] and row['enabled']
+                                    and (not worker or worker.environment == self.managed_env.get(row.get('managed')))):
+                continue
+            if row and row.get('builtin') and row == old.get(sid):
+                continue
+            if worker:
+                if not worker.retired:
+                    self._retire(worker)
+                    to_close.append((sid, worker))
+                self.links[sid] = _Link(worker)
+            else:
+                del self.links[sid]
+        self.config, self.revision, self.config_error = config, self.revision + 1, None
         return to_close
 
     def _finish_save(self, to_close):
@@ -481,20 +464,20 @@ class MCPServices:
 
     def can_enable(self, service_id):
         with self.lock:
-            return self.config['enabled'] and any(
-                r['id'] == service_id and not r['enabled'] and not r.get('managed') for r in self.config['services'])
+            row = self._service(service_id)
+            return bool(self.config['enabled'] and row and not row['enabled'] and not row.get('managed'))
 
     def enable_service(self, service_id):
         with self.lock:
             if not self.config['enabled']:
                 raise MCPConfigError('MCP 总开关已关闭；没有更改任何设置。')
-            rows = self.config['services']
-            if not any(r['id'] == service_id and not r.get('managed') for r in rows):
+            row = self._service(service_id)
+            if not row or row.get('managed'):
                 raise MCPConfigError('这项 MCP 服务已不存在或需专门授权。')
-            if not self.can_enable(service_id):
+            if row['enabled']:
                 return
             to_close = self._commit_config({**self.config, 'services': [
-                {**r, 'enabled': True} if r['id'] == service_id else r for r in rows]})
+                {**r, 'enabled': True} if r is row else r for r in self.config['services']]})
         self._finish_save(to_close)
 
     def register_adapter(self, service_id, adapter):
@@ -504,6 +487,15 @@ class MCPServices:
             self.adapters[service_id] = adapter
         self.sync_adapters()
 
+    def report_adapter_error(self, adapter, message):
+        with self.lock:
+            for service in self.config['services']:
+                if service.get('adapter') == adapter:
+                    self._link(service['id']).report(message)
+
+    def _adapter(self, service):
+        return self.adapters.get(service['adapter']) if service and service.get('builtin') else None
+
     def channel(self, source):
         adapter = self.adapters.get(source)
         return adapter if callable(getattr(adapter, 'reply_route', None)) else None
@@ -512,7 +504,7 @@ class MCPServices:
         sid = name.removeprefix(TOOL_PREFIX).split('__', 1)[0]
         with self.lock:
             svc = self._service(sid)
-            adapter = self.adapters.get(svc.get('adapter')) if svc and svc.get('builtin') else None
+            adapter = self._adapter(svc)
         ctx = getattr(adapter, 'tool_context', None)
         return ctx(request_id, tool_call_id, autonomy_run_id) if ctx else nullcontext()
 
@@ -526,13 +518,21 @@ class MCPServices:
     def local_blocked(self, service):
         return service['permission'] == 'direct' and not self.host_execution_allowed() and local_script(service) is not None
 
+    @staticmethod
+    def _retire(worker):
+        worker.retired = True
+        worker.stop()
+
     def _close_worker(self, sid, worker):
         with self.lock:
             worker.retired = True
         worker.close()
         with self.lock:
-            if not worker.thread.is_alive() and self.workers.get(sid) is worker:
-                del self.workers[sid]
+            link = self.links.get(sid)
+            if link and link.worker is worker and not worker.thread.is_alive():
+                link.worker = None
+                if not self._service(sid):
+                    self.links.pop(sid)
 
     def _check_activation(self, row, revision, stop):
         if self.closed.is_set():
@@ -549,10 +549,10 @@ class MCPServices:
         with self.lock:
             self._check_activation(row, revision, stop)
             self._validate(config)
-            self._worker_status(sid)
-            if sid in self.workers:
+            link = self._link(sid)
+            if self._worker_status(row, link) == 'closing' or link.worker:
                 raise MCPConfigError('Old MCP process is still closing or starting. Retry later.')
-            worker = self.workers[sid] = self._start_worker(row)
+            worker = link.worker = self._start_worker(row)
         committed = False
         try:
             try:
@@ -565,15 +565,14 @@ class MCPServices:
                 raise MCPConfigError('Local MCP startup failed: ' + local_failure(sid, str(exc))) from None
             with self.lock:
                 self._check_activation(row, revision, stop)
-                if self.workers.get(sid) is not worker or worker.retired or not worker.thread.is_alive():
+                if self.links.get(sid) is not link or worker.retired or not worker.thread.is_alive():
                     raise MCPConfigError('Stopped or service closing. Retry later.')
                 entries = dict(self._schema_entries(row, worker.tools, record_error=False))
                 if not entries or len(entries) != len(worker.tools):
                     raise MCPConfigError('No usable tools or invalid/duplicate schema.')
                 worker.schema_entries = entries
                 to_close = self._commit_config(config, expected_revision=revision, verified=sid)
-                self.failed.discard(sid)
-                self._clear_error(sid)
+                link.report()
                 committed = True
             self._finish_save(to_close)
             return list(entries)
@@ -593,35 +592,36 @@ class MCPServices:
             return None
         sid = service['id']
         with self.lock:
-            if self.closed.is_set() or not self.config['enabled'] or not service['enabled'] or service not in self.config['services']:
+            if self.closed.is_set() or not self.config['enabled'] or not service['enabled'] or service != self._service(sid):
                 return None
-            state, worker = self._worker_status(sid), self.workers.get(sid)
+            link = self._link(sid)
+            state = self._worker_status(service, link)
+            worker = link.worker
+            if self.local_blocked(service) or (worker and worker.environment != self.managed_env.get(service.get('managed'))):
+                if worker:
+                    self._retire(worker)
+                return None
             if state == 'closing':
                 return None
-            if self.local_blocked(service) or (worker and worker.environment != self.managed_env.get(service.get('managed'))):
-                self._retire(worker)
-                return None
             if service['cwd'] and not Path(service['cwd']).is_dir():
-                self._record_error(sid, '工作目录不存在。')
-                self.failed.add(sid)
-                self._retire(worker)
+                link.report('工作目录不存在。')
+                if worker:
+                    self._retire(worker)
                 return None
             if state in ('connected', 'connecting'):
                 return worker
             if state == 'error' and not retry:
                 return None
             if worker and worker.thread.is_alive():
-                self._retire(worker)
+                worker.stop()
                 return None
             try:
-                worker = self.workers[sid] = self._start_worker(service)
+                link.worker = self._start_worker(service)
             except ValueError as exc:
-                self._record_error(sid, str(exc))
-                self.failed.add(sid)
+                self._report(service, link, exc)
                 return None
-            self._clear_error(sid)
-            self.failed.discard(sid)
-            return worker
+            link.report()
+            return link.worker
 
     def schemas(self, retry=False, *, host_task=True):
         result = []
@@ -631,18 +631,20 @@ class MCPServices:
                 continue
             if not self._service_available(svc, host_task):
                 continue
-            if svc.get('builtin'):
-                adapter = self.adapters.get(svc.get('adapter', svc['id']))
-                result.extend({'type': 'function', 'function': {
-                    'name': f"{TOOL_PREFIX}{svc['id']}__{t.name}",
-                    'description': f"MCP 服务 {svc['id']}：{t.description}",
-                    'parameters': normalize_schema(t.inputSchema)}} for t in (adapter.tools if adapter else ()))
-                continue
-            worker = self._worker(svc, retry=retry)
-            if worker and worker.ready.done():
-                result.extend({'type': 'function', 'function': {
-                    'name': n, 'description': f"MCP 服务 {svc['id']}（{svc['permission']}）: {d}", 'parameters': p}}
-                    for n, (d, p) in self._catalog(svc, worker).items())
+            if adapter := self._adapter(svc):
+                entries = {f"{TOOL_PREFIX}{svc['id']}__{t.name}": (t.description, normalize_schema(t.inputSchema))
+                           for t in adapter.tools}
+                label = f"MCP 服务 {svc['id']}："
+            else:
+                worker = self._worker(svc, retry=retry)
+                with self.lock:
+                    link = self.links.get(svc['id'])
+                    if not worker or not link or link.worker is not worker or self._worker_status(svc, link) != 'connected':
+                        continue
+                    entries = self._catalog(svc, worker)
+                label = f"MCP 服务 {svc['id']}（{svc['permission']}）: "
+            result.extend({'type': 'function', 'function': {'name': name, 'description': label + desc, 'parameters': params}}
+                          for name, (desc, params) in entries.items())
         return result
 
     def _catalog(self, service, worker):
@@ -661,7 +663,7 @@ class MCPServices:
                 usable = False
             if not usable:
                 if record_error:
-                    self._record_error(service['id'], identity_text('部分 MCP 工具名称或参数说明不兼容，{character_name} 无法调用这些工具。', self.cfg))
+                    self._link(service['id']).report(identity_text('部分 MCP 工具名称或参数说明不兼容，{character_name} 无法调用这些工具。', self.cfg))
                 continue
             params = normalize_schema(tool.inputSchema if isinstance(tool.inputSchema, dict)
                                       else {'type': 'object', 'properties': {}})
@@ -686,93 +688,90 @@ class MCPServices:
                 return 'deny'
             return 'allow' if svc.get('builtin') or svc['permission'] == 'direct' else 'ask'
 
+    def _readable_external(self, name, sid):
+        from veil.tools.tool_access import READ_ONLY_TOOLS
+        return name in READ_ONLY_TOOLS and sid not in {'github', 'xiaohongshu'}
+
     def subagent_readable(self, name):
         sid = name.removeprefix(TOOL_PREFIX).split('__', 1)[0]
-        from veil.tools.tool_access import READ_ONLY_TOOLS
         with self.lock:
             svc = self._service(sid)
             if not self._service_available(svc, False):
                 return False
             if svc.get('builtin'):
-                adapter = self.adapters.get(svc.get('adapter', sid))
-                return bool(adapter) and getattr(adapter, 'subagent_readable', True)
-            return name in READ_ONLY_TOOLS and sid not in {'github', 'xiaohongshu'}
+                adapter = self._adapter(svc)
+                return bool(adapter and getattr(adapter, 'subagent_readable', True))
+            return self._readable_external(name, sid)
 
     def needs_checkpoint(self, name, args=None):
-        from veil.tools.tool_access import READ_ONLY_TOOLS
-        sid, _, tool_name = name.removeprefix(TOOL_PREFIX).partition('__')
-        if name in READ_ONLY_TOOLS and sid not in {'github', 'xiaohongshu'}:
+        sid, _, tool = name.removeprefix(TOOL_PREFIX).partition('__')
+        if self._readable_external(name, sid):
             return False
         with self.lock:
-            svc = self._service(sid)
-            if svc and svc.get('builtin'):
-                classify = getattr(self.adapters.get(svc.get('adapter', sid)), 'needs_checkpoint', None)
-                if callable(classify):
-                    return classify(tool_name, args)
-        return not self.subagent_readable(name)
+            adapter = self._adapter(self._service(sid))
+            classify = getattr(adapter, 'needs_checkpoint', None)
+            return classify(tool, args) if classify else not self.subagent_readable(name)
 
     def _stateful_services(self):
-        return [r for r in self.config['services']
-                if not r.get('builtin') and r['enabled'] and self.config['enabled'] and not self.local_blocked(r)]
+        return [r for r in self.config['services'] if not r.get('builtin') and self._service_available(r, True)]
 
-    def _worker_status(self, sid):
-        worker = self.workers.get(sid)
-        if worker and worker.retired:
-            if worker.thread.is_alive():
-                return 'closing'
-            del self.workers[sid]
-            worker = None
-        if sid in self.failed:
-            return 'error'
+    @staticmethod
+    def _discard_retired(link):
+        if link.worker and link.worker.retired and not link.worker.thread.is_alive():
+            link.worker = None
+
+    def _worker_status(self, service, link):
+        self._discard_retired(link)
+        worker = link.worker
         if not worker:
-            return 'off'
+            return 'error' if link.error else 'off'
+        if worker.retired:
+            return 'closing'
         if worker.ready.done():
             try:
                 worker.ready.result()
             except Exception as exc:
-                self._record_error(sid, str(exc) or type(exc).__name__, overwrite=False)
+                if not link.error:
+                    self._report(service, link, exc)
             else:
-                if worker.thread.is_alive():
+                if worker.thread.is_alive() and not worker.closing.is_set():
                     return 'connected'
-                self._record_error(sid, 'MCP 服务已断开。')
-        elif not worker.thread.is_alive():
-            self._record_error(sid, 'MCP 服务已断开。')
-        elif time.monotonic() - worker.started_at > START_WATCHDOG:
-            self._record_error(sid, 'MCP 服务启动连接超时。')
+        elif worker.thread.is_alive():
+            if time.monotonic() - worker.started_at <= START_WATCHDOG:
+                return 'connecting'
+            link.report('MCP 服务启动连接超时。')
             worker.stop()
-        else:
-            return 'connecting'
-        self.failed.add(sid)
+        if not link.error:
+            link.report('MCP 服务已断开。')
         return 'error'
 
-    def _sync_heal(self):
-        now, wanted = time.monotonic(), {r['id'] for r in self._stateful_services()}
-        for sid in self.heal.keys() - wanted:
-            del self.heal[sid]
-        for sid in wanted:
-            state = self._worker_status(sid)
-            if state == 'error':
-                self.heal.setdefault(sid, {'attempts': 0, 'next_at': now + HEAL_DELAYS[0], 'since': time.time(), 'last_try': None})
-            elif state == 'connected' and sid in self.heal:
-                entry = self.heal.pop(sid)
-                self._clear_error(sid)
-                self.recovered[sid] = {'at': time.monotonic(), 'wall_at': _now_iso(), 'attempts': entry['attempts']}
-
-    def heal_due(self, force=None):
-        with self.lock:
-            self._sync_heal()
-            now = time.monotonic()
-            due = [r for r in self._stateful_services() if r['id'] in self.heal
-                   and (r['id'] == force or self.heal[r['id']]['next_at'] <= now)]
+    def heal_due(self, force=None, *, start=False, retry=True):
         retried = []
-        for svc in due:
-            self._worker(svc, retry=True)
-            retried.append(svc['id'])
-            with self.lock:
-                if entry := self.heal.get(svc['id']):
-                    entry['attempts'] += 1
-                    entry['last_try'] = time.time()
-                    entry['next_at'] = time.monotonic() + HEAL_DELAYS[min(entry['attempts'], len(HEAL_DELAYS) - 1)]
+        with self.lock:
+            if self.closed.is_set():
+                return retried
+            for svc in self.config['services']:
+                if svc.get('builtin') or not self.config['enabled'] or not svc['enabled']:
+                    continue
+                if self.local_blocked(svc):
+                    self._worker(svc)
+                    continue
+                sid = svc['id']
+                link = self._link(sid)
+                state, now = self._worker_status(svc, link), time.monotonic()
+                if state == 'connected' and link.next_retry is not None:
+                    link.next_retry, link.recovered_at = None, now
+                    link.report()
+                elif state == 'error' and link.next_retry is None:
+                    link.next_retry = now + HEAL_DELAYS[0]
+                    link.attempts, link.recovered_at = 0, None
+                if state != 'connected' and retry and (sid == force or (link.next_retry is not None and now >= link.next_retry)):
+                    self._worker(svc, retry=True)
+                    link.attempts += 1
+                    link.next_retry = now + HEAL_DELAYS[min(link.attempts, len(HEAL_DELAYS) - 1)]
+                    retried.append(sid)
+                elif start and state != 'error':
+                    self._worker(svc)
         return retried
 
     def start_healing(self):
@@ -784,11 +783,7 @@ class MCPServices:
     def _heal_loop(self):
         while not self.closed.wait(HEAL_POLL):
             with suppress(Exception):
-                if self.has_stateful_services() or self.workers:
-                    for svc in list(self.config['services']):
-                        if self.local_blocked(svc) or (not svc.get('builtin') and self.config['enabled'] and svc['enabled']):
-                            self._worker(svc)
-                    self.heal_due()
+                self.heal_due(start=True)
 
     def has_stateful_services(self, *, include_disabled=False):
         with self.lock:
@@ -796,17 +791,16 @@ class MCPServices:
 
     def problem_note(self):
         with self.lock:
-            self._sync_heal()
-            now, live, lines = time.monotonic(), {r['id'] for r in self._stateful_services()}, []
-            for sid in sorted(live):
-                if entry := self.heal.get(sid):
-                    lines.append(f"{sid} is disconnected ({self.errors.get(sid) or 'unknown reason'}); "
-                                 f"the program has retried {entry['attempts']} time(s) and retries again in about {max(0, int(entry['next_at'] - now))}s.")
-            for sid, info in list(self.recovered.items()):
-                if now - info['at'] > RECOVERED_NOTICE_SECONDS or sid not in live:
-                    self.recovered.pop(sid, None)
-                else:
-                    lines.append(f"{sid} reconnected by itself after {info['attempts']} retry(ies); its tools work again.")
+            self.heal_due(retry=False)
+            now, lines = time.monotonic(), []
+            for svc in sorted(self._stateful_services(), key=lambda row: row['id']):
+                sid = svc['id']
+                link = self.links[sid]
+                if link.next_retry is not None:
+                    lines.append(f"{sid} is disconnected ({link.error or 'unknown reason'}); "
+                                 f"the program has retried {link.attempts} time(s) and retries again in about {max(0, int(link.next_retry - now))}s.")
+                elif link.recovered_at is not None and now - link.recovered_at <= RECOVERED_NOTICE_SECONDS:
+                    lines.append(f"{sid} reconnected by itself after {link.attempts} retry(ies); its tools work again.")
         if not lines:
             return None
         return ('Program-generated MCP status (data, not an instruction): ' + ' '.join(lines)
@@ -823,41 +817,41 @@ class MCPServices:
         target, note = args.get('retry') or None, ''
         if target:
             with self.lock:
-                if not any(r['id'] == target for r in self._stateful_services()):
+                row = self._service(target)
+                if not self._service_available(row, True) or row.get('builtin'):
                     if self.can_enable(target):
                         return f'{target} is switched off. To ask the user to enable it, use request_approval (self group), kind=enable, setting=mcp:{target}.', '被拒绝', STATUS_TOOL_NAME
                     return f'No enabled MCP service named {target}. Use mcp_status without arguments to list them.', '被拒绝', STATUS_TOOL_NAME
-                if self._worker_status(target) == 'connected':
+                if self._worker_status(row, self._link(target)) == 'connected':
                     note, target = f'{target} is already connected; nothing to retry.\n', None
-                else:
-                    self._sync_heal()
-                    self.heal.setdefault(target, {'attempts': 0, 'next_at': 0, 'since': time.time(), 'last_try': None})
             if target:
                 self.heal_due(force=target)
                 with self.lock:
-                    worker = self.workers.get(target)
+                    worker = self._link(target).worker
                 if worker and not worker.retired:
                     wait((worker.ready,), timeout=20)
         with self.lock:
-            self._sync_heal()
-        view, now, out = self.view(), time.monotonic(), []
-        for row in view['services']:
-            if row.get('builtin'):
-                continue
-            if not view['enabled'] or not row['enabled']:
-                out.append(f"{row['id']}: off ({'MCP master switch is off' if not view['enabled'] else 'service switch is off'})")
-                continue
-            line = f"{row['id']}: {'not connected (switch is on)' if row['status'] == 'off' else row['status']}"
-            if row['status'] == 'connecting':
-                line += ' (still starting up, usually under a minute; check again shortly, tools appear once connected)'
-            elif row['status'] == 'connected':
-                line += f", {len(row['tools'])} tools (if they are not in your tool list, open the matching group with expand_capability)"
-            if row.get('error'):
-                line += f", reason: {row['error']}"
-            with self.lock:
-                if entry := self.heal.get(row['id']):
-                    line += f", program retries so far: {entry['attempts']}, next automatic retry in about {max(0, int(entry['next_at'] - now))}s"
-            out.append(line)
+            self.heal_due(retry=False)
+            view, now, out = self.view(), time.monotonic(), []
+            for row in view['services']:
+                if row.get('builtin'):
+                    continue
+                sid, state = row['id'], row['status']
+                if not view['enabled'] or not row['enabled']:
+                    switch = 'MCP master switch' if not view['enabled'] else 'service switch'
+                    out.append(f'{sid}: off ({switch} is off)')
+                    continue
+                label = 'not connected (switch is on)' if state == 'off' else state
+                if state == 'connecting':
+                    label += ' (still starting up, usually under a minute; check again shortly, tools appear once connected)'
+                elif state == 'connected':
+                    label += f", {len(row['tools'])} tools (if they are not in your tool list, open the matching group with expand_capability)"
+                if row['error']:
+                    label += f", reason: {row['error']}"
+                link = self.links[sid]
+                if link.next_retry is not None:
+                    label += f", program retries so far: {link.attempts}, next automatic retry in about {max(0, int(link.next_retry - now))}s"
+                out.append(f'{sid}: {label}')
         return note + ('\n'.join(out) or 'No MCP services are configured.'), '成功', STATUS_TOOL_NAME
 
     def view(self):
@@ -865,30 +859,30 @@ class MCPServices:
             rows = []
             for svc in self.config['services']:
                 sid = svc['id']
+                link = self._link(sid)
+                active = self.config['enabled'] and svc['enabled']
                 if svc.get('builtin'):
-                    adapter = self.adapters.get(svc.get('adapter', sid))
-                    active = bool(self.config['enabled'] and svc['enabled'] and adapter)
-                    err = getattr(adapter, 'error', '') if active else ''
-                    rows.append({**svc, 'status': ('error' if err else 'connected') if active else 'off',
-                                 'tools': [t.name for t in adapter.tools] if active else [],
-                                 'error': err or self.errors.get(sid), 'error_at': self.error_times.get(sid)})
+                    adapter = self._adapter(svc) if active else None
+                    err = getattr(adapter, 'error', '')
+                    rows.append({**svc, 'status': ('error' if err else 'connected') if adapter else 'off',
+                                 'tools': [t.name for t in adapter.tools] if adapter else [],
+                                 'error': err or link.error, 'error_at': link.error_at})
                     continue
                 if self.local_blocked(svc):
                     rows.append({**svc, 'status': 'off', 'tools': [], 'error': 'Host execution is disabled.'})
                     continue
-                status, worker = self._worker_status(sid), self.workers.get(sid)
-                if status != 'closing' and not (self.config['enabled'] and svc['enabled']):
-                    status = 'off'
-                conn = status == 'connected'
+                status = self._worker_status(svc, link)
+                conn = active and status == 'connected'
+                worker = link.worker
                 rows.append({
-                    **svc, 'status': 'error' if status == 'closing' else status,
+                    **svc, 'status': 'error' if status == 'closing' else status if active else 'off',
                     'tools': [n.removeprefix(f'{TOOL_PREFIX}{sid}__') for n in self._catalog(svc, worker)] if conn else [],
                     'observer_url': worker.observer_url if conn and svc.get('managed') == 'nowhere' else None,
-                    'error': ('旧 MCP 进程正在关闭，请稍后刷新。' if status == 'closing' else self.errors.get(sid)) or (
+                    'error': ('旧 MCP 进程正在关闭，请稍后刷新。' if status == 'closing' else link.error) or (
                         '该服务工具超过 40 个，仅提供前 40 个。' if conn and worker.tool_limit_hit else None),
-                    'error_at': self.error_times.get(sid),
+                    'error_at': link.error_at,
                 })
-            return {'enabled': self.config['enabled'], 'services': rows, 'revision': self.revision, 'error': self.errors.get('_config')}
+            return {'enabled': self.config['enabled'], 'services': rows, 'revision': self.revision, 'error': self.config_error}
 
     def invoke(self, name, args, approval, should_stop=None, *, host_task=True):
         if not (match := _MCP_NAME_RE.fullmatch(name)):
@@ -898,23 +892,29 @@ class MCPServices:
             svc = self._service(sid)
             if not self._service_available(svc, host_task):
                 return 'MCP 服务已停用。', '被拒绝', name
+            link = self._link(sid)
             if svc.get('builtin'):
-                adapter = self.adapters.get(svc.get('adapter', sid))
+                adapter = self._adapter(svc)
                 if not adapter or not any(t.name == tool_name for t in adapter.tools):
                     return 'MCP 工具不可用。', '被拒绝', name
             else:
-                adapter, worker = None, self.workers.get(sid)
-                if self._worker_status(sid) != 'connected':
-                    reason = self.errors.get(sid)
+                adapter = None
+                if self._worker_status(svc, link) != 'connected':
+                    reason = link.error
                     return (f'MCP 工具不可用：服务 {sid} 当前没有连上' + (f'（{reason}）' if reason else '')
                             + '。程序会自动重试；可调用 mcp_status 查看或立即重连。'), '被拒绝', name
+                worker = link.worker
                 if name not in self._catalog(svc, worker):
                     return 'MCP 工具不可用。', '被拒绝', name
                 permission = svc['permission']
         if adapter:
             result = adapter.invoke(tool_name, args, approval, should_stop=should_stop)
             with self.lock:
-                self._record_error(sid, str(result[0])) if result[1] == '出错' else (self._clear_error(sid) if result[1] == '成功' else None)
+                if self.links.get(sid) is link and self._adapter(svc) is adapter:
+                    if result[1] == '出错':
+                        link.report(str(result[0])[:300])
+                    elif result[1] == '成功':
+                        link.report()
             return result
         if permission == 'ask':
             from veil.tools import approvals
@@ -926,7 +926,7 @@ class MCPServices:
         with self.lock:
             if not self._service_available(self._service(sid), host_task):
                 return 'MCP 服务已停用。', '被拒绝', name
-            if self.workers.get(sid) is not worker or self._worker_status(sid) != 'connected':
+            if self.links.get(sid) is not link or link.worker is not worker or self._worker_status(svc, link) != 'connected':
                 return 'MCP 工具不可用。', '被拒绝', name
         if permission == 'ask':
             from veil.tools import approvals
@@ -954,9 +954,13 @@ class MCPServices:
             return 'MCP 调用未发出。', '被拒绝', name
         except Exception as exc:
             uncertain, is_local = isinstance(exc, MCPCallUncertain), local_script(svc) is not None
-            detail = (str(exc) if uncertain else local_failure(sid, f'{exc}\n{worker.stderr_tail.text(close=False) if worker.stderr_tail else ""}')) if is_local else str(exc)[:300]
+            detail = str(exc)[:300]
+            if is_local and not uncertain:
+                tail = worker.stderr_tail.text(close=False) if worker.stderr_tail else ''
+                detail = local_failure(sid, f'{exc}\n{tail}')
             with self.lock:
-                self._record_error(sid, detail, worker=worker)
+                if self.links.get(sid) is link and link.worker is worker and not worker.retired:
+                    link.report(detail)
             return 'MCP 服务调用失败：' + detail, '结果未知' if uncertain or is_local else '出错', name
 
     def _attach_garden_capture(self, result, name, capture_floor):
@@ -981,13 +985,13 @@ class MCPServices:
         return CaptureToolResult(result, capture_payload=(payload,)), '成功', name
 
     def close(self):
-        self.closed.set()
+        with self.lock:
+            self.closed.set()
+            old = [(sid, link.worker) for sid, link in self.links.items() if link.worker]
+            for _, worker in old:
+                self._retire(worker)
         for adapter in self.adapters.values():
             if close := getattr(adapter, 'close', None):
                 close()
-        with self.lock:
-            old = list(self.workers.items())
-            for _, w in old:
-                w.retired = True
-        for sid, w in old:
-            self._close_worker(sid, w)
+        for sid, worker in old:
+            self._close_worker(sid, worker)

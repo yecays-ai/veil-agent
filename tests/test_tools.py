@@ -1,3 +1,4 @@
+from tests.test_wake_control import write_wake_character
 import json
 import os
 import tempfile
@@ -10,13 +11,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from tests.timeline_support import timeline_payload, without_time
+from tests.file_tool_fixture import file_tool_options
 from veil.tools import tool_failures
-from veil.tools.tools_agent import (ALLOW, LAB_ONLY, OWN_WORK, FilesystemTools, checked_path,
-                         permitted_tools, tool_policy)
+from veil.tools.tools_agent import FilesystemTools, checked_path
+from veil.tools.tool_access import LOCAL_TOOL_POLICIES, permitted_tools, tool_policy
 from veil.chat.bubble_split import join_reply_continuation
-from veil.autonomy.investigation_checkpoint import stable_hash
-from veil.core.veil_agent import (Budget, Chat, RequestFailed, Store, load_character,
-                        UserError, request_byte_size,
+from veil.core.facts import stable_hash
+from veil.core.veil_agent import (Budget, Chat, RequestFailed, Store, UserError, request_byte_size,
                         run_chat)
 
 
@@ -43,16 +44,16 @@ class ToolPolicyTests(unittest.TestCase):
         item.lab_max_write_bytes = 200000
         item.workspace_operation_lock = threading.RLock()
         item.store = SimpleNamespace(root=self.root / 'data')
-        item.tools = [SimpleNamespace(name=name) for name in ALLOW | {'move_file'} | OWN_WORK]
+        item.tools = [SimpleNamespace(name=name) for name in LOCAL_TOOL_POLICIES.keys() | {'move_file'}]
         item.host_ready = True
         return item
 
     def test_only_explicitly_allowed_tools_are_offered_to_model(self):
         server = [SimpleNamespace(name=name, description='desc', inputSchema={})
-                  for name in sorted(ALLOW | {'move_file'} | LAB_ONLY | OWN_WORK | {'unknown'})]
+                  for name in sorted(LOCAL_TOOL_POLICIES.keys() | {'move_file', 'unknown'})]
         result = permitted_tools(server)
         names = {item['function']['name'] for item in result}
-        self.assertEqual(names, ALLOW | LAB_ONLY | OWN_WORK)
+        self.assertEqual(names, LOCAL_TOOL_POLICIES.keys())
         self.assertEqual(tool_policy('preview_lab_page'), 'lab')
         self.assertEqual(tool_policy('run_command'), 'allow')
         self.assertEqual(tool_policy('write_file'), 'allow')
@@ -78,7 +79,7 @@ class ToolPolicyTests(unittest.TestCase):
         self.assertIn('alpha', result)
         self.assertIn('outside workspace', result)
         self.assertNotIn('beta', result)
-        manager.host_execution_enabled = True
+        manager.cfg.tools['host_execution'] = True
         result, state, _ = manager.invoke('read_text_file', args, owner_host_turn=True)
         self.assertEqual(state, '成功')
         self.assertIn('beta', result)
@@ -182,7 +183,7 @@ class ToolPolicyTests(unittest.TestCase):
 
     def test_authorized_append_never_creates_or_renews_an_invalid_standing_grant(self):
         manager = self.journal_manager()
-        manager.host_execution_enabled = True
+        manager.cfg.tools['host_execution'] = True
         target = self.workspace / 'growth-journal.md'
         no_prompt = Mock(side_effect=AssertionError('current task already authorizes the append'))
         for record in ('missing', 'malformed', 'stale'):
@@ -206,7 +207,7 @@ class ToolPolicyTests(unittest.TestCase):
 
     def test_confirmed_authorized_append_stays_successful_if_grant_refresh_fails(self):
         manager = self.journal_manager()
-        manager.host_execution_enabled = True
+        manager.cfg.tools['host_execution'] = True
         target = self.workspace / 'growth-journal.md'
         target.write_bytes(b'journal')
         self.seed_legacy_grant(manager, target)
@@ -219,7 +220,7 @@ class ToolPolicyTests(unittest.TestCase):
 
     def test_unconfirmed_authorized_append_does_not_refresh_legacy_grant(self):
         manager = self.journal_manager()
-        manager.host_execution_enabled = True
+        manager.cfg.tools['host_execution'] = True
         target = self.workspace / 'growth-journal.md'
         target.write_bytes(b'journal')
         self.seed_legacy_grant(manager, target)
@@ -347,27 +348,11 @@ class ToolLoopTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        (self.root / 'characters' / 'test').mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona' / 'test.md').write_text('test persona', encoding='utf-8')
-        (self.root / 'characters' / 'test' / 'character.toml').write_text('''name = "Peter"
-provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 50
-[providers.fake]
-model = "fake"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-[tools]
+        self.cfg = write_wake_character(self.root, name='Peter', model='fake', persona='test persona', config='''[tools]
 enabled = true
 max_steps = 3
 max_result_bytes = 200
-''', encoding='utf-8')
-        self.cfg = load_character(self.root, 'test')
+''')
         self.store = Store(self.root / 'data')
         self.budget = Budget(self.store)
 
@@ -412,23 +397,17 @@ max_result_bytes = 200
 
     def test_chat_appends_to_journal_with_one_off_approval(self):
         self.cfg.tools['persistent_append_file'] = 'growth-journal.md'
-        tools = FilesystemTools.__new__(FilesystemTools)
-        tools.workspace = self.root / 'workspace'
-        tools.workspace.mkdir()
+        self.cfg.provider['max_input_tokens'] = 32768
+        tools = FilesystemTools(self.root, self.cfg, self.store)
         target = tools.workspace / 'growth-journal.md'
         target.write_text('first', encoding='utf-8')
-        tools.cfg = self.cfg
-        tools.grant_path = self.root / 'append-grant.json'
-        tools.host_ready = True
-        tools.capability_event = None
-        tools.tools = [SimpleNamespace(name='write_file', description='write_file', inputSchema={})]
         model = Mock(side_effect=[
             (self.message([self.tool_call('write_file',
                 '{"operation":"append","path":"growth-journal.md","content":"\\n## 2026-10-20\\nsecond"}', 'append')]), 120, 30, 0),
             (self.message(content='Second entry added.'), 120, 20, 0)])
         approval = Mock(return_value='y')
         output = []
-        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools,
+        chat = Chat(self.cfg, self.store, self.budget, model, **file_tool_options(tools, store=self.store),
                     approval=approval, output=output.append)
         self.assertEqual(chat.send('Please continue the journal'), 'Second entry added.')
         self.assertEqual(target.read_text(encoding='utf-8'), 'first\n## 2026-10-20\nsecond')
@@ -456,7 +435,7 @@ max_result_bytes = 200
             append_reply(' owner', 'host'), (self.message(content='Saved owner entry.'), 120, 20, 0),
             append_reply(' wake', 'wake'), (self.message(content='Saved wake entry.'), 120, 20, 0),
         ])
-        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools,
+        chat = Chat(self.cfg, self.store, self.budget, model, **file_tool_options(tools),
                     approval=approval, output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
         chat.send('I authorize you to append to the local growth journal in this task.')
@@ -488,7 +467,7 @@ max_result_bytes = 200
         final = (self.message(content='Done checking.'), 120, 20, 0)
         chat = Chat(self.cfg, self.store, self.budget,
                     Mock(side_effect=[write(directory, 'directory'), final, write(new_file, 'file'), final]),
-                    tools=tools, output=lambda *_: None)
+                    **file_tool_options(tools), output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
         chat.send('I authorize you to write to the specified existing path.')
         refused = self.store.read('test/tools.jsonl')[-1]
@@ -512,6 +491,54 @@ max_result_bytes = 200
         self.assertEqual(new_file.read_text(encoding='utf-8'), 'payload')
         self.assertEqual(self.store.read('test/tools.jsonl')[-1]['state'], '成功')
 
+    def test_verified_execution_controls_retry_and_regeneration_without_its_old_checkpoint(self):
+        from veil.chat.delivery import prepare_regeneration
+        from veil.tools.tool_facts import verify_autonomous_action
+
+        self.cfg.tools['host_execution'] = True
+        self.cfg.provider['max_input_tokens'] = 32768
+        cases = ((retry, executed) for retry in ('retry', 'regenerate') for executed in (True, False))
+        for retry, executed in cases:
+            with self.subTest(retry=retry, executed=executed):
+                files = FilesystemTools(self.root, self.cfg, self.store)
+                options = file_tool_options(files)
+                directory = options['tools']
+                target = files.workspace / f'{retry}-{executed}.txt'
+                target.write_text('', encoding='utf-8')
+                args = {'operation': 'append', 'path': str(target), 'content': 'entry\n'}
+                action = self.message([self.tool_call('write_file', json.dumps(args), 'append')])
+                final = self.message(content='Checked the fixture.')
+                chat = Chat(self.cfg, self.store, self.budget, self._respond_with_proportional_usage(
+                    [action, final, action, final]), **options, output=lambda *_: None)
+                self.addCleanup(chat.mcp_services.close)
+                dispatch = directory.invoke
+
+                def lost_receipt(*args, **kwargs):
+                    if executed:
+                        self.assertEqual(dispatch(*args, **kwargs)[1], '成功')
+                    return 'Write receipt missing.', '结果未知', target.name
+
+                with patch.object(directory, 'invoke', side_effect=lost_receipt):
+                    chat.send('Append one entry to the isolated fixture.')
+                original = self.store.read('test/tools.jsonl')[-1]
+                self.assertEqual(original['state'], '结果未知')
+                self.assertTrue(verify_autonomous_action(self.store, 'test', original['request_id'],
+                    original['call_id'], 'executed' if executed else 'not_executed',
+                    'Compared the temporary file.', allow_foreground=True))
+                chat.investigation.record('Other task', 'unrelated', 'read_text_file', {'path': 'other.txt'},
+                                          '成功', 'other.txt', 'Unrelated checkpoint.')
+                self.assertEqual(chat.investigation.read()['request_id'], 'unrelated')
+                if retry == 'retry':
+                    chat.send('Please reply now.', persist_user=False, force_reply=True,
+                              retry_of_request_id=original['request_id'])
+                else:
+                    selected = self.store.read(chat.path)[-1]['message_id']
+                    user, _ = prepare_regeneration(chat, selected)
+                    chat.send(user['content'], persist_user=False, regeneration_parent_message_id=user['message_id'])
+                self.assertEqual(target.read_text(encoding='utf-8'), 'entry\n')
+                receipt = self.store.read('test/tools.jsonl')[-1]
+                self.assertEqual(receipt['state'], '被拒绝' if executed else '成功')
+
     def test_real_file_read_records_receipt_hash_and_provider_usage(self):
         self.cfg.provider['max_input_tokens'] = 32768
         tools = FilesystemTools(self.root, self.cfg, self.store)
@@ -527,7 +554,7 @@ max_result_bytes = 200
             return responses[index], max(1, round(request_byte_size(messages, kwargs.get('tools')) * 0.2)), 20, 0, 'stop'
 
         model = Mock(side_effect=respond)
-        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+        chat = Chat(self.cfg, self.store, self.budget, model, **file_tool_options(tools), output=lambda _: None)
         self.addCleanup(chat.mcp_services.close)
         self.assertEqual(chat.send('read one'), 'Here is the summary.')
         self.assertEqual(model.call_args.args[0][-1]['content'], 'one contents')
@@ -760,7 +787,7 @@ max_result_bytes = 200
             snapshots.append(json.loads(json.dumps(messages)))
             return next(replies)
         approval = Mock(side_effect=AssertionError('owned workspace append should not ask'))
-        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, approval=approval, output=lambda _: None)
+        chat = Chat(self.cfg, self.store, self.budget, model, **file_tool_options(tools), approval=approval, output=lambda _: None)
         self.addCleanup(chat.mcp_services.close)
         self.assertEqual(chat.send('continue'), 'done')
         self.assertEqual((tools.workspace / 'one').read_bytes(), b'original:kept')
@@ -907,7 +934,7 @@ max_result_bytes = 200
                 model = Mock(side_effect=[(call, 100, 40, 0),
                                           (self.message(content='done'), 120, 20, 0)])
                 output = []
-                chat = Chat(self.cfg, self.store, self.budget, model, tools=tools,
+                chat = Chat(self.cfg, self.store, self.budget, model, **file_tool_options(tools),
                             approval=Mock(return_value=approval), output=output.append)
                 chat.send('I agree to create the journal')
                 self.assertTrue(any(expected_state in line for line in output))
@@ -1470,7 +1497,7 @@ class MultiMessageTests(unittest.TestCase):
                 tools = FilesystemTools(root, self.cfg, store)
                 (tools.lab / 'a.md').write_text('fictional lab', encoding='utf-8')
                 output = []
-                chat = Chat(self.cfg, store, Budget(store), model, tools=tools, output=output.append)
+                chat = Chat(self.cfg, store, Budget(store), model, **file_tool_options(tools), output=output.append)
                 self.addCleanup(chat.mcp_services.close)
                 run_chat(chat, Mock(side_effect=['read', '/quit']), output.append)
                 self.assertEqual(model.call_count, 2)

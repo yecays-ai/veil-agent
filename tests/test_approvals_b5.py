@@ -15,7 +15,7 @@ from veil.core.agent_types import NOT_ASKED, UserError
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
 from veil.server.web_agent import Hub
 from veil.tools import approvals
-from veil.tools.tool_access import execution_task
+from veil.tools.host_turn import execution_task
 from veil.tools.pending_approvals import PendingApprovals
 
 
@@ -211,15 +211,16 @@ class UnifiedApprovalRulesTests(unittest.TestCase):
         ready = Future()
         ready.set_result(None)
         fake_worker = SimpleNamespace(
-            retired=False,
+            retired=False, closing=SimpleNamespace(is_set=lambda: False),
             thread=SimpleNamespace(is_alive=lambda: True),
             ready=ready,
             tools=[fake_tool],
             call=Mock(return_value='printed'),
             close=lambda: None,
         )
-        mcp.workers['printer'] = fake_worker
-        mcp.failed.discard('printer')
+        link = mcp._link('printer')
+        link.worker = fake_worker
+        link.report()
         self.assertEqual(mcp.invoke('mcp__printer__submit_print', {'text': '0'}, lambda _: 'n')[1], '被拒绝')
         fake_worker.call.assert_not_called()
         approve = Mock(return_value='y')

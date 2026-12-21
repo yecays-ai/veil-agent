@@ -13,7 +13,8 @@ import threading
 import time
 
 from veil.autonomy.autonomy import AutonomyController, GlanceController
-from veil.chat import chat_search, tool_schemas as chat_tools, voice_output
+from veil.chat import tool_schemas as chat_tools, voice_output
+from veil.server import activity_view
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles
 from veil.chat.session import run_chat
 from veil.core.agent_types import (
@@ -534,12 +535,7 @@ class Hub(ScreenPopMixin):
         return self.refresh_models()
 
     def save_models(self, payload):
-        def apply(models):
-            out_ch, bi_ch = models.runtime_save_changes(payload)
-            if (self.busy or self.autonomy_busy) and (out_ch or bi_ch):
-                raise SettingsError('正在运行模型请求，请结束后再修改输出上限。')
-            models.save(models.fallback_change(payload) if 'fallback' in payload else payload)
-        return self._change_models(apply)
+        return self._change_models(lambda models: models.save(payload, busy=self.busy or self.autonomy_busy))
 
     def use_model(self, role, model_id):
         return self._change_models(lambda models: models.use(role, model_id))
@@ -769,7 +765,7 @@ class Hub(ScreenPopMixin):
         data['events'] = project_timeline_quotes(self.chat, data['events'])
         if compact:
             return data
-        tool_activity = chat_search.tool_activity(self)
+        tools = activity_view.tool_activity_snapshot(self)
         lock = getattr(getattr(getattr(self.chat, 'cfg', None), 'models', None), 'lock', None)
         if lock is not None and not lock.acquire(blocking=False):
             current_capabilities = getattr(self, '_current_capabilities_cache', None)
@@ -786,12 +782,12 @@ class Hub(ScreenPopMixin):
             data.update(self.glance.status())
         data.update(name=self.name, activity_enabled=self.activity.enabled(),
                     current_capabilities=current_capabilities, capability_record=self.capability_record(),
-                    tool_activity=tool_activity, models=self.models_view,
+                    tool_activity=tools[0], models=self.models_view,
                     **identity_names(getattr(self.chat, 'cfg', None)))
         if context == 'full':
-            data['live_context'] = chat_search.live_context(self, tool_activity)
+            data['live_context'] = activity_view.live_context(self, tools)
         elif context == 'voice':
-            data['voice_style'] = chat_search.voice_style_view(self.chat)
+            data['voice_style'] = activity_view.voice_style_view(self.chat)
         return data
 
 
@@ -811,7 +807,7 @@ def start_server(hub, token, port):
 def serve_chat(chat, hub, acceptance=False):
     hub.chat = chat
     hub.activity.bind(chat)
-    files = (getattr(chat.tools, 'files', None) if chat.tools else None) or chat.tools
+    files = chat.files
     hooks = dict(
         message_receipt_output=hub.output, sticker_library=hub.sticker_library, claim_steer=hub.claim_steer,
         steer_pending=hub.steer_pending, screen_pop_handler=hub.request_screen_pop,
@@ -830,7 +826,8 @@ def serve_chat(chat, hub, acceptance=False):
     if getattr(files, 'lab', None) is not None:
         from veil.life.lab_games import LabGames
         hub.game_manager = LabGames(files.workspace, hub.game_port, files.lab.name)
-        files.attach_game_manager(hub.game_manager)
+        from veil.tools.tools_agent import attach_game_tool
+        attach_game_tool(chat.tools, hub.game_manager)
     if hasattr(chat, 'refresh_tool_inventory'):
         chat.refresh_tool_inventory()
     settings_notices.connect_approval_timeline(hub, chat, hub.publish_removed)
@@ -860,7 +857,7 @@ def serve_chat(chat, hub, acceptance=False):
     chat.glance_enabled = hub.glance.enabled if hub.glance is not None else (lambda: False)
     hub.current_capabilities = lambda: chat_tools.current_capability_snapshot(chat)
     if chat.runtime_monitor:
-        hub.runtime_status = lambda: chat.runtime_monitor.snapshot(chat.long_tasks, chat.tools)
+        hub.runtime_status = lambda: chat.runtime_monitor.snapshot(chat.long_tasks, chat.files)
     from veil.integrations.qq_adapter import bind_qq
     bind_qq(hub, chat)
     try:
@@ -934,7 +931,7 @@ def main(argv=None):
             failed = False
             try:
                 with connect(approval=hub.approval, output=hub.output, runtime_monitor=runtime_monitor) as chat:
-                    hub.memory_tools = getattr(chat.tools, 'native', None)
+                    hub.memory_tools = chat.memory_tools
                     serve_chat(chat, hub, acceptance=args.acceptance)
             except UserError as exc:
                 hub.push('error', str(exc))

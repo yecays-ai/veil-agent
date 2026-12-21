@@ -17,7 +17,6 @@ from unittest import mock
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from test_native_memory import fixture_event_append, fixture_event_read
@@ -25,7 +24,7 @@ from veil.core.agent_types import BudgetExceeded, UserError
 from veil.brain.event_memory import EventMemory
 from veil.brain.experience_memory import ExperienceMemory, load_settings
 from veil.brain.memory_agent import Memory
-from veil.brain.memory_native import NativeMemoryTools, ToolSet
+from veil.brain.memory_native import NativeMemoryTools
 from veil.core.veil_agent import Budget, Character, Store
 def entities(text):
     """The fake model compares candidate words, not program-side grouping."""
@@ -120,15 +119,11 @@ class Fixture(unittest.TestCase):
                 'SELECT id,body FROM memories WHERE is_deleted=0')}
 
     def open_tools(self):
-        files = SimpleNamespace(tools=[], capability_event=None, description='No files. ',
-                                consume_capability_event=lambda: None,
-                                invoke=lambda n, a, ap: ('not authorized', '被拒绝', n),
-                                preview_summary=lambda n, a: n)
-        return ToolSet(files, NativeMemoryTools(self.memory, 8192, model=self.model))
+        return NativeMemoryTools(self.memory, 8192, model=self.model)
 
     @property
     def events(self):
-        return self.native.native.events
+        return self.native.events
 
     def save(self, text, title='An experience', **extra):
         args = {'content': text, 'title': title, **extra}
@@ -253,16 +248,16 @@ class ContinuationTests(Fixture):
             'title': 'A capped save', 'content': 'A fictional stage saved under the daily cap.'})
         self.assertEqual(state, '成功', result)
         self.assertEqual(self.model.requests, [])
-        event = next(iter(guarded.native.events.events().values()))
+        event = next(iter(guarded.events.events().values()))
         self.assertTrue(event['story_pending'])
 
     def test_a_budget_blocked_story_rebuild_does_not_duplicate_old_stages(self):
         first = self.events.record('OLD-STAGE-MARK.', 'The lamp', at='2026-11-20T10:00:00+08:00')
         before = self.events.events()[first['event_id']]['story_through_id']
         guarded = EventMemory(self.memory, {'enabled': True}, model=RouterModel(),
-                              sidecar=self.native.native.sidecar, budget=self.budget,
+                              sidecar=self.native.sidecar, budget=self.budget,
                               cost_category='experience_memory', daily_cap=Decimal('0'))
-        guarded.locked = self.native.native.sidecar.locked
+        guarded.locked = self.native.sidecar.locked
         guarded.record('NEW-STAGE-MARK.', 'The lamp', event_id=first['event_id'],
                        at='2026-11-21T10:00:00+08:00')
         pending = guarded.events()[first['event_id']]
@@ -286,7 +281,7 @@ class ContinuationTests(Fixture):
             if index == 1:  # restart on the same store before an autonomous continuation
                 self.native = self.open_tools()
                 self.assertFalse(fixture_event_read(self.memory, 'event-dream-report'))
-                self.native.native.autonomy_mode = True
+                self.native.autonomy_mode = True
             result, state, _ = self.save(text, title)
             self.assertEqual(state, '成功', result)
         events = self.events.events()
@@ -356,7 +351,7 @@ class ContinuationTests(Fixture):
         # Archived target: an explicit link_to must not silently write into something Lan cannot see.
         self.memory.call('trace', {'bucket_id': key, 'archive': True})
         self.assertFalse(self.memory.refresh_visibility(key))
-        self.native.native.search_results[key] = self.rows()[key]['content']
+        self.native.search_results[key] = self.rows()[key]['content']
         result, state, _ = self.save('A hidden continuation.', 'The blue lamp', link_to=key)
         self.assertEqual(state, '被拒绝', result)
         self.assertEqual(len(self.events.stages(event_id)), 1)
@@ -379,7 +374,7 @@ class ContinuationTests(Fixture):
         event_id = next(iter(self.events.events()))
         key = self.events.events()[event_id]['memory_id']
         before = self.rows()[key]['content']
-        self.native.native.sidecar.set_locked(key, True)
+        self.native.sidecar.set_locked(key, True)
         with patch.object(self.events.story, 'compose', side_effect=AssertionError('must not buy a discarded story')):
             result, state, _ = self.save('Later she moved the lamp to the desk.', 'The blue lamp')
         self.assertEqual(state, '成功', result)
@@ -392,7 +387,7 @@ class ContinuationTests(Fixture):
         self.assertEqual(self.rows()[key]['content'], before, 'the reviewed projection was not rewritten')
         self.assertTrue(event.get('pending_review'))
         self.assertTrue(fixture_event_read(self.memory, 'event-review'))
-        self.native.native.sidecar.set_locked(key, False)
+        self.native.sidecar.set_locked(key, False)
         self.events.retry_dirty()
         updated = self.events.detail(event_id)
         self.assertFalse(updated['story_pending'])
@@ -575,7 +570,7 @@ class ContinuationTests(Fixture):
         self.assertEqual(new['story_coverage'], [second['stage_id']])
         self.assertIn('BED-ONLY', self.memory.content_for(old['memory_id']))
         self.assertIn('ACCOUNT-ONLY', self.memory.content_for(new['memory_id']))
-        reopened = self.open_tools().native.events
+        reopened = self.open_tools().events
         self.assertEqual(reopened.stages(new_id)[0]['source']['message_ids'], ['u2', 'a2'])
 
     def test_failed_story_keeps_revision_and_stage_until_retry(self):
@@ -654,7 +649,7 @@ class ContinuationTests(Fixture):
         self.save('She asked me to keep the lamp by the bed.', 'The blue lamp')
         event_id = next(iter(self.events.events()))
         key = self.events.events()[event_id]['memory_id']
-        ok, message = self.native.native.panel_edit(key, {'content': 'Lan rewrote this memory herself.'})
+        ok, message = self.native.panel_edit(key, {'content': 'Lan rewrote this memory herself.'})
         self.assertTrue(ok, message)
         detail = self.events.detail(event_id)
         self.assertEqual(detail['story'], 'Lan rewrote this memory herself.')
@@ -694,10 +689,10 @@ class ContinuationTests(Fixture):
             brain_writer.apply_digest(db)
         for _ in range(2):
             brain_migrate.migrate_role(self.store, self.cfg.id)
-        history, = self.native.native.panel_versions(mid)
+        history, = self.native.panel_versions(mid)
         self.assertEqual((True, story), (history['restorable'], history['body']))
         self.assertEqual([story], [v['old_story'] for v in self.events.detail(eid)['versions']])
-        self.assertTrue(self.native.native.panel_restore_version(mid, history['index'])[0])
+        self.assertTrue(self.native.panel_restore_version(mid, history['index'])[0])
         self.assertEqual(story, self.events.detail(eid)['story'])
 
     def test_upgrade_recognizes_pre660_panel_edit_without_rewriting_history(self):

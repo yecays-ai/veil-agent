@@ -14,7 +14,8 @@ from unittest.mock import Mock, patch
 from test_memory_363 import memory_character
 from test_native_memory import fixture_event_append, fixture_event_read
 from veil.brain.memory_agent import Memory
-from veil.brain.memory_native import NativeMemoryTools, ToolSet
+from veil.brain.memory_native import NativeMemoryTools
+from veil.tools.tools_agent import FilesystemTools, mount_tools
 from veil.core.veil_agent import Budget, Chat, Store
 
 
@@ -67,12 +68,9 @@ class EventMemoryTests(unittest.TestCase):
         self.budget = Budget(self.store)
         self.base_store = self.store
         self.use_brain()
-        files = SimpleNamespace(tools=[], capability_event=None, description='No files. ',
-                                consume_capability_event=lambda: None,
-                                invoke=lambda n, a, ap: ('not authorized', '被拒绝', n),
-                                preview_summary=lambda n, a: n)
-        self.tools = ToolSet(files, NativeMemoryTools(self.memory, 8192, model=StubModel()))
-        self.native = self.tools.native
+        files = FilesystemTools(self.temp, self.cfg, self.store)
+        self.native = NativeMemoryTools(self.memory, 8192, model=StubModel())
+        self.tools = mount_tools(files, self.native)
 
     def test_read_follows_related_story_saved_by_event_memory(self):
         from veil.brain.event_memory import EventMemory
@@ -235,7 +233,7 @@ class EventMemoryTests(unittest.TestCase):
             (fixture.message(content='The stages still exist.'), 50, 10, 0),
         ])
         chat = Chat(self.cfg, self.store, self.budget, model, memory=self.memory,
-                    tools=self.tools, output=lambda _: None)
+                    tools=self.tools, memory_tools=self.native, output=lambda _: None)
         chat.send('Check and shorten the story.')
         chat.send('Did that remove the extra stage?')
         self.assertEqual(len(self.native.events.stages(event_id)), 2)
@@ -1101,7 +1099,7 @@ class EventMemoryTests(unittest.TestCase):
                                 consume_capability_event=lambda: None,
                                 invoke=lambda n, a, ap: ('not authorized', '被拒绝', n),
                                 preview_summary=lambda n, a: n)
-        native = ToolSet(files, NativeMemoryTools(memory, 8192)).native
+        native = NativeMemoryTools(memory, 8192)
         self.assertIsNone(native.events)
         self.assertNotIn('memory_timeline', [tool.name for tool in native.tools])
         for _ in range(2):  # first send shows candidates, the resend confirms the old path

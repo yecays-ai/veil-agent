@@ -1,3 +1,4 @@
+from tests.test_wake_control import write_wake_character
 from veil.chat.delivery import BackgroundContext
 from veil.chat import tool_schemas as chat_tools
 import contextlib
@@ -11,8 +12,9 @@ from unittest.mock import Mock, patch
 
 from tests.test_subagents import _call, _text_msg, _tool_msg
 from veil.windows.desktop_access import desktop_access
-from veil.tools.tools_agent import FilesystemTools, permitted_tools, tool_policy
-from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.tools.tools_agent import FilesystemTools
+from veil.tools.tool_access import permitted_tools, tool_policy
+from veil.core.veil_agent import Budget, Chat, Store
 from veil.windows.windows_input import MAX_KEYBOARD_FALLBACK_CHARS
 from veil.windows.windows_interaction import (
     HumanTookOver,
@@ -594,8 +596,9 @@ class WindowsInteractionTests(unittest.TestCase):
         }, approval=lambda _prompt: 'y')
 
         from veil.autonomy.long_tasks import LongTaskStore
-        from veil.chat.chat_search import (recent_tool_facts_context, record_tool_activity,
-                                            safe_tool_activity_detail, search_tool_history, side_effect_receipts)
+        from veil.chat.chat_search import search_tool_history
+        from veil.tools.tool_activity import recent_tool_facts_context
+        from veil.tools.tool_facts import record_tool_activity, safe_tool_activity_detail, side_effect_receipts
         from veil.system.runtime_monitor import RuntimeMonitor
 
         name = 'windows_control_action'
@@ -611,7 +614,7 @@ class WindowsInteractionTests(unittest.TestCase):
                                          autonomy_run_id=None, autonomous=False, call_id='set', detail=str(result),
                                          stamp='2026-12-10T17:00:00+08:00', metadata={'side_effect': flag})
                 rows = store.read('test/tools.jsonl')
-                self.assertIn('[unconfirmed]', recent_tool_facts_context(store, 'test'))
+                self.assertIn('[unconfirmed]', recent_tool_facts_context(store.read_tail('test/tools.jsonl', 400)))
                 self.assertIn('status: unconfirmed', search_tool_history(
                     rows, name, '', sanitize=safe_tool_activity_detail, wrap_result=str))
                 self.assertEqual([uncertain for _, uncertain in side_effect_receipts(rows)], [True])
@@ -796,8 +799,6 @@ class WindowsInteractionTests(unittest.TestCase):
             root = Path(directory)
             role = root / 'characters' / 'test'
             role.mkdir(parents=True)
-            (root / 'persona').mkdir()
-            (root / 'persona' / 'test.md').write_text('Fictional persona', encoding='utf-8')
             (role / 'windows-apps.toml').write_text(
                 '[applications.notepad]\n'
                 "label = 'Notepad'\n"
@@ -806,25 +807,12 @@ class WindowsInteractionTests(unittest.TestCase):
                 'actions = ["set_text"]\n',
                 encoding='utf-8',
             )
-            (role / 'character.toml').write_text('''name = "Test"
-provider = "fake"
-persona = "persona/test.md"
-history_rounds = 20
-max_output_tokens = 80
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 32768
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-[windows_interaction]
+            cfg = write_wake_character(root, input_tokens=32768, output_tokens=80,
+                                       character='history_rounds = 20', persona='Fictional persona', config='''[windows_interaction]
 enabled = true
 apps_file = "windows-apps.toml"
 idle_seconds = 3
-''', encoding='utf-8')
-            cfg = load_character(root, 'test')
+''')
             self.assertEqual(cfg.windows_interaction, {
                 'enabled': True, 'apps_file': 'windows-apps.toml', 'idle_seconds': 3,
             })
@@ -840,8 +828,14 @@ idle_seconds = 3
                     **options, 'backend': backend, 'platform_enabled': True, 'input_monitor': FakeInputMonitor(),
                 })
 
+            from contextlib import ExitStack
+            from veil.tools.tools_agent import open_tool_services
+
+            stack = ExitStack()
+            self.addCleanup(stack.close)
             with patch('veil.tools.tools_agent.WindowsInteractionTools', side_effect=attach_desktop):
                 files = FilesystemTools(root, cfg, store)
+                directory, windows, interaction, *_ = open_tool_services(stack, files, None, None, None)
             text = 'Hello, Lan! 你好。'
             call = _call('windows_control_action', {
                 'app_id': 'notepad', 'window_id': WINDOW_ID, 'control_id': CONTROL_ID,
@@ -857,7 +851,8 @@ idle_seconds = 3
                 return _text_msg('The note is visible.'), 100, 20, 0, 'stop'
 
             approval = Mock(return_value='y')
-            chat = Chat(cfg, store, Budget(store), model, tools=files, approval=approval, output=lambda _: None)
+            chat = Chat(cfg, store, Budget(store), model, tools=directory, files=files, windows=windows,
+                        windows_interaction=interaction, approval=approval, output=lambda _: None)
             self.addCleanup(chat.mcp_services.close)
             self.assertEqual(chat.send('Please type the requested test text.'), 'The note is visible.')
             self.assertEqual(backend.value, text)

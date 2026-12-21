@@ -1,5 +1,4 @@
 """Immutable 20-round chunk compaction for chat turns that rolled out of the active window."""
-from contextlib import nullcontext
 import hashlib
 import json
 import logging
@@ -173,16 +172,12 @@ def compact_pending_chunks(chat, *, sync=False, eligible=None, saved=None):
             return []
         _IN_FLIGHT.add(key)
 
-    budget = chat.budget
-    character = getattr(budget.local, 'autonomy', None)
-    category = getattr(budget.local, 'category', None) or ('autonomy' if character else 'chat')
-    activity_scope = {'autonomy': budget.autonomous, 'glance': budget.glancing}.get(category)
+    activity = chat.budget.background_activity(chat.cfg.id)
 
     def run():
         record = None
         try:
-            # A worker inherits the activity cap, not a temporary grant scoped to the triggering run.
-            with activity_scope(character or chat.cfg.id) if activity_scope else nullcontext():
+            with activity:
                 record = _summarize_one(chat, cid, idx, grp)
         except Exception:
             logging.exception('History chunk compaction could not finish for %s', cid)

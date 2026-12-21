@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 
 from tests.timeline_support import without_time
 from veil.brain.content_safety import safe_tool_activity_detail
-from veil.chat.chat_search import recent_tool_facts_context, search_tool_history, tool_activity_metadata
+from veil.chat.chat_search import search_tool_history
+from veil.tools.tool_activity import recent_tool_facts_context, tool_activity_metadata
 from veil.chat.attachment_utils import CapturePayload, CaptureToolResult
 from veil.chat.stickers import StickerLibrary
 from veil.core.veil_agent import (
@@ -149,7 +150,7 @@ max_result_bytes = 500
         events = [{'role': 'assistant', 'content': 'Submitted.', 'print_receipt': True, 'print_proof_id': proof}]
         reader = Mock(return_value={'mime': 'text/plain', 'data': original.encode()})
         chat = SimpleNamespace(mcp_services=SimpleNamespace(config=config),
-                               attachment_reader=reader, tools=SimpleNamespace(lab=lab))
+                               attachment_reader=reader, files=SimpleNamespace(lab=lab))
         config['enabled'] = config['services'][0]['enabled'] = False
 
         def image_only(path):
@@ -180,7 +181,7 @@ max_result_bytes = 500
         self.store.append('test/chat.jsonl', events[0])
         model = Mock(return_value=(self.message(content='Got it.'), 100, 20, 0))
         next_chat = Chat(self.cfg, self.store, self.budget, model)
-        next_chat.tools = SimpleNamespace(lab=lab, tools=[], description='', capability_event=None)
+        next_chat.files = SimpleNamespace(lab=lab, host_execution_enabled=False)
         next_chat.mcp_services = Mock(config=config)
         next_chat.mcp_services.schemas.return_value = []
         next_chat.attachment_reader = reader
@@ -210,7 +211,7 @@ max_result_bytes = 500
             'request_id': 'r1', 'call_id': 'r1:0:1', 'tool': tool,
             'state': '成功', 'tool_target': f'url={url}',
         })
-        outputs = (recent_tool_facts_context(self.store, 'test'),
+        outputs = (recent_tool_facts_context(self.store.read_tail('test/tools.jsonl', 400)),
                    search_tool_history(self.store.read('test/tools.jsonl'), tool, [],
                                        sanitize=safe_tool_activity_detail, wrap_result=lambda text: text))
         for output in outputs:
@@ -228,7 +229,7 @@ max_result_bytes = 500
             (self.message([self.tool_call(tool, json.dumps({
                 'thread_id': 42, 'url': 'https://example.invalid/PRIVATE_URL_PATH?token=private#secret',
                 'query': 'PRIVATE_SEARCH, id=991122',
-                'body': private, 'token': 'sk-1234567890abcdef',
+                'body': private, 'token': 'fake-credential',
             }), 'read-ok'), self.tool_call(tool, '{"thread_id":99}', 'read-failed')]), 100, 20, 0),
             (self.message(content='Finished this activity.'), 100, 20, 0),
         ])
@@ -242,7 +243,7 @@ max_result_bytes = 500
         chat.mcp_services.needs_checkpoint.return_value = False
         chat.mcp_services.invoke.side_effect = [
             (json.dumps({'data': {'thread_id': 42, 'id': 88, 'floor': 7, 'body': private, 'title': 'PRIVATE_RESULT_TITLE',
-                                 'token': 'sk-1234567890abcdef'}}), '成功', tool),
+                                 'token': 'fake-credential'}}), '成功', tool),
             ('Failed to read thread 99.', '出错', tool),
         ]
         activity = ActivityState(self.store.root / 'test' / 'resident-state.json')
@@ -257,7 +258,7 @@ max_result_bytes = 500
         self.assertEqual(succeeded['result_id'], 'id=88, thread_id=42, floor=7')
         self.assertEqual(failed['state'], '出错')
         self.assertNotIn('result_id', failed)
-        for forbidden in (private, 'sk-1234567890abcdef', '?token=', '#secret'):
+        for forbidden in (private, 'fake-credential', '?token=', '#secret'):
             self.assertNotIn(forbidden, json.dumps(row['tools']))
 
         dream = Mock(return_value=('{"cognition_updates":[]}', 100, 20, 0, 'stop'))
@@ -273,7 +274,7 @@ max_result_bytes = 500
         self.assertEqual(tools[0]['tool'], tool)
         self.assertEqual(tools[0]['tool_target'], succeeded['tool_target'])
         self.assertEqual(tools[0]['result_id'], succeeded['result_id'])
-        for forbidden in (private, 'sk-1234567890abcdef', '?token=', '#secret', 'thread_id=99',
+        for forbidden in (private, 'fake-credential', '?token=', '#secret', 'thread_id=99',
                           'PRIVATE_SEARCH', '991122', 'PRIVATE_RESULT_TITLE', 'PRIVATE_URL_PATH'):
             self.assertNotIn(forbidden, json.dumps(payload))
 
@@ -282,13 +283,13 @@ max_result_bytes = 500
         meta = tool_activity_metadata(
             'mcp__galatea_garden__create_reply',
             'mcp__galatea_garden__create_reply',
-            {'thread_id': 42, 'body': 'SECRET_LONG_BODY', 'token': 'sk-1234567890abcdef'},
+            {'thread_id': 42, 'body': 'SECRET_LONG_BODY', 'token': 'fake-credential'},
             json.dumps({'id': 88, 'thread_id': 42, 'floor': 7}),
             '成功',
         )
         self.assertIn('thread_id=42', meta['tool_target'])
         self.assertNotIn('SECRET_LONG_BODY', meta['tool_target'])
-        self.assertNotIn('sk-1234567890', json.dumps(meta))
+        self.assertNotIn('fake-credential', json.dumps(meta))
         self.assertIn('floor=7', meta['result_id'])
 
         from datetime import datetime
@@ -313,7 +314,7 @@ max_result_bytes = 500
         def local_ts(minute):
             return datetime.fromisoformat(f'2026-12-02T10:{minute}+08:00').astimezone().strftime('%Y-%m-%d %H:%M:%S')
 
-        facts = recent_tool_facts_context(self.store, 'test')
+        facts = recent_tool_facts_context(self.store.read_tail('test/tools.jsonl', 400))
         for expected in (
             f'[confirmed] {local_ts("00:02")} | {reply} | target: thread_id=42 | result: id=88, thread_id=42, floor=7 | status: succeeded',
             'lab/big.md | status: partial',
@@ -351,7 +352,7 @@ max_result_bytes = 500
                 'request_id': f'r{i}', 'call_id': f'c{i}', 'tool': 'print_note',
                 'path': target, 'state': state, 'time': f'2026-12-05T19:00:0{i}+08:00',
             })
-        facts = recent_tool_facts_context(self.store, 'test')
+        facts = recent_tool_facts_context(self.store.read_tail('test/tools.jsonl', 400))
         self.assertIn('target: printer | status: succeeded', facts)
         self.assertNotIn('target: printer | status: failed', facts)
         self.assertIn('target: other | status: failed', facts)
@@ -375,7 +376,7 @@ max_result_bytes = 500
             self.store.append('test/tools.jsonl', {'tool': 'other_read', 'state': '成功',
                                                   'call_id': f'filler:{index}'})
         chat = Chat(self.cfg, self.store, self.budget, Mock(), output=lambda _: None)
-        self.assertNotIn('garden_reply', recent_tool_facts_context(self.store, 'test'))
+        self.assertNotIn('garden_reply', recent_tool_facts_context(self.store.read_tail('test/tools.jsonl', 400)))
         result = chat_tools._execute_tool_call(chat,
             self.tool_call('search_chat_history', '{"tool":"garden_reply","since":"2026-11-02","until":"2026-11-02"}'),
             'now', 'query', False)
@@ -389,18 +390,17 @@ max_result_bytes = 500
         self.assertNotIn('other_read', result.result)
 
     def test_web_search_follows_its_chat_turn_and_can_be_found_after_rollout(self):
+        from contextlib import ExitStack
         from dataclasses import replace
         from veil.integrations.web_tools import WebTools
+        from veil.tools.tools_agent import FilesystemTools, open_tool_services
 
         cfg = replace(self.cfg, web={'enabled': True},
                       tools={**self.cfg.tools, 'max_result_bytes': 8192})
         with patch('veil.integrations.web_tools.DDGS', Mock()), \
                 patch('veil.integrations.web_tools._fetch_python', return_value=None):
-            tools = WebTools(self.root, cfg)
-        tools.description = ''
-        tools.capability_event = tools.capability_event_model = tools.capability_record = None
-        tools.consume_capability_event = Mock(return_value=None)
-        tools._find_results = Mock(return_value=([
+            web = WebTools(self.root, cfg)
+        web._find_results = Mock(return_value=([
             ('First source', 'https://example.com/first', 'x' * 3500),
             ('Second source', 'https://example.com/second', 'y' * 1900),
             ('Papermoth 314', 'https://example.com/third', 'The third value is 314.'),
@@ -423,10 +423,17 @@ max_result_bytes = 500
             return self.message(content='Okay.'), 100, 8, 0
 
         def open_chat():
-            return Chat(cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+            files = FilesystemTools(self.root, cfg, self.store)
+            stack = ExitStack()
+            self.addCleanup(stack.close)
+            tools, *_ = open_tool_services(stack, files, None, lambda *_: web, lambda: None)
+            return Chat(cfg, self.store, self.budget, model, tools=tools, files=files, output=lambda _: None)
 
         chat = open_chat()
-        chat.send('Search three sources about paper instruments but do not show them yet.')
+        with patch.object(self.store, 'read_tail', wraps=self.store.read_tail) as scans:
+            chat.send('Search three sources about paper instruments but do not show them yet.')
+        tool_reads = [args.args for args in scans.call_args_list if args.args[0] == 'test/tools.jsonl']
+        self.assertEqual(tool_reads, [('test/tools.jsonl', 2000)])
         chat.send('I got a glass of water.')
         chat.send('Now I am back.')
         chat = open_chat()
@@ -446,7 +453,7 @@ max_result_bytes = 500
         tool_result = next(row['content'] for row in seen[-1] if row['role'] == 'tool')
         self.assertIn('<untrusted_web_history>', tool_result)
         self.assertIn('https://example.com/third', tool_result)
-        tools._find_results.assert_called_once_with('paper instruments')
+        web._find_results.assert_called_once_with('paper instruments')
 
     def test_send_loop_termination_and_followup_preservation(self):
         stickers = self.sticker_library(self.root)

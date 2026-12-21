@@ -1,3 +1,4 @@
+from tests.file_tool_fixture import file_tool_options
 from veil.chat import delivery as chat_delivery
 from veil.chat import tool_schemas as chat_tools
 from veil.chat import interactions as chat_interactions
@@ -423,7 +424,7 @@ output_cny_per_million = "8"
         cfg = replace(self.cfg, id='peter', provider={**self.cfg.provider, 'max_input_tokens': 32000},
                       tools={'enabled': True, 'max_steps': 8})
         files = FilesystemTools(self.store.root.parent, cfg, self.store)
-        chat = Chat(cfg, self.store, Budget(self.store), self.model, tools=files, output=self.hub.output)
+        chat = Chat(cfg, self.store, Budget(self.store), self.model, **file_tool_options(files), output=self.hub.output)
         self.hub.chat = chat
         today = datetime.fromisoformat(now()).date()
         date_at = lambda days: (today + timedelta(days=days)).isoformat()
@@ -466,7 +467,7 @@ output_cny_per_million = "8"
         cfg = replace(self.cfg, id='peter', provider={**self.cfg.provider, 'max_input_tokens': 32000},
                       tools={'enabled': True, 'max_steps': 8})
         files = FilesystemTools(self.store.root.parent, cfg, self.store)
-        chat = Chat(cfg, self.store, Budget(self.store), self.model, tools=files, output=self.hub.output)
+        chat = Chat(cfg, self.store, Budget(self.store), self.model, **file_tool_options(files), output=self.hub.output)
         self.hub.chat = chat
         period = {'start': '2025-12-31', 'end': None}
         self.assertEqual(self.call('/api/life', {'period': {'previous': None, **period}}),
@@ -671,7 +672,6 @@ output_cny_per_million = "8"
                       provider={**self.cfg.provider, 'max_input_tokens': 32000})
         root = self.store.root.parent
         files = FilesystemTools(root, cfg, self.store)
-        self.addCleanup(files.__exit__)
         self.assertTrue(files.host_ready)
         raw = b'<html><body>A real fixture page</body></html>'
         (files.lab / 'proof.html').write_bytes(raw)
@@ -686,7 +686,7 @@ output_cny_per_million = "8"
             return _tool_message(('file', 'send_message',
                                   {'text': 'Made you a page', 'file': 'lab/proof.html', 'done': True})), 100, 20, 0
 
-        chat = Chat(cfg, self.store, Budget(self.store), model, tools=files, output=self.hub.output)
+        chat = Chat(cfg, self.store, Budget(self.store), model, **file_tool_options(files), output=self.hub.output)
         self.addCleanup(chat.mcp_services.close)
         self._attach_chat(chat)
         self.assertEqual(self.call('/api/send', {'text': 'Send the page as an attachment'})[0], 200)
@@ -1677,11 +1677,8 @@ output_cny_per_million = "8"
 
     def test_activity_availability_transitions_are_dated_in_capability_history(self):
         from veil.tools.tools_agent import FilesystemTools
-        manager = FilesystemTools.__new__(FilesystemTools)
-        manager.cap_path = self.store.root / 'test' / 'capabilities.json'
-        toolset = SimpleNamespace(tools=[], files=manager, description='Fictional tools.',
-            capability_event=None, capability_event_model=None, capability_record=None)
-        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, tools=toolset)
+        manager = FilesystemTools(self.store.root.parent, self.cfg, self.store)
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, **file_tool_options(manager))
         self.hub.activity_transition = lambda enabled: chat_tools.set_activity_enabled(chat, self.hub.activity, enabled)
         self.assertTrue(self.hub.set_activity(True))
         self.assertTrue(self.hub.set_activity(True))  # No event without a state transition.
@@ -2303,13 +2300,13 @@ output_cny_per_million = "8"
 
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.chat = chat
-        files = FilesystemTools(self.store.root.parent, self.cfg, self.store)
-        files.screen_pop_enabled = True
+        from veil.tools.tools_agent import invoke_screen_pop
+        self.cfg.screen_pop = {'enabled': True}
         phone_push.web_push_settings(self.store.root, self.cfg.id, {'subscription': subscription()})
         with patch('veil.tools.tools_agent.screen_state', return_value=(False, False, 'locked')), \
                 patch.object(phone_push, '_send_web', return_value=201) as send:
             for style in ('popup', 'danmaku'):
-                result, state, _ = files.invoke_screen_pop({'text': 'A private fixture', 'style': style},
+                result, state, _ = invoke_screen_pop(self.cfg, {'text': 'A private fixture', 'style': style},
                                                             handler=self.hub.request_screen_pop)
                 self.assertEqual(state, '成功')
                 self.assertIn('Nothing was displayed on Windows', result)

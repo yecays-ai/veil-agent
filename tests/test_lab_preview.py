@@ -19,7 +19,7 @@ from veil.life.lab_preview import (
     _preview_resources,
     _safe_lab_file,
 )
-from veil.tools.tools_agent import LAB_ONLY, permitted_tools, tool_policy
+from veil.tools.tool_access import permitted_tools, tool_policy
 from veil.core.agent_types import RequestFailed
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.windows.windows_observer import observation_image_message
@@ -133,7 +133,6 @@ class LabPreviewToolTests(unittest.TestCase):
 
         preview = LabPreview(self.root, platform_enabled=True, runner=render)
         self.assertEqual(tool_policy("preview_lab_page"), "lab")
-        self.assertIn("preview_lab_page", LAB_ONLY)
         self.assertEqual(permitted_tools(preview.tools)[0]["function"]["name"], "preview_lab_page")
 
         result, state, _ = preview.invoke({"path": "lab/game.html"})
@@ -219,28 +218,23 @@ output_cny_per_million = "8"
                                         "role": "assistant", "content": "I can see the rendered Lab page."})
             requests = []
 
-            class Tools:
-                tools = [SimpleNamespace(name="preview_lab_page", description="preview", inputSchema={
-                    "type": "object", "properties": {"path": {"type": "string"}},
-                    "required": ["path"], "additionalProperties": False,
-                })]
-                capability_event = None
-                capability_event_model = None
-
-                def begin_request(self):
-                    return None
-
-                def preview_summary(self, name, args):
-                    return args.get("path", name)
-
-                def invoke(self, name, args, approval, *, should_stop=None):
-                    return LabPreviewResult("Page loaded: yes. Screenshot captured: yes.", image_uri), "成功", args["path"]
+            from veil.tools.tool_access import ToolBinding, ToolDirectory
+            schema = SimpleNamespace(name="preview_lab_page", description="preview", inputSchema={
+                "type": "object", "properties": {"path": {"type": "string"}},
+                "required": ["path"], "additionalProperties": False,
+            })
+            tools = ToolDirectory([ToolBinding(
+                lambda: [schema],
+                lambda name, args, approval, stop, owner: (
+                    LabPreviewResult("Page loaded: yes. Screenshot captured: yes.", image_uri), "成功", args["path"]),
+                lambda name, args: args.get("path", name),
+            )])
 
             def model(messages, **kwargs):
                 requests.append([dict(message) for message in messages])
                 return (first if len(requests) == 1 else final), 100, 20, 0, "stop"
 
-            chat = Chat(cfg, store, Budget(store), Mock(side_effect=model), tools=Tools(), output=lambda _: None)
+            chat = Chat(cfg, store, Budget(store), Mock(side_effect=model), tools=tools, output=lambda _: None)
             reply = chat.send("Preview my Lab page.")
 
             self.assertEqual(reply, "I can see the rendered Lab page.")

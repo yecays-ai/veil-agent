@@ -225,9 +225,10 @@ class BrowserLoopIntegrationTests(unittest.TestCase):
     def test_chat_and_wake_offer_browser_keep_evidence_and_forward_stop(self):
         from dataclasses import replace
         from tests.test_tools import ToolLoopTests
-        from veil.tools.tools_agent import FilesystemTools, permitted_tools
+        from contextlib import ExitStack
+        from veil.tools.tools_agent import FilesystemTools, open_tool_services
+        from veil.tools.tool_access import permitted_tools
         from veil.core.veil_agent import Chat
-        from veil.integrations.browser_tools import TOOL
         for autonomous in (False, True):
             with self.subTest(autonomous=autonomous):
                 helper = ToolLoopTests()
@@ -235,9 +236,9 @@ class BrowserLoopIntegrationTests(unittest.TestCase):
                 try:
                     cfg = replace(helper.cfg, web=CFG.web,
                                   tools={**helper.cfg.tools, 'max_result_bytes': 8192})
+                    cfg.provider['max_input_tokens'] = 16000
                     manager = FilesystemTools(helper.root, cfg, helper.store)
-                    manager.browser_tools = BrowserTools(CFG, platform_enabled=True, monitor=Idle())
-                    manager.tools = [TOOL]
+                    browser = BrowserTools(CFG, platform_enabled=True, monitor=Idle())
                     seen = []
                     def model(messages, **kwargs):
                         seen.append(messages)
@@ -249,11 +250,13 @@ class BrowserLoopIntegrationTests(unittest.TestCase):
                         self.assertTrue(callable(should_stop))
                         self.assertFalse(should_stop())
                         return '{"title":"公开视频", "videos":[{"paused":true}]}', '成功', 'isolated public browser'
-                    with patch.object(manager.browser_tools, 'invoke', side_effect=invoke):
-                        chat = Chat(cfg, helper.store, helper.budget, model, tools=manager, output=lambda _: None)
+                    with (ExitStack() as stack, patch('veil.tools.tools_agent.BrowserTools', return_value=browser),
+                          patch.object(browser, 'invoke', side_effect=invoke)):
+                        directory, *_ = open_tool_services(stack, manager, None, None, None)
+                        chat = Chat(cfg, helper.store, helper.budget, model, tools=directory, files=manager, output=lambda _: None)
                         chat.bg = BackgroundContext(should_yield=lambda: False)
                         chat.send('Find an interesting public video', autonomy=autonomous)
-                    self.assertIn('browser', [item['function']['name'] for item in permitted_tools(manager.tools)])
+                    self.assertIn('browser', [item['function']['name'] for item in permitted_tools(directory.tools)])
                     evidence = [item for item in seen[-1] if item.get('role') == 'tool']
                     self.assertIn('untrusted_browser', str(evidence))
                     self.assertIn('公开视频', str(evidence))

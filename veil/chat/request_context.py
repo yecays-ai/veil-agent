@@ -10,7 +10,8 @@ from veil.brain.recent_experiences import heart_context, recent_experience_conte
 from veil.brain.recall.recall_budget import protected_recent_tokens, reading_tools, without_recalled_notes
 from veil.brain.relationship_base import build as build_relationship_base, message as relationship_message
 from veil.chat import delivery as chat_delivery
-from veil.chat.chat_search import project_search_history, recent_tool_facts_context
+from veil.chat.chat_search import project_search_history
+from veil.tools.tool_activity import recent_tool_facts_context
 from veil.chat.history_compaction import compacted_history_context
 from veil.chat.interactions import (
     autonomy_message_note, is_interaction_states_note, private_note_replies, private_note_sources,
@@ -503,7 +504,7 @@ class InitialRequest:
             self.labels[id(capture)] = 'memory.relationship.capture'
 
     def assemble(self, text, *, dropped=None, stable, changing, stamp, autonomy, extra_context,
-                 media, message_id, persist_user, reply_later_batch, user_events, transient_images,
+                 media, message_id, persist_user, reply_later_batch, user_events, transient_images, tool_rows,
                  system_event=False, event_time=None, tool_schema=None, capability_snapshot=None):
         chat, cfg = self.chat, self.cfg
         # Prefix-cache order: stable blocks, then history, then per-request blocks before the user.
@@ -556,9 +557,9 @@ class InitialRequest:
             ('virtual_cards', chat_delivery.virtual_card_context(chat) if self.tool_schema else None),
             ('recent_experiences', recent_experience_context(
                 chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and not (chat.bg and chat.bg.is_glance))),
-            ('tool_facts', recent_tool_facts_context(chat.store, cfg.id)),
+            ('tool_facts', recent_tool_facts_context(tool_rows[-400:])),
             ('extra', None if reply_later_batch else extra_context),
-            ('screen_pop', screen_pop_history_context(chat.store, cfg)))
+            ('screen_pop', screen_pop_history_context(tool_rows)))
         heart_prompt = prompts.text('memory.heart').strip()
         chat.turn.heart_enabled = bool(heart_prompt and heart_prompt.lower() != 'off')
         self._private_context(stamp, autonomy)
@@ -625,8 +626,8 @@ class InitialRequest:
         if self.time_ledger['content'] != self.time_ledger_base and over_limit():
             self.time_ledger['content'] = self.time_ledger_base
 
-    def fit(self, *, autonomy, persist_user, reaction_notice=None):
-        chat, cfg = self.chat, self.cfg
+    def fit(self, *, autonomy, persist_user, tool_rows, reaction_notice=None):
+        chat = self.chat
         self._fit_private_context(self.runtime_required, lambda: self.bound(required=True) > self.limit)
         # Drop whole relationship entries before touching the newest exchange.
         while self.relationship.get('items') and self.bound(required=True) > self.limit:
@@ -646,7 +647,7 @@ class InitialRequest:
                             for mid, row in history_events.items()})
         # Keep ordinary chat stable; read receipts still attach in wake and replay.
         search_evidence = project_search_history(
-            self.history, model_events, chat.store.read_tail(f'{cfg.id}/tools.jsonl', 400),
+            self.history, model_events, tool_rows,
             wrap_untrusted_tool_data) if self.history else {}
         if autonomy or not persist_user:
             project_open_read_receipts(chat, self.history, model_events)

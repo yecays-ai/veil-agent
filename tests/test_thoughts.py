@@ -121,7 +121,7 @@ class WakeLabContextTests(unittest.TestCase):
             os.utime(old, (1_700_000_000, 1_700_000_000))
             new = lab / 'notes.md'
             new.write_text('Newest idea: a cursor-stealing pet.', encoding='utf-8')
-            fake = SimpleNamespace(chat=SimpleNamespace(tools=SimpleNamespace(lab=lab)))
+            fake = SimpleNamespace(chat=SimpleNamespace(files=SimpleNamespace(lab=lab)))
             text = Autonomy._lab_context(fake)
         self.assertIn('- notes.md', text)
         self.assertIn('- hunt/01.md', text)

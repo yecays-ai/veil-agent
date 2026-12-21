@@ -16,7 +16,9 @@ from veil.core.model_routing import (
     read_routing_state, save_routing_state,
 )
 from veil.system import ledger_recovery
-from veil.tools.tool_access import SIDE_EFFECT_TOOLS, current_execution_task, job_control, task_jobs
+from veil.tools.tool_access import SIDE_EFFECT_TOOLS
+from veil.tools.host_turn import current_execution_task
+from veil.tools.job_control import job_control, task_jobs
 
 
 TASK_STATUS = ('active', 'paused', 'blocked', 'completed')
@@ -236,10 +238,10 @@ class LongTaskStore:
             result['state'] = labels[result['state']]
         return result
 
-    def invoke(self, name, args, approval=None, *, files=None, owner=False):
+    def invoke(self, name, args, approval=None, *, jobs=None, owner=False):
         if name == 'long_task_status':
             if 'job_id' in args or args.get('action') == 'list':
-                return job_control(files, args, owner=owner)
+                return job_control(jobs, args, owner=owner)
             if args:
                 return 'Use job_id to manage a background job, or no arguments for task status.', '被拒绝', name
             task_id = current_execution_task()
@@ -251,7 +253,7 @@ class LongTaskStore:
                       if isinstance(row, dict) and row.get('execution_task_id') == task_id
                       and row.get('state') != '进行中'][-8:]
             current = {'execution_task_id': task_id, 'execution_events': events,
-                       'background_jobs': task_jobs(files, task_id)}
+                       'background_jobs': task_jobs(jobs, task_id)}
             long_task = self.status_text()
             if long_task.startswith('{'):
                 current.update(json.loads(long_task))
@@ -368,7 +370,7 @@ class LongTaskStore:
         return f"Long task updated; status: {task['status']}.", '成功', task['title']
 
     @staticmethod
-    def _normalized_target(target):
+    def normalized_target(target):
         value = ntpath.normcase(ntpath.normpath(str(target).strip()))
         return value.replace('\\', '/').casefold().rstrip('/')
 
@@ -440,11 +442,11 @@ class LongTaskStore:
             if (request_id, call_id) not in verified:
                 yield {'request_id': request_id, 'call_id': call_id, 'time': pending['started_at'],
                        'tool': pending['tool'], 'target': pending['target'],
-                       'target_key': pending.get('normalized_target') or self._normalized_target(pending['target'])}
+                       'target_key': pending.get('normalized_target') or self.normalized_target(pending['target'])}
 
     def legacy_replay_refusal(self, name, target):
         """A historical unknown receipt blocks only its operation, not new work."""
-        normalized = self._normalized_target(target)
+        normalized = self.normalized_target(target)
         if any(item['tool'] == name and item['target_key'] == normalized
                for item in self.legacy_unknown_actions()):
             return 'A prior operation on this target has an unknown outcome. Verify it without repeating it.'
@@ -495,7 +497,7 @@ class PausedTasks:
     def _earliest_resume_after(self, chat, role, state):
         now_dt = self.router._now()
         earliest = None
-        for item in self.router._candidates_for_role(chat, role):
+        for item in self.router._candidates_for_role(chat.cfg, role):
             health = self.router.candidate_health(item['id'], state)
             until = _parse_iso(health.get('cooldown_until'))
             if until and until > now_dt:
@@ -662,8 +664,8 @@ class PausedTasks:
             if ledger_recovery.is_unverified(chat.store.root):
                 return None
             role = task.get('role') or ('autonomy' if task.get('autonomy') else 'peter')
-            candidates = self.router._candidates_for_role(chat, role)
-            has_real_models = self.router._should_check_key(chat)
+            candidates = self.router._candidates_for_role(chat.cfg, role)
+            has_real_models = self.router._should_check_key(chat.cfg, chat.model)
             eligible_any = [c for c in candidates if (not has_real_models or c.get('key_set'))]
             if not eligible_any:
                 task['status'] = 'cancelled'

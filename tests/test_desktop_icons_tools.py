@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from veil.windows.desktop_icons import DesktopIcon, DisplayMetrics, FakeDesktopIconsBackend
 from veil.tools.tool_access import READ_ONLY_TOOLS
-from veil.tools.tools_agent import tool_policy
+from veil.tools.tool_access import tool_policy
 from veil.core.veil_agent import Store
 from veil.server.local_http import _get_desktop_icons_manager
 from veil.windows.windows_interaction import WindowsInteractionTools
@@ -160,6 +160,58 @@ class DesktopIconsToolsTests(unittest.TestCase):
         self.assertEqual(data['unmatched'], [paint['name']])
         self.assertEqual(data['positions']['icon_paint_shortcut'], [10, 110])
 
+    def test_partial_icon_move_blocks_replay_but_stopping_before_a_move_does_not(self):
+        from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
+        from veil.core.facts import tool_arguments_hash
+        from veil.tools.tool_facts import replay_receipt, tool_fact_rows
+
+        moves = [
+            {'icon_id': 'icon_calc_shortcut', 'x': 300, 'y': 300},
+            {'icon_id': 'icon_paint_shortcut', 'x': 300, 'y': 420},
+        ]
+        arrange = 'desktop_icons_arrange'
+        restore = 'desktop_icons_restore'
+        manager = self.interaction_tools.desktop_icons_manager
+        original = manager.take_snapshot()
+        apply = self.backend.set_icon_positions
+        moved = []
+
+        def move(positions):
+            moved.extend(positions)
+            return apply(positions)
+
+        self.backend.set_icon_positions = move
+        checkpoint = InvestigationCheckpoint(self.store, 'peter')
+        for name, args in ((arrange, {'moves': moves}), (restore, {'snapshot_id': original['snapshot_id']})):
+            with self.subTest(tool=name):
+                moved.clear()
+                if name == restore:
+                    apply([(m['icon_id'], m['x'], m['y']) for m in moves])
+                _, stopped, _ = self.interaction_tools.invoke(name, args, should_stop=lambda: True)
+                self.assertEqual(stopped, '中断')
+                self.assertEqual(len(moved), 0)
+                result, partial, _ = self.interaction_tools.invoke(name, args, should_stop=lambda: bool(moved))
+                self.assertEqual(len(moved), 1)
+                self.assertEqual(partial, '部分完成')
+                count_key = 'restored_count' if name == restore else 'moved_count'
+                self.assertEqual(json.loads(result.split('\n', 1)[1])[count_key], 1)
+
+                args_hash = tool_arguments_hash(json.dumps(args))
+                for state, blocked in ((stopped, False), (partial, True)):
+                    request = f'{name}/{state}'
+                    receipt = {'tool': name, 'call_id': 'call', 'request_id': request,
+                               'state': state, 'arguments_hash': args_hash}
+                    self.store.append('peter/tools.jsonl', receipt)
+                    self.assertEqual(bool(replay_receipt(tool_fact_rows([receipt]), (name,), args_hash)), blocked)
+                    for regenerate in (False, True):
+                        guard = checkpoint.tool_replay_guard(
+                            autonomy=False, checkpoint_resuming=not regenerate,
+                            history_events=[{'message_id': 'reply', 'request_id': request}],
+                            regeneration_parent_message_id='reply' if regenerate else None,
+                            retry_of_request_id=None if regenerate else request,
+                        )
+                        self.assertEqual(bool(guard(name, args, name, True)), blocked)
+
     def test_invoke_desktop_icons_arrange_validation_failure(self):
         # Out of bounds move
         bad_moves = [{'icon_id': 'icon_calc_shortcut', 'x': -500, 'y': 100}]
@@ -178,11 +230,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
 
     def test_web_api_manager_lookup(self):
         hub = SimpleNamespace(
-            chat=SimpleNamespace(
-                tools=SimpleNamespace(
-                    windows_interaction_tools=self.interaction_tools
-                )
-            ),
+            chat=SimpleNamespace(windows_interaction=self.interaction_tools),
             store_root=self.temp_dir.name,
             name='peter',
         )

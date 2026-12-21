@@ -1,3 +1,4 @@
+from tests.test_wake_control import write_wake_character
 import hashlib
 import json
 import os
@@ -8,7 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.tools.tools_agent import ALLOW, LAB_ONLY, OWN_WORK, FilesystemTools, _rename_noreplace, permitted_tools
+from veil.tools.tools_agent import FilesystemTools, _rename_noreplace
+from veil.tools.tool_access import permitted_tools
 from veil.core.veil_agent import Budget, Chat, Store, UserError, load_character
 
 
@@ -17,33 +19,13 @@ class LabTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
-        (self.root / 'characters/test').mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona/test.md').write_text('Fictional persona', encoding='utf-8')
-        self.config = self.root / 'characters/test/character.toml'
-        self.config.write_text('''name = "Test"
-provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 50
-[providers.fake]
-model = "fake"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 32768
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-[tools]
+        self.cfg = write_wake_character(self.root, input_tokens=32768, model='fake',
+                                        persona='Fictional persona', config='''[tools]
 enabled = true
 persistent_append_file = "growth-journal.md"
-''', encoding='utf-8')
-        self.cfg = load_character(self.root, 'test')
+''')
+        self.config = self.root / 'characters/test/character.toml'
         self.store = Store(self.root / 'data')
-        self.worker = SimpleNamespace(tools=[SimpleNamespace(
-            name=name, description=name, inputSchema={})
-            for name in (ALLOW | {'move_file'} | LAB_ONLY | OWN_WORK | {'execute_script'})
-            if name != 'preview_lab_page'],
-            call=Mock(return_value='fictional read result'), close=Mock())
         self.no_approval = Mock(side_effect=AssertionError('lab must not ask'))
         self.tools = self.open_tools()
         self.lab = self.tools.lab
@@ -398,7 +380,11 @@ persistent_append_file = "growth-journal.md"
         self.assertIn('write_file', names)
         self.assertNotIn('create_directory', names)
         self.assertNotIn('open_lab_game', names)
-        self.assertFalse(json.loads(reopened.cap_path.read_text(encoding='utf-8'))['lab'])
+        from contextlib import ExitStack
+        from veil.tools.tools_agent import open_tool_services
+        with ExitStack() as stack:
+            open_tool_services(stack, reopened, None, None, None)
+            self.assertFalse(json.loads(reopened.cap_path.read_text(encoding='utf-8'))['lab'])
         self.assertIn('实验室不可用', reopened.startup_notice)
 
     def test_symlink_lab_root_disables_lab(self):
@@ -476,12 +462,17 @@ persistent_append_file = "growth-journal.md"
                                    model_dump=lambda **kw: payload), 100, 20, 0
 
         from veil.life.lab_games import LabGames
+        from contextlib import ExitStack
+        from veil.tools.tools_agent import attach_game_tool, open_tool_services
 
         self.cfg.tools['max_steps'] = 8
         for manager, request in ((self.tools, 'The lab is open; choose what to create.'),
                                  (self.open_tools(), 'Add one line to your existing notes.')):
-            manager.attach_game_manager(LabGames(manager.workspace, 9000))
-            chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=manager,
+            stack = ExitStack()
+            self.addCleanup(stack.close)
+            directory, *_ = open_tool_services(stack, manager, None, None, None)
+            attach_game_tool(directory, LabGames(manager.workspace, 9000))
+            chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=directory, files=manager,
                         approval=self.no_approval, output=lambda text: None)
             self.addCleanup(chat.mcp_services.close)
             self.assertEqual(chat.send(request), 'Saved.')
@@ -492,4 +483,3 @@ persistent_append_file = "growth-journal.md"
         self.assertIn('third', receipts[7])
         self.assertEqual((self.lab / 'research/v1.md').read_bytes(), (original + '\nsecond\nthird').encode())
         self.no_approval.assert_not_called()
-        self.worker.call.assert_not_called()

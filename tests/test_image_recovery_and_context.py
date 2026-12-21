@@ -151,12 +151,13 @@ max_steps = 2
         self.chat.history, self.chat.rounds = self.chat.recent()
 
         # Mock large tool schemas (e.g. 25KB of tools)
-        large_tool = SimpleNamespace(
-            name='heavy_tool', description='x' * 2000,
-            inputSchema={'type': 'object', 'properties': {'field': {'type': 'string', 'description': 'y' * 1000}}}
-        )
-        tools = SimpleNamespace(tools=[large_tool] * 8, description='Large tools', capability_event=None)
-        self.chat.tools = tools
+        from veil.tools.tool_access import ToolBinding, ToolDirectory
+        large_tools = [SimpleNamespace(name=name, description='x' * 2000, inputSchema={
+            'type': 'object', 'properties': {'field': {'type': 'string', 'description': 'y' * 1000}}})
+            for name in ('list_directory', 'read_text_file', 'write_file', 'read_image',
+                         'hold', 'trace', 'memory_read', 'memory_catalog')]
+        self.chat.tools = ToolDirectory([ToolBinding(lambda: large_tools, Mock(), lambda n, a: n)],
+                                        description='Large tools')
 
         # Mock memory with several recalled memories
         self.chat.memory = SimpleNamespace(

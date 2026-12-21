@@ -3,6 +3,7 @@
 import base64
 import json
 import re
+from dataclasses import replace
 import threading
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -488,7 +489,8 @@ class QQBridgeTest(QQFixture):
         from veil.chat.mcp_turn import invoke_mcp
         from veil.tools.tools_agent import FilesystemTools
 
-        files = FilesystemTools(self.root, self.chat.cfg, self.store)
+        cfg = replace(self.chat.cfg, tools={**self.chat.cfg.tools, 'lab': 'lab'})
+        files = FilesystemTools(self.root, cfg, self.store)
         (files.lab / 'fixture.png').write_bytes(PNG)
         self.chat.attachment_reader = files.read_lab_attachment
         actions = [

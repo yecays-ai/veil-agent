@@ -123,6 +123,12 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         self.hub.chat = self.chat
         self.controller = AutonomyController(self.chat, self.hub)
 
+    def _approved_budget(self, activity, prompt=None):
+        item = self.chat.pending_approvals.add(prompt or activity, kind='budget', amount_cny='1',
+                                              target={'activity': activity})
+        self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
+        return item
+
     def test_wake_shortfall_requests_once_then_an_approved_grant_lets_one_wake_run(self):
         self.budget.daily = Decimal('0.002')
         self.controller.run()
@@ -201,9 +207,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         self.budget.daily = self.budget.monthly = Decimal('0.000001')
         for activity in ('chat', 'glance'):
             self.chat.bg = BackgroundContext(glance_steps=4) if activity == 'glance' else None
-            approved = self.chat.pending_approvals.add(activity, kind='budget', amount_cny='1',
-                                                      target={'activity': activity})
-            self.hub.decide_pending({'id': approved['id'], 'decision': 'approved'})
+            approved = self._approved_budget(activity)
             self.chat.user_stop.set()
             self.model.side_effect = RequestNotSent('fixture rejected before sending')
             with self.assertRaises(RequestNotSent):
@@ -230,17 +234,13 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         self.assertEqual(self.chat.pending_approvals.list()['pending'], 0)
 
     def test_stopping_a_wake_does_not_revoke_the_approved_grant(self):
-        item = self.chat.pending_approvals.add('自主活动预算审批', kind='budget', amount_cny='1',
-                                              target={'activity': 'autonomy'})
-        self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
+        self._approved_budget('autonomy', '自主活动预算审批')
         self.assertEqual(self.chat.pending_approvals.take_next_budget_grant(lambda: True, wake_id='wake'), 0)
         self.assertEqual(self.chat.pending_approvals.take_next_budget_grant(lambda: False, wake_id='wake'), 1)
 
     def test_restart_restores_only_unused_model_grant_claims(self):
         for activity, sent in (('chat', False), ('glance', True)):
-            item = self.chat.pending_approvals.add(activity, kind='budget', amount_cny='1',
-                                                   target={'activity': activity})
-            self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
+            item = self._approved_budget(activity)
             claim_id = 'model:previous-process:' + activity
             grant = self.chat.pending_approvals.take_budget_grant(item['id'], activity=activity, wake_id=claim_id)
             self.assertEqual(grant, 1)
@@ -253,9 +253,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         self.assertIsNone(restarted.pending_approvals.next_budget_grant('glance'))
 
     def test_stopping_after_claim_before_dispatch_restores_the_grant(self):
-        item = self.chat.pending_approvals.add('Wake budget', kind='budget', amount_cny='1',
-                                              target={'activity': 'autonomy'})
-        self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
+        item = self._approved_budget('autonomy', 'Wake budget')
 
         def stopped_before_dispatch(*args, **kwargs):
             reservation = self.budget.reserve_amount(self.cfg.id, 'fake-model', Decimal('0.01'), 'test')
@@ -275,9 +273,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         for dispatched in (False, True):
             with self.subTest(dispatched=dispatched):
                 wake_id = now()
-                item = self.chat.pending_approvals.add('Wake grant', kind='budget', amount_cny='1',
-                                                      target={'activity': 'autonomy'})
-                self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
+                item = self._approved_budget('autonomy', 'Wake grant')
                 self.assertEqual(self.chat.pending_approvals.take_next_budget_grant(
                     lambda: False, wake_id=wake_id), 1)
                 with self.budget.autonomous(self.cfg.id, wake_id=wake_id):

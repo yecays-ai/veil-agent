@@ -8,7 +8,7 @@ import uuid
 import threading
 from pathlib import Path
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES
-from veil.chat.chat_search import interrupted_tool_action_context, visible_tool_timeline
+from veil.tools.tool_activity import interrupted_tool_action_context, visible_tool_timeline
 from veil.chat.request_context import (
     InitialRequest, autonomy_message_facts, model_history_messages, user_message_content,
 )
@@ -62,7 +62,8 @@ def history_keep(total, limit):
 
 class Chat:
     def __init__(self, cfg, store, budget, model, memory=None, tools=None, approval=input, output=print,
-                 voice=None, runtime_monitor=None, background_model=None):
+                 voice=None, runtime_monitor=None, background_model=None, *, files=None, memory_tools=None,
+                 windows=None, windows_interaction=None, display_tool=None, notices=None, tool_adapters=None):
         prompts.validate()  # a missing or duplicate instruction entry must fail loudly here
         self.cfg, self.store, self.budget, self.model, self.background_model = cfg, store, budget, model, background_model
         self.budget.cfg = cfg
@@ -72,8 +73,11 @@ class Chat:
         self.path = f'{cfg.id}/chat.jsonl'
         self.session_path = store.root / cfg.id / 'chat-session.json'
         from veil.tools.user_notices import UserNotices
-        self.user_notices = UserNotices(store.root, cfg.id, cfg=cfg)
-        self.user_notices.bind_background_jobs(tools)
+        self.user_notices = notices or UserNotices(store.root, cfg.id, cfg=cfg)
+        self.files, self.memory_tools = files, memory_tools
+        self.windows, self.windows_interaction, self.display_tool = windows, windows_interaction, display_tool
+        if notices is None:
+            self.user_notices.bind_background_jobs(getattr(files, 'host_execution_enabled', None))
         from veil.tools.pending_approvals import PendingApprovals
         self.pending_approvals = PendingApprovals(store.root, cfg.id, cfg=cfg)
         self.pending_approvals.recover_model_grants(budget)
@@ -86,7 +90,7 @@ class Chat:
         self.tool_aliases = validate_tool_aliases(getattr(cfg, 'tool_aliases', None))
         self.active_tool_aliases = {}
         from veil.integrations.mcp_services import MCPServices
-        filesystem_tools = getattr(tools, 'files', tools)
+        filesystem_tools = files
         legacy_web = getattr(cfg, 'web', None) or {}
         files_on = bool(filesystem_tools and getattr(filesystem_tools, 'enabled', False))
         integrations = {'github': files_on and legacy_web.get('github_readonly') is True,
@@ -102,11 +106,10 @@ class Chat:
                                         host_execution_allowed=lambda: getattr(filesystem_tools, 'host_execution_enabled', False) is True)
         if (cfg.tools or {}).get('enabled', True):
             self.mcp_services.start_healing()  # dropped MCP services are retried without anyone clicking
-        for name in ('github', 'xiaohongshu'):
-            if filesystem_tools and (adapter := getattr(filesystem_tools, f'{name}_tools', None)):
-                self.mcp_services.register_adapter(name, adapter)
+        for name, adapter in (tool_adapters or {}).items():
+            self.mcp_services.register_adapter(name, adapter)
         from veil.autonomy.long_tasks import LongTaskStore, PausedTasks
-        from veil.tools.tool_access import HostTurn
+        from veil.tools.host_turn import HostTurn
         self.host_turn, self.paused_tasks = HostTurn(cfg.id), PausedTasks(self.model_router, store, cfg.id)
         self.long_tasks = LongTaskStore(store, cfg.id, host_jobs=hasattr(self.user_notices, 'host_jobs'))
         from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
@@ -593,7 +596,8 @@ class Chat:
                 stamp = min(incoming_times.values(), key=_time)
         stable, changing = self_facts(context.cfg, self.budget, memory_mode(self.memory), self.tools,
                                       self.voice is not None and self.tools is not None)
-        if interrupted_actions := interrupted_tool_action_context(self.store, self.cfg.id, autonomy=autonomy):
+        tool_rows = self.store.read_tail(f'{self.cfg.id}/tools.jsonl', 2000)
+        if interrupted_actions := interrupted_tool_action_context(self.store, self.cfg.id, tool_rows[-500:], autonomy=autonomy):
             changing += '\n' + interrupted_actions
         if not autonomy and (wake_fact := approval_requests.wake_quota_fact(self)):
             changing += '\n' + wake_fact
@@ -624,8 +628,9 @@ class Chat:
                          extra_context=extra_context, media=media, message_id=message_id,
                          persist_user=persist_user, reply_later_batch=reply_later_batch,
                          user_events=user_events, transient_images=transient_images, system_event=system_event,
-                         event_time=event_time, tool_schema=tool_schema, capability_snapshot=capability_snapshot)
-        context.fit(autonomy=autonomy, persist_user=persist_user, reaction_notice=reaction_notice)
+                         event_time=event_time, tool_schema=tool_schema, capability_snapshot=capability_snapshot,
+                         tool_rows=tool_rows)
+        context.fit(autonomy=autonomy, persist_user=persist_user, reaction_notice=reaction_notice, tool_rows=tool_rows[-400:])
         spend_before = long_tasks.turn_spend_marker(self)
         request_id = self.model_router.reserve_for_turn(self, context)
         self.turn.reply_origin = self.turn.reply_origin or request_id
@@ -709,10 +714,8 @@ class Chat:
             self.history = [message for _, message in kept]
         if not autonomy:
             self.user_stop.clear()
-        if self.tools and hasattr(self.tools, 'begin_request'):
-            self.tools.begin_request()
-        if self.tools and hasattr(self.tools, 'set_autonomy'):
-            self.tools.set_autonomy(autonomy)
+        if self.tools:
+            self.tools.begin_request(autonomy)
         return dropped
 
 
@@ -741,20 +744,26 @@ def prepare_chat(root, cfg, store, budget):
         with ExitStack() as stack:
             stack.enter_context(client)
             stack.enter_context(background_client)
-            from veil.tools.tools_agent import FilesystemTools
+            from veil.tools.tools_agent import FilesystemTools, open_tool_services
+            from veil.tools.user_notices import UserNotices
             from veil.integrations.web_tools import WebTools
-            tools = stack.enter_context(FilesystemTools(
-                root, cfg, store, web_factory=lambda path, config: WebTools(path, config, budget=budget)))
-            memory = None
+            files = FilesystemTools(root, cfg, store)
+            notices = UserNotices(store.root, cfg.id, cfg=cfg)
+            notices.bind_background_jobs(files.host_execution_enabled)
+            memory = native = None
             if use_memory:
                 from veil.brain.memory_agent import Memory
                 memory = stack.enter_context(Memory(cfg, store, budget, model,
                                                     runtime_monitor=options.get('runtime_monitor')))
                 memory.attach_recall_judge(background_cfg(cfg), background_model or model, warm=True)
-                from veil.brain.memory_native import NativeMemoryTools, ToolSet
-                tools = ToolSet(tools, NativeMemoryTools(memory, cfg.tools['max_result_bytes'], model=model))
-            chat = Chat(cfg, store, budget, model, memory, tools, voice=voice,
-                        background_model=background_model, **options)
+                from veil.brain.memory_native import NativeMemoryTools
+                native = NativeMemoryTools(memory, cfg.tools['max_result_bytes'], model=model)
+            tools, windows, interaction, display, adapters = open_tool_services(
+                stack, files, native, lambda path, config: WebTools(path, config, budget=budget),
+                lambda: getattr(notices, 'host_jobs', None))
+            chat = Chat(cfg, store, budget, model, memory, tools, voice=voice, background_model=background_model,
+                        files=files, memory_tools=native, windows=windows, windows_interaction=interaction,
+                        display_tool=display, notices=notices, tool_adapters=adapters, **options)
             yield chat
             if memory is not None:
                 for notice in memory.notices():

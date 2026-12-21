@@ -109,7 +109,7 @@ def change_local(services, args, stop, *, folder=None):
             or '__' in sid or sid.endswith('_') or action not in ('install', 'enable', 'disable', 'remove')):
         raise MCPConfigError('Use action, revision and a valid self_ service id.')
     with services.lock:
-        if '_config' in services.errors or services.revision != args['revision']:
+        if services.config_error is not None or services.revision != args['revision']:
             raise MCPConfigError('Invalid or stale configuration. Read mcp_local again.')
         config = services.config
         rows = list(config['services'])

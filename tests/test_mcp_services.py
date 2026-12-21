@@ -69,11 +69,13 @@ class MCPServicesTest(unittest.TestCase):
             'id': 'echo', 'command': command or sys.executable, 'args': [str(FIXTURE)],
             'cwd': None, 'enabled': service_enabled, 'permission': permission}]}
 
-    def await_status(self, expected):
+    def await_status(self, expected, service=None):
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             self.manager.schemas()
-            if self.manager.view()['services'][0]['status'] == expected:
+            rows = self.manager.view()['services']
+            if any(row['status'] == expected for row in
+                   (rows[:1] if service is None else [row for row in rows if row['id'] == service])):
                 return
             time.sleep(0.05)
         self.fail(f'MCP service did not reach {expected}: {self.manager.view()}')
@@ -91,7 +93,7 @@ class MCPServicesTest(unittest.TestCase):
     def inflight_echo(self, config, *, should_stop=None):
         self.manager.save(config)
         self.await_status('connected')
-        worker = self.manager.workers['echo']
+        worker = self.manager._link('echo').worker
         results = []
         thread = threading.Thread(target=lambda: results.append(
             self.manager.invoke('mcp__echo__slow', {}, lambda _: 'y', should_stop=should_stop)))
@@ -177,7 +179,7 @@ class MCPServicesTest(unittest.TestCase):
         config['services'][0]['cwd'] = str(working)
         self.manager.save(config)
         self.await_status('connected')
-        worker = self.manager.workers['echo']
+        worker = self.manager._link('echo').worker
         original_is_dir = Path.is_dir
         with patch.object(Path, 'is_dir', lambda path: False if path == working else original_is_dir(path)):
             self.assertEqual(self.manager.schemas(), [])
@@ -294,7 +296,7 @@ class MCPServicesTest(unittest.TestCase):
         manager.save(enabled)
         old_pid, original = identify(manager)
         self.assertEqual(original, env['nowhere']['VEIL_TEST_WORKER'])
-        old_worker = manager.workers['nowhere']
+        old_worker = manager._link('nowhere').worker
         manager.managed_env['nowhere']['VEIL_TEST_WORKER'] = 'updated'
         manager.save(enabled)
         self.assertFalse(old_worker.thread.is_alive())
@@ -403,25 +405,37 @@ class MCPServicesTest(unittest.TestCase):
 
     def test_late_call_receipt_belongs_to_old_connection(self):
         cfg = self.config(permission='direct')
+        echo = cfg['services'][0]
+        other = {**echo, 'id': 'other'}
+        cfg['services'].append(other)
         def call(args):
             return self.manager.invoke('mcp__echo__echo', args, None)
         for fail_old in (True, False):
             self.manager.save(cfg)
             self.await_status('connected')
-            old = self.manager.workers['echo']
+            self.await_status('connected', 'other')
+            untouched = self.manager._link('other').worker
+            old = self.manager._link('echo').worker
             real_call = old.call
             def delayed(*args, **kwargs):
                 value = real_call(*args, **kwargs)
-                self.manager.save(self.config(service_enabled=False))
-                self.manager.save(cfg)
+                revision = self.manager.revision
+                self.manager.save({**cfg, 'services': [{**echo, 'enabled': False}, other]},
+                                  expected_revision=revision)
+                with self.assertRaises(MCPConflict):
+                    self.manager.save(cfg, expected_revision=revision)
+                self.manager.save(cfg, expected_revision=self.manager.revision)
                 self.await_status('connected')
+                self.assertIs(self.manager._link('other').worker, untouched)
+                self.assertEqual(self.manager.invoke('mcp__other__echo', {'text': 'same connection'}, None)[0],
+                                 'same connection')
                 if fail_old:
                     raise mcp_services.MCPCallUncertain('late receipt')
                 self.assertEqual(call({})[1], '出错')
                 return value
             with patch.object(old, 'call', delayed):
                 self.assertEqual(call({'text': 'old'})[1], '结果未知' if fail_old else '成功')
-            self.assertEqual('echo' in self.manager.errors, not fail_old)
+            self.assertEqual(bool(self.manager.view()['services'][0]['error']), not fail_old)
             self.assertEqual(call({'text': 'new'})[:2], ('new', '成功'))
 
     def test_queued_call_fails_when_worker_times_out(self):
@@ -434,7 +448,7 @@ class MCPServicesTest(unittest.TestCase):
 
             slow = threading.Thread(target=call, args=('slow', {}))
             slow.start()
-            self.await_active_reply(self.manager.workers['echo'])
+            self.await_active_reply(self.manager._link('echo').worker)
             queued = threading.Thread(target=call, args=('echo', {'text': 'queued'}))
             queued.start()
             slow.join(timeout=3)
@@ -492,20 +506,20 @@ class MCPSelfHealTest(unittest.TestCase):
         self.assertIn('自动重试', refused[0])
         self.assertIn('mcp_status', refused[0])
         # Nothing changes until the schedule is due, then the program retries on its own.
-        self.manager.heal[('echo')]['next_at'] = 0
+        self.manager._link('echo').next_retry = 0
         self.gate.write_text('open')
         self.wait_for(lambda: self.status() == 'connected', 'self-heal')
         self.assertIn('reconnected by itself', self.manager.problem_note())
-        self.assertNotIn('echo', self.manager.heal)
+        self.assertIsNone(self.manager._link('echo').next_retry)
 
     def test_retry_schedule_backs_off(self):
         self.wait_for(lambda: self.status() == 'error', 'fail')
-        before = self.manager.heal['echo']['attempts']
-        self.manager.heal['echo']['next_at'] = 0
+        before = self.manager._link('echo').attempts
+        self.manager._link('echo').next_retry = 0
         self.assertEqual(self.manager.heal_due(), ['echo'])
-        entry = self.manager.heal['echo']
-        self.assertEqual(entry['attempts'], before + 1)
-        self.assertGreater(entry['next_at'], time.monotonic())
+        entry = self.manager._link('echo')
+        self.assertEqual(entry.attempts, before + 1)
+        self.assertGreater(entry.next_retry, time.monotonic())
         self.assertEqual(self.manager.heal_due(), [])  # not due again yet
 
     def test_status_tool_lists_and_reconnects_now(self):
@@ -537,7 +551,7 @@ class MCPSelfHealTest(unittest.TestCase):
         with patch.object(mcp_services, 'HEAL_POLL', 0.05), patch.object(mcp_services, 'HEAL_DELAYS', (0.1,)):
             self.manager.start_healing()
             deadline = time.monotonic() + 20
-            while time.monotonic() < deadline and self.manager.heal.get('echo') is None:
+            while time.monotonic() < deadline and self.manager._link('echo').next_retry is None:
                 time.sleep(0.05)
             self.gate.write_text('open')
             while time.monotonic() < deadline and self.status() != 'connected':
@@ -585,7 +599,7 @@ class GardenCaptureTests(unittest.TestCase):
                 'id': 'galatea_garden', 'command': 'fake', 'args': [], 'cwd': None,
                 'enabled': True, 'permission': 'direct',
             }]}
-            manager.workers['galatea_garden'] = worker
+            manager._link('galatea_garden').worker = worker
             with patch.object(manager, '_worker', return_value=worker):
                 schemas = manager.schemas()
                 with patch('veil.integrations.mcp_services.normalize_schema', side_effect=AssertionError):
@@ -621,21 +635,43 @@ class GardenCaptureTests(unittest.TestCase):
     def test_error_timestamp_recorded_and_cleared_on_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             manager = MCPServices(Path(tmp) / 'mcp.json')
-            manager._record_error('garden', 'bridge down')
-            first_time = manager.error_times.get('garden')
+            manager._link('garden').report('bridge down')
+            first_time = manager._link('garden').error_at
             self.assertTrue(first_time)
             # Re-recording the identical error must preserve the original occurrence timestamp.
-            manager._record_error('garden', 'bridge down')
-            self.assertEqual(manager.error_times.get('garden'), first_time)
+            manager._link('garden').report('bridge down')
+            self.assertEqual(manager._link('garden').error_at, first_time)
             manager.config = {'enabled': True, 'services': [{
                 'id': 'garden', 'command': 'fake', 'args': [], 'cwd': None,
                 'enabled': True, 'permission': 'direct',
             }]}
-            manager.failed.add('garden')
             row = manager.view()['services'][0]
             self.assertEqual(row['error_at'], first_time)
-            manager._clear_error('garden')
-            self.assertNotIn('garden', manager.error_times)
+            manager._link('garden').report()
+            self.assertIsNone(manager.view()['services'][0]['error_at'])
+
+    def test_malformed_private_qq_config_reports_off_without_exposing_content(self):
+        from types import SimpleNamespace
+        from veil.integrations.qq_adapter import bind_qq
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            role = root / 'test'
+            role.mkdir()
+            (role / 'qq-account.json').write_text('not valid JSON: secret fixture', encoding='utf-8')
+            manager = MCPServices(role / 'mcp-services.json')
+            self.addCleanup(manager.close)
+            manager.save({'enabled': True, 'services': [{'id': 'custom_qq', 'adapter': 'qq',
+                       'builtin': True, 'enabled': True}]})
+            chat = SimpleNamespace(store=SimpleNamespace(root=root), cfg=SimpleNamespace(id='test', tools={}),
+                                   mcp_services=manager)
+            bind_qq(SimpleNamespace(chat=chat), chat)
+            row = manager.view()['services'][0]
+            self.assertEqual(row['id'], 'custom_qq')
+            self.assertEqual(row['status'], 'off')
+            self.assertIn('Invalid private QQ account configuration', row['error'])
+            self.assertNotIn('secret fixture', row['error'])
+            self.assertEqual(manager.schemas(), [])
 
     def test_migrating_active_web_integration_preserves_global_off(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -715,9 +751,7 @@ class GardenCaptureTests(unittest.TestCase):
             with patch.object(manager, '_start_worker', return_value=bad_worker):
                 with self.assertRaises(MCPConfigError):
                     manager.activate_local(config, row, manager.revision, threading.Event())
-            self.assertNotIn('badtool', manager.workers)
-            self.assertNotIn('badtool', manager.errors)
-            self.assertNotIn('badtool', manager.failed)
+            self.assertIsNone(manager._link('badtool').worker)
             self.assertIsNone(manager.view()['error'])
 
             with self.assertRaises(MCPConflict):
@@ -760,7 +794,7 @@ class GardenCaptureTests(unittest.TestCase):
                 def stop(self):
                     self.closing.set()
 
-            manager.workers['oldsvc'] = BlockingWorker()
+            manager._link('oldsvc').worker = BlockingWorker()
             new_row = {'id': 'newsvc', 'command': 'python', 'args': [], 'cwd': None,
                        'enabled': True, 'permission': 'ask'}
             new_worker = SimpleNamespace(
@@ -768,7 +802,7 @@ class GardenCaptureTests(unittest.TestCase):
                 environment=None,
                 tool_limit_hit=False,
                 observer_url=None,
-                ready=SimpleNamespace(done=lambda: True, exception=lambda: None),
+                ready=SimpleNamespace(done=lambda: True, result=lambda: None),
                 closing=threading.Event(),
                 thread=SimpleNamespace(is_alive=lambda: True),
                 tools=[SimpleNamespace(name='ping', description='ping', inputSchema={'type': 'object'})],
@@ -814,11 +848,11 @@ class GardenCaptureTests(unittest.TestCase):
                 retired=False,
                 environment=None,
                 closing=SimpleNamespace(is_set=lambda: False),
-                ready=SimpleNamespace(done=lambda: True, exception=lambda: None),
+                ready=SimpleNamespace(done=lambda: True, result=lambda: None),
                 thread=SimpleNamespace(is_alive=lambda: True),
                 stop=lambda: stopped.append(True),
             )
-            manager.workers['cwdsvc'] = old
+            manager._link('cwdsvc').worker = old
             self.assertIsNone(manager._worker(row))
             self.assertTrue(old.retired)
             self.assertEqual(stopped, [True])

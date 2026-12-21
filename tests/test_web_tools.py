@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 
 from veil.integrations import web_tools
 
-from veil.tools.tools_agent import FilesystemTools
+from contextlib import ExitStack
+from veil.tools.tools_agent import FilesystemTools, open_tool_services
 from veil.core.veil_agent import Store
 from veil.integrations.web_tools import WebTools, public_http_url
 
@@ -332,12 +333,13 @@ class FilesystemWebToolIntegrationTests(unittest.TestCase):
             cfg = SimpleNamespace(id='test', tools={'enabled': True,
                 'folder': 'data/test/workspace', 'max_steps': 6, 'max_result_bytes': 8192,
                 'lab': False}, memory={'enabled': False})
-            manager = FilesystemTools(root, cfg, store, web_factory=lambda *_: web)
-            self.assertIn('web_search', [tool.name for tool in manager.tools])
-            self.assertIn('web_fetch', [tool.name for tool in manager.tools])
-            self.assertEqual(manager.invoke('web_search', {'query': 'fixture'})[0], 'result')
-            manager.preview_summary('web_fetch', {'url': 'https://example.com/'})
-            manager.__exit__(None, None, None)
+            files = FilesystemTools(root, cfg, store)
+            with ExitStack() as stack:
+                manager, *_ = open_tool_services(stack, files, None, lambda *_: web, None)
+                self.assertIn('web_search', [tool.name for tool in manager.tools])
+                self.assertIn('web_fetch', [tool.name for tool in manager.tools])
+                self.assertEqual(manager.invoke('web_search', {'query': 'fixture'})[0], 'result')
+                manager.preview_summary('web_fetch', {'url': 'https://example.com/'})
             web.close.assert_called_once_with()
 
 

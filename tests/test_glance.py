@@ -16,7 +16,7 @@ def controller(results, root):
     windows.invoke.side_effect = results
     chat = SimpleNamespace(cfg=SimpleNamespace(id='peter', glance={'enabled': True}),
                            store=SimpleNamespace(root=Path(root)), budget=Budget(Store(Path(root))),
-                           tools=SimpleNamespace(files=SimpleNamespace(windows_tools=windows)))
+                           windows=windows)
     hub = SimpleNamespace(activity=ActivityState(Path(root) / 'resident-state.json'))
     return GlanceController(chat, hub, clock=object())
 
@@ -66,7 +66,7 @@ class GlanceObservationTests(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(metadata['title'], 'Library')
         self.assertIn('Steam', observed)
-        self.assertEqual(glance.chat.tools.files.windows_tools.invoke.call_args_list, [
+        self.assertEqual(glance.chat.windows.invoke.call_args_list, [
             call('windows_foreground', {}),
             call('windows_observe', {'window_id': 'w1', 'visual_fallback': 'force'}, should_stop=glance.should_yield),
         ])
@@ -76,7 +76,7 @@ class GlanceObservationTests(unittest.TestCase):
             windows = SimpleNamespace(invoke=Mock(return_value=('ok', '成功', 'x')))
             chat = SimpleNamespace(cfg=SimpleNamespace(id='peter', glance={'enabled': True}),
                                    store=SimpleNamespace(root=Path(root)), budget=Budget(Store(Path(root))),
-                                   tools=SimpleNamespace(files=SimpleNamespace(windows_tools=windows)))
+                                   windows=windows)
             hub = SimpleNamespace(activity=ActivityState(Path(root) / 'resident-state.json'),
                                   stopping=False, stopped=False,
                                   autonomy_interrupted=SimpleNamespace(is_set=lambda: False))

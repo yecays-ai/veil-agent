@@ -13,19 +13,21 @@ from uuid import uuid4
 
 from veil import prompts
 from veil.autonomy.long_tasks import HOST_RECEIPT_STATUS_TOOL
-from veil.chat.chat_search import record_tool_activity
+from veil.tools.tool_facts import record_tool_activity, replay_receipt, requires_replay_guard, tool_fact_rows
 from veil.chat.request_context import copy_reasoning, first_exchange_end, model_tool_result, reasoning_field_for
 from veil.core.agent_types import RequestNotSent, SubagentResult, UserError, identity_names, now
-from veil.core.facts import request_byte_size
+from veil.core.facts import request_byte_size, stable_hash
 from veil.core.model_routing import settle_model_call
 from veil.paths import atomic_write_bytes
 from veil.tools.host_execution import truncate_utf8_middle
 from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path
 from veil.tools.host_jobs import JobRecords
-from veil.tools.tool_access import (
+from veil.tools.host_turn import (
     current_execution_task, current_host_work, execution_task, host_work_scope,
-    is_live_job_poll, subagent_scope, tools_with,
+    subagent_scope,
 )
+from veil.tools.job_control import is_live_job_poll
+from veil.tools.tool_access import tools_with
 from veil.windows.windows_observer import observation_image_message
 
 ACTIVE = ('running', 'stopping')
@@ -34,11 +36,8 @@ MAX_TASK_CHARS, MAX_LABEL_CHARS, MAX_CONCURRENT_SUBAGENTS = 4000, 60, 6
 MAX_RESULT_CHARS, MAX_TOOL_RESULT_BYTES, MAX_RECENT_TOOLS, MODEL_REQUEST_TIMEOUT = 16000, 12000, 12, 180
 LOG = logging.getLogger(__name__)
 
-SUBAGENT_READONLY_NAMES = (
-    tools_with('d') - {'breath_search', 'memory_catalog', 'memory_history', 'memory_read', 'search_chat_history'}
-) | {'browser', 'lab_file_digest'}
-SUBAGENT_FULL_TOOL_NAMES = SUBAGENT_READONLY_NAMES | HOST_FILE_TOOL_NAMES | {
-    'run_command', 'move_lab_file', 'web_search', 'web_fetch', 'web_research'}
+SUBAGENT_READONLY_NAMES = tools_with('d')
+SUBAGENT_FULL_TOOL_NAMES = SUBAGENT_READONLY_NAMES | tools_with('f')
 SUBAGENT_EXCLUDED_MCP = frozenset({
     'mcp__printer__preview_note', 'mcp__printer__preview_image', 'mcp__printer__read_print', 'mcp__printer__submit_print'})
 
@@ -73,7 +72,7 @@ def _refuse_approval(_prompt=''):
 
 
 def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jobs):
-    from veil.tools.tools_agent import permitted_tools
+    from veil.tools.tool_access import permitted_tools
     allow_host = bool(host_access and mode != 'readonly')
     allowed = SUBAGENT_READONLY_NAMES if mode == 'readonly' else SUBAGENT_FULL_TOOL_NAMES
     schemas = [s for s in permitted_tools(tools.tools if tools else [], host_execution=allow_host) if s['function']['name'] in allowed]
@@ -355,6 +354,32 @@ class Subagents(JobRecords):
                         args['path'] = from_cwd('.')
                 except ValueError:
                     return 'Path escapes the workspace.', '被拒绝', name, [], False
+        mcp = deps['mcp_services']
+        if name == 'long_task_status':
+            side_effect = self.host_jobs is not None and args.get('action') == 'stop'
+        elif name.startswith('mcp__'):
+            side_effect = mcp is not None and not mcp.subagent_readable(name)
+        else:
+            side_effect = deps['tools'] is not None and requires_replay_guard(name, args, None)
+
+        store, arguments_hash = deps['store'], stable_hash(args)
+
+        def record(state, summary, detail=None):
+            record_tool_activity(
+                store, self.role, sub_id, name, str(summary)[:180], state, canonical_name=name,
+                call_id=f'{sub_id}:{step}:{index}', detail=detail, stamp=now(),
+                metadata={'execution_task_id': data['execution_task_id'], 'subagent_id': sub_id,
+                          'category': 'delegate', 'side_effect': side_effect, 'arguments_hash': arguments_hash})
+
+        if side_effect:
+            rows = (row for row in store.read_incremental(f'{self.role}/tools.jsonl')
+                    if isinstance(row, dict) and row.get('request_id') == sub_id)
+            # An explicit rerun of a shell command can be intentional (e.g. retest after editing).
+            if replay_receipt(tool_fact_rows(rows), (name,), arguments_hash, recovering=name != 'run_command'):
+                result = 'The earlier side effect completed or is unconfirmed; check its receipt and do not replay.'
+                record('被拒绝', name, result)
+                return result, '被拒绝', name, [], False
+            record('进行中', name)
         try:
             if name == 'long_task_status':
                 result, state, summary = (('Host jobs are unavailable.', '被拒绝', name) if self.host_jobs is None
@@ -366,16 +391,13 @@ class Subagents(JobRecords):
                 result, state, summary = 'Tools are unavailable.', '被拒绝', name
             else:
                 kwargs = {'should_stop': stopped}
-                if getattr(deps['tools'], 'host_execution_enabled', False) is True:
+                if host_access:
                     kwargs['owner_host_turn'] = host_access
                 result, state, summary = deps['tools'].invoke(name, args, _refuse_approval, **kwargs)
         except Exception as exc:
-            result, state, summary = f'Tool error ({type(exc).__name__}).', '出错', name
-        record_tool_activity(
-            deps['store'], self.role, sub_id, name, str(summary)[:180], state, canonical_name=name,
-            retry_of_request_id=None, regeneration_parent=None, autonomy_run_id=None, autonomous=False,
-            call_id=f'{sub_id}:{step}:{index}', detail=str(result)[:400], stamp=now(),
-            metadata={'execution_task_id': data['execution_task_id'], 'subagent_id': sub_id, 'category': 'delegate'})
+            state = '结果未知' if side_effect else '出错'
+            result, summary = f'Tool error ({type(exc).__name__}).', name
+        record(state, summary, str(result)[:400])
         image = observation_image_message(result, identity_names(deps['step_cfg'])) if state == '成功' else None
         return (truncate_utf8_middle(model_tool_result(name, str(result), state), MAX_TOOL_RESULT_BYTES),
                 state, summary, [image] if image else [], is_live_job_poll(name, args, result))

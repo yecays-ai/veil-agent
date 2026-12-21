@@ -399,7 +399,7 @@ def memory_review_action(hub, body=None):
 
 def post_maintenance_action(hub, path, body):
     """Handle a user handoff or evidence entry after normal loopback request authorization."""
-    from veil.chat.chat_search import verify_autonomous_action
+    from veil.tools.tool_facts import verify_autonomous_action
 
     chat = hub.chat
     notices = getattr(chat, 'user_notices', None)
@@ -415,7 +415,8 @@ def post_maintenance_action(hub, path, body):
             monitor = getattr(chat, 'runtime_monitor', None)
             item = verify_autonomous_action(chat.store, chat.cfg.id, *arguments, body.get('evidence'),
                                             active_run=chat.bg.run_id if getattr(chat, 'bg', None) else None,
-                                            allow_foreground=not hub.busy)
+                                            allow_foreground=not hub.busy,
+                                            active_subagents=getattr(getattr(notices, 'subagents', None), 'active', ()))
             if item and monitor is not None:
                 monitor.verify_tool_receipt(f'receipt:{arguments[0]}:{arguments[1]}')
     except UserError as exc:

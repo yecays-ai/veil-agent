@@ -95,7 +95,7 @@ class PinnedTests(Base):
         self.assertEqual(state, '成功')
 
     def test_pinned_is_not_available_during_autonomous_activity(self):
-        self.tools.set_autonomy(True)
+        self.tools.begin_request(True)
         result, state, _ = self.tools.invoke('hold', {'title': 'P', 'content': 'p', 'pinned': True,
                                                       'why_remembered': 'x'})
         self.assertEqual(state, '被拒绝')
@@ -112,7 +112,7 @@ class PinnedTests(Base):
 
     def test_trace_cannot_pin_during_autonomous_activity(self):
         self.write('plain')
-        self.tools.set_autonomy(True)
+        self.tools.begin_request(True)
         result, state, _ = self.tools.invoke('trace', {'bucket_id': 'plain', 'pinned': 1})
         self.assertEqual(state, '被拒绝')
         self.assertIn('autonomous', result)

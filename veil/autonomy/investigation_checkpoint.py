@@ -5,12 +5,10 @@ import json
 from pathlib import Path
 import uuid
 
-from veil.core.agent_types import UserError, now, timeline_time
-from veil.core.facts import UNCONFIRMED_STATES, stable_hash, tool_arguments_hash
+from veil.core.agent_types import UserError, now
+from veil.core.facts import UNCONFIRMED_STATES
 from veil.paths import atomic_write_bytes
-from veil.autonomy.long_tasks import LongTaskStore
-from veil.chat.stickers import sticker_write_requested
-from veil.tools.tool_access import replay_has_side_effect
+from veil.tools.tool_facts import action_replay_guard, requires_replay_guard, verified_not_executed
 
 
 MAX_EVIDENCE = 16
@@ -91,115 +89,29 @@ class InvestigationCheckpoint:
     def tool_replay_guard(self, *, autonomy, checkpoint_resuming, history_events,
                           regeneration_parent_message_id, retry_of_request_id, task_id=None,
                           current_rows=(), model_switched=None):
-        """Check tool receipts across retries and regenerations before repeating an action."""
-        regeneration_checkpoint = None
-        prior_actions = {}
+        parent = None
         if not autonomy and regeneration_parent_message_id:
             parent = next((row for row in history_events
                            if row.get('message_id') == regeneration_parent_message_id), None)
-            recorded = self.read()
-            if parent and recorded and recorded.get('request_id') == parent.get('request_id'):
-                regeneration_checkpoint = recorded
-            if parent:
-                for row in self.store.read(f'{self.character_id}/tools.jsonl'):
-                    if (row.get('request_id') == parent.get('request_id')
-                            or row.get('regeneration_parent_message_id') == regeneration_parent_message_id):
-                        if row.get('call_id'):
-                            prior_actions.setdefault((row.get('request_id'), row['call_id']), {}).update(row)
+        parent_request = parent.get('request_id') if parent else None
+        recorded = self.read() if parent else None
+        if recorded and recorded.get('request_id') != parent_request:
+            recorded = None
+        receipt_guard = action_replay_guard(
+            self.store, self.character_id, self.long_tasks, autonomy=autonomy, task_id=task_id,
+            prior_request_id=retry_of_request_id, parent_request_id=parent_request,
+            parent_message_id=regeneration_parent_message_id if parent else None,
+            current_rows=current_rows, model_switched=model_switched)
 
-        # Request Reply belongs to the current failed message even if the role's single
-        # investigation checkpoint still belongs to an unrelated older task.
-        if not autonomy and retry_of_request_id:
-            for row in self.store.read(f'{self.character_id}/tools.jsonl'):
-                if (row.get('call_id') and retry_of_request_id in
-                        (row.get('request_id'), row.get('retry_of_request_id'))):
-                    prior_actions.setdefault((row.get('request_id'), row['call_id']), {}).update(row)
-
-        autonomous_receipts = None
-        previous = self.store.read_tail(f'{self.character_id}/autonomy.jsonl', 1) if autonomy else []
-        # A partial wake can contain completed writes. Keep their receipts protected;
-        # the read-only classification below allows harmless lookups to repeat.
-        interrupted_wake = (previous[0].get('started_at') if previous and
-                            previous[0].get('result') in ('部分完成', '被打断', '失败') else None)
-        previous_finished = timeline_time(previous[0].get('finished_at')) if previous else float('-inf')
-
-        def replay_guard(name, arguments, canonical_name, side_effect, target=None):
-            nonlocal autonomous_receipts
-            if canonical_name == 'stickers':
-                # Listing or viewing can always be repeated, even if an old checkpoint mislabeled it.
-                side_effect = sticker_write_requested(arguments)
-                if not side_effect:
-                    return None
-            side_effect = replay_has_side_effect(canonical_name, side_effect)
-            if not side_effect:
+        def continuation(name, arguments, canonical_name, side_effect, target=None):
+            if not requires_replay_guard(canonical_name, arguments, side_effect):
                 return None
-            if self.long_tasks and target:
-                from veil.tools.host_files import host_file_operation
-                try:
-                    legacy_name, _ = host_file_operation(canonical_name, arguments)
-                except ValueError:
-                    legacy_name = canonical_name
-                legacy = self.long_tasks.legacy_replay_refusal(legacy_name, target)
-                if legacy:
-                    return legacy
-            if autonomy:
-                from veil.chat.chat_search import (
-                    autonomous_action_receipts, safe_tool_activity_detail, side_effect_receipts,
-                )
-
-                if autonomous_receipts is None:
-                    autonomous_receipts = list(autonomous_action_receipts(self.store, self.character_id))
-                arguments_hash = tool_arguments_hash(json.dumps(arguments))
-                target_hash = stable_hash(LongTaskStore._normalized_target(target)) if target else None
-                current = list(side_effect_receipts(current_rows))
-                active_requests = {row.get('request_id') for row, _ in current}
-                for row, uncertain in reversed(autonomous_receipts + current):
-                    if (row.get('canonical_name') or row.get('tool')) not in (canonical_name, name):
-                        continue
-                    same_args = row.get('arguments_hash') == arguments_hash
-                    same_target = target_hash and row.get('target_hash') == target_hash
-                    in_task = task_id and row.get('task_id') == task_id
-                    # A fresh wake can poll for new Garden notifications after a confirmed poll.
-                    # Calls with unknown outcomes and retries within a request are still guarded.
-                    from_interruption = (interrupted_wake and row.get('autonomy_run_id') == interrupted_wake
-                                         and canonical_name != 'mcp__galatea_garden__list_notifications')
-                    in_request = row.get('request_id') in active_requests
-                    verified_for_recovery = (row.get('verified_by') in ('user', 'readback')
-                                             and timeline_time(row.get('time')) > previous_finished)
-                    if ((uncertain and (in_request or in_task or not row.get('task_id')) and (same_args or same_target)) or
-                            (same_args and not uncertain and (in_task or from_interruption or in_request
-                                                              or verified_for_recovery))):
-                        evidence = safe_tool_activity_detail(row.get('tool_target') or row.get('path') or name)
-                        return f'An earlier autonomous operation on {evidence} was completed or is unverified. Check its receipt; do not replay.'
-            if not autonomy and side_effect and current_rows:
-                arguments_hash = tool_arguments_hash(json.dumps(arguments))
-                switched = bool(model_switched()) if callable(model_switched) else bool(model_switched)
-                blocked_states = ('进行中', *UNCONFIRMED_STATES)
-                if switched:
-                    blocked_states += ('成功', '已停止', '部分完成')
-                latest = {}
-                for idx, row in enumerate(current_rows):
-                    latest[row.get('call_id') or f'_row_{idx}'] = row
-                for row in reversed(list(latest.values())):
-                    if ((row.get('canonical_name') or row.get('tool')) in (canonical_name, name)
-                            and row.get('arguments_hash') == arguments_hash
-                            and row.get('state') in blocked_states):
-                        return ('This side effect already completed or has an unconfirmed outcome in this '
-                                'turn; verify or reuse the recorded receipt instead of replaying it.')
-            if side_effect and prior_actions:
-                arguments_hash = tool_arguments_hash(json.dumps(arguments))
-                for row in prior_actions.values():
-                    if ((row.get('canonical_name') or row.get('tool')) in (canonical_name, name)
-                            and row.get('arguments_hash') == arguments_hash
-                            and row.get('state') in ('成功', '进行中', *UNCONFIRMED_STATES, '已停止', '部分完成')):
-                        return ('This side effect was already completed or has an unconfirmed outcome in an '
-                                'earlier attempt; check the recorded result before doing anything else. '
-                                + str(row.get('detail') or row.get('path') or '')[:600])
-            if not autonomy:
-                return self.resume_guard(name, arguments, recorded=regeneration_checkpoint,
-                                         unknown_only=not (checkpoint_resuming or regeneration_checkpoint))
-            return None
-        return replay_guard
+            guarded = receipt_guard(name, arguments, canonical_name, target)
+            if guarded or autonomy:
+                return guarded
+            return self.resume_guard(name, arguments, recorded=recorded,
+                                     unknown_only=not (checkpoint_resuming or recorded))
+        return continuation
 
     def resume_guard(self, name, arguments, recorded=None, *, unknown_only=False):
         """Keep a continuation from silently replaying known work."""
@@ -212,29 +124,14 @@ class InvestigationCheckpoint:
             return None
         protected = ('结果未确认', '部分完成') if unknown_only else ('成功', '被拒绝', '已停止', '结果未确认', '部分完成')
         if not item.get('read_only') and item.get('state') in protected:
-            if item.get('state') == '结果未确认' and self._verified_not_executed(task, item, arguments):
-                other_unknown = (row for row in task['evidence'] if row is not item and row.get('call') == call
-                                 and not row['read_only'] and row['state'] == '结果未确认')
-                if all(self._verified_not_executed(task, row, arguments) for row in other_unknown):
+            if item['state'] == '结果未确认':
+                unknown = (row for row in task['evidence'] if row['call'] == call
+                           and not row['read_only'] and row['state'] == '结果未确认')
+                if all(verified_not_executed(self.store, self.character_id, task['request_id'], row, arguments)
+                       for row in unknown):
                     return None
             return 'This side effect was already completed, rejected, stopped, or has an unknown outcome; do not replay it automatically.'
         return None
-
-    def _verified_not_executed(self, task, item, arguments):
-        from veil.chat.chat_search import tool_fact_rows
-
-        request_id = item.get('request_id') or task['request_id']
-        call_id = item.get('call_id')
-        arguments_hash = tool_arguments_hash(json.dumps(arguments))
-        rows = (row for row in self.store.read_incremental(f'{self.character_id}/tools.jsonl')
-                if isinstance(row, dict) and row.get('request_id') == request_id and row.get('call_id')
-                and row.get('tool') == item['tool']
-                and (call_id is None or row['call_id'] == call_id))
-        matches = [row for row, orphaned in tool_fact_rows(rows)
-                   if not orphaned and row.get('arguments_hash') == arguments_hash]
-        # Old checkpoints had only the request and arguments; never guess among repeated calls.
-        return (len(matches) == 1 and matches[0].get('verified_by') == 'user'
-                and matches[0]['state'] == '已核实未执行')
 
     def record(self, goal, request_id, name, arguments, state, summary, result, resuming=False,
                side_effect=None, canonical_name=None, *, call_id=None):
@@ -256,12 +153,9 @@ class InvestigationCheckpoint:
                         'status': 'active', 'reason': '', 'evidence': [], 'updated_at': now()}
                 if isinstance(previous_work, dict):
                     task['work'] = previous_work
-            from veil.chat.chat_search import safe_tool_activity_detail
+            from veil.tools.tool_facts import safe_tool_activity_detail
             if side_effect is None:
-                side_effect = replay_has_side_effect(canonical, sticker_write_requested(arguments)
-                                                     if canonical == 'stickers' else None)
-                if canonical.startswith('mcp__'):
-                    side_effect = True
+                side_effect = requires_replay_guard(canonical, arguments, None)
             if state in UNCONFIRMED_STATES:
                 state = '结果未确认'
             item = {'time': now(), 'tool': name, 'call': _signature(name, arguments),
@@ -278,26 +172,24 @@ class InvestigationCheckpoint:
             task['updated_at'] = now()
             self._save(task)
 
-    def interrupt(self, reason, request_id=None, resuming=False):
-        if reason not in INTERRUPTED:
-            return
+    def _finish(self, status, request_id, resuming, reason=None):
         with self.store.mutex:
             task = self._read()
-            if task and ((task['status'] == 'active' and
-                          (request_id is None or task['request_id'] == request_id or resuming)) or
-                         (task['status'] == 'interrupted' and resuming)):
-                task['status'], task['reason'], task['updated_at'] = 'interrupted', reason, now()
-                self._save(task)
+            if not task or task['status'] == 'completed':
+                return
+            if not resuming and (task['status'] != 'active' or request_id not in (None, task['request_id'])):
+                return
+            task.update(status=status, updated_at=now())
+            if reason is not None:
+                task['reason'] = reason
+            self._save(task)
+
+    def interrupt(self, reason, request_id=None, resuming=False):
+        if reason in INTERRUPTED:
+            self._finish('interrupted', request_id, resuming, reason)
 
     def complete(self, request_id=None, resuming=False):
-        with self.store.mutex:
-            task = self._read()
-            owns_active = (task and task['status'] == 'active' and
-                           (request_id is None or task['request_id'] == request_id or resuming))
-            owns_resumed = task and task['status'] == 'interrupted' and resuming
-            if owns_active or owns_resumed:
-                task['status'], task['updated_at'] = 'completed', now()
-                self._save(task)
+        self._finish('completed', request_id, resuming)
 
     @staticmethod
     def _work_row(item):
@@ -347,8 +239,8 @@ class InvestigationCheckpoint:
         except UserError:
             long_task = None
         active_task = (long_task if long_task and long_task.get('status') != 'completed' else None)
-        completed_signal = bool(long_task and long_task.get('status') == 'completed')
-        completed_task_id = str((long_task or {}).get('task_id') or '') if completed_signal else ''
+        completed_id = (str(long_task.get('task_id') or '')
+                        if long_task and not active_task else '')
 
         with self.store.mutex:
             stored = self._read()
@@ -356,63 +248,38 @@ class InvestigationCheckpoint:
                 return None
             confirmed, unconfirmed, failed = self._work_evidence(stored)
             current = stored.get('work') if isinstance(stored.get('work'), dict) else None
-            if not (confirmed or unconfirmed or failed):
-                if not completed_signal or not current:
-                    return current
-                if not completed_task_id or str(current.get('long_task_id') or '') != completed_task_id:
-                    return current
-                current['status'], current['closed_at'], current['updated_at'] = 'closed', now(), now()
-                stored['work'] = current
-                self._save(stored)
-                return current
-
-            goal, source = '', ''
+            goal, source = stored['goal'].strip(), 'request' if stored['goal'].strip() else ''
             if active_task and str(active_task.get('title') or '').strip():
                 goal, source = str(active_task['title']).strip(), 'long_task'
-            elif stored['goal'].strip():
-                goal, source = stored['goal'].strip(), 'request'
             goal = ' '.join(goal.split())[:MAX_WORK_GOAL_CHARS]
-            next_step = (' '.join(str(active_task.get('next_step') or '').split())[:200]
-                         if active_task else '')
-            long_task_id = str((active_task or {}).get('task_id') or '')
-
-            if current and current.get('status') == 'closed':
+            has_evidence = bool(confirmed or unconfirmed or failed)
+            if current and current.get('status') == 'closed' and has_evidence:
                 if current.get('goal') == goal or not goal:
                     return current
                 current = None
-            if (current and completed_signal and completed_task_id
-                    and str(current.get('long_task_id') or '') == completed_task_id):
-                current['status'], current['closed_at'], current['updated_at'] = 'closed', now(), now()
-                stored['work'] = current
+            if current and completed_id and str(current.get('long_task_id') or '') == completed_id:
+                current['status'] = 'closed'
+                current['closed_at'] = current['updated_at'] = now()
                 self._save(stored)
                 return current
+            if not has_evidence:
+                return current
+            next_step = ' '.join(str((active_task or {}).get('next_step') or '').split())[:200]
+            long_task_id = str((active_task or {}).get('task_id') or '')
             if current and current.get('goal') != goal and goal:
                 current = None
-            created = current is None
-            if created:
-                current = {
-                    'id': uuid.uuid4().hex, 'goal': goal, 'goal_source': source,
-                    'status': 'open', 'confirmed': [], 'unconfirmed': [], 'failed': [],
-                    'next_step': next_step, 'injected_key': '', 'injected_dropped': 0,
-                    'long_task_id': long_task_id, 'captured_at': now(), 'updated_at': now(),
-                }
-            if not goal and current.get('goal'):
+            if not goal and current and current.get('goal'):
                 goal, source = current['goal'], current['goal_source']
-            if (not created and current.get('goal') == goal and current.get('goal_source') == source
-                    and current.get('next_step') == next_step
-                    and current.get('confirmed') == confirmed[-MAX_WORK_CONFIRMED:]
-                    and current.get('unconfirmed') == unconfirmed
-                    and current.get('failed') == failed[-MAX_WORK_FAILED:]
-                    and str(current.get('long_task_id') or '') == long_task_id
-                    and current.get('status') == ('closed' if completed_signal else 'open')):
+            projection = {'goal': goal, 'goal_source': source, 'next_step': next_step,
+                          'confirmed': confirmed[-MAX_WORK_CONFIRMED:], 'unconfirmed': unconfirmed,
+                          'failed': failed[-MAX_WORK_FAILED:], 'long_task_id': long_task_id}
+            if current is None:
+                current = {'id': uuid.uuid4().hex, 'status': 'open', 'captured_at': now(),
+                           'injected_key': '', 'injected_dropped': 0}
+            elif all(current.get(key, '' if key == 'long_task_id' else None) == value
+                     for key, value in projection.items()) and not completed_id:
                 return current
-            current.update({
-                'goal': goal, 'goal_source': source, 'next_step': next_step,
-                'confirmed': confirmed[-MAX_WORK_CONFIRMED:],
-                'unconfirmed': unconfirmed,
-                'failed': failed[-MAX_WORK_FAILED:],
-                'long_task_id': long_task_id, 'updated_at': now(),
-            })
+            current.update(projection, updated_at=now())
             stored['work'] = current
             self._save(stored)
             return current

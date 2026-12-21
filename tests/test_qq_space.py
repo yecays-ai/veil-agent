@@ -3,6 +3,7 @@
 import base64
 import json
 import re
+from dataclasses import replace
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -208,7 +209,8 @@ class QQSpaceTest(QQFixture):
     def test_autonomous_tool_can_read_feed_picture_then_comment_and_publish(self):
         names = []
         refs = []
-        files = FilesystemTools(self.root, self.chat.cfg, self.store)
+        cfg = replace(self.chat.cfg, tools={**self.chat.cfg.tools, 'lab': 'lab'})
+        files = FilesystemTools(self.root, cfg, self.store)
         (files.lab / 'postcard.png').write_bytes(PNG)
         self.chat.attachment_reader = files.read_lab_attachment
 

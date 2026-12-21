@@ -14,7 +14,7 @@ from veil.brain.storage import brain_writer
 from veil.brain.memory_agent import Memory
 from test_memory_363 import Fixture
 from veil.brain.memory_native import NativeMemoryTools
-from veil.tools.tools_agent import permitted_tools
+from veil.tools.tool_access import permitted_tools
 from veil.core.veil_agent import Chat, RequestFailed, Store, pending_deletion_context
 
 
@@ -80,7 +80,7 @@ class NativeMemoryTests(Fixture):
             conn.close()
 
     def test_catalog_pages_and_exact_read_preserve_current_unicode_text(self):
-        native = self.tools.native
+        native = self.native
         native.max_result_bytes = 800
         originals = {}
         for i in range(8):
@@ -145,7 +145,7 @@ class NativeMemoryTests(Fixture):
                                  '成功' if key in ('visible', 'secret') else '被拒绝')
 
     def test_memory_read_tiny_budget_never_returns_a_stuck_success_cursor(self):
-        native = self.tools.native
+        native = self.native
         native.max_result_bytes = 239
         key = 'a' * 100
         raw = f'---\nid: {key}\ntitle: Current\ntype: dynamic\n---\n中文'
@@ -162,7 +162,7 @@ class NativeMemoryTests(Fixture):
         from veil.brain.storage import brain_read
         from veil.brain.storage.brain_events import upsert_event
 
-        native = self.tools.native
+        native = self.native
         native.max_result_bytes = 8192
         raw = '---\nid: anchor\ntitle: Broken radio\n---\n' + 'a' * 2000
         for key in ('anchor', 'playlist', 'hidden', 'deleted', 'quiet', 'archived', 'spare', 'third', 'fourth'):
@@ -209,7 +209,7 @@ class NativeMemoryTests(Fixture):
         self.assertFalse(any('LENGTH(CAST(m.raw_markdown AS BLOB))' in sql for sql in queries))
 
     def test_memory_read_rejects_changed_page_version(self):
-        native = self.tools.native
+        native = self.native
         native.max_result_bytes = 8192
         raw1 = '---\nid: current\ntitle: Current\n---\n' + 'a' * 2000
         _seed_brain_md(self.memory, 'current', raw1)
@@ -262,7 +262,7 @@ class NativeMemoryTests(Fixture):
         self.assertEqual(self._memory_count(), 0)
 
     def test_invalid_or_oversized_save_never_reaches_brain(self):
-        limit = self.tools.native._memory_limit()
+        limit = self.native._memory_limit()
         before = self._memory_count()
         result, state, _ = self.tools.invoke('hold', {'title': 'x', 'content': 'a' * 601})
         self.assertEqual(state, '成功', result)
@@ -301,7 +301,7 @@ class NativeMemoryTests(Fixture):
         self.assertIn('[已截断]', text)
 
     def _two_search_hits_with_timeline(self):
-        native = self.tools.native
+        native = self.native
         native.max_result_bytes = 330
         entries = {'a-001': '最近的长记忆' * 180, 'a-002': 'Earlier garden visit.'}
         native.events = Mock()
@@ -419,18 +419,18 @@ class MemoryToolGuardTests(Fixture):
         self.assertFalse(self.memory.refresh_visibility('mem001'))
 
     def test_pending_delete_can_be_rejected_stopped_or_explicitly_approved(self):
-        native = self.tools.native
+        native = self.native
         args = {'bucket_id': 'mem001', 'delete': True, 'delete_reason': 'duplicate'}
         def status():
             return self.memory._brain_read(lambda r: r.connection.execute(
                 "SELECT status FROM delete_requests WHERE memory_id='mem001' ORDER BY rowid DESC LIMIT 1").fetchone()[0])
-        self.tools.set_autonomy(True)
+        self.tools.begin_request(True)
         self.assertEqual(self.call('trace', args)[1], '成功')
         self.assertEqual(status(), 'pending')
         self.assertFalse(self.memory.refresh_visibility('mem001'))
         panel = self.memory._brain_read(lambda r: r.panel_entries())
         self.assertTrue(next(row for row in panel if row['memory_id'] == 'mem001')['delete_pending'])
-        self.tools.set_autonomy(False)
+        self.tools.begin_request(False)
         with patch.object(self.memory, 'content_for', side_effect=AssertionError('denied, no snapshot')):
             notes = native.process_pending_deletions(lambda _: 'n')
         self.assertIn('pending marker was removed', notes[0])
@@ -439,28 +439,31 @@ class MemoryToolGuardTests(Fixture):
         self.assertIn('old memory body', self.memory.content_for('mem001'))
         self.assertEqual(native.process_pending_deletions(lambda _: self.fail('asked again')), [])
 
-        self.tools.set_autonomy(True)
+        self.tools.begin_request(True)
         self.assertEqual(self.call('trace', args)[1], '成功')
         self.assertFalse(self.memory.deleted_for('mem001'))
         stop = Event()
         def approve_then_stop(_):
             stop.set()
             return 'y'
-        chat = SimpleNamespace(tools=self.tools, approval=approve_then_stop, user_stop=stop)
+        chat = SimpleNamespace(memory_tools=native, approval=approve_then_stop, user_stop=stop)
         self.assertIsNone(pending_deletion_context(chat))
         self.assertEqual(status(), 'pending')
         self.assertIn('old memory body', self.memory.content_for('mem001'))
-        native.process_pending_deletions(lambda _: 'y')
+        stop.clear()
+        chat.approval = lambda _: 'y'
+        self.assertIn('The user has processed deletion requests', pending_deletion_context(chat))
+        self.assertIsNone(pending_deletion_context(chat))
         self.assertEqual(status(), 'approved')
         self.assertIsNone(self.memory.content_for('mem001'))
 
     def test_autonomous_delete_recognizes_manual_deletion(self):
-        self.tools.set_autonomy(True)
+        self.tools.begin_request(True)
         self.call('trace', {'bucket_id': 'mem001', 'delete': True, 'delete_reason': 'duplicate'})
         deleted = self.raw.replace('---\n', '---\ndeleted_at: 2026-10-21\n', 1)
         _seed_brain_md(self.memory, 'mem001', deleted)
         prompts = []
-        self.tools.native.process_pending_deletions(lambda prompt: prompts.append(prompt) or 'y')
+        self.native.process_pending_deletions(lambda prompt: prompts.append(prompt) or 'y')
         rows = self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])
         self.assertEqual(rows[-1]['status'], 'approved_external')
         self.assertEqual(prompts, [])
@@ -473,7 +476,7 @@ class MemoryToolGuardTests(Fixture):
 
     def test_trace_rejects_non_boolean_delete_before_any_side_effect(self):
         for autonomous in (False, True):
-            self.tools.set_autonomy(autonomous)
+            self.tools.begin_request(autonomous)
             for value in (None, '', 'invalid', [], {}):
                 with self.subTest(autonomous=autonomous, kind=type(value).__name__):
                     approval = Mock(return_value='y')
@@ -578,7 +581,7 @@ class MemoryToolGuardTests(Fixture):
                 self.assertEqual(len(reopened._brain_read(lambda r: r.versions(key))), int(key == 'committed'))
 
     def test_panel_lock_wins_before_native_trace_commits_but_lan_can_still_edit_and_restore(self):
-        native = self.tools.native
+        native = self.native
         original_call = self.memory.call
         cases = ({'content': 'Peter correction'}, {'title': 'Peter title', '_panel_edit': True},
                  {'importance': 9}, {'archive': True}, {'merge_into': 'merge-target'})
@@ -670,7 +673,7 @@ class MemoryToolGuardTests(Fixture):
         for key in args['merge_ids']:
             _seed_brain_md(self.memory, key, f'copy {key}')
         for key in ['mem001', *args['merge_ids']]:
-            self.tools.native.search_results[key] = self.memory.content_for(key)
+            self.native.search_results[key] = self.memory.content_for(key)
         path = self.memory.brain_authority.db_path
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("CREATE TRIGGER reject_second BEFORE UPDATE ON memories WHEN NEW.id='copy2' "
@@ -690,7 +693,7 @@ class MemoryToolGuardTests(Fixture):
         original = ('---\nid: mem001\ntitle: Old title\ntags: [keep]\n'
                     'meaning: old meaning metadata\n---\nold memory body\n')
         _seed_brain_md(self.memory, 'mem001', original)
-        self.tools.native.search_results['mem001'] = 'old memory body\n'
+        self.native.search_results['mem001'] = 'old memory body\n'
 
         result, state, _ = self.call('hold', {'target_id': 'mem001', 'content': 'added detail',
                                                'why_remembered': 'the event matters'})
@@ -814,7 +817,7 @@ class PendingDeletionChatTests(unittest.TestCase):
         native = SimpleNamespace(process_pending_deletions=Mock(return_value=[
             'The deletion request for memory a1 was approved and executed.']))
         stop = Event()
-        chat = SimpleNamespace(tools=SimpleNamespace(native=native), approval=lambda _: 'y', user_stop=stop,
+        chat = SimpleNamespace(memory_tools=native, approval=lambda _: 'y', user_stop=stop,
                                store=store, cfg=SimpleNamespace(id='peter', name='Peter'))
         context = pending_deletion_context(chat)
         native.process_pending_deletions.assert_called_once_with(chat.approval, should_stop=stop.is_set)

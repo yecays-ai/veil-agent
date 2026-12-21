@@ -1,3 +1,4 @@
+from tests.test_wake_control import write_wake_character
 """Ticket 357: every tool is registered in one table, rarely used ones are opened on demand, and the text carried
 on every request has a ceiling. Fictional tools and a fake model only."""
 from veil.chat import tool_schemas as chat_tools
@@ -56,9 +57,8 @@ def repository_schemas():
 
 class RegistryTests(unittest.TestCase):
     def test_every_tool_the_program_defines_is_registered(self):
-        from veil.tools import tools_agent
-        known = (tools_agent.ALLOW | tools_agent.OWN_WORK | tools_agent.LAB_ONLY
-                 | tools_agent.NATIVE | tools_agent.AUTONOMY_DIRECT | set(repository_schemas()))
+        from veil.tools.tool_access import LOCAL_TOOL_POLICIES
+        known = LOCAL_TOOL_POLICIES.keys() | repository_schemas().keys()
         adapter_inputs = {'xiaohongshu'}  # Only mcp__xiaohongshu__xiaohongshu reaches the model.
         unregistered = sorted(name for name in known - adapter_inputs if group_of(name) == 'other')
         self.assertEqual(unregistered, [], 'add these tools to ALWAYS_ON or a group in tool_groups.py')
@@ -112,30 +112,14 @@ class ChatTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
-        (root / 'characters' / 'test').mkdir(parents=True)
-        (root / 'persona').mkdir()
-        (root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
         groups = ', '.join(f'"{name}"' for name in PETER_GROUPS)
-        (root / 'characters' / 'test' / 'character.toml').write_text(f'''name = "Test"
-provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 50
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-[tools]
+        self.cfg = write_wake_character(root, config=f'''[tools]
 enabled = true
 max_steps = 4
 tool_groups = [{groups}]
-''', encoding='utf-8')
-        self.cfg = load_character(root, 'test')
+''')
         store = Store(root / 'data')
-        self.tools = SimpleNamespace(
+        self.tools = SimpleNamespace(begin_request=lambda autonomy=False: None,
             tools=[tool('read_text_file'), tool('read_image'), tool('hold'), tool('trace')],
             capability_event=None, capability_event_model=None, description='Tools. ',
             preview_summary=Mock(return_value='x'), invoke=Mock(return_value=('ok', '成功', 'x')))
@@ -165,7 +149,8 @@ tool_groups = [{groups}]
     def test_first_autonomous_request_can_search_and_read_public_pages(self):
         from tests.test_subagents import _call, _text_msg, _tool_msg
         from veil.integrations.web_tools import WebTools
-        from veil.tools.tools_agent import FilesystemTools
+        from contextlib import ExitStack
+        from veil.tools.tools_agent import FilesystemTools, open_tool_services
 
         root, store = Path(self.tmp.name), self.chat.store
         self.cfg.web = {'enabled': True}
@@ -176,9 +161,11 @@ tool_groups = [{groups}]
         worker.call.return_value = 'Fictional public page excerpt.'
         with patch('veil.integrations.web_tools._fetch_python', return_value='fixture'), \
              patch('veil.integrations.web_tools.DDGS', new=Mock()):
-            tools = FilesystemTools(root, self.cfg, store, web_factory=lambda r, c: WebTools(
-                r, c, worker_factory=lambda _: worker))
-        self.addCleanup(tools.__exit__)
+            files = FilesystemTools(root, self.cfg, store)
+            web = WebTools(root, self.cfg, worker_factory=lambda _: worker)
+            stack = ExitStack()
+            self.addCleanup(stack.close)
+            tools, *_ = open_tool_services(stack, files, None, lambda *_: web, None)
         seen = []
         def model(messages, **kwargs):
             names = {item['function']['name'] for item in kwargs['tools']}
@@ -196,9 +183,9 @@ tool_groups = [{groups}]
                 reply = _text_msg('Read it.')
             return reply, 10, 2, 0
 
-        chat = Chat(self.cfg, store, Budget(store), model, tools=tools, output=lambda *_: None)
+        chat = Chat(self.cfg, store, Budget(store), model, tools=tools, files=files, output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
-        with patch.object(tools.web_tools, '_find_results',
+        with patch.object(web, '_find_results',
                           return_value=([('Fictional result', result_url, 'sample')], None)):
             chat.send('Look up this fictional example.', autonomy=True)
         self.assertEqual(len(seen), 3)

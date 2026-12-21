@@ -347,24 +347,14 @@ output_cny_per_million = "8"
         requests = []
         image_uri = self.image_uri
 
-        class Tools:
-            tools = [SimpleNamespace(name='preview_lab_page', description='preview',
-                                     inputSchema={'type': 'object',
-                                                  'properties': {'path': {'type': 'string'}},
-                                                  'required': ['path'],
-                                                  'additionalProperties': False})]
-            capability_event = None
-            capability_event_model = None
-
-            def begin_request(self):
-                return None
-
-            def preview_summary(self, name, args):
-                return args.get('path', name)
-
-            def invoke(self, name, args, approval, *, should_stop=None):
-                return (LabPreviewResult('Page loaded: yes. Screenshot captured: yes.',
-                                         image_uri), '成功', args['path'])
+        from veil.tools.tool_access import ToolBinding, ToolDirectory
+        schema = SimpleNamespace(name='preview_lab_page', description='preview',
+                                 inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}},
+                                              'required': ['path'], 'additionalProperties': False})
+        tools = ToolDirectory([ToolBinding(
+            lambda: [schema], lambda name, args, approval, stop, owner: (
+                LabPreviewResult('Page loaded: yes. Screenshot captured: yes.', image_uri), '成功', args['path']),
+            lambda name, args: args.get('path', name))])
 
         class VisionRejected(Exception):
             status_code = 400
@@ -377,7 +367,7 @@ output_cny_per_million = "8"
             return (first if len(requests) == 1 else final), 100, 20, 0, 'stop'
 
         chat = Chat(cfg, self.store, Budget(self.store), Mock(side_effect=model),
-                    tools=Tools(), output=lambda _: None)
+                    tools=tools, output=lambda _: None)
         with self.assertRaises(RequestFailed):
             chat.send('Preview my Lab page.')
         self.assertEqual(len(requests), 2)

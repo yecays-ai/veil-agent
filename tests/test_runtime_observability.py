@@ -13,7 +13,8 @@ from veil.system.runtime_monitor import RuntimeMonitor
 from veil.core.veil_agent import ActivityState, Store
 from veil.server.web_agent import Hub, start_server
 from veil.server import settings_notices
-from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint, tool_arguments_hash
+from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
+from veil.core.facts import tool_arguments_hash
 from veil.brain.brain_health import _save_report, _save_scheduler_status, save_health_settings
 from veil.core.agent_types import now
 from veil.system.ledger_recovery import marker_path
@@ -374,7 +375,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertTrue({'experience', 'experience_review'} <= {row['source'] for row in notices.maintenance_items()})
 
     def test_foreground_failure_needs_the_exact_receipt_not_a_later_success(self):
-        from veil.chat.chat_search import unresolved_foreground_actions, verify_autonomous_action
+        from veil.tools.tool_facts import unresolved_foreground_actions, verify_autonomous_action
 
         for call_id in ('original', 'unrelated'):
             self.store.append('fixture/tools.jsonl', {
@@ -393,6 +394,22 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertEqual([row['call_id'] for row in unresolved_foreground_actions(self.store, 'fixture')],
                          ['unrelated'])
         self.assertFalse(verify_autonomous_action(*args, allow_foreground=True))
+
+    def test_orphaned_child_write_is_verifiable_only_after_child_exits(self):
+        from veil.tools.tool_facts import unresolved_foreground_actions, verify_autonomous_action
+
+        receipt = {'request_id': 'sub-example', 'subagent_id': 'sub-example', 'call_id': 'first',
+                   'tool': 'write_file', 'state': '进行中', 'time': now(), 'side_effect': True}
+        for row in (receipt, {**receipt, 'call_id': 'completed'},
+                    {**receipt, 'call_id': 'completed', 'state': '成功'}):
+            self.store.append('fixture/tools.jsonl', row)
+        args = (self.store, 'fixture', 'sub-example', 'first', 'executed', 'The temporary file exists.')
+        active = {'sub-example'}
+        self.assertEqual(list(unresolved_foreground_actions(self.store, 'fixture', active_subagents=active)), [])
+        self.assertFalse(verify_autonomous_action(*args, allow_foreground=True, active_subagents=active))
+        self.assertEqual([r['call_id'] for r in unresolved_foreground_actions(self.store, 'fixture')], ['first'])
+        self.assertTrue(verify_autonomous_action(*args, allow_foreground=True))
+        self.assertEqual(list(unresolved_foreground_actions(self.store, 'fixture')), [])
 
     def test_review_queue_exposes_only_actionable_drafts_and_closes_the_exact_item(self):
         from veil.brain.experience_memory import ExperienceMemory
@@ -441,7 +458,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertEqual(request('/api/diagnostics/links'), {'items': []})
 
     def test_saved_sticker_does_not_verify_its_unrecorded_caption_or_allow_replay(self):
-        from veil.chat.chat_search import unresolved_autonomous_actions
+        from veil.tools.tool_facts import unresolved_autonomous_actions
 
         args = {'sticker': 'sample/frog', 'text': 'not recorded'}
         self.store.append('fixture/tools.jsonl', {
@@ -465,7 +482,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertIn('unverified', guard('send_message', args, 'send_message', True))
 
     def test_exact_bytes_do_not_turn_an_unknown_old_append_into_success(self):
-        from veil.chat.chat_search import unresolved_autonomous_actions
+        from veil.tools.tool_facts import unresolved_autonomous_actions
 
         target = 'lab/journal.txt'
         (self.root / 'lab').mkdir()

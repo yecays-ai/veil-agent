@@ -1,3 +1,4 @@
+from tests.file_tool_fixture import file_tool_options
 from veil.chat import tool_schemas as chat_tools
 import base64
 import copy
@@ -14,7 +15,8 @@ from unittest.mock import AsyncMock, Mock, patch
 from urllib.error import HTTPError
 
 from veil.integrations.github_readonly import GitHubReadTools, MCP_URL, TOKEN_ENV, official_code_search, public_get
-from veil.tools.tools_agent import FilesystemTools, permitted_tools, tool_policy
+from veil.tools.tools_agent import FilesystemTools
+from veil.tools.tool_access import permitted_tools, tool_policy
 from veil.core.veil_agent import ActivityState, Budget, Character, Chat, Store
 from veil.autonomy.autonomy import AutonomyController
 from veil.server.web_agent import Hub
@@ -249,7 +251,7 @@ class GitHubWakeIntegrationTests(unittest.TestCase):
                                       'daily_budget_cny': Decimal('3'), 'min_alarm_gap_minutes': 15})
             manager = FilesystemTools(root, cfg, store)
             get = Mock(side_effect=fixture_get)
-            manager.github_tools = GitHubReadTools(cfg, get=get)
+            github = GitHubReadTools(cfg, get=get)
             self.assertNotIn('mcp__github__github_read', [t['function']['name'] for t in permitted_tools(manager.tools)])
             source_url = 'https://github.com/example/companion/blob/' + SHA + '/wake.py#L2'
             proposal = '# 改进申请\n目标：提供自由探索入口。\n源码证据：' + source_url + '\n收益：方便探索。\n风险：需保留暂停。\n验收：自主醒来可探索，等待 Lan 审批实现。'
@@ -274,10 +276,9 @@ class GitHubWakeIntegrationTests(unittest.TestCase):
             activity = ActivityState(store.root / 'test' / 'resident-state.json')
             activity.set(True)
             hub = Hub('Test', activity)
-            from veil.brain.memory_native import ToolSet
-            native = SimpleNamespace(tools=[], description='', bind_capabilities=lambda _files: None,
-                                     handles=lambda _name: False)
-            chat = Chat(cfg, store, Budget(store), model, tools=ToolSet(manager, native), output=hub.output)
+            from veil.tools.tools_agent import mount_tools
+            chat = Chat(cfg, store, Budget(store), model, tools=mount_tools(manager), files=manager, output=hub.output,
+                        tool_adapters={'github': github})
             controller = AutonomyController(chat, hub)
             controller.run()
             self.assertEqual((manager.workspace / 'proposals' / '改进申请.md').read_text(encoding='utf-8'), proposal)
@@ -297,7 +298,7 @@ class GitHubWakeIntegrationTests(unittest.TestCase):
             self.assertNotIn('mcp__github__github_read', [t.name for t in closed.tools])
             self.assertEqual(closed.invoke('github_read', requests[0][1])[1], '被拒绝')
             closed_store = Store(root / 'closed-data')
-            closed_chat = Chat(disabled, closed_store, Budget(closed_store), model, tools=closed)
+            closed_chat = Chat(disabled, closed_store, Budget(closed_store), model, **file_tool_options(closed))
             self.assertNotIn('mcp__github__github_read', chat_tools.current_capability_snapshot(closed_chat))
 
 

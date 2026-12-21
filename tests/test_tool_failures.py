@@ -1,15 +1,15 @@
 from veil.chat import tool_schemas as chat_tools
 import json
 import tempfile
-import threading
+from contextlib import ExitStack
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from pathlib import Path
 from types import SimpleNamespace
 
 from veil.tools.tool_failures import finalize, refusal
 from veil.core.veil_agent import Budget, Chat, Store, load_character
-from veil.tools.tools_agent import FilesystemTools
+from veil.tools.tools_agent import FilesystemTools, open_tool_services
 from veil.windows.windows_observer import WindowsObservationTools
 
 
@@ -126,9 +126,6 @@ max_steps = 3
 max_result_bytes = 200
 '''
 
-    NAMES = ('read_text_file', 'write_file', 'list_directory', 'directory_tree',
-             'lab_file_digest', 'windows_list', 'windows_foreground', 'windows_observe')
-
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -139,31 +136,26 @@ max_result_bytes = 200
         (root / 'characters' / 'test' / 'character.toml').write_text(self.TOML, encoding='utf-8')
         self.cfg = load_character(root, 'test')
         self.store = Store(root / 'data')
-        workspace = root / 'workspace'
-        workspace.mkdir()
         backend = SimpleNamespace(
             list_windows=lambda stopped: [],
             read_controls=lambda window, stopped: [],
             capture_window=lambda window, stopped: None)
-        manager = FilesystemTools.__new__(FilesystemTools)
-        manager.workspace = workspace
-        manager.cfg = self.cfg
-        manager.lab = None
-        manager.lab_max_write_bytes = 200000
-        manager.workspace_operation_lock = threading.RLock()
-        manager.store = self.store
-        manager.host_ready = True
-        manager.capability_event = None
-        manager.capability_event_model = None
-        manager.tools = [SimpleNamespace(name=name, description='tool', inputSchema={})
-                         for name in self.NAMES]
-        manager.windows_tools = WindowsObservationTools(True, platform_enabled=True,
-                                                        backend=backend)
-        self.chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), tools=manager,
+        manager = FilesystemTools(root, self.cfg, self.store)
+        stack = self.enterContext(ExitStack())
+        with patch('veil.tools.tools_agent.WindowsObservationTools', return_value=WindowsObservationTools(
+                True, platform_enabled=True, backend=backend)):
+            directory, *_ = open_tool_services(stack, manager, None, None, None)
+        self.chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), tools=directory, files=manager,
                          output=lambda *_: None)
+        self.addCleanup(self.chat.mcp_services.close)
 
     def probe(self, name, arguments):
         offered = chat_tools.tool_schemas(self.chat)
+        names = {item['function']['name'] for item in offered}
+        if name == 'directory_tree':
+            self.assertNotIn(name, names)
+        else:
+            self.assertIn(name, names)
         call = SimpleNamespace(id='real-' + name,
                                function=SimpleNamespace(name=name, arguments=arguments))
         return chat_tools._execute_tool_call(self.chat, call, 'probe', 'step:0', False, offered)

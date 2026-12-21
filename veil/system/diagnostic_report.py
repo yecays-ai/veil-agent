@@ -241,7 +241,7 @@ def _state_files(root, role, tool_rows, *, include_unconfirmed=True):
                    if isinstance(item, dict) and item.get('read_only') is not True
                    and item.get('state') in UNCONFIRMED_STATES]
     if unconfirmed:
-        from veil.chat.chat_search import tool_fact_rows
+        from veil.tools.tool_facts import tool_fact_rows
 
         terminal = {(row.get('request_id'), row.get('call_id')): (row['tool'], row['state'])
                     for row, orphaned in tool_fact_rows(tool_rows)

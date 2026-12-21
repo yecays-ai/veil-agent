@@ -317,6 +317,15 @@ def record_character_chat_review(chat, *, since=None, until=None, found=False):
     return True
 
 
+def review_chat(chat, args, wrap_result):
+    from veil.chat.chat_search import query_chat_history
+
+    result, state, found = query_chat_history(chat, args, wrap_result)
+    if found:
+        record_character_chat_review(chat, since=args.get('since'), until=args.get('until'), found=True)
+    return result, state
+
+
 def _is_older_message(chat, message_id):
     visible = [row.get('message_id') for row in getattr(chat, 'history_events', [])
                if row.get('role') in ('user', 'assistant') and not row.get('recalled')]

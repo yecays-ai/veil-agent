@@ -1,3 +1,5 @@
+from tests.test_wake_control import write_wake_character
+from tests.file_tool_fixture import file_tool_options
 from veil.chat import tool_schemas as chat_tools
 import json
 import tempfile
@@ -21,29 +23,13 @@ class ToolGroupTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
-        (root / 'characters' / 'test').mkdir(parents=True)
-        (root / 'persona').mkdir()
-        (root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
-        (root / 'characters' / 'test' / 'character.toml').write_text('''name = "Test"
-provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 50
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-[tools]
+        self.cfg = write_wake_character(root, config='''[tools]
 enabled = true
 max_steps = 4
 tool_groups = ["web", "github"]
-''', encoding='utf-8')
-        self.cfg = load_character(root, 'test')
+''')
         store = Store(root / 'data')
-        self.tools = SimpleNamespace(
+        self.tools = SimpleNamespace(begin_request=lambda autonomy=False: None,
             tools=[tool('read_text_file'), tool('web_search')],
             capability_event=None, capability_event_model=None, description='Tools. ',
             preview_summary=Mock(return_value='x'), invoke=Mock(return_value=('ok', '成功', 'x')))
@@ -90,7 +76,7 @@ tool_groups = ["web", "github"]
         store = Store(root / 'data')
         self.cfg.tools['tool_groups'] = ('lab',)
         self.cfg.tools['host_execution'] = True
-        chat = Chat(self.cfg, store, Budget(store), Mock(), tools=FilesystemTools(root, self.cfg, store))
+        chat = Chat(self.cfg, store, Budget(store), Mock(), **file_tool_options(FilesystemTools(root, self.cfg, store)))
         chat.host_turn.owner_host_turn = True
         names = lambda: {item['function']['name'] for item in chat_tools.tool_schemas(chat)}
         self.assertNotIn('subagent', names())

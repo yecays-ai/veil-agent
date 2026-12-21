@@ -11,7 +11,8 @@ from unittest.mock import Mock, patch
 from veil.core.agent_types import UserError
 from veil.brain.brain_p4_api import library
 from veil.brain.memory_agent import Memory
-from veil.brain.memory_native import NativeMemoryTools, ToolSet
+from veil.brain.memory_native import NativeMemoryTools
+from veil.tools.tools_agent import FilesystemTools, mount_tools
 from veil.core.veil_agent import Budget, Character, Store
 
 
@@ -34,11 +35,9 @@ class Fixture(unittest.TestCase):
         self.memory = Memory(self.cfg, self.store, self.budget, self.model)
         self.memory.embedder = lambda: None
         self.addCleanup(self.memory.__exit__, None, None, None)
-        files = SimpleNamespace(tools=[], capability_event=None, description='files ',
-                                consume_capability_event=lambda: None, announce_autonomy=lambda: None,
-                                invoke=lambda n, a, ap: ('denied', '被拒绝', n), preview_summary=lambda n, a: n)
+        files = FilesystemTools(Path(self.temp.name), self.cfg, self.store)
         self.native = NativeMemoryTools(self.memory)
-        self.tools = ToolSet(files, self.native)
+        self.tools = mount_tools(files, self.native)
 
     character = staticmethod(memory_character)
 

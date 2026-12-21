@@ -149,7 +149,7 @@ def tool_schemas(chat, inventory=False, full=False):
     from veil.autonomy.thoughts import THOUGHT_TOOL
     from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
     from veil.life.life_records import LIFE_TOOL
-    from veil.tools.tools_agent import ALLOW, AUTONOMY_DIRECT, LAB_ONLY, NATIVE, OWN_WORK, permitted_tools
+    from veil.tools.tool_access import LOCAL_TOOL_POLICIES, permitted_tools
 
     configurable = inventory or full
     host_enabled = (chat.cfg.tools or {}).get('host_execution') is True
@@ -203,7 +203,7 @@ def tool_schemas(chat, inventory=False, full=False):
             else:
                 kept.append(schema)
         schemas = kept + ([expand_schema(hidden, local_mcp=hidden_local_mcp)] if hidden else [])
-    reserved = (ALLOW | AUTONOMY_DIRECT | LAB_ONLY | OWN_WORK | NATIVE | {
+    reserved = (LOCAL_TOOL_POLICIES.keys() | {
         'send_message', 'recall_message', 'message_interact', 'card_action', 'stay_silent', 'reply_later', 'screen_pop',
         'capability_history', 'autonomy_history', 'search_chat_history', 'profile_manifest', 'profile_edit', 'ongoing_update',
         'thought', 'life_record', 'long_task_status', 'long_task_update', 'set_next_wake', 'set_wake_rhythm',
@@ -260,8 +260,7 @@ def current_request_tool_schemas(chat):
 
 
 def current_capability_snapshot(chat, schemas=None, *, include_names=True):
-    from veil.tools.tool_access import capability_policy_label
-    from veil.tools.tools_agent import tool_policy
+    from veil.tools.tool_access import capability_policy_label, tool_policy
     if schemas is None:
         schemas = chat._active_capability_schemas if chat._active_capability_schemas is not None else current_request_tool_schemas(chat)
     groups, offered_names = {}, []
@@ -284,9 +283,7 @@ def current_capability_snapshot(chat, schemas=None, *, include_names=True):
             if groups else ['- No callable tools are currently offered to the model.'] + (
                 ['- Tools are enabled for this role, but this request has no tool manager.']
                 if isinstance(chat.cfg.tools, dict) and chat.cfg.tools.get('enabled', True) and chat.tools is None else []))
-    files = getattr(chat.tools, 'files', None) if chat.tools else None
-    if not isinstance(getattr(files, 'tools', None), (list, tuple)):
-        files = chat.tools
+    files = chat.files
     if not getattr(files, 'tools', None):
         if getattr(files, 'startup_notice', None):
             rows.append('- File tools: currently unavailable for this role or request.')
@@ -374,7 +371,7 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
             return f'Not withdrawn: {exc} The message stays as it is.', '被拒绝', name
     if name == 'screen_pop':
         args = jargs()
-        fn = getattr(getattr(chat.tools, 'files', chat.tools) if chat.tools else None, 'invoke_screen_pop', None)
+        fn = chat.display_tool
         if not isinstance(args, dict) or not callable(fn):
             return 'VEIL Desktop shell is not open; nothing was shown.', '出错', name
         return fn(args, request_id=request_id, call_id=f'{request_id}:{tool_call_id}',
@@ -397,8 +394,8 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
                                    send_tool=send_name if any(s.get('function', {}).get('name') == send_name for s in offered) else None,
                                    author=chat.cfg.id), name)
     if name == 'search_chat_history':
-        from veil.chat.chat_search import execute_chat_search
-        return (*execute_chat_search(chat, jargs(), wrap_untrusted_tool_data), name)
+        from veil.chat.interactions import review_chat
+        return (*review_chat(chat, jargs(), wrap_untrusted_tool_data), name)
     if chat.profile and name in ('profile_manifest', 'profile_edit', 'ongoing_update'):
         from veil.chat.profile_tools import execute as execute_profile_tool
         return execute_profile_tool(chat, call, autonomy=autonomy, request_id=request_id, tool_call_id=tool_call_id)
@@ -411,8 +408,10 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
         'mcp_status': lambda: connection_tool(chat, call.function, autonomy),
         'mcp_local': lambda: connection_tool(chat, call.function, autonomy),
         'model_routing': lambda: chat.model_router.invoke_tool(
-            chat, jargs(), role='glance' if (chat.bg and chat.bg.is_glance) else 'autonomy' if autonomy else 'peter',
-            messages=messages, tools=offered),
+            chat.cfg, chat.budget, chat.model, jargs(),
+            role='glance' if (chat.bg and chat.bg.is_glance) else 'autonomy' if autonomy else 'peter',
+            messages=messages, tools=offered, autonomy=chat.turn.autonomy,
+            actual_model=chat.turn.actual_model, find_paused_task=chat.paused_tasks.find),
         'capability_history': lambda: (capability_history_record(chat) or 'No capability changes are recorded yet.', '成功', name),
         'autonomy_history': lambda: approval_requests.read_activity(chat, tool_arguments(call.function.arguments)),
         'life_record': lambda: chat.life_records.invoke(jargs()),
@@ -447,11 +446,11 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
                 result, state, summary = invoke_mcp(chat, canonical_name, args, request_id, tool_call_id, autonomy)
             elif chat.long_tasks.handles(canonical_name):
                 result, state, summary = chat.long_tasks.invoke(
-                    canonical_name, args, chat.approval, files=chat.tools, owner=not autonomy and chat.host_turn.owner_job_controls())
+                    canonical_name, args, chat.approval, jobs=chat.user_notices, owner=not autonomy and chat.host_turn.owner_job_controls())
             elif chat.tools:
                 visual = canonical_name in WINDOWS_DESKTOP_TOOL_NAMES or canonical_name in ('browser', 'preview_lab_page', 'run_lab_python')
                 kwargs = {'should_stop': lambda: chat.user_stop.is_set() or bool(autonomy and chat.bg and chat.bg.should_yield and chat.bg.should_yield())}
-                if not visual and getattr(chat.tools, 'host_execution_enabled', False) is True:
+                if not visual and getattr(chat.files, 'host_execution_enabled', False) is True:
                     kwargs['owner_host_turn'] = not autonomy and chat.host_turn.host_access()
                 result, state, summary = chat.tools.invoke(canonical_name, args, chat.approval, **kwargs)
                 if visual:
@@ -496,9 +495,6 @@ def _internal_note(chat, tool, exc, arguments):
 
 def _invoke_subagent_tool(chat, args, autonomy):
     subagents = getattr(chat.user_notices, 'subagents', None)
-    if subagents is None and chat.tools is not None:
-        chat.user_notices.bind_background_jobs(chat.tools)
-        subagents = getattr(chat.user_notices, 'subagents', None)
     if subagents is None:
         return 'Subagents are unavailable for this role.', '被拒绝', 'subagent'
     is_glance = bool(chat.bg and chat.bg.is_glance)
@@ -519,7 +515,7 @@ def _invoke_subagent_tool(chat, args, autonomy):
         selected = replace(chat.cfg, provider=provider, provider_name=pname)
         tool_out, window = chat.model_router._output_capacity(selected, purpose, True)
         step_cfg = replace(selected, max_output_tokens=tool_out or chat.cfg.tools.get('max_output_tokens', chat.cfg.max_output_tokens))
-        files = getattr(chat.tools, 'files', chat.tools)
+        files = chat.files
         deps = {
             'model': chat.model, 'step_cfg': step_cfg, 'purpose': purpose, 'context_window': window,
             'router': chat.model_router, 'route': route, 'budget': chat.budget, 'store': chat.store, 'tools': chat.tools,

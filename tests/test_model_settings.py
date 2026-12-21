@@ -164,7 +164,8 @@ class ModelSettingsTests(unittest.TestCase):
         from veil.tools.tools_agent import FilesystemTools
         store = Store(self.root / 'data')
         tools = FilesystemTools(self.root, chat_cfg, store)
-        chat = Chat(chat_cfg, store, Budget(store), Mock(), tools=tools)
+        from tests.file_tool_fixture import file_tool_options
+        chat = Chat(chat_cfg, store, Budget(store), Mock(), **file_tool_options(tools))
         chat.host_turn.owner_host_turn = True
         try:
             chat_tools.expand_capability(chat, '{"groups":["lab"]}')
