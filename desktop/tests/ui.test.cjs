@@ -111,7 +111,7 @@ test('catalog sizing preserves manual input and ignores a cancelled endpoint edi
 test('two different requests with the same error text both stay visible, and a repeated event renders once', async () => {
   const vm = require('node:vm');
   const script = await read('chat.js');
-  const start = script.indexOf('function add(kind,text,id,time');
+  const start = script.indexOf('function add(kind,text,');
   const end = script.indexOf('function traceBlock(', start);
   assert.ok(start > 0 && end > start, 'add() slice');
   const makeNode = () => ({ children: [], className: '', dataset: {}, textContent: '',
@@ -135,13 +135,13 @@ test('two different requests with the same error text both stay visible, and a r
   ctx.showEvent({kind:'message_removed',message_id:'request-a'});
   assert.equal(removed, 1, 'the failed send clears only its photo preview without adding a bubble');
   assert.equal(col.children.length, 0);
-  assert.ok(ctx.add('error', '同样的错误', 11, null, null, null, 'request-a'));
+  assert.ok(ctx.add('error', '同样的错误', {id:11,request_id:'request-a'}));
   assert.equal(ctx.pendingTextBubbles.has('unrelated-photo'), true);
-  assert.ok(ctx.add('error', '同样的错误', 12, null, null, null, 'request-b'),
+  assert.ok(ctx.add('error', '同样的错误', {id:12,request_id:'request-b'}),
     'different requests with the same text must both render');
-  assert.equal(ctx.add('error', '同样的错误', 12, null, null, null, 'request-b'), undefined,
+  assert.equal(ctx.add('error', '同样的错误', {id:12,request_id:'request-b'}), undefined,
     'the same event/request must render once');
-  assert.equal(ctx.add('error', '同样的错误', 11, null, null, null, 'request-a'), undefined,
+  assert.equal(ctx.add('error', '同样的错误', {id:11,request_id:'request-a'}), undefined,
     'a repeated delivery of the same request must render once');
 });
 
@@ -199,13 +199,59 @@ test('a saved voice deleted on restart gets a re-record prompt instead of a fals
   assert.equal(button.removed, true);
 });
 
+test('message edits keep the draft on rejection and close only on save', async () => {
+  const vm = require('node:vm');
+  const script = await read('chat-bubbles.js');
+  let dialog, finish, closed = 0;
+  const ctx = {
+    veilElement: () => ({setAttribute(){},setSelectionRange(){},focus(){}}),
+    openChatDialog: options => {dialog=options;return ()=>closed++},
+    runMessageAction: () => new Promise(resolve=>{finish=resolve}),
+  };
+  vm.runInNewContext(script.slice(script.indexOf('function showMessageEditDialog('),
+    script.indexOf('function showMessageActions(')),ctx);
+  ctx.showMessageEditDialog({dataset:{messageId:'existing',messageText:'before'}});
+  const [input,status]=dialog.content, save=dialog.buttons[1];
+  input.value='after';
+  const first=save.onclick();
+  assert.equal(closed,0);
+  assert.equal(input.readOnly,true);
+  finish('Peter 正忙');
+  await first;
+  assert.equal(closed,0);
+  assert.equal(input.value,'after');
+  assert.equal(status.textContent,'Peter 正忙');
+  const retry=save.onclick();
+  finish(undefined);
+  await retry;
+  assert.equal(closed,1);
+});
+
+test('an edit of a visible bubble bypasses pending reply animation', async () => {
+  const vm = require('node:vm');
+  const script = await read('chat.js');
+  const shown=[], revealQueue=[{kind:'assistant'}];
+  const ctx = {
+    showEvent: event=>shown.push(event), findMessageBubble: id=>id==='visible',
+    displayedEventIds:new Set(),displayedErrorRequests:new Set(),revealQueue,
+    prefetchLiveBubble(){},revealNext(){},
+  };
+  vm.runInNewContext(script.slice(script.indexOf('function receiveEvent('),script.indexOf('function add(')),ctx);
+  const edited={kind:'message_updated',message_id:'visible',edited:true,text:'saved'};
+  ctx.receiveEvent(edited,false);
+  assert.deepEqual(shown,[edited]);
+  assert.equal(revealQueue.length,1);
+  ctx.receiveEvent({...edited,message_id:'not-yet-visible'},false);
+  assert.equal(revealQueue.length,2);
+});
+
 test('clearing a sent photo caption preserves a newer identical draft', async () => {
   const vm = require('node:vm');
   const script = await read('chat-photos.js');
   const box = {value:'same'}, quote = {text:'original'};
   let cleared = 0;
   const context = {
-    box, pendingQuote:quote, photoDraftRevision:2, draftActive:true,
+    box, pendingQuote:quote, photoDraftRevision:2, chatComposer:{forgetDraft(){}},
     resizeBox() {}, syncComposing() {}, clearQuote: () => { cleared++; }, window: {},
   };
   vm.runInNewContext(script.slice(script.indexOf('function clearSentPhotoDraft('),
@@ -231,7 +277,7 @@ test('an acknowledged text with a late HTTP error does not restore the draft or 
   const ctx = {
     box, selectedImages: [], sending:false, stopReplyInFlight:false, stopping:false, stopped:false,
     choosingImage:false, voiceSending:false, busy:false, pendingQuote:null, draftRequests:new Map(),
-    pendingTextBubbles, window:{},
+    pendingTextBubbles, window:{}, chatComposer:{forgetDraft(){}},
     newMessageId: () => 'send-'+ ++next,
     rememberBubbleOrigin(){}, setBusy(){}, flushRevealQueue(){}, resizeBox(){}, syncComposing(){}, draftActive:false,
     clearQuote(){}, syncMessageReceipt(){}, scrollIfFollowing: fn => fn(),
@@ -249,7 +295,9 @@ test('an acknowledged text with a late HTTP error does not restore the draft or 
       return {ok:false,status:503,json:async () => ({error:'storage'})};
     },
   };
-  vm.runInNewContext(script.slice(script.indexOf('async function send(text)'), script.indexOf("$('new-chat').onclick=")), ctx);
+  const start = script.indexOf('async function send('), end = script.indexOf("$('new-chat').onclick=", start);
+  assert.ok(start >= 0 && end > start, 'load the production send handler');
+  vm.runInNewContext(script.slice(start, end), ctx);
   await ctx.send();
   assert.equal(box.value,'');
   assert.deepEqual(errors,[]);

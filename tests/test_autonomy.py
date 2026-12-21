@@ -1606,8 +1606,7 @@ daily_budget_cny = "2"
         self.hub.input_coordinator.enqueue('first')
         self.hub.input_coordinator.enqueue('second')
         self.hub.set_composing(False)
-        with patch('veil.server.input_coordinator.TYPING_GRACE_SECONDS', 0):
-            user_input = self.hub.input_fn()
+        user_input = self.hub.input_fn()
         self.assertEqual(str(user_input), 'first\nsecond')
         self.assertEqual(self.store.read(self.chat.path), [])
         self.chat.send(str(user_input), user_events=user_input.user_events, on_input_committed=user_input.complete)

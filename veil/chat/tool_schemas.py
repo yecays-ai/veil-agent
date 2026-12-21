@@ -41,9 +41,9 @@ def _fn(name, *, description='', properties=None, required=None):
     return {'type': 'function', 'function': {'name': name, 'description': description, 'parameters': params}}
 
 
-_COUNT_PROP = {'count': {'type': 'integer', 'minimum': 1, 'maximum': 10, 'description': 'How many recent activities to return; default 3.'}}
+_COUNT_PROP = {'count': {'type': 'integer', 'minimum': 1, 'maximum': 10, 'description': 'Default 3.'}}
 CAPABILITY_HISTORY = _fn('capability_history', description='Look up the dated record of when your abilities were added or changed. Read-only; it grants nothing.')
-AUTONOMY_HISTORY = _fn('autonomy_history', description='Look up what you did during your recent autonomous activity (when you were awake on your own), newest first. Read-only.', properties=_COUNT_PROP)
+AUTONOMY_HISTORY = _fn('autonomy_history', description='Read your recent autonomous activities, newest first.', properties=_COUNT_PROP)
 AUTONOMY_HISTORY_WITH_STATUS = _fn(
     'autonomy_history',
     description='See what you’ve been up to on your own, or check how many wakes you have left today. Read-only.',
@@ -62,16 +62,14 @@ AUTONOMY_SET_NEXT_WAKE = _fn(
     required=('at', 'reason'))
 REQUEST_APPROVAL = _fn(
     'request_approval',
-    description=('Send an interactive decision card to {user_name} in chat (instead of asking her to toggle things manually). '
-                 'Use kind "enable" (setting="mcp:<id>", "glance", or "autonomy") to ask to turn a disabled tool or feature back on; '
-                 '"extra_wake" when today’s autonomous wakes are used up or low and you want to come back; "budget" with amount_cny '
-                 'for a one-off allowance; or "action" for a decision only. A tool with its own approval card does not need a second request.'),
+    description=('Ask {user_name} with one decision card: enable a disabled feature, extra_wake, budget for one activity, '
+                 'or action for a decision only. Do not duplicate another tool’s approval card.'),
     properties={'kind': {'type': 'string', 'enum': ['budget', 'action', 'extra_wake', 'enable']},
-                'amount_cny': {'type': 'number', 'minimum': 0, 'maximum': 50, 'description': 'budget 必填：这次活动需要的金额（元），最多 50。'},
-                'setting': {'type': 'string', 'description': 'For enable: glance, autonomy, or mcp:<service id>.'},
-                'summary': {'type': 'string', 'maxLength': 200, 'description': 'One sentence: exactly what you want to do.'},
-                'reason': {'type': 'string', 'maxLength': 200, 'description': 'One sentence: why it cannot wait or cannot be done inside the limits.'},
-                'activity': {'type': 'string', 'enum': ['autonomy', 'glance', 'chat'], 'description': 'budget 放行给哪类活动；默认 autonomy。'}},
+                'amount_cny': {'type': 'number', 'minimum': 0, 'maximum': 50, 'description': 'Required for budget; yuan.'},
+                'setting': {'type': 'string', 'description': 'Enable: glance, autonomy, or mcp:<id>.'},
+                'summary': {'type': 'string', 'maxLength': 200, 'description': 'What you want to do.'},
+                'reason': {'type': 'string', 'maxLength': 200, 'description': 'Why this is needed.'},
+                'activity': {'type': 'string', 'enum': ['autonomy', 'glance', 'chat'], 'description': 'Budget activity; default autonomy.'}},
     required=('kind', 'summary', 'reason'))
 APPROVAL_EXTRA_WAKE = _fn(
     'request_approval',
@@ -92,7 +90,7 @@ AUTONOMY_SET_WAKE_RHYTHM = _fn(
     required=('mode',))
 SEND_MESSAGE = _fn('send_message', properties={
     'text': {'type': 'string'},
-    'done': {'type': 'boolean', 'description': 'true if this is your last message for now; nothing more is asked of you this turn.'},
+    'done': {'type': 'boolean', 'description': 'True ends the turn.'},
 }, required=())
 STAY_SILENT = _fn('stay_silent')
 REPLY_LATER = _fn('reply_later', properties={
@@ -108,16 +106,16 @@ def with_text(schema, entry_id):
 
 def send_message_schema(voice=False, files=False, stickers=False, captures=False):
     schema = deepcopy(SEND_MESSAGE)
-    schema['function']['description'] = ('When you want the user to actually hear your voice, set voice to true. ' if voice else '') + prompts.text('chat.send_message')
+    schema['function']['description'] = prompts.text('chat.send_message')
     props = schema['function']['parameters']['properties']
     props.update({
-        'reply_to': {'type': 'string', 'description': 'Optional chat:ID of the user message you are quoting.'},
-        'transfer': {'type': 'object', 'description': 'Virtual transfer in chat; no real money.', 'properties': {'amount': {'type': 'number'}, 'note': {'type': 'string'}}, 'required': ['amount']},
-        'gift': {'type': 'object', 'description': 'Virtual gift in chat; no purchase or delivery.', 'properties': {'icon': {'type': 'string'}, 'content': {'type': 'string'}}, 'required': ['content']},
+        'reply_to': {'type': 'string', 'description': 'Quoted user message chat:ID.'},
+        'transfer': {'type': 'object', 'description': 'Virtual transfer; no real money.', 'properties': {'amount': {'type': 'number'}, 'note': {'type': 'string'}}, 'required': ['amount']},
+        'gift': {'type': 'object', 'description': 'Virtual gift; no order or delivery.', 'properties': {'icon': {'type': 'string'}, 'content': {'type': 'string'}}, 'required': ['content']},
         **({'voice': {'type': 'boolean', 'description': 'Send audio and keep the text.'}} if voice else {}),
-        **({'sticker': {'type': 'string', 'maxLength': 80, 'description': 'Optional sticker to send as this message, written "pack/name" (see the stickers tool). A sticker always shows as its own bubble; any text sent with it appears as a separate bubble right after. You may reply with just a sticker.'}} if stickers else {}),
-        **({'file': {'type': 'string', 'minLength': 1, 'maxLength': 240, 'description': 'Optional path to one ordinary file inside your own workspace, e.g. "lab/game.html". The program rejects paths outside it, links, unsupported types, non-UTF-8 text, and files over 5 MB. The sent copy is a snapshot.'}} if files else {}),
-        **({'capture_ref': {'type': 'string', 'minLength': 1, 'maxLength': 80, 'description': 'Optional capture_ref token returned by a browsing tool in this turn to send that captured view as a chat image (do not combine with file).'}} if captures else {}),
+        **({'sticker': {'type': 'string', 'maxLength': 80, 'description': 'Sticker pack/name from stickers. Sticker is a separate bubble; text follows if supplied.'}} if stickers else {}),
+        **({'file': {'type': 'string', 'minLength': 1, 'maxLength': 240, 'description': 'One workspace file (snapshot), up to 5 MB. No links or non-UTF-8 text.'}} if files else {}),
+        **({'capture_ref': {'type': 'string', 'minLength': 1, 'maxLength': 80, 'description': 'This turn’s capture_ref from a browsing tool; cannot combine with file.'}} if captures else {}),
     })
     return schema
 

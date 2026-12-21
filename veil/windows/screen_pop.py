@@ -15,28 +15,24 @@ MAX_TEXT_CHARS = 500
 SCREEN_POP_TOOL = SimpleNamespace(
     name='screen_pop',
     description=(
-        "Show a short message on the user's screen. Use popup for a window with an OK button, or "
-        "danmaku for animated text that crosses or appears on the screen. Popup count may be 1–10. Optional "
-        "danmaku settings are color (#RRGGBB), animation (scroll/fade/bounce), position (top/center/bottom), "
-        "and duration (1–20 seconds); defaults are white, scroll, top, and 12 seconds. The result only says "
-        "whether it was shown; dismissal or completion later appears in the activity record."
+        'Show screen text as an OK popup or animated danmaku. The result confirms display; '
+        'activity records dismissal or completion.'
     ),
     inputSchema={
         'type': 'object',
         'properties': {
             'text': {'type': 'string', 'minLength': 1, 'maxLength': MAX_TEXT_CHARS},
-            'style': {'type': 'string', 'enum': ['popup', 'danmaku'],
-                      'description': 'How to present this message.'},
+            'style': {'type': 'string', 'enum': ['popup', 'danmaku']},
             'count': {'type': 'integer', 'minimum': 1, 'maximum': 10,
-                      'description': 'Number of layered popups; only for popup.'},
+                      'description': 'Popup only, number of layered windows.'},
             'color': {'type': 'string', 'pattern': '^#[0-9a-fA-F]{6}$',
-                      'description': 'Optional danmaku text color in #RRGGBB; defaults to white.'},
+                      'description': 'Danmaku only; white by default.'},
             'animation': {'type': 'string', 'enum': ['scroll', 'fade', 'bounce'],
-                          'description': 'Optional danmaku animation: scroll across, fade in/out, or bounce in; defaults to scroll.'},
+                          'description': 'Danmaku only; default scroll.'},
             'position': {'type': 'string', 'enum': ['top', 'center', 'bottom'],
-                         'description': 'Optional vertical danmaku position; defaults to top.'},
+                         'description': 'Danmaku only; default top.'},
             'duration': {'type': 'integer', 'minimum': 1, 'maximum': MAX_DANMAKU_DURATION,
-                         'description': 'Optional danmaku lifetime in seconds; defaults to 12, max 20.'},
+                         'description': 'Danmaku seconds; default 12.'},
         },
         'required': ['text', 'style'],
         'additionalProperties': False,

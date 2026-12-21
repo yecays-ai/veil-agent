@@ -310,14 +310,14 @@ class LabPreview:
         self.tools = [type("Tool", (), {
             "name": "preview_lab_page",
             "description": (
-                "Render an HTML page from your workspace in a temporary isolated sandbox. You get a "
-                "screenshot, JavaScript errors, and failed local resources. External requests, local "
-                "files, downloads, popups, and profile data are blocked. Each file is limited to 5 MB, "
-                "each preview to 128 requests/20 MB, and at most two previews per chat turn or wake."
+                'Preview a workspace HTML page: screenshot, JavaScript errors and missing '
+                'resources. Isolated from network, files outside the page assets and '
+                'profile; no popups/downloads. Limits: 5 MB/file, 128 requests/20 MB per '
+                'preview, two per turn or wake.'
             ),
             "inputSchema": {
                 "type": "object",
-                "properties": {"path": {"type": "string", "description": "Relative HTML path in your workspace, e.g. lab/game/index.html"}},
+                "properties": {"path": {"type": "string", "description": 'Workspace-relative HTML path.'}},
                 "required": ["path"], "additionalProperties": False,
             },
         })()]

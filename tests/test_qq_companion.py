@@ -432,8 +432,8 @@ class QQBridgeTest(QQFixture):
         )
         eventually(lambda: not list((self.store.root / 'test/qq-pending').glob('*.json')))
 
-    def test_interrupted_model_turn_resumes_on_its_original_qq_route(self):
-        from veil.chat.delivery import resume_problem, resume_receipt
+    def test_manual_retry_of_interrupted_turn_uses_original_qq_route(self):
+        from veil.chat.delivery import request_reply
         from veil.core.agent_types import RequestFailed
 
         def fail(*_):
@@ -442,22 +442,10 @@ class QQBridgeTest(QQFixture):
         self.script = fail
         self.endpoint.emit(1200, 118, 'Resume this here when the model recovers.')
         eventually(lambda: any('temporary provider disconnect' in str(e.get('text', '')) for e in self.hub.events))
-        user = next(r for r in self.store.read(self.chat.path) if r.get('role') == 'user')
-        task = self.chat.paused_tasks.save_paused_task(
-            self.chat,
-            role='peter',
-            autonomy=False,
-            request_id=user['request_id'],
-            goal='finish earlier reply',
-            input_text=user['content'],
-            completed_results=[],
-            failure_reason='fixture',
-        )
-        self.assertIsNotNone(task)
+        self.assertIsNone(self.chat.paused_tasks.paused_task())
         self.restart_product()
         self.script = lambda *_: SimpleNamespace(content='Resumed on QQ.', tool_calls=[])
-        task = self.chat.paused_tasks.paused_task()
-        self.chat.paused_tasks.resume(self.chat, task, self.hub.output, None, resume_problem, resume_receipt)
+        request_reply(self.chat, {}, self.hub.output)
         sent = self.packets()
         self.assertEqual(
             [(p['user_id'], p['message'][0]['data']['text']) for p in sent], [(1200, 'Resumed on QQ.')]

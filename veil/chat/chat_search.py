@@ -20,23 +20,19 @@ NEIGHBOUR_WINDOW = 3  # keywords found within this many messages of each other c
 TOOL_NAME = 'search_chat_history'
 TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': TOOL_NAME,
-    'description': ('When you cannot recall something, search the saved chat by clue words; you get '
-                    'matching messages, nearby messages, and saved web search results. For past tool calls '
-                    'instead, use tool (name or alias, or * for all), keywords for the subject, and dates if known. '
-                    'Work out dates '
-                    'like "yesterday" yourself; since/until alone gives an overview. Saved user '
-                    'messages carry a citeable chat:<id>. Pass message_id to open that exact saved message, '
-                    'including old voice messages. Use favorites_only=true to browse messages you bookmarked, '
-                    'optionally by keyword or date. Read-only.'),
+    'description': ('Search saved chat and web results by clue words. Returns matches and '
+                    'neighbors. Dates alone give an overview; resolve relative dates first. '
+                    'Saved messages include chat: IDs; open one by ID (including audio). '
+                    'Use tool for past calls or favorites_only for bookmarks.'),
     'parameters': {'type': 'object', 'properties': {
-        'message_id': {'type': 'string', 'maxLength': 105, 'description': 'Exact source reference, chat:<id>.'},
+        'message_id': {'type': 'string', 'maxLength': 105, 'description': 'Exact chat:<id>.'},
         'keywords': {'type': 'array', 'items': {'type': 'string', 'maxLength': 40},
                      'maxItems': MAX_KEYWORDS,
-                     'description': 'One or a few clue words; add synonyms or variants.'},
-        'favorites_only': {'type': 'boolean', 'description': 'Only messages you bookmarked, newest messages first.'},
-        'tool': {'type': 'string', 'maxLength': 120, 'description': 'Search the tool log by name or alias; * for any tool.'},
-        'since': {'type': 'string', 'maxLength': 32, 'description': 'Optional local date, YYYY-MM-DD.'},
-        'until': {'type': 'string', 'maxLength': 32, 'description': 'Optional local date, YYYY-MM-DD.'},
+                     'description': 'Clue words or synonyms.'},
+        'favorites_only': {'type': 'boolean', 'description': 'Only your bookmarks, newest first.'},
+        'tool': {'type': 'string', 'maxLength': 120, 'description': 'Tool name, alias, or * for all.'},
+        'since': {'type': 'string', 'maxLength': 32, 'description': 'Local YYYY-MM-DD.'},
+        'until': {'type': 'string', 'maxLength': 32, 'description': 'Local YYYY-MM-DD.'},
     }, 'additionalProperties': False},
 }}
 

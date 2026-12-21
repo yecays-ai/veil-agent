@@ -108,7 +108,7 @@ test('a pending phone reply keeps inspection available and shows acknowledged pr
     window:{veilMobile:{isEditingDraft:()=>editing},addEventListener(){}},
     document:{getElementById:()=>null, documentElement:{classList:{contains:()=>keyboard}},createElement:make},
     $:id=>{if(!nodes.has(id))nodes.set(id,make());return nodes.get(id)},
-    box:{value:''},sendBtn:make(),voiceHold:make(),col:make(),typing:null,composerPanel:null,
+    box:{value:''},sendBtn:make(),voiceHold:make(),col:make(),typing:null,chatComposer:{isOpen:()=>Boolean(context.composerPanel||context.window.veilMobile.isEditingDraft?.())},
     messageReceipt:null,replyDotsReady:()=>acknowledged,
     busy:false,revealQueue:[],selectedImages:[],transcribingVoice:false,stopping:false,stopped:false,
     sending:false,choosingImage:false,voiceSending:false,voiceRecorder:null,

@@ -73,7 +73,7 @@ class VoiceAndWakeTests(unittest.TestCase):
                 expected_claim = glance.claim_due if expected is GLANCE_WAKE else autonomy.claim_due
                 expected_claim.assert_called_once()
 
-    def test_due_alarm_is_claimed_while_composing(self):
+    def test_due_alarm_waits_until_composer_closes(self):
         chat, hub = self.chat, self.hub
         chat.cfg = replace(chat.cfg, autonomy={
             'interval_minutes': 180, 'daily_max_runs': 3, 'daily_budget_cny': Decimal('1'),
@@ -85,9 +85,13 @@ class VoiceAndWakeTests(unittest.TestCase):
             'reason': 'Test reminder.', 'state': 'pending',
         }])
         hub.set_composing(True, 'win-1')
-        with patch.object(hub.input_coordinator, 'get',
-                          side_effect=[queue.Empty, AssertionError('alarm was postponed')]):
+        def close_composer(*_a, **_kw):
+            self.assertEqual(controller._read_alarms()[-1]['state'], 'pending')
+            hub.set_composing(False, 'win-1')
+            raise queue.Empty
+
+        with patch.object(hub.input_coordinator, 'get', side_effect=close_composer):
             self.assertIs(hub._input_fn(), AUTONOMY_WAKE)
-        self.assertTrue(hub.is_user_composing())
+        self.assertFalse(hub.is_user_composing())
         self.assertEqual(controller.claimed_wake_reason, 'Test reminder.')
         self.assertEqual(controller._read_alarms()[-1]['state'], 'consumed')

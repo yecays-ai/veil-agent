@@ -305,7 +305,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         from veil.server.input_coordinator import InputCoordinator
 
         now_t = [100.0]
-        coord = InputCoordinator(clock=lambda: now_t[0], wait_grace=2.0, composing_timeout=90.0, total_max_wait=240.0)
+        coord = InputCoordinator(clock=lambda: now_t[0], composing_timeout=90.0)
 
         # Client A starts composing (seq 10); late seq 5 must be ignored!
         self.assertTrue(coord.set_composing(True, client_id='win-a', seq=10))

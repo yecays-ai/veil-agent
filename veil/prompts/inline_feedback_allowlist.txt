@@ -14,7 +14,6 @@ df0562a45219 feedback:runtime veil/brain/memory_native.py:687 Every merge_id mus
 b1441e1b4b44 feedback:runtime veil/brain/memory_native.py:828 target_id must be a memory you were shown: an automatic recall or a breath_searc
 92403f59f44d feedback:runtime veil/chat/delivery.py:788 The Lab file was rejected or could not be copied safely; nothing was sent. Use a
 8be52f7c7a17 feedback:runtime veil/chat/tool_turn.py:500 Your reply reached the output limit. Continue from the exact end of your previou
-b717589fc2e2 feedback:runtime veil/chat/tool_turn.py:545 {user_name} pressed Request Reply. This one request must produce actual message 
 821c779790f1 feedback:runtime veil/chat/tool_turn.py:972  The reply text you wrote alongside the tool call was not sent to {user_name}. I
 f008b66a78f7 feedback:runtime veil/core/veil_agent.py:1104 Internal recall candidates for your recall_message tool only. Never show these I
 bdc7207a9ba9 feedback:runtime veil/tools/user_notices.py:357 Continue only the original owner task below; stop if it is complete. Command ou

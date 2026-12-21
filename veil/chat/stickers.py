@@ -639,27 +639,22 @@ TOOL_NAME = 'stickers'
 
 def tool_schema(library):
     summary = library.pack_summary() if library else ''
-    packs = (f'Packs (stickers): {summary}. ' if summary else 'There are no packs yet. ')
+    packs = (f'Sticker packs: {summary}. ' if summary else 'There are no packs yet. ')
     return {'type': 'function', 'function': {
         'name': TOOL_NAME,
         'description': (
-            'Your sticker library. ' + packs + 'Give pack to list the sticker names in it, then send '
-            'one with send_message sticker: "pack/name". The name tells you what it shows, so you '
-            'don\'t need the picture; add look: name only when you really want to see it or the user '
-            'asks what it shows. To save a sticker you made, give pack and add: a short name (up to '
-            '10 characters) saying what it shows, plus either svg (the full SVG code) or file (a '
-            'picture in your Lab); a new pack name creates the pack. Use rename with name, or delete, '
-            'for a sticker you made in that pack. Use rename_pack or delete_pack only for packs you '
-            'created that contain only your stickers. Removing a sticker keeps past chat pictures.'),
+            packs + 'List by pack; look shows a named sticker. Send with send_message sticker=pack/name. '
+            'To add, supply pack, a short sticker name in add, and svg or Lab file. New pack names create packs. '
+            'Rename/delete only your own stickers, or packs you made containing only yours. Past messages stay.'),
         'parameters': {'type': 'object', 'properties': {
             'pack': {'type': 'string', 'maxLength': PACK_NAME_MAX},
             'look': {'type': 'string', 'maxLength': NAME_MAX},
-            'offset': {'type': 'integer', 'minimum': 0, 'description': 'Start listing at this offset.'},
-            'rename': {'type': 'string', 'maxLength': NAME_MAX, 'description': 'Current name of a sticker you made.'},
-            'delete': {'type': 'string', 'maxLength': NAME_MAX, 'description': 'Name of a sticker you made to remove.'},
-            'name': {'type': 'string', 'maxLength': NAME_MAX, 'description': 'New sticker name when using rename.'},
-            'rename_pack': {'type': 'string', 'maxLength': PACK_NAME_MAX, 'description': 'New name for your own pack.'},
-            'delete_pack': {'type': 'boolean', 'enum': [True], 'description': 'Remove your own pack.'},
+            'offset': {'type': 'integer', 'minimum': 0},
+            'rename': {'type': 'string', 'maxLength': NAME_MAX, 'description': 'Your sticker’s current name.'},
+            'delete': {'type': 'string', 'maxLength': NAME_MAX, 'description': 'Your sticker to remove.'},
+            'name': {'type': 'string', 'maxLength': NAME_MAX, 'description': 'New name for rename.'},
+            'rename_pack': {'type': 'string', 'maxLength': PACK_NAME_MAX, 'description': 'New name for your pack.'},
+            'delete_pack': {'type': 'boolean', 'enum': [True], 'description': 'Remove your pack.'},
             'add': {'type': 'string', 'maxLength': NAME_MAX},
             'svg': {'type': 'string', 'maxLength': MAX_SVG_BYTES},
             'file': {'type': 'string', 'maxLength': 240},

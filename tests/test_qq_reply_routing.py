@@ -1,13 +1,12 @@
 """Exercise continuing QQ turns against the real local Hub and an isolated protocol server."""
 
 import json
-from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from tests.qq_fixture import QQFixture, eventually
 from tests.test_free_reply import _tool_message
-from veil.chat.delivery import reply_later_due, request_reply, resume_problem, resume_receipt
+from veil.chat.delivery import reply_later_due, request_reply
 from veil.core.agent_types import RequestFailed
 from veil.integrations.qq_history import event_key
 
@@ -33,15 +32,6 @@ class QQReplyRoutingTest(QQFixture):
         path.write_text(json.dumps(config), encoding='utf-8')
         self.endpoint.account = account
         self.restart_product()
-
-    def resume_claimed(self, task):
-        paused = self.chat.paused_tasks
-        future = datetime.fromisoformat(task['resume_after']) + timedelta(seconds=1)
-        with patch.object(paused.router, '_now', return_value=future):
-            claimed = paused.claim_due_paused_task(self.chat)
-            self.assertEqual(claimed['id'], task['id'])
-            paused.resume(self.chat, claimed, self.hub.output, None, resume_problem, resume_receipt)
-        return paused.paused_task(task['id'])
 
     def test_rebind_skips_old_backlog_and_never_runs_its_queued_command(self):
         self.hub.request_stop()
@@ -135,45 +125,25 @@ class QQReplyRoutingTest(QQFixture):
         self.assertEqual(len(self.sent()), 1)
         self.assertEqual(len(self.requests), requests)
         self.assertTrue(any('没有重发' in e.get('text', '') for e in self.hub.events))
-        row = next(r for r in self.store.read(self.chat.path) if r.get('role') == 'user')
-        task = self.chat.paused_tasks.save_paused_task(
-            self.chat,
-            role='peter',
-            autonomy=False,
-            request_id=row['request_id'],
-            goal='finish earlier reply',
-            input_text='Continue previous reply',
-            completed_results=[],
-            failure_reason='fixture temporary outage',
-        )
-        self.assertIn('没有重发', self.resume_claimed(task)['failure_reason'])
+        self.assertIsNone(self.chat.paused_tasks.claim_due_paused_task(self.chat))
         self.assertEqual(len(self.sent()), 1)
         self.assertEqual(len(self.requests), requests)
         self.endpoint.delivery = 'ok'
         self.endpoint.emit(1200, 136, 'This is new, not a retry.')
         eventually(lambda: len(self.sent()) == 2)
 
-    def test_same_retry_preserves_original_route_for_no_user_persist_and_rebind(self):
+    def test_failed_due_reply_is_never_retried_after_rebind(self):
         _, saved = self.delay()
         due = saved['pending'][0]
-        origin = due['reply_origin']
 
         def fail(*_):
             error = RequestFailed('fixture temporary outage')
             error.all_candidates_unavailable = True
             raise error
 
-        # No user row is created by a due reminder; its route must survive in the paused record.
         self.script = fail
         reply_later_due(self.chat, due, self.hub.output)
-        task = self.chat.paused_tasks.paused_task()
-        self.assertEqual(task['reply_origin'], origin)
-        self.assertNotEqual(task['request_id'], origin)
+        self.assertIsNone(self.chat.paused_tasks.paused_task())
         self.rebind(account=1002, owner=1200)
-        self.script = None
-        positions = len(self.requests)
-        saved = self.chat.paused_tasks.paused_task(task['id'])
-        self.assertEqual(saved['reply_route'], ['qq', '1001', '1200'])
-        self.assertIn('原绑定账号已变更', self.resume_claimed(saved)['failure_reason'])
-        self.assertEqual(positions, len(self.requests))
+        self.assertIsNone(self.chat.paused_tasks.claim_due_paused_task(self.chat))
         self.assertFalse(self.sent())

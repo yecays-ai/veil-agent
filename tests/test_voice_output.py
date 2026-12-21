@@ -118,8 +118,6 @@ class VoiceOutputTests(unittest.TestCase):
         voice = Mock()
         enabled = Chat(self.cfg, self.store, self.budget, Mock(), voice=voice)
         schema = next(s for s in chat_tools.tool_schemas(enabled) if s['function']['name'] == 'send_message')
-        self.assertTrue(schema['function']['description'].startswith(
-            'When you want the user to actually hear your voice, set voice to true.'))
         self.assertEqual(schema['function']['parameters']['properties']['voice']['description'],
                          'Send audio and keep the text.')
         capabilities = SimpleNamespace(description='Messaging is available.')

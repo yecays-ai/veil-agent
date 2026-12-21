@@ -152,7 +152,7 @@ class Chat:
         self.activity_enabled = lambda: False
         self._active_capability_schemas = None
         # Hooks are bound by serve_chat; CLI leaves them unset.
-        self.claim_steer = self.steer_pending = self.screen_pop_handler = None
+        self.claim_steer = self.steer_pending = self.screen_pop_handler = self.wait_for_composer = None
         self.attachment_reader = self.sticker_library = self.attachment_saver = self.attachment_discarder = None
         self.message_receipt_output = self.virtual_card_changed = self.message_recalled = None
         self.message_removed = self.publish_timeline = self.interaction_updated = None
@@ -506,7 +506,7 @@ class Chat:
 
     def bind_channel_hooks(
         self, *, message_receipt_output=None, sticker_library=None, claim_steer=None,
-        steer_pending=None, screen_pop_handler=None, virtual_card_changed=None,
+        steer_pending=None, screen_pop_handler=None, virtual_card_changed=None, wait_for_composer=None,
         message_recalled=None, message_removed=None, activity_enabled=None,
         glance_enabled=None, attachment_reader=None, attachment_saver=None,
         attachment_discarder=None,
@@ -522,6 +522,8 @@ class Chat:
             self.steer_pending = steer_pending
         if screen_pop_handler is not None:
             self.screen_pop_handler = screen_pop_handler
+        if wait_for_composer is not None:
+            self.wait_for_composer = wait_for_composer
         if virtual_card_changed is not None:
             self.virtual_card_changed = virtual_card_changed
         if message_recalled is not None:
@@ -590,6 +592,11 @@ class Chat:
         return approval_requests.request(self, args)
 
     def send(self, text, *, autonomy=False, **kwargs):
+        if self.wait_for_composer and not self.wait_for_composer():
+            if autonomy and self.bg is not None:
+                self.turn = self.bg.turn = TurnState(autonomy=True, autonomy_interrupted=True)
+                return ''
+            raise RequestNotSent('本轮已停止，未发送模型请求。')
         models = self.cfg.models
         with ExitStack() as stack:
             if models is not None:
@@ -609,6 +616,8 @@ class Chat:
                 self._active_capability_schemas = None
                 self.turn.captures = {}
                 vars(self.model_router.turn).clear()
+                if self.turn.requested_reply and self.turn.delivered:
+                    chat_delivery.pending_reply_later_context(self, cancel=True)
                 if self.memory is not None:
                     for name in ('confirm_delivery' if self.turn.delivered else 'rollback_recall', 'save_recall_debug'):
                         if callback := getattr(self.memory, name, None):
@@ -619,9 +628,10 @@ class Chat:
               reply_later_batch=None, user_events=None, memory_query=None,
               transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
-              allow_auto_resume=True, reply_route=None, reply_origin=None):
-        dropped = self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
+              reply_route=None, reply_origin=None, requested_reply=False):
+        dropped = self._begin_send(autonomy, force_reply or requested_reply, reply_later_batch, user_events, regeneration_parent_message_id,
                          reaction_notice=reaction_notice)
+        self.turn.requested_reply = requested_reply
         route = [None]
         if not autonomy and not regeneration_parent_message_id:
             if user_events:
@@ -687,7 +697,9 @@ class Chat:
             if life_note:
                 changing += '\n' + life_note
             sources = ((identity_text('{user_name}的设置通知', self.cfg), self.user_notices.chat_context),)
-            for label, reader in (*sources, ('待审批记录', self.pending_approvals.context)):
+            if not system_event:
+                sources += (('待审批记录', self.pending_approvals.context),)
+            for label, reader in sources:
                 try:
                     block = reader()
                 except UserError as exc:
@@ -750,10 +762,9 @@ class Chat:
                 else:
                     resuming = bool(retry_of_request_id) and self.investigation.resumes(retry_of_request_id)
                     self.investigation.interrupt(reason, request_id, resuming)
-            if allow_auto_resume:
+            if autonomy:
                 long_tasks.record_paused_task(
-                    self, exc, request_id=request_id, text=text, autonomy=autonomy,
-                    retry_of_request_id=retry_of_request_id, spend_before=spend_before)
+                    self, exc, request_id=retry_of_request_id or request_id, text=text, spend_before=spend_before)
             if not self.turn.persisted and context.mids:
                 self.fail_incoming(context.mids, reason=str(exc))
             if processing_batch:
@@ -766,6 +777,16 @@ class Chat:
             self.investigation.confirm_work_injection()
         if autonomy and self.bg and self.bg.should_yield and self.bg.should_yield():
             self.turn.autonomy_interrupted = True
+        if self.wait_for_composer and not self.wait_for_composer():
+            self.turn.autonomy_interrupted |= autonomy
+            if not autonomy:
+                turn.interrupt('user_stop')
+                self.history, self.rounds = self.recent()
+                if processing_batch:
+                    state, read_id, _ = self.turn.resolve_outcome('', message_ids=context.mids, stopped=True, require_delivery=True)
+                    record_processing(self, processing_batch, state, request_id=request_id, read_message_id=read_id,
+                                      reason='已停止，未发送新回复。' if state == 'failed' else '')
+            return ''
         return chat_delivery._publish_send_reply(self, reply, request_id, autonomy, opening_turn, processing_batch, context.mids)
 
     def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
@@ -790,7 +811,7 @@ class Chat:
                     if row.get('message_id') not in persisted_ids]
             self.model_history_events = [row for row, _ in kept]
             self.history = [message for _, message in kept]
-        if not autonomy:
+        if not autonomy and self.wait_for_composer is None:
             self.user_stop.clear()
         if self.tools:
             self.tools.begin_request(autonomy)

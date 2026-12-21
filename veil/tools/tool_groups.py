@@ -10,9 +10,10 @@ a tool the program defines is missing here or the text carried on every request 
 """
 
 ALWAYS_ON = frozenset({
-    # talking to the user & tangible gestures (printer note, mini-game/page preview, desktop note)
+    # Everyday conversation and tangible gestures: keep these reachable before expanding.
     'send_message', 'recall_message', 'message_interact', 'stay_silent', 'reply_later', 'stickers', 'screen_pop',
-    'mcp__printer__print_note',
+    'mcp__printer__preview_note', 'mcp__printer__preview_image', 'mcp__printer__submit_print',
+    'open_lab_game', 'preview_lab_page', 'lab_file_digest',
     # memory he uses in most conversations
     'hold', 'breath_search', 'memory_read', 'search_chat_history', 'thought', 'life_record',
     'profile_manifest', 'profile_edit', 'autonomy_history',
@@ -21,7 +22,8 @@ ALWAYS_ON = frozenset({
     'ongoing_update',
     # Host execution, real-path file tools, subagents, and window observation. Web search/fetch follow the role's web setting.
     'run_command', 'list_directory', 'read_text_file', 'write_file',
-    'windows_observe',
+    'windows_foreground', 'windows_list', 'windows_observe',
+    'desktop_icons_read', 'desktop_icons_arrange', 'desktop_icons_restore',
     # wakes and long tasks: a running long task must always be able to report progress
     'set_next_wake', 'long_task_status', 'long_task_update', 'request_approval',
     # plumbing
@@ -30,12 +32,11 @@ ALWAYS_ON = frozenset({
 
 GROUP_TOOL_NAMES = {
     'web': frozenset({'web_search', 'web_fetch', 'web_research', 'browser'}),
-    'desktop_control': frozenset({'read_image', 'windows_foreground', 'windows_list', 'desktop_icons_read',
-                                  'desktop_icons_arrange', 'desktop_icons_restore', 'windows_launch', 'windows_manage', 'windows_control_action',
+    'desktop_control': frozenset({'read_image', 'windows_launch', 'windows_manage', 'windows_control_action',
                                   'windows_canvas_action', 'windows_discover_apps'}),
     'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline'}),
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
-    'lab': frozenset({'lab_file_digest', 'open_lab_game', 'preview_lab_page', 'move_lab_file',
+    'lab': frozenset({'move_lab_file',
                       'subagent', 'mcp_local', 'run_lab_python'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
     'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing'}),
@@ -58,9 +59,8 @@ GROUP_TOOL_PREFIXES = {
 GROUP_SUMMARIES = {
     'web': 'available public web tools',
     'github': 'reading the GitHub project',
-    'desktop_control': 'desktop, image and window tools for this turn',
-    'memory_admin': 'managing memories: editing or deleting one, browsing the catalog and history, '
-                    'or reflecting on experience',
+    'desktop_control': 'window actions and image tools',
+    'memory_admin': 'editing or deleting one memory, catalog, history and reflection',
     'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
     'garden_play': 'the Nostos game in the garden',
     'garden_games': 'board games and game chat in the Galatea garden',
@@ -68,8 +68,8 @@ GROUP_SUMMARIES = {
     'nowhere': 'Nowhere travel',
     'xiaohongshu': 'Xiaohongshu',
     'other': 'newer abilities that are not sorted into a group yet',
-    'lab': 'workspace files, Lab pages and available local tools',
-    'self': 'your own rhythm and records: wake timing, virtual cards, and ability history',
+    'lab': 'Lab files, Python and delegated work',
+    'self': 'wake rhythm, virtual cards and ability history',
 }
 # Ticket 216's single `social` group, kept so a role can go back to it by listing "social" instead of its parts.
 SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'xiaohongshu')
@@ -159,12 +159,10 @@ def expand_schema(hidden, *, local_mcp=False):
     listing = '; '.join(map(label, hidden))
     return {'type': 'function', 'function': {
         'name': EXPAND_TOOL_NAME,
-        'description': ('Open more of your abilities for now. Groups: ' + listing + '. Their tools become callable '
-                        'on your next step. Use tools already listed directly; open a group proactively when you '
-                        'want a tool that is not listed yet. Permissions and approvals stay the same.'),
+        'description': 'Open tools for the next step: ' + listing + '. Use listed tools directly. Permissions unchanged.',
         'parameters': {'type': 'object', 'properties': {
             'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(hidden)}, 'minItems': 1},
-            'reason': {'type': 'string', 'description': 'Optional, for yourself.'},
+            'reason': {'type': 'string'},
         }, 'required': ['groups'], 'additionalProperties': False}}}
 
 

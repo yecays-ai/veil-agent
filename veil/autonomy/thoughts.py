@@ -20,13 +20,12 @@ STATES = ('passing', 'kept', 'done', 'dropped')
 THOUGHT_TOOL = {'type': 'function', 'function': {
     'name': 'thought',
     'description': (
-        'Manage older saved ideas. New feelings or wishes belong in your private note. List older ideas or use an ID to revisit '
-        '(touch, optionally revise text), keep, finish (done), or drop an idea.'),
+        'List or manage saved ideas by ID. touch can revise text. Put new feelings or wishes in your private note.'),
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['touch', 'keep', 'done', 'drop', 'list']},
         'text': {'type': 'string', 'description': f'One line, at most {MAX_TEXT_CHARACTERS} characters.'},
-        'thought_id': {'type': 'string', 'description': 'Required except for list. Use an ID from a shown older idea or list.'},
-        'memory_id': {'type': 'string', 'description': 'Optional memory ID this thought came from.'},
+        'thought_id': {'type': 'string', 'description': 'Except list: ID from a shown idea or list.'},
+        'memory_id': {'type': 'string', 'description': 'Source memory ID.'},
     }, 'required': ['action'], 'additionalProperties': False}}}
 
 

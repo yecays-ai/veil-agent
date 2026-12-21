@@ -64,16 +64,13 @@ class BackgroundRunState:
                 continue
             periodic = wake is AUTONOMY_WAKE
             composing = inputs.is_composing()
-            if not (controller.due(allow_periodic=not composing) if periodic else not composing and controller.due()):
+            if composing or not controller.due():
                 continue
             with inputs.cond:
                 if stopping() or not inputs.is_empty() or inputs.submission_pending:
                     return None
                 composing = inputs.is_composing()
-                if periodic:
-                    claimed = activity.enabled() and controller.claim_due(allow_periodic=not composing)
-                else:
-                    claimed = not composing and controller.claim_due()
+                claimed = not composing and (not periodic or activity.enabled()) and controller.claim_due()
                 if claimed:
                     self.claim_wake()
                     on_claim()

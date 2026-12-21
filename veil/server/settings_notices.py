@@ -445,6 +445,7 @@ def stop_turn(hub):
             hub.request_background_interrupt()
         elif active:
             hub.chat.user_stop.set()
+        hub.cond.notify_all()
         if host_jobs := getattr(getattr(hub.chat, 'user_notices', None), 'host_jobs', None):
             stopped_job = host_jobs.stop_all() or stopped_job
         if subagents := getattr(getattr(hub.chat, 'user_notices', None), 'subagents', None):

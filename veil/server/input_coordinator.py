@@ -8,9 +8,7 @@ import queue
 import threading
 import time
 
-TYPING_GRACE_SECONDS = 2.0
 TYPING_MAX_WAIT_SECONDS = 90.0
-TYPING_TOTAL_MAX_WAIT_SECONDS = 240.0
 
 
 class InputCoordinator:
@@ -20,17 +18,13 @@ class InputCoordinator:
         self,
         *,
         clock=None,
-        wait_grace=None,
         composing_timeout=None,
-        total_max_wait=None,
         is_stopping=None,
         is_user_stop=None,
         is_action=None,
     ):
         self._clock = clock
-        self._wait_grace = None if wait_grace is None else float(wait_grace)
         self._composing_timeout = None if composing_timeout is None else float(composing_timeout)
-        self._total_max_wait = None if total_max_wait is None else float(total_max_wait)
         self._is_stopping = is_stopping or (lambda: False)
         self._is_user_stop = is_user_stop or (lambda: False)
         self._is_action = is_action or (lambda item: hasattr(item, 'action') and not isinstance(item, str))
@@ -45,16 +39,8 @@ class InputCoordinator:
         return self._clock() if self._clock is not None else time.monotonic()
 
     @property
-    def wait_grace(self):
-        return TYPING_GRACE_SECONDS if self._wait_grace is None else self._wait_grace
-
-    @property
     def composing_timeout(self):
         return TYPING_MAX_WAIT_SECONDS if self._composing_timeout is None else self._composing_timeout
-
-    @property
-    def total_max_wait(self):
-        return TYPING_TOTAL_MAX_WAIT_SECONDS if self._total_max_wait is None else self._total_max_wait
 
     @staticmethod
     def is_command(item):
@@ -131,29 +117,14 @@ class InputCoordinator:
             )
 
     def wait_for_complete_expression(self, *, interruptible=False):
-        started = arrived = self.clock()
-        queued = None
         with self.cond:
             while not self._is_stopping():
                 if interruptible and self._is_user_stop():
-                    return
-                current = self.clock()
-                with self._inbox.mutex:
-                    if len(self._inbox.queue) != queued:
-                        queued, arrived = len(self._inbox.queue), current
-                    head = self._inbox.queue[0] if self._inbox.queue else None
-                if self.is_action(head) or (head is not None and self.is_command(head)):
-                    return
-                if (
-                    current - arrived >= self.wait_grace
-                    and not self.prune_composing(current)
-                    and not self.transcribing_voice
-                ):
-                    return
-                if current - started >= self.total_max_wait:
-                    self.composing_clients.clear()
-                    return
+                    return False
+                if not self.is_composing(include_queued=False):
+                    return True
                 self.cond.wait(0.1)
+        return False
 
     def drain_batch(self, first):
         """Drain contiguous user messages following `first`, stopping before any action or slash command."""

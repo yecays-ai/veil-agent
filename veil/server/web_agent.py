@@ -68,7 +68,7 @@ class Hub(ScreenPopMixin):
         self.models_reload_pending = False
         self.input_coordinator = InputCoordinator(
             is_stopping=lambda: self.stopping or self.stopped,
-            is_user_stop=lambda: self.chat is not None and self.chat.user_stop.is_set(),
+            is_user_stop=self._interrupt_input_wait,
             is_action=lambda item: isinstance(item, ChatAction),
         )
         self.cond = self.input_coordinator.cond
@@ -248,16 +248,21 @@ class Hub(ScreenPopMixin):
                     self.deferred_outputs = []
         return queued
 
-    def _wait_for_complete_expression(self, *, interruptible=False):
-        self.input_coordinator.wait_for_complete_expression(interruptible=interruptible)
+    def _interrupt_input_wait(self):
+        if self.chat is None:
+            return False
+        bg = self.chat.bg
+        return bool(self.chat.user_stop.is_set() or (bg and bg.should_yield and bg.should_yield()))
 
-    def _chat_batch(self, first):
+    def _wait_for_complete_expression(self, *, interruptible=False):
+        return self.input_coordinator.wait_for_complete_expression(interruptible=interruptible)
+
+    def _chat_batch(self, first, *, transcribe=True):
         if isinstance(first, ChatAction):
             return first
-        rows = self.input_coordinator.drain_batch(first)
-        return self._assemble_chat_batch(rows)
+        return self._assemble_chat_batch(self.input_coordinator.drain_batch(first), transcribe=transcribe)
 
-    def _assemble_chat_batch(self, rows, *, consume=None):
+    def _assemble_chat_batch(self, rows, *, consume=None, transcribe=True):
         allowed = []
         for row in rows:
             source = getattr(row, 'source', None)
@@ -276,7 +281,9 @@ class Hub(ScreenPopMixin):
             allowed.append(row)
         converted = []
         for row in allowed:
-            if (item := self._chat_input(row, preview=consume is not None)) is not None:
+            if not transcribe:
+                converted.append(row)
+            elif (item := self._chat_input(row, preview=consume is not None)) is not None:
                 converted.append(item)
             elif consume is not None:
                 return None
@@ -392,14 +399,13 @@ class Hub(ScreenPopMixin):
         if not isinstance(text, ChatAction):
             self.last_interaction = time.monotonic()
         if composing:
-            self._wait_for_complete_expression()
+            self._wait_for_complete_expression(interruptible=True)
         with self.cond:
             if self.stopping or self.stopped:
                 raise EOFError
-            if self.chat is not None:
-                self.chat.user_stop.clear()
             self.busy = True
-        item = self._chat_batch(text)
+            stopped = self.chat is not None and self.chat.user_stop.is_set()
+        item = self._chat_batch(text, transcribe=not stopped)
         if composing and item is not None:
             def publish_after_input(committed, complete=item.complete):
                 complete(committed)
@@ -414,6 +420,8 @@ class Hub(ScreenPopMixin):
     def _input_fn(self):
         with self.cond:
             self.busy, self.ready = False, True
+            if self.chat is not None:
+                self.chat.user_stop.clear()
         text = None
         while True:
             if text is None:
@@ -425,11 +433,13 @@ class Hub(ScreenPopMixin):
                 item, text = self._take_chat_input(text), None
                 if item is not None:
                     return item
+                if self.chat is not None:
+                    self.chat.user_stop.clear()
                 continue
             if self.stopping or self.stopped:
                 raise EOFError
             self._flush_autonomy_messages()
-            if self.chat is not None and time.monotonic() >= self.next_calendar_poll:
+            if self.chat is not None and not self.is_user_composing() and time.monotonic() >= self.next_calendar_poll:
                 self.next_calendar_poll = time.monotonic() + 5
                 calendar = user_notices.claim_calendar_work(self.chat, time.monotonic() - self.last_interaction >= 1200)
                 with self.cond:
@@ -725,6 +735,7 @@ def serve_chat(chat, hub, acceptance=False):
         sticker_library=hub.sticker_library,
         claim_steer=hub.claim_steer,
         steer_pending=hub.steer_pending,
+        wait_for_composer=lambda: hub._wait_for_complete_expression(interruptible=True),
         screen_pop_handler=hub.request_screen_pop,
         virtual_card_changed=hub.publish_virtual_card,
         message_recalled=hub.publish_recalled,

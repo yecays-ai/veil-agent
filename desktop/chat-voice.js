@@ -168,7 +168,7 @@ async function finishVoice(){
     savedMedia=await uploadVoice(blob,mime,duration);
     savedMedia.transcription_pending=true;
     flushRevealQueue();
-    add('user','[voice message]',undefined,new Date().toISOString(),savedMedia);
+    add('user','[voice message]',{time:new Date().toISOString(),media:savedMedia});
     try{
       await sendVoice(savedMedia)
     }catch(error){
@@ -179,7 +179,7 @@ async function finishVoice(){
   }catch(e){
     const id='local-'+newMessageId(),localUrl=URL.createObjectURL(blob);
     savedMedia={id,filename:'voice.webm',mime,kind:'voice',localUrl,transcription_pending:false,delivery_error:'语音没存上，刷新/关窗会丢失，请点重试'};
-    unsentVoiceBlobs.set(id,{blob,mime,duration});add('user','[voice message]',undefined,new Date().toISOString(),savedMedia);
+    unsentVoiceBlobs.set(id,{blob,mime,duration});add('user','[voice message]',{time:new Date().toISOString(),media:savedMedia});
   }
   finally{voiceSending=false;resetVoiceButton();syncComposing();setBusy(busy)}
 }
