@@ -370,10 +370,18 @@ function recallAllowed(node){
 }
 function showMessageEditDialog(node){
   const input=veilElement('textarea');input.value=node.dataset.messageText||'';input.maxLength=12000;input.rows=5;input.setAttribute('aria-label','Message text');
-  const cancel=veilElement('button','','Cancel'),save=veilElement('button','','Save');
-  const close=openChatDialog({title:'Edit message', content:[input], buttons:[cancel,save], initialFocus:input,
+  const cancel=veilElement('button','','Cancel'),save=veilElement('button','','Save'),status=veilElement('p');
+  status.setAttribute('role','alert');
+  const close=openChatDialog({title:'Edit message', content:[input,status], buttons:[cancel,save], initialFocus:input,
     cancelButton:cancel, returnFocus:node, dismissLabel:'Cancel edit', dialogClass:'chat-edit-dialog'});
-  save.onclick=()=>{const content=input.value.trim();if(!content){notify('Message cannot be empty.','error');input.focus();return}close();void runMessageAction('edit',node.dataset.messageId,{content})};
+  save.onclick=async()=>{
+    const content=input.value.trim();
+    if(!content){status.textContent='消息不能为空。';input.focus();return}
+    status.textContent='';save.disabled=true;input.readOnly=true;
+    const error=await runMessageAction('edit',node.dataset.messageId,{content});
+    if(!error){close();return}
+    status.textContent=error;save.disabled=false;input.readOnly=false;input.focus();
+  };
   input.setSelectionRange(input.value.length,input.value.length);
 }
 function showMessageActions(event,node){
@@ -458,7 +466,11 @@ async function runMessageAction(action,messageId,extra={}){
     notify(result.message||'Done');
     if(action==='delete'&&extra.message_ids){multiSelect=false;selectedMessageIds.clear();updateSelectionBar();refreshMessageSelection()}
     if(action==='regenerate')setBusy(true);
-  }catch(error){notify(error.message||'Message action failed.','error')}
+  }catch(error){
+    const message=error.message||'消息操作没成功。';
+    if(action!=='edit')notify(message,'error');
+    return message;
+  }
 }
 function refreshMessageSelection(){
   document.querySelectorAll('.msg[data-message-id]').forEach(node=>node.classList.toggle('is-selected',selectedMessageIds.has(node.dataset.messageId)));

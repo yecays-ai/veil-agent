@@ -239,7 +239,8 @@ function flushRevealQueue(){
 function receiveEvent(e,initial){
   if(e.id&&displayedEventIds.has(e.id))return;
   if(e.kind==='error'&&e.request_id&&displayedErrorRequests.has(e.request_id))return;
-  if(e.kind==='message_read'||e.kind==='message_processing'){showEvent(e);return}
+  if(e.kind==='message_read'||e.kind==='message_processing'||
+     (e.kind==='message_updated'&&e.edited&&findMessageBubble(e.message_id))){showEvent(e);return}
   if(initial||e.history){
     if(e.kind==='user'){roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false}
     if(e.kind==='assistant')roundHasReply=true;

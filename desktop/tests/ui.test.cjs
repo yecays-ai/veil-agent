@@ -199,6 +199,52 @@ test('a saved voice deleted on restart gets a re-record prompt instead of a fals
   assert.equal(button.removed, true);
 });
 
+test('message edits keep the draft on rejection and close only on save', async () => {
+  const vm = require('node:vm');
+  const script = await read('chat-bubbles.js');
+  let dialog, finish, closed = 0;
+  const ctx = {
+    veilElement: () => ({setAttribute(){},setSelectionRange(){},focus(){}}),
+    openChatDialog: options => {dialog=options;return ()=>closed++},
+    runMessageAction: () => new Promise(resolve=>{finish=resolve}),
+  };
+  vm.runInNewContext(script.slice(script.indexOf('function showMessageEditDialog('),
+    script.indexOf('function showMessageActions(')),ctx);
+  ctx.showMessageEditDialog({dataset:{messageId:'existing',messageText:'before'}});
+  const [input,status]=dialog.content, save=dialog.buttons[1];
+  input.value='after';
+  const first=save.onclick();
+  assert.equal(closed,0);
+  assert.equal(input.readOnly,true);
+  finish('Peter 正忙');
+  await first;
+  assert.equal(closed,0);
+  assert.equal(input.value,'after');
+  assert.equal(status.textContent,'Peter 正忙');
+  const retry=save.onclick();
+  finish(undefined);
+  await retry;
+  assert.equal(closed,1);
+});
+
+test('an edit of a visible bubble bypasses pending reply animation', async () => {
+  const vm = require('node:vm');
+  const script = await read('chat.js');
+  const shown=[], revealQueue=[{kind:'assistant'}];
+  const ctx = {
+    showEvent: event=>shown.push(event), findMessageBubble: id=>id==='visible',
+    displayedEventIds:new Set(),displayedErrorRequests:new Set(),revealQueue,
+    prefetchLiveBubble(){},revealNext(){},
+  };
+  vm.runInNewContext(script.slice(script.indexOf('function receiveEvent('),script.indexOf('function add(')),ctx);
+  const edited={kind:'message_updated',message_id:'visible',edited:true,text:'saved'};
+  ctx.receiveEvent(edited,false);
+  assert.deepEqual(shown,[edited]);
+  assert.equal(revealQueue.length,1);
+  ctx.receiveEvent({...edited,message_id:'not-yet-visible'},false);
+  assert.equal(revealQueue.length,2);
+});
+
 test('clearing a sent photo caption preserves a newer identical draft', async () => {
   const vm = require('node:vm');
   const script = await read('chat-photos.js');
