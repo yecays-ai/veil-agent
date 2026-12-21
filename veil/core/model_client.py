@@ -135,11 +135,16 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
             if options.get(key):
                 extra[key] = dict(options[key])
         official_openai = is_openai_official(p)
-        if official_openai and 'extra_body' in extra:
-            extra['extra_body'].pop('thinking', None)
+        thinking_disabled = (thinking or p.get('thinking')) == 'disabled'
+        if 'extra_body' in extra:
+            # The SDK overlays extra_body; a dedicated setting or explicit disable wins.
+            if thinking_disabled or 'reasoning_effort' in extra:
+                extra['extra_body'].pop('reasoning_effort', None)
+            if official_openai:
+                extra['extra_body'].pop('thinking', None)
             if not extra['extra_body']:
                 extra.pop('extra_body')
-        if (thinking or p.get('thinking')) == 'disabled':
+        if thinking_disabled:
             extra.pop('reasoning_effort', None)
             if not official_openai and (p.get('thinking') or 'thinking' in extra.get('extra_body', {})):
                 extra['extra_body'] = {**extra.get('extra_body', {}), 'thinking': {'type': 'disabled'}}

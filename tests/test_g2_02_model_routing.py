@@ -167,6 +167,7 @@ class FakeProviderHarness:
         model = body['model']
         entry = {'url': str(request.url), 'model': model, 'messages': body['messages'],
                  'tools': body.get('tools'), 'max_tokens': body['max_tokens'], 'thinking': body.get('thinking'),
+                 'effort': body.get('reasoning_effort'), 'seed': body.get('seed'),
                  'auth': request.headers.get('authorization', '')}
         self.calls.append(entry)
         handler = self.handlers[model]
@@ -1686,6 +1687,35 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(harness.calls[-1]['messages'][-1]['role'], 'user')
         self.assertIn('not a user message', harness.calls[-1]['messages'][-1]['content'])
 
+    def test_autonomy_relay_keeps_selected_effort_at_tool_budget_cap(self):
+        self._primary_provider('other-model', 'https://relay.example.invalid/v1', 'thinking = "enabled"')
+        for settings, expected in (
+                ({'reasoning_effort': 'low', 'extra_body': {'reasoning_effort': 'none', 'seed': 19}}, 'low'),
+                ({'extra_body': {'reasoning_effort': 'high', 'seed': 19}}, 'high')):
+            with self.subTest(effort=expected):
+                def relay(request):
+                    if request['thinking'] == {'type': 'disabled'} or request['effort'] != expected:
+                        return httpx.Response(400, json={'error': {'message': 'reasoning effort none is unsupported'}})
+                    self.assertEqual(request['seed'], 19)
+                    if len(harness.calls) == 1:
+                        return httpx.Response(200, json=_completion_json('other-model', tool_calls=[
+                            _tool_call('status-1', 'autonomy_history', {}),
+                        ]))
+                    self.assertEqual(request['messages'][-1]['role'], 'tool')
+                    return _fixture_reply('other-model', 'Finished the wake.')
+                harness = FakeProviderHarness({'other-model': relay})
+                cfg, store, budget, chat, _ = self._make_chat(harness, authorized=[], data_dir=expected)
+                cfg.models.save({'output_limits': {'tools': 4096}, 'request_options': {'autonomy': settings}})
+                with patch('openai.OpenAI', side_effect=harness.openai_factory):
+                    self.assertEqual(chat.send('Check recent activity.', autonomy=True), 'Finished the wake.')
+                self.assertEqual(len(harness.calls), 2)
+                self.assertTrue(all(call['max_tokens'] == 4096 for call in harness.calls))
+                history = [r for r in store.read('test/tools.jsonl') if r.get('tool') == 'autonomy_history']
+                self.assertEqual(history[0]['call_id'], history[1]['call_id'])
+                self.assertTrue(history[0]['call_id'].endswith(':status-1'))
+                self.assertEqual([r['state'] for r in history], ['进行中', '成功'])
+                self.assertEqual(budget.totals()[2], Decimal(0))
+
     def test_official_openai_request_never_gets_the_relay_thinking_field(self):
         self._primary_provider("fake-primary", "https://api.openai.com/v1", 'thinking = "enabled"')
         harness = FakeProviderHarness({
@@ -1698,10 +1728,11 @@ class G202ModelRoutingTests(unittest.TestCase):
             _, model = make_model(self.root, cfg)
             model([{'role': 'user', 'content': 'Synthetic fixture.'}], thinking='disabled',
                   _provider={**cfg.provider, '_request_options': {
-                      'extra_body': {'thinking': {'type': 'enabled'}, 'seed': 19},
+                      'extra_body': {'thinking': {'type': 'enabled'}, 'reasoning_effort': 'high', 'seed': 19},
                   }})
         self.assertEqual(len(harness.calls), 2)
         self.assertTrue(all(call['thinking'] is None for call in harness.calls))
+        self.assertIsNone(harness.calls[-1]['effort'])
         self.assertTrue(all(call['url'].startswith('https://api.openai.com/') for call in harness.calls))
 
     def test_official_deepseek_json_rejection_settles_zero_without_failover(self):
