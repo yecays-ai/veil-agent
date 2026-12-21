@@ -197,6 +197,9 @@ class Hub:
             queued = ChatInput('[voice message] ' + transcript, media, complete, queued.message_id, persisted=queued.persisted, source=queued.source)
             if not preview:
                 self.push('voice_status', '', media=media)
+        if media and not preview:
+            with self.cond:
+                self.deferred_outputs = [] if self.deferred_outputs is None else self.deferred_outputs
         return queued
 
     def _interrupt_input_wait(self):
@@ -230,10 +233,6 @@ class Hub:
         if not converted:
             return None
         events = [{'content': str(r), 'message_id': r.message_id, 'media': r.media, 'persisted': r.persisted, 'source': r.source} for r in converted]
-        defer = transcribe and consume is None and any(r.media for r in converted)
-        if defer:
-            with self.cond:
-                self.deferred_outputs = []
 
         def complete(committed):
             try:
@@ -242,8 +241,7 @@ class Hub:
                 for row in converted:
                     row.complete(committed)
             finally:
-                if defer:
-                    self._flush_outputs()
+                self._flush_outputs()
 
         last, single = converted[-1], len(converted) == 1
         return ChatInput(

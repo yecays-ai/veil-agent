@@ -1085,7 +1085,8 @@ output_cny_per_million = "8"
         reopened = Hub('Test', ActivityState(self.store.root / 'test' / 'other-state.json'),
                        media_root=self.store.root / 'test' / 'media')
         self.assertEqual(reopened.media.media_for_request('test-request-1')['id'], media['id'])
-        self.assertEqual(reopened.submit('[图片]', 'test-request-1', media['id']), 'duplicate')
+        self._attach_chat(reopened_chat, hub=reopened)
+        self.assertEqual(reopened.submit('[图片]', 'test-request-1', media['id']).status, 'duplicate')
 
         # Losing an old photo must degrade that turn to a placeholder instead
         # of making the entire conversation impossible to reopen.
