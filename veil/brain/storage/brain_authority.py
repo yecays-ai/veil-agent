@@ -191,7 +191,7 @@ class BrainAuthority:
         embed = method if callable(method := getattr(embedder, 'embed', None)) else embedder
         key, old_s, new_s = args.get('bucket_id'), args.get('old_str'), args.get('new_str')
         replace = name == 'trace' and isinstance(old_s, str) and bool(old_s) and isinstance(new_s, str)
-        vector = None
+        vector = snapshot = None
         while True:
             with self._writer() as db:
                 if claim:
