@@ -249,7 +249,9 @@ test('an acknowledged text with a late HTTP error does not restore the draft or 
       return {ok:false,status:503,json:async () => ({error:'storage'})};
     },
   };
-  vm.runInNewContext(script.slice(script.indexOf('async function send(text)'), script.indexOf("$('new-chat').onclick=")), ctx);
+  const start = script.indexOf('async function send('), end = script.indexOf("$('new-chat').onclick=", start);
+  assert.ok(start >= 0 && end > start, 'load the production send handler');
+  vm.runInNewContext(script.slice(start, end), ctx);
   await ctx.send();
   assert.equal(box.value,'');
   assert.deepEqual(errors,[]);
