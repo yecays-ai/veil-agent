@@ -180,11 +180,13 @@ output_cny_per_million = "8"
 
         seed('latest-voice', now)
         self.assertEqual(react('latest-voice', '❤️')[0], 200)
-        self.assertEqual(self.hub.input_coordinator.pending_count(), 1)
+        action = self.hub.input_coordinator.peek_head()
+        self.assertIsNotNone(action)
         self.assertEqual(react('old-voice', '😂')[0], 200)
-        self.assertEqual(self.hub.input_coordinator.pending_count(), 1)
+        self.assertIs(self.hub.input_coordinator.peek_head(), action)
 
         commands = iter((self.hub.input_fn(), '/quit'))
+        self.assertTrue(self.hub.input_coordinator.is_empty())
         run_chat(chat, input_fn=lambda _: next(commands), output=self.hub.output, start_notes=False)
         self.model.assert_called_once()
         request = self.model.call_args.args[0]
@@ -1539,7 +1541,8 @@ output_cny_per_million = "8"
         self.assertEqual(results, ['accepted'])
         self.assertFalse(hub.submission_pending)
         self.assertEqual(hub.submit('photo', 'slow', media['id']), 'duplicate')
-        self.assertEqual(hub.input_coordinator.pending_count(), 1)
+        self.assertEqual(hub.input_coordinator.get_nowait().message_id, 'slow')
+        self.assertTrue(hub.input_coordinator.is_empty())
 
     def test_failed_image_storage_and_delivery_both_release_admission_for_retry(self):
         hub = self.hub

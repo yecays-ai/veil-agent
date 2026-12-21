@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
-import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -15,13 +14,12 @@ from tests.test_wake_control import write_wake_character
 from veil.autonomy.autonomy import AutonomyController, GlanceController
 from veil.autonomy.long_tasks import PausedTasks
 from veil.chat import delivery as chat_delivery
-from veil.chat.delivery import BackgroundContext, TurnState
+from veil.chat.delivery import TurnState
 from veil.chat.request_context import InitialRequest
 from veil.chat.tool_turn import ToolTurn
-from veil.core.agent_types import BudgetExceeded, RequestNotSent, SavedBubble, now
+from veil.core.agent_types import RequestNotSent, SavedBubble, now
 from veil.core.budget import ActivityState, Budget
 from veil.core.veil_agent import Chat
-from veil.server.chat_timeline import ChatAction
 from veil.server.web_agent import ChatInput, Hub
 from veil.system.ledger_recovery import Store
 from veil.tools.tool_access import ToolBinding, ToolDirectory
@@ -214,10 +212,9 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
 
     def test_initial_request_does_not_smuggle_chat_or_mutate_turn_memory_refs(self):
         """Counterexample for B: InitialRequest must not clear chat.turn.memory_refs or expose initial.chat to ToolTurn."""
-        src_tool_turn = inspect.getsource(ToolTurn.__init__)
-        self.assertNotIn('initial.chat', src_tool_turn)
-        src_initial = inspect.getsource(InitialRequest.__init__)
-        self.assertNotIn('chat.turn.memory_refs', src_initial)
+        for cls in (InitialRequest, ToolTurn):
+            for name, method in inspect.getmembers(cls, inspect.isfunction):
+                self.assertFalse({'chat', 'hub'} & set(inspect.signature(method).parameters), name)
         request = InitialRequest.__new__(InitialRequest)
         request.heart_message = {'content': 'private'}
         request.thought_offer, request.heart_time = None, None
@@ -262,11 +259,31 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         self.addCleanup(chat.mcp_services.close)
 
         # Turn 1: plain reply
-        r1 = chat.send('Hi there')
+        executions = []
+        run = ToolTurn.run
+
+        def inspect_execution(execution):
+            for owner in (execution, execution.initial, execution.inputs, execution.calls,
+                          execution.model, execution.model.snapshots):
+                self.assertFalse(any(value is chat for value in vars(owner).values()), type(owner).__name__)
+            executions.append(execution)
+            return run(execution)
+
+        with patch.object(ToolTurn, 'run', inspect_execution):
+            r1 = chat.send('Hi there')
         chat_delivery.emit_reply_bubbles(chat, outputs.append)
         self.assertEqual(r1, 'Hello without Hub.')
         # Turn 2: local tool + reply
-        r2 = chat.send('Read note.txt')
+        with patch.object(ToolTurn, 'run', inspect_execution):
+            r2 = chat.send('Read note.txt')
+        first, second = executions
+        self.assertIsNot(first.turn, second.turn)
+        self.assertIs(second.turn, chat.turn)
+        with patch.object(chat.pending_approvals, 'confirm_delivery') as confirm:
+            first.model.confirm_delivery([], None)
+            confirm.assert_not_called()
+            second.model.confirm_delivery([], None)
+            confirm.assert_called_once_with([])
         chat_delivery.emit_reply_bubbles(chat, outputs.append)
         self.assertIn('secret-fact-42', r2)
 

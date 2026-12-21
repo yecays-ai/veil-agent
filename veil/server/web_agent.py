@@ -16,12 +16,12 @@ from veil.autonomy.autonomy import AutonomyController, BackgroundRunState, Glanc
 from veil.chat import tool_schemas as chat_tools, voice_output
 from veil.server import activity_view
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles
+from veil.chat.delivery import settle_submission, flush_autonomy_messages
 from veil.chat.session import run_chat
 from veil.core.agent_types import (
     SavedBubble, UserError, external_chat_source, identity_names, identity_text, now,
 )
 from veil.core.budget import ActivityState
-from veil.core.model_settings import SettingsError
 from veil.core.veil_agent import load_chat_profile, prepare_chat
 from veil.paths import PROJECT_ROOT as ROOT
 from veil.server import settings_notices
@@ -29,9 +29,7 @@ from veil.server.chat_timeline import (
     ChatAction, bubble_fields, project_timeline_quotes, queue_request_reply, restore_chat_timeline,
 )
 from veil.server.hub_screen_pop import ScreenPopMixin
-from veil.server.input_coordinator import (
-    InputCoordinator, TYPING_GRACE_SECONDS, TYPING_MAX_WAIT_SECONDS, TYPING_TOTAL_MAX_WAIT_SECONDS,
-)
+from veil.server.input_coordinator import InputCoordinator
 from veil.server.local_http import Listener, LocalRequestHandler, clear_endpoint, save_endpoint
 from veil.system.ledger_recovery import Store
 from veil.tools import user_notices
@@ -250,10 +248,6 @@ class Hub(ScreenPopMixin):
                     self.deferred_outputs = []
         return queued
 
-    @staticmethod
-    def _is_command(item):
-        return InputCoordinator.is_command(item)
-
     def _wait_for_complete_expression(self, *, interruptible=False):
         self.input_coordinator.wait_for_complete_expression(interruptible=interruptible)
 
@@ -275,7 +269,7 @@ class Hub(ScreenPopMixin):
                     self.chat.cancel_incoming([row.message_id], reason=f'{source}_disabled')
                     self.push('error', f'{source.upper()} 已关闭，这条排队消息未处理。', request_id=row.message_id)
                     continue
-                if self._is_command(row) and not channel.command_binding_matches(row.message_id):
+                if InputCoordinator.is_command(row) and not channel.command_binding_matches(row.message_id):
                     self.chat.cancel_incoming([row.message_id], reason=f'{source}_binding_changed')
                     self.push('error', f'{source.upper()} 原绑定已变更，这条排队命令未执行。', request_id=row.message_id)
                     continue
@@ -368,22 +362,16 @@ class Hub(ScreenPopMixin):
         self._publish_output(text)
 
     def finish_media_submission(self, committed, text, media, request_id, source=None, received=None):
-        local_photo = isinstance(media, dict) and media.get('kind') != 'voice' and not external_chat_source(source)
-        if local_photo and not committed and self.chat is not None:
-            committed = self.chat.incoming_committed(request_id)
-        if not committed:
-            self.mark_voice_unsent(media)
-            if self.chat is not None and request_id:
-                self.chat.fail_incoming([request_id], reason='submission_uncommitted')
-            with self.cond:
-                self.submissions.pop(request_id, None)
-                if local_photo:
-                    self.push('message_removed', '', message_id=request_id)
-        elif isinstance(media, dict) and media.get('kind') == 'voice':
-            media = self.media.finish_voice(media)
+        outcome = settle_submission(self.chat, request_id, committed, media, source,
+                                     finish_voice=self.media.finish_voice, mark_unsent=self.mark_voice_unsent)
         with self.cond:
-            if committed and media:
-                self.push('user', text, media=media, request_id=request_id, message_id=request_id, source=source, **({'time': received} if received else {}))
+            if not outcome.committed:
+                self.submissions.pop(request_id, None)
+            if outcome.remove_preview:
+                self.push('message_removed', '', message_id=request_id)
+            elif outcome.media:
+                self.push('user', text, media=outcome.media, request_id=request_id, message_id=request_id,
+                          source=source, **({'time': received} if received else {}))
 
     def _flush_outputs(self):
         with self.cond:
@@ -397,11 +385,10 @@ class Hub(ScreenPopMixin):
     def _flush_autonomy_messages(self):
         with self.cond:
             if self.chat is not None and not (self.stopping or self.stopped or self.is_user_composing()):
-                from veil.chat.delivery import flush_autonomy_messages
                 flush_autonomy_messages(self.chat)
 
     def _take_chat_input(self, text):
-        composing = not (isinstance(text, ChatAction) or self._is_command(text))
+        composing = not (isinstance(text, ChatAction) or InputCoordinator.is_command(text))
         if not isinstance(text, ChatAction):
             self.last_interaction = time.monotonic()
         if composing:
@@ -668,13 +655,6 @@ class Hub(ScreenPopMixin):
             assemble_batch=self._chat_batch,
             assemble_preview=lambda rows, consume: self._assemble_chat_batch(rows, consume=consume),
             wait_fn=self._wait_for_complete_expression,
-            is_input=lambda item: isinstance(item, ChatInput),
-        )
-
-    def _preview_steer(self):
-        """Keep the head queued until the model accepts it and chat stores it."""
-        return self.input_coordinator.preview_steer(
-            assemble=lambda rows, consume: self._assemble_chat_batch(rows, consume=consume),
             is_input=lambda item: isinstance(item, ChatInput),
         )
 

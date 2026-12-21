@@ -70,9 +70,6 @@ class InputCoordinator:
     def is_empty(self):
         return self._inbox.empty()
 
-    def pending_count(self):
-        return self._inbox.qsize()
-
     def peek_head(self):
         with self._inbox.mutex:
             return self._inbox.queue[0] if self._inbox.queue else None
@@ -84,17 +81,6 @@ class InputCoordinator:
     def enqueue(self, item):
         with self.cond:
             self._inbox.put(item)
-            self.cond.notify_all()
-
-    def requeue_front(self, items):
-        """Return unclaimed items to the front of the queue in original order without losing or duplicating them."""
-        if not items:
-            return
-        with self._inbox.not_empty:
-            for item in reversed(items):
-                self._inbox.queue.appendleft(item)
-            self._inbox.not_empty.notify_all()
-        with self.cond:
             self.cond.notify_all()
 
     def get_nowait(self):

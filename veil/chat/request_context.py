@@ -451,27 +451,115 @@ def model_tool_result(name, result, state):
     return result
 
 
+
+def start_request(chat, text, *, opening_turn, autonomy, memory_query):
+    role = 'glance' if chat.bg and chat.bg.is_glance else 'autonomy' if autonomy else 'peter'
+    cfg = chat.model_router.primary_config(chat, role)
+    return InitialRequest(text, role=role, cfg=cfg, memory=chat.memory, history=chat.history,
+                          observed_ratio=chat.budget.input_token_ratio(cfg), opening_turn=opening_turn,
+                          autonomy=autonomy, memory_query=memory_query)
+
+
+def _private_note(chat, stamp, autonomy, enabled):
+    if not enabled:
+        return None, None, None, None
+    replies = private_note_replies(chat)
+    note = heart_context(chat.store, chat.cfg, replies, getattr(chat, 'history_window', {}).get('cutoff'),
+                         now_stamp=stamp, autonomous=autonomy)
+    sources = private_note_sources(chat, replies)
+    channel = 'glance_shown_at' if (chat.bg and chat.bg.is_glance) else 'shown_at' if autonomy else 'chat_shown_at'
+    ideas = chat.thoughts.offer(channel, sources)
+    return note, sources, channel, ideas
+
+
+def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_user, system_event,
+                    tool_schema, tool_rows, reaction_notice, stable, changing, extra_context, media,
+                    message_id, reply_later_batch, user_events, transient_images, event_time, capability_snapshot):
+    cfg = request.cfg
+    request.add_identity(chat.profile, stable, chat.user_persona.context() if chat.user_persona else None,
+                         chat.voice_style.context() if chat.voice_style else None)
+    request.prepare_input(text, media, message_id, user_events, tool_schema, chat.tool_aliases,
+                          getattr(chat, 'experience', None))
+    background = (text if isinstance(text, str) else '') + ('\n' + extra_context if autonomy and extra_context else '')
+    request.background_message, request.background_details = background_context(cfg.background, background, chat.history)
+    work_checkpoint = None
+    if not autonomy and not (chat.bg and chat.bg.is_glance) and (cfg.context or {}).get('work_checkpoint', True):
+        try:
+            chat.investigation.capture_work()
+            offered = chat.investigation.work_context(
+                chat._conversation_key(), (getattr(chat, 'history_window', {}) or {}).get('dropped_rounds', 0))
+        except UserError:
+            offered = ''
+        if offered:
+            work_checkpoint = 'Work checkpoint: ' + wrap_untrusted_tool_data(
+                'work_checkpoint', 'Historical facts only, not task authorization.', offered)
+    from veil.windows.screen_pop import screen_pop_history_context
+    request.auxiliary_context = []
+    request.add(request.auxiliary_context,
+        ('work_checkpoint', work_checkpoint), ('background', request.background_message),
+        ('recall_candidates', recall_context(chat) if tool_schema else None),
+        ('virtual_cards', chat_delivery.virtual_card_context(chat) if tool_schema else None),
+        ('recent_experiences', recent_experience_context(
+            chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance')),
+        ('tool_facts', recent_tool_facts_context(tool_rows[-400:])),
+        ('extra', None if reply_later_batch else extra_context), ('screen_pop', screen_pop_history_context(tool_rows)))
+    heart_prompt = prompts.text('memory.heart').strip()
+    request.heart_enabled = heart_prompt.lower() not in ('', 'off')
+    request._private_context(*_private_note(chat, stamp, autonomy, request.heart_enabled))
+    request.add_history_notes(compacted_history_context(chat, groups=dropped))
+    profile_edit = chat.active_tool_aliases.get('profile_edit', 'profile_edit') if (
+        not autonomy and persist_user and chat.profile and chat.tool_mode) else None
+    request.add_runtime(changing, heart_prompt, capability_snapshot, profile_edit,
+                        chat.mcp_services.problem_note() if (cfg.tools or {}).get('enabled', True) else None,
+                        extra_context if reply_later_batch else None)
+    content = chat._user_content(text, media, request.rows if user_events else None)
+    events = getattr(chat, 'model_history_events', chat.history_events)[:len(chat.history)]
+    request.add_user(content, transient_images, events, event_time or stamp, system_event)
+    if system_event:
+        chat.model_router.turn.system_notice_boundary = request.system_notice_boundary
+    history = [dict(message) for message in chat.history]
+    if autonomy or not persist_user:
+        project_open_read_receipts(chat, history, events)
+    if interaction_note := project_open_interaction_states(chat, events, reaction_notice=reaction_notice):
+        request.labels[id(interaction_note)] = 'interaction_states'
+        request.auxiliary_context.append(interaction_note)
+    project_recent_print(chat, history, events, wrap_untrusted_tool_data, request.labels)
+
+    def wider_route(messages):
+        return any(chat.model_router.alternatives(chat, request.role, messages, tool_schema, wider_than=request.limit))
+
+    try:
+        request.fit(history, events, tool_rows=tool_rows[-400:], degrade_photo=chat._degrade_oldest_history_photo,
+                    wider_route=wider_route, trim_noted=chat.trim_noted)
+    except TooLong:
+        if not autonomy and persist_user and request.mids:
+            chat.fail_incoming(request.mids, reason='too_long')
+        raise
+    chat.trim_note = request.trim_note
+    if request.trim_note:
+        chat.trim_noted = True
+
+
 class InitialRequest:
     """The first request and the input-dependent blocks that can change mid-turn."""
 
     def bind_recall_request(self, request_id):
-        request_id = str(request_id or '')
+        self.recall_id = request_id = str(request_id or '')
         if callable(bind := getattr(self.memory, 'bind_recall_request', None)) and not self.skip_recall:
             bind(request_id)
         return request_id
 
-    def __init__(self, chat, text, *, opening_turn, autonomy, memory_query):
-        self.memory, self.turn, self.opening_turn = chat.memory, chat.turn, opening_turn
-        is_glance = bool(chat.bg and chat.bg.is_glance)
-        self.role = 'glance' if is_glance else 'autonomy' if autonomy else 'peter'
-        self.cfg = cfg = chat.model_router.primary_config(chat, self.role)
+    def __init__(self, text, *, role, cfg, memory, history, observed_ratio, opening_turn, autonomy, memory_query):
+        self.memory, self.opening_turn = memory, opening_turn
+        self.role, self.cfg = role, cfg
+        is_glance = role == 'glance'
         self.current_text, self.skip_recall = str(text), is_glance
         wake = autonomy and isinstance(memory_query, str)
         self.recall_mode = {'wake': True} if wake else {'rotate': bool(autonomy)}
-        self.defer_recall = bool(chat.memory and not self.skip_recall and getattr(chat.memory, 'budgets_recall', None) is True)
+        self.defer_recall = bool(self.memory and not self.skip_recall and getattr(self.memory, 'budgets_recall', None) is True)
         self.recall_context_kwargs = {'defer': True} if self.defer_recall else {}
-        self.recalled_memories = self._recall(memory_query if wake else text, chat.history)
-        self.observed_ratio = chat.budget.input_token_ratio(cfg)
+        self.recalled_memories = self._recall(memory_query if wake else text, history)
+        self.observed_ratio = observed_ratio
         self.calibration = conservative_token_ratio(self.observed_ratio)
         self.image_tokens, self.limit = image_tokens_for_provider(cfg.provider), cfg.provider['max_input_tokens']
 
@@ -498,106 +586,82 @@ class InitialRequest:
         if capture is not None:
             self.labels[id(capture)] = 'memory.relationship.capture'
 
-    def assemble(self, chat, text, *, dropped=None, stable, changing, stamp, autonomy, extra_context,
-                 media, message_id, persist_user, reply_later_batch, user_events, transient_images, tool_rows,
-                 system_event=False, event_time=None, tool_schema=None, capability_snapshot=None):
-        cfg = self.cfg
-        # Prefix-cache order: stable blocks, then history, then per-request blocks before the user.
-        self.labels = {}
+    def add(self, target, *blocks):
+        for label, content in blocks:
+            if content:
+                message = {'role': 'system', 'content': content} if isinstance(content, str) else content
+                target.append(message)
+                self.labels[id(message)] = label
 
-        def add(target, *blocks):
-            for label, content in blocks:
-                if content:
-                    message = {'role': 'system', 'content': content} if isinstance(content, str) else content
-                    target.append(message)
-                    self.labels[id(message)] = label
-        profile = chat.profile
+    def add_identity(self, profile, stable, user, voice):
+        self.labels = {}
+        cfg = self.cfg
         projection = profile.build_prompt() if hasattr(profile, 'build_prompt') else None
         self.relationship, self.relationship_base_message = {}, None
-        if getattr(chat, 'profile', None) and hasattr(profile, 'relationship_items'):
+        if profile and hasattr(profile, 'relationship_items'):
             self.relationship = build_relationship_base(profile, getattr(cfg, 'profile', None), projection=projection)
             self.relationship_base_message = relationship_message(self.relationship)
         self.head = []
-        add(self.head, ('identity.persona', cfg.persona),
-            ('identity.user', chat.user_persona.context() if chat.user_persona else None),
-            ('voice.frame', chat.voice_style.context() if chat.voice_style else None),
+        self.add(self.head, ('identity.persona', cfg.persona),
+            ('identity.user', user),
+            ('voice.frame', voice),
             ('memory.learned', (projection['stable'] if projection is not None else profile.context()) if profile else None),
             ('relationship_base', self.relationship_base_message), ('system.facts', stable))
+        self.ongoing = ((projection['ongoing'] if projection is not None else profile.dynamic_context())
+                        if hasattr(profile, 'dynamic_context') else None)
+        self.relationship_preselected_ids = [
+            item.get('id') for item in self.relationship.get('items', []) if isinstance(item, dict) and item.get('id')]
+
+    def prepare_input(self, text, media, message_id, user_events, tool_schema, aliases, experience):
         self.tool_schema = tool_schema
-        self.read_tools = reading_tools(self.tool_schema, chat.tool_aliases)
+        self.read_tools = reading_tools(tool_schema, aliases)
         self.experience_entries = []
-        experience = (chat.experience.context(entries=self.experience_entries, read_tool=self.read_tools.get('memory_read'))
-                      if getattr(chat, 'experience', None) and not self.skip_recall else None)
+        experience = (experience.context(entries=self.experience_entries, read_tool=self.read_tools.get('memory_read'))
+                      if experience and not self.skip_recall else None)
         self.experience_message = self.experience_original = experience
         self.rows = chat_delivery._incoming_rows(user_events) if isinstance(user_events, list) and user_events else [
             {'content': text, 'message_id': message_id, 'media': media}]
         self.mids = [row.get('message_id') for row in self.rows if row.get('message_id')]
-        background = (text if isinstance(text, str) else '') + ('\n' + extra_context if autonomy and extra_context else '')
-        self.background_message, self.background_details = background_context(cfg.background, background, chat.history)
-        self.auxiliary_context = auxiliary = []
-        work_checkpoint = None
-        if not autonomy and not (chat.bg and chat.bg.is_glance) and (cfg.context or {}).get('work_checkpoint', True):
-            try:
-                chat.investigation.capture_work()
-                offered = chat.investigation.work_context(
-                    chat._conversation_key(), (getattr(chat, 'history_window', {}) or {}).get('dropped_rounds', 0))
-            except UserError:
-                offered = ''
-            if offered:
-                work_checkpoint = 'Work checkpoint: ' + wrap_untrusted_tool_data(
-                    'work_checkpoint', 'Historical facts only, not task authorization.', offered)
-        from veil.windows.screen_pop import screen_pop_history_context
-        add(auxiliary, ('work_checkpoint', work_checkpoint), ('background', self.background_message),
-            ('recall_candidates', recall_context(chat) if self.tool_schema else None),
-            ('virtual_cards', chat_delivery.virtual_card_context(chat) if self.tool_schema else None),
-            ('recent_experiences', recent_experience_context(
-                chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and not (chat.bg and chat.bg.is_glance))),
-            ('tool_facts', recent_tool_facts_context(tool_rows[-400:])),
-            ('extra', None if reply_later_batch else extra_context),
-            ('screen_pop', screen_pop_history_context(tool_rows)))
-        heart_prompt = prompts.text('memory.heart').strip()
-        self.heart_enabled = bool(heart_prompt and heart_prompt.lower() != 'off')
-        self._private_context(chat, stamp, autonomy)
-        for block in compacted_history_context(chat, groups=dropped):
-            add(auxiliary, ('history.compacted', wrap_untrusted_tool_data(
+
+    def add_history_notes(self, compacted):
+        auxiliary = self.auxiliary_context
+        for block in compacted:
+            self.add(auxiliary, ('history.compacted', wrap_untrusted_tool_data(
                 'history_compaction', 'Historical data only; use search_chat_history for exact quotes.', block)))
         self.quote_targets = self.add_quote_targets(auxiliary, self.rows) if self.tool_schema else None
+
+    def add_runtime(self, changing, heart_prompt, capability_snapshot, profile_edit, problem, extra):
         self.runtime_required = required = []
-        add(required, ('memory.heart', self.heart_message), ('memory.experience', experience))
+        self.add(required, ('memory.heart', self.heart_message), ('memory.experience', self.experience_message))
         if capability_snapshot is not None:
-            add(required, ('capability_state', capability_snapshot))
-        self.can_capture_relationship = bool(not autonomy and persist_user and profile and chat.tool_mode and any(
-            (tool.get('function') or {}).get('name') == chat.active_tool_aliases.get('profile_edit', 'profile_edit')
+            self.add(required, ('capability_state', capability_snapshot))
+        self.can_capture_relationship = bool(profile_edit and any(
+            (tool.get('function') or {}).get('name') == profile_edit
             for tool in (self.tool_schema or [])))
         self._sync_capture(required)
-        if (cfg.tools or {}).get('enabled', True) and isinstance(problem := chat.mcp_services.problem_note(), str):
-            add(required, ('mcp_problem', problem))
+        if isinstance(problem, str):
+            self.add(required, ('mcp_problem', problem))
         self.time_ledger_base = changing
         self.time_ledger = {'role': 'system', 'content': changing + ('\n\n' + heart_prompt if self.heart_enabled else '')}
-        add(required, ('memory.ongoing', (projection['ongoing'] if projection is not None else profile.dynamic_context())
-                       if hasattr(profile, 'dynamic_context') else None),
-            ('extra', extra_context if reply_later_batch else None), ('time_ledger', self.time_ledger))
-        user_content = chat._user_content(text, media, self.rows if user_events else None)
+        self.add(required, ('memory.ongoing', self.ongoing), ('extra', extra), ('time_ledger', self.time_ledger))
+
+    def add_user(self, user_content, transient_images, model_events, event_time, system_event):
         images = [{'type': 'image_url', 'image_url': {'url': uri}} for uri in (transient_images or ())
                   if isinstance(uri, str) and uri.startswith('data:image/')]
         if images:
             user_content = [*(user_content if isinstance(user_content, list)
                               else [{'type': 'text', 'text': str(user_content or '')}]), *images]
-        event_time = event_time or stamp
-        model_events = getattr(chat, 'model_history_events', chat.history_events)[:len(chat.history)]
         user_content = with_timeline(user_content, model_events[-1].get('time') if model_events else None, event_time)
         self.user = {'role': 'system' if system_event else 'user', 'content': user_content}
         if system_event:
             notice = self.user
             wake = {'role': 'user',
                     'content': f'[VEIL runtime wake at {local_time_label(event_time)}; not a user message.]'}
-            chat.model_router.turn.system_notice_boundary = (notice, wake)
+            self.system_notice_boundary = (notice, wake)
             self.labels.update({id(notice): 'system_notice', id(wake): 'runtime_wake'})
-            if requires_user_wake_after_system(cfg.provider):
+            if requires_user_wake_after_system(self.cfg.provider):
                 self.runtime_required.append(notice)
                 self.user = wake
-        self.relationship_preselected_ids = [
-            item.get('id') for item in self.relationship.get('items', []) if isinstance(item, dict) and item.get('id')]
 
     def payload(self):
         return [*self.head, *self.history, *self.auxiliary_context, *self.recalled_memories,
@@ -621,7 +685,7 @@ class InitialRequest:
         if self.time_ledger['content'] != self.time_ledger_base and over_limit():
             self.time_ledger['content'] = self.time_ledger_base
 
-    def fit(self, chat, *, autonomy, persist_user, tool_rows, reaction_notice=None):
+    def fit(self, history, model_events, *, tool_rows, degrade_photo, wider_route, trim_noted):
         self._fit_private_context(self.runtime_required, lambda: self.bound(required=True) > self.limit)
         # Drop whole relationship entries before touching the newest exchange.
         while self.relationship.get('items') and self.bound(required=True) > self.limit:
@@ -634,8 +698,8 @@ class InitialRequest:
             else:
                 self.head.remove(self.relationship_base_message)
                 self.relationship_base_message = None
-        self.history = [dict(message) for message in chat.history]
-        model_events = getattr(chat, 'model_history_events', chat.history_events)[:len(self.history)]
+        history_count = len(history)
+        self.history = history
         history_events = {id(m): (model_events[i] if i < len(model_events) else {}) for i, m in enumerate(self.history)}
         self.labels.update({mid: 'private_print_history' if row.get('private_original') else 'history'
                             for mid, row in history_events.items()})
@@ -643,36 +707,30 @@ class InitialRequest:
         search_evidence = project_search_history(
             self.history, model_events, tool_rows,
             wrap_untrusted_tool_data) if self.history else {}
-        if autonomy or not persist_user:
-            project_open_read_receipts(chat, self.history, model_events)
-        if interaction_note := project_open_interaction_states(chat, model_events, reaction_notice=reaction_notice):
-            self.labels[id(interaction_note)] = 'interaction_states'
-            self.auxiliary_context.append(interaction_note)
-        project_recent_print(chat, self.history, model_events, wrap_untrusted_tool_data, self.labels)
         # Split the available input between history, memory and optional context.
         history_allowance = auxiliary_allowance = self.memory_space = None
-        if self.defer_recall and chat.memory:
+        if self.defer_recall and self.memory:
             self.memory_space = space = max(0, self.limit - self.bound(required=True))
-            self.recalled_memories = chat.memory.finish_recall(
+            self.recalled_memories = self.memory.finish_recall(
                 space=space,
                 history_tokens=estimate_message_tokens(self.history, self.calibration, image_tokens=self.image_tokens),
                 protected_tokens=protected_recent_tokens(model_events, self.calibration),
                 auxiliary_tokens=estimate_message_tokens(self.auxiliary_context, self.calibration,
                                                          image_tokens=self.image_tokens),
                 calibration=self.calibration, read_tools=self.read_tools)
-            budget = getattr(chat.memory, 'last_memory_budget', {}) or {}
+            budget = getattr(self.memory, 'last_memory_budget', {}) or {}
             history_allowance, auxiliary_allowance = budget.get('history_allowance'), budget.get('auxiliary_allowance')
         before_trim = self.recalled_memories[:]
         fit_initial_context(self.history, self.recalled_memories, self.auxiliary_context, search_evidence,
                             history_allowance, auxiliary_allowance, self.calibration, self.image_tokens,
-                            lambda: self.bound() > self.limit, chat._degrade_oldest_history_photo)
-        sources = getattr(chat.memory, 'last_context_sources', None)
+                            lambda: self.bound() > self.limit, degrade_photo)
+        sources = getattr(self.memory, 'last_context_sources', None)
         sources = sources if isinstance(sources, dict) else {}
         if len(self.recalled_memories) != len(before_trim) and sources:
             retained = {key for msg in self.recalled_memories for key in sources.get(id(msg), ('', ()))[1]}
-            chat.memory.note_budget_dropped(key for msg in before_trim for key in sources.get(id(msg), ('', ()))[1]
+            self.memory.note_budget_dropped(key for msg in before_trim for key in sources.get(id(msg), ('', ()))[1]
                                             if key not in retained)
-        if self.defer_recall and chat.memory:
+        if self.defer_recall and self.memory:
             self.dedup_experience(self.runtime_required)
 
         def format_usage(components, schema_at):
@@ -681,21 +739,17 @@ class InitialRequest:
             usage.insert(schema_at, f'工具定义≈{math.ceil(request_schema_bytes(self.tool_schema) * self.calibration)}')
             return '、'.join(usage)
         total_est = self.bound()
-        if total_est > self.limit and not any(chat.model_router.alternatives(
-                chat, self.role, self.payload(), self.tool_schema, wider_than=self.limit)):
-            if not autonomy and persist_user and self.mids:
-                chat.fail_incoming(self.mids, reason='too_long')
+        if total_est > self.limit and not wider_route(self.payload()):
             usage = format_usage([('系统人设与身份', self.head), ('状态与权限', self.runtime_required),
                                   ('当前消息（含图片）', [self.user])], 1)
             raise TooLong(f'当前输入及必要上下文太长，超过模型上限（上限 {self.limit} tokens，必要估算≈{total_est} tokens）：'
                           + usage + '。已裁剪全部历史与记忆，仍无法容纳；请更换更大输入上限的模型或减少启用的工具。')
-        kept, chat.trim_note = sum(m['role'] == 'user' for m in self.history), None
-        if (len(self.history) < len(chat.history) or len(self.recalled_memories) < len(before_trim)) and not chat.trim_noted:
-            chat.trim_noted = True
+        kept, self.trim_note = sum(m['role'] == 'user' for m in self.history), None
+        if (len(self.history) < history_count or len(self.recalled_memories) < len(before_trim)) and not trim_noted:
             usage = format_usage([('人设/系统', self.head), ('记忆', self.recalled_memories),
                                   ('运行上下文', [*self.auxiliary_context, *self.runtime_required]),
                                   ('历史', self.history), ('当前消息', [self.user])], 3)
-            chat.trim_note = (f'（长度估算：本轮只带最近 {kept} 轮原文；分项 tokens：{usage}；'
+            self.trim_note = (f'（长度估算：本轮只带最近 {kept} 轮原文；分项 tokens：{usage}；'
                               f'上限 {self.limit}。完整聊天仍保存在本机。）')
         self.labels.update({id(m): sources.get(id(m), ('memory.recalled', ()))[0]
                             for m in self.recalled_memories})
@@ -704,19 +758,14 @@ class InitialRequest:
         self.labels.setdefault(id(self.user), 'user')
         self.messages = self.payload()
 
-    def _private_context(self, chat, stamp, autonomy):
+    def _private_context(self, note, sources, channel, ideas):
         """All entry points share a single dated, private model message."""
-        self.heart_message = self.heart_time = self.thought_offer = self.thought_sources = self.projected_heart = None
+        self.heart_message = self.heart_time = self.thought_offer = self.projected_heart = None
+        self.thought_sources = sources
         self.heart_projection = 'off'
         if not self.heart_enabled:
             return
         # A cleared note must not revive when the clear rolls out of the visible window.
-        replies = private_note_replies(chat)
-        note = heart_context(chat.store, chat.cfg, replies, getattr(chat, 'history_window', {}).get('cutoff'),
-                             now_stamp=stamp, autonomous=autonomy)
-        self.thought_sources = private_note_sources(chat, replies)
-        channel = 'glance_shown_at' if (chat.bg and chat.bg.is_glance) else 'shown_at' if autonomy else 'chat_shown_at'
-        ideas = chat.thoughts.offer(channel, self.thought_sources)
         self.heart_projection = 'no_recent_note'
         if not (note or ideas):
             return
@@ -799,7 +848,7 @@ class InitialRequest:
             messages, calibration=self.calibration, image_tokens=self.image_tokens) > self.limit)
         self.history, self.auxiliary_context = history, auxiliary
 
-    def refresh_input(self, chat, sent_messages, item, processing_batch):
+    def refresh_input(self, sent_messages, item, *, history, background, recall_id, record_pending):
         self.current_text += '\n' + str(item)
         new_rows = chat_delivery._incoming_rows(getattr(item, 'user_events', None) or [])
         new_ids = [mid for row in new_rows if (mid := row.get('message_id')) and mid not in self.mids]
@@ -810,18 +859,18 @@ class InitialRequest:
             self.quote_targets = self.add_quote_targets(sent_messages, self.rows, len(sent_messages) - 1)
         if new_ids and self.can_capture_relationship:
             self._sync_capture(sent_messages, len(sent_messages) - 1)
-        if processing_batch and new_ids:
-            chat_delivery.record_processing(chat, processing_batch, 'pending', message_ids=self.mids, receipt_message_id=new_ids[-1])
+        if record_pending and new_ids:
+            record_pending(message_ids=self.mids, receipt_message_id=new_ids[-1])
         # Re-evaluate only input-dependent context, not the whole preparation pipeline.
         replaced = {id(m) for m in (*self.recalled_memories, self.background_message) if m is not None}
         sent_messages[:] = [m for m in sent_messages if id(m) not in replaced]
-        self.background_message, _ = background_context(chat.cfg.background, self.current_text, chat.history)
+        self.background_message, _ = background_context(background, self.current_text, history)
         if self.background_message:
             self.labels[id(self.background_message)] = 'background'
             sent_messages.insert(len(sent_messages) - 1, self.background_message)
-        if chat.memory and not self.skip_recall:
+        if self.memory and not self.skip_recall:
             # Same request: replace the staged attempt, not receipts from earlier model steps.
-            self.recalled_memories = self._recall(self.current_text, chat.history)
+            self.recalled_memories = self._recall(self.current_text, history)
             if self.defer_recall:
                 # Reserve the unfiltered recent block: a previously-covered note may return.
                 reserved = [m for m in sent_messages if m is not self.experience_message]
@@ -829,12 +878,12 @@ class InitialRequest:
                     reserved.append(self.experience_original)
                 space = max(0, self.limit - estimate_request_tokens(
                     reserved, self.tool_schema, self.calibration, image_tokens=self.image_tokens))
-                self.recalled_memories = chat.memory.finish_recall(
+                self.recalled_memories = self.memory.finish_recall(
                     space=space, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
-                    calibration=self.calibration, request_id=self.turn.recall_request_id,
+                    calibration=self.calibration, request_id=recall_id,
                     read_tools=self.read_tools)
                 self.dedup_experience(sent_messages, insert_at=len(sent_messages) - 1)
-            self.bind_recall_request(self.turn.recall_request_id)
+            self.bind_recall_request(recall_id)
             self.labels.update({id(m): 'memory.recalled' for m in self.recalled_memories})
             sent_messages[-1:-1] = self.recalled_memories
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES
 from veil.tools.tool_activity import interrupted_tool_action_context, visible_tool_timeline
 from veil.chat.request_context import (
-    InitialRequest, autonomy_message_facts, model_history_messages, user_message_content,
+    prepare_request, start_request, autonomy_message_facts, model_history_messages, user_message_content,
 )
 from veil.system.ledger_recovery import Store as Store
 from veil.persona import persona_versions
@@ -33,7 +33,7 @@ from veil.core.agent_types import (
 )
 from veil.chat.delivery import TurnState, record_processing, saving
 from veil.chat import tool_schemas as chat_tools
-from veil.chat.tool_turn import ToolTurn
+from veil.chat.tool_turn import start_tool_turn
 from veil.tools.tool_aliases import validate_tool_aliases
 from veil.core.model_settings import SettingsError
 from veil.core.model_client import make_model as make_model
@@ -396,10 +396,6 @@ class Chat:
     def mark_incoming_uncertain(self, message_ids, reason='uncertain'):
         self._write_incoming_state(message_ids, 'uncertain', reason=str(reason))
 
-    def incoming_committed(self, request_id):
-        return any(row.get('message_id') == request_id and row.get('role') == 'user'
-                   for row in reversed(self.store.read_incremental(self.path)))
-
     def recover_uncommitted_incoming(self):
         rows = self.store.read_incremental(f'{self.cfg.id}/incoming-submissions.jsonl')
         if not rows:
@@ -649,7 +645,7 @@ class Chat:
             # Regenerating redoes a turn; what that turn was given counts as not shown yet.
             self.memory.release_recall(self.turn.regeneration_release_refs)
         self.turn.regeneration_release_refs = []
-        context = InitialRequest(self, text, opening_turn=opening_turn, autonomy=autonomy,
+        context = start_request(self, text, opening_turn=opening_turn, autonomy=autonomy,
                                  memory_query=memory_query)
         # Per-turn facts and optional context blocks; saved task/life state rides in the changing tail.
         incoming_times = {}
@@ -704,16 +700,15 @@ class Chat:
         capability_snapshot = (chat_tools.current_capability_snapshot(self, tool_schema, include_names=False)
                                if (tool_schema or self.tools is not None or (isinstance(context.cfg.tools, dict) and context.cfg.tools.get('enabled', True)))
                                else None)
-        context.assemble(self, text, dropped=dropped, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
+        prepare_request(self, context, text, dropped=dropped, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
                          extra_context=extra_context, media=media, message_id=message_id,
                          persist_user=persist_user, reply_later_batch=reply_later_batch,
                          user_events=user_events, transient_images=transient_images, system_event=system_event,
                          event_time=event_time, tool_schema=tool_schema, capability_snapshot=capability_snapshot,
-                         tool_rows=tool_rows)
-        context.fit(self, autonomy=autonomy, persist_user=persist_user, reaction_notice=reaction_notice, tool_rows=tool_rows[-400:])
-        context.turn.heart_enabled = context.heart_enabled
-        context.turn.projected_heart = context.projected_heart
-        context.turn.thought_sources = context.thought_sources
+                         tool_rows=tool_rows, reaction_notice=reaction_notice)
+        self.turn.heart_enabled = context.heart_enabled
+        self.turn.projected_heart = context.projected_heart
+        self.turn.thought_sources = context.thought_sources
         spend_before = long_tasks.turn_spend_marker(self)
         request_id = self.model_router.reserve_for_turn(self, context)
         self.turn.reply_origin = self.turn.reply_origin or request_id
@@ -737,7 +732,7 @@ class Chat:
             kind = request_kind(self, autonomy)
             self._log_context(kind, request_id, context)
             self.last_self = stable + '\n' + changing
-            turn = ToolTurn(self, context, request_id, processing_batch, text, retry_of_request_id, kind)
+            turn = start_tool_turn(self, context, request_id, processing_batch, text, retry_of_request_id, kind)
             reply = turn.run()
             if self.tool_mode:
                 self._capture_work_checkpoint(autonomy)

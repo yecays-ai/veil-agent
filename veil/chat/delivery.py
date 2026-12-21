@@ -239,7 +239,7 @@ def manage_thought(chat, arguments):
     return chat.thoughts.invoke(arguments, sources=chat.turn.thought_sources)
 
 
-def separate_heart(chat, text):
+def separate_heart(turn, text):
     """Strip private <heart> output before splitting, speech or delivery."""
     if not isinstance(text, str) or ('<heart' not in text.lower() and '</heart' not in text.lower()):
         return text
@@ -259,7 +259,6 @@ def separate_heart(chat, text):
     public = pattern.sub(extract, text).strip()
     if nested_at is not None:
         return pattern.sub('', text[:nested_at]).strip()
-    turn = chat.turn
     if turn.heart_enabled and len(updates) == 1 and updates[0] is not None and updates[0] != turn.heart_note:
         if updates[0] and updates[0] == turn.projected_heart and turn.heart_note is None:
             turn.heart_repeated = True
@@ -413,6 +412,28 @@ def flush_autonomy_messages(chat):
                                          request_id=event['request_id'], is_error=True))
 
 
+@dataclass(frozen=True)
+class SubmissionOutcome:
+    committed: bool
+    media: Any = None
+    remove_preview: bool = False
+
+
+def settle_submission(chat, request_id, committed, media, source, *, finish_voice, mark_unsent):
+    voice = isinstance(media, dict) and media.get('kind') == 'voice'
+    preview = isinstance(media, dict) and not voice and not external_chat_source(source)
+    # A local photo can already be durable when its completion receipt fails.
+    if preview and not committed and chat is not None:
+        committed = any(row.get('message_id') == request_id and row.get('role') == 'user'
+                        for row in reversed(chat.store.read_incremental(chat.path)))
+    if committed:
+        return SubmissionOutcome(True, finish_voice(media) if voice else media)
+    mark_unsent(media)
+    if chat is not None and request_id:
+        chat.fail_incoming([request_id], reason='submission_uncommitted')
+    return SubmissionOutcome(False, remove_preview=preview)
+
+
 def _incoming_rows(rows):
     unique, seen = [], set()
     for row in rows:
@@ -495,7 +516,7 @@ def _publish_send_reply(chat, reply, request_id, autonomy, opening_turn, process
     with saving():
         if not isinstance(reply, str):
             raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
-        reply = separate_heart(chat, reply)
+        reply = separate_heart(chat.turn, reply)
         if not reply.strip() and not (autonomy and turn.has_private_update) and not (
                 autonomy and chat.tool_mode and (turn.tool_summaries or turn.tool_stop_reason or turn.autonomy_step_limited)):
             if (autonomy or not chat.tool_mode or turn.force_reply
@@ -652,7 +673,7 @@ def send_message(chat, arguments, request_id, tool_call_id=None, split=True):
     if not isinstance(args, dict):
         return reject('send_message requires non-empty text inside a JSON object.')
     if isinstance(args.get('text'), str):
-        args['text'] = separate_heart(chat, args['text'])
+        args['text'] = separate_heart(chat.turn, args['text'])
     allowed = {'text', 'done', 'reply_to'} | ({'voice'} if chat.voice is not None else set())
     if callable(chat.attachment_saver):
         allowed |= {'capture_ref'} | ({'file'} if callable(chat.attachment_reader) else set())
