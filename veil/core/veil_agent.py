@@ -519,6 +519,9 @@ class Chat:
 
     def send(self, text, *, autonomy=False, **kwargs):
         if self.wait_for_composer and not self.wait_for_composer():
+            if autonomy and self.bg is not None:
+                self.turn = self.bg.turn = TurnState(autonomy=True, autonomy_interrupted=True)
+                return ''
             raise RequestNotSent('本轮已停止，未发送模型请求。')
         models = self.cfg.models
         with ExitStack() as stack:
@@ -690,6 +693,7 @@ class Chat:
         if autonomy and self.bg and self.bg.should_yield and self.bg.should_yield():
             self.turn.autonomy_interrupted = True
         if self.wait_for_composer and not self.wait_for_composer():
+            self.turn.autonomy_interrupted |= autonomy
             return ''
         return chat_delivery._publish_send_reply(self, reply, request_id, autonomy, opening_turn, processing_batch, context.mids)
 
@@ -715,7 +719,7 @@ class Chat:
                     if row.get('message_id') not in persisted_ids]
             self.model_history_events = [row for row, _ in kept]
             self.history = [message for _, message in kept]
-        if not autonomy:
+        if not autonomy and self.wait_for_composer is None:
             self.user_stop.clear()
         if self.tools:
             self.tools.begin_request(autonomy)

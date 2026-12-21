@@ -153,16 +153,27 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                         if callable(cb := getattr(raw_text, 'complete', None)):
                             cb(committed)
 
+                user_events = getattr(raw_text, 'user_events', None)
                 try:
                     chat.turn.persisted = False
                     try:
+                        if user_events and chat.user_stop.is_set():
+                            raise RequestNotSent('本轮已停止，未发送模型请求。')
                         contexts = [pending_deletion_context(chat), getattr(raw_text, 'runtime_context', None),
                                     chat_delivery.pending_reply_later_context(chat), getattr(chat, 'pending_calendar_context', None),
                                     chat.life_records.claim_daily_hint()]
                         chat.pending_calendar_context = None
                         reply = chat.send(text, extra_context='\n\n'.join(x for x in contexts if x), media=media,
-                                          message_id=message_id, user_events=getattr(raw_text, 'user_events', None),
-                                          on_input_committed=complete)
+                                          message_id=message_id, user_events=user_events, on_input_committed=complete)
+                    except RequestNotSent as exc:
+                        if user_events and not chat.turn.persisted and chat.user_stop.is_set():
+                            chat_delivery.commit_steer(chat, raw_text, message_id)
+                            chat_delivery.record_processing(
+                                chat, user_events[0]['message_id'], 'failed', request_id=message_id,
+                                message_ids=[row['message_id'] for row in user_events], reason=str(exc))
+                            chat.history, chat.rounds = chat.recent()
+                            completed = chat.turn.persisted = True
+                        raise
                     finally:
                         complete(chat.turn.persisted)
                 except (TooLong, RequestFailed, EmptyReplyError, BudgetExceeded, RequestNotSent) as exc:

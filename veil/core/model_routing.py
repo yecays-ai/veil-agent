@@ -701,7 +701,7 @@ class ModelRouter:
                 chat.budget.mark_dispatched(attempt_res)
                 total_attempts += 1
                 options = (dict(tools=tools, message_output=True, detail=True, max_tokens=cand_cfg.max_output_tokens)
-                           if tool_turn else {})
+                           if tool_turn else {'detail': True} if chat.turn.regeneration_parent_message_id else {})
                 try:
                     response, latency, error = _run_reserved_call(
                         chat.budget, chat.model, model_messages, cand_cfg, role, attempt_res, router=self,

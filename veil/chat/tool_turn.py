@@ -314,6 +314,8 @@ class ToolTurn:
                     chat.turn.reply_displayed = True
             return None
         except ModelStopped:
+            if self._yielded('Autonomous activity yielded before the next model request.'):
+                return None
             self.interrupt('user_stop')
             self.final = (self._report_continuation_failure('回复续接已中断，已保留此前生成的内容。')
                           if self.continuation_prefix and not chat.user_stop.is_set() else self.end_turn_here())
@@ -352,7 +354,10 @@ class ToolTurn:
     def _handle_response(self, step, message, prompt, completion, finish):
         from veil.tools.tools_agent import MAX_THOUGHT_CHARS
         chat = self.chat
-        if chat.wait_for_composer and not chat.wait_for_composer():
+        ready = not chat.wait_for_composer or chat.wait_for_composer()
+        if self._yielded('Autonomous activity yielded after the model request to let chat or a control action proceed.'):
+            return False
+        if not ready:
             self.interrupt('user_stop')
             self.final = self.end_turn_here()
             return False
@@ -372,8 +377,8 @@ class ToolTurn:
                 if chat.user_stop.is_set():
                     self.final = self.end_turn_here()
                     return False
-        if self._yielded('Autonomous activity yielded after the model request to let chat or a control action proceed.'):
-            return False
+        if finish == 'length' and chat.turn.regeneration_parent_message_id:
+            raise RequestFailed('重新生成达到输出上限，旧回复已保留。')
         if not self.tools_enabled:
             self.final = chat_delivery.separate_heart(chat, message)
             if not (isinstance(self.final, str) and (self.final.strip() or (self.autonomy and chat.turn.has_private_update))):
@@ -389,8 +394,6 @@ class ToolTurn:
             chat_tools._trace(chat, thought, 'thought')
         if message.tool_calls:
             if finish == 'length':
-                if chat.turn.regeneration_parent_message_id:
-                    raise RequestFailed('重新生成达到输出上限，旧回复已保留。')
                 failed = 'The model reached its output limit, so this step did not run; previously confirmed operations were preserved.'
                 if self.autonomy and not self.output_recovered and step + 1 < self.max_steps:
                     try:
@@ -414,8 +417,6 @@ class ToolTurn:
     def _handle_text(self, step, message, prompt, completion, finish, field):
         chat, content = self.chat, message.content or ''
         if finish == 'length':
-            if chat.turn.regeneration_parent_message_id:
-                raise RequestFailed('重新生成达到输出上限，旧回复已保留。')
             chat.turn.tool_stop_reason = LENGTH_STOP_MESSAGE
             if content.strip() or self.continuation_prefix or self.autonomy:
                 short_wake = self.autonomy and not (chat.bg and chat.bg.is_glance) and bool(message_field(message, field))

@@ -224,14 +224,16 @@ class Hub(ScreenPopMixin):
     def _wait_for_complete_expression(self, *, interruptible=False):
         with self.cond:
             while not (self.stopping or self.stopped):
-                if interruptible and self.chat is not None and self.chat.user_stop.is_set():
-                    return False
+                if interruptible and self.chat is not None:
+                    bg = self.chat.bg
+                    if self.chat.user_stop.is_set() or (bg and bg.should_yield and bg.should_yield()):
+                        return False
                 if not (self._prune_composing() or self.transcribing_voice or self.submission_pending):
                     return True
                 self.cond.wait(0.1)
         return False
 
-    def _chat_batch(self, first):
+    def _chat_batch(self, first, *, transcribe=True):
         if isinstance(first, ChatAction):
             return first
         rows = [first]
@@ -242,9 +244,9 @@ class Hub(ScreenPopMixin):
                 item = self.inbox.queue.popleft()
                 self.inbox.not_full.notify()
             rows.append(item)
-        return self._assemble_chat_batch(rows)
+        return self._assemble_chat_batch(rows, transcribe=transcribe)
 
-    def _assemble_chat_batch(self, rows, *, consume=None):
+    def _assemble_chat_batch(self, rows, *, consume=None, transcribe=True):
         allowed = []
         for row in rows:
             source = getattr(row, 'source', None)
@@ -263,7 +265,9 @@ class Hub(ScreenPopMixin):
             allowed.append(row)
         converted = []
         for row in allowed:
-            if (item := self._chat_input(row, preview=consume is not None)) is not None:
+            if not transcribe:
+                converted.append(row)
+            elif (item := self._chat_input(row, preview=consume is not None)) is not None:
                 converted.append(item)
             elif consume is not None:
                 return None
@@ -387,14 +391,13 @@ class Hub(ScreenPopMixin):
         if not isinstance(text, ChatAction):
             self.last_interaction = time.monotonic()
         if composing:
-            self._wait_for_complete_expression()
+            self._wait_for_complete_expression(interruptible=True)
         with self.cond:
             if self.stopping or self.stopped:
                 raise EOFError
-            if self.chat is not None:
-                self.chat.user_stop.clear()
             self.busy = True
-        item = self._chat_batch(text)
+            stopped = self.chat is not None and self.chat.user_stop.is_set()
+        item = self._chat_batch(text, transcribe=not stopped)
         if composing and item is not None:
             def publish_after_input(committed, complete=item.complete):
                 complete(committed)
@@ -406,6 +409,8 @@ class Hub(ScreenPopMixin):
     def _input_fn(self):
         with self.cond:
             self.busy, self.ready = False, True
+            if self.chat is not None:
+                self.chat.user_stop.clear()
         text = None
         while True:
             if text is None:
@@ -417,6 +422,8 @@ class Hub(ScreenPopMixin):
                 item, text = self._take_chat_input(text), None
                 if item is not None:
                     return item
+                if self.chat is not None:
+                    self.chat.user_stop.clear()
                 continue
             if self.stopping or self.stopped:
                 raise EOFError

@@ -728,6 +728,32 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual([r['content'] for r in rows if r['role'] == 'assistant'], ['Replacement.'])
         self.assertEqual(sum(r['role'] == 'user' for r in rows), 1)
 
+    def test_truncated_regeneration_keeps_the_old_reply_with_or_without_tools(self):
+        for plain in (True, False):
+            with self.subTest(plain=plain):
+                self._write_character(CHARACTER_TOML.partition('[tools]')[0] if plain else CHARACTER_TOML)
+                harness = FakeProviderHarness({
+                    'fake-primary': lambda _: _fixture_reply('fake-primary', 'Complete original.'),
+                })
+                _, store, _, chat, _ = self._make_chat(harness, authorized=[], plain=plain, data_dir=f'data-{plain}')
+                chat.send('Answer this.', message_id='input')
+                original = next(row for row in store.read(chat.path) if row['role'] == 'assistant')
+                truncated = _completion_json('fake-primary', 'Incomplete replacement')
+                truncated['choices'][0]['finish_reason'] = 'length'
+                harness.handlers['fake-primary'] = lambda _: httpx.Response(200, json=truncated)
+                hub = Hub('Test', None, media_root=store.root / 'media', data_root=store.root)
+                hub.chat, hub.busy = chat, False
+
+                self.assertEqual(message_action(hub, 'regenerate', original['message_id']), '已开始重新生成。')
+                inputs = iter((hub.inbox.get_nowait(), '/quit'))
+                output = []
+                run_chat(chat, lambda _: next(inputs), output.append, drop=lambda: False, start_notes=False)
+
+                self.assertEqual(len(harness.calls), 2)
+                self.assertEqual([bool(call['tools']) for call in harness.calls], [not plain, not plain])
+                self.assertEqual([row for row in store.read(chat.path) if row['role'] == 'assistant'], [original])
+                self.assertTrue(any(getattr(item, 'is_error', False) and '旧回复已保留' in item for item in output))
+
     def test_2_failover_to_backup_persists_cooldown_across_restart_without_probing(self):
         def primary_handler(request):
             return httpx.Response(503, json={'error': {'message': 'temporarily unavailable'}})
