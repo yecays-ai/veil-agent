@@ -826,27 +826,24 @@ class RealMemoryTests(test_native_memory.Fixture):
         self.assertTrue(self.memory.deleted_for('mem001'))
         self.assertNotIn('mem001', feature.sidecar.get(mid).get('links', ()))
 
-    def test_experience_settings_do_not_turn_plain_foreground_hold_into_an_event_or_recover_on_startup(self):
+    def test_experience_only_startup_recovers_stages_without_routing_plain_holds_to_events(self):
         from veil.brain.memory_native import NativeMemoryTools
 
         self.cfg.memory['experience'] = {'enabled': False}
         events = self.memory.event_memory()
         with mock.patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError('interrupted')):
             self.assertTrue(events.record('I walked home in the rain.', 'Walk')['pending'])
-        for settings in (None, {'enabled': False}):
-            with self.subTest(settings=settings), mock.patch.object(events.recovery, 'retry_pending', wraps=events.recovery.retry_pending) as recover:
-                if settings is not None:
-                    self.cfg.memory['events'] = settings
-                tools = NativeMemoryTools(self.memory, model=Mock(side_effect=AssertionError('no model configured')))
-                recover.assert_not_called()
-        del self.cfg.memory['events']
+        model = Mock(side_effect=AssertionError('no model configured'))
+        tools = NativeMemoryTools(self.memory, model=model)
+        model.assert_not_called()
         reply, status, _ = tools.invoke('hold', {'title': 'Lamp', 'content': 'I bought a reading lamp.'})
         self.assertEqual(status, '成功', reply)
         self.assertIn('memory_id: ', reply)
         self.assertFalse(events.event_for_memory(reply.split('memory_id: ')[1].split()[0]))
-        self.assertEqual(events.retry_pending(), 1)
+        self.assertEqual(events.retry_pending(), 0)
         event_id = next(iter(events.events()))
         projection = events.detail(event_id)['memory_id']
+        self.assertIn('I walked home in the rain.', self.memory.content_for(projection))
         self.memory.mark_surfaced((projection,))
         for settings in (None, {'enabled': False}):
             with self.subTest(link_settings=settings):

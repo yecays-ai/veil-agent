@@ -44,7 +44,7 @@ class NativeMemoryTools:
         self.search_results, self.description, self.autonomy_mode = {}, DESCRIPTION, False
         self.events = memory.event_memory(self.model)
         self.sidecar = self.events.sidecar if self.events is not None else Sidecar(memory.store, memory.cfg.id, memory.budget.clock)
-        if self.events is not None and isinstance(settings := (memory.cfg.memory or {}).get('events'), dict) and settings.get('enabled', True):
+        if self.events is not None:
             try:
                 self.events.dream_pass('startup')
             except Exception as exc:

@@ -205,7 +205,9 @@ class BrainAuthority:
                         return (EditedMemoryBody(reply) if detail.get('edited') else reply), pending[0], detail['operation_id']
                 current = db.execute('SELECT body,title,why_remembered,importance,pinned,bucket,type,is_deleted,is_tombstone FROM memories WHERE id=?', (key,)).fetchone() if key else None
                 if vector is not None and current != snapshot:
-                    raise brain_writer.WriteConflict(key)
+                    conflict = brain_writer.WriteConflict(key)
+                    conflict.not_sent = True
+                    raise conflict
                 if vector is None:
                     body, snapshot = args.get('content'), current
                     if replace:

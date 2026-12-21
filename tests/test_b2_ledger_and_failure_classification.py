@@ -70,6 +70,24 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.assertTrue(self.activity.enabled())
         self.assertEqual(self.monitor.snapshot()['code'], 'memory_operation_not_sent')
 
+    def test_panel_title_edit_during_embedding_is_a_verified_no_write(self):
+        from veil.brain.memory_native import NativeMemoryTools
+
+        key = self.memory.created_id(self.memory.call('hold', {'content': 'Original body', 'title': 'Original'}))
+        tools = NativeMemoryTools(self.memory)
+
+        def edit_title(_text):
+            ok, message = tools.panel_edit(key, {'title': 'Lan edited this'})
+            self.assertTrue(ok, message)
+            return [1.0, 0.0]
+
+        self.embedding_sender(response=edit_title)
+        with self.assertRaises(brain_writer.WriteConflict):
+            self.memory.call('trace', {'bucket_id': key, 'content': 'Peter rewrite', 'title': 'Peter title'})
+        self.assertEqual(self.monitor.snapshot()['code'], 'memory_operation_not_sent')
+        self.assertEqual(self.monitor.snapshot()['classification'], 'safe_to_retry')
+        self.assertEqual(self.query('SELECT body,title FROM memories'), [('Original body', 'Lan edited this')])
+
     def test_linked_hold_rolls_back_body_and_receipt_together(self):
         key = self.memory.created_id(self.memory.call('hold', {'content': 'earlier memory'}))
         path = self.memory.brain_authority.db_path

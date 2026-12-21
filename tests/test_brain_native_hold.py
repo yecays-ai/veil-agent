@@ -3,9 +3,11 @@ import sqlite3
 from contextlib import closing
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from test_p3_1_brain_only import BrainFixture
 from veil.brain.event_memory import EventMemory
+from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
 
 
@@ -34,6 +36,23 @@ class NativeHoldAuthorityTests(BrainFixture):
         evidence = [r for stage in detail['stages'] for r in stage['evidence']]
         self.assertIn(('user', 'message-for-event', 'Lan said the ferry bell sounded blue.'),
                       [(r.get('outer_sender'), r.get('message_id'), r['text']) for r in evidence])
+
+    def test_startup_recovers_uncommitted_hold_with_event_model_disabled(self):
+        self.cfg.memory['events'] = {'enabled': False}
+        tools = NativeMemoryTools(self.memory)
+        with patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=sqlite3.OperationalError):
+            reply, _, _ = tools.invoke('hold', {'title': 'Ferry', 'content': 'The ferry bell sounded blue.'})
+        self.assertIn('not yet committed', reply)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute('SELECT state FROM event_stages').fetchall(), [('pending',)])
+
+        with Memory(self.cfg, self.store, self.memory.budget, self.memory.model) as reopened:
+            reopened._embedder = self.memory._embedder
+            tools = NativeMemoryTools(reopened)
+            with closing(sqlite3.connect(self.db)) as db:
+                self.assertEqual(db.execute('SELECT state FROM event_stages').fetchall(), [('committed',)])
+            event = next(iter(tools.events.events().values()))
+            self.assertIn('The ferry bell sounded blue.', reopened.content_for(event['memory_id']))
 
     def _library_item(self, memory_id):
         from veil.brain.brain_p4_api import library

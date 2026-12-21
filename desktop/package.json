@@ -12,7 +12,10 @@
     "package": "node package-desktop.cjs"
   },
   "devDependencies": {
-    "electron": "45.0.0",
-    "@electron/packager": "20.3.0"
+    "@electron/packager": "20.3.0",
+    "electron": "45.0.0"
+  },
+  "overrides": {
+    "plist": "5.0.1"
   }
 }
