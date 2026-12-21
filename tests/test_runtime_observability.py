@@ -262,7 +262,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         for expected in ('巡检失败', '待人工核查 8 条，待补来源 7 条',
                          'MCP 服务 fake', '费用账本待人工核实'):
             self.assertTrue(any(expected in text for text in texts), texts)
-        self.assertTrue(hub.inbox.empty())
+        self.assertTrue(hub.input_coordinator.is_empty())
         self.assertEqual(hub.chat.user_notices.due_wake(), [])
         self.assertNotIn('待补来源 7 条', hub.chat.user_notices.chat_context())
 
@@ -414,7 +414,7 @@ class RuntimeMonitorTests(unittest.TestCase):
     def test_review_queue_exposes_only_actionable_drafts_and_closes_the_exact_item(self):
         from veil.brain.experience_memory import ExperienceMemory
         from veil.brain.storage.brain_migrate import migrate_role
-        from veil.brain.storage.brain_authority_init import initialize
+        from veil.brain.storage.brain_authority import initialize
 
         cfg = SimpleNamespace(id='fixture', memory={})
         initialize(self.store.root / cfg.id / 'brain.db')

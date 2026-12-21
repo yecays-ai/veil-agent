@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from veil.brain.storage import brain_events, brain_writer, veil_brain
+from veil.brain.storage import brain_events, brain_writer, primitives, veil_brain
 
 
 class VeilBrainTests(unittest.TestCase):
@@ -111,7 +111,7 @@ class VeilBrainTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             legacy = veil_brain.canonical_digest(db)
             expected = veil_brain.table_fingerprints(db)
-        with patch.object(veil_brain, '_digest_table', wraps=veil_brain._digest_table) as stream:
+        with patch.object(primitives, '_digest_table', wraps=primitives._digest_table) as stream:
             with closing(brain_writer.connect_write(self.db)) as db:
                 self.assertEqual(veil_brain.canonical_digest(db), legacy)
                 self.assertEqual(json.loads(db.execute(

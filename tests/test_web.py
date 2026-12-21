@@ -171,18 +171,18 @@ output_cny_per_million = "8"
 
         seed('old-voice', now - timedelta(minutes=10))
         self.assertEqual(react('old-voice', '❤️')[0], 200)
-        self.assertTrue(self.hub.inbox.empty())
+        self.assertTrue(self.hub.input_coordinator.is_empty())
         seed('while-typing', now)
         self.hub.set_composing(True)
         self.assertEqual(react('while-typing', '❤️')[0], 200)
-        self.assertTrue(self.hub.inbox.empty())
+        self.assertTrue(self.hub.input_coordinator.is_empty())
         self.hub.set_composing(False)
 
         seed('latest-voice', now)
         self.assertEqual(react('latest-voice', '❤️')[0], 200)
-        self.assertEqual(self.hub.inbox.qsize(), 1)
+        self.assertEqual(self.hub.input_coordinator.pending_count(), 1)
         self.assertEqual(react('old-voice', '😂')[0], 200)
-        self.assertEqual(self.hub.inbox.qsize(), 1)
+        self.assertEqual(self.hub.input_coordinator.pending_count(), 1)
 
         commands = iter((self.hub.input_fn(), '/quit'))
         run_chat(chat, input_fn=lambda _: next(commands), output=self.hub.output, start_notes=False)
@@ -201,7 +201,7 @@ output_cny_per_million = "8"
         self.hub.busy = False
         self.assertEqual(react('latest-voice', '')[0], 200)
         self.assertEqual(react('latest-voice', '❤️')[0], 200)
-        self.assertTrue(self.hub.inbox.empty())
+        self.assertTrue(self.hub.input_coordinator.is_empty())
 
     def test_character_interaction_push_binds_to_the_live_phone_event(self):
         from veil.autonomy import phone_push
@@ -654,7 +654,7 @@ output_cny_per_million = "8"
 
     def _run_one_chat_input(self, chat):
         from veil.server.web_agent import ChatAction
-        queued = self.hub.inbox.get_nowait()
+        queued = self.hub.input_coordinator.get_nowait()
         received = queued if isinstance(queued, ChatAction) else self.hub._chat_batch(queued)
         steps = iter((received, '/quit'))
         chat.life_records.set_auto_record_enabled(False)  # This fixture scripts only the conversation model.
@@ -1529,7 +1529,7 @@ output_cny_per_million = "8"
                     hub.push('notice', 'responsive')
                     self.assertEqual(hub.submit('other', 'other'), 'busy')
                     self.assertEqual(hub.submit('photo', 'slow', media['id']), 'busy')
-                    self.assertTrue(hub.inbox.empty())
+                    self.assertTrue(hub.input_coordinator.is_empty())
                 finally:
                     hub.cond.release()
             finally:
@@ -1539,7 +1539,7 @@ output_cny_per_million = "8"
         self.assertEqual(results, ['accepted'])
         self.assertFalse(hub.submission_pending)
         self.assertEqual(hub.submit('photo', 'slow', media['id']), 'duplicate')
-        self.assertEqual(hub.inbox.qsize(), 1)
+        self.assertEqual(hub.input_coordinator.pending_count(), 1)
 
     def test_failed_image_storage_and_delivery_both_release_admission_for_retry(self):
         hub = self.hub
@@ -1566,6 +1566,14 @@ output_cny_per_million = "8"
         self.hub.finish_media_submission(False, 'saved photo', media, request_id, 'phone')
         events = [e for e in self.hub.snapshot(0)['events'] if e.get('message_id') == request_id]
         self.assertEqual([e['kind'] for e in events], ['user'])
+
+    def test_submission_uses_coordinator_without_exposing_queue(self):
+        inputs = self.hub.input_coordinator
+        self.assertFalse(hasattr(self.hub, 'inbox'))
+        with patch.object(inputs, 'enqueue', wraps=inputs.enqueue) as enqueue:
+            self.assertEqual(self.hub.submit('hello', 'queue-test'), 'accepted')
+            enqueue.assert_called_once()
+        self.assertEqual(inputs.get_nowait().message_id, 'queue-test')
 
     def test_submission_deduplication_window_is_bounded(self):
         hub = Hub('Test', ActivityState(self.store.root / 'test' / 'other-state.json'))
@@ -1910,7 +1918,7 @@ output_cny_per_million = "8"
                 release.set()
             self.assertTrue(self.wait(lambda: any(e['text'] == 'One reply'
                                                   for e in self.call('/api/events')[1]['events'])))
-            self.assertTrue(self.wait(lambda: not self.hub.busy and self.hub.inbox.empty()))
+            self.assertTrue(self.wait(lambda: not self.hub.busy and self.hub.input_coordinator.is_empty()))
 
         self.run_loop(scenario)
         rows = self.store.read('test/chat.jsonl')
@@ -2360,7 +2368,7 @@ output_cny_per_million = "8"
             self.assertEqual(self._phone_send(phone_port, phone_token, 'from the phone', 'phone-1',
                                               device='desktop'), 200)
         # Interleaved arrivals become one turn, and each message keeps its own entry.
-        batch = self.hub._chat_batch(self.hub.inbox.get_nowait())
+        batch = self.hub._chat_batch(self.hub.input_coordinator.get_nowait())
         expected = [('from the computer', 'desktop'), ('from the phone', 'phone')]
 
         def contents(rows):
@@ -2393,7 +2401,7 @@ output_cny_per_million = "8"
         with tempfile.TemporaryDirectory() as folder:
             phone_port = self._phone_gateway(folder, phone_token)
             photo = self.hub.media.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional')
-            self.hub.autonomy_busy = True
+            self.hub.background_state.begin()
             self.assertEqual(self._phone_send(phone_port, phone_token, '[图片]', 'phone-steer',
                                               media=photo), 200)
         steer = self.hub.claim_steer(wait=False)
@@ -2406,7 +2414,7 @@ output_cny_per_million = "8"
         self.assertEqual((last['request_id'], last['content'], last['source']),
                          ('current-autonomy', '[图片]', 'phone'))
         self.assertEqual(self._phone_send(self.port, TOKEN, 'unknown entrance', 'unknown-source'), 200)
-        unknown = self.hub.inbox.get_nowait()
+        unknown = self.hub.input_coordinator.get_nowait()
         self.assertIsNone(unknown.source)
         index = next(i for i, row in enumerate(self.store.read('test/chat.jsonl'))
                      if row.get('message_id') == 'phone-steer')
@@ -2439,7 +2447,7 @@ output_cny_per_million = "8"
             serve_chat(reopened, hub, acceptance=True)
         self.assertIn('phone-restart', hub.submissions)
         self.assertTrue(any(e.get('text') == 'still queued' for e in hub.events))
-        batch = hub._chat_batch(hub.inbox.get_nowait())
+        batch = hub._chat_batch(hub.input_coordinator.get_nowait())
         reopened.send(str(batch), user_events=batch.user_events)
         sent = str(self.model.call_args.args[0])
         self.assertIn('[from phone] still queued', sent)

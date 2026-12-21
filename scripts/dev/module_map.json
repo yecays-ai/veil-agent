@@ -39,7 +39,7 @@
         "brain_writer",
         "brain_lock",
         "brain_authority",
-        "brain_authority_init",
+        "primitives",
         "brain_events",
         "brain_read",
         "brain_migrate",
@@ -57,7 +57,6 @@
       "veil/brain": [
         "memory_agent",
         "memory_native",
-        "memory_sidecar",
         "event_memory",
         "experience_memory",
         "short_term_notes",

@@ -10,6 +10,7 @@ import time
 from types import SimpleNamespace
 
 from veil import prompts
+from veil.chat import delivery as chat_delivery
 from veil.chat.interactions import MESSAGE_INTERACT_TOOL, RecallRejected, execute_message_interact
 from veil.chat.mcp_turn import connection_schemas, connection_tool
 from veil.core.agent_types import UserError, _ToolExecution, identity_text, now
@@ -446,13 +447,14 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
                 result, state, summary = invoke_mcp(chat, canonical_name, args, request_id, tool_call_id, autonomy)
             elif chat.long_tasks.handles(canonical_name):
                 result, state, summary = chat.long_tasks.invoke(
-                    canonical_name, args, chat.approval, jobs=chat.user_notices, owner=not autonomy and chat.host_turn.owner_job_controls())
+                    canonical_name, args, chat_delivery.turn_approval(chat, autonomy),
+                    jobs=chat.user_notices, owner=not autonomy and chat.host_turn.owner_job_controls())
             elif chat.tools:
                 visual = canonical_name in WINDOWS_DESKTOP_TOOL_NAMES or canonical_name in ('browser', 'preview_lab_page', 'run_lab_python')
                 kwargs = {'should_stop': lambda: chat.user_stop.is_set() or bool(autonomy and chat.bg and chat.bg.should_yield and chat.bg.should_yield())}
                 if not visual and getattr(chat.files, 'host_execution_enabled', False) is True:
                     kwargs['owner_host_turn'] = not autonomy and chat.host_turn.host_access()
-                result, state, summary = chat.tools.invoke(canonical_name, args, chat.approval, **kwargs)
+                result, state, summary = chat.tools.invoke(canonical_name, args, chat_delivery.turn_approval(chat, autonomy), **kwargs)
                 if visual:
                     activity_detail = getattr(result, 'activity_detail', None)
             else:
@@ -534,7 +536,7 @@ def _invoke_subagent_tool(chat, args, autonomy):
 def _trace(chat, text, trace):
     from veil.tools.tools_agent import TraceLine
     started = chat.turn.trace_started
-    chat.output(TraceLine(text, trace, chat.turn.trace_request_id, round(time.monotonic() - started, 1) if started is not None else None))
+    chat_delivery.turn_output(chat)(TraceLine(text, trace, chat.turn.trace_request_id, round(time.monotonic() - started, 1) if started is not None else None))
 
 
 def _record_tool_result(chat, call, execution, result_state, display_detail, summaries, log_tool, *, canonical_name=None):

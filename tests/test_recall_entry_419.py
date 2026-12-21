@@ -71,7 +71,7 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
         self.rows = CAT_STAGES
         chat, model, memory = self.build(30000)
         chat.opening_pending = False
-        from veil.brain.memory_sidecar import Sidecar
+        from veil.brain.storage.brain_authority import Sidecar
         sidecar = Sidecar(memory.store, 'peter', memory.budget.clock)
         for left, right in (('s2', 's1'), ('s3', 's2'), ('s4', 's3')):
             sidecar.link(left, right)

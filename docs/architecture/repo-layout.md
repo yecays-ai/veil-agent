@@ -85,11 +85,21 @@ veil-agent/
 | `veil/server/`（3） | `web_agent`, `web_launcher`, `hub_screen_pop` |
 | `veil/prompts/`（1 + 原 `prompts/`） | `instructions` + 原 `prompts/` 全部文件与 `defaults/` |
 | `veil/persona/`（5） | `persona_versions`, `user_persona`, `voice_style`, `profile_notes`, `background` |
-| `veil/brain/storage/`（9） | `veil_brain`, `brain_writer`, `brain_lock`, `brain_authority`, `brain_authority_init`, `brain_events`, `brain_read`, `brain_migrate`, `event_migration` |
-| `veil/brain/recall/`（5） | `brain_retrieval`, `recall_budget`, `recall_judge`, `recall_relevance`, `recall_rotation` |
-| `veil/brain/`（10） | `memory_agent`, `memory_native`, `memory_sidecar`, `event_memory`, `experience_memory`, `learned_context`, `recent_experiences`, `relationship_base`, `brain_health`, `brain_p4_api` |
+| `veil/brain/storage/`（8） | `primitives`, `brain_lock`, `brain_events`, `brain_read`, `brain_writer`, `brain_authority`, `brain_migrate`, `veil_brain` |
+| `veil/brain/recall/`（5） | `brain_retrieval`, `recall_budget`, `recall_judge`, `recall_reports`, `recall_rotation` |
+| `veil/brain/`（21） | `memory_agent`, `memory_native`, `memory_lookup`, `memory_tool_protocol`, `event_memory`, `event_story`, `experience_memory`, `recent_experiences`, `learned_context`, `learned_evidence`, `relationship_base`, `profile_maintenance`, `dream_profile`, `cognitive_consolidation`, `consolidation_state`, `brain_p4_api`, `brain_growth`, `brain_health`, `health_checks`, `content_safety`, `background_tick` |
 
-P8 将被多个记忆模块复用但原先藏在产品功能里的通用代码拆成 `background_tick`、`json_response`、`content_safety`；短期便签、关系二次语义核验和独立自然/闲暇联想分类器已删除，不再是运行路径。
+VEIL-03 将记忆底层共享基础原语下沉至无内聚依赖的 `veil/brain/storage/primitives.py`，存储层收敛为严格无环单向 DAG（`primitives → brain_events → brain_read → brain_writer → brain_authority`），退役了 `brain_authority_init`、`memory_sidecar`、`json_response`、`recall_delivery`、`event_grouping`、`event_regroup`、`event_recovery` 等碎片与跨层转发文件；`brain_p4_api` 不再直接执行 SQLite 查询，全部结构化读取统一归口 `brain_read` / `brain_growth`。
+
+### 记忆系统分层与维护短路径（VEIL-03）
+
+| 职责 | 唯一入口 / 裁定点 | 变更影响范围 | 回归测试起点 |
+| --- | --- | --- | --- |
+| 基础原语 / 可见性 / 时间键 / 摘要 | `veil/brain/storage/primitives.py` | 全记忆层复用，零外部 `veil` 依赖 | `test_veil_brain`, `test_brain_architecture` |
+| 存储读取 / 档案查询 / 概览快照 | `veil/brain/storage/brain_read.py` | 仅存储读取层，不依赖召回/学习/API | `test_brain_store`, `test_p4_p5_brain_routes` |
+| 事务写入 / 锁与乐观锁 / 权威初始化 | `veil/brain/storage/brain_writer.py`, `brain_authority.py` | 仅持久化与冲突保护 | `test_brain_writer`, `test_p6_s2_write_and_recovery` |
+| 自动召回与主动检索（排序/预算/判官） | `veil/brain/recall/brain_retrieval.py`, `recall_rotation.py`, `recall_budget.py`, `recall_judge.py` | 仅召回策略，不改存储与管理页 | `test_brain_retrieval`, `test_recall_rotation`, `test_recall_judge`, `test_recall_diagnostics` |
+| 管理接口与前端记忆面板呈现 | `veil/brain/brain_p4_api.py`, `desktop/workspace-brain.js`, `desktop/workspace-memory-editors.js` | 展示改字只改前端与 UI 测试，不改 API 原始数值与召回 | `test_memory_ui`, `desktop/tests/workspace-memory-selection.test.cjs` |
 | `veil/autonomy/`（5） | `autonomy`, `thoughts`, `long_tasks`, `work_checkpoint`, `investigation_checkpoint` |
 | `veil/life/`（7） | `life_state`, `life_records`, `calendar_agreements`, `virtual_cards`, `lab_games`, `lab_preview`, `nowhere_integration` |
 | `veil/chat/`（5） | `bubble_split`, `chat_search`, `attachment_utils`, `stickers`, `voice_output` |

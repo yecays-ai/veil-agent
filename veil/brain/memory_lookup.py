@@ -1,19 +1,17 @@
 """Read-only memory tool responses: catalog, exact reads, timelines and versions."""
+from __future__ import annotations
 
 from datetime import datetime
-from functools import partial
 import hashlib
 import json
 import re
-import sqlite3
 from sqlite3 import Error as SQLiteError
-import time
 
 from veil.brain.memory_tool_protocol import MemoryToolResult, render_memory_read_page
-from veil.brain.recall.brain_retrieval import search_rows as brain_retrieval_search
 from veil.brain.storage.brain_read import (
-    BrainRead, LOOKUP_TYPES, linked_events, raw_markdown, recall_visible, record_wall_time, stage_reasons,
+    BrainRead, linked_events, raw_markdown, stage_reasons,
 )
+from veil.brain.storage.primitives import public_memory_visible, record_wall_time
 
 CATALOG_PAGE = 5
 
@@ -27,11 +25,13 @@ def date_bound(value, *, upper):
     day = datetime.strptime(value.strip(), '%Y-%m-%d')
     return day.replace(hour=23, minute=59, second=59, microsecond=999999) if upper else day
 
+
 def bound_memory_result(result, result_limit):
     raw = result.encode('utf-8')
     if len(raw) <= result_limit:
         return result
     return raw[:result_limit].decode('utf-8', errors='ignore') + '\n[truncated]'
+
 
 class MemoryLookup:
     def __init__(self, memory):
@@ -43,8 +43,7 @@ class MemoryLookup:
 
     @staticmethod
     def _public_memory(row):
-        return (recall_visible(row) and not row.get('is_hidden')
-                and (row.get('type') or row['bucket']).casefold() in LOOKUP_TYPES)
+        return public_memory_visible(row)
 
     @staticmethod
     def _library_stats(records, stamps, counts):
@@ -146,7 +145,7 @@ class MemoryLookup:
         if not isinstance(event_id, str) or not event_id.strip():
             return 'event_id is required.', '被拒绝', 'memory_timeline'
         text = events.timeline(event_id.strip(), offset=args.get('offset') or 0,
-                                    limit=args.get('limit'))
+                               limit=args.get('limit'))
         if not text:
             return 'No experience with that id; nothing was read.', '被拒绝', event_id[:40]
         rendered, next_offset, total = text
@@ -165,6 +164,7 @@ class MemoryLookup:
             if not self._public_memory(entry):
                 return entry, []
             return entry, list(reversed(reader.versions(memory_id)))
+
         entry, rows = self.memory._brain_read(_read_history, default=(None, []))
         self.memory._visible_rows({memory_id}, {memory_id: entry} if entry is not None else {})
         if not self._public_memory(entry):
@@ -180,246 +180,3 @@ class MemoryLookup:
             + f"Complete memory before the change:\n{row['old_content']}"
             for row in rows)
         return bound_memory_result(rendered, result_limit), '成功', f'历史：{summary}（{len(rows)} 个旧版本）'
-
-
-class MemoryCandidateMixin:
-    def _find_recall_candidates(self, query, recent, recall_cfg, *, rotate, widen, wake):
-        """Search once; only an active judge can expand and rerank the candidate pool."""
-        from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS, format_hit
-        from veil.brain.recall.recall_judge import JudgeFailed
-
-        ret_cfg = getattr(self, 'retrieval_settings', None) or {}
-        normal = []
-        pool = []
-        # Association lets the judge consider both search hits and the bounded opening pool.
-        judge = (self.judge if self.judge is not None and (wake or not rotate and not widen)
-                 and query.strip() else None)
-        prefetched = None
-        prefetched_timeout = None
-        if judge is not None and judge.active():
-            prefetched = judge.prefetch(query)
-            prefetched_timeout = float(judge.settings['timeout_seconds']) + 1.0
-        association_enabled = recall_cfg.get('association_enabled') and prefetched is not None
-        breath_blocks = [(row['id'], format_hit(row)) for row in self.opening]
-        try:
-            candidate_k = int(ret_cfg.get('candidate_k', 8) or 8)
-            asked = recall_cfg['rotation_candidates'] if widen else max(candidate_k, 3 + SEARCH_SPARE_HITS)
-            hits = self.search_candidates(query, asked, prefetched=prefetched,
-                                          prefetched_timeout=prefetched_timeout)
-            normal = [(row['id'], format_hit(row)) for row in hits]
-        except Exception as exc:
-            self.last_recall_debug['failure'] = 'breath_search'
-            self.last_recall_debug['degraded'] = {'stage': 'retrieval',
-                                                  'error': type(exc).__name__}
-            self.retrieval_failure('breath_search', exc)
-
-        if prefetched is not None:
-            pool, cold, visible = self._recall_pool(normal, breath_blocks if association_enabled else [])
-            breath_blocks = [(key, body) for key, body in breath_blocks if key not in cold]
-            normal = pool
-            # One judge also sees the visible opening pool without adding a second model call.
-            seen = {key for key, _ in pool}
-            association = self.visible([(key, body) for key, body in breath_blocks
-                                        if key in visible and key not in seen]) if association_enabled else []
-            pool = pool + association
-            try:
-                # "None fits" is an answer: nothing is filled back. Only a technical failure
-                # (JudgeFailed) keeps the fallback pool for this turn.
-                judge_limit = (max(3, recall_cfg['rotation_candidates']) if wake
-                               else max(int(ret_cfg.get('candidate_k', 8) or 8),
-                                        int(judge.settings.get('ombre_candidates', 8))))
-                normal = judge.choose(
-                    query, pool, prefetched, wake=wake, candidate_limit=judge_limit + len(association),
-                    recent=recent, excluded=cold, embedding_wait_expired=(
-                        self.last_recall_debug['retrieval'].get('embedding_failure') == 'TimeoutError'),
-                )
-            except Exception as exc:
-                if isinstance(exc, JudgeFailed):
-                    failure = {'reason': exc.reason, 'detail': exc.detail}
-                else:
-                    failure = {'reason': 'unexpected', 'detail': type(exc).__name__}
-                    self.retrieval_failure('recall_judge', exc)
-                self.last_recall_debug['degraded'] = {
-                    'stage': 'judge', **failure, 'fallback': 'pool' if wake else 'today_pool'}
-                if wake:
-                    normal = list(pool)
-            else:
-                failure = None  # An explicit empty selection is not a failure.
-            choice = dict(getattr(judge, 'last_choice', {}) or {})
-            if failure:
-                choice.update(status='failed', picked=[], **failure)
-            else:
-                self.last_recall_debug['vector'] = list(choice.get('vector') or [])
-            wait_ms = self.last_recall_debug['retrieval'].get('embedding_wait_ms')
-            if wait_ms is not None:
-                choice['embedding_wait_ms'] = wait_ms
-                if isinstance(getattr(judge, 'last_choice', None), dict):
-                    judge.last_choice['embedding_wait_ms'] = wait_ms
-            self.last_recall_debug['judge'] = choice
-        return normal, breath_blocks, pool, prefetched is not None
-
-    def search_candidates(self, query, asked, *, prefetched=None, prefetched_timeout=None):
-        """Ranked Brain rows from hybrid search, with local BM25 fallback.
-
-        When the judge already started the embedding for this exact query, this method reuses
-        that vector so one turn pays for one embedding call and one budget settlement.
-        """
-        if getattr(self, 'last_recall_debug', None) is None:
-            self.last_recall_debug = {}
-        debug = self.last_recall_debug['retrieval'] = {'backend': 'brain'}
-        brain_db = self.store.root / self.cfg.id / 'brain.db'
-        if not brain_db.is_file():
-            debug['failed'] = 'FileNotFoundError'
-            return []
-        search = partial(brain_retrieval_search, brain_db, query, limit=asked,
-                         settings=getattr(self, 'retrieval_settings', None),
-                         model=str((getattr(self.cfg, 'memory', None) or {}).get('model') or '').strip())
-
-        def record_failure(code, exc):
-            try:
-                self.store.append(self.diagnostics, {'time': self.budget.clock() if self.budget else '',
-                                                     'code': code, 'error_type': type(exc).__name__})
-            except Exception:
-                pass
-
-        try:
-            vector = None
-            if prefetched is not None:
-                started = time.monotonic()
-                try:
-                    vector = prefetched.result(timeout=prefetched_timeout if prefetched_timeout and prefetched_timeout > 0 else 30)
-                except Exception as exc:
-                    debug.update(shared_embedding='failed', embedding_failure=type(exc).__name__,
-                                 embedding_wait_ms=round((time.monotonic() - started) * 1000, 1))
-                    raise
-                if vector is not None:
-                    debug.update(embedding='shared', embedding_wait_ms=round((time.monotonic() - started) * 1000, 1))
-            if vector is None:
-                embedder = self.embedder()
-                if embedder is None:
-                    raise RuntimeError('embedder unavailable')
-                rows, meta = search(embedder=embedder)
-            else:
-                rows, meta = search(query_vector=vector)
-        except Exception as exc:
-            debug.update(fallback=type(exc).__name__)
-            if not debug.get('shared_embedding'):
-                debug.pop('embedding', None)
-                debug.pop('embedding_wait_ms', None)
-            record_failure('brain_retrieval_fallback', exc)
-            try:
-                rows, meta = search()
-                debug['degraded'] = 'keyword_only'
-            except Exception as error:
-                debug.clear()
-                debug.update(backend='brain', failed=type(error).__name__)
-                record_failure('brain_retrieval_unavailable', error)
-                return []
-        debug.update(meta)
-        return rows
-
-    def experience_candidates(self, keys, *, events):
-        from veil.brain.event_story import is_retired, story_edited_after_save
-        from veil.brain.storage.brain_read import recall_visible
-
-        if not keys:
-            return {}
-
-        def read(reader):
-            reader.connection.execute('BEGIN')
-            candidates = reader.experience_candidates(keys, events=events)
-            if not candidates:
-                return {}
-            chains = reader.experience_links(candidates, chains=True)
-            neighbours = reader.memories((k for chain in chains.values() for k in chain[1:]), visibility_only=True)
-            offers = {}
-            for key, row in candidates.items():
-                body = row['body']
-                if not recall_visible(row) or row['locked'] or not body:
-                    continue
-                try:
-                    event = (dict(json.loads(row['event_json'] or '{}'), event_id=row['event_id'],
-                                  status=row['event_status'], story=row['event_story']) if row['event_id'] else None)
-                except ValueError:
-                    continue
-                if event and (not isinstance(event, dict) or is_retired(event)
-                              or story_edited_after_save(row['lan_edited'], event)):
-                    continue
-                stages = [{'id': other, 'title': neighbours[other]['title'] or neighbours[other]['name'] or ''}
-                          for other in chains[key][1:] if recall_visible(neighbours.get(other))]
-                item = {'id': key, 'title': row['title'] or row['name'] or '',
-                        'written': '', 'text': body, 'whole': True, 'rewritten_times': row['versions'],
-                        'full_chars': len(body), 'stages': stages[:4]}
-                if event:
-                    item.update(event_id=event['event_id'], written=event.get('last_saved_at') or '',
-                                stage_count=event.get('stage_count'), story_pending=bool(event.get('story_pending')))
-                    item['whole'] = not (item['story_pending'] or body != ' '.join((event.get('story') or '').split()))
-                offers[key] = item
-            return offers
-
-        return self._brain_read(read, default={},
-                                on_error=lambda exc: self.retrieval_failure('experience_candidates', exc))
-
-    def _candidate_rows(self, reader, ids, *, narratives):
-        rows = reader.memories(ids, visibility_only=not narratives)
-        try:
-            return rows, reader.recall_ownership(ids, narratives=narratives)
-        except (sqlite3.Error, OSError, ValueError) as exc:
-            self.retrieval_failure('event_ownership', exc)
-            return rows, {}  # A missing event link never revokes a verified card.
-
-    def _recall_snapshot(self, normal, opening, config, *, unjudged):
-        from veil.brain.storage.brain_read import recall_visible
-
-        ids = {key for key, _ in normal + opening}
-
-        def read(reader):
-            # Copy local facts from one SQLite snapshot; never keep it open across a model call.
-            reader.connection.execute('BEGIN')
-            rows, ledger = self._candidate_rows(reader, ids, narratives=True)
-            chains = {}
-            if config['directory'] and normal:
-                try:
-                    chains = reader.experience_links((key for key, _ in normal), chains=True)
-                except Exception as exc:
-                    self.retrieval_failure('experience_directory', exc)
-            rows.update(reader.memories(set().union(*chains.values()) - ids, visibility_only=True))
-            vectors = {}
-            if config['dedup']:
-                try:
-                    vectors = reader.all_vectors(key for key, _ in normal if recall_visible(rows.get(key)))
-                except (sqlite3.Error, ValueError) as exc:
-                    self.retrieval_failure('recall_vectors', exc)
-            return ledger, chains, rows, vectors
-
-        ledger, chains, rows, vectors = self._brain_read(
-            read, default=({}, {}, None, {}),
-            on_error=lambda exc: self.retrieval_failure('recall_visibility', exc))
-        visible = self._visible_rows(ids | set(rows or {}), rows)
-        cold = ledger.get('cold', set())
-        eligible = visible - cold
-        pool = self._visible_recall_pool(normal, rows, visible, cold) if unjudged else None
-        return eligible, {key: rows[key] for key in visible}, vectors, chains, ledger, pool
-
-    def _recall_pool(self, normal, opening):
-        candidate_ids = {key for key, _ in normal + opening}
-
-        def read_pool(reader):
-            reader.connection.execute('BEGIN')
-            return self._candidate_rows(reader, candidate_ids, narratives=False)
-
-        candidate_rows, ledger = self._brain_read(
-            read_pool, default=(None, {}),
-            on_error=lambda exc: self.retrieval_failure('recall_visibility', exc))
-        cold = ledger.get('cold', set())
-        visible = self._visible_rows(candidate_ids, candidate_rows)
-        return self._visible_recall_pool(normal, candidate_rows, visible, cold), cold, visible
-
-    def _visible_recall_pool(self, normal, rows, visible, cold):
-        normal = [(key, body) for key, body in normal if key not in cold]
-        self.last_recall_debug['ombre'] = [key for key, _ in normal]
-        pool = self.visible([(key, body) for key, body in normal if key in visible])
-        self.last_recall_debug['hidden'] = [
-            {'id': key, 'reason': (self._visibility_reason(rows.get(key)) if rows is not None else 'unavailable')}
-            for key, _ in normal if key not in visible]
-        return pool

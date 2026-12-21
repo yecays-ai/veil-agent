@@ -20,7 +20,12 @@ from pathlib import Path
 from veil.brain.storage import brain_events
 from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_lock import write_lock
+from veil.brain.storage.primitives import (
+    FAILURE_LEDGER, LOOKUP_TYPES, REVIEW_ARCHIVE_PREFIX, REVIEW_LEDGER,
+    legacy_failure_ref, parse_frontmatter, record_time,
+)
 from veil.core.agent_types import UserError
+from veil.paths import atomic_write_bytes
 
 
 @contextmanager
@@ -138,8 +143,6 @@ def _reconcile_panel_stories(db):
     key = 'panel_event_story_v1'
     if db.execute('SELECT 1 FROM meta WHERE key=?', (key,)).fetchone():
         return
-    from veil.brain.storage.brain_read import record_time
-    from veil.brain.storage.veil_brain import parse_frontmatter
 
     rows = db.execute("""SELECT e.event_id,m.body,e.payload_json,v.time,v.operation_reason,s.lan_edited,
                e.story,v.old_content
@@ -221,7 +224,6 @@ def _compact_event_extensions(db):
 
 def _repair_legacy_visibility(db):
     # Retire only the old quiet switch. Bucket/type and explicit non-library provenance are not that switch.
-    from veil.brain.storage.brain_read import LOOKUP_TYPES
     active = """NOT is_tombstone AND NOT is_deleted AND (is_hidden=1 OR dont_surface=1)
         AND ((bucket IN ('dynamic','permanent') AND coalesce(nullif(type,''),bucket) IN (SELECT value FROM json_each(?)))
              OR (bucket='archive' AND type='archived'))
@@ -348,9 +350,7 @@ def compact_cards(connection):
 
 def migrate_experience_reviews(store, role):
     """Normalize old draft/receipt shapes on startup, with a byte-exact restorable copy."""
-    from veil.paths import atomic_write_bytes
 
-    from veil.brain.recent_experiences import FAILURE_LEDGER, REVIEW_ARCHIVE_PREFIX, REVIEW_LEDGER, legacy_failure_ref
     name = f'{role}/{REVIEW_LEDGER}'
     path = Path(store.root) / name
     if not path.exists() and not (path.parent / FAILURE_LEDGER).exists():
@@ -460,7 +460,6 @@ def _promote_event_history(db, *, imported=False):
     marker = 'event_history_v1'
     if not imported and db.execute('SELECT 1 FROM meta WHERE key=?', (marker,)).fetchone():
         return
-    from veil.brain.storage.veil_brain import parse_frontmatter
 
     rows = db.execute("""SELECT l.id,l.event_id,l.source_file,l.payload_json,v.seq,v.fields_json,v.old_content
         FROM event_ledger l JOIN versions v ON v.memory_id=l.memory_id AND v.time=l.at
@@ -496,7 +495,6 @@ def _promote_event_history(db, *, imported=False):
 
 def migrate_role(store, role, archive_root=None):
     """Import the exact bytes archived, then retire the old live files."""
-    from veil.paths import atomic_write_bytes
 
     role_dir = Path(store.root) / role
     db_path = role_dir / 'brain.db'

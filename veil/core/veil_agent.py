@@ -125,7 +125,6 @@ class Chat:
         # Peter's own index of thoughts that might carry on (one line each).
         from veil.autonomy.thoughts import ThoughtIndex
         self.thoughts = ThoughtIndex(store, cfg.id)
-        self.thought_sources = None
         self.autonomy_controller = None
         self.task_tools_enabled = bool(cfg.tools and cfg.tools.get('max_steps', 1) != 1)
         self.tool_mode = bool((cfg.tools and cfg.tools.get('enabled', True)) or (tools and tools.tools)
@@ -397,6 +396,10 @@ class Chat:
     def mark_incoming_uncertain(self, message_ids, reason='uncertain'):
         self._write_incoming_state(message_ids, 'uncertain', reason=str(reason))
 
+    def incoming_committed(self, request_id):
+        return any(row.get('message_id') == request_id and row.get('role') == 'user'
+                   for row in reversed(self.store.read_incremental(self.path)))
+
     def recover_uncommitted_incoming(self):
         rows = self.store.read_incremental(f'{self.cfg.id}/incoming-submissions.jsonl')
         if not rows:
@@ -505,6 +508,41 @@ class Chat:
         except (OSError, UserError):
             pass
 
+    def bind_channel_hooks(
+        self, *, message_receipt_output=None, sticker_library=None, claim_steer=None,
+        steer_pending=None, screen_pop_handler=None, virtual_card_changed=None,
+        message_recalled=None, message_removed=None, activity_enabled=None,
+        glance_enabled=None, attachment_reader=None, attachment_saver=None,
+        attachment_discarder=None,
+    ):
+        """Explicit startup channel capability binding; replaces dynamic setattr loops."""
+        if message_receipt_output is not None:
+            self.message_receipt_output = message_receipt_output
+        if sticker_library is not None:
+            self.sticker_library = sticker_library
+        if claim_steer is not None:
+            self.claim_steer = claim_steer
+        if steer_pending is not None:
+            self.steer_pending = steer_pending
+        if screen_pop_handler is not None:
+            self.screen_pop_handler = screen_pop_handler
+        if virtual_card_changed is not None:
+            self.virtual_card_changed = virtual_card_changed
+        if message_recalled is not None:
+            self.message_recalled = message_recalled
+        if message_removed is not None:
+            self.message_removed = message_removed
+        if activity_enabled is not None:
+            self.activity_enabled = activity_enabled
+        if glance_enabled is not None:
+            self.glance_enabled = glance_enabled
+        if attachment_reader is not None:
+            self.attachment_reader = attachment_reader
+        if attachment_saver is not None:
+            self.attachment_saver = attachment_saver
+        if attachment_discarder is not None:
+            self.attachment_discarder = attachment_discarder
+
     def sync_chat_model(self, choice):
         models = self.cfg.models
         if self.cfg.model_revision != models.revision:
@@ -513,6 +551,44 @@ class Chat:
             if self.cfg.tools:
                 self.cfg.tools['max_output_tokens'] = tools
             self.cfg.model_revision = models.revision
+
+    def sync_models(self, *, reload=False, acceptance_limits=None):
+        """Single owner for syncing model settings, budget bindings, and runtime provider views."""
+        models = getattr(self.cfg, 'models', None)
+        if models is None:
+            return None, None
+        if reload:
+            models.reload()
+        if (self.budget is not None and getattr(self.budget, 'model_settings', None) is None
+                and hasattr(self.budget, 'bind_model_settings')):
+            self.budget.bind_model_settings(models, acceptance_limits=acceptance_limits)
+        if models.revision != self.cfg.model_revision:
+            with models.env_lock, models.lock:
+                if (after := models.startup_choice('peter')) is not None:
+                    self.sync_chat_model(after)
+        view = models.public()
+        bg = models.startup_choice('background')
+        background_running = bg[0] if bg else None
+        self.cfg.background_provider = bg[2] if bg else None
+        view.update(background_running=background_running, background_restart=False)
+        return view, background_running
+
+    def _change_models(self, action, *, acceptance_limits=None):
+        models = self.cfg.models
+        try:
+            with models.env_lock, models.lock:
+                action(models)
+        except SettingsError as exc:
+            if '另一个进程' in str(exc):
+                self.sync_models(reload=True, acceptance_limits=acceptance_limits)
+            raise
+        return self.sync_models(acceptance_limits=acceptance_limits)
+
+    def save_models(self, payload, *, busy=False, acceptance_limits=None):
+        return self._change_models(lambda models: models.save(payload, busy=busy), acceptance_limits=acceptance_limits)
+
+    def use_model(self, role, model_id, *, acceptance_limits=None):
+        return self._change_models(lambda models: models.use(role, model_id), acceptance_limits=acceptance_limits)
 
     def _request_approval(self, args):
         return approval_requests.request(self, args)
@@ -569,6 +645,10 @@ class Chat:
         if self.memory and opening_turn and self.opening_refresh_needed:
             self.memory.refresh_opening()
             self.opening_refresh_needed = False
+        if self.memory and self.turn.regeneration_parent_message_id:
+            # Regenerating redoes a turn; what that turn was given counts as not shown yet.
+            self.memory.release_recall(self.turn.regeneration_release_refs)
+        self.turn.regeneration_release_refs = []
         context = InitialRequest(self, text, opening_turn=opening_turn, autonomy=autonomy,
                                  memory_query=memory_query)
         # Per-turn facts and optional context blocks; saved task/life state rides in the changing tail.
@@ -624,13 +704,16 @@ class Chat:
         capability_snapshot = (chat_tools.current_capability_snapshot(self, tool_schema, include_names=False)
                                if (tool_schema or self.tools is not None or (isinstance(context.cfg.tools, dict) and context.cfg.tools.get('enabled', True)))
                                else None)
-        context.assemble(text, dropped=dropped, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
+        context.assemble(self, text, dropped=dropped, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
                          extra_context=extra_context, media=media, message_id=message_id,
                          persist_user=persist_user, reply_later_batch=reply_later_batch,
                          user_events=user_events, transient_images=transient_images, system_event=system_event,
                          event_time=event_time, tool_schema=tool_schema, capability_snapshot=capability_snapshot,
                          tool_rows=tool_rows)
-        context.fit(autonomy=autonomy, persist_user=persist_user, reaction_notice=reaction_notice, tool_rows=tool_rows[-400:])
+        context.fit(self, autonomy=autonomy, persist_user=persist_user, reaction_notice=reaction_notice, tool_rows=tool_rows[-400:])
+        context.turn.heart_enabled = context.heart_enabled
+        context.turn.projected_heart = context.projected_heart
+        context.turn.thought_sources = context.thought_sources
         spend_before = long_tasks.turn_spend_marker(self)
         request_id = self.model_router.reserve_for_turn(self, context)
         self.turn.reply_origin = self.turn.reply_origin or request_id
@@ -654,7 +737,7 @@ class Chat:
             kind = request_kind(self, autonomy)
             self._log_context(kind, request_id, context)
             self.last_self = stable + '\n' + changing
-            turn = ToolTurn(context, request_id, processing_batch, text, retry_of_request_id, kind)
+            turn = ToolTurn(self, context, request_id, processing_batch, text, retry_of_request_id, kind)
             reply = turn.run()
             if self.tool_mode:
                 self._capture_work_checkpoint(autonomy)

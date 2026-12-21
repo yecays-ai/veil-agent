@@ -343,7 +343,7 @@ class MemoryTests(unittest.TestCase):
         self.assertNotIn('FICTIONAL_QUERY', self.diagnostics_text())
 
     def test_memory_tool_diagnostic_keeps_only_the_safe_error_code(self):
-        with patch.object(self.memory.brain_authority, 'call', side_effect=MemoryToolError('unknown')):
+        with patch('veil.brain.recall.brain_retrieval.active_search', side_effect=MemoryToolError('unknown')):
             with self.assertRaises(MemoryToolError):
                 self.memory.call('breath_search', {'query': 'FICTIONAL_QUERY'})
         row = json.loads(self.diagnostics_text().splitlines()[-1])

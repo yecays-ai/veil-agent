@@ -38,7 +38,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         model = lambda messages, **kw: (prompts.append(copy.deepcopy(messages)) or _text_message('complete'), 10, 2, 0)
         chat, hub, shown = self.make_chat(model)
         hub.submit('first', 'first')
-        initial = hub._chat_batch(hub.inbox.get_nowait())
+        initial = hub._chat_batch(hub.input_coordinator.get_nowait())
         original = request_context.background_context
         queued = False
 
@@ -96,12 +96,12 @@ class ConversationConsistencyTests(unittest.TestCase):
         chat, hub, _ = self.make_chat(lambda messages, **kw:
             (prompts.append(copy.deepcopy(messages)) or _text_message('done'), 10, 2, 0))
         hub.submit('First line', 'first')
-        initial=hub._chat_batch(hub.inbox.get_nowait())
+        initial=hub._chat_batch(hub.input_coordinator.get_nowait())
         first=initial.user_events[0]
         self.assertEqual(chat.send(str(initial), user_events=[first, dict(first)]), 'done')
         self.assertEqual(timeline_texts(prompts[0][-1]['content']), 'First line')
         hub.submit('Second line', 'second')
-        steer=hub._chat_batch(hub.inbox.get_nowait())
+        steer=hub._chat_batch(hub.input_coordinator.get_nowait())
         steer.user_events.append(dict(steer.user_events[0]))
         chat_delivery.accept_steer(chat, steer, 'owner-request')
         users=[row for row in self.store.read('test/chat.jsonl') if row['role']=='user']
@@ -121,8 +121,8 @@ class ConversationConsistencyTests(unittest.TestCase):
         media_dir.mkdir(parents=True, exist_ok=True)
         (media_dir / 'fake.png').write_bytes(b'fictional image')
         media = {'id': 'photo', 'filename': 'fake.png', 'mime': 'image/png'}
-        hub.inbox.put(ChatInput('second picture', media, None, 'picture', persisted=False))
-        hub.inbox.put(ChatInput('compare these', None, None, 'caption', persisted=False))
+        hub.input_coordinator.enqueue(ChatInput('second picture', media, None, 'picture', persisted=False))
+        hub.input_coordinator.enqueue(ChatInput('compare these', None, None, 'caption', persisted=False))
         chat.send('first picture')
         parts = prompts[0][-1]['content']
         self.assertEqual([part['type'] for part in parts], ['text', 'text', 'image_url', 'text'])

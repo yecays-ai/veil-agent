@@ -118,7 +118,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         hub.chat = chat
         chat.claim_steer, chat.steer_pending = hub.claim_steer, hub.steer_pending
         self.assertEqual(hub.submit('original question', 'first'), 'accepted')
-        initial = hub._chat_batch(hub.inbox.get_nowait())
+        initial = hub._chat_batch(hub.input_coordinator.get_nowait())
 
         batches = iter([('rose',), later])
         def candidates(*_a, **_kw):
@@ -229,7 +229,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
              {'id': 'rose', 'title': 'garden roses', 'body': ''}],
             {'channel': 'fake', 'candidate_count': 2},
         )
-        with patch('veil.brain.memory_lookup.brain_retrieval_search', return_value=stale_hits):
+        with patch('veil.brain.recall.brain_retrieval.search_rows', return_value=stale_hits):
             self.memory.context('archived garden roses')
         hidden = self.memory.last_recall_debug['hidden']
         self.assertIn({'id': 'archived_rose', 'reason': 'archived'}, hidden)

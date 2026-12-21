@@ -80,9 +80,10 @@ def invoke_mcp(self, name, args, request_id, tool_call_id, autonomy):
         except ValueError as exc:
             return str(exc), '被拒绝', name
     context = getattr(type(self.mcp_services), 'tool_context', None)
+    from veil.chat.delivery import turn_approval
     with context(self.mcp_services, name, request_id, tool_call_id, self.bg.run_id if autonomy and self.bg else None) if callable(context) else nullcontext():
         result, state, summary = self.mcp_services.invoke(
-            name, args, self.approval, should_stop=should_stop,
+            name, args, turn_approval(self, autonomy), should_stop=should_stop,
             host_task=not autonomy and self.host_turn.host_access())
     if name == 'mcp__printer__submit_print' and state == '成功':
         try:

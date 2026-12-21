@@ -2,7 +2,7 @@ import logging
 import unittest
 
 from veil.brain.background_tick import PeriodicBackgroundTick
-from veil.brain.json_response import parse_json_object
+from veil.brain.storage.primitives import parse_json_object
 from veil.brain.recall.recall_rotation import Cooldown
 
 

@@ -1,67 +1,65 @@
-"""Compose the story of an event from its committed stages."""
-from datetime import datetime, timedelta
+"""Compose event stories, capture stage evidence, render timelines, and replay unfinished writes."""
+from __future__ import annotations
+
 import json
 import logging
 import re
+from datetime import datetime, timedelta
 
 from veil import prompts
 from veil.brain.content_safety import redact_event_evidence_text
-from veil.brain.json_response import parse_json_object
 from veil.brain.memory_tool_protocol import is_memory_tool_record
-from veil.core.facts import estimate_request_tokens
 from veil.brain.storage import brain_events
-from veil.brain.storage.brain_read import BrainRead, record_time
+from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
+from veil.brain.storage.brain_read import BrainRead
+from veil.brain.storage.primitives import (
+    CLOSED_EMPTIED, CLOSED_FINISHED, is_finished, is_retired, parse_json_object,
+    record_time, reopened, story_edited_after_save, story_projection,
+)
+from veil.core.facts import estimate_request_tokens
+
+__all__ = (
+    'CLOSED_EMPTIED', 'CLOSED_FINISHED', 'EventRecovery', 'EventStory',
+    'event_snapshot', 'facts', 'format_timeline_evidence', 'is_finished',
+    'is_retired', 'narrative_fields', 'preview', 'render_stages', 'reopened',
+    'story_edited_after_save', 'story_projection',
+)
+
+_NUMBER = re.compile(r'(?<![\w.])\d+(?:\.\d+)?(?![\w])(?!\.\d)')
+_FILE = re.compile(r'[\w\-. \u4e00-\u9fff]{1,80}\.(?:txt|md|html|svg|png|jpg|json|csv|pdf|py|js|css|docx|xlsx)')
+_DATE_NUM = re.compile(r'(?:(?P<year>\d{4})\s*[-/年]\s*)?(?P<month>\d{1,2})\s*[-/月]\s*(?P<day>\d{1,2})\s*日?')
+_DATE_MON = re.compile(r'\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})\b', re.I)
+_MONTHS = {m: i for i, m in enumerate(('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'), 1)}
 
 
 def _tokens_for_chars(chars):
-    """The module's existing size estimate: about two characters per token."""
     return max(0, int(chars)) // 2
 
-_NUMBER = re.compile(r'(?<![\w.])\d+(?:\.\d+)?(?![\w])(?!\.\d)')
-
-_FILE = re.compile(r'[\w\-. \u4e00-\u9fff]{1,80}\.(?:txt|md|html|svg|png|jpg|json|csv|pdf|py|js|css|docx|xlsx)')
 
 def _extract_date_parts(text):
-    """(month, day, year_or_None, span) for every date expression in text.
-
-    Digit boundaries keep a longer number such as ``11-250`` from being read as November 25
-    (P6-S2 review); a year written with the date is returned so it can participate in matching.
-    """
-    text = text or ''
-    found = []
-    pattern = re.compile(r'(?:(?P<year>\d{4})\s*[-/年]\s*)?'
-                         r'(?P<month>\d{1,2})\s*[-/月]\s*(?P<day>\d{1,2})\s*日?')
-    for match in pattern.finditer(text):
-        start, end = match.span()
-        if start and text[start - 1].isdigit():
+    text, found = text or '', []
+    for m in _DATE_NUM.finditer(text):
+        s, e = m.span()
+        if (s and text[s - 1].isdigit()) or (e < len(text) and text[e].isdigit()):
             continue
-        if end < len(text) and text[end].isdigit():
-            continue
-        month, day = int(match.group('month')), int(match.group('day'))
-        if not (1 <= month <= 12 and 1 <= day <= 31):
-            continue
-        year = int(match.group('year')) if match.group('year') else None
-        found.append((month, day, year, (start, end)))
-    months = {'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
-              'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12}
-    for match in re.finditer(r'\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})\b',
-                             text, re.I):
-        month = months.get(match.group(1).lower()[:3])
-        day = int(match.group(2))
+        month, day = int(m.group('month')), int(m.group('day'))
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            found.append((month, day, int(m.group('year')) if m.group('year') else None, (s, e)))
+    for m in _DATE_MON.finditer(text):
+        month, day = _MONTHS.get(m.group(1).lower()[:3]), int(m.group(2))
         if month and 1 <= day <= 31:
-            found.append((month, day, None, match.span()))
+            found.append((month, day, None, m.span()))
     return found
+
 
 def facts(text):
     text = text or ''
-    dates = [text[start:end].strip() for _m, _d, _y, (start, end) in _extract_date_parts(text)]
-    return {'dates': sorted(set(d for d in dates if d)),
-            'numbers': sorted(set(_NUMBER.findall(text))),
-            'files': sorted(set(match.group(0).strip() for match in _FILE.finditer(text)))}
+    dates = [text[s:e].strip() for _, _, _, (s, e) in _extract_date_parts(text)]
+    return {'dates': sorted({d for d in dates if d}), 'numbers': sorted(set(_NUMBER.findall(text))),
+            'files': sorted({m.group(0).strip() for m in _FILE.finditer(text)})}
 
 
 def preview(text, limit):
-    """Show the beginning and latest understanding within a shared character budget."""
     if len(text) <= limit:
         return text
     if limit < 3:
@@ -71,54 +69,18 @@ def preview(text, limit):
 
 
 def format_timeline_evidence(proof):
-    text = redact_event_evidence_text(str(proof.get('text') or ''))
-    kind = proof.get('kind')
-    mid = proof.get('message_id')
-    ref = (f' [chat:{mid}]' if kind == 'chat' and text and isinstance(mid, str)
-           and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', mid) else '')
+    text, kind, mid = redact_event_evidence_text(str(proof.get('text') or '')), proof.get('kind'), proof.get('message_id')
+    ref = f' [chat:{mid}]' if kind == 'chat' and text and isinstance(mid, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', mid) else ''
     if sender := proof.get('outer_sender'):
         kind = f'{kind}; outer sender: {sender}; quoted authors are separate'
-    return f"  evidence ({kind}):{ref} {text[:300]}"
-
-
-CLOSED_FINISHED = 'finished'
-
-
-def is_finished(event):
-    return bool(event) and event.get('status') == 'closed' and event.get('closed_reason') == CLOSED_FINISHED
-
-
-def is_retired(event):
-    """merged away, or closed because its stages moved elsewhere: no longer a place to write or read."""
-    return bool(event) and (event.get('status') == 'merged'
-                            or (event.get('status') == 'closed' and not is_finished(event)))
-
-
-CLOSED_EMPTIED = 'emptied'
-_CLOSED_FIELDS = ('closed_at', 'closed_reason', 'closed_why')
-
-
-def story_edited_after_save(edited_at, event):
-    edited, saved = record_time(edited_at), record_time(event.get('last_story_at'))
-    return bool(edited and (not saved or edited.astimezone() > saved.astimezone()))
-
-
-def reopened(event, **fields):
-    row = {key: value for key, value in event.items() if key not in _CLOSED_FIELDS}
-    row.update(fields)
-    row['status'] = 'open'
-    return row
-
+    return f'  evidence ({kind}):{ref} {text[:300]}'
 
 
 def render_stages(stages):
     lines = []
     for stage in stages:
         when = record_time(stage.get('at'))
-        if stage.get('at_known') is False:
-            stamp = '（日期未知）'
-        else:
-            stamp = when.strftime('%m-%d %H:%M') if when else ''
+        stamp = '（日期未知）' if stage.get('at_known') is False else (when.strftime('%m-%d %H:%M') if when else '')
         line = f'{stamp} {stage.get("text")}'.strip()
         if stage.get('interpretation'):
             line += f'（他当时理解：{stage["interpretation"]}）'
@@ -126,22 +88,10 @@ def render_stages(stages):
     return '\n\n'.join(lines)
 
 
-def story_projection(story, limit):
-    text = ' '.join((story or '').split())
-    if limit <= 0:
-        return text
-    limit = max(120, limit)
-    if len(text) > limit:
-        head = int(limit * 0.65)
-        text = text[:head].rstrip() + ' … ' + text[-(limit - head - 3):].lstrip()
-    return text[:limit]
-
-
-
 def narrative_fields(story, source, pending, stages):
     fields = {'story': story, 'story_source': source, 'story_pending': pending, 'dirty': pending}
     if not pending:
-        ids = [row['stage_id'] for row in stages if row.get('stage_id')]
+        ids = [r['stage_id'] for r in stages if r.get('stage_id')]
         fields.update(story_coverage=ids, story_through_id=ids[-1] if ids else None,
                       last_story_at=datetime.now().astimezone().isoformat(), pending_review=False)
     return fields
@@ -159,8 +109,7 @@ def event_snapshot(db_path, event_id):
 class EventStory:
     def __init__(self, cfg, store, settings, db_path, visible, model, request_model):
         self.cfg, self.store, self.settings = cfg, store, settings
-        self.db_path, self.visible = db_path, visible
-        self.model, self.request_model = model, request_model
+        self.db_path, self.visible, self.model, self.request_model = db_path, visible, model, request_model
 
     def read_events(self, table, event_id=None, **filters):
         with BrainRead(self.db_path) as reader:
@@ -174,51 +123,43 @@ class EventStory:
         return next(iter(self.read_events('events', event_id)), None) if event_id else None
 
     def _grouped_stage_evidence(self, stages):
-        grouped = {row['stage_id']: [] for row in stages if row.get('stage_id')}
+        grouped = {r['stage_id']: [] for r in stages if r.get('stage_id')}
         if grouped:
             for row in self.read_ledger('stage-evidence', stage_ids=list(grouped)):
                 grouped[row['stage_id']].append(row)
         return grouped
 
     def _evidence_by_stage(self, stages):
-        return {key: [
-            {**{name: row.get(name) for name in ('kind', 'at', 'saved_at', 'message_id', 'text')},
-             **({'outer_sender': row['role']} if row.get('kind') == 'chat'
-                and row.get('role') in ('user', 'assistant') else {})}
-            for row in rows] for key, rows in self._grouped_stage_evidence(stages).items()}
+        return {k: [{**{n: r.get(n) for n in ('kind', 'at', 'saved_at', 'message_id', 'text')},
+                     **({'outer_sender': r['role']} if r.get('kind') == 'chat' and r.get('role') in ('user', 'assistant') else {})}
+                    for r in rows] for k, rows in self._grouped_stage_evidence(stages).items()}
 
     def detail(self, event_id):
         event = self.event(event_id)
         if event is None or not self.visible(event):
             return None
         stage_rows = self.read_events('event-stages', event_id)
-        committed = brain_events.ordered_stages(row for row in stage_rows if row.get('state') == 'committed')
+        committed = brain_events.ordered_stages(r for r in stage_rows if r.get('state') == 'committed')
         evidence = self._evidence_by_stage(committed)
-        stages = [{**stage, 'evidence': evidence.get(stage.get('stage_id'), [])} for stage in committed]
         with BrainRead(self.db_path) as reader:
             versions = reader.event_versions(event_id, event.get('memory_id'))
-        related = [self.event(key) for key in event.get('related_to') or []]
-        return {'event_id': event_id, 'memory_id': event.get('memory_id'), 'title': event.get('title'), 'status': event.get('status'),
-                'first_at': event.get('first_at'), 'last_at': event.get('last_at'),
-                'story': event.get('story') or render_stages(committed), 'confidence': event.get('confidence'),
-                'story_source': event.get('story_source'),
-                'story_coverage': event.get('story_coverage') or [],
-                'story_pending': bool(event.get('story_pending')),
-                'dirty': bool(event.get('dirty')),
-                'first_at_known': event.get('first_at_known', True),
-                'last_at_known': event.get('last_at_known', True),
-                'pending_review': bool(event.get('pending_review')),
-                'pending_stages': sum(row.get('state') not in ('committed', 'superseded')
-                                      for row in stage_rows),
-                'belief_history': event.get('belief_history') or brain_events.belief_history(committed),
-                'related': [{'event_id': row['event_id'], 'title': row.get('title'), 'last_at': row.get('last_at')}
-                            for row in related if row and self.visible(row)],
-                'stages': stages,
-                'versions': [{'at': row.get('at'), 'old_story': row.get('old_story'),
-                              'old_content': row.get('old_content')} for row in versions]}
+        related = [self.event(k) for k in event.get('related_to') or []]
+        return {
+            'event_id': event_id, 'memory_id': event.get('memory_id'), 'title': event.get('title'), 'status': event.get('status'),
+            'first_at': event.get('first_at'), 'last_at': event.get('last_at'),
+            'story': event.get('story') or render_stages(committed), 'confidence': event.get('confidence'),
+            'story_source': event.get('story_source'), 'story_coverage': event.get('story_coverage') or [],
+            'story_pending': bool(event.get('story_pending')), 'dirty': bool(event.get('dirty')),
+            'first_at_known': event.get('first_at_known', True), 'last_at_known': event.get('last_at_known', True),
+            'pending_review': bool(event.get('pending_review')),
+            'pending_stages': sum(r.get('state') not in ('committed', 'superseded') for r in stage_rows),
+            'belief_history': event.get('belief_history') or brain_events.belief_history(committed),
+            'related': [{'event_id': r['event_id'], 'title': r.get('title'), 'last_at': r.get('last_at')} for r in related if r and self.visible(r)],
+            'stages': [{**s, 'evidence': evidence.get(s.get('stage_id'), [])} for s in committed],
+            'versions': [{'at': r.get('at'), 'old_story': r.get('old_story'), 'old_content': r.get('old_content')} for r in versions],
+        }
 
     def timeline(self, event_id, offset=0, limit=None):
-        """The whole story plus one page of stages. offset is a stage index; next_offset is a cursor."""
         event = self.event(event_id)
         if event is None or is_retired(event) or not self.visible(event):
             return None
@@ -227,32 +168,22 @@ class EventStory:
             offset = max(0, int(offset))
         except (TypeError, ValueError):
             offset = 0
-        page = max(1, int(limit or self.settings['timeline_page']))
-        chunk = stages[offset:offset + page]
-        story = event.get('story') or render_stages(stages)
-        evidence = self._evidence_by_stage(chunk)
-        lines = [f"{event.get('title') or event_id}",
-                 f"{event.get('status')} · {str(event.get('first_at') or '')[:16]} → {str(event.get('last_at') or '')[:16]}"
-                 + ('' if event.get('first_at_known', True) and event.get('last_at_known', True)
-                    else '（有日期未知的段）'),
-                 f"stages {offset + 1}-{offset + len(chunk)} of {len(stages)}", '']
-        if event.get('story_pending'):
-            lines += ['（故事还在整理；阶段已经完整保存，稍后会重试。）', '']
-        if offset == 0:
-            lines += [story, '', '— stages —']
-        else:
-            lines += ['— stages —']
+        chunk = stages[offset:offset + max(1, int(limit or self.settings['timeline_page']))]
+        story, evidence = event.get('story') or render_stages(stages), self._evidence_by_stage(chunk)
+        lines = [
+            f"{event.get('title') or event_id}",
+            f"{event.get('status')} · {str(event.get('first_at') or '')[:16]} → {str(event.get('last_at') or '')[:16]}"
+            + ('' if event.get('first_at_known', True) and event.get('last_at_known', True) else '（有日期未知的段）'),
+            f"stages {offset + 1}-{offset + len(chunk)} of {len(stages)}", '',
+            *(['（故事还在整理；阶段已经完整保存，稍后会重试。）', ''] if event.get('story_pending') else []),
+            *([story, '', '— stages —'] if offset == 0 else ['— stages —']),
+        ]
         for stage in chunk:
-            when = stage.get('at')
-            stamp = (str(when)[:16] if stage.get('at_known', True)
-                     else f"日期未知（记于 {str(stage.get('saved_at') or '')[:16]}）")
+            stamp = str(stage.get('at'))[:16] if stage.get('at_known', True) else f"日期未知（记于 {str(stage.get('saved_at') or '')[:16]}）"
             lines.append(f"- [{stage.get('stage_id')}] {stamp} {stage.get('text')}")
-            source = stage.get('source') if isinstance(stage.get('source'), dict) else {}
-            if source:
-                span = ' → '.join(str(source[key])[:16] for key in ('from', 'to') if source.get(key))
-                lines.append(f"  source: {source.get('kind') or 'unknown'}"
-                             + (f" {span}" if span else '')
-                             + (f" ({source['count']} 条)" if source.get('count') else ''))
+            if isinstance(src := stage.get('source'), dict) and src:
+                span = ' → '.join(str(src[k])[:16] for k in ('from', 'to') if src.get(k))
+                lines.append(f"  source: {src.get('kind') or 'unknown'}" + (f" {span}" if span else '') + (f" ({src['count']} 条)" if src.get('count') else ''))
             if stage.get('why'):
                 lines.append(f"  why I remembered: {stage['why']}")
             if stage.get('interpretation'):
@@ -260,29 +191,26 @@ class EventStory:
             extra = stage.get('facts') if isinstance(stage.get('facts'), dict) else {}
             if extra.get('files') or extra.get('numbers'):
                 lines.append(f"  facts: {', '.join((extra.get('files') or []) + (extra.get('numbers') or []))[:300]}")
-            lines.extend(format_timeline_evidence(proof) for proof in evidence.get(stage.get('stage_id'), []))
+            lines.extend(format_timeline_evidence(p) for p in evidence.get(stage.get('stage_id'), []))
         next_offset = offset + len(chunk) if offset + len(chunk) < len(stages) else None
         lines.append('' if next_offset is None else f"… 下一段从 offset={next_offset} 继续")
         return '\n'.join(lines), next_offset, len(stages)
 
     def compose(self, stages, fallback, event=None):
-        """Keep the current revision as input even when reviewing all stages."""
         event = event or {}
         existing = event.get('story') or ''
         if not stages or self.model is None:
+            # Keep pending=True if an existing story or pending review awaits model synthesis.
             if not existing and not event.get('story_pending'):
                 return fallback, 'composed', False
             return existing or fallback, event.get('story_source'), True
-        review = not existing or event.get('story_pending')
-        covered = set(event.get('story_coverage') or ())
-        fresh = stages if review else [row for row in stages if row.get('stage_id') not in covered]
-        rows = [{**row, '_story_topic': event.get('title')} for row in (fresh or stages)]
-        historical = self._grouped_stage_evidence(row for row in rows if '_evidence' not in row)
+        review, covered = not existing or event.get('story_pending'), set(event.get('story_coverage') or ())
+        fresh = stages if review else [r for r in stages if r.get('stage_id') not in covered]
+        rows = [{**r, '_story_topic': event.get('title')} for r in (fresh or stages)]
+        historical = self._grouped_stage_evidence(r for r in rows if '_evidence' not in r)
         for row in rows:
-            items = row.pop('_evidence', historical.get(row.get('stage_id'), []))
-            row['nearby_records'] = self._story_records(items)
-        story = self._merge_many(
-            rows, existing, self._story_budget(len(existing)), review=review)
+            row['nearby_records'] = self._story_records(row.pop('_evidence', historical.get(row.get('stage_id'), [])))
+        story = self._merge_many(rows, existing, self._story_budget(len(existing)), review=review)
         if not story:
             return existing or fallback, event.get('story_source') or 'composed', True
         return story, 'model+merge' if existing else 'model', False
@@ -295,110 +223,94 @@ class EventStory:
         explicit_quotes = self._explicit_user_quotes(stage)
         cited = {q['message_id'] for q in explicit_quotes}
         collected = [r for r in collected if r.get('kind') != 'chat' or r.get('message_id') not in cited]
-        evidence = [item for item in collected if item['kind'] != 'chat']
-        evidence.extend(dict(q, kind='chat', role='user') for q in explicit_quotes)
-        evidence.extend(item for item in collected if item['kind'] == 'chat')
+        evidence = ([it for it in collected if it['kind'] != 'chat']
+                    + [dict(q, kind='chat', role='user') for q in explicit_quotes]
+                    + [it for it in collected if it['kind'] == 'chat'])
         return collected, explicit_quotes, evidence
 
     def _explicit_user_quotes(self, stage):
         source = stage.get('source') if isinstance(stage.get('source'), dict) else {}
-        wanted = {item for item in (source.get('message_ids') or [])
-                  if isinstance(item, str) and item}
+        wanted = {it for it in (source.get('message_ids') or []) if isinstance(it, str) and it}
         if not wanted:
             return []
         try:
             rows = self.store.read_incremental(f'{self.cfg.id}/chat.jsonl')
         except Exception:
             return []
-        quotes = []
-        for row in rows:
-            message_id = row.get('message_id') or row.get('id')
-            text = row.get('content') or row.get('text')
-            if (message_id in wanted and row.get('role') == 'user'
-                    and isinstance(text, str) and text.strip()):
-                quotes.append({'message_id': message_id, 'speaker': 'user',
-                               'text': ' '.join(text.split())})
-        return quotes
+        return [{'message_id': mid, 'speaker': 'user', 'text': ' '.join(text.split())}
+                for r in rows if (mid := r.get('message_id') or r.get('id')) in wanted and r.get('role') == 'user'
+                and isinstance(text := r.get('content') or r.get('text'), str) and text.strip()]
 
     def _story_records(self, items):
         records, seen = [], set()
-        for item in items:
-            kind = item.get('kind')
-            text = item.get('text')
-            if (not text or kind not in ('chat', 'tool', 'autonomy')
-                    or (kind == 'tool' and (not item.get('tool') or is_memory_tool_record(item)))):
+        for it in items:
+            kind, text = it.get('kind'), it.get('text')
+            if not text or kind not in ('chat', 'tool', 'autonomy'):
                 continue
-            key = (kind, item.get('message_id') or (item.get('at'), text))
+            if kind == 'tool' and (not it.get('tool') or is_memory_tool_record(it)):
+                continue
+            key = (kind, it.get('message_id') or (it.get('at'), text))
             if key in seen:
                 continue
             seen.add(key)
-            record = {'kind': kind, 'at': item.get('at'),
-                      'text': redact_event_evidence_text(text)[:self.settings['evidence_chars']]}
-            if kind == 'chat':
-                record['outer_sender'] = item.get('role') or 'unknown'
-            elif kind == 'tool':
-                record.update(tool=item.get('tool'), state=item.get('state'))
-            records.append(record)
+            rec = {'kind': kind, 'at': it.get('at'), 'text': redact_event_evidence_text(text)[:self.settings['evidence_chars']],
+                   **({'outer_sender': it.get('role') or 'unknown'} if kind == 'chat' else {}),
+                   **({'tool': it.get('tool'), 'state': it.get('state')} if kind == 'tool' else {})}
+            records.append(rec)
             if len(records) >= self.settings['evidence_items']:
                 break
         return records
 
     def _story_budget(self, existing_chars=0):
         budget = int(self.settings.get('story_batch_chars') or 12000)
-        max_input = int((self.cfg.provider or {}).get('max_input_tokens') or 0)
-        if max_input:
+        if max_input := int((self.cfg.provider or {}).get('max_input_tokens') or 0):
             budget = min(budget, max_input - _tokens_for_chars(existing_chars) - 4000)
         return max(1000, budget)
 
     def _merge_many(self, stages, previous, budget=None, *, review=False):
         batches = self._story_batches(stages, budget)
         draft_tokens = None
-        if review and previous and len(batches) > 1 and (limit := int((self.cfg.provider or {}).get('max_input_tokens') or 0)):
-            last = self._story_messages(previous, batches[-1], review=True, earlier_stage_draft=' ')
-            middle = (self._story_messages(' ', chunk) for chunk in batches[1:-1])
-            room = limit - max(estimate_request_tokens(messages) for messages in (last, *middle))
-            # Returned prose is JSON-encoded again as input. Leave room for that expansion.
-            draft_tokens = room // 2
-            if draft_tokens <= 0:
-                return ''
-        # Rebuild from retained stages first. Only the last batch can judge the old revision
-        # against the retained material instead of dropping a correction before its stage arrives.
+        if review and previous and len(batches) > 1:
+            max_input_tokens = int((self.cfg.provider or {}).get('max_input_tokens') or 0)
+            if max_input_tokens > 0:
+                # Reserve half of the remaining window for intermediate drafts so the final review fits safely.
+                last_msgs = self._story_messages(previous, batches[-1], review=True, earlier_stage_draft=' ')
+                candidate_msgs = (last_msgs, *(self._story_messages(' ', chunk) for chunk in batches[1:-1]))
+                room = max_input_tokens - max(estimate_request_tokens(msgs) for msgs in candidate_msgs)
+                draft_tokens = room // 2
+                if draft_tokens <= 0:
+                    return ''
         story = '' if review else previous
-        for index, chunk in enumerate(batches):
-            if review and previous and index == len(batches) - 1:
+        for idx, chunk in enumerate(batches):
+            is_final_review = bool(review and previous and idx == len(batches) - 1)
+            if is_final_review:
                 story = self._merge_story_chunk(previous, chunk, review=True, earlier_stage_draft=story)
             elif draft_tokens is not None:
                 story = self._merge_story_chunk(story, chunk, output_limit=draft_tokens)
             else:
+                # Preserve the 2-argument call contract when no explicit draft output cap is needed.
                 story = self._merge_story_chunk(story, chunk)
             if not story:
                 return ''
         return story
 
     def _story_batches(self, stages, budget=None):
-        """Stage groups small enough for one request. An oversized stage is split at paragraph/sentence
-        boundaries and marked with its part number; nothing is dropped and no JSON is ever cut."""
-        budget = int(budget or self.settings.get('story_batch_chars') or 12000)
-        budget = max(1000, budget)
-        pieces = []
+        budget, pieces = max(1000, int(budget or self.settings.get('story_batch_chars') or 12000)), []
         for stage in stages:
             text = str(stage.get('text') or '')
             if len(text) <= budget:
                 pieces.append(dict(stage))
                 continue
             parts = self._split_text(text, budget)
-            for index, part in enumerate(parts):
-                piece = {**stage, 'text': part, 'facts': facts(part),
-                         'part': f'{index + 1}/{len(parts)}'}
-                if index:
+            for idx, part in enumerate(parts):
+                piece = {**stage, 'text': part, 'facts': facts(part), 'part': f'{idx + 1}/{len(parts)}'}
+                if idx:
                     piece.pop('interpretation', None)
                     piece.pop('nearby_records', None)
                 pieces.append(piece)
         batches, current, used = [], [], 0
         for piece in pieces:
-            size = len(str(piece.get('text') or ''))
-            if piece.get('nearby_records'):
-                size += len(json.dumps(piece['nearby_records'], ensure_ascii=False))
+            size = len(str(piece.get('text') or '')) + (len(json.dumps(piece['nearby_records'], ensure_ascii=False)) if piece.get('nearby_records') else 0)
             if current and used + size > budget:
                 batches.append(current)
                 current, used = [], 0
@@ -410,11 +322,9 @@ class EventStory:
 
     @staticmethod
     def _split_text(text, budget):
-        """Whole paragraphs first, then whole sentences; only a single sentence over budget is cut."""
         parts, current = [], ''
         for block in (text or '').split('\n'):
-            block = block.strip()
-            if not block:
+            if not (block := block.strip()):
                 continue
             if len(current) + len(block) + 1 <= budget:
                 current = f'{current}\n{block}'.strip()
@@ -425,56 +335,46 @@ class EventStory:
             if len(block) <= budget:
                 current = block
                 continue
-            for sentence in re.split(r'(?<=[。！？.!?])\s*', block):
-                if not sentence:
+            for sent in re.split(r'(?<=[。！？.!?])\s*', block):
+                if not sent:
                     continue
-                if len(current) + len(sentence) <= budget:
-                    current += sentence
+                if len(current) + len(sent) <= budget:
+                    current += sent
                 else:
                     if current:
                         parts.append(current)
-                    while len(sentence) > budget:
-                        parts.append(sentence[:budget])
-                        sentence = sentence[budget:]
-                    current = sentence
+                    while len(sent) > budget:
+                        parts.append(sent[:budget])
+                        sent = sent[budget:]
+                    current = sent
         if current:
             parts.append(current)
         return parts or [text[:budget]]
 
     def _story_tokens(self, chunk, prior_chars):
-        material = prior_chars + sum(len(str(stage.get('text') or '')) for stage in chunk)
-        return max(1200, min(8000, _tokens_for_chars(material)))
+        return max(1200, min(8000, _tokens_for_chars(prior_chars + sum(len(str(s.get('text') or '')) for s in chunk))))
 
     def _story_messages(self, previous, chunk, *, review=False, earlier_stage_draft=''):
-        prompt_id = 'memory.event.story.merge' if previous else 'memory.event.story'
         payload = {
             **({'memory_topic': chunk[0]['_story_topic']} if chunk and chunk[0].get('_story_topic') else {}),
-            'existing_story': previous,
-            'review_all_stages': review,
+            'existing_story': previous, 'review_all_stages': review,
             **({'earlier_stage_draft': earlier_stage_draft} if earlier_stage_draft else {}),
-            'stages': [{'at': stage.get('at'), 'text': stage.get('text'),
-                        'his_reading': stage.get('interpretation'),
-                        **({'nearby_records': stage['nearby_records']} if stage.get('nearby_records') else {}),
-                        **({'part': stage['part']} if stage.get('part') else {})} for stage in chunk],
-            'beliefs': [{'at': stage.get('at'), 'belief': stage.get('interpretation'),
-                         'valid_from': stage.get('at')}
-                        for stage in chunk if stage.get('interpretation')],
+            'stages': [{'at': s.get('at'), 'text': s.get('text'), 'his_reading': s.get('interpretation'),
+                        **({'nearby_records': s['nearby_records']} if s.get('nearby_records') else {}),
+                        **({'part': s['part']} if s.get('part') else {})} for s in chunk],
+            'beliefs': [{'at': s.get('at'), 'belief': s.get('interpretation'), 'valid_from': s.get('at')}
+                        for s in chunk if s.get('interpretation')],
         }
         persona = str(getattr(self.cfg, 'persona', '') or '')
-        messages = [{'role': 'system', 'content': prompts.text(prompt_id)}]
-        if persona:
-            messages.append({'role': 'system', 'content': persona})
-        messages.append({'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)})
-        return messages
+        return [{'role': 'system', 'content': prompts.text('memory.event.story.merge' if previous else 'memory.event.story')},
+                *([{'role': 'system', 'content': persona}] if persona else []),
+                {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}]
 
     def _merge_story_chunk(self, previous, chunk, *, review=False, earlier_stage_draft='', output_limit=None):
-        """Let the model narrate one bounded batch; stored stages remain the factual authority."""
         messages = self._story_messages(previous, chunk, review=review, earlier_stage_draft=earlier_stage_draft)
-        limit = int((self.cfg.provider or {}).get('max_input_tokens') or 0)
-        if limit and estimate_request_tokens(messages) > limit:
+        if (limit := int((self.cfg.provider or {}).get('max_input_tokens') or 0)) and estimate_request_tokens(messages) > limit:
             return None
-        prior_chars = max(len(previous), len(earlier_stage_draft))
-        max_tokens = self._story_tokens(chunk, prior_chars)
+        max_tokens = self._story_tokens(chunk, max(len(previous), len(earlier_stage_draft)))
         output, finish = self._call_story_model(messages, min(max_tokens, output_limit or max_tokens))
         if finish not in (None, 'stop'):
             return None
@@ -486,9 +386,8 @@ class EventStory:
 
     def _call_story_model(self, messages, max_tokens):
         try:
-            result = self.request_model(messages, 'event-story', max_tokens)
-            output = result[0]
-            return (output.strip() if isinstance(output, str) else ''), result[4] if len(result) > 4 else None
+            res = self.request_model(messages, 'event-story', max_tokens)
+            return (res[0].strip() if isinstance(res[0], str) else ''), (res[4] if len(res) > 4 else None)
         except Exception:
             return '', None
 
@@ -503,43 +402,33 @@ class EventStory:
             if kind == 'autonomy':
                 logging.getLogger(__name__).warning('autonomy evidence unreadable (%s)', type(exc).__name__)
             return
+        keys = ('result', 'result_reason', 'note', 'decision') if kind == 'autonomy' else (
+            ('content',) if kind == 'chat' else ('detail', 'path', 'text', 'summary'))
         for row in rows:
             stamp = record_time(row.get('finished_at') if kind == 'autonomy' else row.get('time'))
             if stamp is None or not cutoff <= stamp <= now:
                 continue
-            keys = ('result', 'result_reason', 'note', 'decision') if kind == 'autonomy' else (
-                ('content',) if kind == 'chat' else ('detail', 'path', 'text', 'summary'))
-            texts = tuple(dict.fromkeys(row[k] for k in keys if isinstance(row.get(k), str) and row[k].strip()))
-            if texts:
+            if texts := tuple(dict.fromkeys(row[k] for k in keys if isinstance(row.get(k), str) and row[k].strip())):
                 yield row, stamp, ' '.join((' '.join(texts) if kind == 'autonomy' else texts[0]).split())
 
     def evidence_preview(self, now, source=None):
-        out = [(stamp, text[:300]) for kind, filename in (('chat', 'chat'), ('autonomy', 'autonomy'), ('tool', 'tools'))
-               for row, stamp, text in self._evidence_rows(kind, filename, 20, now)
-               if self._in_source(kind, row, source)]
-        return [text for _, text in sorted(out, key=lambda entry: entry[0])[-self.settings['evidence_items']:]]
+        out = [(stamp, text[:300]) for kind, fname in (('chat', 'chat'), ('autonomy', 'autonomy'), ('tool', 'tools'))
+               for row, stamp, text in self._evidence_rows(kind, fname, 20, now) if self._in_source(kind, row, source)]
+        return [text for _, text in sorted(out, key=lambda e: e[0])[-self.settings['evidence_items']:]]
 
     @staticmethod
     def evidence_ledger(stage, collected, explicit_quotes, saved_at):
-        """Store each original citation under the stage; current ownership is resolved on read."""
-        stage_id = stage.get('stage_id')
+        sid = stage.get('stage_id')
         at = stage.get('at') or (saved_at.isoformat() if saved_at is not None else '')
-        rows = [('stage-evidence', {**item, 'stage_id': stage_id})
-                for item in collected]
-        explicit_ids = ((stage.get('source') or {}).get('message_ids')
-                        if isinstance(stage.get('source'), dict) else [])
+        rows = [('stage-evidence', {**it, 'stage_id': sid}) for it in collected]
+        explicit_ids = (stage.get('source') or {}).get('message_ids') if isinstance(stage.get('source'), dict) else []
         if explicit_ids:
-            resolved_ids = {item['message_id'] for item in explicit_quotes}
-            rows.append(('stage-evidence', {
-                'at': at, 'stage_id': stage_id, 'kind': 'chat-message-ids',
-                'message_ids': list(dict.fromkeys(explicit_ids)),
-                'unresolved_message_ids': [mid for mid in dict.fromkeys(explicit_ids)
-                                           if mid not in resolved_ids],
-                'text': ''}))
-            for quote in explicit_quotes:
-                rows.append(('stage-evidence', {
-                    'at': at, 'stage_id': stage_id, 'kind': 'chat',
-                    'role': 'user', 'message_id': quote['message_id'], 'text': quote['text']}))
+            unique_ids = list(dict.fromkeys(explicit_ids))
+            resolved_ids = {q['message_id'] for q in explicit_quotes}
+            rows.append(('stage-evidence', {'at': at, 'stage_id': sid, 'kind': 'chat-message-ids', 'message_ids': unique_ids,
+                                            'unresolved_message_ids': [m for m in unique_ids if m not in resolved_ids], 'text': ''}))
+            rows.extend(('stage-evidence', {'at': at, 'stage_id': sid, 'kind': 'chat', 'role': 'user',
+                                            'message_id': q['message_id'], 'text': q['text']}) for q in explicit_quotes)
         return rows
 
     @staticmethod
@@ -550,36 +439,212 @@ class EventStory:
     def _capture_evidence(self, stage):
         now = record_time(stage.get('at')) or record_time(stage.get('saved_at')) or datetime.now().astimezone()
         by_kind = {'chat': [], 'tool': [], 'autonomy': []}
-        for kind, filename in (('chat', 'chat'), ('tool', 'tools'), ('autonomy', 'autonomy')):
-            for row, stamp, text in self._evidence_rows(kind, filename, 40, now):
+        for kind, fname in (('chat', 'chat'), ('tool', 'tools'), ('autonomy', 'autonomy')):
+            for row, stamp, text in self._evidence_rows(kind, fname, 40, now):
                 if (kind == 'tool' and is_memory_tool_record(row)) or not self._in_source(kind, row, stage.get('source')):
                     continue
-                item = {'kind': kind, 'at': stamp.isoformat(),
-                        'saved_at': datetime.now().astimezone().isoformat(),
-                        'message_id': row.get('message_id') or row.get('call_id') or row.get('id') or row.get('started_at'),
-                        'text': text[:self.settings['evidence_chars']]}
-                if kind == 'chat' and isinstance(row.get('role'), str):
-                    item['role'] = row['role']
-                if kind == 'tool':
-                    item.update(tool=row.get('canonical_name') or row.get('tool'), state=row.get('state'))
-                by_kind[kind].append(item)
+                by_kind[kind].append({
+                    'kind': kind, 'at': stamp.isoformat(), 'saved_at': datetime.now().astimezone().isoformat(),
+                    'message_id': row.get('message_id') or row.get('call_id') or row.get('id') or row.get('started_at'),
+                    'text': text[:self.settings['evidence_chars']],
+                    **({'role': row['role']} if kind == 'chat' and isinstance(row.get('role'), str) else {}),
+                    **({'tool': row.get('canonical_name') or row.get('tool'), 'state': row.get('state')} if kind == 'tool' else {}),
+                })
         limit = max(1, self.settings['evidence_items'])
-        user_chat = [item for item in by_kind['chat'] if item.get('role') == 'user']
-        chat_pick = (user_chat[-3:] if user_chat else by_kind['chat'][-3:])
-        seen_keys = set()
-        picked = []
-        for pool in (chat_pick, by_kind['tool'][-2:], by_kind['autonomy'][-1:]):
+        user_chat = [it for it in by_kind['chat'] if it.get('role') == 'user']
+        pools = (user_chat[-3:] if user_chat else by_kind['chat'][-3:], by_kind['tool'][-2:], by_kind['autonomy'][-1:],
+                 list(reversed(sorted(by_kind['chat'] + by_kind['tool'] + by_kind['autonomy'], key=lambda x: x['at']))))
+        seen_keys, picked = set(), []
+        for pool in pools:
             for item in pool:
                 key = (item['kind'], item.get('message_id'), item['at'])
                 if key not in seen_keys and len(picked) < limit:
                     seen_keys.add(key)
                     picked.append(item)
-        rest = sorted(by_kind['chat'] + by_kind['tool'] + by_kind['autonomy'], key=lambda x: x['at'])
-        for item in reversed(rest):
-            if len(picked) >= limit:
-                break
-            key = (item['kind'], item.get('message_id'), item['at'])
-            if key not in seen_keys:
-                seen_keys.add(key)
-                picked.append(item)
         return sorted(picked, key=lambda x: x['at'])
+
+
+class EventRecovery:
+    """Replay unfinished event writes and publish recovery results using Brain transactions."""
+
+    def __init__(self, memory, story, *, locked, edited, embedder, repair_duplicates=None):
+        self.memory, self.story, self.locked, self.edited = memory, story, locked, edited
+        self.embedder, self._repair_duplicates = embedder, repair_duplicates
+
+    @property
+    def authority(self):
+        return self.memory.brain_authority
+
+    def retry_pending(self, limit=10, *, errors=None):
+        authority, fixed, attempted = self.authority, 0, 0
+        pending = sorted(self.story.read_events('event-stages', stage_scope='runnable'),
+                         key=lambda r: str(r.get('saved_at') or r.get('at') or ''))
+        chosen, older = {}, []
+        for stage in pending:
+            key = ('source', stage['source_key']) if stage.get('source_key') else ('stage', stage.get('stage_id'))
+            if key in chosen:
+                older.append(chosen[key]['stage_id'])
+            chosen[key] = stage
+        if older:
+            authority.write_event_rows(lambda db: brain_events.retire_pending(db, older))
+        for stage in chosen.values():
+            if attempted >= limit:
+                break
+            if not isinstance(snapshot := stage.get('event_row'), dict):
+                continue
+            clean = {k: v for k, v in stage.items() if k != 'event_row'}
+            current, stages = event_snapshot(authority.db_path, clean.get('event_id'))
+            seen_event = current
+            if current:
+                cur = reopened(current) if is_finished(current) else current
+                event = {**cur, **brain_events.stage_summary([*stages, clean]), 'story_pending': True, 'dirty': True}
+                if not event.get('memory_id') and isinstance(snapshot.get('memory_id'), str):
+                    event['memory_id'] = snapshot['memory_id']
+            else:
+                event = {**snapshot, 'story': snapshot.get('story') or clean['text'],
+                         'story_pending': True, 'dirty': True, **brain_events.stage_summary([clean])}
+            if not event.get('memory_id'):
+                rows = self.story.read_ledger('event-projection', stage_ids=(clean['stage_id'],))
+                if projected := next((r['memory_id'] for r in reversed(rows) if isinstance(r, dict) and r.get('stage_id') and r.get('memory_id')), None):
+                    event['memory_id'] = projected
+            if self.locked(event.get('memory_id')):
+                continue
+            attempted += 1
+            collected, explicit_quotes, _ = self.story.stage_evidence(clean)
+            stamp = record_time(clean.get('saved_at')) or record_time(clean.get('at')) or datetime.now().astimezone()
+            need_proj = not event.get('memory_id')
+            try:
+                authority.commit_event_bundle(
+                    event=event, stage={**clean, 'state': 'committed'},
+                    projection=self.story.projection(event['story']) if need_proj else None,
+                    title=(event.get('title') or 'Event') if need_proj else '',
+                    importance=event.get('importance'), pinned=event.get('pinned'),
+                    embedder=self.embedder() if need_proj else None, old_story='', operation_reason='待提交阶段恢复',
+                    ledger_rows=self.story.evidence_ledger(clean, collected, explicit_quotes, stamp),
+                    abort_on_locked=True, seen_event=seen_event)
+                fixed += 1
+            except (ProjectionLocked, ProjectionConflict):
+                continue
+            except Exception as exc:
+                if errors is None:
+                    raise
+                errors.append(type(exc).__name__)
+        return fixed
+
+    def _recover_revisions(self):
+        with BrainRead(self.authority.db_path) as reader:
+            rows = brain_events.pending_revisions(reader.connection)
+        resolved = set()
+        for row in rows:
+            rev_id = row.get('revision_id')
+            if rev_id in resolved or (event := self.story.event(row.get('event_id'))) is None:
+                continue
+            mid, story, started = event.get('memory_id'), str(row.get('story') or ''), record_time(row.get('at'))
+            latest, written = record_time(event.get('last_story_at')), self.memory.content_for(mid) if mid else None
+            receipt = {'event_id': event['event_id'], 'revision_id': rev_id, 'at': datetime.now().astimezone().isoformat()}
+            if (not written or not story or not started or written.strip() != self.story.projection(story)
+                    or (latest and latest.astimezone() > started.astimezone())):
+                self.authority.write_event_rows(lambda db: brain_events.append_ledger(db, 'event-revision', {**receipt, 'state': 'superseded'}))
+                resolved.add(rev_id)
+                continue
+            if self.edited(event):
+                continue
+            try:
+                self.authority.commit_event_bundle(
+                    event={**event, 'story': story, 'dirty': False, 'last_story_at': row['at']},
+                    seen_event=event, seen_projection=written, abort_on_locked=True,
+                    ledger_rows=(('event-revision', {**receipt, 'state': 'done'}),))
+                resolved.add(rev_id)
+            except (ProjectionConflict, ProjectionLocked):
+                continue
+
+    def retry_dirty(self, limit=10, *, errors=None):
+        authority = self.authority
+        try:
+            self._recover_revisions()
+        except Exception as exc:
+            if errors is None:
+                logging.getLogger(__name__).warning('Legacy revision recovery failed: %s', type(exc).__name__)
+            else:
+                errors.append(type(exc).__name__)
+        fixed = self.retry_pending(limit, errors=errors)
+        if fixed >= limit:
+            return fixed
+        for event in self.story.read_events('events', event_scope='dirty'):
+            mid = event.get('memory_id')
+            if self.locked(mid):
+                continue
+            try:
+                if mid and (self.edited(event) or not self.memory.refresh_visibility(mid)):
+                    continue
+                seen_event, event = event, dict(event)
+                before, old_story = self.memory.content_for(mid) if mid else None, event.get('story') or ''
+                stages_now = (brain_events.ordered_stages(self.story.read_events('event-stages', event['event_id'], stage_scope='committed'))
+                              if not old_story or event.get('story_pending') else ())
+                story = old_story or render_stages(stages_now)
+                if event.get('story_pending'):
+                    rebuilt, source_name, pending = self.story.compose(stages_now, story, event)
+                    if pending:
+                        continue
+                    story = rebuilt
+                    event.update(narrative_fields(story, source_name, False, stages_now), belief_history=None)
+                event['dirty'] = bool(event.get('story_pending'))
+                event.pop('pending_review', None)
+                authority.commit_event_bundle(
+                    event=event, projection=self.story.projection(story), embedder=self.embedder(),
+                    old_story=old_story, operation_reason='事件故事重写',
+                    seen_projection=before, seen_event=seen_event, abort_on_locked=True)
+            except (ProjectionLocked, ProjectionConflict):
+                continue
+            except Exception as exc:
+                if errors is None:
+                    raise
+                errors.append(type(exc).__name__)
+                continue
+            fixed += 1
+            if fixed >= limit:
+                break
+        return fixed
+
+    def dream_pass(self, why='tick'):
+        check_dupes = why == 'startup'
+        with BrainRead(self.authority.db_path) as reader:
+            if not brain_events.has_pending_recovery(reader.connection, check_duplicates=check_dupes):
+                return 0
+        write = self.authority.write_event_rows
+
+        def claim(db):
+            state = brain_events.read_state(db, 'event-dream')
+            if not isinstance(state, dict):
+                raise ValueError('unreadable event-dream lease')
+            now, lease = datetime.now().astimezone(), record_time(state.get('lease_until'))
+            if state.get('status') == 'running' and lease and now < lease:
+                return False
+            brain_events.write_state(db, 'event-dream', {'status': 'running', 'lease_until': (now + timedelta(minutes=5)).isoformat()})
+            return True
+
+        if not write(claim):
+            return 0
+        errors, fixed = [], None
+        try:
+            fixed = self.retry_dirty(errors=errors)
+            if check_dupes and callable(self._repair_duplicates):
+                if moved := self.authority.write_event_rows(self._repair_duplicates):
+                    fixed += moved
+                    self.retry_dirty(errors=errors)
+            with BrainRead(self.authority.db_path) as reader:
+                pending = brain_events.has_pending_recovery(reader.connection, check_duplicates=check_dupes)
+            outcome = ('partial' if fixed else 'pending') if pending else 'succeeded'
+        except Exception as exc:
+            errors.append(type(exc).__name__)
+        if errors:
+            outcome = 'partial' if fixed else 'failed'
+        report = {'at': datetime.now().astimezone().isoformat(), 'why': why, 'outcome': outcome,
+                  'fixed': fixed, 'error': ', '.join(dict.fromkeys(errors))}
+
+        def finish(db):
+            brain_events.write_state(db, 'event-dream', {'status': 'idle'})
+            brain_events.append_ledger(db, 'event-dream-report', report)
+
+        write(finish)
+        return fixed or 0

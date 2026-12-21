@@ -60,6 +60,36 @@ def ticket01_structure_violations(path, source):
                     yield f"{path}: Chat must not reintroduce _reset_turn()"
                 if any(isinstance(sub, ast.FunctionDef) and sub.name in {"__getattr__", "__setattr__"} for sub in node.body):
                     yield f"{path}: Chat must not proxy turn/background attributes via __getattr__/__setattr__"
+    if path == "veil/chat/delivery.py":
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "background_turn":
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Assign):
+                        for target in sub.targets:
+                            for attr in ast.walk(target):
+                                if (isinstance(attr, ast.Attribute) and attr.attr in {"output", "approval"}
+                                        and isinstance(attr.value, ast.Name) and attr.value.id == "chat"):
+                                    yield f"{path}:{sub.lineno}: background_turn must not replace chat.{attr.attr}"
+            if isinstance(node, ast.Constant) and node.value in {"turn_memory_refs", "turn_memory_kinds"}:
+                yield f"{path}:{node.lineno}: legacy {node.value} fallback must stay retired"
+    if path == "veil/chat/tool_turn.py":
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Attribute) and node.attr == "chat"
+                    and isinstance(node.value, ast.Name) and node.value.id == "initial"):
+                yield f"{path}:{node.lineno}: ToolTurn must not read full Chat via initial.chat"
+    if path == "veil/server/web_agent.py":
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and node.name == "Hub":
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Assign):
+                        for target in sub.targets:
+                            if (isinstance(target, ast.Attribute) and target.attr == "background_provider"):
+                                yield f"{path}:{sub.lineno}: Hub must not mutate chat.cfg.background_provider directly"
+            if isinstance(node, ast.FunctionDef) and node.name == "serve_chat":
+                for sub in ast.walk(node):
+                    if (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "setattr"
+                            and sub.args and isinstance(sub.args[0], ast.Name) and sub.args[0].id == "chat"):
+                        yield f"{path}:{sub.lineno}: serve_chat must wire hooks explicitly instead of setattr(chat, ...)"
     if path not in {"veil/chat/delivery.py", "veil/chat/interactions.py"}:
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and "message-processing.jsonl" in node.value:
@@ -167,10 +197,134 @@ def ticket02_structure_violations(path, tree):
                 yield f"{path}:{node.lineno}: {owners[ledger]} owns {ledger} appends"
 
 
+_STORAGE_FORBIDDEN_PREFIXES = (
+    "veil.brain.recall",
+    "veil.brain.learned_",
+    "veil.brain.brain_p4_api",
+    "veil.brain.brain_health",
+    "veil.brain.brain_growth",
+    "veil.brain.event_",
+    "veil.brain.experience_memory",
+    "veil.brain.recent_experiences",
+    "veil.brain.memory_agent",
+    "veil.brain.memory_native",
+    "veil.brain.memory_lookup",
+    "veil.brain.dream_profile",
+    "veil.brain.profile_maintenance",
+    "veil.brain.cognitive_consolidation",
+    "veil.brain.consolidation_state",
+    "veil.server",
+    "veil.core.veil_agent",
+)
+
+_CORE_BRAIN_CLASSES = frozenset({
+    "Memory", "BrainAuthority", "BrainRead", "EventMemory", "EventStory",
+    "LearnedContext", "ExperienceMemory", "MemoryLookup", "BrainIndex",
+})
+
+
+def _imported_modules(path, source):
+    """Yield every resolved module target imported at top-level or inside functions."""
+    tree = ast.parse(source)
+    module = path.removesuffix(".py").replace("/", ".")
+    package = module if path.endswith("/__init__.py") else module.rpartition(".")[0]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                yield item.name
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                base = resolve_name("." * node.level + base, package)
+            if base:
+                yield base
+            for item in node.names:
+                if item.name != "*":
+                    yield f"{base}.{item.name}" if base else item.name
+
+
+def ticket03_memory_violations(path, source):
+    """Guard ticket-03 memory boundaries: pure storage DAG, zero SQL in brain_p4_api, no brain proxies/mixins."""
+    tree = ast.parse(source)
+    if path.startswith("veil/brain/storage/"):
+        seen = set()
+        for target in _imported_modules(path, source):
+            if any(target == p or target.startswith(p + ".") or (p.endswith("_") and target.startswith(p))
+                   for p in _STORAGE_FORBIDDEN_PREFIXES):
+                if target not in seen:
+                    seen.add(target)
+                    yield f"{path}: storage must not depend on {target}"
+    if path == "veil/brain/brain_p4_api.py":
+        for target in _imported_modules(path, source):
+            if target in {"sqlite3", "sqlite3.dbapi2"} or target.startswith("sqlite3."):
+                yield f"{path}: management API must not import sqlite3 directly"
+                break
+    if path.startswith("veil/brain/"):
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and node.name in _CORE_BRAIN_CLASSES:
+                if node.name == "Memory" and node.bases:
+                    yield f"{path}: Memory must not inherit mixins ({len(node.bases)} base(s))"
+                if any(isinstance(sub, ast.FunctionDef) and sub.name in {"__getattr__", "__setattr__"}
+                       for sub in node.body):
+                    yield f"{path}: {node.name} must not proxy attributes via __getattr__/__setattr__"
+
+
+def storage_cycle_violations(storage_sources):
+    """Detect any internal import cycle (top-level or in-function) inside veil/brain/storage/."""
+    mod_to_path = {}
+    for path in sorted(storage_sources):
+        if not path.startswith("veil/brain/storage/") or not path.endswith(".py"):
+            continue
+        mod = path.removesuffix(".py").replace("/", ".")
+        if mod.endswith(".__init__"):
+            mod = mod.removesuffix(".__init__")
+        mod_to_path[mod] = path
+    edges = {m: set() for m in mod_to_path}
+    for mod, path in mod_to_path.items():
+        for target in _imported_modules(path, storage_sources[path]):
+            probe = target
+            while probe:
+                if probe in mod_to_path:
+                    edges[mod].add(probe)
+                    break
+                probe = probe.rpartition(".")[0]
+    index_c = [0]
+    stack, on_stack, indices, low, sccs = [], set(), {}, {}, []
+
+    def strongconnect(v):
+        indices[v] = low[v] = index_c[0]
+        index_c[0] += 1
+        stack.append(v)
+        on_stack.add(v)
+        for w in sorted(edges[v]):
+            if w not in indices:
+                strongconnect(w)
+                low[v] = min(low[v], low[w])
+            elif w in on_stack:
+                low[v] = min(low[v], indices[w])
+        if low[v] == indices[v]:
+            comp = []
+            while True:
+                w = stack.pop()
+                on_stack.remove(w)
+                comp.append(w)
+                if w == v:
+                    break
+            if len(comp) > 1 or v in edges[v]:
+                sccs.append(sorted(comp))
+
+    for mod in sorted(mod_to_path):
+        if mod not in indices:
+            strongconnect(mod)
+    for comp in sccs:
+        yield f"veil/brain/storage: internal import cycle detected: {' <-> '.join(comp)}"
+
+
 def boundary_violations(path, before, after):
     """Protect the runtime entry direction and avoid new SQLite connections outside storage."""
     yield from ticket01_structure_violations(path, after)
     yield from ticket02_structure_violations(path, ast.parse(after))
+    yield from ticket03_memory_violations(path, after)
     def imports_and_sqlite(source):
         tree = ast.parse(source)
         module = path.removesuffix(".py").replace("/", ".")
@@ -242,6 +396,14 @@ def main(base, head):
         violations.extend(oversized(path, before, after))
         if path.startswith('veil/') and path.endswith('.py'):
             violations.extend(boundary_violations(path, before, after))
+    if any(p.startswith("veil/brain/storage/") and p.endswith(".py") for p in paths):
+        storage_paths = git("ls-tree", "-r", "--name-only", "-z", head, "--",
+                            "veil/brain/storage").decode("utf-8").split("\0")
+        storage_sources = {
+            p: git("show", f"{head}:{p}").decode("utf-8-sig")
+            for p in storage_paths if p.endswith(".py")
+        }
+        violations.extend(storage_cycle_violations(storage_sources))
     if violations:
         print("Architecture growth check failed. Keep the existing boundary or extract a cohesive responsibility:")
         print("\n".join(violations))
@@ -250,5 +412,51 @@ def main(base, head):
     return 0
 
 
+def check_worktree(base, root=None):
+    """Compare Git `base` against real working-tree files (including untracked, modified, and deleted files)."""
+    from pathlib import Path
+
+    repo = Path(root).resolve() if root else Path(__file__).resolve().parent.parent
+    changed = git("-C", str(repo), "diff", "--no-renames", "--name-only", "--diff-filter=AM", "-z", base).decode("utf-8").split("\0")
+    untracked = git("-C", str(repo), "ls-files", "--others", "--exclude-standard", "-z").decode("utf-8").split("\0")
+    deleted = git("-C", str(repo), "diff", "--no-renames", "--name-only", "--diff-filter=D", "-z", base).decode("utf-8").split("\0")
+    paths = sorted({p for p in (*changed, *untracked) if p})
+    violations = []
+    scanned = 0
+    for path in paths:
+        parts = PurePosixPath(path).parts
+        if not path.endswith((".py", ".js", ".cjs", ".mjs")) or "tests" in parts:
+            continue
+        if len(parts) > 1 and parts[0] not in {"veil", "desktop"}:
+            continue
+        file_path = repo / path
+        if not file_path.is_file():
+            continue
+        scanned += 1
+        old_id = subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{base}:{path}"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+        before = git("-C", str(repo), "show", f"{base}:{path}").decode("utf-8-sig") if old_id == 0 else ""
+        after = file_path.read_text(encoding="utf-8-sig")
+        violations.extend(oversized(path, before, after))
+        if path.startswith("veil/") and path.endswith(".py"):
+            violations.extend(boundary_violations(path, before, after))
+    storage_dir = repo / "veil" / "brain" / "storage"
+    if storage_dir.is_dir():
+        storage_sources = {
+            p.relative_to(repo).as_posix(): p.read_text(encoding="utf-8-sig")
+            for p in sorted(storage_dir.rglob("*.py"))
+        }
+        violations.extend(storage_cycle_violations(storage_sources))
+    return violations, {"scanned": scanned, "changed_or_added": len(paths), "deleted": len([d for d in deleted if d])}
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[2] == "--worktree":
+        errs, stats = check_worktree(sys.argv[1])
+        print(f"Worktree architecture scan: {stats}")
+        if errs:
+            print("\n".join(errs))
+            sys.exit(1)
+        print("Worktree architecture check passed.")
+        sys.exit(0)
     sys.exit(main(*sys.argv[1:]))

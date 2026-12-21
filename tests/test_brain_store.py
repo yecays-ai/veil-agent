@@ -47,7 +47,7 @@ class BrainStoreTests(unittest.TestCase):
     def test_sidecar_link_and_lock_are_folded(self):
         self.save_sidecar( {'memory_id': 'm1', 'kind': 'link', 'to': 'm2'})
         self.save_sidecar( {'memory_id': 'm1', 'kind': 'locked'})
-        from veil.brain.memory_sidecar import Sidecar
+        from veil.brain.storage.brain_authority import Sidecar
         sidecar = Sidecar(self.store, 'fake', lambda: 't')
         self.assertEqual(sidecar.get('m1')['links'], ['m2'])
         self.assertTrue(sidecar.locked('m1'))
@@ -58,7 +58,7 @@ class BrainStoreTests(unittest.TestCase):
 
     def test_unlink_on_first_write_to_a_legacy_sidecar_does_not_resurrect_it(self):
         from contextlib import closing
-        from veil.brain.memory_sidecar import Sidecar
+        from veil.brain.storage.brain_authority import Sidecar
         side = Sidecar(self.store, 'fake', lambda: 't')
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("INSERT INTO sidecar_state(memory_id,links_json,sources_json) VALUES('m1',?, '[]')",
@@ -107,7 +107,7 @@ class BrainStoreTests(unittest.TestCase):
         self.assertIsNone(self.state(memory_id)[2])
 
     def test_a_legacy_merge_event_is_still_folded(self):
-        from veil.brain.memory_sidecar import Sidecar
+        from veil.brain.storage.brain_authority import Sidecar
         raw = json.dumps({'memory_id': 'a', 'kind': 'merged', 'merged_into': 'b'})
         connection = sqlite3.connect(self.db)
         try:

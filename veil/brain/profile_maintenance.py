@@ -11,10 +11,16 @@ import re
 import uuid
 
 from veil.brain.learned_evidence import ALL_SECTIONS, SECTIONS, SOURCE_RANK, _lift_exact_veto, _norm_text, _veto_text
-from veil.core.agent_types import UserError, identity_text, now
+from veil.core.agent_types import UserError, identity_text, now, user_name
 
 EDIT_SECTIONS = ('facts', 'growth', 'relationship')
 TIGHT_REMAINING_BYTES = 300
+_FP_FIELDS = {
+    'relationship': ('id', 'text', 'status', 'source', 'sources', 'locked', 'superseded_by',
+                     'evidence_state', 'stale_ref', 'missing_refs'),
+    'ongoing': ('id', 'text', 'status', 'sources', 'lan_text', 'lan_completed', 'completed_at', 'updated_at'),
+}
+_ITEM_LIVE_STATUSES = {'ongoing': ('active', 'uncertain'), 'relationship': ('confirmed', 'uncertain')}
 
 
 def _paragraphs(text):
@@ -36,39 +42,19 @@ def _full_section(section, before_bytes, after_bytes, limit, tool='profile_edit'
 
 def _change_text(before, after):
     freed = before - after
-    if freed > 0:
-        text = f'freed {freed} UTF-8 bytes'
-    elif freed < 0:
-        text = f'used {-freed} more UTF-8 bytes'
-    else:
-        text = 'no net byte change'
+    text = f'freed {freed} UTF-8 bytes' if freed > 0 else (f'used {-freed} more UTF-8 bytes' if freed < 0 else 'no net byte change')
     return freed, text
 
 
 def _fingerprint(data, section):
-    if section == 'relationship':
-        rows = []
-        for item in (data.get('relationship') or {}).get('items') or []:
-            if not isinstance(item, dict):
-                continue
-            rows.append([item.get(key) for key in (
-                'id', 'text', 'status', 'source', 'sources', 'locked', 'superseded_by',
-                'evidence_state', 'stale_ref', 'missing_refs')])
-        return hashlib.sha256(json.dumps(
-            sorted(rows, key=lambda row: str(row[0])), ensure_ascii=False).encode('utf-8')).hexdigest()
-    if section == 'ongoing':
-        rows = []
-        for item in (data.get('ongoing') or {}).get('items') or []:
-            if not isinstance(item, dict):
-                continue
-            rows.append([item.get(key) for key in (
-                'id', 'text', 'status', 'sources', 'lan_text', 'lan_completed',
-                'completed_at', 'updated_at')])
-        return hashlib.sha256(json.dumps(
-            sorted(rows, key=lambda row: str(row[0])), ensure_ascii=False).encode('utf-8')).hexdigest()
     block = data.get(section) or {}
-    return hashlib.sha256(json.dumps(
-        [block.get('text', ''), block.get('lan_text') or []], ensure_ascii=False).encode('utf-8')).hexdigest()
+    if section in _FP_FIELDS:
+        fields = _FP_FIELDS[section]
+        payload = sorted([[it.get(k) for k in fields] for it in (block.get('items') or []) if isinstance(it, dict)],
+                         key=lambda r: str(r[0]))
+    else:
+        payload = [block.get('text', ''), block.get('lan_text') or []]
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode('utf-8')).hexdigest()
 
 
 def _owned_paragraphs(lan_text, counts):
@@ -76,11 +62,7 @@ def _owned_paragraphs(lan_text, counts):
 
 
 def preserved_lan_text(old_text, new_text, old_lan):
-    """Paragraphs Lan wrote keep their authorship when she saves a whole section.
-
-    Unchanged paragraphs of Peter's stay his; only paragraphs that are new or changed by Lan
-    become hers. One desktop save therefore no longer freezes the whole section.
-    """
+    """Paragraphs Lan wrote keep their authorship when she saves a whole section."""
     remaining = Counter(_paragraphs(old_text))
     mine = _owned_paragraphs(old_lan, remaining)
     result = []
@@ -95,6 +77,12 @@ def preserved_lan_text(old_text, new_text, old_lan):
     return result
 
 
+def _entry(eid, text, author, *, status, sources=(), locked=False, editable=True, requires_approval=False, reason='', **extra):
+    return {'id': eid, 'text': text, 'author': author, 'locked': locked, 'status': status,
+            'sources': list(sources), 'bytes': _bytes(text), 'editable': editable,
+            'requires_approval': requires_approval, 'reason': reason, **extra}
+
+
 def text_entries(section, block):
     paragraphs = _paragraphs(block.get('text'))
     totals = Counter(paragraphs)
@@ -102,19 +90,10 @@ def text_entries(section, block):
     rows = []
     for index, text in enumerate(paragraphs, 1):
         author = 'character' if not lan[text] else 'user' if lan[text] >= totals[text] else 'unknown'
-        rows.append({
-            'id': f'{section}:{index}:{_sha(text)}',
-            'text': text,
-            'author': author,
-            'locked': False,
-            'status': 'current',
-            'sources': [],
-            'bytes': _bytes(text),
-            'editable': True,
-            'requires_approval': bool(lan[text]),
-            'reason': ('identical paragraphs have mixed authorship; needs approval'
-                       if author == 'unknown' else 'written by Lan; needs her approval' if lan[text] else ''),
-        })
+        reason = ('identical paragraphs have mixed authorship; needs approval' if author == 'unknown'
+                  else 'written by Lan; needs her approval' if lan[text] else '')
+        rows.append(_entry(f'{section}:{index}:{_sha(text)}', text, author, status='current',
+                           requires_approval=bool(lan[text]), reason=reason))
     return rows
 
 
@@ -123,22 +102,13 @@ def relationship_entries(items):
     for item in items or []:
         if not isinstance(item, dict) or item.get('status') == 'outdated':
             continue
-        source = str(item.get('source') or 'character')
-        locked = bool(item.get('locked'))
-        rows.append({
-            'id': str(item.get('id') or ''),
-            'text': str(item.get('text') or ''),
-            'author': str(item.get('authored_by') or ('user' if source == 'user' else 'character')),
-            'source': source,
-            'locked': locked,
-            'status': str(item.get('status') or ''),
-            'sources': list(item.get('sources') or []),
-            'bytes': _bytes(item.get('text')),
-            'editable': not locked,
-            'requires_approval': source == 'user' and not locked,
-            'reason': ('locked by Lan' if locked else
-                       'written by Lan; needs her approval' if source == 'user' else ''),
-        })
+        source, locked = str(item.get('source') or 'character'), bool(item.get('locked'))
+        reason = 'locked by Lan' if locked else ('written by Lan; needs her approval' if source == 'user' else '')
+        rows.append(_entry(str(item.get('id') or ''), str(item.get('text') or ''),
+                           str(item.get('authored_by') or ('user' if source == 'user' else 'character')),
+                           status=str(item.get('status') or ''), sources=item.get('sources') or (),
+                           locked=locked, editable=not locked, requires_approval=source == 'user' and not locked,
+                           reason=reason, source=source))
     return rows
 
 
@@ -148,18 +118,10 @@ def ongoing_entries(items):
         if not isinstance(item, dict) or item.get('status') not in ('active', 'uncertain'):
             continue
         lan = bool(item.get('lan_text') or item.get('lan_completed'))
-        rows.append({
-            'id': str(item.get('id') or ''),
-            'text': str(item.get('text') or ''),
-            'author': 'user' if item.get('lan_text') else 'character',
-            'locked': False,
-            'status': str(item.get('status') or ''),
-            'sources': list(item.get('sources') or []),
-            'bytes': _bytes(item.get('text')),
-            'editable': True,
-            'requires_approval': lan,
-            'reason': 'written by Lan; needs her approval' if lan else '',
-        })
+        rows.append(_entry(str(item.get('id') or ''), str(item.get('text') or ''),
+                           'user' if item.get('lan_text') else 'character',
+                           status=str(item.get('status') or ''), sources=item.get('sources') or (),
+                           requires_approval=lan, reason='written by Lan; needs her approval' if lan else ''))
     return rows
 
 
@@ -167,9 +129,7 @@ def manifest_entries(data, section):
     block = data.get(section) or {}
     if section in ('facts', 'growth'):
         return text_entries(section, block)
-    if section == 'relationship':
-        return relationship_entries(block.get('items') or [])
-    return ongoing_entries(block.get('items') or [])
+    return (relationship_entries if section == 'relationship' else ongoing_entries)(block.get('items') or [])
 
 
 def format_ongoing_history(items, status, offset=0):
@@ -180,14 +140,10 @@ def format_ongoing_history(items, status, offset=0):
         return f'No {status} ongoing items at offset {offset}.'
     lines, used = [], 0
     for item in rows[offset:]:
-        stamp = ''
         when = item.get('completed_at', '')
-        if item['status'] == 'completed' and isinstance(when, str) and when:
-            stamp = ' (completed ' + when[:16].replace('T', ' ') + ')'
-        marks = [text for text, flag in (('written by Lan', item.get('lan_text')),
-                                         ('completed by Lan', item.get('lan_completed'))) if flag]
-        note = ' [' + '; '.join(marks) + ']' if marks else ''
-        line = f'- {item["id"]}{stamp}: {item["text"].strip()}{note}'
+        stamp = f" (completed {when[:16].replace('T', ' ')})" if item['status'] == 'completed' and isinstance(when, str) and when else ''
+        marks = [t for t, f in (('written by Lan', item.get('lan_text')), ('completed by Lan', item.get('lan_completed'))) if f]
+        line = f"- {item['id']}{stamp}: {item['text'].strip()}" + (f" [{'; '.join(marks)}]" if marks else '')
         size = _bytes(line) + 1
         if lines and used + size > 3000:
             break
@@ -204,68 +160,41 @@ class ProfileMaintenance:
     def _section_bytes(self, data, section):
         if section in SECTIONS:
             return _bytes((data.get(section) or {}).get('text', ''))
-        if section == 'ongoing':
-            items = (data.get('ongoing') or {}).get('items') or []
-            return sum(_bytes(item.get('text', '')) for item in items
-                       if isinstance(item, dict) and item.get('status') in ('active', 'uncertain'))
-        if section == 'relationship':
-            items = (data.get('relationship') or {}).get('items') or []
-            return sum(_bytes(item.get('text', '')) for item in items
-                       if isinstance(item, dict) and item.get('status') in ('confirmed', 'uncertain'))
+        if section in _ITEM_LIVE_STATUSES:
+            live = _ITEM_LIVE_STATUSES[section]
+            return sum(_bytes(it.get('text', '')) for it in ((data.get(section) or {}).get('items') or [])
+                       if isinstance(it, dict) and it.get('status') in live)
         return 0
 
     def section_budget_status(self, data=None):
-        if data is None:
-            data = self._load()
-        sections = {}
-        degraded = []
-        total_used = 0
+        data = self._load() if data is None else data
+        sections, degraded, total_used = {}, [], 0
         for sec in ALL_SECTIONS:
-            used = self._section_bytes(data, sec)
-            limit = self.section_budgets[sec]
+            used, limit = self._section_bytes(data, sec), self.section_budgets[sec]
             over = max(0, used - limit)
-            is_over = over > 0
-            if is_over:
+            if over:
                 degraded.append(sec)
             total_used += used
-            sections[sec] = {
-                'used_bytes': used,
-                'max_bytes': limit,
-                'remaining_bytes': max(0, limit - used),
-                'over_bytes': over,
-                'degraded': is_over,
-            }
-        return {
-            'sections': sections,
-            'used_bytes': total_used,
-            'max_bytes': self.max_bytes,
-            'degraded_sections': degraded,
-            'capacity_degraded': bool(degraded),
-        }
+            sections[sec] = {'used_bytes': used, 'max_bytes': limit, 'remaining_bytes': max(0, limit - used),
+                             'over_bytes': over, 'degraded': bool(over)}
+        return {'sections': sections, 'used_bytes': total_used, 'max_bytes': self.max_bytes,
+                'degraded_sections': degraded, 'capacity_degraded': bool(degraded)}
 
     def _check_section_budget(self, data, section, before_bytes=None):
-        after = self._section_bytes(data, section)
-        limit = self.section_budgets[section]
-        if after <= limit:
-            return
-        if before_bytes is not None and after <= before_bytes:
+        after, limit = self._section_bytes(data, section), self.section_budgets[section]
+        if after <= limit or (before_bytes is not None and after <= before_bytes):
             return
         over = after - limit
-        raise UserError(
-            f'{section} 分区超出独立上限 {over} 字节（当前 {after} / {limit} B）；没有保存。'
-            f'请精简 {section} 分区至少 {over} 字节，其他分区不受影响。'
-        )
+        raise UserError(f'{section} 分区超出独立上限 {over} 字节（当前 {after} / {limit} B）；没有保存。'
+                        f'请精简 {section} 分区至少 {over} 字节，其他分区不受影响。')
 
-    def rewrite_dream_section(self, section, old_text, new_text, *,
-                              status='uncertain', sources=(), idempotency_key=None):
-        # Keep the existing ledger identity for restart replay.
+    def rewrite_dream_section(self, section, old_text, new_text, *, status='uncertain', sources=(), idempotency_key=None):
         name = 'profile_replace'
         if section not in ('facts', 'growth') or not isinstance(old_text, str) or not isinstance(new_text, str):
             return 'Dream rewrite needs facts or growth and complete text.', '被拒绝', {'code': 'rejected'}
         args = {'section': section, 'old_text': old_text, 'new_text': new_text,
-                'status': status, 'sources': list(sources), 'full_section': True}
-        if idempotency_key is not None:
-            args['idempotency_key'] = idempotency_key
+                'status': status, 'sources': list(sources), 'full_section': True,
+                **({'idempotency_key': idempotency_key} if idempotency_key is not None else {})}
         with self.lock:
             try:
                 data = self._load()
@@ -281,19 +210,13 @@ class ProfileMaintenance:
                 return 'Section changed since the request; nothing was changed.', '被拒绝', {'code': 'conflict_stale'}
             after = re.sub(r'\n{3,}', '\n\n', new_text).strip()
             old_parts, new_parts = Counter(_paragraphs(before)), Counter(_paragraphs(after))
-            user_parts = _owned_paragraphs(data[section].get('lan_text'), old_parts)
-            if user_parts - new_parts:
-                message = identity_text('Cannot replace text saved by {user_name}.', self.cfg)
-                return message, '被拒绝', {'code': 'blocked_sovereignty'}
-            candidate = '\n\n'.join((new_parts - old_parts).elements())
-            if error := self._automatic_write_error(data, candidate):
+            if _owned_paragraphs(data[section].get('lan_text'), old_parts) - new_parts:
+                return identity_text('Cannot replace text saved by {user_name}.', self.cfg), '被拒绝', {'code': 'blocked_sovereignty'}
+            if error := self._automatic_write_error(data, '\n\n'.join((new_parts - old_parts).elements())):
                 return error, '被拒绝', {'code': 'blocked_sovereignty'}
-            before_bytes = self._section_bytes(data, section)
-            old_data = json.loads(json.dumps(data, ensure_ascii=False))
-            data[section]['text'] = after
-            data[section]['updated_at'] = now()
-            after_bytes = self._section_bytes(data, section)
-            limit = self.section_budgets[section]
+            before_bytes, old_data = self._section_bytes(data, section), deepcopy(data)
+            data[section].update(text=after, updated_at=now())
+            after_bytes, limit = self._section_bytes(data, section), self.section_budgets[section]
             if after_bytes > limit and after_bytes > before_bytes:
                 return _full_section(section, before_bytes, after_bytes, limit), '被拒绝', {'code': 'rejected_budget'}
             result = ('Saved. It takes effect from the next request.', '成功', name)
@@ -307,8 +230,7 @@ class ProfileMaintenance:
     # ---------------------------------------------------------------- read
 
     def profile_manifest(self, args=None):
-        args = args if isinstance(args, dict) else {}
-        section = args.get('section')
+        section = (args if isinstance(args, dict) else {}).get('section')
         if section is not None and section not in ALL_SECTIONS:
             return 'section must be facts, growth, relationship or ongoing.', '被拒绝', 'profile_manifest'
         try:
@@ -317,19 +239,13 @@ class ProfileMaintenance:
             return str(exc), '被拒绝', 'profile_manifest'
         sections = {}
         for name in ([section] if section else ALL_SECTIONS):
-            block = data.get(name) or {}
-            limit = self.section_budgets[name]
-            used = self._section_bytes(data, name)
-            entries = manifest_entries(data, name)
+            block, limit, used, entries = data.get(name) or {}, self.section_budgets[name], self._section_bytes(data, name), manifest_entries(data, name)
             sections[name] = {
-                'used_bytes': used,
-                'max_bytes': limit,
-                'remaining_bytes': max(0, limit - used),
-                'updated_at': block.get('updated_at', ''),
-                'entries': entries,
+                'used_bytes': used, 'max_bytes': limit, 'remaining_bytes': max(0, limit - used),
+                'updated_at': block.get('updated_at', ''), 'entries': entries,
+                **({'note': 'No entry here can be changed by you right now; there is nothing to merge or shorten.'}
+                   if not any(row['editable'] for row in entries) else {}),
             }
-            if not any(row['editable'] for row in entries):
-                sections[name]['note'] = 'No entry here can be changed by you right now; there is nothing to merge or shorten.'
         return json.dumps({'sections': sections}, ensure_ascii=False), '成功', 'profile_manifest'
 
     # ---------------------------------------------------------------- write
@@ -344,38 +260,29 @@ class ProfileMaintenance:
         except UserError as exc:
             return {'ok': False, 'message': str(exc)}
         block = data.get('ongoing') or {}
-        item = next((row for row in block.get('items') or []
-                     if isinstance(row, dict) and row.get('id') == item_id), None)
-        base = {'section': 'ongoing', 'updated_at': block.get('updated_at', ''),
-                'fingerprint': _fingerprint(data, 'ongoing')}
+        item = next((r for r in block.get('items') or [] if isinstance(r, dict) and r.get('id') == item_id), None)
+        base = {'section': 'ongoing', 'updated_at': block.get('updated_at', ''), 'fingerprint': _fingerprint(data, 'ongoing')}
         if item is None:
             return {'ok': True, 'needs_approval': False, 'base': base, 'summary': '', 'diff': ''}
-        changes, protected = [], []
+        changes, protected, current = [], [], str(item.get('text') or '')
         if action == 'update':
             text = args.get('text')
-            if isinstance(text, str) and text.strip() and text.strip() != item.get('text'):
-                changes.append(f"update {item_id}: {item.get('text', '')} -> {text.strip()}")
+            if isinstance(text, str) and text.strip() and text.strip() != current:
+                changes.append(f'update {item_id}: {current} -> {text.strip()}')
                 if item.get('lan_text'):
-                    protected.append(str(item.get('text') or ''))
-            status = args.get('status')
-            if status in ('active', 'uncertain') and item.get('lan_completed'):
-                protected.append(str(item.get('text') or ''))
-                changes.append(f"reopen {item_id}: {item.get('text', '')}")
+                    protected.append(current)
+            if args.get('status') in ('active', 'uncertain') and item.get('lan_completed'):
+                protected.append(current)
+                changes.append(f'reopen {item_id}: {current}')
         elif action == 'reopen' and item.get('lan_completed'):
-            protected.append(str(item.get('text') or ''))
-            changes.append(f"reopen {item_id}: {item.get('text', '')}")
-        protected = list(dict.fromkeys(part for part in protected if part))
+            protected.append(current)
+            changes.append(f'reopen {item_id}: {current}')
+        protected = list(dict.fromkeys(p for p in protected if p))
         return {
-            'ok': True,
-            'base': base,
-            'needs_approval': bool(protected),
-            'protected': protected,
-            'summary': f"{action} {item_id}",
-            'diff': '\n'.join(changes),
-            'approval_prompt': identity_text(
-                '{character_name} wants to change text {user_name} wrote in ', self.cfg) + 'ongoing:',
-            'approval_message': ('Nothing changed. This would change text written by '
-                                 + self._user_name() + '. She has to approve it first.'),
+            'ok': True, 'base': base, 'needs_approval': bool(protected), 'protected': protected,
+            'summary': f'{action} {item_id}', 'diff': '\n'.join(changes),
+            'approval_prompt': identity_text('{character_name} wants to change text {user_name} wrote in ', self.cfg) + 'ongoing:',
+            'approval_message': f'Nothing changed. This would change text written by {self._user_name()}. She has to approve it first.',
         }
 
     def save_ongoing(self, items, expected_updated_at=None, force=False):
@@ -385,13 +292,11 @@ class ProfileMaintenance:
             data = self._load()
             if not force and expected_updated_at and data['ongoing'].get('updated_at') != expected_updated_at:
                 raise UserError('你打开之后 ongoing 又改过；请先刷新，或用“覆盖他的版本”保存。')
-            before = deepcopy(data)
-            before_bytes = self._section_bytes(data, 'ongoing')
-            block = data['ongoing']
+            before, before_bytes, block = deepcopy(data), self._section_bytes(data, 'ongoing'), data['ongoing']
             self._validate_items(items)
             stamp = now()
-            stored = {item['id']: item for item in block['items']}
-            revised = {item['id']: dict(item) for item in items}
+            stored = {it['id']: it for it in block['items']}
+            revised = {it['id']: dict(it) for it in items}
             for item_id, previous in stored.items():
                 item = revised.get(item_id)
                 if item is None or item['text'] != previous['text']:
@@ -410,8 +315,7 @@ class ProfileMaintenance:
                         item['completed_at'] = stamp
                 else:
                     item.pop('lan_completed', None)
-            block['items'] = list(revised.values())
-            block['updated_at'] = stamp
+            block.update(items=list(revised.values()), updated_at=stamp)
             self._retire_rebutted_items(data, stamp)
             self._check_section_budget(data, 'ongoing', before_bytes=before_bytes)
             self._commit_with_version('save_ongoing', before, data)
@@ -419,31 +323,28 @@ class ProfileMaintenance:
 
     def _validate_items(self, items):
         seen = set()
-        for index, item in enumerate(items):
+        for idx, item in enumerate(items, 1):
             if not isinstance(item, dict):
-                raise UserError(f'ongoing 第 {index + 1} 条不是对象。')
+                raise UserError(f'ongoing 第 {idx} 条不是对象。')
             if not isinstance(item.get('id'), str) or not item['id']:
-                raise UserError(f'ongoing 第 {index + 1} 条缺少 id。')
+                raise UserError(f'ongoing 第 {idx} 条缺少 id。')
             if item['id'] in seen:
                 raise UserError(f'ongoing id 重复：{item["id"]}。')
             seen.add(item['id'])
             if not isinstance(item.get('text'), str) or not item['text'].strip():
-                raise UserError(f'ongoing 第 {index + 1} 条正文为空。')
+                raise UserError(f'ongoing 第 {idx} 条正文为空。')
             if item.get('status') not in ('active', 'uncertain', 'completed'):
-                raise UserError(f'ongoing 第 {index + 1} 条状态无效。')
+                raise UserError(f'ongoing 第 {idx} 条状态无效。')
             sources = item.get('sources', [])
             if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
-                raise UserError(f'ongoing 第 {index + 1} 条来源无效。')
+                raise UserError(f'ongoing 第 {idx} 条来源无效。')
             for key in ('created_at', 'updated_at', 'last_verified_at', 'completed_at'):
                 if key in item and not isinstance(item[key], str):
-                    raise UserError(f'ongoing 第 {index + 1} 条 {key} 无效。')
+                    raise UserError(f'ongoing 第 {idx} 条 {key} 无效。')
 
     def _invoke_ongoing(self, args, operation_id=None, allow_protected=False,
                         expected_updated_at=None, expected_fingerprint=None):
-        action = args.get('action')
-        text = args.get('text')
-        item_id = args.get('id')
-        sources = args.get('sources', [])
+        action, text, item_id, sources = args.get('action'), args.get('text'), args.get('id'), args.get('sources', [])
         if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
             return 'sources must be a list of strings.', '被拒绝', 'ongoing_update'
         if action == 'list':
@@ -458,25 +359,16 @@ class ProfileMaintenance:
             if replayed is not None:
                 return self._capacity_receipt(data, 'ongoing', replayed)
             if (expected_updated_at is not None or expected_fingerprint is not None) and (
-                    data['ongoing'].get('updated_at') != expected_updated_at
-                    or _fingerprint(data, 'ongoing') != expected_fingerprint):
-                return ('The section changed after you read it. Nothing was changed; '
-                        'read profile_manifest again and retry.'), '被拒绝', 'ongoing_update'
-            before = deepcopy(data)
-            before_bytes = self._section_bytes(data, 'ongoing')
-            items = data['ongoing']['items']
-            stamp = now()
+                    data['ongoing'].get('updated_at') != expected_updated_at or _fingerprint(data, 'ongoing') != expected_fingerprint):
+                return 'The section changed after you read it. Nothing was changed; read profile_manifest again and retry.', '被拒绝', 'ongoing_update'
+            before, before_bytes, items, stamp = deepcopy(data), self._section_bytes(data, 'ongoing'), data['ongoing']['items'], now()
             if action == 'add':
                 if not isinstance(text, str) or not text.strip():
                     return 'text must be a non-empty string.', '被拒绝', 'ongoing_update'
-                error = self._automatic_write_error(data, text.strip())
-                if error:
+                if error := self._automatic_write_error(data, text.strip()):
                     return error, '被拒绝', 'ongoing_update'
-                item = {
-                    'id': uuid.uuid4().hex[:12], 'text': text.strip(), 'status': 'active',
-                    'sources': sources, 'created_at': stamp, 'updated_at': stamp,
-                    'last_verified_at': stamp,
-                }
+                item = {'id': uuid.uuid4().hex[:12], 'text': text.strip(), 'status': 'active', 'sources': sources,
+                        'created_at': stamp, 'updated_at': stamp, 'last_verified_at': stamp}
                 items.append(item)
                 message = f'Added ongoing {item["id"]}.'
             elif action in ('update', 'complete', 'reopen'):
@@ -485,7 +377,7 @@ class ProfileMaintenance:
                 item = next((row for row in items if row['id'] == item_id), None)
                 if item is None:
                     return f'No ongoing item with id {item_id}.', '被拒绝', 'ongoing_update'
-                if (action == 'reopen' or (action == 'update' and args.get('status') in ('active', 'uncertain'))):
+                if action == 'reopen' or (action == 'update' and args.get('status') in ('active', 'uncertain')):
                     error = self._automatic_write_error(data, item['text'])
                     if (item.get('lan_completed') and not allow_protected) or error:
                         return error or identity_text('This task was completed by {user_name}.', self.cfg), '被拒绝', 'ongoing_update'
@@ -505,8 +397,7 @@ class ProfileMaintenance:
                     if text is None and not sources and not args.get('status'):
                         return 'Nothing to update: pass text, sources and/or status.', '被拒绝', 'ongoing_update'
                 elif action == 'complete':
-                    item['status'] = 'completed'
-                    item['completed_at'] = stamp
+                    item.update(status='completed', completed_at=stamp)
                 else:
                     item['status'] = 'active'
                     item.pop('completed_at', None)
@@ -514,43 +405,38 @@ class ProfileMaintenance:
                 message = f'Ongoing {item_id} is now {item["status"]}.'
             else:
                 return 'action must be add, update, complete, reopen or list.', '被拒绝', 'ongoing_update'
-            after_bytes = self._section_bytes(data, 'ongoing')
-            limit = self.section_budgets['ongoing']
+            after_bytes, limit = self._section_bytes(data, 'ongoing'), self.section_budgets['ongoing']
             if after_bytes > limit and after_bytes > before_bytes:
                 return _full_section('ongoing', before_bytes, after_bytes, limit, 'ongoing_update (complete or shorten an item)'), '被拒绝', 'ongoing_update'
             data['ongoing']['updated_at'] = stamp
             result = (message, '成功', 'ongoing_update')
             if key is not None:
                 self._remember_idempotent(data, key, fingerprint, result,
-                                          guard={'kind': 'ongoing_item', 'id': item['id'],
-                                                 'status': item['status'],
-                                                 'text': _norm_text(item['text'])})
+                                          guard={'kind': 'ongoing_item', 'id': item['id'], 'status': item['status'], 'text': _norm_text(item['text'])})
             self._commit_with_version(f'ongoing_{action}', before, data)
             return self._capacity_receipt(data, 'ongoing', result)
 
     def _list_ongoing(self, args):
-        status = args.get('status') or 'completed'
+        status, offset = args.get('status') or 'completed', args.get('offset', 0)
         if status not in ('completed', 'active', 'uncertain', 'all'):
-            return ('status must be completed, active, uncertain or all.', '被拒绝', 'ongoing_update')
+            return 'status must be completed, active, uncertain or all.', '被拒绝', 'ongoing_update'
         try:
             data = self._load()
         except UserError as exc:
             return str(exc), '被拒绝', 'ongoing_update'
-        offset = args.get('offset', 0)
         if type(offset) is not int or offset < 0:
             return 'offset must be a non-negative integer.', '被拒绝', 'ongoing_update'
         return format_ongoing_history(data['ongoing']['items'], status, offset), '成功', 'ongoing_update'
 
     def profile_edit(self, args, *, approval_preview=False, approved_base=None, dream=False):
-        def refused(message, code='rejected'):
-            return message, '被拒绝', {'code': code} if dream else 'profile_edit'
+        def refused(msg, code='rejected'):
+            return msg, '被拒绝', ({'code': code} if dream else 'profile_edit')
 
         if not isinstance(args, dict):
             return refused('arguments must be an object.')
-        section = args.get('section')
+        section, ops = args.get('section'), args.get('ops')
         if section not in EDIT_SECTIONS:
             return refused('section must be facts, growth or relationship.')
-        ops = args.get('ops')
         if not isinstance(ops, list) or not 1 <= len(ops) <= 20:
             return refused('ops must be a list of 1 to 20 changes.')
         allow_protected = approved_base is not None
@@ -560,27 +446,29 @@ class ProfileMaintenance:
             except UserError as exc:
                 return refused(str(exc))
             block = data[section]
-            if allow_protected and (section != approved_base.get('section')
+            if allow_protected:
+                # Reject stale approvals if the protected section changed between preview and commit.
+                stale_base = (
+                    section != approved_base.get('section')
                     or block.get('updated_at', '') != approved_base.get('updated_at')
-                    or _fingerprint(data, section) != approved_base.get('fingerprint')):
-                return refused('The section changed after you read it. Nothing was changed; '
-                               'read profile_manifest again and retry.', 'conflict_stale')
+                    or _fingerprint(data, section) != approved_base.get('fingerprint')
+                )
+                if stale_base:
+                    return refused(
+                        'The section changed after you read it. Nothing was changed; read profile_manifest again and retry.',
+                        'conflict_stale',
+                    )
             plan = self._plan_edit(data, args, allow_protected=allow_protected)
             if plan.get('error'):
                 return refused(plan['error'], plan.get('code', 'rejected'))
             if plan['needs_approval']:
                 if approval_preview:
-                    return {
-                        **{key: plan[key] for key in ('summary', 'diff', 'approval_prompt', 'approval_message')},
-                        'base': {'section': section, 'updated_at': block.get('updated_at', ''),
-                                 'fingerprint': _fingerprint(data, section)},
-                    }
+                    return {**{k: plan[k] for k in ('summary', 'diff', 'approval_prompt', 'approval_message')},
+                            'base': {'section': section, 'updated_at': block.get('updated_at', ''), 'fingerprint': _fingerprint(data, section)}}
                 return refused(plan['approval_message'], 'blocked_sovereignty')
-            result = self._edit_receipt(plan, allow_protected)
-            sources = ()
+            result, sources = self._edit_receipt(plan, allow_protected), ()
             if section == 'facts':
-                refs = [ref for op in ops for ref in (op.get('sources') or [])
-                        if isinstance(ref, str) and ref.startswith('chat:')]
+                refs = [ref for op in ops for ref in (op.get('sources') or []) if isinstance(ref, str) and ref.startswith('chat:')]
                 if refs:
                     sources = [row['id'] for row in self._evaluate_sources(refs)['raw_origins']]
                     if set(refs) - set(sources):
@@ -596,19 +484,13 @@ class ProfileMaintenance:
     # ---------------------------------------------------------------- planning
 
     def _plan_edit(self, data, args, allow_protected):
-        section = args.get('section')
-        ops = args.get('ops')
-        work = json.loads(json.dumps(data, ensure_ascii=False))
-        if section == 'relationship':
-            return self._plan_relationship(work, ops, allow_protected)
-        return self._plan_section(work, section, ops, allow_protected)
+        section, ops, work = args.get('section'), args.get('ops'), deepcopy(data)
+        return self._plan_relationship(work, ops, allow_protected) if section == 'relationship' else self._plan_section(work, section, ops, allow_protected)
 
     def _plan_section(self, work, section, ops, allow_protected):
-        block = work.get(section) or {}
-        before = self._section_bytes(work, section)
-        limit = self.section_budgets[section]
+        block, before, limit = work.get(section) or {}, self._section_bytes(work, section), self.section_budgets[section]
         originals = [{'text': text, 'lan': False} for text in _paragraphs(block.get('text'))]
-        remaining_lan = _owned_paragraphs(block.get('lan_text'), Counter(entry['text'] for entry in originals))
+        remaining_lan = _owned_paragraphs(block.get('lan_text'), Counter(e['text'] for e in originals))
         for entry in originals:
             entry['lan'] = bool(remaining_lan[entry['text']])
         removed, replaced, additions, changes, protected = set(), {}, [], [], []
@@ -618,13 +500,13 @@ class ProfileMaintenance:
             kind = op['op']
             if kind == 'add':
                 text = op.get('text')
-                if not isinstance(text, str) or not _paragraphs(text):
+                parts = _paragraphs(text) if isinstance(text, str) else []
+                if not parts:
                     return {'error': 'add needs non-empty text. Nothing was changed.'}
-                for part in _paragraphs(text):
-                    error = self._automatic_write_error(work, part)
-                    if error:
+                for part in parts:
+                    if error := self._automatic_write_error(work, part):
                         return {'error': error + ' Nothing was changed.', 'code': 'blocked_sovereignty'}
-                additions.extend({'text': part, 'lan': False} for part in _paragraphs(text))
+                additions.extend({'text': part, 'lan': False} for part in parts)
                 changes.append('add: ' + text)
                 continue
             index, error = self._locate_section(section, op.get('id'), originals)
@@ -635,16 +517,15 @@ class ProfileMaintenance:
             target = originals[index]
             if kind == 'replace':
                 text = op.get('text')
-                if not isinstance(text, str) or not _paragraphs(text):
+                parts = _paragraphs(text) if isinstance(text, str) else []
+                if not parts:
                     return {'error': 'replace needs non-empty text. Nothing was changed.'}
-                for part in _paragraphs(text):
-                    error = self._automatic_write_error(work, part)
-                    if error:
+                for part in parts:
+                    if error := self._automatic_write_error(work, part):
                         return {'error': error + ' Nothing was changed.', 'code': 'blocked_sovereignty'}
-                if target['lan'] and _paragraphs(text) != [target['text']]:
+                if target['lan'] and parts != [target['text']]:
                     protected.append(target['text'])
-                replaced[index] = [{'text': part, 'lan': target['lan']}
-                                   for part in _paragraphs(text)]
+                replaced[index] = [{'text': part, 'lan': target['lan']} for part in parts]
                 changes.append(f'replace {op["id"]}: {target["text"]} -> {text}')
             else:
                 if target['lan']:
@@ -663,54 +544,42 @@ class ProfileMaintenance:
                 if remaining_lan[part]:
                     remaining_lan[part] -= 1
         entries.extend(additions)
-        after_text = '\n\n'.join(entry['text'] for entry in entries)
-        after_lan = [entry['text'] for entry in entries if entry['lan']]
+        after_text = '\n\n'.join(e['text'] for e in entries)
         after = _bytes(after_text)
         if after > limit and after > before:
             return {'error': self._budget_error(section, before, after, limit), 'code': 'rejected_budget'}
-        work[section]['text'] = after_text
-        work[section]['lan_text'] = after_lan
-        work[section]['updated_at'] = now()
-        return self._plan_result(work, section, ops, before, after, limit, list(dict.fromkeys(protected)),
-                                 allow_protected, changes=changes)
+        work[section].update(text=after_text, lan_text=[e['text'] for e in entries if e['lan']], updated_at=now())
+        return self._plan_result(work, section, ops, before, after, limit, list(dict.fromkeys(protected)), allow_protected, changes=changes)
 
     def _plan_relationship(self, work, ops, allow_protected):
         block = work.get('relationship') or {}
         items = block.setdefault('items', [])
-        current = {str(item.get('id')): item for item in items
-                   if isinstance(item, dict) and item.get('status') != 'outdated'}
-        before = self._section_bytes(work, 'relationship')
-        limit = self.section_budgets['relationship']
-        protected = []
-        notes = []
-        changes = []
-        superseding = []
+        current = {str(it.get('id')): it for it in items if isinstance(it, dict) and it.get('status') != 'outdated'}
+        before, limit = self._section_bytes(work, 'relationship'), self.section_budgets['relationship']
+        protected, notes, changes, superseding = [], [], [], []
         for op in ops:
             if not isinstance(op, dict) or op.get('op') not in ('add', 'replace', 'retire'):
                 return {'error': 'Each op needs op = add, replace or retire. Nothing was changed.'}
             kind = op['op']
             if kind == 'add':
-                text = op.get('text')
-                if not isinstance(text, str) or not text.strip():
+                text = op.get('text').strip() if isinstance(op.get('text'), str) else ''
+                if not text:
                     return {'error': 'add needs non-empty text. Nothing was changed.'}
-                text = text.strip()
-                if any(_norm_text(row.get('text')) == _norm_text(text) for row in current.values()):
+                if any(_norm_text(r.get('text')) == _norm_text(text) for r in current.values()):
                     return {'error': 'An identical current relationship note already exists. Nothing was changed.'}
                 status = op.get('status') if op.get('status') in ('confirmed', 'uncertain') else 'uncertain'
                 sources = op.get('sources') if isinstance(op.get('sources'), list) else []
-                if not all(isinstance(ref, str) for ref in sources):
+                if not all(isinstance(r, str) for r in sources):
                     return {'error': 'sources must be a list of strings. Nothing was changed.'}
                 provenance = self._relationship_provenance(status, sources, claim_text=text, data=work)
-                error = self._automatic_write_error(work, text, source=provenance['source'])
-                if error:
+                if error := self._automatic_write_error(work, text, source=provenance['source']):
                     return {'error': error + ' Nothing was changed.', 'code': 'blocked_sovereignty'}
                 item = self._new_relationship_item(text, provenance, notes)
                 items.append(item)
                 current[item['id']] = item
                 changes.append('add: ' + text)
                 continue
-            item_id = op.get('id')
-            target = current.get(item_id)
+            item_id, target = op.get('id'), current.get(op.get('id'))
             if target is None:
                 return {'error': f'No current relationship note with id {item_id}. Nothing was changed.'}
             if target.get('locked'):
@@ -719,53 +588,58 @@ class ProfileMaintenance:
                 if target.get('source') == 'user':
                     protected.append(target.get('text', ''))
                 changes.append(f'retire {item_id}: {target.get("text", "")}')
-                target['status'] = 'outdated'
-                target['updated_at'] = now()
+                target.update(status='outdated', updated_at=now())
                 current.pop(item_id, None)
                 notes.append(f'Retired {item_id}.')
                 continue
-            text = op.get('text')
-            if not isinstance(text, str) or not text.strip():
+            text = op.get('text').strip() if isinstance(op.get('text'), str) else ''
+            if not text:
                 return {'error': 'replace needs non-empty text. Nothing was changed.'}
-            text = text.strip()
             inherit_ids = op.get('inherit_from') or []
-            if not isinstance(inherit_ids, list) or not all(isinstance(ref, str) for ref in inherit_ids):
+            if not isinstance(inherit_ids, list) or not all(isinstance(r, str) for r in inherit_ids):
                 return {'error': 'inherit_from must be a list of ids. Nothing was changed.'}
             inherited = [target]
-            for ref in dict.fromkeys(inherit_ids):
-                if ref == item_id:
-                    continue
-                row = current.get(ref)
-                if row is None:
+            for ref in dict.fromkeys(r for r in inherit_ids if r != item_id):
+                if (row := current.get(ref)) is None:
                     return {'error': f'No current relationship note with id {ref}. Nothing was changed.'}
                 inherited.append(row)
-            if any(row.get('source') == 'user' for row in inherited):
-                protected.extend(row.get('text', '') for row in inherited if row.get('source') == 'user')
+            protected.extend(r.get('text', '') for r in inherited if r.get('source') == 'user')
             replacement, note = self._replacement(target, inherited, text, op, work)
             if replacement.get('error'):
                 return {**replacement, 'error': replacement['error'] + ' Nothing was changed.'}
-            items.append(replacement['item'])
-            current[replacement['item']['id']] = replacement['item']
+            new_item = replacement['item']
+            items.append(new_item)
+            current[new_item['id']] = new_item
             changes.append(f'replace {item_id}: {target.get("text", "")} -> {text}')
-            superseding.append((replacement['item']['id'], [ref for ref in inherit_ids if ref != item_id]))
-            target['status'] = 'outdated'
-            target['updated_at'] = now()
-            target['superseded_by'] = replacement['item']['id']
+            superseding.append((new_item['id'], [r for r in inherit_ids if r != item_id]))
+            target.update(status='outdated', updated_at=now(), superseded_by=new_item['id'])
             current.pop(item_id, None)
             notes.append(note)
+        by_id = {it['id']: it for it in items if isinstance(it, dict) and 'id' in it}
         for new_id, refs in superseding:
             for ref in refs:
-                row = next((item for item in items if isinstance(item, dict) and item.get('id') == ref), None)
-                if row is not None and row.get('status') == 'outdated' and not row.get('superseded_by'):
+                if (row := by_id.get(ref)) and row.get('status') == 'outdated' and not row.get('superseded_by'):
                     row['superseded_by'] = new_id
         self._validate_relationship_items(items)
         after = self._section_bytes(work, 'relationship')
         if after > limit and after > before:
             return {'error': self._budget_error('relationship', before, after, limit), 'code': 'rejected_budget'}
         block['updated_at'] = now()
-        return self._plan_result(work, 'relationship', ops, before, after, limit,
-                                 list(dict.fromkeys(protected)), allow_protected, notes,
-                                 changes=changes)
+        return self._plan_result(work, 'relationship', ops, before, after, limit, list(dict.fromkeys(protected)), allow_protected, notes, changes=changes)
+
+    @staticmethod
+    def _make_rel_item(text, status, source, sources, *, evidence_state=None, missing_refs=(), stale=False):
+        stamp = now()
+        item = {'id': uuid.uuid4().hex[:12], 'text': text, 'status': status, 'source': source,
+                'sources': sources, 'authored_by': 'character', 'created_at': stamp, 'updated_at': stamp}
+        if evidence_state and evidence_state != 'none':
+            item['evidence_state'] = evidence_state
+        if missing_refs:
+            item['missing_refs'] = list(missing_refs)
+            item['stale_ref'] = True
+        elif stale:
+            item['stale_ref'] = True
+        return item
 
     def _replacement(self, target, inherited, text, op, work):
         inherited_sources = sorted({str(ref) for row in inherited for ref in (row.get('sources') or [])})
@@ -773,99 +647,62 @@ class ProfileMaintenance:
         requested = op.get('status') if op.get('status') in ('confirmed', 'uncertain') else None
         notes = []
         if explicit:
-            if not all(isinstance(ref, str) for ref in explicit):
+            if not all(isinstance(r, str) for r in explicit):
                 return {'error': 'sources must be a list of strings.'}
-            provenance = self._relationship_provenance(requested or 'uncertain', explicit,
-                                                       claim_text=text, data=work)
-            sources = sorted(set(provenance['sources']) | set(inherited_sources))
-            source = self._best_source([provenance['source']] + [row.get('source') for row in inherited])
-            status = ('confirmed' if requested == 'confirmed' and provenance['status'] == 'confirmed'
-                      and all(row.get('status') == 'confirmed' for row in inherited) else 'uncertain')
-            evidence_state = provenance.get('evidence_state')
-            missing_refs = provenance.get('missing_refs') or []
+            prov = self._relationship_provenance(requested or 'uncertain', explicit, claim_text=text, data=work)
+            sources = sorted(set(prov['sources']) | set(inherited_sources))
+            source = self._best_source([prov['source'], *(r.get('source') for r in inherited)])
+            status = 'confirmed' if requested == 'confirmed' and prov['status'] == 'confirmed' and all(r.get('status') == 'confirmed' for r in inherited) else 'uncertain'
+            evidence_state, missing_refs = prov.get('evidence_state'), prov.get('missing_refs') or []
             notes.append('Checked the new evidence reference.')
         else:
-            source = self._best_source([row.get('source') for row in inherited])
-            status = ('confirmed' if requested == 'confirmed' and inherited_sources
-                      and all(row.get('status') == 'confirmed' for row in inherited) else 'uncertain')
+            source = self._best_source(r.get('source') for r in inherited)
+            status = 'confirmed' if requested == 'confirmed' and inherited_sources and all(r.get('status') == 'confirmed' for r in inherited) else 'uncertain'
             sources = inherited_sources
-            evidence_state = ('valid' if all(row.get('evidence_state') in (None, 'valid', 'none')
-                                             for row in inherited) else 'partial_stale')
-            missing_refs = sorted({ref for row in inherited for ref in (row.get('missing_refs') or [])})
+            evidence_state = 'valid' if all(r.get('evidence_state') in (None, 'valid', 'none') for r in inherited) else 'partial_stale'
+            missing_refs = sorted({ref for r in inherited for ref in (r.get('missing_refs') or [])})
             if inherited_sources:
                 notes.append(f'Carried {len(inherited_sources)} source reference(s) from the notes being organized.')
         if source != 'user':
-            error = self._automatic_write_error(work, text, source=source, previous=target)
-            if error:
+            if error := self._automatic_write_error(work, text, source=source, previous=target):
                 return {'error': error, 'code': 'blocked_sovereignty'}
-        item = {
-            'id': uuid.uuid4().hex[:12], 'text': text, 'status': status, 'source': source,
-            'sources': sources, 'authored_by': 'character', 'created_at': now(), 'updated_at': now(),
-        }
-        if evidence_state and evidence_state != 'none':
-            item['evidence_state'] = evidence_state
-        if missing_refs:
-            item['missing_refs'] = missing_refs
-            item['stale_ref'] = True
-        if any(row.get('stale_ref') for row in inherited):
-            item['stale_ref'] = True
+        item = self._make_rel_item(text, status, source, sources, evidence_state=evidence_state,
+                                   missing_refs=missing_refs, stale=any(r.get('stale_ref') for r in inherited))
         return {'item': item}, ' '.join(notes) or f'Replaced {target.get("id")}.'
 
     def _new_relationship_item(self, text, provenance, notes):
-        item = {
-            'id': uuid.uuid4().hex[:12], 'text': text, 'status': provenance['status'],
-            'source': provenance['source'], 'sources': provenance['sources'],
-            'authored_by': 'character', 'created_at': now(), 'updated_at': now(),
-        }
-        if provenance.get('missing_refs'):
-            item['missing_refs'] = provenance['missing_refs']
-            item['stale_ref'] = True
-        if provenance.get('evidence_state') not in (None, 'none'):
-            item['evidence_state'] = provenance['evidence_state']
         if provenance.get('status') == 'uncertain' and not provenance.get('sources'):
             notes.append('The new note is uncertain because no evidence was supplied.')
-        return item
+        return self._make_rel_item(text, provenance['status'], provenance['source'], provenance['sources'],
+                                   evidence_state=provenance.get('evidence_state'), missing_refs=provenance.get('missing_refs') or ())
 
     @staticmethod
     def _best_source(values):
-        best = 'character'
-        for value in values:
-            if SOURCE_RANK.get(value, 0) > SOURCE_RANK.get(best, 0):
-                best = value
-        return best
+        return max(values, key=lambda v: SOURCE_RANK.get(v, 0), default='character') or 'character'
 
-    def _plan_result(self, work, section, ops, before, after, limit, protected, allow_protected,
-                     notes=(), changes=()):
-        protected = list(dict.fromkeys(part for part in protected if part))
+    def _plan_result(self, work, section, ops, before, after, limit, protected, allow_protected, notes=(), changes=()):
+        protected = list(dict.fromkeys(p for p in protected if p))
         needs = bool(protected) and not allow_protected
         freed, change = _change_text(before, after)
-        summary = f'{len(ops)} change(s) to {section}; {change}'
-        lines = list(changes) if changes else [f'- {part[:140]}' for part in protected[:5]]
-        diff = '\n'.join(lines)
-        prompt = identity_text(
-            '{character_name} wants to change text {user_name} wrote in ', self.cfg) + section + ':'
         return {
-            'data': work, 'section': section, 'before_bytes': before, 'after_bytes': after,
-            'limit': limit, 'freed': freed, 'protected': protected, 'needs_approval': needs,
-            'allow_protected': allow_protected, 'summary': summary, 'diff': diff,
-            'approval_message': (
-                'Nothing changed. This would replace text written by ' + self._user_name()
-                + '. She has to approve it first.' if needs else ''),
-            'approval_prompt': prompt, 'notes': list(notes), 'ops_count': len(ops),
+            'data': work, 'section': section, 'before_bytes': before, 'after_bytes': after, 'limit': limit,
+            'freed': freed, 'protected': protected, 'needs_approval': needs, 'allow_protected': allow_protected,
+            'summary': f'{len(ops)} change(s) to {section}; {change}',
+            'diff': '\n'.join(changes if changes else [f'- {p[:140]}' for p in protected[:5]]),
+            'approval_message': (f'Nothing changed. This would replace text written by {self._user_name()}. She has to approve it first.' if needs else ''),
+            'approval_prompt': identity_text('{character_name} wants to change text {user_name} wrote in ', self.cfg) + section + ':',
+            'notes': list(notes), 'ops_count': len(ops),
         }
 
     def _edit_receipt(self, plan, allow_protected):
-        section = plan['section']
         _, change = _change_text(plan['before_bytes'], plan['after_bytes'])
         remaining = max(0, plan['limit'] - plan['after_bytes'])
         parts = [
             f"Saved {plan['ops_count']} change(s) in one save.",
-            f"{section}: {plan['before_bytes']} → {plan['after_bytes']} UTF-8 bytes ({change}); "
-            f"{remaining} of {plan['limit']} remain.",
+            f"{plan['section']}: {plan['before_bytes']} → {plan['after_bytes']} UTF-8 bytes ({change}); {remaining} of {plan['limit']} remain.",
+            *(('The user approved replacing her text.',) if allow_protected and plan['protected'] else ()),
+            *(note for note in plan['notes'] if note),
         ]
-        if allow_protected and plan['protected']:
-            parts.append('The user approved replacing her text.')
-        parts.extend(note for note in plan['notes'] if note)
         return ' '.join(parts), '成功', 'profile_edit'
 
     def _locate_section(self, section, entry_id, entries):
@@ -879,27 +716,21 @@ class ProfileMaintenance:
         if prefix != section or not 0 <= index < len(entries):
             return None, f'No current {section} paragraph with id {entry_id}. Nothing was changed.'
         if _sha(entries[index]['text']) != digest:
-            return None, (f'{section} changed where {entry_id} points. Nothing was changed; '
-                          'read profile_manifest again.')
+            return None, f'{section} changed where {entry_id} points. Nothing was changed; read profile_manifest again.'
         return index, ''
 
     def _budget_error(self, section, before, after, limit):
-        return (f'{section} is full: {before} of {limit} UTF-8 bytes used; this batch would reach '
-                f'{after}. Nothing was changed. Shorten or retire more entries in the same '
-                f'profile_edit call; profile_manifest lists their ids.')
+        return (f'{section} is full: {before} of {limit} UTF-8 bytes used; this batch would reach {after}. '
+                'Nothing was changed. Shorten or retire more entries in the same profile_edit call; profile_manifest lists their ids.')
 
     def _user_name(self):
-        from veil.core.agent_types import user_name
         return user_name(self.cfg)
-
-    # ---------------------------------------------------------------- legacy receipt
 
     def _capacity_receipt(self, data, section, result):
         used, limit = self._section_bytes(data, section), self.section_budgets[section]
-        left = max(0, limit - used)
-        tool = 'ongoing_update' if section == 'ongoing' else 'profile_manifest'
-        hint = (f' Only {left} UTF-8 bytes remain in {section}; use {tool} to see what can be '
-                f'shortened or retired before writing more.') if left <= TIGHT_REMAINING_BYTES else ''
+        left, tool = max(0, limit - used), 'ongoing_update' if section == 'ongoing' else 'profile_manifest'
+        hint = (f' Only {left} UTF-8 bytes remain in {section}; use {tool} to see what can be shortened or retired before writing more.'
+                if left <= TIGHT_REMAINING_BYTES else '')
         message = re.sub(rf' {section}(?: is now \d+ of \d+ bytes;|: \d+ of \d+ bytes used\.)', '', result[0])
         return (f'{message} {section}: {used} of {limit} UTF-8 bytes used.' + hint, *result[1:])
 
@@ -911,8 +742,8 @@ def cognition_budget_for(learned_status):
         return {'used_bytes': 0, 'max_bytes': int(learned_status.get('max_bytes') or 4000),
                 'by_section': dict.fromkeys(ALL_SECTIONS, 0)}
     return {
-        'used_bytes': sum(row['used_bytes'] for row in sections.values()),
-        'max_bytes': sum(row['max_bytes'] for row in sections.values()),
-        'by_section': {key: row['used_bytes'] for key, row in sections.items()},
+        'used_bytes': sum(r['used_bytes'] for r in sections.values()),
+        'max_bytes': sum(r['max_bytes'] for r in sections.values()),
+        'by_section': {k: r['used_bytes'] for k, r in sections.items()},
         'sections': sections,
     }

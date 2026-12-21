@@ -7,7 +7,7 @@ from bisect import bisect_left
 
 from veil import prompts
 from veil.brain.recent_experiences import heart_context, recent_experience_context
-from veil.brain.recall.recall_budget import protected_recent_tokens, reading_tools, without_recalled_notes
+from veil.brain.recall.recall_budget import protected_recent_tokens, reading_tools
 from veil.brain.relationship_base import build as build_relationship_base, message as relationship_message
 from veil.chat import delivery as chat_delivery
 from veil.chat.chat_search import project_search_history
@@ -456,35 +456,30 @@ class InitialRequest:
 
     def bind_recall_request(self, request_id):
         request_id = str(request_id or '')
-        if callable(bind := getattr(self.chat.memory, 'bind_recall_request', None)) and not self.skip_recall:
+        if callable(bind := getattr(self.memory, 'bind_recall_request', None)) and not self.skip_recall:
             bind(request_id)
         return request_id
 
     def __init__(self, chat, text, *, opening_turn, autonomy, memory_query):
-        self.chat, self.opening_turn = chat, opening_turn
+        self.memory, self.turn, self.opening_turn = chat.memory, chat.turn, opening_turn
         is_glance = bool(chat.bg and chat.bg.is_glance)
         self.role = 'glance' if is_glance else 'autonomy' if autonomy else 'peter'
         self.cfg = cfg = chat.model_router.primary_config(chat, self.role)
         self.current_text, self.skip_recall = str(text), is_glance
-        if chat.memory and chat.turn.regeneration_parent_message_id:
-            # Regenerating redoes a turn; what that turn was given counts as not shown yet.
-            chat.memory.release_recall(chat.turn.regeneration_release_refs)
-        chat.turn.regeneration_release_refs = []
         wake = autonomy and isinstance(memory_query, str)
         self.recall_mode = {'wake': True} if wake else {'rotate': bool(autonomy)}
         self.defer_recall = bool(chat.memory and not self.skip_recall and getattr(chat.memory, 'budgets_recall', None) is True)
         self.recall_context_kwargs = {'defer': True} if self.defer_recall else {}
-        self.recalled_memories = self._recall(memory_query if wake else text)
-        chat.turn.memory_refs, chat.turn.memory_kinds = [], {}
+        self.recalled_memories = self._recall(memory_query if wake else text, chat.history)
         self.observed_ratio = chat.budget.input_token_ratio(cfg)
         self.calibration = conservative_token_ratio(self.observed_ratio)
         self.image_tokens, self.limit = image_tokens_for_provider(cfg.provider), cfg.provider['max_input_tokens']
 
-    def _recall(self, query):
-        if not self.chat.memory or self.skip_recall:
+    def _recall(self, query, history):
+        if not self.memory or self.skip_recall:
             return []
-        return list(self.chat.memory.context(
-            query, include_opening=self.opening_turn, recent=self.chat.history[-8:],
+        return list(self.memory.context(
+            query, include_opening=self.opening_turn, recent=history[-8:],
             **self.recall_context_kwargs, **self.recall_mode))
 
     def _sync_capture(self, messages, insert_at=None):
@@ -503,10 +498,10 @@ class InitialRequest:
         if capture is not None:
             self.labels[id(capture)] = 'memory.relationship.capture'
 
-    def assemble(self, text, *, dropped=None, stable, changing, stamp, autonomy, extra_context,
+    def assemble(self, chat, text, *, dropped=None, stable, changing, stamp, autonomy, extra_context,
                  media, message_id, persist_user, reply_later_batch, user_events, transient_images, tool_rows,
                  system_event=False, event_time=None, tool_schema=None, capability_snapshot=None):
-        chat, cfg = self.chat, self.cfg
+        cfg = self.cfg
         # Prefix-cache order: stable blocks, then history, then per-request blocks before the user.
         self.labels = {}
 
@@ -561,8 +556,8 @@ class InitialRequest:
             ('extra', None if reply_later_batch else extra_context),
             ('screen_pop', screen_pop_history_context(tool_rows)))
         heart_prompt = prompts.text('memory.heart').strip()
-        chat.turn.heart_enabled = bool(heart_prompt and heart_prompt.lower() != 'off')
-        self._private_context(stamp, autonomy)
+        self.heart_enabled = bool(heart_prompt and heart_prompt.lower() != 'off')
+        self._private_context(chat, stamp, autonomy)
         for block in compacted_history_context(chat, groups=dropped):
             add(auxiliary, ('history.compacted', wrap_untrusted_tool_data(
                 'history_compaction', 'Historical data only; use search_chat_history for exact quotes.', block)))
@@ -578,7 +573,7 @@ class InitialRequest:
         if (cfg.tools or {}).get('enabled', True) and isinstance(problem := chat.mcp_services.problem_note(), str):
             add(required, ('mcp_problem', problem))
         self.time_ledger_base = changing
-        self.time_ledger = {'role': 'system', 'content': changing + ('\n\n' + heart_prompt if chat.turn.heart_enabled else '')}
+        self.time_ledger = {'role': 'system', 'content': changing + ('\n\n' + heart_prompt if self.heart_enabled else '')}
         add(required, ('memory.ongoing', (projection['ongoing'] if projection is not None else profile.dynamic_context())
                        if hasattr(profile, 'dynamic_context') else None),
             ('extra', extra_context if reply_later_batch else None), ('time_ledger', self.time_ledger))
@@ -613,21 +608,20 @@ class InitialRequest:
         return estimate_request_tokens(messages, self.tool_schema, self.calibration, image_tokens=self.image_tokens)
 
     def _fit_private_context(self, messages, over_limit):
-        chat, heart = self.chat, self.heart_message
+        heart = self.heart_message
         if heart in messages and self.thought_offer and self.heart_time and over_limit():
             # Preserve the feeling before optional ideas under budget pressure.
             heart['content'] = PRIVATE_HEART_PREFIX + ' ' + json.dumps(
-                {'time': self.heart_time, 'text': chat.turn.projected_heart}, ensure_ascii=False)
+                {'time': self.heart_time, 'text': self.projected_heart}, ensure_ascii=False)
             self.thought_offer = None
         if heart in messages and over_limit():
             messages.remove(heart)
-            self.heart_message = chat.turn.projected_heart = self.thought_offer = None
+            self.heart_message = self.projected_heart = self.thought_offer = None
             self.heart_projection = 'omitted_for_budget'
         if self.time_ledger['content'] != self.time_ledger_base and over_limit():
             self.time_ledger['content'] = self.time_ledger_base
 
-    def fit(self, *, autonomy, persist_user, tool_rows, reaction_notice=None):
-        chat = self.chat
+    def fit(self, chat, *, autonomy, persist_user, tool_rows, reaction_notice=None):
         self._fit_private_context(self.runtime_required, lambda: self.bound(required=True) > self.limit)
         # Drop whole relationship entries before touching the newest exchange.
         while self.relationship.get('items') and self.bound(required=True) > self.limit:
@@ -710,25 +704,24 @@ class InitialRequest:
         self.labels.setdefault(id(self.user), 'user')
         self.messages = self.payload()
 
-    def _private_context(self, stamp, autonomy):
+    def _private_context(self, chat, stamp, autonomy):
         """All entry points share a single dated, private model message."""
-        chat = self.chat
-        self.heart_message = self.heart_time = self.thought_offer = chat.thought_sources = chat.turn.projected_heart = None
-        chat.turn.heart_repeated, self.heart_projection = False, 'off'
-        if not chat.turn.heart_enabled:
+        self.heart_message = self.heart_time = self.thought_offer = self.thought_sources = self.projected_heart = None
+        self.heart_projection = 'off'
+        if not self.heart_enabled:
             return
         # A cleared note must not revive when the clear rolls out of the visible window.
         replies = private_note_replies(chat)
         note = heart_context(chat.store, chat.cfg, replies, getattr(chat, 'history_window', {}).get('cutoff'),
                              now_stamp=stamp, autonomous=autonomy)
-        chat.thought_sources = private_note_sources(chat, replies)
+        self.thought_sources = private_note_sources(chat, replies)
         channel = 'glance_shown_at' if (chat.bg and chat.bg.is_glance) else 'shown_at' if autonomy else 'chat_shown_at'
-        ideas = chat.thoughts.offer(channel, chat.thought_sources)
+        ideas = chat.thoughts.offer(channel, self.thought_sources)
         self.heart_projection = 'no_recent_note'
         if not (note or ideas):
             return
         if note:
-            self.heart_time, chat.turn.projected_heart = note['time'], note['text']
+            self.heart_time, self.projected_heart = note['time'], note['text']
         payload = {**(note or {}), **({'ideas': {k: v[1] for k, v in ideas.items()}} if ideas else {})}
         self.heart_projection = 'recent' if note else 'ideas'
         content = PRIVATE_HEART_PREFIX + ' ' + json.dumps(payload, ensure_ascii=False)
@@ -774,8 +767,7 @@ class InitialRequest:
     def dedup_experience(self, messages, *, insert_at=None):
         if not self.experience_entries:
             return
-        content = without_recalled_notes(self.experience_original['content'], self.experience_entries,
-                                         self.chat.memory._pending_recall)
+        content = self.memory.without_recalled_notes(self.experience_original['content'], self.experience_entries)
         previous = self.experience_message
         index = next((i for i, row in enumerate(messages) if row is previous), insert_at)
         if index is None:
@@ -787,7 +779,7 @@ class InitialRequest:
             messages.insert(index, replacement)
             self.labels[id(replacement)] = 'memory.experience'
 
-    def refit_plain_input(self, messages):
+    def refit_plain_input(self, messages, degrade_photo):
         # A supplement can arrive after the first fit (and even after a paid draft).
         history = [m for m in self.history if not is_private_heart(m)]
         auxiliary_ids = {id(x) for x in self.auxiliary_context} | {id(self.background_message)}
@@ -801,14 +793,13 @@ class InitialRequest:
         fit_initial_context(history, [], auxiliary, {}, None, None, self.calibration, self.image_tokens,
                             lambda: estimate_request_tokens(current(), calibration=self.calibration,
                                                             image_tokens=self.image_tokens) > self.limit,
-                            self.chat._degrade_oldest_history_photo)
+                            degrade_photo)
         messages[:] = current()
         self._fit_private_context(messages, lambda: estimate_request_tokens(
             messages, calibration=self.calibration, image_tokens=self.image_tokens) > self.limit)
         self.history, self.auxiliary_context = history, auxiliary
 
-    def refresh_input(self, sent_messages, item, processing_batch):
-        chat = self.chat
+    def refresh_input(self, chat, sent_messages, item, processing_batch):
         self.current_text += '\n' + str(item)
         new_rows = chat_delivery._incoming_rows(getattr(item, 'user_events', None) or [])
         new_ids = [mid for row in new_rows if (mid := row.get('message_id')) and mid not in self.mids]
@@ -830,7 +821,7 @@ class InitialRequest:
             sent_messages.insert(len(sent_messages) - 1, self.background_message)
         if chat.memory and not self.skip_recall:
             # Same request: replace the staged attempt, not receipts from earlier model steps.
-            self.recalled_memories = self._recall(self.current_text)
+            self.recalled_memories = self._recall(self.current_text, chat.history)
             if self.defer_recall:
                 # Reserve the unfiltered recent block: a previously-covered note may return.
                 reserved = [m for m in sent_messages if m is not self.experience_message]
@@ -840,10 +831,10 @@ class InitialRequest:
                     reserved, self.tool_schema, self.calibration, image_tokens=self.image_tokens))
                 self.recalled_memories = chat.memory.finish_recall(
                     space=space, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
-                    calibration=self.calibration, request_id=chat.turn.recall_request_id,
+                    calibration=self.calibration, request_id=self.turn.recall_request_id,
                     read_tools=self.read_tools)
                 self.dedup_experience(sent_messages, insert_at=len(sent_messages) - 1)
-            self.bind_recall_request(chat.turn.recall_request_id)
+            self.bind_recall_request(self.turn.recall_request_id)
             self.labels.update({id(m): 'memory.recalled' for m in self.recalled_memories})
             sent_messages[-1:-1] = self.recalled_memories
 

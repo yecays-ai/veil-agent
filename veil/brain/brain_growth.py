@@ -6,16 +6,8 @@ from contextlib import contextmanager, nullcontext, closing
 from datetime import datetime, timedelta
 
 from veil.brain.storage.brain_events import event_columns
-from veil.brain.storage.brain_read import connect_readonly, record_wall_time
-
-
-def _json_load(text, default):
-    value = text
-    try:
-        result = json.loads(value) if isinstance(value, str) else value
-    except (ValueError, TypeError):
-        return default
-    return default if result is None else result
+from veil.brain.storage.brain_read import connect_readonly
+from veil.brain.storage.primitives import json_load as _json_load, record_wall_time
 
 
 def _columns(db, table):

@@ -54,6 +54,7 @@ class TurnState:
     heart_enabled: bool = False
     heart_repeated: bool = False
     projected_heart: Any = None
+    thought_sources: Any = None
     heart_note: Any = None
     heart_note_time: Any = None
     delivered_heart: Any = None
@@ -91,6 +92,28 @@ class TurnState:
         labelled = {k: self.memory_kinds[k] for k in refs if isinstance(self.memory_kinds.get(k), str)}
         return {'memory_refs': refs, **({'memory_ref_kinds': labelled} if labelled else {})}
 
+    def record_memory_receipt(self, request_id, received):
+        """Accept a recall receipt only for this turn's request_id and snapshot copies of its collections."""
+        if not request_id or (self.recall_request_id and request_id != self.recall_request_id):
+            return False
+        if not isinstance(received, dict):
+            return False
+        self.memory_refs = list(received)
+        self.memory_kinds = dict(received)
+        return True
+
+    def record_stop_reason(self, request_id, reason):
+        if request_id and self.recall_request_id and request_id != self.recall_request_id:
+            return False
+        self.tool_stop_reason = str(reason or '')
+        return True
+
+    def record_heart_note(self, note, stamp, *, request_id=None):
+        if request_id and self.recall_request_id and request_id != self.recall_request_id:
+            return False
+        self.heart_note, self.heart_note_time = note, stamp
+        return True
+
     def resolve_outcome(self, reply, *, message_ids=(), stopped=False, require_delivery=False):
         """Single source of truth for terminal turn state across ordinary chat and reply_later."""
         delivered = bool(self.sent_messages or self.interaction_reply_ids.intersection(message_ids)
@@ -106,6 +129,8 @@ class BackgroundContext:
     """Explicit delivery, yield, approval and budget policy for one background turn."""
     run_id: Any = None
     on_message: Any = None
+    output: Any = None
+    approval: Any = None
     message_lock: Any = None
     composing_active: Any = None
     should_yield: Any = None
@@ -116,6 +141,24 @@ class BackgroundContext:
     @property
     def is_glance(self):
         return self.glance_steps is not None
+
+
+def turn_output(chat, autonomy=None):
+    """Resolve the active turn's routine output sink without ever mutating foreground chat.output."""
+    is_bg = chat.turn.autonomy if autonomy is None else bool(autonomy)
+    bg = getattr(chat, 'bg', None)
+    if is_bg and bg is not None and bg.output is not None:
+        return bg.output
+    return chat.output
+
+
+def turn_approval(chat, autonomy=None):
+    """Resolve the active turn's approval policy without ever mutating foreground chat.approval."""
+    is_bg = chat.turn.autonomy if autonomy is None else bool(autonomy)
+    bg = getattr(chat, 'bg', None)
+    if is_bg and bg is not None and bg.approval is not None:
+        return bg.approval
+    return chat.approval
 
 
 @contextmanager
@@ -134,31 +177,30 @@ def saving():
 
 
 @contextmanager
-def background_turn(chat, run_id, *, hub=None, should_yield=None,
-                    approval=None, on_message=None, glance_steps=None, run_budget=None):
-    """Bind the delivery policy for one background turn; keep queued bubbles after exit."""
-    prev_bg, prev_out, prev_app = chat.bg, chat.output, chat.approval
+def background_turn(chat, run_id, *, background_state=None, message_lock=None,
+                    composing_active=None, should_yield=None, approval=None,
+                    on_message=None, output=None, glance_steps=None, run_budget=None):
+    """Bind per-turn background policy without mutating foreground chat.output or chat.approval."""
+    prev_bg = chat.bg
+    muted = (lambda *_: None) if output is None and approval is not None else output
     bg = BackgroundContext(
-        run_id=run_id, on_message=chat.output if on_message is None else on_message,
-        message_lock=hub.cond if hub is not None else getattr(prev_bg, 'message_lock', None),
-        composing_active=hub.is_user_composing if hub is not None else getattr(prev_bg, 'composing_active', None),
-        should_yield=should_yield if (hub is not None or should_yield is not None) else getattr(prev_bg, 'should_yield', None),
-        glance_steps=glance_steps, run_budget=run_budget,
+        run_id=run_id,
+        on_message=chat.output if on_message is None else on_message,
+        output=muted if muted is not None else getattr(prev_bg, 'output', None),
+        approval=approval if approval is not None else getattr(prev_bg, 'approval', None),
+        message_lock=message_lock if message_lock is not None else getattr(prev_bg, 'message_lock', None),
+        composing_active=composing_active if composing_active is not None else getattr(prev_bg, 'composing_active', None),
+        should_yield=should_yield if should_yield is not None else getattr(prev_bg, 'should_yield', None),
+        glance_steps=glance_steps,
+        run_budget=run_budget,
     )
     chat.bg = bg
-    if approval is not None:
-        chat.output, chat.approval = (lambda *_: None), approval
+    scope = background_state.scope() if background_state is not None else nullcontext()
     try:
-        if hub is not None:
-            with hub.cond:
-                hub.autonomy_busy = True
-        yield bg
+        with scope:
+            yield bg
     finally:
-        chat.bg, chat.output, chat.approval = prev_bg, prev_out, prev_app
-        if hub is not None:
-            with hub.cond:
-                hub.autonomy_busy = False
-                hub.autonomy_interrupted.clear()
+        chat.bg = prev_bg
 
 
 def record_processing(chat, batch_id, state, *, message_ids=None, request_id=None,
@@ -184,19 +226,17 @@ def publish_message_receipt(chat, kind, message_id):
         sink(ChatOutput('', message_id=message_id, receipt=kind))
 
 
-def memory_ref_fields(chat):
-    if (turn := getattr(chat, 'turn', None)) is not None:
+def memory_ref_fields(chat_or_turn):
+    turn = chat_or_turn if isinstance(chat_or_turn, TurnState) else getattr(chat_or_turn, 'turn', None)
+    if isinstance(turn, TurnState):
         return turn.memory_ref_fields()
-    refs = list(getattr(chat, 'turn_memory_refs', []) or [])
-    kinds = getattr(chat, 'turn_memory_kinds', {}) or {}
-    labelled = {k: kinds[k] for k in refs if isinstance(kinds.get(k), str)}
-    return {'memory_refs': refs, **({'memory_ref_kinds': labelled} if labelled else {})}
+    return {'memory_refs': []}
 
 
 def manage_thought(chat, arguments):
-    if chat.thought_sources is None:
-        chat.thought_sources = chat_interactions.private_note_sources(chat)
-    return chat.thoughts.invoke(arguments, sources=chat.thought_sources)
+    if chat.turn.thought_sources is None:
+        chat.turn.thought_sources = chat_interactions.private_note_sources(chat)
+    return chat.thoughts.invoke(arguments, sources=chat.turn.thought_sources)
 
 
 def separate_heart(chat, text):
@@ -347,7 +387,7 @@ def note_context_read_failure(chat, label, exc):
         failures.pop(label, None)
     elif failures.get(label) != str(exc):
         failures[label] = str(exc)
-        chat.output(ChatOutput(f'{label}读不出来，这一轮先不带这部分信息：{exc}', is_error=True))
+        turn_output(chat)(ChatOutput(f'{label}读不出来，这一轮先不带这部分信息：{exc}', is_error=True))
     return ''
 
 
@@ -369,8 +409,8 @@ def flush_autonomy_messages(chat):
         try:
             _save_prepared_message(chat, event, output, track=False)
         except (OSError, UserError):
-            chat.output(ChatOutput('一条自主消息未能确认送达，请在聊天记录里核对。',
-                                   request_id=event['request_id'], is_error=True))
+            turn_output(chat)(ChatOutput('一条自主消息未能确认送达，请在聊天记录里核对。',
+                                         request_id=event['request_id'], is_error=True))
 
 
 def _incoming_rows(rows):
@@ -447,7 +487,7 @@ def _commit_private_note(chat, request_id, autonomy, message_ids):
     except (OSError, UserError) as exc:
         if autonomy or not chat.turn.reply_row_saved:
             raise RequestFailed('Private note could not be saved.') from exc
-        chat.output(ChatOutput('这次心笺未能保存，聊天回复已保留。', is_error=True))
+        turn_output(chat, autonomy)(ChatOutput('这次心笺未能保存，聊天回复已保留。', is_error=True))
 
 
 def _publish_send_reply(chat, reply, request_id, autonomy, opening_turn, processing_batch, message_ids):

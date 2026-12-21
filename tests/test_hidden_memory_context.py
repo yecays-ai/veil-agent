@@ -81,8 +81,8 @@ class LegacyHiddenContextTests(unittest.TestCase):
         self.assertNotIn('FICTIONAL_LEGACY_HIDDEN_MARKER', self.context())
         self.assertFalse(self.memory.refresh_visibility('legacy'))
         self.assertTrue(self.memory.is_hidden('legacy'))
-        self.assertNotIn('legacy', {row['id'] for row in self.memory.brain_authority.opening_rows()})
         with BrainRead(self.memory.brain_authority.db_path) as reader:
+            self.assertNotIn('legacy', {row['id'] for row in reader.opening_rows()})
             self.assertTrue(reader.memory('legacy')['delete_pending'])
             self.assertTrue(next(r for r in reader.panel_entries() if r['memory_id'] == 'legacy')['delete_pending'])
 

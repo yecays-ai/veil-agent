@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 
 from test_native_memory import fixture_event_append
 from veil.brain.event_memory import EventMemory
-from veil.brain.memory_sidecar import Sidecar
+from veil.brain.storage.brain_authority import Sidecar
 from test_p6_s2_review_fixes import BrainMemoryFixture
 from test_p6_s2_write_and_recovery import RecoveryHistoryFixture
 

@@ -50,7 +50,7 @@ class DreamLibraryReviewTest(TestCase):
                 }, ensure=False, commit=False)
 
     def test_dream_scoped_read_matches_all_cards_and_reverse_links(self):
-        from veil.brain.memory_sidecar import Sidecar
+        from veil.brain.storage.brain_authority import Sidecar
         a, b, c = [self.hold('A fictional stage ' + k) for k in 'abc']
         Sidecar(self.store, self.cfg.id, self.memory.budget.clock).link(b, a)
         full = {m['id']: m for m in read_dream_memories(self.db)}

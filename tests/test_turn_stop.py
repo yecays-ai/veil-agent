@@ -203,11 +203,12 @@ class TurnStopTests(unittest.TestCase):
                   media_root=self.store.root / 'test' / 'media')
         self.assertFalse(hub.stop_turn())
         hub.chat = Chat(self.cfg, self.store, self.budget, Mock(), output=[].append)
-        hub.busy, hub.autonomy_busy = True, True
+        hub.busy = True
+        hub.background_state.begin()
         self.assertTrue(hub.stop_turn())
         self.assertTrue(hub.autonomy_interrupted.is_set())
         self.assertFalse(hub.chat.user_stop.is_set())
-        hub.autonomy_busy = False
+        hub.background_state.end()
         self.assertTrue(hub.stop_turn())
         self.assertTrue(hub.chat.user_stop.is_set())
         hub.busy = False

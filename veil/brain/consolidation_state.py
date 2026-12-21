@@ -1,84 +1,61 @@
-import hashlib
-from datetime import timedelta
 """Dream reply parsing, persistent state and redacted run log serialization."""
 import json
-from datetime import datetime, timezone
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from veil.brain.storage.primitives import (
+    aware_record_time as _parse_dt, load_json_dict, sha256_hex,
+)
 
 DEFAULTS = {
     # Default off for gray-scale rollout per PR #455 AB-E1 decision table.
-    'enabled': False,
-    'interval_hours': 24,
-    'max_runs_per_day': 2,
-    'daily_budget_cny': 1.0,
-    'timeout_seconds': 25,
-    'max_new_memories': 10,
-    'max_anchor_memories': 6,
-    'max_autonomy_items': 6,
-    'min_new_items': 2,
+    'enabled': False, 'interval_hours': 24, 'max_runs_per_day': 2, 'daily_budget_cny': 1.0,
+    'timeout_seconds': 25, 'max_new_memories': 10, 'max_anchor_memories': 6,
+    'max_autonomy_items': 6, 'min_new_items': 2,
 }
-
-_BOOL_KEYS = ('enabled',)
 _INT_RANGES = {
-    'interval_hours': (1, 168),
-    'max_runs_per_day': (1, 12),
-    'timeout_seconds': (5, 120),
-    'max_new_memories': (2, 24),
-    'max_anchor_memories': (0, 16),
-    'max_autonomy_items': (0, 16),
-    'min_new_items': (1, 10),
+    'interval_hours': (1, 168), 'max_runs_per_day': (1, 12), 'timeout_seconds': (5, 120),
+    'max_new_memories': (2, 24), 'max_anchor_memories': (0, 16),
+    'max_autonomy_items': (0, 16), 'min_new_items': (1, 10),
 }
-_FLOAT_RANGES = {
-    'daily_budget_cny': (0.0, 5.0),
-}
+_FLOAT_RANGES = {'daily_budget_cny': (0.0, 5.0)}
+DREAM_WINDOW = timedelta(hours=8)
+MAX_COMMIT_ATTEMPTS = 3
+POLICY_VERSION = 's6-3.v1'
+MAX_RESPONSE_CHARS = 32_000
+MAX_COGNITION_UPDATES = 4
+_CODE_FENCE = '```'
+_VALID_SECTIONS = frozenset({'relationship', 'growth', 'facts'})
 
 
 def _validate_value(key, value):
-    if key in _BOOL_KEYS:
+    if key == 'enabled':
         return value if type(value) is bool else None
     if key in _INT_RANGES:
-        if type(value) is bool or not isinstance(value, int):
-            return None
         low, high = _INT_RANGES[key]
-        return value if low <= value <= high else None
-    if key in _FLOAT_RANGES:
-        if type(value) is bool:
-            return None
+        return value if type(value) is int and low <= value <= high else None
+    if key in _FLOAT_RANGES and type(value) is not bool:
         try:
             dec = Decimal(str(value).strip())
         except (InvalidOperation, ValueError, AttributeError):
             return None
-        if not dec.is_finite():
-            return None
         low, high = _FLOAT_RANGES[key]
-        if dec < Decimal(str(low)) or dec > Decimal(str(high)):
-            return None
-        return float(dec)
+        return float(dec) if dec.is_finite() and Decimal(str(low)) <= dec <= Decimal(str(high)) else None
     return None
+
+
+def _stored_settings(raw):
+    return {k: v for k in DEFAULTS if k in raw and (v := _validate_value(k, raw[k])) is not None}
 
 
 def settings_from(overrides):
     return {**DEFAULTS, **_stored_settings(overrides or {})}
 
 
-def _load_json_dict(path):
-    try:
-        raw = json.loads(Path(path).read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return {}
-    return raw if isinstance(raw, dict) else {}
-
-
-def _stored_settings(raw):
-    return {key: value for key in DEFAULTS if key in raw
-            and (value := _validate_value(key, raw[key])) is not None}
-
-
 def settings_snapshot(store, role):
     root = getattr(store, 'root', None)
-    raw = _load_json_dict(Path(root) / role / 'cognitive-consolidation.json') if root and role else {}
+    raw = load_json_dict(Path(root) / role / 'cognitive-consolidation.json', {}) if root and role else {}
     rev = raw.get('_revision')
     return _stored_settings(raw), rev if type(rev) is int and rev >= 1 else 1
 
@@ -108,8 +85,20 @@ def update_settings(store, role, values, expected_revision):
             'updated': updates, 'rejected': rejected, 'persistence_path': path}, current.get('daily_budget_cny', DEFAULTS['daily_budget_cny'])
 
 
+def _empty_state():
+    return {
+        'version': 1, 'processed_memories': {}, 'processed_autonomy': {}, 'processed_batches': {},
+        'in_flight': None, 'pending_commit': None, 'last_run_at': '', 'last_success_at': '',
+        'last_run_id': '', 'last_status': 'never', 'last_reason': '', 'day': '', 'runs_today': 0,
+        'consecutive_failures': 0, 'cooldown_until': '', 'budget_backoff_streak': 0,
+        'budget_exhausted_snapshot': None, 'experience_candidates': [],
+        'totals': dict.fromkeys(('runs', 'completed', 'skipped', 'failed', 'budget_exhausted',
+                                 'cognition_written', 'cognition_revised', 'cognition_blocked'), 0),
+    }
+
+
 def load_state(path):
-    raw = _load_json_dict(path)
+    raw = load_json_dict(path, {})
     state = _empty_state()
     for key, default in state.items():
         value = raw.get(key)
@@ -121,27 +110,13 @@ def load_state(path):
 
 
 def count_dispatch(state, day):
-    count = int(state['runs_today'] or 0) if state['day'] == day else 0
-    state.update(day=day, runs_today=count + 1)
+    state.update(day=day, runs_today=(int(state['runs_today'] or 0) if state['day'] == day else 0) + 1)
 
 
 def record_failure(state, streak, stamp, *, backoff=True):
     state[streak] = int(state.get(streak) or 0) + 1
     if backoff and (now := _parse_dt(stamp)) is not None:
-        minutes = 15 * 2 ** min(state[streak] - 1, 3)
-        state['cooldown_until'] = (now + timedelta(minutes=minutes)).isoformat(timespec='seconds')
-
-
-DREAM_WINDOW = timedelta(hours=8)
-MAX_COMMIT_ATTEMPTS = 3
-POLICY_VERSION = 's6-3.v1'
-
-
-
-MAX_RESPONSE_CHARS = 32_000
-MAX_COGNITION_UPDATES = 4
-_CODE_FENCE = chr(96) * 3
-_VALID_SECTIONS = frozenset({'relationship', 'growth', 'facts'})
+        state['cooldown_until'] = (now + timedelta(minutes=15 * 2 ** min(state[streak] - 1, 3))).isoformat(timespec='seconds')
 
 
 def _unique_object(pairs):
@@ -165,26 +140,20 @@ def _parse_updates(raw_updates):
         refs = row.get('evidence_refs')
         if (section not in _VALID_SECTIONS
                 or (section in ('facts', 'growth') and kind != 'rewrite')
-                or (section == 'relationship' and kind not in ('new', 'revision')) or not body or not reason):
-            continue
-        if not isinstance(refs, list) or not all(isinstance(ref, str) and ref.strip() for ref in refs):
+                or (section == 'relationship' and kind not in ('new', 'revision')) or not body or not reason
+                or not isinstance(refs, list) or not all(isinstance(r, str) and r.strip() for r in refs)):
             continue
         claim_status = str(row.get('claim_status') or 'uncertain').strip()
-        if claim_status not in ('evidence_backed', 'uncertain'):
-            claim_status = 'uncertain'
-        replace_id = str(row.get('replace_id') or '').strip()
         raw_retire = row.get('retire_ids') or []
-        retire_ids = ([str(ref).strip() for ref in raw_retire[:8] if isinstance(ref, str) and ref.strip()]
-                      if isinstance(raw_retire, list) else [])
         updates.append({
-            'kind': kind,
-            'section': section,
+            'kind': kind, 'section': section,
             'text': body if kind == 'rewrite' else body[:600],
-            'replace_id': replace_id if kind == 'revision' else '',
-            'retire_ids': retire_ids if kind == 'revision' else [],
+            'replace_id': str(row.get('replace_id') or '').strip() if kind == 'revision' else '',
+            'retire_ids': ([str(r).strip() for r in raw_retire[:8] if isinstance(r, str) and r.strip()]
+                           if kind == 'revision' and isinstance(raw_retire, list) else []),
             'reason': reason[:400],
-            'evidence_refs': [ref.strip() for ref in refs[:12]],
-            'claim_status': claim_status,
+            'evidence_refs': [r.strip() for r in refs[:12]],
+            'claim_status': claim_status if claim_status in ('evidence_backed', 'uncertain') else 'uncertain',
         })
     return updates
 
@@ -195,38 +164,35 @@ def parse_consolidation_output(raw_text):
         raise ValueError('invalid_response_size')
     text = raw_text.strip()
     if text.startswith(_CODE_FENCE) and text.endswith(_CODE_FENCE):
-        newline = text.find('\n')
-        inner = text[newline + 1:-3].strip() if newline != -1 else ''
-        if inner:
-            text = inner
+        _, sep, rest = text.partition('\n')
+        if sep and rest[:-3].strip():
+            text = rest[:-3].strip()
     parsed = json.loads(text, object_pairs_hook=_unique_object)
     if not isinstance(parsed, dict):
         raise ValueError('response_not_object')
     allowed = {'cognition_updates', 'type'} if parsed.get('type') == 'json_object' else {'cognition_updates'}
-    if set(parsed.keys()) - {'importance_proposals', 'experience_candidates', 'event_moves', 'event_closures', 'event_revisions'} != allowed:
+    if set(parsed) - {'importance_proposals', 'experience_candidates', 'event_moves', 'event_closures', 'event_revisions'} != allowed:
         raise ValueError('unexpected_or_missing_top_keys')
-
     raw_updates = parsed.get('cognition_updates', [])
     if not isinstance(raw_updates, list):
         raise ValueError('invalid_cognition_updates')
-    updates = _parse_updates(raw_updates)
 
-    # Phase 4 M3 (Dream): optional, and an empty or missing list is the normal "left it as it was".
-    moves, closures, revisions = [], [], []
-    for key, out, fields in (('event_moves', moves, ('memory_ref', 'to_event_ref')),
-                             ('event_revisions', revisions, ('memory_ref',)),
-                             ('event_closures', closures, ('event_ref',))):
+    result = {'cognition_updates': _parse_updates(raw_updates)}
+    for key, fields in (('event_moves', ('memory_ref', 'to_event_ref')),
+                        ('event_revisions', ('memory_ref',)),
+                        ('event_closures', ('event_ref',))):
         rows = parsed.get(key, [])
         if not isinstance(rows, list):
             raise ValueError('invalid_' + key)
+        out = []
         for row in rows:
             if not isinstance(row, dict):
                 continue
             values = {name: str(row.get(name) or '').strip() for name in fields}
             reason = str(row.get('reason') or '').strip()
-            if not reason or any(not value for value in values.values()):
+            if not reason or any(not v for v in values.values()):
                 continue
-            if key in ('event_moves', 'event_revisions') and isinstance(row.get('story'), str):
+            if key != 'event_closures' and isinstance(row.get('story'), str):
                 values['story'] = row['story'].strip()
             if key == 'event_closures':
                 ref, quote = row.get('evidence_ref'), row.get('evidence_quote')
@@ -234,20 +200,12 @@ def parse_consolidation_output(raw_text):
                     continue
                 values.update(evidence_ref=ref, evidence_quote=quote)
             out.append({**values, 'reason': reason[:300]})
-
-    return {
-        'cognition_updates': updates,
-        'event_moves': moves,
-        'event_revisions': revisions,
-        'event_closures': closures,
-    }
+        result[key] = out
+    return result
 
 
 def build_run_record(*, run_id, started_at, finished_at, trigger, status, reason,
-                     batch_key='', inputs=None, results=None, cost_cny=0.0,
-                     original_cost_cny=None, resumed_from_pending_commit=None,
-                     prompt_tokens=None, completion_tokens=None,
-                     cached_tokens=None, cache_status=None, duration_ms=None):
+                     batch_key='', inputs=None, results=None, cost_cny=0.0, **optional):
     rec = {
         'run_id': run_id, 'started_at': started_at, 'finished_at': finished_at,
         'trigger': trigger, 'status': status, 'reason': reason,
@@ -255,129 +213,54 @@ def build_run_record(*, run_id, started_at, finished_at, trigger, status, reason
         'inputs': inputs if inputs is not None else {},
         'results': results if results is not None else {}, 'cost_cny': cost_cny,
     }
-    if original_cost_cny is not None:
-        rec['original_cost_cny'] = original_cost_cny
-    if resumed_from_pending_commit is not None:
-        rec['resumed_from_pending_commit'] = resumed_from_pending_commit
-    for key, val in (('prompt_tokens', prompt_tokens), ('completion_tokens', completion_tokens),
-                     ('cached_tokens', cached_tokens), ('cache_status', cache_status),
-                     ('duration_ms', duration_ms)):
-        if val is not None:
-            rec[key] = val
+    for key in ('original_cost_cny', 'resumed_from_pending_commit', 'prompt_tokens',
+                'completion_tokens', 'cached_tokens', 'cache_status', 'duration_ms'):
+        if optional.get(key) is not None:
+            rec[key] = optional[key]
     return rec
 
 
 def inputs_summary_for(batch):
-    audit_stats = batch.get('autonomy_audit_stats') or {}
+    audit = batch.get('autonomy_audit_stats') or {}
     return {
         'new_memory_ids': [m['id'] for m in batch['new_memories']],
         'anchor_memory_ids': [m['id'] for m in batch['anchor_memories']],
         'autonomy_ids': [a['id'] for a in batch['autonomy_items']],
         'trimmed_new_count': int(batch.get('trimmed_new_count') or 0),
         'trimmed_auto_count': int(batch.get('trimmed_auto_count') or 0),
-        'excluded_autonomy_unclean': int(audit_stats.get('excluded_unclean') or 0),
-        'excluded_autonomy_unaudited': int(audit_stats.get('excluded_unaudited') or 0),
+        'excluded_autonomy_unclean': int(audit.get('excluded_unclean') or 0),
+        'excluded_autonomy_unaudited': int(audit.get('excluded_unaudited') or 0),
         'existing_relationship_count': len(batch['existing_cognition']['relationship_items']),
-    }
-
-
-def _parse_dt(value):
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    text = str(value).strip()
-    if not text:
-        return None
-    if text.endswith('Z'):
-        text = text[:-1] + '+00:00'
-    for candidate in (text, text[:19], text[:10]):
-        try:
-            dt = datetime.fromisoformat(candidate)
-            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-        except ValueError:
-            continue
-    return None
-
-
-def _empty_state():
-    return {
-        'version': 1,
-        'processed_memories': {},
-        'processed_autonomy': {},
-        'processed_batches': {},
-        'in_flight': None,
-        'pending_commit': None,
-        'last_run_at': '',
-        'last_success_at': '',
-        'last_run_id': '',
-        'last_status': 'never',
-        'last_reason': '',
-        'day': '',
-        'runs_today': 0,
-        'consecutive_failures': 0,
-        'cooldown_until': '',
-        'budget_backoff_streak': 0,
-        'budget_exhausted_snapshot': None,
-        'totals': {
-            'runs': 0,
-            'completed': 0,
-            'skipped': 0,
-            'failed': 0,
-            'budget_exhausted': 0,
-            'cognition_written': 0,
-            'cognition_revised': 0,
-            'cognition_blocked': 0,
-        },
-        'experience_candidates': [],
     }
 
 
 def _redact_run_for_log(record):
     """Strip personal cognitive prose from append-only operational run logs."""
     res = record.get('results') if isinstance(record.get('results'), dict) else {}
-    redacted_res = {}
-    if res:
-        redacted_res = {
-            'reverify': dict(res.get('reverify') or {}),
-            'rejected_ungrounded': int(res.get('rejected_ungrounded') or 0),
-            'skipped_duplicates': int(res.get('skipped_duplicates') or 0),
-            'cognition_updates': [
-                {
-                    'kind': u.get('kind', ''),
-                    'section': u.get('section', ''),
-                    'item_id': u.get('item_id', ''),
-                    'evidence_refs': list(u.get('evidence_refs') or []),
-                    'requested_status': u.get('requested_status', ''),
-                    'governance_outcome': u.get('governance_outcome', ''),
-                    'effective_status': u.get('effective_status', ''),
-                }
-                for u in (res.get('cognition_updates') or []) if isinstance(u, dict)
-            ],
-            'event_revisions': [dict(item) for item in (res.get('event_revisions') or []) if isinstance(item, dict)],
-            'event_moves': [dict(item) for item in (res.get('event_moves') or []) if isinstance(item, dict)],
-            'event_closures': [dict(item) for item in (res.get('event_closures') or []) if isinstance(item, dict)],
-        }
-    return {
-        'run_id': record.get('run_id', ''),
-        'started_at': record.get('started_at', ''),
-        'finished_at': record.get('finished_at', ''),
-        'trigger': record.get('trigger', ''),
-        'status': record.get('status', ''),
-        'reason': record.get('reason', ''),
-        'batch_key': record.get('batch_key', ''),
-        'policy_version': record.get('policy_version', POLICY_VERSION),
-        'inputs': dict(record.get('inputs') or {}),
-        'results': redacted_res,
-        'cost_cny': record.get('cost_cny', 0.0),
-        'prompt_tokens': record.get('prompt_tokens'),
-        'completion_tokens': record.get('completion_tokens'),
-        'cached_tokens': record.get('cached_tokens'),
-        'cache_status': record.get('cache_status'),
-        'duration_ms': record.get('duration_ms'),
+    redacted_res = {} if not res else {
+        'reverify': dict(res.get('reverify') or {}),
+        'rejected_ungrounded': int(res.get('rejected_ungrounded') or 0),
+        'skipped_duplicates': int(res.get('skipped_duplicates') or 0),
+        'cognition_updates': [
+            {k: (list(u.get(k) or []) if k == 'evidence_refs' else u.get(k, ''))
+             for k in ('kind', 'section', 'item_id', 'evidence_refs', 'requested_status',
+                       'governance_outcome', 'effective_status')}
+            for u in (res.get('cognition_updates') or []) if isinstance(u, dict)
+        ],
+        **{k: [dict(i) for i in (res.get(k) or []) if isinstance(i, dict)]
+           for k in ('event_revisions', 'event_moves', 'event_closures')},
     }
+    out = {k: record.get(k, '') for k in ('run_id', 'started_at', 'finished_at', 'trigger',
+                                          'status', 'reason', 'batch_key')}
+    out.update(
+        policy_version=record.get('policy_version', POLICY_VERSION),
+        inputs=dict(record.get('inputs') or {}), results=redacted_res,
+        cost_cny=record.get('cost_cny', 0.0),
+        **{k: record.get(k) for k in ('prompt_tokens', 'completion_tokens', 'cached_tokens',
+                                      'cache_status', 'duration_ms')},
+    )
+    return out
 
 
 def _sha(payload):
-    encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(',', ':'))
-    return hashlib.sha256(encoded.encode('ascii')).hexdigest()
+    return sha256_hex(json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode('ascii'))

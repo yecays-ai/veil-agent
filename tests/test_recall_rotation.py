@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from veil.brain.memory_agent import Memory
-from veil.brain.memory_sidecar import Sidecar
+from veil.brain.storage.brain_authority import Sidecar
 from veil.brain.recall.recall_rotation import (Cooldown, directory_line, experience_chain,
                              rotate, settings)
 from veil.core.veil_agent import Budget, Character, Store
@@ -268,7 +268,7 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
     def test_experience_candidates_use_one_snapshot_and_skip_a_locked_candidate(self):
         from unittest.mock import patch
         from veil.brain.storage import brain_read
-        from veil.brain.memory_sidecar import Sidecar
+        from veil.brain.storage.brain_authority import Sidecar
 
         memory = self.story(recall={'association_enabled': False})
         Sidecar(memory.store, memory.cfg.id, memory.budget.clock).set_locked('story_b', True)
