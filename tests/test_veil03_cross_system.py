@@ -83,7 +83,7 @@ class VeilThreeTicketCrossSystemTests(unittest.TestCase):
         files = tools_agent.FilesystemTools(self.root, cfg, self.store)
         native = NativeMemoryTools(mem)
         opts = file_tool_options(files, native, store=self.store)
-        chat = Chat(cfg, self.store, budget, model, mem, **opts)
+        chat = Chat(cfg, self.store, budget, model, mem, output=Mock(), **opts)
         self.addCleanup(chat.mcp_services.close)
         return cfg, budget, mem, native, opts['tools'], chat
 
@@ -151,7 +151,7 @@ class VeilThreeTicketCrossSystemTests(unittest.TestCase):
         target_file.write_text('initial draft\n', encoding='utf-8')
         native_a = NativeMemoryTools(mem_a)
         opts_a = file_tool_options(files_a, native_a, store=self.store)
-        chat_a = Chat(cfg_a, self.store, budget_a, model_a, mem_a, approval=lambda *_: 'y', **opts_a)
+        chat_a = Chat(cfg_a, self.store, budget_a, model_a, mem_a, output=Mock(), approval=lambda *_: 'y', **opts_a)
         self.addCleanup(chat_a.mcp_services.close)
         reply = chat_a.send('Please find our harbor evening memory and update summary.txt')
         self.assertTrue(calls['saw_secret'], 'Model must receive locked memory via real recall context')
@@ -294,7 +294,7 @@ chat.send('Write target.txt now')
             tool_out = next(m['content'] for m in reversed(messages) if m.get('role') == 'tool')
             return SimpleNamespace(content=f'Guard replied: {tool_out}', tool_calls=[]), 100, 20, 0
 
-        chat2 = Chat(cfg, restarted_store, budget2, model_after_restart, mem2, approval=lambda *_: 'y', **opts2)
+        chat2 = Chat(cfg, restarted_store, budget2, model_after_restart, mem2, output=Mock(), approval=lambda *_: 'y', **opts2)
         self.addCleanup(chat2.mcp_services.close)
         reply2 = chat2.send('Did you finish writing target.txt?')
         self.assertIn('do not replay', reply2.lower())
@@ -320,7 +320,7 @@ chat.send('Write target.txt now')
             (counter_file.open('a', encoding='utf-8').write('WROTE\n') if name == 'write_file' else None),
             orig_invoke3(name, args, approval, **kw),
         )[1]
-        chat3 = Chat(cfg, restarted_store2, Budget(restarted_store2), model_after_restart, mem3, approval=lambda *_: 'y', **opts3)
+        chat3 = Chat(cfg, restarted_store2, Budget(restarted_store2), model_after_restart, mem3, output=Mock(), approval=lambda *_: 'y', **opts3)
         self.addCleanup(chat3.mcp_services.close)
         reply3 = chat3.send('Check again')
         self.assertIn('do not replay', reply3.lower())
@@ -380,7 +380,7 @@ chat.send('Write target.txt now')
                         return _tool_msg('tc-ctrl', 'write_file', args), 80, 20, 0
                     return SimpleNamespace(content='Done control.', tool_calls=[]), 80, 20, 0
 
-                chat1 = Chat(cfg, store, Budget(store), model, approval=lambda *_: 'y', **opts)
+                chat1 = Chat(cfg, store, Budget(store), model, output=Mock(), approval=lambda *_: 'y', **opts)
                 self.addCleanup(chat1.mcp_services.close)
                 chat1.send('Retry ctrl.txt now')
                 self.assertEqual(len(writes), expected_writes)
