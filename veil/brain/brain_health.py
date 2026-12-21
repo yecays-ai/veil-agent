@@ -24,9 +24,9 @@ from veil.brain.health_checks import (
 )
 from veil.brain.storage.brain_read import (
     RAW_MARKDOWN_SQL, connect_readonly as _ro_connect,
-    continuation_targets, record_wall_time as _parse_dt,
+    continuation_targets,
 )
-from veil.brain.storage.primitives import load_json_dict as _read_json_dict
+from veil.brain.storage.primitives import load_json_dict as _read_json_dict, record_wall_time as _parse_dt
 from veil.core.facts import reportable_cache_tokens
 from veil.paths import atomic_write_bytes
 from veil.system.diagnostic_report import _parse_time, read_observations

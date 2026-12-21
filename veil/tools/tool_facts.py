@@ -13,8 +13,6 @@ from veil.tools.host_files import host_file_operation
 from veil.tools.tool_access import POLLING_TOOLS, SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has_side_effect
 
 DEFAULT_RESULT_BYTES = 8192
-_CONFIRMED_EFFECTS = {'成功', '已核实执行'}
-_UNCERTAIN_EFFECTS = {'结果未确认', '部分完成'}
 
 # Only deterministic read-only tools are compacted when a repeat returns the exact same result.
 # Every call still executes, so a changed file/window/page is never hidden behind a stale cache.
@@ -432,7 +430,7 @@ def record_tool_activity(store, character, request_id, name, path, state, *, can
     if detail:
         row['detail'] = _clip_result(safe_tool_activity_detail(detail, limit=None), result_limit)
     row.update(metadata)
-    if not autonomous and call_id and row.get('side_effect') is True and state in ('出错', '部分完成', *UNCONFIRMED_STATES):
+    if not autonomous and call_id and row.get('side_effect') is True and state in ('部分完成', *UNCONFIRMED_STATES):
         row['foreground_unknown'] = True
     row['fact_status'] = structured_fact_status(
         state,

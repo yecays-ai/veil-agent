@@ -1,5 +1,4 @@
 """Read-only checks of Brain records, links, events and retrieval integrity."""
-import json
 import sqlite3
 import time
 from collections import Counter

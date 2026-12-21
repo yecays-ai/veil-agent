@@ -20,11 +20,9 @@ import unittest
 from unittest.mock import Mock
 
 from veil.brain import brain_p4_api
-from veil.brain.event_memory import EventMemory
 from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
-from veil.brain.profile_maintenance import ProfileMaintenance
 from veil.brain.recall import brain_retrieval
 from veil.brain.storage import brain_read, brain_writer, veil_brain
 from veil.brain.storage.brain_authority import Sidecar

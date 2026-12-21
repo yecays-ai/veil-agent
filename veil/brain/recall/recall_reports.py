@@ -110,7 +110,7 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
 def _load_recall_indexes(data_root, role_id, *, request_id=''):
     from veil.system.request_snapshots import for_request, recent
     role_dir = Path(data_root) / role_id
-    latest = (for_request(data_root, role_id, request_id)['steps'][-1:] if for_request(data_root, role_id, request_id) else []) if request_id else recent(data_root, role_id, limit=1000, raw=True)
+    latest = (for_request(data_root, role_id, request_id) or {}).get('steps', [])[-1:] if request_id else recent(data_root, role_id, limit=1000, raw=True)
     dedup_map = {str(r['request_id']): r for r in reversed(latest)}
 
     def ledger(path, *, cost=False):

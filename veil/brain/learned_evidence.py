@@ -6,7 +6,7 @@ import time
 
 from veil.brain.storage.brain_events import STAGE_EVIDENCE
 from veil.brain.storage.brain_read import connect_readonly
-from veil.brain.storage.primitives import SOURCE_REF, lexical_tokens as _lexical_tokens, norm_text as _norm_text
+from veil.brain.storage.primitives import SOURCE_REF, norm_text as _norm_text
 from veil.core.agent_types import identity_text
 
 SECTIONS = ('facts', 'growth')

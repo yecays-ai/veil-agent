@@ -261,7 +261,8 @@ class BrainIndex:
         scores, taken = self._vector_scores(query_vector, rows, embedding_model, diag), set(excluded)
         ranked = sorted(((s, k) for k, s in scores.items() if k not in taken), reverse=True)
         keys = [k for _, k in ranked[:min(limit, 30)]] if limit > 0 else []
-        content = self._winner_content([r for r in rows if r[0] in set(keys)]) if keys else {}
+        winners = set(keys)
+        content = self._winner_content([r for r in rows if r[0] in winners]) if winners else {}
         if len(content) != len(keys) and _retry:
             self.refresh(force=True)
             return self.vector_candidates(query_vector, model=model, limit=limit, excluded=taken, diagnostics=diag, _retry=False)

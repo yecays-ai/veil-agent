@@ -17,7 +17,7 @@ from veil.brain.storage.brain_events import STAGE_EVIDENCE, event_columns, read_
 from veil.brain.storage.primitives import (
     ACTIVE_BUCKETS, LOOKUP_TYPES, SOURCE_REF, aware_record_time, created_key,
     current_event_sql, json_load as _json, memory_edit_revision, parse_frontmatter,
-    public_memory_visible, recall_visible, record_time, record_wall_time, sha256_hex,
+    public_memory_visible, recall_visible, sha256_hex,
 )
 
 RAW_MARKDOWN_SQL = "CASE WHEN typeof(raw_markdown)='blob' THEN CAST(raw_markdown AS TEXT) || body ELSE raw_markdown END"

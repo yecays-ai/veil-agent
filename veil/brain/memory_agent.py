@@ -253,7 +253,7 @@ class Memory:
 
     def context_visible(self, candidates, *, failure_stage=None):
         visible = self._visible_memory_ids((k for k, _ in candidates), failure_stage=failure_stage)
-        return [(k, body) for k, body in candidates if k in visible]
+        return self.visible([(k, body) for k, body in candidates if k in visible])
 
     @staticmethod
     def _visibility_reason(row):
@@ -614,8 +614,10 @@ class Memory:
 
     def release_recall(self, keys):
         with self.mutex:
-            changed = any(self.rotation.forget(k) or True for k in (keys or ()) if k in self.rotation.last)
-        if changed:
+            remembered = self.rotation.last.keys() & (keys or ())
+            for key in remembered:
+                self.rotation.forget(key)
+        if remembered:
             self._save_rotation()
 
     def _record_lifecycle(self, **fields):

@@ -1,5 +1,4 @@
 """Static architecture and standalone-import gates for the VEIL memory system (VEIL-03)."""
-import ast
 import pathlib
 import subprocess
 import sys

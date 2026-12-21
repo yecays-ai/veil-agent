@@ -472,7 +472,8 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
         _record_internal_failure(chat, canonical_name, error_id, exc, getattr(call.function, 'arguments', None))
     text, ledger = tool_failures.finalize(result, state, activity_detail)
     structured = getattr(result, 'fix', None) is not None or getattr(result, 'received', None) is not None
-    return _ToolExecution(text, state, summary, activity_detail, failure_detail or (ledger if structured else None))
+    return _ToolExecution(text, state, summary, activity_detail, failure_detail or (ledger if structured else None),
+                          outcome_unknown=failure_detail is not None)
 
 
 def _record_internal_failure(chat, tool, error_id, exc, arguments):

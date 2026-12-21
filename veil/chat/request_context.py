@@ -518,6 +518,10 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
     if system_event:
         chat.model_router.turn.system_notice_boundary = request.system_notice_boundary
     history = [dict(message) for message in chat.history]
+    history_events = dict(zip(map(id, history), events))
+    request.labels.update({mid: 'private_print_history' if row.get('private_original') else 'history'
+                           for mid, row in history_events.items()})
+    search_evidence = project_search_history(history, events, tool_rows[-400:], wrap_untrusted_tool_data) if history else {}
     if autonomy or not persist_user:
         project_open_read_receipts(chat, history, events)
     if interaction_note := project_open_interaction_states(chat, events, reaction_notice=reaction_notice):
@@ -529,7 +533,8 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
         return any(chat.model_router.alternatives(chat, request.role, messages, tool_schema, wider_than=request.limit))
 
     try:
-        request.fit(history, events, tool_rows=tool_rows[-400:], degrade_photo=chat._degrade_oldest_history_photo,
+        request.fit(history, events, history_events, search_evidence=search_evidence,
+                    degrade_photo=chat._degrade_oldest_history_photo,
                     wider_route=wider_route, trim_noted=chat.trim_noted)
     except TooLong:
         if not autonomy and persist_user and request.mids:
@@ -685,7 +690,7 @@ class InitialRequest:
         if self.time_ledger['content'] != self.time_ledger_base and over_limit():
             self.time_ledger['content'] = self.time_ledger_base
 
-    def fit(self, history, model_events, *, tool_rows, degrade_photo, wider_route, trim_noted):
+    def fit(self, history, model_events, history_events, *, search_evidence, degrade_photo, wider_route, trim_noted):
         self._fit_private_context(self.runtime_required, lambda: self.bound(required=True) > self.limit)
         # Drop whole relationship entries before touching the newest exchange.
         while self.relationship.get('items') and self.bound(required=True) > self.limit:
@@ -700,13 +705,6 @@ class InitialRequest:
                 self.relationship_base_message = None
         history_count = len(history)
         self.history = history
-        history_events = {id(m): (model_events[i] if i < len(model_events) else {}) for i, m in enumerate(self.history)}
-        self.labels.update({mid: 'private_print_history' if row.get('private_original') else 'history'
-                            for mid, row in history_events.items()})
-        # Keep ordinary chat stable; read receipts still attach in wake and replay.
-        search_evidence = project_search_history(
-            self.history, model_events, tool_rows,
-            wrap_untrusted_tool_data) if self.history else {}
         # Split the available input between history, memory and optional context.
         history_allowance = auxiliary_allowance = self.memory_space = None
         if self.defer_recall and self.memory:

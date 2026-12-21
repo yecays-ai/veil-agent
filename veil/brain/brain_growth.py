@@ -1,6 +1,5 @@
 """Read-only Brain history from a consistent SQLite snapshot."""
 import difflib
-import json
 from collections import Counter, defaultdict
 from contextlib import contextmanager, nullcontext, closing
 from datetime import datetime, timedelta

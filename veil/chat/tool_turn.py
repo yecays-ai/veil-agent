@@ -654,7 +654,8 @@ class ToolTurn:
                 if record_inv:
                     self._record_checkpoint(call.function.name, args, '结果未知', summary, note, replay_se, cp_name, call_id)
                 raise
-        if self.autonomy and side_effect and execution.state == '出错' and cp_name not in WINDOWS_WRITES | {'hold', 'trace'}:
+        if side_effect and execution.state == '出错' and (execution.outcome_unknown or (
+                self.autonomy and cp_name not in WINDOWS_WRITES | {'hold', 'trace'})):
             execution = replace(execution, state='结果未确认')
         if record_inv and (not replay_block or refused):
             self._record_checkpoint(call.function.name, args, execution.state, execution.summary, execution.result, replay_se, cp_name, call_id)

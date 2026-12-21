@@ -581,8 +581,9 @@ class NativeMemoryTools:
         hits = self.memory.search(query.strip(), limit=3 + SEARCH_SPARE_HITS,
                                   date_from=args['date_from'].strip() if start else '',
                                   date_to=args['date_to'].strip() if end else '', rows=True)
-        found = self.memory.context_visible([(h['id'], h) for h in hits])[:3]
-        self.memory.mark_surfaced([k for k, _ in found])
+        visible = self.memory.context_visible([(h['id'], '') for h in hits])[:3]
+        found = [(key, text) for key, _ in visible if (text := self.memory.content_for(key)) is not None]
+        self.memory.mark_surfaced([key for key, _ in found])
         try:
             event_ids = self.events.event_map(k for k, _ in found) if self.events else {}
         except (OSError, SQLiteError, UserError) as exc:
@@ -592,12 +593,8 @@ class NativeMemoryTools:
         for key, body in found:
             title = self.memory.title_for(key) or '标题未登记'
             timeline = f' | memory_timeline event_id: {event_ids[key]}' if key in event_ids else ''
-            if (exact := self.memory.content_for(key)) is not None:
-                self._cache_search_result(key, exact)
-                display, suffix = exact, ''
-            else:
-                display, suffix = f"{body['title']}\n{body['body']}".strip(), ' | exact local text unavailable; cannot update'
-            rendered.append((f'[Memory ID: {key} | Title: {title}{timeline}{suffix}]', display))
+            self._cache_search_result(key, body)
+            rendered.append((f'[Memory ID: {key} | Title: {title}{timeline}]', body))
         separator = '\n---\n'
         result = separator.join(f'{h}\n{d}' for h, d in rendered) if rendered else 'No relevant memories were found.'
         if rendered and len(result.encode('utf-8')) > self.max_result_bytes:

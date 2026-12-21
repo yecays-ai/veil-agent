@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import base64
-from decimal import Decimal
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +9,6 @@ import tempfile
 import unittest
 
 from tests.test_wake_control import write_wake_character
-from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
 from veil.chat.chat_search import search_tool_history
 from veil.core.agent_types import now
 from veil.core.budget import Budget
@@ -22,9 +20,9 @@ from veil.integrations.qq_social import Social
 from veil.system.diagnostics import recent_issues
 from veil.tools.subagents import Subagents, _build_subagent_tools
 from veil.tools.tool_access import ToolDirectory
-from veil.tools.tool_activity import mcp_tool_fact_metadata, recent_tool_facts_context, tool_activity_metadata
+from veil.tools.tool_activity import recent_tool_facts_context, tool_activity_metadata
 from veil.tools.tool_facts import (
-    action_replay_guard, classify_tool_fact_row, record_tool_activity, replay_receipt,
+    classify_tool_fact_row, record_tool_activity, replay_receipt,
     tool_fact_rows, verify_autonomous_action,
 )
 
@@ -338,13 +336,13 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
 
         # 1. Unconfirmed foreground side-effect error with DIFFERENT wording (no "执行结果未知" substring!)
         row_zh = record_tool_activity(
-            self.store, 'role_d', 'req-1', 'write_file', 'lab/out.txt', '出错',
+            self.store, 'role_d', 'req-1', 'write_file', 'lab/out.txt', '结果未知',
             canonical_name='write_file', call_id='c-unconf-1',
             detail='无法确认执行结果，连接提前断开',
             stamp=now(), metadata={'side_effect': True, 'arguments_hash': args_hash},
         )
         row_en = record_tool_activity(
-            self.store, 'role_d', 'req-2', 'write_file', 'lab/out.txt', '出错',
+            self.store, 'role_d', 'req-2', 'write_file', 'lab/out.txt', '结果未确认',
             canonical_name='write_file', call_id='c-unconf-2',
             detail='transport dropped abruptly (truncated)',
             stamp=now(), metadata={'side_effect': True, 'arguments_hash': args_hash},
@@ -371,6 +369,13 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
             stamp=now(), metadata={'side_effect': False},
         )
         self.assertEqual(classify_tool_fact_row(row_explicit_fail), ('[confirmed]', 'failed'))
+        known_write_failure = record_tool_activity(
+            self.store, 'role_d', 'req-3b', 'write_file', 'lab/out.txt', '出错',
+            canonical_name='write_file', call_id='c-fail-2', detail='Permission denied',
+            stamp=now(), metadata={'side_effect': True, 'arguments_hash': args_hash},
+        )
+        self.assertEqual(classify_tool_fact_row(known_write_failure), ('[confirmed]', 'failed'))
+        self.assertIsNone(replay_receipt([(known_write_failure, False)], ('write_file',), args_hash, recovering=True))
 
         # 3. Confirmation-required MCP result with REORDERED JSON keys and truncated detail
         reordered_payload = json.dumps({

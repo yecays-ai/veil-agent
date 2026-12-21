@@ -119,7 +119,7 @@ def _decide_group(stage, title, candidates, evidence, model):
     if not isinstance(parsed, dict) or 'event_id' not in parsed:
         return None
     chosen = parsed.get('event_id')
-    if chosen is not None and chosen not in {it['event_id'] for it in candidates}:
+    if chosen is not None and chosen not in [it['event_id'] for it in candidates]:
         return None
     try:
         confidence = max(0.0, min(1.0, float(parsed.get('confidence'))))
