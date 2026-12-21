@@ -580,8 +580,13 @@ class ModelRouter:
                                         output_budget_divisor=share)
         if tokens < 1:
             raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
-        # Tight thinking wakes must leave room for actual text or complete tool arguments.
-        if thinking_wake and (tokens <= 4096 or getattr(self.turn, 'autonomy_no_thinking', False)):
+        # A scalar effort is a different wire protocol, not an invitation to send
+        # the relay's native thinking toggle. Keep its output cap without changing it.
+        options = cfg.provider.get('_request_options', {})
+        effort_selected = ('reasoning_effort' in options
+                           or 'reasoning_effort' in options.get('extra_body', {}))
+        if thinking_wake and not effort_selected and (
+                tokens <= 4096 or getattr(self.turn, 'autonomy_no_thinking', False)):
             self.turn.autonomy_no_thinking = True  # Do not re-enable thinking within the tool exchange.
             cfg = replace(cfg, provider={**cfg.provider, 'thinking': 'disabled'})
         return replace(cfg, max_output_tokens=tokens)
