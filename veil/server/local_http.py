@@ -38,13 +38,9 @@ def _get_desktop_icons_manager(hub):
     if hasattr(hub, 'desktop_icons_manager') and hub.desktop_icons_manager:
         return hub.desktop_icons_manager
     if hub.chat:
-        tools = getattr(hub.chat, 'tools', None)
-        if tools:
-            mgr = getattr(getattr(tools, 'windows_interaction_tools', None), 'desktop_icons_manager', None)
-            if not mgr and hasattr(tools, 'files'):
-                mgr = getattr(getattr(tools.files, 'windows_interaction_tools', None), 'desktop_icons_manager', None)
-            if mgr:
-                return mgr
+        mgr = getattr(hub.chat.windows_interaction, 'desktop_icons_manager', None)
+        if mgr:
+            return mgr
     from veil.windows.desktop_icons import DesktopIconsManager, FakeDesktopIconsBackend, Win32DesktopIconsBackend
     from veil.system.ledger_recovery import Store
     backend = Win32DesktopIconsBackend() if os.name == 'nt' else FakeDesktopIconsBackend()
@@ -836,9 +832,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
 
     def _windows_apps_path(self):
         chat = self.hub.chat
-        tools = getattr(chat, 'tools', None) if chat else None
-        files = getattr(tools, 'files', None) or tools
-        interaction = getattr(files, 'windows_interaction_tools', None)
+        interaction = chat.windows_interaction if chat else None
         return getattr(interaction, 'approved_apps_path', None), interaction
 
     def _windows_apps_view(self, path, interaction):

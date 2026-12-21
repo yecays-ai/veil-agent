@@ -4,7 +4,7 @@ from veil.chat.interactions import build_self_description, memory_mode
 
 
 def pending_deletion_context(chat):
-    native = getattr(chat.tools, 'native', None)
+    native = chat.memory_tools
     notes = native.process_pending_deletions(chat.approval, should_stop=chat.user_stop.is_set) if native is not None else []
     if not isinstance(notes, list) or not notes:
         return None

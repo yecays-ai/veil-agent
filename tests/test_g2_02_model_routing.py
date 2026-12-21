@@ -1,3 +1,4 @@
+from tests.file_tool_fixture import file_tool_options
 from veil.chat.delivery import BackgroundContext
 """G2-02 end-to-end tests: real make_model + OpenAI SDK + isolated fake providers (zero network/paid API)."""
 from veil.chat import tool_schemas as chat_tools
@@ -194,6 +195,9 @@ class FakeTools:
         self.invocations = []
         self.next_state = '成功'
 
+    def begin_request(self, autonomy=False):
+        pass
+
     def preview_summary(self, name, args):
         return str(args.get('path') or name)
 
@@ -238,7 +242,7 @@ class G202ModelRoutingTests(unittest.TestCase):
     def _advance(self, seconds):
         self.now_dt += timedelta(seconds=seconds)
 
-    def _make_chat(self, harness, *, authorized=('builtin:backup',), daily=Decimal('10'), tools=None, plain=False, data_dir='data'):
+    def _make_chat(self, harness, *, authorized=('builtin:backup',), daily=Decimal('10'), tools=None, plain=False, real_files=False, data_dir='data'):
         cfg = load_character(self.root, 'test')
         if authorized is not None:
             cfg.models.save({'authorized_models': list(authorized)})
@@ -247,23 +251,23 @@ class G202ModelRoutingTests(unittest.TestCase):
         budget.bind_model_settings(cfg.models)
         if daily != Decimal('10'):
             cfg.models.save({'limits': {'daily_cny': str(daily), 'monthly_cny': '300'}})
+        options = {'tools': None if plain else tools or FakeTools()}
+        if real_files:
+            from veil.tools.tools_agent import FilesystemTools
+            options = file_tool_options(FilesystemTools(self.root, cfg, store))
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             clients, model = make_model(self.root, cfg)
-            self.addCleanup(clients.close)
-            chat = Chat(cfg, store, budget, model, tools=None if plain else tools or FakeTools(), output=lambda *_: None)
-            chat.model_router.clock = self._clock
+        self.addCleanup(clients.close)
+        chat = Chat(cfg, store, budget, model, output=lambda *_: None, **options)
+        chat.model_router.clock = self._clock
         return cfg, store, budget, chat, clients
 
     def test_automatic_steps_deliver_after_forty_real_tool_calls(self):
         import tomllib
-        from veil.tools.tools_agent import FilesystemTools
-
         role_path = Path(__file__).resolve().parents[1] / 'characters' / 'peter' / 'character.toml'
         with role_path.open('rb') as f:
             defaults = tomllib.load(f)['tools']
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.replace('max_steps = 6', f"max_steps = {defaults['max_steps']}"),
-                          encoding='utf-8')
+        self._write_character(CHARACTER_TOML.replace('max_steps = 6', f"max_steps = {defaults['max_steps']}"))
 
         def reply(request):
             current = len(harness.calls)
@@ -274,19 +278,14 @@ class G202ModelRoutingTests(unittest.TestCase):
             return _fixture_reply('fake-primary', 'Finished.')
 
         harness = FakeProviderHarness({'fake-primary': reply})
-        cfg, store, _, chat, _ = self._make_chat(harness, authorized=[])
-        files = FilesystemTools(self.root, cfg, store)
-        chat.tools = files
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Prepare all 42 parts.'), 'Finished.')
+        _, _, _, chat, _ = self._make_chat(harness, authorized=[], real_files=True)
+        files = chat.files
+        self.assertEqual(chat.send('Prepare all 42 parts.'), 'Finished.')
         self.assertEqual(len(harness.calls), 43)
         self.assertEqual((files.workspace / 'part-42.txt').read_text(encoding='utf-8'), 'done')
 
     def test_automatic_steps_pause_a_repeated_read_without_another_request(self):
-        from veil.tools.tools_agent import FilesystemTools
-
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.replace('max_steps = 6', 'max_steps = 0'), encoding='utf-8')
+        self._write_character(CHARACTER_TOML.replace('max_steps = 6', 'max_steps = 0'))
 
         def reply(_request):
             current = len(harness.calls)
@@ -297,22 +296,15 @@ class G202ModelRoutingTests(unittest.TestCase):
             ]))
 
         harness = FakeProviderHarness({'fake-primary': reply})
-        cfg, store, budget, chat, _ = self._make_chat(harness, authorized=[])
-        files = FilesystemTools(self.root, cfg, store)
-        chat.tools = files
-        files.workspace.mkdir(parents=True, exist_ok=True)
+        _, _, budget, chat, _ = self._make_chat(harness, authorized=[], real_files=True)
+        files = chat.files
         (files.workspace / 'unchanged.txt').write_text('No changes.', encoding='utf-8')
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertIn('已暂停', chat.send('Find out what changed.'))
+        self.assertIn('已暂停', chat.send('Find out what changed.'))
         self.assertEqual(len(harness.calls), 7)
         self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_failed_command_loop_pauses_without_publishing_the_existing_bubble_twice(self):
-        from veil.tools.tools_agent import FilesystemTools
-
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.replace('max_steps = 6', 'max_steps = 0\nhost_execution = true'),
-                          encoding='utf-8')
+        self._write_character(CHARACTER_TOML.replace('max_steps = 6', 'max_steps = 0\nhost_execution = true'))
         bubble = 'I started checking the files.'
 
         def reply(request):
@@ -329,10 +321,8 @@ class G202ModelRoutingTests(unittest.TestCase):
             return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=calls))
 
         harness = FakeProviderHarness({'fake-primary': reply})
-        cfg, store, budget, chat, _ = self._make_chat(harness, authorized=[])
-        chat.tools = FilesystemTools(self.root, cfg, store)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Check my files.'), bubble)
+        _, store, budget, chat, _ = self._make_chat(harness, authorized=[], real_files=True)
+        self.assertEqual(chat.send('Check my files.'), bubble)
         self.assertTrue(chat.turn.tool_stop_reason)
         self.assertEqual(len(harness.calls), 8)
         self.assertEqual(sum(row.get('role') == 'assistant' and row.get('content') == bubble
@@ -352,8 +342,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         harness = FakeProviderHarness({'deepseek-flash': primary})
         _, _, budget, chat, _ = self._make_chat(harness, authorized=[])
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Check what can be done.', autonomy=True), 'No files changed.')
+        self.assertEqual(chat.send('Check what can be done.', autonomy=True), 'No files changed.')
         self.assertEqual(len(harness.calls), 2)
         self.assertTrue(harness.calls[0]['tools'])
         self.assertFalse(chat.turn.tool_stop_reason)
@@ -379,8 +368,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         cfg, _, _, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
         cfg.models.data['output_limits']['tools'] = 4096
         cfg.autonomy['max_tool_steps'] = 2
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Write the note.', autonomy=True), 'Saved the notes.')
+        self.assertEqual(chat.send('Write the note.', autonomy=True), 'Saved the notes.')
         self.assertEqual(tools.invocations, [
             ('write_file', {'path': f'note-{step}.txt', 'content': 'done'}) for step in (1, 2)])
         self.assertEqual(len(harness.calls), 3)
@@ -400,9 +388,8 @@ class G202ModelRoutingTests(unittest.TestCase):
             'fake-backup': lambda _: self.fail('A short receipt must not try the backup provider.'),
         })
         _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            with self.assertRaises(RequestFailed):
-                chat.send('Check what can be done.', autonomy=True)
+        with self.assertRaises(RequestFailed):
+            chat.send('Check what can be done.', autonomy=True)
         self.assertEqual([call['model'] for call in harness.calls], ['deepseek-flash', 'deepseek-flash'])
         self.assertEqual(len([row for row in store.read('costs.jsonl') if row['type'] == 'dispatch']), 2)
 
@@ -420,15 +407,13 @@ class G202ModelRoutingTests(unittest.TestCase):
         harness = FakeProviderHarness({'deepseek-flash': primary})
         _, _, _, chat, _ = self._make_chat(harness, authorized=[])
         chat.bg = BackgroundContext(glance_steps=4)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            chat.send('Take a look.', autonomy=True)
+        chat.send('Take a look.', autonomy=True)
         self.assertEqual(len(harness.calls), 1)
 
     def test_automatic_output_uses_selected_model_on_failover_and_tool_closing_step(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.replace('max_steps = 6', 'max_steps = 2')
+        self._write_character(CHARACTER_TOML.replace('max_steps = 6', 'max_steps = 2')
                           .replace('[providers.primary]\n', '[providers.primary]\nmax_output_tokens = 9000\n')
-                          .replace('[providers.backup]\n', '[providers.backup]\nmax_output_tokens = 120000\n'), encoding='utf-8')
+                          .replace('[providers.backup]\n', '[providers.backup]\nmax_output_tokens = 120000\n'))
 
         def backup(request):
             if request['tools']:
@@ -445,8 +430,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         })
         tools = FakeTools()
         _, store, budget, chat, _ = self._make_chat(harness, tools=tools)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Write the note.'), 'Saved after switching.')
+        self.assertEqual(chat.send('Write the note.'), 'Saved after switching.')
         self.assertEqual([(c['model'], c['max_tokens'], bool(c['tools'])) for c in harness.calls], [
             ('fake-primary', 9000, True), ('fake-backup', 120000, True), ('fake-backup', 120000, False),
         ])
@@ -459,15 +443,13 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_automatic_output_shrinks_to_amount_left_before_dispatch(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.replace('[providers.primary]\n',
-                                                 '[providers.primary]\nmax_output_tokens = 9000\n'), encoding='utf-8')
+        self._write_character(CHARACTER_TOML.replace('[providers.primary]\n',
+                                                 '[providers.primary]\nmax_output_tokens = 9000\n'))
         harness = FakeProviderHarness({
             'fake-primary': lambda _: _fixture_reply('fake-primary', 'Done.'),
         })
         _, store, budget, chat, _ = self._make_chat(harness, daily=Decimal('0.03'), authorized=[])
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Hello.'), 'Done.')
+        self.assertEqual(chat.send('Hello.'), 'Done.')
         self.assertGreater(harness.calls[0]['max_tokens'], 128)
         self.assertLess(harness.calls[0]['max_tokens'], 9000)
         costs = store.read('costs.jsonl')
@@ -477,10 +459,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_plain_chat_supplement_refits_output_after_first_attempt_settles(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.replace('[providers.primary]\n',
-                                                 '[providers.primary]\nmax_output_tokens = 9000\n').split('[tools]')[0],
-                          encoding='utf-8')
+        self._write_character(CHARACTER_TOML.replace('[providers.primary]\n',
+                                                 '[providers.primary]\nmax_output_tokens = 9000\n').split('[tools]')[0])
 
         def primary(request):
             if len(harness.calls) == 1:
@@ -495,7 +475,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         hub = Hub('Test', ActivityState(store.root / 'test/state.json'), media_root=store.root / 'test/media')
         hub.chat = chat
         chat.claim_steer = hub.claim_steer
-        with patch.object(hub, '_wait_for_complete_expression'), patch('openai.OpenAI', side_effect=harness.openai_factory):
+        with patch.object(hub, '_wait_for_complete_expression'):
             self.assertEqual(chat.send('Hello.', message_id='first'), 'Updated reply.')
         first, second = harness.calls
         self.assertFalse(first['tools'] or second['tools'])
@@ -507,15 +487,14 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_autonomous_output_honors_wake_amount_without_using_the_old_tool_ceiling(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.replace('[providers.primary]\n',
-                                                 '[providers.primary]\nmax_output_tokens = 16000\n'), encoding='utf-8')
+        self._write_character(CHARACTER_TOML.replace('[providers.primary]\n',
+                                                 '[providers.primary]\nmax_output_tokens = 16000\n'))
         harness = FakeProviderHarness({
             'fake-primary': lambda _: _fixture_reply('fake-primary', 'No new work.'),
         })
         cfg, store, budget, chat, _ = self._make_chat(harness, authorized=[])
         chat.bg = BackgroundContext(run_id='fixture-wake', run_budget=Decimal('0.04'))
-        with budget.autonomous(cfg.id, daily=Decimal('0.10')), patch('openai.OpenAI', side_effect=harness.openai_factory):
+        with budget.autonomous(cfg.id, daily=Decimal('0.10')):
             self.assertEqual(chat.send('Continue the wake.', autonomy=True), 'No new work.')
         self.assertGreater(harness.calls[0]['max_tokens'], 128)
         self.assertLess(harness.calls[0]['max_tokens'], 16000)
@@ -531,9 +510,8 @@ class G202ModelRoutingTests(unittest.TestCase):
                 "functionDeclaration mcp__nowhere__open_door intent schema didn't specify the schema type field")}})
         harness = FakeProviderHarness({'fake-primary': rejected})
         _, store, _, chat, _ = self._make_chat(harness, authorized=[])
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            with self.assertRaisesRegex(RequestFailed, '工具的参数定义'):
-                chat.send('Use a tool')
+        with self.assertRaisesRegex(RequestFailed, '工具的参数定义'):
+            chat.send('Use a tool')
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary'])
         self.assertEqual(len(store.read('test/provider-errors.jsonl')), 1)
 
@@ -554,8 +532,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             return result
 
         with patch.object(tools, 'invoke', side_effect=use_backup_after_tool):
-            with patch('openai.OpenAI', side_effect=harness.openai_factory):
-                self.assertEqual(chat.send('Write a note.'), 'Done.')
+            self.assertEqual(chat.send('Write a note.'), 'Done.')
         first, second = harness.calls
         self.assertEqual((first['model'], second['model']), ('fake-primary', 'fake-backup'))
         self.assertTrue(any(m.get('tool_call_id') == 'first' for m in second['messages']))
@@ -577,8 +554,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         harness = FakeProviderHarness({name: lambda _: next(replies) for name in ('fake-primary', 'fake-backup')})
         cfg, _, _, chat, _ = self._make_chat(harness)
         cfg.models.save({'builtin_overrides': {'backup': {'reasoning_field': 'reasoning'}}})
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Write both notes.'), 'Done.')
+        self.assertEqual(chat.send('Write both notes.'), 'Done.')
         self.assertEqual([m['model'] for m in harness.calls],
                          ['fake-primary', 'fake-primary', 'fake-backup', 'fake-backup'])
         self.assertIn('first-fixture', json.dumps(harness.calls[1]['messages']))
@@ -598,20 +574,19 @@ class G202ModelRoutingTests(unittest.TestCase):
                 _, store, budget, chat, _ = self._make_chat(
                     harness, authorized=[], plain=True, data_dir=case)
                 self.assertFalse(chat.tool_mode)
-                with patch('openai.OpenAI', side_effect=harness.openai_factory):
-                    if case == 'status-write-error':
-                        with (patch.object(chat.model_router, 'record_success',
-                                           side_effect=OSError('route state unavailable')),
-                              self.assertRaisesRegex(OSError, 'route state unavailable')):
-                            chat.send('Plain reply')
-                    elif case == 'interrupt-settlement':
-                        with (patch.object(budget, 'settle_response', side_effect=KeyboardInterrupt),
-                              self.assertRaises(KeyboardInterrupt)):
-                            chat.send('Plain reply')
-                    else:
-                        self.assertEqual(chat.send('Plain reply'), 'Done.')
-                        rows = store.read(chat.path)
-                        self.assertEqual([r['content'] for r in rows if r['role'] == 'assistant'], ['Done.'])
+                if case == 'status-write-error':
+                    with (patch.object(chat.model_router, 'record_success',
+                                       side_effect=OSError('route state unavailable')),
+                          self.assertRaisesRegex(OSError, 'route state unavailable')):
+                        chat.send('Plain reply')
+                elif case == 'interrupt-settlement':
+                    with (patch.object(budget, 'settle_response', side_effect=KeyboardInterrupt),
+                          self.assertRaises(KeyboardInterrupt)):
+                        chat.send('Plain reply')
+                else:
+                    self.assertEqual(chat.send('Plain reply'), 'Done.')
+                    rows = store.read(chat.path)
+                    self.assertEqual([r['content'] for r in rows if r['role'] == 'assistant'], ['Done.'])
                 costs = store.read('costs.jsonl')
                 dispatched, = [r['id'] for r in costs if r['type'] == 'dispatch']
                 settled, = [r for r in costs if r['type'] == 'settle']
@@ -631,8 +606,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             'fake-backup': lambda _: _fixture_reply('fake-backup', 'Done.'),
         })
         _, store, budget, chat, _ = self._make_chat(harness)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Use an available route.'), 'Done.')
+        self.assertEqual(chat.send('Use an available route.'), 'Done.')
         settles = [row for row in store.read('costs.jsonl') if row['type'] == 'settle']
         self.assertEqual(len(settles), 2)
         self.assertEqual(Decimal(settles[0]['amount']), 0)
@@ -655,8 +629,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         replies = iter([first, next_reply])
         harness = FakeProviderHarness({'fake-primary': lambda req: next(replies)(req)})
         _, _, _, chat, _ = self._make_chat(harness)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Reset to your current route.'), 'Done.')
+        self.assertEqual(chat.send('Reset to your current route.'), 'Done.')
         self.assertEqual([req['model'] for req in harness.calls], ['fake-primary', 'fake-primary'])
 
     def test_background_dispatch_rejects_a_stale_settings_snapshot(self):
@@ -665,8 +638,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         cfg, store, budget, chat, _ = self._make_chat(harness)
         snapshot = request_config(cfg, 'background', 512)
         cfg.models.save({'limits': {'daily_cny': '9', 'monthly_cny': '300'}})
-        with (patch('openai.OpenAI', side_effect=harness.openai_factory),
-              self.assertRaises(RequestNotSent)):
+        with self.assertRaises(RequestNotSent):
             budget.request_model(snapshot, chat.model, [{'role': 'user', 'content': 'Synthetic background task'}],
                                  category='fixture', accounting='fixture', role='background')
         self.assertEqual(harness.calls, [])
@@ -682,8 +654,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         ])
         harness = FakeProviderHarness({'fake-primary': lambda _: httpx.Response(200, json=next(replies))})
         _, store, _, chat, _ = self._make_chat(harness, authorized=[])
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Check this order: ' + 'synthetic packing list. ' * 800), 'Done.')
+        self.assertEqual(chat.send('Check this order: ' + 'synthetic packing list. ' * 800), 'Done.')
         settled = [row for row in store.read('costs.jsonl') if row['type'] == 'settle']
         observed = [(row['prompt_tokens'], row['usage_status']) for row in settled if 'prompt_tokens' in row]
         self.assertEqual(observed, [(7500, 'reported'), (3000, 'unreliable_underreported')])
@@ -693,7 +664,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             raise httpx.ReadTimeout('test timeout')
         harness = FakeProviderHarness({'fake-primary': timeout, 'fake-backup': timeout})
         _, store, budget, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
-        with patch('openai.OpenAI', side_effect=harness.openai_factory), self.assertRaises(RequestFailed):
+        with self.assertRaises(RequestFailed):
             chat.send('Try both')
         costs = store.read('costs.jsonl')
         sent = [r['id'] for r in costs if r['type'] == 'dispatch']
@@ -709,8 +680,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         })
         _, store, budget, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
 
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            reply = chat.send('Hi after rate limit')
+        reply = chat.send('Hi after rate limit')
 
         self.assertEqual(reply, 'Recovered after 429.')
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-backup'])
@@ -738,8 +708,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         harness = FakeProviderHarness({'fake-primary': primary_handler, 'fake-backup': backup_handler})
         _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
 
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            reply = chat.send('Need continuity')
+        reply = chat.send('Need continuity')
 
         self.assertEqual(reply, 'Served by backup.')
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-backup'])
@@ -749,8 +718,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         harness.calls.clear()
         _, _, _, restarted_chat, _ = self._make_chat(harness, authorized=None)
         self.assertTrue(restarted_chat.model_router.candidate_health('builtin:primary')['in_cooldown'])
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            reply2 = restarted_chat.send('Need continuity again')
+        reply2 = restarted_chat.send('Need continuity again')
         self.assertEqual(reply2, 'Served by backup.')
         self.assertEqual([c['model'] for c in harness.calls], ['fake-backup'])
 
@@ -783,8 +751,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(persisted.primary_id('autonomy'), original_role)
         self.assertEqual(persisted.public()['authorized_models'], ['builtin:unknown_caps'])
 
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            reply = chat.send('Auth failover', autonomy=True)
+        reply = chat.send('Auth failover', autonomy=True)
         self.assertEqual(reply, 'Backup ok.')
         # The authorized backup takes the step with tools even without a capability flag.
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary', 'fake-unknown-caps'])
@@ -793,9 +760,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         # Now mark ledger unverified: must stop before ANY dispatch or failover.
         ledger_recovery.mark_unverified(store.root, 'test_corrupt_ledger', 'test', 'costs.jsonl')
         harness.calls.clear()
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            with self.assertRaises(BudgetExceeded):
-                chat.send('Should not dispatch')
+        with self.assertRaises(BudgetExceeded):
+            chat.send('Should not dispatch')
         self.assertEqual(harness.calls, [])
 
     def test_4_unauthorized_and_revoked_keys_are_rejected(self):
@@ -810,33 +776,31 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         # Peter tries to select keyed_unauth -> rejected (key != authorized).
         res_unauth, state_unauth, _ = chat.model_router.invoke_tool(
-            chat, {'action': 'select', 'model_id': 'builtin:keyed_unauth'})
+            chat.cfg, chat.budget, chat.model, {'action': 'select', 'model_id': 'builtin:keyed_unauth'})
         self.assertEqual(state_unauth, '被拒绝')
         self.assertIn('not an authorized candidate', res_unauth)
 
         # An authorized model need not be manually labelled to receive tools.
         _, state_unk, _ = chat.model_router.invoke_tool(
-            chat, {'action': 'select', 'model_id': 'builtin:unknown_caps'},
+            chat.cfg, chat.budget, chat.model, {'action': 'select', 'model_id': 'builtin:unknown_caps'},
             tools=chat_tools.tool_schemas(chat))
         self.assertEqual(state_unk, '成功')
-        chat.model_router.invoke_tool(chat, {'action': 'reset'})
+        chat.model_router.invoke_tool(chat.cfg, chat.budget, chat.model, {'action': 'reset'})
 
         # Failover tries the authorized backups in order, never the unselected keyed route.
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            reply = chat.send('Run with tools')
+        reply = chat.send('Run with tools')
         self.assertEqual(reply, 'Authorized backup ok.')
         self.assertEqual([c['model'] for c in harness.calls],
                          ['fake-primary', 'fake-unknown-caps', 'fake-backup'])
 
         # Revoke backup after selecting it -> pre-dispatch catches revocation immediately.
         _, state_sel, _ = chat.model_router.invoke_tool(
-            chat, {'action': 'select', 'model_id': 'builtin:backup'}, tools=chat_tools.tool_schemas(chat))
+            chat.cfg, chat.budget, chat.model, {'action': 'select', 'model_id': 'builtin:backup'}, tools=chat_tools.tool_schemas(chat))
         self.assertEqual(state_sel, '成功')
         cfg.models.save({'authorized_models': []})  # revoked!
         harness.calls.clear()
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            with self.assertRaises(RequestFailed):
-                chat.send('After revocation')
+        with self.assertRaises(RequestFailed):
+            chat.send('After revocation')
         # Backup was NOT called because authorization was revoked before dispatch; primary still in cooldown.
         self.assertEqual(harness.calls, [])
 
@@ -848,17 +812,15 @@ class G202ModelRoutingTests(unittest.TestCase):
         cfg, _, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'], daily=Decimal('1'))
         cfg.models.use('peter', 'builtin:expensive')
 
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            reply = chat.send('Stay under 1 CNY')
+        reply = chat.send('Stay under 1 CNY')
         self.assertEqual(reply, 'Cheap backup ok.')
         self.assertEqual([c['model'] for c in harness.calls], ['fake-backup'])
 
         # With tiny budget where even backup cannot fit -> BudgetExceeded, zero calls.
         harness.calls.clear()
         cfg.models.save({'limits': {'daily_cny': '0.0001', 'monthly_cny': '300'}})
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            with self.assertRaises(BudgetExceeded):
-                chat.send('No budget left')
+        with self.assertRaises(BudgetExceeded):
+            chat.send('No budget left')
         self.assertEqual(harness.calls, [])
 
     def test_6_mid_turn_switch_preserves_receipts_and_blocks_replay_of_succeeded_and_unknown_tools(self):
@@ -885,8 +847,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         harness = FakeProviderHarness({'fake-primary': primary_handler, 'fake-backup': backup_handler})
         _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'], tools=tools)
 
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            reply = chat.send('Write note.txt and report')
+        reply = chat.send('Write note.txt and report')
 
         self.assertEqual(reply, 'Finished on backup after note.txt.')
         self.assertEqual(len(tools.invocations), 1)
@@ -919,8 +880,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         _, _, _, chat2, _ = self._make_chat(harness2, authorized=['builtin:backup'], tools=tools2)
         # Clear primary cooldown from earlier subtest.
         chat2.model_router.record_success('builtin:primary', 0.1)
-        with patch('openai.OpenAI', side_effect=harness2.openai_factory):
-            reply_u = chat2.send('Write uncertain.txt', retry_of_request_id=origin_req)
+        reply_u = chat2.send('Write uncertain.txt', retry_of_request_id=origin_req)
         self.assertEqual(reply_u, 'Blocked replay as expected.')
         # write_file only ran ONCE; backup's replay attempt was blocked by tool_replay_guard!
         self.assertEqual(len(tools2.invocations), 1)
@@ -963,8 +923,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         activity.set(True)
         hub.chat = chat
         controller = AutonomyController(chat, hub)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            controller.run()
+        controller.run()
         waiting = chat.paused_tasks.paused_task()
         self.assertIsNotNone(waiting, controller.rows[-1].get("result_reason"))
         self.assertEqual(waiting['status'], 'waiting')
@@ -982,8 +941,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertIsNotNone(due)
         normal_output, normal_approval = restarted.output, restarted.approval
         reopened_hub.set_composing(True)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            resume_claimed(restarted, due, reopened_hub.output, runner=reopened)
+        resume_claimed(restarted, due, reopened_hub.output, runner=reopened)
         self.assertFalse(reopened_hub.autonomy_busy)
         reopened_hub._flush_autonomy_messages()
         self.assertFalse(any(row.get('content') == 'A real resumed bubble.'
@@ -1003,8 +961,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertIs(restarted.output, normal_output)
         self.assertIs(restarted.approval, normal_approval)
         phase['ordinary'] = True
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            reply = restarted.send('Are you back?')
+        reply = restarted.send('Are you back?')
         self.assertEqual(reply, 'Back to ordinary chat.')
         ordinary = next(row for row in reversed(store.read('test/chat.jsonl')) if row.get('role') == 'assistant')
         self.assertEqual(ordinary['content'], reply)
@@ -1034,9 +991,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         harness = FakeProviderHarness({'fake-primary': primary_handler, 'fake-backup': backup_handler})
         _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'], tools=tools)
 
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            with self.assertRaises(RequestFailed):
-                chat.send('Save saved.txt then summarize')
+        with self.assertRaises(RequestFailed):
+            chat.send('Save saved.txt then summarize')
 
         paused = chat.paused_tasks.paused_task()
         self.assertIsNotNone(paused)
@@ -1054,8 +1010,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         # Restart after cooldown with no tool capability registrations.
         state['phase'] = 'recovered'
         self._advance(3600)
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(
-            CHARACTER_TOML.replace('supports_tools = true\n', ''), encoding='utf-8')
+        self._write_character(CHARACTER_TOML.replace('supports_tools = true\n', ''))
         _, _, _, restarted, _ = self._make_chat(harness, authorized=None, tools=tools)
         due = restarted.paused_tasks.claim_due_paused_task(restarted)
         self.assertIsNotNone(due)
@@ -1063,9 +1018,8 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         outputs = []
         scheduled = iter((ChatAction('paused_task_resume', due), '/quit'))
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            run_chat(restarted, input_fn=lambda _: next(scheduled), output=outputs.append,
-                     drop=lambda: False, start_notes=False)
+        run_chat(restarted, input_fn=lambda _: next(scheduled), output=outputs.append,
+                 drop=lambda: False, start_notes=False)
 
         self.assertEqual(restarted.paused_tasks.paused_task()['status'], 'completed')
         # Completed write_file from step 0 was NOT re-executed on resume!
@@ -1129,8 +1083,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         task = chat.paused_tasks.paused_task()
         self.assertEqual(Decimal(task['autonomy_base_budget']), 0)
         self.assertEqual(task['autonomy_run_id'], wake_id)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            resume_claimed(chat, task, lambda *_: None)
+        resume_claimed(chat, task, lambda *_: None)
         self.assertEqual(len(harness.calls), 1)
         self.assertTrue(any(row.get('wake_id') == wake_id for row in store.read('costs.jsonl')))
         self.assertGreater(budget.wake_cost(chat.cfg.id, wake_id), Decimal('0.01'))
@@ -1146,7 +1099,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         # The recall window in production uses real time; the fake clock must be near it so the
         # stored row time (ticket 597 writes the request clock) is inside the two-minute window.
         self.now_dt = datetime.now().astimezone()
-        with patch('openai.OpenAI', side_effect=harness.openai_factory), self.assertRaises(RequestFailed):
+        with self.assertRaises(RequestFailed):
             chat.send(marker, message_id='recall-test')
         hub = Hub('Test', ActivityState(store.root / 'test/runtime-test.json'))
         hub.chat, hub.busy = chat, False
@@ -1157,8 +1110,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         action, due = user_notices.claim_due_scheduled_work(restarted)
         self.assertEqual(action, 'paused_task_resume')
         attempts = len(harness.calls)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            resume_claimed(restarted, due, hub.output)
+        resume_claimed(restarted, due, hub.output)
         self.assertEqual(len(harness.calls), attempts)
         self.assertEqual(restarted.paused_tasks.paused_task()['status'], 'cancelled')
 
@@ -1191,16 +1143,15 @@ class G202ModelRoutingTests(unittest.TestCase):
     def test_failed_message_manual_reply_does_not_auto_reply_again(self):
         harness, recover = _offline_until_recovered('One recovered reply.')
         _, store, _, chat, _ = self._make_chat(harness)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory), self.assertRaises(RequestFailed):
+        with self.assertRaises(RequestFailed):
             chat.send('Please answer once.', message_id='original')
         self.assertEqual(chat.paused_tasks.paused_task()['status'], 'waiting')
         recover()
         self._advance(3600)
         replies = []
         inputs = iter([ChatAction('request_reply', {}), '/quit'])
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            run_chat(chat, input_fn=lambda _: next(inputs), output=replies.append,
-                     drop=lambda: False, start_notes=False)
+        run_chat(chat, input_fn=lambda _: next(inputs), output=replies.append,
+                 drop=lambda: False, start_notes=False)
         self.assertEqual(sum(row.get('content') == 'One recovered reply.'
                              for row in store.read(chat.path)), 1, repr(replies))
         self.assertEqual(chat.paused_tasks.paused_task()['status'], 'cancelled')
@@ -1216,9 +1167,8 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         def press():
             inputs = iter([ChatAction('request_reply', {}), '/quit'])
-            with patch('openai.OpenAI', side_effect=harness.openai_factory):
-                run_chat(chat, input_fn=lambda _: next(inputs), output=lambda _: None,
-                         drop=lambda: False, start_notes=False)
+            run_chat(chat, input_fn=lambda _: next(inputs), output=lambda _: None,
+                     drop=lambda: False, start_notes=False)
 
         press()
         self.assertTrue(harness.calls)
@@ -1239,7 +1189,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             'fake-backup': lambda _: httpx.Response(503, json={'error': {'message': 'fixture down'}}),
         })
         _, _, _, chat, _ = self._make_chat(harness)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory), self.assertRaises(RequestFailed):
+        with self.assertRaises(RequestFailed):
             chat.send('old conversation text', message_id='old-text')
         self._advance(3600)
         claimed = chat.paused_tasks.claim_due_paused_task(chat)
@@ -1282,9 +1232,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         router = chat.model_router
         router.path.parent.mkdir(exist_ok=True, parents=True)
         router.path.write_text('{bad state', encoding='utf-8')
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            with self.assertRaisesRegex(UserError, '模型切换记录无法读取'):
-                chat.send('hello')
+        with self.assertRaisesRegex(UserError, '模型切换记录无法读取'):
+            chat.send('hello')
         self.assertEqual(router.path.read_text(encoding='utf-8'), '{bad state')
         self.assertEqual(harness.calls, [])
 
@@ -1295,9 +1244,8 @@ class G202ModelRoutingTests(unittest.TestCase):
                     self._check_fresh_image(role, refused)
 
     def _check_fresh_image(self, role, refused):
-        character = self.root / 'characters' / 'test' / 'character.toml'
-        character.write_text(CHARACTER_TOML.replace('input_modalities = ["text", "image"]',
-                                                  'input_modalities = ["text"]', 1), encoding='utf-8')
+        self._write_character(CHARACTER_TOML.replace('input_modalities = ["text", "image"]',
+                                                  'input_modalities = ["text"]', 1))
         photo = 'data:image/png;base64,AAAA'
 
         def primary(req):
@@ -1318,7 +1266,6 @@ class G202ModelRoutingTests(unittest.TestCase):
         with (patch.object(chat, '_photo_content', return_value=[
                     {'type': 'text', 'text': 'photo'},
                     {'type': 'image_url', 'image_url': {'url': photo}}]),
-              patch('openai.OpenAI', side_effect=harness.openai_factory),
               budget.glancing(chat.cfg.id) if is_glance else nullcontext()):
             if refused:
                 with self.assertRaisesRegex(RequestFailed, '当前模型接口不接收这张图'):
@@ -1359,8 +1306,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         image = store.root / chat.cfg.id / 'media' / 'fixture.png'
         image.parent.mkdir(parents=True, exist_ok=True)
         image.write_bytes(raw)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Look', media={'filename': image.name, 'mime': 'image/png'}), 'Photo received.')
+        self.assertEqual(chat.send('Look', media={'filename': image.name, 'mime': 'image/png'}), 'Photo received.')
         self.assertEqual([call['model'] for call in harness.calls], ['fake-primary', 'fake-unknown-caps'])
         rows = store.read('costs.jsonl')
         self.assertEqual(sum(r['type'] == 'dispatch' for r in rows), 2)
@@ -1375,18 +1321,15 @@ class G202ModelRoutingTests(unittest.TestCase):
         })
         _, _, _, chat, _ = self._make_chat(
             harness, authorized=['builtin:backup', 'builtin:unknown_caps', 'builtin:keyed_unauth'])
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            with self.assertRaises(RequestFailed) as failed:
-                chat.send('Please reply')
+        with self.assertRaises(RequestFailed) as failed:
+            chat.send('Please reply')
         self.assertEqual([item['model'] for item in harness.calls],
                          ['fake-primary', 'fake-backup', 'fake-unknown-caps'])
         self.assertIn('\u5df2\u8bd5\u8fc7\u4e09\u6761', failed.exception.chat_message)
         self.assertIsNone(chat.paused_tasks.paused_task())
 
     def test_chosen_route_not_blocked_by_stale_tool_metadata(self):
-        character = self.root / 'characters' / 'test' / 'character.toml'
-        character.write_text(CHARACTER_TOML.replace('supports_tools = true', 'supports_tools = false', 1),
-                             encoding='utf-8')
+        self._write_character(CHARACTER_TOML.replace('supports_tools = true', 'supports_tools = false', 1))
         def primary(req):
             self.assertTrue(any(tool['function']['name'] == 'write_file' for tool in req['tools']))
             if any(msg['role'] == 'tool' for msg in req['messages']):
@@ -1397,8 +1340,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         harness = FakeProviderHarness({'fake-primary': primary})
         tools = FakeTools()
         _, _, _, chat, _ = self._make_chat(harness, tools=tools)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Write a fixture.'), 'Done.')
+        self.assertEqual(chat.send('Write a fixture.'), 'Done.')
         self.assertEqual(tools.invocations, [('write_file', {'path': 'safe.txt', 'content': 'hello'})])
 
     def test_unlabelled_default_can_take_over_after_a_manual_switch_fails(self):
@@ -1414,11 +1356,9 @@ class G202ModelRoutingTests(unittest.TestCase):
             return httpx.Response(400, json={'error': {'message': 'tools not supported'}})
 
         harness = FakeProviderHarness({'fake-primary': primary, 'fake-backup': unavailable})
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(
-            CHARACTER_TOML.replace('supports_tools = true\n', ''), encoding='utf-8')
+        self._write_character(CHARACTER_TOML.replace('supports_tools = true\n', ''))
         _, _, _, chat, _ = self._make_chat(harness)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Pick the backup and carry on'), 'Continued.')
+        self.assertEqual(chat.send('Pick the backup and carry on'), 'Continued.')
         self.assertEqual([x['model'] for x in harness.calls], ['fake-primary', 'fake-backup', 'fake-primary'])
 
     def test_glance_can_continue_after_delivery_or_explicitly_finish(self):
@@ -1427,10 +1367,8 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self._check_glance_delivery(done, screen_only)
 
     def _check_glance_delivery(self, done, screen_only):
-        character = self.root / 'characters' / 'test' / 'character.toml'
-        character.write_text(CHARACTER_TOML.replace('supports_tools = true\n', '', 1)
-                             + '\n[tool_aliases]\nsend_message = "bubble_up"\nscreen_pop = "ambush_your_screen"\n',
-                             encoding='utf-8')
+        self._write_character(CHARACTER_TOML.replace('supports_tools = true\n', '', 1)
+                             + '\n[tool_aliases]\nsend_message = "bubble_up"\nscreen_pop = "ambush_your_screen"\n')
         tools = FakeTools()
         tools.tools.append(SimpleNamespace(name='screen_pop', description='Show the payload.',
                                            inputSchema={'type': 'object', 'properties': {'text': {'type': 'string'}}}))
@@ -1439,8 +1377,6 @@ class G202ModelRoutingTests(unittest.TestCase):
         def show(args, **_kwargs):
             shown.append(args['text'])
             return 'shown', '成功', 'danmaku'
-
-        tools.invoke_screen_pop = show
 
         def primary(req):
             if any(msg.get('role') == 'tool' for msg in req['messages']):
@@ -1457,9 +1393,10 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         harness = FakeProviderHarness({'fake-primary': primary})
         _, store, budget, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
+        chat.display_tool = show
         run_id = f'glance:test-{done}-{screen_only}'
         chat.bg = BackgroundContext(run_id=run_id, on_message=lambda *_: None, glance_steps=4)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory), budget.glancing(chat.cfg.id):
+        with budget.glancing(chat.cfg.id):
             reply = chat.send('Take a brief look.', autonomy=True)
         self.assertEqual(shown, ['A little wave'])
         self.assertEqual(len(harness.calls), 1 if done is True else 2)
@@ -1471,8 +1408,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             self._advance(3600)
             self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
             chat.bg = None
-            with patch('openai.OpenAI', side_effect=harness.openai_factory):
-                self.assertEqual(chat.send('Hello'), 'Hello back.')
+            self.assertEqual(chat.send('Hello'), 'Hello back.')
             self.assertEqual(len(harness.calls), 3)
             self.assertEqual(shown, ['A little wave'])
         else:
@@ -1532,8 +1468,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         harness = FakeProviderHarness({'fake-primary': primary_handler, 'fake-backup': backup_handler})
         cfg, _, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
 
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            reply1 = chat.send('Inspect models and pick backup for this turn')
+        reply1 = chat.send('Inspect models and pick backup for this turn')
         self.assertEqual(reply1, 'Answered from selected backup.')
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary', 'fake-backup'])
         # Long-term default in models.json is UNCHANGED!
@@ -1542,8 +1477,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         # Next turn automatically uses the long-term default again.
         harness.calls.clear()
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            reply2 = chat.send('Next turn')
+        reply2 = chat.send('Next turn')
         self.assertEqual(reply2, 'Next turn back on default.')
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary'])
 
@@ -1590,9 +1524,8 @@ class G202ModelRoutingTests(unittest.TestCase):
             'fake-primary': lambda _r: httpx.Response(503, json={'error': {'message': 'temporarily down'}}),
         })
         _, store, _, chat, _ = self._make_chat(harness, authorized=[])
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            with self.assertRaises(RequestFailed):
-                chat.send('Ping while down')
+        with self.assertRaises(RequestFailed):
+            chat.send('Ping while down')
         errors = store.read('test/provider-errors.jsonl')
         self.assertEqual(len(harness.calls), 1)
         self.assertEqual(len(errors), 1)
@@ -1609,14 +1542,13 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         harness = FakeProviderHarness({'deepseek-flash': reply})
         _, _, budget, chat, _ = self._make_chat(harness, authorized=[], daily=Decimal('0.05'))
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            chat.send('Work alone.')
-            for slot in ('subagents', 'host_jobs'):
-                setattr(chat.user_notices, slot, SimpleNamespace(active_context=lambda: 'Active job.'))
-                try:
-                    chat.send('How is the work going?')
-                finally:
-                    delattr(chat.user_notices, slot)
+        chat.send('Work alone.')
+        for slot in ('subagents', 'host_jobs'):
+            setattr(chat.user_notices, slot, SimpleNamespace(active_context=lambda: 'Active job.'))
+            try:
+                chat.send('How is the work going?')
+            finally:
+                delattr(chat.user_notices, slot)
         normal, during_child, during_job = [call['max_tokens'] for call in harness.calls]
         self.assertGreater(normal, 128)
         self.assertTrue(all(128 < cap < normal for cap in (during_child, during_job)))
@@ -1625,21 +1557,19 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_foreground_deepseek_keeps_explicit_role_and_provider_caps_during_work(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
         official = CHARACTER_TOML.replace('model = "fake-primary"', 'model = "deepseek-flash"').replace(
             'https://primary.example.invalid/v1', 'https://api.deepseek.com/v1')
         for source in ('role', 'provider'):
             with self.subTest(source=source):
                 content = official if source == 'role' else official.replace(
                     '[providers.primary]', '[providers.primary]\nmax_output_tokens = 8192')
-                config.write_text(content, encoding='utf-8')
+                self._write_character(content)
                 harness = FakeProviderHarness({'deepseek-flash': lambda _: httpx.Response(
                     200, json=_completion_json('deepseek-flash', 'Done.'))})
                 cfg, _, _, chat, _ = self._make_chat(harness, authorized=[])
                 cfg.models.save({'request_options': {'peter': {'max_tokens': 8192}} if source == 'role' else {}})
                 chat.user_notices.subagents = SimpleNamespace(active_context=lambda: 'Active job.')
-                with patch('openai.OpenAI', side_effect=harness.openai_factory):
-                    self.assertEqual(chat.send('Check progress.'), 'Done.')
+                self.assertEqual(chat.send('Check progress.'), 'Done.')
                 self.assertEqual(harness.calls[0]['max_tokens'], 8192)
 
     def test_candidate_image_cost_defaults_and_relay_override(self):
@@ -1679,10 +1609,9 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         harness = FakeProviderHarness({'custom-think': primary})
         _, _, _, chat, _ = self._make_chat(harness, authorized=[])
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Check relay work.', autonomy=True), 'Relay done.')
-            # System notice after assistant also gets user wake boundary because thinking=enabled
-            chat.send('Background task finished.', system_event=True, persist_user=False)
+        self.assertEqual(chat.send('Check relay work.', autonomy=True), 'Relay done.')
+        # System notice after assistant also gets user wake boundary because thinking=enabled
+        chat.send('Background task finished.', system_event=True, persist_user=False)
         self.assertEqual(len(harness.calls), 3)
         self.assertEqual(harness.calls[-1]['messages'][-1]['role'], 'user')
         self.assertIn('not a user message', harness.calls[-1]['messages'][-1]['content'])
@@ -1744,9 +1673,8 @@ class G202ModelRoutingTests(unittest.TestCase):
             'fake-backup': lambda _request: _fixture_reply('fake-backup', 'Not used'),
         })
         _, store, budget, chat, _ = self._make_chat(harness)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            with self.assertRaises(RequestFailed):
-                chat.send('Fictional malformed request')
+        with self.assertRaises(RequestFailed):
+            chat.send('Fictional malformed request')
         self.assertEqual(len(harness.calls), 1)
         settlements = [row for row in store.read('costs.jsonl')
                        if row.get('accounting') == 'provider-rejected-payload']
@@ -1768,9 +1696,9 @@ class G202ModelRoutingTests(unittest.TestCase):
         chat = SimpleNamespace(cfg=SimpleNamespace(provider={'requires_user_wake': False}))
         primary = {'is_default': True}
         fallback = {'is_default': False, 'provider': {'requires_user_wake': True}}
-        self.assertEqual(router._candidate_messages(chat, fallback, [notice]), [notice, wake])
-        self.assertEqual(router._candidate_messages(chat, primary, [notice, wake]), [notice])
-        self.assertEqual(router._candidate_messages(chat, fallback, [notice, real_user]), [notice, real_user])
+        self.assertEqual(router._candidate_messages(chat.cfg, fallback, [notice]), [notice, wake])
+        self.assertEqual(router._candidate_messages(chat.cfg, primary, [notice, wake]), [notice])
+        self.assertEqual(router._candidate_messages(chat.cfg, fallback, [notice, real_user]), [notice, real_user])
 
     def test_saved_model_settings_drive_official_ported_and_relay_outbound_requests(self):
         from types import SimpleNamespace

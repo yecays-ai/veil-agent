@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from test_p6_s1_deterministic_fixes import BrainFixture as MemoryFixture, CountingEmbedder
-from veil.chat.chat_search import live_context
+from veil.server.activity_view import live_context, tool_activity_snapshot
 from veil.brain.storage import brain_writer
 from veil.system import diagnostics
 from veil.brain.storage.brain_read import BrainRead
@@ -147,8 +147,7 @@ class ApiPassThroughTests(MemoryFixture):
         hub = Hub.__new__(Hub)
         hub.chat = chat
         hub._context_log_cache = None
-        hub.tool_inventory = lambda _key: []
-        view = live_context(hub, [], limit=5)
+        view = live_context(hub, tool_activity_snapshot(hub), limit=5)
         self.assertEqual(view['turns'][0]['recall']['retrieval']['embedding'], 'shared')
         self.assertEqual(view['turns'][0]['recall']['degraded']['stage'], 'judge')
 

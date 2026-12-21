@@ -57,15 +57,13 @@ class UserNotices:
         self._publishing = set()
         self._attention_cache = None
 
-    def bind_background_jobs(self, tools):
-        files = getattr(tools, 'files', tools)
-        enabled = getattr(files, 'host_execution_enabled', None)
+    def bind_background_jobs(self, enabled):
         if enabled is True:
             from veil.tools.host_jobs import HostJobs
-            self.host_jobs = files.host_jobs = HostJobs(self)
+            self.host_jobs = HostJobs(self)
         if isinstance(enabled, bool):
             from veil.tools.subagents import Subagents
-            self.subagents = files.subagents = Subagents(self, host_jobs=getattr(self, 'host_jobs', None))
+            self.subagents = Subagents(self, host_jobs=getattr(self, 'host_jobs', None))
 
     @staticmethod
     def _pending_items(data):

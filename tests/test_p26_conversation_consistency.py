@@ -21,9 +21,9 @@ def _fact_edit(text):
 class ConversationConsistencyTests(unittest.TestCase):
     setUp = helpers.FreeReplyTests.setUp
 
-    def make_chat(self, model):
+    def make_chat(self, model, **tool_options):
         shown = []
-        chat = Chat(self.cfg, self.store, Budget(self.store), model, output=shown.append)
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, output=shown.append, **tool_options)
         hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
                   media_root=self.store.root / 'test/media')
         hub.chat = chat
@@ -483,8 +483,8 @@ class ConversationConsistencyTests(unittest.TestCase):
 
     def test_regeneration_keeps_photo_blocks_after_a_print_proof_and_read_receipt(self):
         from pathlib import Path
-        from types import SimpleNamespace
         from veil.core.agent_types import now
+        from veil.tools.tools_agent import FilesystemTools
 
         self.cfg.provider.update(input_modalities=['text', 'image'], max_input_tokens=24000)
         prompts = []
@@ -496,9 +496,11 @@ class ConversationConsistencyTests(unittest.TestCase):
                     self.assertTrue(all(isinstance(block, dict) and 'type' in block for block in msg['content']))
             return _text_message('Fictional assistant reply'), 10, 2, 0
 
-        chat, _, shown = self.make_chat(model)
         lab = Path(self.store.root) / 'fixture-lab'
-        chat.tools = SimpleNamespace(lab=lab, tools=[], description='', capability_event=None)
+        files = FilesystemTools(self.store.root.parent, self.cfg, self.store)
+        files.lab = lab
+        from tests.file_tool_fixture import file_tool_options
+        chat, _, shown = self.make_chat(model, **file_tool_options(files))
         chat.mcp_services = Mock(config={'services': [
             {'id': 'printer', 'args': ['veil_printer_mcp.py', str(lab / 'prints')]}]})
         chat.mcp_services.schemas.return_value = []
@@ -539,7 +541,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertTrue(any(m['role'] == 'assistant' and 'Read by' in str(m.get('content')) for m in sent))
 
     def test_regeneration_checks_durable_unknown_operations_without_a_matching_checkpoint(self):
-        from veil.autonomy.investigation_checkpoint import tool_arguments_hash
+        from veil.core.facts import tool_arguments_hash
         for state in ('进行中', '结果未知', '结果不确定', '结果未确认'):
             with self.subTest(state=state):
                 arguments = _fact_edit('unconfirmed fact')

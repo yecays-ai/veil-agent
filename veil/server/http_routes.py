@@ -143,20 +143,9 @@ class ApiRoutes:
         budget = getattr(self.hub.chat, 'budget', None)
         if budget is None:
             return http_response(503, {'error': '预算账本尚未就绪。'})
-        from veil.system.ledger_recovery import is_unverified
-        cfg = getattr(self.hub.chat, 'cfg', None)
+        cfg = self.hub.chat.cfg
         try:
-            with budget.mutex:
-                stamp = budget.clock()
-                keys = ('autonomy', 'glance', 'delegate', 'experience_memory', 'recall_judge',
-                        'calendar_agreements', 'cognitive_consolidation')
-                (day, month, pending), (daily_cap, monthly_cap), totals, activity_spend, models, breakdown = (
-                    budget.report_summary(stamp, keys, cfg.id))
-                caps = {'autonomy': budget.autonomy_daily, 'glance': budget.glance_daily}
-                categories = [{'id': key, 'spent_cny': format_cny(used), 'pending_cny': format_cny(reserved),
-                               'limit_cny': format_cny(caps[key]) if key in caps else None}
-                              for key, (used, reserved) in totals.items()]
-                unverified = is_unverified(budget.store.root)
+            stamp, activity_spend, summary = budget.report_summary(cfg.id)
         except (UserError, OSError, UnicodeError):
             return http_response(503, {'error': '暂时无法核对费用账本。'})
         consolidation_budget = None
@@ -193,16 +182,7 @@ class ApiRoutes:
         wake_active = getattr(getattr(self.hub, 'autonomy', None), 'active', False)
         return http_response(200, {
             'schema_version': 1, 'day': stamp[:10], 'month': stamp[:7],
-            # limit_cny is the effective cap (base + today's approved raise); the form must
-            # edit base_limit_cny, otherwise saving it folds the raise into the base every day.
-            'daily': {'spent_cny': format_cny(day), 'limit_cny': format_cny(daily_cap),
-                      'base_limit_cny': format_cny(budget.daily),
-                      'remaining_cny': format_cny(daily_cap - day - pending)},
-            'monthly': {'spent_cny': format_cny(month), 'limit_cny': format_cny(monthly_cap),
-                        'base_limit_cny': format_cny(budget.monthly),
-                        'remaining_cny': format_cny(monthly_cap - month - pending)},
-            'pending_cny': format_cny(pending), 'ledger_unverified': unverified,
-            'categories': categories, 'model_summary': models,
+            **summary,
             'autonomy_limits': {
                 'daily_max_runs': autonomy_limits['daily_max_runs'],
                 'wake_active': wake_active,
@@ -212,7 +192,6 @@ class ApiRoutes:
                 'max_tool_steps': cfg.autonomy.get('max_tool_steps', (cfg.tools or {}).get('max_steps', 1)),
                 'glance_max_steps': min((cfg.glance or {}).get('max_steps', 4), 4),
             },
-            'breakdown': breakdown,
             'cognitive_consolidation': consolidation_budget,
             'experience_memory': experience_budget,
         })
@@ -686,7 +665,7 @@ class ApiRoutes:
                 else:
                     data = diagnostics.overview(root, role, hub=self.hub, failures_only=failures_only)
                     if not failures_only and getattr(chat, 'user_notices', None):
-                        from veil.chat.chat_search import unresolved_autonomous_actions, unresolved_foreground_actions
+                        from veil.tools.tool_facts import unresolved_autonomous_actions, unresolved_foreground_actions
                         data['maintenance'] = chat.user_notices.maintenance_items()
                         data['unverified_actions'] = list(unresolved_autonomous_actions(
                             chat.store, role, bg.run_id if (bg := getattr(chat, 'bg', None)) else None, recent_limit=20))

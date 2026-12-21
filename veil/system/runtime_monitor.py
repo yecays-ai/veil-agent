@@ -172,8 +172,7 @@ class RuntimeMonitor:
                               else task.get('status', 'idle') if task else 'idle')
             except Exception:
                 task_state = 'unavailable'
-        files = getattr(tools, 'files', None) if tools else None
-        files = files or tools
+        files = tools
         if files is None:
             file_state = 'disabled'
         elif getattr(files, 'startup_notice', None):

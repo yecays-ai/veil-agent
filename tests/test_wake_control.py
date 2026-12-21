@@ -9,24 +9,24 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.autonomy.autonomy import AutonomyController
-from veil.tools.tools_agent import tool_policy
+from veil.tools.tool_access import tool_policy
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
 from veil.server.web_agent import Hub
 
 
 def write_wake_character(root, *, role='test', input_tokens=6000, output_tokens=50, character='', config='',
-                         persona='Fictional test persona'):
+                         persona='Fictional test persona', name=None, model='fake-model'):
     folder = root / 'characters' / role
     folder.mkdir(parents=True, exist_ok=True)
     (root / 'persona').mkdir(exist_ok=True)
     (root / 'persona' / f'{role}.md').write_text(persona, encoding='utf-8')
-    (folder / 'character.toml').write_text(f'''name = "{role.title()}"
+    (folder / 'character.toml').write_text(f'''name = "{name or role.title()}"
 provider = "fake"
 persona = "persona/{role}.md"
 max_output_tokens = {output_tokens}
 {character}
 [providers.fake]
-model = "fake-model"
+model = "{model}"
 base_url = "https://example.invalid/v1"
 api_key_env = "FAKE_KEY"
 max_input_tokens = {input_tokens}

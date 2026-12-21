@@ -1,4 +1,5 @@
 """Offline account, transport and safety scenarios; no real cookies or paid API."""
+from tests.file_tool_fixture import file_tool_options
 from veil.chat import tool_schemas as chat_tools
 import io
 import json
@@ -14,7 +15,8 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.tools.tools_agent import FilesystemTools, permitted_tools, tool_policy
+from veil.tools.tools_agent import FilesystemTools
+from veil.tools.tool_access import permitted_tools, tool_policy
 from veil.integrations import xiaohongshu_tools
 from veil.windows.windows_observer import observation_image_message
 from veil.integrations.xiaohongshu_tools import (MAX_DAILY, PageFailure, Cooldown, Sidecar, TOOL, Transient, XiaohongshuTools,
@@ -516,8 +518,6 @@ class XiaohongshuTests(unittest.TestCase):
                         autonomy={'interval_minutes': 90, 'daily_max_runs': 12,
                                   'daily_budget_cny': Decimal('3'), 'min_alarm_gap_minutes': 15})
         manager = FilesystemTools(self.root, cfg, store)
-        self.addCleanup(manager.__exit__, None)
-        manager.xiaohongshu_tools = self.tools
         self.assertNotIn('xiaohongshu', [tool.name for tool in manager.tools])
         self.sidecar.request.side_effect = [
             {'is_logged_in': True, 'user_id': 'dedicated'},
@@ -543,7 +543,8 @@ class XiaohongshuTests(unittest.TestCase):
         activity = ActivityState(store.root / 'peter' / 'resident-state.json')
         activity.set(True)
         hub = Hub('Test', activity)
-        chat = Chat(cfg, store, Budget(store), model, tools=manager, output=hub.output)
+        chat = Chat(cfg, store, Budget(store), model, **file_tool_options(manager), output=hub.output,
+                    tool_adapters={'xiaohongshu': self.tools})
         self.assertIn('mcp__xiaohongshu__xiaohongshu',
                       {row['function']['name'] for row in chat_tools.tool_schemas(chat)})
         self.assertIn('callable tools', chat_tools.current_capability_snapshot(chat))

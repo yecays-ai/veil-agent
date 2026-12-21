@@ -55,7 +55,7 @@ class InvestigationCheckpointTests(unittest.TestCase):
         self.assertIn('unknown outcome', checkpoint.resume_guard('write_file', {'path': 'a.txt'}))
 
     def test_user_verified_nonexecution_releases_only_the_matching_checkpoint(self):
-        from veil.chat.chat_search import verify_autonomous_action
+        from veil.tools.tool_facts import verify_autonomous_action
 
         checkpoint = InvestigationCheckpoint(self.store, 'test')
         for call_id in ('a', 'b'):

@@ -4,7 +4,7 @@ import secrets
 import time
 
 from veil.autonomy import phone_push
-from veil.chat.chat_search import visible_tool_timeline
+from veil.tools.tool_facts import append_tool_receipt, visible_tool_timeline
 from veil.core.agent_types import UserError, now
 
 
@@ -167,7 +167,7 @@ class ScreenPopMixin:
             if event == 'shown':
                 row['call_id'] = row['call_id'] or pop_id
                 row['screen_pop_text'] = entry['command']['text']
-            self.chat.store.append(f'{self.chat.cfg.id}/tools.jsonl', row)
+            append_tool_receipt(self.chat.store, self.chat.cfg.id, row)
             self._tool_activity_cache = None
             if event == 'shown':
                 entry['shown'] = True

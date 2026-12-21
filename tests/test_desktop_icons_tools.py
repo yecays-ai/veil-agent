@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from veil.windows.desktop_icons import DesktopIcon, DisplayMetrics, FakeDesktopIconsBackend
 from veil.tools.tool_access import READ_ONLY_TOOLS
-from veil.tools.tools_agent import tool_policy
+from veil.tools.tool_access import tool_policy
 from veil.core.veil_agent import Store
 from veil.server.local_http import _get_desktop_icons_manager
 from veil.windows.windows_interaction import WindowsInteractionTools
@@ -178,11 +178,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
 
     def test_web_api_manager_lookup(self):
         hub = SimpleNamespace(
-            chat=SimpleNamespace(
-                tools=SimpleNamespace(
-                    windows_interaction_tools=self.interaction_tools
-                )
-            ),
+            chat=SimpleNamespace(windows_interaction=self.interaction_tools),
             store_root=self.temp_dir.name,
             name='peter',
         )

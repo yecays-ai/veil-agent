@@ -408,7 +408,7 @@ def memory_review_action(hub, body=None):
 
 def post_maintenance_action(hub, path, body):
     """Handle a user handoff or evidence entry after normal loopback request authorization."""
-    from veil.chat.chat_search import verify_autonomous_action
+    from veil.tools.tool_facts import verify_autonomous_action
 
     chat = hub.chat
     notices = getattr(chat, 'user_notices', None)

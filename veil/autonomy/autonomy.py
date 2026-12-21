@@ -14,12 +14,12 @@ from veil.autonomy import wake_context
 from veil.autonomy.wake_record import finish_result
 from veil.chat import tool_schemas as chat_tools
 from veil.tools.tool_aliases import canonical_tool_name
-from veil.chat.chat_search import lab_files_changed
+from veil.tools.tool_facts import interrupted_wake_tools, lab_files_changed
 from veil.core.agent_types import (
     BudgetExceeded, EmptyReplyError, RequestFailed, RequestNotSent, TooLong, UserError, identity_text, not_asked, now,
 )
 from veil.core.facts import (
-    UNCONFIRMED_STATES, activity_view, autonomy_tool_refs, short_activity_text as _short_context_value, tool_state,
+    activity_view, short_activity_text as _short_context_value, tool_state,
 )
 from veil.paths import atomic_write_bytes
 from veil.tools import approvals
@@ -335,21 +335,7 @@ class AutonomyController:
             return
         if (pending := getattr(self.chat, 'pending_approvals', None)) is not None and not self.chat.budget.wake_cost(self.chat.cfg.id, wake_id) and not self.chat.budget.wake_dispatched(self.chat.cfg.id, wake_id):
             pending.release_unsent_budget_grant(wake_id)
-        projected = {}
-        for idx, row in enumerate(self.chat.store.read(f'{self.chat.cfg.id}/tools.jsonl')):
-            if row.get('autonomy_run_id') != wake_id:
-                continue
-            if not all(isinstance(row.get(k), str) for k in ('tool', 'path', 'state')):
-                raise UserError('中断任务的工具记录损坏，请保留 data 文件夹。')
-            cid = row.get('call_id')
-            key = cid if isinstance(cid, str) and cid else f"legacy:{row.get('request_id', '')}:{row.get('time', '')}:{idx}"
-            item = projected.setdefault(key, {'tool': row['tool'], 'path': row['path'], 'state': '结果未确认'})
-            item.update({k: row[k] for k in ('tool', 'path', 'state')}, **autonomy_tool_refs(row))
-            if row.get('result_state') in ('结果过长', '已截断'):
-                item['result_state'] = row['result_state']
-            if isinstance(row.get('lab_outputs'), list):
-                item.update(lab_outputs=row['lab_outputs'], canonical_name=row.get('canonical_name'))
-        tools = [{**i, 'state': '结果未确认' if i['state'] in ('进行中', *UNCONFIRMED_STATES) else i['state']} for i in projected.values()]
+        tools = interrupted_wake_tools(self.chat.store.read_incremental(f'{self.chat.cfg.id}/tools.jsonl'), wake_id)
         self._append({
             'started_at': wake_id, 'finished_at': now(), 'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
             'tools': tools, 'lab_files_changed': lab_files_changed(tools, lambda n: canonical_tool_name(self.chat.tool_aliases, n)),
@@ -489,7 +475,7 @@ class AutonomyController:
             return False
 
     def _lab_context(self):
-        lab = getattr(getattr(self.chat.tools, 'files', self.chat.tools), 'lab', None)
+        lab = getattr(self.chat.files, 'lab', None)
         if not lab or not lab.is_dir() or lab.is_symlink():
             return 'Recent lab output: unavailable.'
         try:
@@ -529,7 +515,7 @@ class AutonomyController:
     def _reads_text(self):
         if not self.chat.cfg.autonomy.get('threads', True) or not self.rows:
             return ''
-        workspace = getattr(getattr(self.chat.tools, 'files', self.chat.tools), 'workspace', None)
+        workspace = getattr(self.chat.files, 'workspace', None)
         if not isinstance(workspace, (str, os.PathLike)):
             return ''
         try:
@@ -776,8 +762,7 @@ class GlanceController:
         return desktop_item_names()
 
     def _observe(self):
-        files = getattr(self.chat.tools, 'files', self.chat.tools)
-        tools = getattr(files, 'windows_tools', None)
+        tools = self.chat.windows
         if tools is None:
             return None, None, 'Windows 桌面观察不可用。'
         foreground, state, _ = tools.invoke('windows_foreground', {})

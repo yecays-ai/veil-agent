@@ -1,3 +1,4 @@
+from tests.file_tool_fixture import file_tool_options
 from veil.chat.delivery import BackgroundContext
 from veil.chat import delivery as chat_delivery
 from veil.chat import tool_schemas as chat_tools
@@ -89,7 +90,7 @@ def _make_local_sdk_model(root, cfg, responses):
 
 
 def _tool_fixture(*registered, **state):
-    return SimpleNamespace(
+    return SimpleNamespace(begin_request=lambda autonomy=False: None,
         tools=list(registered),
         **{'description': 'Fictional Lab tools.', 'startup_notice': None,
            'capability_event': None, 'capability_event_model': None,
@@ -123,13 +124,13 @@ class InterruptedToolFactsTests(unittest.TestCase):
             store.append('peter/tools.jsonl', {'request_id': 'interrupted', 'tool': 'rework_in_place',
                                                'path': 'new.md', 'state': '被拒绝',
                                                'time': '2026-12-01T10:01:03+08:00'})
-            context = interrupted_tool_action_context(store, 'peter')
+            context = interrupted_tool_action_context(store, 'peter', store.read_tail('peter/tools.jsonl', 500))
             self.assertIn('scribble: new.md — success', context)
             self.assertNotIn('old.md', context)
             self.assertNotIn('rework_in_place', context)
             store.append('peter/chat.jsonl', {'role': 'assistant', 'request_id': 'recovery',
                                               'time': '2026-12-01T10:02:00+08:00'})
-            self.assertEqual(interrupted_tool_action_context(store, 'peter'), '')
+            self.assertEqual(interrupted_tool_action_context(store, 'peter', store.read_tail('peter/tools.jsonl', 500)), '')
 
 
 class UsageAndProtocolTests(unittest.TestCase):
@@ -680,7 +681,7 @@ output_cny_per_million = "8"
     def test_sticker_edit_round_trip_uses_the_offered_tool_in_chat_and_autonomy(self):
         from veil.chat.stickers import StickerLibrary
         chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 2}), self.store, self.budget,
-                    self.model, tools=SimpleNamespace(tools=[], description='Tools. ', startup_notice=None,
+                    self.model, tools=SimpleNamespace(begin_request=lambda autonomy=False: None, tools=[], description='Tools. ', startup_notice=None,
                     capability_event=None, capability_event_model=None, capability_record=None,
                     consume_capability_event=Mock()))
         root = self.root / 'sticker-edit'
@@ -837,7 +838,7 @@ output_cny_per_million = "8"
                 'done: true'),
         }
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2})
-        tools = SimpleNamespace(tools=[], capability_event=None, capability_event_model=None,
+        tools = SimpleNamespace(begin_request=lambda autonomy=False: None, tools=[], capability_event=None, capability_event_model=None,
                                 capability_record=None, consume_capability_event=Mock())
 
         for label, raw in cases.items():
@@ -935,7 +936,7 @@ output_cny_per_million = "8"
         self.assertEqual(without_time(self.chat.history[-1]['content']), 'fake request')
 
     def test_denied_tool_is_neither_offered_nor_claimed(self):
-        tools = SimpleNamespace(tools=[
+        tools = SimpleNamespace(begin_request=lambda autonomy=False: None, tools=[
             SimpleNamespace(name='search_files', description='Search allowed files.',
                             inputSchema={'type': 'object'}),
             SimpleNamespace(name='move_file', description='Must remain denied.',
@@ -1048,7 +1049,7 @@ output_cny_per_million = "8"
         tools = FilesystemTools(self.root, cfg, self.store)
         chat = Chat(cfg, self.store, self.budget, Mock(return_value=(
             SimpleNamespace(content='ok', tool_calls=[], model_dump=lambda **kw: {'role': 'assistant', 'content': 'ok'}),
-            100, 20, 0)), tools=tools, output=lambda _: None)
+            100, 20, 0)), **file_tool_options(tools), output=lambda _: None)
         chat_tools.expand_capability(chat, '{"groups":["lab"]}')
         chat.send('Check tools.')
         offered = {item['function']['name'] for item in chat.model.call_args_list[0].kwargs['tools']}
@@ -1551,7 +1552,7 @@ output_cny_per_million = "8"
         names = ['list_directory', 'read_text_file', 'write_file', 'read_image', 'hold',
                  'breath_search', 'trace', 'memory_read']
         schema = {'type': 'object', 'properties': {'query': {'type': 'string'}}}
-        tools = SimpleNamespace(
+        tools = SimpleNamespace(begin_request=lambda autonomy=False: None,
             tools=[SimpleNamespace(name=name, description='Search the selected memory and return useful results.',
                                    inputSchema=schema) for name in names],
             capability_event=None, description='Authorized tools are available. ')

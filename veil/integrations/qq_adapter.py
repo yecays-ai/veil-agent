@@ -460,6 +460,6 @@ def bind_qq(hub, chat):
     try:
         adapter = QQAdapter(hub, path)
     except (OSError, KeyError, TypeError, ValueError):
-        chat.mcp_services._record_error('qq', 'Invalid private QQ account configuration; connection not started.')
+        chat.mcp_services.report_adapter_error('qq', 'Invalid private QQ account configuration; connection not started.')
         return
     chat.mcp_services.register_adapter('qq', adapter)

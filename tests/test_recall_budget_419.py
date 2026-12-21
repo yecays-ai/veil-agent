@@ -181,10 +181,11 @@ def message_text(messages):
 
 def native_chat_tools(memory):
     native = NativeMemoryTools(memory)
-    tools = types.SimpleNamespace(
-        tools=native.tools, invoke=Mock(wraps=native.invoke), description='Native memory tools.',
-        capability_event=None, capability_event_model=None, capability_record=None,
-        consume_capability_event=Mock())
+    from veil.tools.tool_access import ToolBinding, ToolDirectory
+    tools = ToolDirectory([ToolBinding(
+        lambda: native.tools, lambda n, a, p, stop, _: native.invoke(n, a, p, should_stop=stop),
+        native.preview_summary)], begin=lambda autonomy: setattr(native, 'autonomy_mode', autonomy))
+    tools.invoke = Mock(wraps=tools.invoke)
     return native, tools
 
 

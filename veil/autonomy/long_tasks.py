@@ -236,10 +236,10 @@ class LongTaskStore:
             result['state'] = labels[result['state']]
         return result
 
-    def invoke(self, name, args, approval=None, *, files=None, owner=False):
+    def invoke(self, name, args, approval=None, *, jobs=None, owner=False):
         if name == 'long_task_status':
             if 'job_id' in args or args.get('action') == 'list':
-                return job_control(files, args, owner=owner)
+                return job_control(jobs, args, owner=owner)
             if args:
                 return 'Use job_id to manage a background job, or no arguments for task status.', '被拒绝', name
             task_id = current_execution_task()
@@ -251,7 +251,7 @@ class LongTaskStore:
                       if isinstance(row, dict) and row.get('execution_task_id') == task_id
                       and row.get('state') != '进行中'][-8:]
             current = {'execution_task_id': task_id, 'execution_events': events,
-                       'background_jobs': task_jobs(files, task_id)}
+                       'background_jobs': task_jobs(jobs, task_id)}
             long_task = self.status_text()
             if long_task.startswith('{'):
                 current.update(json.loads(long_task))
@@ -495,7 +495,7 @@ class PausedTasks:
     def _earliest_resume_after(self, chat, role, state):
         now_dt = self.router._now()
         earliest = None
-        for item in self.router._candidates_for_role(chat, role):
+        for item in self.router._candidates_for_role(chat.cfg, role):
             health = self.router.candidate_health(item['id'], state)
             until = _parse_iso(health.get('cooldown_until'))
             if until and until > now_dt:
@@ -662,8 +662,8 @@ class PausedTasks:
             if ledger_recovery.is_unverified(chat.store.root):
                 return None
             role = task.get('role') or ('autonomy' if task.get('autonomy') else 'peter')
-            candidates = self.router._candidates_for_role(chat, role)
-            has_real_models = self.router._should_check_key(chat)
+            candidates = self.router._candidates_for_role(chat.cfg, role)
+            has_real_models = self.router._should_check_key(chat.cfg, chat.model)
             eligible_any = [c for c in candidates if (not has_real_models or c.get('key_set'))]
             if not eligible_any:
                 task['status'] = 'cancelled'

@@ -14,7 +14,7 @@ from veil.core.agent_types import (
     BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now,
 )
 from veil.core.model_client import complete_reserved_request
-from veil.core.model_settings import BUILTIN_PREFIX, SettingsError, output_capacity
+from veil.core.model_settings import BUILTIN_PREFIX, TOKEN_PRICES, SettingsError, output_capacity
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 
@@ -201,8 +201,7 @@ def is_image_input_rejection(exc):
 def _pricing_summary(provider):
     if provider.get('cny_per_call'):
         return {'billing': 'call', 'cny_per_call': format_cny(provider['cny_per_call'])}
-    rates = ('input_cny_per_million', 'cached_input_cny_per_million', 'output_cny_per_million')
-    return {'billing': 'tokens', **{key: format_cny(provider.get(key, Decimal(0))) for key in rates}}
+    return {'billing': 'tokens', **{key: format_cny(provider.get(key, Decimal(0))) for key in TOKEN_PRICES}}
 
 
 def _run_reserved_call(budget, model, messages, cfg, role, reservation, *,
@@ -365,115 +364,58 @@ class ModelRouter:
             save_routing_state(self.path, state)
             return cooldown_until
 
-    def _today_spend_by_model(self, budget):
-        try:
-            day = budget.clock()[:10]
-            rows = budget.store.read_incremental('costs.jsonl')
-        except (OSError, UserError, ValueError, TypeError):
-            return {}
-        settles = {row['id']: row for row in rows if row.get('type') == 'settle' and row.get('id')}
-        totals = {}
-        for row in rows:
-            model = str(row.get('model') or '')
-            if (row.get('type') == 'reserve' and row.get('id') and model
-                    and str(row.get('period') or '').startswith(day)):
-                totals[model] = totals.get(model, Decimal(0)) + Decimal((settles.get(row['id']) or row)['amount'])
-        return totals
-
-    def _candidate_cfg(self, chat, candidate, role, tools):
-        cfg = getattr(self.turn, 'primary', chat.cfg)
+    def _candidate_cfg(self, base_cfg, candidate, role, tools, *, autonomy=False):
+        cfg = getattr(self.turn, 'primary', base_cfg)
         provider = candidate.get('provider')
-        if provider is not None and cfg.models is not None:
-            revision = provider.get('_settings_revision')
-            if candidate.get('is_default') and getattr(cfg, 'model_revision', None) in (None, revision):
-                # The turn already holds this settings snapshot; keep its
-                # per-turn overrides and limits, but bind the authorized
-                # revision and request options to the provider actually used.
-                bound = dict(cfg.provider)
-                if revision is not None:
-                    bound['_settings_revision'] = revision
-                if '_request_options' in provider:
-                    bound['_request_options'] = provider['_request_options']
-                cfg = replace(cfg, provider=bound, provider_name=candidate['name'])
-                if tools is None:
-                    return cfg
-                return replace(cfg, max_output_tokens=(cfg.tools or {}).get('max_output_tokens', cfg.max_output_tokens))
-            if candidate['is_default'] and chat.turn.autonomy and (limit := (cfg.autonomy or {}).get('max_input_tokens')):
+        output = (cfg.tools or {}).get('max_output_tokens', cfg.max_output_tokens) if tools is not None else cfg.max_output_tokens
+        if provider is None or cfg.models is None:
+            return replace(cfg, max_output_tokens=output) if tools is not None else cfg
+        revision = provider.get('_settings_revision')
+        if candidate.get('is_default') and getattr(cfg, 'model_revision', None) in (None, revision):
+            # Preserve the primary's per-turn limits and bind it to the candidate settings generation.
+            snapshot = {key: provider[key] for key in ('_settings_revision', '_request_options') if key in provider}
+            if revision is None:
+                snapshot.pop('_settings_revision', None)
+            provider = {**cfg.provider, **snapshot}
+        else:
+            if candidate['is_default'] and autonomy and (limit := (cfg.autonomy or {}).get('max_input_tokens')):
                 provider = {**provider, 'max_input_tokens': min(limit, provider['max_input_tokens'])}
             plain, tool = cfg.models.output_for(provider, role)
-            return replace(cfg, provider=provider, provider_name=candidate['name'],
-                           max_output_tokens=tool if tools is not None else plain)
-        if tools is None:
-            return cfg
-        return replace(cfg, max_output_tokens=(cfg.tools or {}).get('max_output_tokens', cfg.max_output_tokens))
+            output = tool if tools is not None else plain
+        return replace(cfg, provider=provider, provider_name=candidate['name'], max_output_tokens=output)
 
-    def verify_candidate(self, chat, candidate, *, role, messages, tools, check_key=True,
-                         precomputed_tokens=None, dispatch=False):
-        """Re-verify ledger, authorization, key, cooldown, context fit, and budget."""
-        # Ledger integrity: never dispatch when the ledger cannot be verified.
-        chat.budget._require_verified()
-        model_id = candidate['id']
-        models = getattr(chat.cfg, 'models', None)
-        if models is not None:
-            # Having a key is not authorization; a revoked model is rejected before any dispatch.
-            if not models.is_authorized(model_id, role=role):
-                return False, 'not_authorized', None, None
-            if check_key and not candidate.get('key_set', False):
-                return False, 'missing_key', None, None
-        health = self.candidate_health(model_id)
-        if health['in_cooldown']:
-            return False, f"in_cooldown:{health['cooldown_until']}", None, None
-        cand_cfg = self._candidate_cfg(chat, candidate, role, tools)
-        modalities = cand_cfg.provider.get('input_modalities')
-        if (not candidate.get('is_default') and isinstance(modalities, list) and modalities
-                and 'image' not in modalities and messages_have_images(messages)):
-            return False, 'image_unsupported', None, None
-        tokens = precomputed_tokens
-        if tokens is None and messages is not None:
-            tokens = chat.budget.input_tokens(cand_cfg, messages, tools)
-        if tokens is not None and tokens > cand_cfg.provider['max_input_tokens']:
-            return False, 'context_too_long', None, None
-        # Preflight has no reservation. Dispatch instead fits the actual payload, crediting its own hold.
-        if not dispatch:
-            planned = self.planning_output(cand_cfg, role, tool_turn=tools is not None or role == 'autonomy')
-            try:
-                chat.budget.check_room(chat.budget.estimate_reserve_amount(planned, estimated_input_tokens=tokens))
-            except BudgetExceeded:
-                return False, 'budget_insufficient', None, None
-        return True, '', cand_cfg, tokens
-
-    def _candidates_for_role(self, chat, role):
-        models = getattr(chat.cfg, 'models', None)
+    def _candidates_for_role(self, cfg, role):
+        models = getattr(cfg, 'models', None)
         if models is not None:
             return models.authorized_candidates(role)
-        name = chat.cfg.provider_name or 'default'
-        return [{'id': BUILTIN_PREFIX + name, 'name': name, 'provider': dict(chat.cfg.provider),
+        name = cfg.provider_name or 'default'
+        return [{'id': BUILTIN_PREFIX + name, 'name': name, 'provider': dict(cfg.provider),
                  'is_default': True, 'authorized': True, 'key_set': True}]
 
     def all_routes_cooling(self, chat, role):
-        usable = [item for item in self._candidates_for_role(chat, role) if item.get('key_set')]
+        usable = [item for item in self._candidates_for_role(chat.cfg, role) if item.get('key_set')]
         with self.store.mutex:
             state = read_routing_state(self.path)
         return bool(usable) and all(self.candidate_health(item['id'], state)['in_cooldown'] for item in usable)
 
-    def inspect_state(self, chat, *, role='peter'):
-        candidates = self._candidates_for_role(chat, role)
-        spend_map = self._today_spend_by_model(chat.budget)
+    def inspect_state(self, cfg, budget, *, role='peter', actual_model=None, find_paused_task=None):
+        candidates = self._candidates_for_role(cfg, role)
+        spend_map = budget.spend_by_model()
         default_item = next((c for c in candidates if c['is_default']), candidates[0] if candidates else None)
         configured = _model_info(default_item) if default_item else None
         override = getattr(self.turn, 'override', None)
-        actual = chat.turn.actual_model or configured or {
-            'id': '', 'channel': chat.cfg.provider_name, 'model': chat.cfg.provider.get('model', ''), 'label': ''}
+        actual = actual_model or configured or {
+            'id': '', 'channel': cfg.provider_name, 'model': cfg.provider.get('model', ''), 'label': ''}
         temporary = bool(configured and actual['id'] != configured['id'])
         active = ({k: v for k, v in override.items() if k != 'provider'} if override else
                   {**actual, 'temporary': temporary, 'reason': 'failover' if temporary else ''})
         with self.store.mutex:
             state = read_routing_state(self.path)
-        if ledger_recovery.is_unverified(chat.store.root):
+        if ledger_recovery.is_unverified(self.store.root):
             budget_info = {'verified': False, 'reason': 'ledger_unverified'}
         else:
             try:
-                day_room, month_room = chat.budget.headroom()
+                day_room, month_room = budget.headroom()
                 budget_info = {'verified': True, 'daily_room_cny': format_cny(day_room),
                                'monthly_room_cny': format_cny(month_room)}
             except UserError:
@@ -503,22 +445,24 @@ class ModelRouter:
             'active': active,
             'candidates': rows,
             'budget': budget_info,
-            'paused_task': chat.paused_tasks.find(state),
+            'paused_task': find_paused_task(state) if find_paused_task else None,
         }
 
-    def _should_check_key(self, chat, *, for_select=False):
-        models = getattr(chat.cfg, 'models', None)
+    def _should_check_key(self, cfg, model, *, for_select=False):
+        models = getattr(cfg, 'models', None)
         if models is None:
             return False
-        return (getattr(chat.model, '__qualname__', '').startswith('make_model.')
+        return (getattr(model, '__qualname__', '').startswith('make_model.')
                 or bool(for_select and models.env_path.exists()))
 
-    def invoke_tool(self, chat, args, *, role='peter', messages=None, tools=None):
+    def invoke_tool(self, cfg, budget, model, args, *, role='peter', messages=None, tools=None,
+                    actual_model=None, find_paused_task=None, autonomy=False):
         action = args.get('action') if isinstance(args, dict) else None
         if action not in ('inspect', 'select', 'reset'):
             return 'model_routing requires action: inspect, select, or reset.', '被拒绝', 'model_routing'
         if action == 'inspect':
-            return (json.dumps(self.inspect_state(chat, role=role), ensure_ascii=False, separators=(',', ':')),
+            return (json.dumps(self.inspect_state(cfg, budget, role=role, actual_model=actual_model,
+                                                  find_paused_task=find_paused_task), ensure_ascii=False, separators=(',', ':')),
                     '成功', 'model_routing')
         if action == 'reset':
             self.turn.override = None
@@ -528,17 +472,16 @@ class ModelRouter:
         model_id = raw_id.strip() if isinstance(raw_id, str) else ''
         if not model_id:
             return 'select requires model_id from model_routing(action="inspect").', '被拒绝', 'model_routing'
-        candidate = next((c for c in self._candidates_for_role(chat, role) if c['id'] == model_id), None)
+        candidate = next((c for c in self._candidates_for_role(cfg, role) if c['id'] == model_id), None)
         if candidate is None:
             return (f'Model {model_id!r} is not an authorized candidate for this role '
                     '(having an API key does not grant authorization).'), '被拒绝', 'model_routing'
         try:
-            ok, reason, _, _ = self.verify_candidate(
-                chat, candidate, role=role, messages=messages, tools=tools,
-                check_key=self._should_check_key(chat, for_select=True))
+            reason, _ = self._prepare_candidate(
+                cfg, budget, model, candidate, role, messages, tools, select_only=True, autonomy=autonomy)
         except UserError as exc:
             return f'Cannot switch model: {exc}', '被拒绝', 'model_routing'
-        if not ok:
+        if reason:
             return f'Model {model_id!r} cannot be selected right now ({reason}).', '被拒绝', 'model_routing'
         self.turn.override = {**_model_info(candidate), 'provider': candidate['provider'],
                               'temporary': True, 'reason': str(args.get('reason') or '').strip()[:200]}
@@ -591,18 +534,58 @@ class ModelRouter:
             cfg = replace(cfg, provider={**cfg.provider, 'thinking': 'disabled'})
         return replace(cfg, max_output_tokens=tokens)
 
+    def _prepare_candidate(self, base_cfg, budget, model, candidate, role, messages, tools, *, autonomy=False,
+                           budget_preflight=False, select_only=False, switched_tool_route=False, precomputed_tokens=None,
+                           transform_messages=None):
+        cfg = self._candidate_cfg(base_cfg, candidate, role, tools, autonomy=autonomy)
+        budget._require_verified()
+        model_id = candidate['id']
+        if cfg.models is not None:
+            if not cfg.models.is_authorized(model_id, role=role):
+                return 'not_authorized', None
+            if self._should_check_key(base_cfg, model, for_select=select_only) and not candidate.get('key_set', False):
+                return 'missing_key', None
+        health = self.candidate_health(model_id)
+        if health['in_cooldown']:
+            return f"in_cooldown:{health['cooldown_until']}", None
+        history = messages if select_only else self._candidate_messages(base_cfg, candidate, messages, role=role, cand_cfg=cfg)
+        if switched_tool_route:
+            history = _without_reasoning(history)
+        modalities = cfg.provider.get('input_modalities')
+        if (not candidate.get('is_default') and isinstance(modalities, list) and modalities
+                and 'image' not in modalities and messages_have_images(history)):
+            return 'image_unsupported', None
+        tokens = precomputed_tokens if history is messages else None
+        if tokens is None and history is not None:
+            tokens = budget.input_tokens(cfg, history, tools)
+        if tokens is not None and tokens > cfg.provider['max_input_tokens']:
+            return 'context_too_long', None
+        outbound = transform_messages(history) if transform_messages else history
+        if outbound != history:
+            # Keep the calibrated estimate for unchanged history and account for the transformed prompt.
+            tokens += budget.input_tokens(cfg, outbound, tools) - budget.input_tokens(cfg, history, tools)
+            if tokens > cfg.provider['max_input_tokens']:
+                return 'context_too_long', None
+        if budget_preflight or select_only:
+            planned = self.planning_output(cfg, role, tool_turn=tools is not None or role == 'autonomy')
+            try:
+                budget.check_room(budget.estimate_reserve_amount(planned, estimated_input_tokens=tokens))
+            except BudgetExceeded:
+                return 'budget_insufficient', None
+        return '', (cfg, history, outbound, tokens)
+
     def alternatives(self, chat, role, messages, tools, *, wider_than=0):
-        for candidate in self._candidates_for_role(chat, role):
+        for candidate in self._candidates_for_role(chat.cfg, role):
             if candidate['is_default'] or candidate['provider']['max_input_tokens'] <= wider_than:
                 continue
-            ok, _, cfg, tokens = self.verify_candidate(
-                chat, candidate, role=role, tools=tools,
-                messages=self._candidate_messages(chat, candidate, messages, role=role),
-                check_key=self._should_check_key(chat))
-            if ok:
+            _, prepared = self._prepare_candidate(
+                chat.cfg, chat.budget, chat.model, candidate, role, messages, tools,
+                budget_preflight=True, autonomy=chat.turn.autonomy)
+            if prepared:
+                cfg, _, _, tokens = prepared
                 yield cfg, tokens
 
-    def _candidate_messages(self, chat, candidate, messages, *, role='peter'):
+    def _candidate_messages(self, base_cfg, candidate, messages, *, role='peter', cand_cfg=None):
         boundary = getattr(self.turn, 'system_notice_boundary', None)
         if not boundary:
             return messages
@@ -611,10 +594,10 @@ class ModelRouter:
         if index is None:
             return messages
         following = messages[index + 1] if index + 1 < len(messages) else None
-        if getattr(chat.cfg, 'models', None) is not None:
-            provider = self._candidate_cfg(chat, candidate, role, None).provider
+        if getattr(base_cfg, 'models', None) is not None:
+            provider = (cand_cfg or self._candidate_cfg(base_cfg, candidate, role, None)).provider
         elif candidate.get('is_default'):
-            provider = getattr(self.turn, 'primary', chat.cfg).provider
+            provider = getattr(self.turn, 'primary', base_cfg).provider
         else:
             provider = candidate['provider']
         if requires_user_wake_after_system(provider):
@@ -626,7 +609,7 @@ class ModelRouter:
 
     def reserve_for_turn(self, chat, context):
         tools, messages, role = context.tool_schema, context.messages, context.role
-        cfg = self._candidate_cfg(chat, {'is_default': True}, role, tools)
+        cfg = self._candidate_cfg(chat.cfg, {'is_default': True}, role, tools, autonomy=chat.turn.autonomy)
         planned = self.planning_output(cfg, role, tool_turn=tools is not None)
         try:
             return chat.budget.reserve(planned, messages=messages, tools=tools)[0]
@@ -640,14 +623,13 @@ class ModelRouter:
             raise
 
     def wake_tool_route_fits(self, chat, messages, tools, room):
-        for candidate in self._candidates_for_role(chat, 'autonomy'):
-            candidate_messages = self._candidate_messages(chat, candidate, messages, role='autonomy')
-            ok, _, cfg, tokens = self.verify_candidate(
-                chat, candidate, role='autonomy', messages=candidate_messages, tools=tools,
-                check_key=self._should_check_key(chat), dispatch=True)
-            if ok and chat.budget.fit_output(cfg, 1, messages=candidate_messages, tools=tools,
-                                             wake_room=room, estimated_input_tokens=tokens):
-                return True
+        for candidate in self._candidates_for_role(chat.cfg, 'autonomy'):
+            _, prepared = self._prepare_candidate(
+                chat.cfg, chat.budget, chat.model, candidate, 'autonomy', messages, tools, autonomy=chat.turn.autonomy)
+            if prepared:
+                cfg, history, _, tokens = prepared
+                if chat.budget.fit_output(cfg, 1, messages=history, tools=tools, wake_room=room, estimated_input_tokens=tokens):
+                    return True
         return False
 
     def dispatch_step(self, chat, *, role, messages, tools, request_id, autonomy,
@@ -662,11 +644,11 @@ class ModelRouter:
         active_id = getattr(self.turn, 'candidate_id', None)
         override = getattr(self.turn, 'override', None)
         preferred = override['id'] if override else None
-        ordered = sorted(self._candidates_for_role(chat, role),
+        ordered = sorted(self._candidates_for_role(chat.cfg, role),
                          key=lambda c: (c['id'] != preferred, c['id'] != active_id))
         if short_receipt:
             ordered = [c for c in ordered if c['id'] == active_id]
-        has_real_models = self._should_check_key(chat)
+        has_real_models = self._should_check_key(chat.cfg, chat.model)
         paused_id = getattr(self.turn, 'paused_task_id', None)
         run_id = str((chat.bg.run_id if chat.bg else '') or '') if autonomy else ''
         source = 'glance' if run_id.startswith('glance:') else 'autonomy' if run_id else 'chat'
@@ -680,22 +662,14 @@ class ModelRouter:
                     break
                 cand_id = candidate['id']
                 same = cand_id == previous_id if previous_id else candidate.get('is_default')
-                candidate_messages = self._candidate_messages(chat, candidate, messages, role=role)
-                attempt_messages = _without_reasoning(candidate_messages) if tool_turn and not same else candidate_messages
-                ok, reason, cand_cfg, tokens = self.verify_candidate(
-                    chat, candidate, role=role, messages=attempt_messages, tools=tools, check_key=has_real_models,
-                    precomputed_tokens=(precomputed_tokens if same and attempt_messages is messages else None),
-                    dispatch=True)
-                if not ok:
+                reason, prepared = self._prepare_candidate(
+                    chat.cfg, chat.budget, chat.model, candidate, role, messages, tools,
+                    autonomy=chat.turn.autonomy, switched_tool_route=tool_turn and not same,
+                    precomputed_tokens=precomputed_tokens if same else None, transform_messages=transform_messages)
+                if reason:
                     failed.append((cand_id, reason))
                     continue
-                model_messages = transform_messages(attempt_messages) if transform_messages else attempt_messages
-                if model_messages != attempt_messages:
-                    tokens += (chat.budget.input_tokens(cand_cfg, model_messages, tools)
-                               - chat.budget.input_tokens(cand_cfg, attempt_messages, tools))
-                    if tokens > cand_cfg.provider['max_input_tokens']:
-                        failed.append((cand_id, 'context_too_long'))
-                        continue
+                cand_cfg, attempt_messages, model_messages, tokens = prepared
                 if (((not autonomy or paused_id) and chat.user_stop.is_set())
                         or (paused_id and chat.paused_tasks.is_paused_task_cancelled(paused_id))):
                     raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
@@ -718,10 +692,10 @@ class ModelRouter:
                     continue
                 try:
                     sent_bytes = prepare_step(attempt_messages, model_messages, cand_cfg) if prepare_step else 0
-                    chat.budget.mark_dispatched(attempt_res)
                 except BaseException:
                     chat.budget.release_not_sent(attempt_res)
                     raise
+                chat.budget.mark_dispatched(attempt_res)
                 total_attempts += 1
                 options = (dict(tools=tools, message_output=True, detail=True, max_tokens=cand_cfg.max_output_tokens)
                            if tool_turn else {})
@@ -738,8 +712,6 @@ class ModelRouter:
                         raise
                     failed.append((cand_id, 'not_sent'))
                     continue
-                except (UserError, KeyboardInterrupt, EOFError):
-                    raise
                 if error:
                     exc, kind, allow_failover = error
                     provider_failure = (kind, request_failed(chat, exc, cand_cfg.provider, kind))

@@ -9,7 +9,7 @@ from veil import prompts
 from veil.chat import delivery as chat_delivery, tool_schemas as chat_tools
 from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.bubble_split import _filter_delivered_restatement, join_reply_continuation
-from veil.chat.chat_search import (
+from veil.tools.tool_facts import (
     LOOP_DEDUP_TOOLS, autonomous_receipt_metadata, mcp_tool_fact_metadata, record_tool_activity,
     tool_activity_metadata, visible_tool_timeline,
 )
@@ -24,7 +24,7 @@ from veil.core.agent_types import (
     UserError, _ToolExecution, identity_text, now,
 )
 from veil.core.facts import (
-    UNCONFIRMED_STATES, autonomy_tool_refs, decode_tool_arguments, request_byte_size, stable_hash, tool_arguments_hash,
+    autonomy_tool_refs, decode_tool_arguments, request_byte_size, stable_hash, tool_arguments_hash,
 )
 from veil.persona.background import append_context_log
 from veil.system.request_snapshots import TurnSnapshots
@@ -84,8 +84,6 @@ class ToolTurn:
         path = path if isinstance(path, str) else name
         metadata['execution_task_id'] = self.execution_task_id
         canonical = chat_tools._resolve_tool_name(chat, name, self.offered) or name
-        if not self.autonomy and call_id and metadata.get('side_effect') is True and state in ('出错', '部分完成', *UNCONFIRMED_STATES):
-            metadata['foreground_unknown'] = True
         row = record_tool_activity(
             chat.store, chat.cfg.id, self.request_id, name, path, state, canonical_name=canonical,
             retry_of_request_id=None if self.autonomy else self.retry_of_request_id,
@@ -100,7 +98,7 @@ class ToolTurn:
                 publish(receipt)
         if observe_runtime and chat.runtime_monitor and state != '进行中':
             receipt = (f'{"receipt" if self.autonomy else "foreground"}:{self.request_id}:{call_id}'
-                       if call_id and not self.replay_task_id and (self.autonomy or metadata.get('foreground_unknown')) else None)
+                       if call_id and not self.replay_task_id and (self.autonomy or row.get('foreground_unknown')) else None)
             chat.runtime_monitor.observe_tool(canonical, state, receipt=receipt, **metadata)
 
     def _fit_context(self, offered):
@@ -534,7 +532,7 @@ class ToolTurn:
             execution = _ToolExecution(replay_block, '被拒绝', summary)
         else:
             self.log_tool(call.function.name, summary, '进行中', call_id=call_id, arguments_hash=args_hash, side_effect=side_effect,
-                          task_id=self.replay_task_id, **autonomous_receipt_metadata(chat.long_tasks, cp_name, target, self.autonomy),
+                          task_id=self.replay_task_id, **autonomous_receipt_metadata(cp_name, target, self.autonomy),
                           **mcp_tool_fact_metadata(canonical_name, call.function.name, {} if private_print else args, None, ''))
             if record_inv:
                 self._record_checkpoint(call.function.name, args, '结果未知', summary, 'Tool execution started; its outcome was not recorded.', replay_se, cp_name, call_id)

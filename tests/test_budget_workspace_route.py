@@ -38,12 +38,15 @@ class BudgetWorkspaceRouteTest(TestCase):
 
         self.request.path = '/api/budget/summary'
 
+    def _summary(self):
+        response = self.request._get_budget_summary(urlparse(self.request.path))
+        self.assertEqual(200, response.status_code)
+        return json.loads(response.body)
+
     def test_summary_reports_real_consumer_totals_without_writing(self):
         path = self.budget.store.root / 'costs.jsonl'
         before = path.read_bytes()
-        response = self.request._get_budget_summary(urlparse(self.request.path))
-        status, data = response.status_code, json.loads(response.body)
-        self.assertEqual(200, status)
+        data = self._summary()
         self.assertEqual({'spent_cny': '1.25', 'limit_cny': '10', 'base_limit_cny': '10',
                           'remaining_cny': '8.25'}, data['daily'])
         self.assertEqual({'spent_cny': '1.25', 'limit_cny': '25', 'base_limit_cny': '25',
@@ -60,12 +63,21 @@ class BudgetWorkspaceRouteTest(TestCase):
     def test_summary_projects_one_day_and_ledger_across_midnight(self):
         self.budget.clock = Mock(side_effect=['2026-11-25T23:59:59+08:00',
                                                '2026-11-26T00:00:00+08:00'])
-        response = self.request._get_budget_summary(urlparse(self.request.path))
-        status, data = response.status_code, json.loads(response.body)
-        self.assertEqual(200, status)
+        data = self._summary()
         self.assertEqual('2026-11-25', data['day'])
         self.assertEqual('1.25', data['daily']['spent_cny'])
         self.assertEqual('0.75', data['autonomy_limits']['remaining_cny'])
+
+    def test_summary_keeps_base_and_effective_caps_from_one_snapshot(self):
+        from unittest.mock import patch
+
+        def settings_changed_after_ledger_read(*args, **kwargs):
+            self.budget.daily = Decimal('8')
+            return {'available': False}
+
+        with patch('veil.brain.brain_p4_api.consolidation_status', settings_changed_after_ledger_read):
+            self.assertEqual('10', self._summary()['daily']['base_limit_cny'])
+        self.assertEqual(Decimal('8'), self.budget.daily)
 
     def test_summary_includes_module_model_token_breakdown_with_cache_and_estimate_truth(self):
         store = self.budget.store
@@ -93,9 +105,7 @@ class BudgetWorkspaceRouteTest(TestCase):
         ):
             store.append('costs.jsonl', row)
 
-        response = self.request._get_budget_summary(urlparse(self.request.path))
-        status, data = response.status_code, json.loads(response.body)
-        self.assertEqual(200, status)
+        data = self._summary()
         rows = {(r['date'], r['category'], r['model']): r for r in data['breakdown']}
         chat_row = rows[(day[:10], 'chat', 'model-a')]
         self.assertEqual(2, chat_row['calls'])
@@ -129,9 +139,7 @@ class BudgetWorkspaceRouteTest(TestCase):
                 'type': 'settle', 'id': key, 'amount': '0.1', 'prompt_tokens': prompt, 'completion_tokens': 20,
                 'cached_tokens': hits, 'cache_reported': True, 'usage_status': usage,
             })
-        response = self.request._get_budget_summary(urlparse(self.request.path))
-        status, data = response.status_code, json.loads(response.body)
-        self.assertEqual(status, 200)
+        data = self._summary()
         rows = {row['cache_route']: row for row in data['breakdown']}
         a, b = rows['a' * 12], rows['b' * 12]
         self.assertEqual((a['prompt_tokens'], a['cache_reported_input_tokens'], a['cached_tokens'],
@@ -144,12 +152,10 @@ class BudgetWorkspaceRouteTest(TestCase):
         self.assertIn('600 / 已报告输入 1500 tokens', self.budget.cost_lines()[1])
 
     def test_summary_marks_active_wake_until_its_allocation_has_settled(self):
-        self.hub.autonomy = SimpleNamespace(active=True)
-        response = self.request._get_budget_summary(urlparse(self.request.path))
-        self.assertTrue(json.loads(response.body)['autonomy_limits']['wake_active'])
-        self.hub.autonomy.active = False
-        response = self.request._get_budget_summary(urlparse(self.request.path))
-        self.assertFalse(json.loads(response.body)['autonomy_limits']['wake_active'])
+        self.hub.autonomy = SimpleNamespace()
+        for active in (True, False):
+            self.hub.autonomy.active = active
+            self.assertIs(self._summary()['autonomy_limits']['wake_active'], active)
 
     def test_denies_unauthenticated_and_query_override(self):
         self.request.path += '?role=another'

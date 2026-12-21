@@ -1,5 +1,7 @@
 """Host command execution, real-path file tools, process-tree cleanup and direct task permissions."""
 
+from tests.test_wake_control import write_wake_character
+from tests.file_tool_fixture import file_tool_options
 from veil.chat import tool_schemas as chat_tools
 import json
 import os
@@ -14,7 +16,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.test_subagents import _call, _text_msg, _tool_msg
-from veil.brain.memory_native import NativeMemoryTools, ToolSet
+from veil.brain.memory_native import NativeMemoryTools
+from veil.tools.tools_agent import mount_tools
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.tools.host_execution import (
     DEFAULT_MAX_RESULT_BYTES,
@@ -731,23 +734,8 @@ class HostChatLoopIntegrationTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
-        (self.root / 'characters' / 'peter').mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona' / 'peter.md').write_text('Test persona', encoding='utf-8')
-        (self.root / 'characters' / 'peter' / 'character.toml').write_text('''name = "Peter"
-user_name = "Lan"
-provider = "fake"
-persona = "persona/peter.md"
-max_output_tokens = 200
-[providers.fake]
-model = "fake"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 65536
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-[tools]
+        self.cfg = write_wake_character(self.root, role='peter', input_tokens=65536, output_tokens=200,
+                                        model='fake', persona='Test persona', character='user_name = "Lan"', config='''[tools]
 enabled = true
 host_execution = true
 max_steps = 10
@@ -755,8 +743,7 @@ max_result_bytes = 8192
 tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "self", "other"]
 [desktop_file_read]
 enabled = true
-''', encoding='utf-8')
-        self.cfg = load_character(self.root, 'peter')
+''')
         self.store = Store(self.root / 'data')
         self.tools = FilesystemTools(self.root, self.cfg, self.store)
 
@@ -767,7 +754,7 @@ enabled = true
             seen.append({tool['function']['name']: tool['function'] for tool in kwargs.get('tools') or []})
             return SimpleNamespace(content='Noted.', tool_calls=[], reasoning_content=''), 100, 20, 0
 
-        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=self.tools, output=lambda *_: None)
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(self.tools), output=lambda *_: None)
         chat.send('Calendar reminder', persist_user=False, system_event=True)
         chat.send('Autonomous wake', autonomy=True, persist_user=False)
         chat.send('Please inspect this workspace.')
@@ -810,7 +797,7 @@ enabled = true
             self.assertNotIn(HOST_COMMAND_TOOL_NAME, offered)
             return _tool_msg([_call('read_text_file', {'paths': steps[stage]}, f'batch-{stage}')]), 10, 2, 0
 
-        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=self.tools, output=lambda *_: None)
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(self.tools), output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
         with patch('veil.tools.windows_file_scope.known_user_folder', return_value=desktop):
             chat.send('Autonomous wake', autonomy=True, persist_user=False)
@@ -917,7 +904,7 @@ enabled = true
         budget = Budget(self.store)
         native = NativeMemoryTools(SimpleNamespace(
             cfg=self.cfg, store=self.store, budget=budget, event_memory=lambda _model: None))
-        chat = Chat(self.cfg, self.store, budget, model, tools=ToolSet(self.tools, native),
+        chat = Chat(self.cfg, self.store, budget, model, **file_tool_options(self.tools, memory_tools=native),
                     approval=approval, output=lambda *_: None)
         with patch('veil.tools.windows_file_scope.known_user_folder', side_effect=folders.__getitem__) as folder:
             chat.send('Autonomous wake', autonomy=True, persist_user=False)
@@ -957,7 +944,6 @@ enabled = true
         self.cfg.tools['python_sandbox'] = True
         self.cfg.tool_aliases = {'run_lab_python': 'tinker_in_lab'}
         files = FilesystemTools(self.root, self.cfg, self.store)
-        self.addCleanup(files.__exit__)
         desktop = self.root / 'temporary-desktop'
         desktop.mkdir()
         actions = [
@@ -984,7 +970,7 @@ enabled = true
             return _tool_msg([_call(name, args, f'packing-{index}')]), 10, 2, 0
 
         approval = Mock(side_effect=AssertionError('no approval for working in Lab or delivering a new file'))
-        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=files,
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(files),
                     approval=approval, output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
         activity = ActivityState(self.store.root / self.cfg.id / 'resident-state.json')
@@ -1034,7 +1020,7 @@ enabled = true
         output, state, _ = self.tools.invoke('read_text_file', {'paths': ['own.txt']})
         self.assertEqual(state, '成功')
         self.assertIn('workspace note', output)
-        self.assertEqual(self.tools.invoke(HOST_COMMAND_TOOL_NAME, {'command': 'echo harmless'})[1], '被拒绝')
+        self.assertEqual(mount_tools(self.tools).invoke(HOST_COMMAND_TOOL_NAME, {'command': 'echo harmless'})[1], '被拒绝')
         self.cfg.tools['host_execution'] = False
         restricted_tools = FilesystemTools(self.root, self.cfg, self.store)
         self.assertNotIn(HOST_COMMAND_TOOL_NAME, {tool.name for tool in restricted_tools.tools})
@@ -1102,7 +1088,7 @@ enabled = true
         budget = Budget(self.store)
         native = NativeMemoryTools(SimpleNamespace(
             cfg=self.cfg, store=self.store, budget=budget, event_memory=lambda _model: None))
-        chat = Chat(self.cfg, self.store, budget, model, tools=ToolSet(self.tools, native),
+        chat = Chat(self.cfg, self.store, budget, model, **file_tool_options(self.tools, memory_tools=native),
                     approval=no_approval, output=lambda *_: None)
         reply = chat.send(f'Fix the failing test in {project}')
 
@@ -1137,21 +1123,21 @@ enabled = true
             "sys.stdout.buffer.flush()\nwhile not Path('release').exists():\n    time.sleep(.05)\n",
             encoding='utf-8')
         notices = UserNotices(self.store.root, self.cfg.id)
-        notices.bind_background_jobs(self.tools)
+        notices.bind_background_jobs(self.tools.host_execution_enabled)
         tasks = LongTaskStore(self.store, self.cfg.id, host_jobs=True)
 
         def read(job, offset):
             result, _, _ = tasks.invoke('long_task_status', {'action': 'output', 'job_id': job, 'offset': offset, 'max_bytes': 1000},
-                                         files=self.tools, owner=True)
+                                         jobs=notices, owner=True)
             return json.loads(result)
 
         with execution_task('owner-log-test'), patch('veil.tools.host_jobs.LOG_LIMIT', 1800):
-            raw, _, _ = self.tools.invoke('run_command', {'command': f'& "{sys.executable}" write.py',
+            raw, _, _ = mount_tools(self.tools, jobs=lambda: notices.host_jobs).invoke('run_command', {'command': f'& "{sys.executable}" write.py',
                                           'cwd': str(project), 'background': True, 'timeout': 15},
                                           owner_host_turn=True)
             job = json.loads(raw)['job_id']
             try:
-                active = self.tools.host_jobs.active.get(job)
+                active = notices.host_jobs.active.get(job)
                 deadline = time.monotonic() + 9
                 first = read(job, 0)
                 while len(first['output'].encode()) < 999 and time.monotonic() < deadline:
@@ -1217,9 +1203,9 @@ enabled = true
         native = NativeMemoryTools(SimpleNamespace(
             cfg=self.cfg, store=self.store, budget=budget, event_memory=lambda _model: None))
         no_approval = Mock(side_effect=AssertionError('no approval in this owner task'))
-        chat = Chat(self.cfg, self.store, budget, model, tools=ToolSet(self.tools, native),
+        chat = Chat(self.cfg, self.store, budget, model, **file_tool_options(self.tools, memory_tools=native),
                     approval=no_approval, output=lambda *_: None)
-        host = self.tools.host_jobs
+        host = chat.user_notices.host_jobs
 
         def wait(check):
             until = time.monotonic() + 12
@@ -1396,7 +1382,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
                 return _tool_msg([_call(name, args, f'img-{len(seen_tools)}')]), 20, 10, 0
             return _text_msg('I see a 16x12 blue PNG image.'), 40, 10, 0
 
-        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=self.tools,
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(self.tools),
                     approval=no_approval, output=lambda *_: None)
         reply = chat.send(f'Look at {external_img}')
         self.assertIn('blue PNG', reply)

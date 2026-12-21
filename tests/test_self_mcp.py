@@ -1,4 +1,5 @@
 """Offline model, real owner chat turn, shell, role files and stdio."""
+from tests.file_tool_fixture import file_tool_options
 from veil.chat import tool_schemas as chat_tools
 import os
 from pathlib import Path
@@ -88,7 +89,7 @@ class LocalMCPTest(unittest.TestCase):
 
         approval = Mock(side_effect=AssertionError('unexpected approval'))
         files = FilesystemTools(self.root, self.cfg, self.store)
-        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=files,
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(files),
                     approval=approval, output=lambda *_: None)
         try:
             chat.send('做个以后能直接用的装袋计算器，顺便算一下 37 张卡每袋装 4 张要几个袋子。')
@@ -126,7 +127,7 @@ class LocalMCPTest(unittest.TestCase):
         manager.save(dict(enabled=True, services=[dict(id='echo', command=sys.executable,
                                                       args=[str(fixture)], permission='direct')]))
         _wait(lambda: bool(manager.schemas()))
-        original = manager.workers['echo']
+        original = manager._link('echo').worker
         script = self.path.parent / 'workspace' / 'mcp-local' / 'self_demo.py'
         script.parent.mkdir(parents=True)
         stop = Event()
@@ -165,17 +166,17 @@ class LocalMCPTest(unittest.TestCase):
         second = 'mcp__self_demo__bundle'
         self.assertNotIn(first, tools())
         pid = call(second)
-        manager.workers['self_demo'].close()
+        manager._link('self_demo').worker.close()
         _wait(lambda: _process_exited(pid))
         self.assertNotIn(second, tools())
-        self.assertIn('self_demo', manager.errors)
+        self.assertTrue(next(row for row in manager.view()['services'] if row['id'] == 'self_demo')['error'])
         manager.status_tool('{"retry":"self_demo"}')
         pid = call(second)
         change('remove')
         _wait(lambda: _process_exited(pid))
         self.assertNotIn(second, tools())
         self.assertNotIn('self_demo', self.path.read_text())
-        self.assertIs(manager.workers['echo'], original)
+        self.assertIs(manager._link('echo').worker, original)
         self.assertEqual(manager.invoke('mcp__echo__echo', {'text': 'ok'}, None)[0], 'ok')
 
     def test_slow_start_stops_without_registering_or_leaving_the_process(self):
@@ -226,7 +227,7 @@ class LocalMCPTest(unittest.TestCase):
             self.assertEqual(errors, ['Task stopped.' if action == 'stop' else 'Service closed or changed.'])
             self.assertEqual(manager.schemas(), [])
             self.assertFalse(self.path.exists())
-            self.assertNotIn('self_slow', manager.workers)
+            self.assertIsNone(manager._link('self_slow').worker)
             _wait(lambda: _process_exited(pid))
         finally:
             stop.set()
@@ -245,7 +246,7 @@ class LocalMCPTest(unittest.TestCase):
         source.write_text(SOURCE)
         old = Mock()
         old.retired = True
-        manager.workers['self_demo'] = old
+        manager._link('self_demo').worker = old
         args = {'action': 'install', 'id': 'self_demo', 'revision': manager.revision}
         with patch.object(manager, '_start_worker') as launch:
             old.thread.is_alive.return_value = True
@@ -258,7 +259,7 @@ class LocalMCPTest(unittest.TestCase):
             with self.assertRaises(MCPConfigError):
                 change_local(manager, {**args, 'revision': manager.revision}, Event())
             launch.assert_not_called()
-        self.assertNotIn('self_demo', manager.workers)
+        self.assertIsNone(manager._link('self_demo').worker)
 
     def test_saved_local_tool_obeys_role_switch_on_boot_and_after_revoke(self):
         script = self.path.parent / 'workspace' / 'mcp-local' / 'self_demo.py'
@@ -272,7 +273,7 @@ class LocalMCPTest(unittest.TestCase):
 
         self.cfg.tools['host_execution'] = False
         files = FilesystemTools(self.root, self.cfg, self.store)
-        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), tools=files, output=lambda *_: None)
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), **file_tool_options(files), output=lambda *_: None)
         manager = chat.mcp_services
         self.addCleanup(manager.close)
         name = 'mcp__self_demo__packs'
@@ -287,7 +288,7 @@ class LocalMCPTest(unittest.TestCase):
             self.assertNotEqual(manager.view()['services'][0]['status'], 'connected')
 
         check_blocked()
-        files.host_execution_enabled = True
+        self.cfg.tools['host_execution'] = True
         _wait(lambda: bool(manager.schemas()))
         result, state, _ = manager.invoke(name, args, None)
         self.assertEqual(state, '成功')
@@ -295,7 +296,7 @@ class LocalMCPTest(unittest.TestCase):
         self.assertEqual(manager.schemas(host_task=False), [])
         self.assertEqual(manager.permission_for(name, host_task=False), 'deny')
         self.assertEqual(manager.invoke(name, args, None, host_task=False)[1], '被拒绝')
-        files.host_execution_enabled = False
+        self.cfg.tools['host_execution'] = False
         check_blocked()
         _wait(lambda: _process_exited(pid))
 
@@ -305,7 +306,7 @@ class LocalMCPTest(unittest.TestCase):
         from veil.integrations.mcp_local import change_local
 
         files = FilesystemTools(self.root, self.cfg, self.store)
-        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), tools=files, output=lambda *_: None)
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), **file_tool_options(files), output=lambda *_: None)
         manager = chat.mcp_services
         self.addCleanup(manager.close)
         folder = files.workspace / 'mcp-local'
@@ -354,7 +355,7 @@ class LocalMCPTest(unittest.TestCase):
             return _text_msg('ok'), 40, 10, 0
 
         files = FilesystemTools(self.root, self.cfg, self.store)
-        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=files, output=lambda *_: None)
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(files), output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
         for mode in ({'system_event': True}, {'autonomy': True}):
             chat_tools.expand_capability(chat, '{"groups":["lab"]}')

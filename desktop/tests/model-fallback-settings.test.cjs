@@ -71,3 +71,19 @@ test('phone advanced form saves and resets only basic parameters', async () => {
     { request_parameters: { role: 'autonomy', values: {} } },
   ]);
 });
+
+test('editing the response ceiling does not replay the catalog or unrelated settings', async () => {
+  const { $, window } = setup();
+  const view = { use: { peter: 'm125678' }, output_limits: { chat: 1024, tools: 128 },
+    endpoints: [{ id: 'e125678', name: 'relay', base_url: 'https://relay.invalid/v1' }],
+    models: [{ id: 'm125678', endpoint: 'e125678', model: 'fixture', key_set: true }] };
+  const sent = [];
+  const api = async (path, body) => {
+    sent.push([path, JSON.parse(JSON.stringify(body))]);
+    return { ok: true, json: async () => ({ models: view }) };
+  };
+  window.createVeilModelSettings({ $, api, add() {}, syncVeilSelect() {}, isStopping: () => false })(view);
+  $('model-chat-output-limit').value = '4321';
+  $('model-output-limits-form').onsubmit({ preventDefault() {} });
+  assert.deepEqual(sent, [['/api/models', { output_limits: { chat: 4321 } }]]);
+});

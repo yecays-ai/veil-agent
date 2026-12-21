@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from aiohttp import web
+from tests.file_tool_fixture import file_tool_options
 from tests.test_free_reply import TOML
 from veil.core.budget import ActivityState
 from veil.core.veil_agent import Budget, Chat, Store, load_character
@@ -176,7 +177,7 @@ class QQFixture(unittest.TestCase):
         )
         cfg = replace(
             load_character(self.root, 'test'),
-            tools={'enabled': True, 'max_steps': 20,
+            tools={'enabled': True, 'max_steps': 20, 'lab': False,
                    'tool_groups': ['other', 'memory_admin'] if self.use_brain else ['other']},
         )
         self.store = Store(self.root / 'data')
@@ -236,14 +237,16 @@ class QQFixture(unittest.TestCase):
 
     def make_chat(self, cfg):
         budget = Budget(self.store)
-        memory = tools = None
+        memory, options = None, {}
         if self.use_brain:
             from veil.brain.memory_agent import Memory
-            from veil.brain.memory_native import NativeMemoryTools, ToolSet
+            from veil.brain.memory_native import NativeMemoryTools
+            from veil.tools.tools_agent import FilesystemTools
 
             memory = self.enterContext(Memory(cfg, self.store, budget, self.offline_model))
-            tools = ToolSet(SimpleNamespace(tools=[], description=''), NativeMemoryTools(memory, model=self.offline_model))
-        return Chat(cfg, self.store, budget, self.offline_model, memory, tools, output=self.hub.output)
+            files = FilesystemTools(self.root, cfg, self.store)
+            options = file_tool_options(files, NativeMemoryTools(memory, model=self.offline_model))
+        return Chat(cfg, self.store, budget, self.offline_model, memory, output=self.hub.output, **options)
 
     def restart_product(self):
         cfg = self.chat.cfg

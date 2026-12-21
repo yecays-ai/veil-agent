@@ -26,6 +26,8 @@ from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
 BUILTIN_PREFIX = 'builtin:'
 ROLES = ('peter', 'autonomy', 'background', 'glance', 'delegate')
 GLANCE_DEFAULT_MODEL = 'grok-4.6'
+PROTOCOL_FIELDS = ('requires_user_wake', 'story_thinking')
+MODEL_CAPABILITIES = ('provider_output_tokens', 'reasoning_field', 'input_modalities', *PROTOCOL_FIELDS)
 FOLLOW_CHAT = 'follow-chat'  # glance only: use whatever Peter's chat model is
 ROLE_LABELS = {'peter': '聊天', 'autonomy': '自主活动', 'background': '记忆后台',
                'glance': '瞄一眼', 'delegate': '委派任务'}
@@ -41,6 +43,11 @@ PROTECTED_BODY = frozenset({'model', 'messages', 'tools', 'tool_choice', 'stream
                             'response_format', 'api_key', 'authorization', 'n'})
 MAX_ENDPOINTS = 20
 MAX_MODELS = 60
+TOKEN_PRICES = {
+    'input_cny_per_million': '输入价格',
+    'cached_input_cny_per_million': '缓存输入价格',
+    'output_cny_per_million': '输出价格',
+}
 ID_PATTERN = re.compile(r'[em][0-9a-f]{6}')
 _ENV_LOCK = threading.RLock()
 
@@ -74,6 +81,10 @@ def output_capacity(provider, data, role, tool_turn):
     return min(filter(None, caps), default=None), native_window
 
 
+def _provider_name(model_id, provider):
+    return model_id.removeprefix(BUILTIN_PREFIX) if model_id.startswith(BUILTIN_PREFIX) else provider['endpoint_name']
+
+
 def request_config(cfg, role, default, *, ceiling=False):
     # ModelSettings replaces data on save. Read one generation without blocking a recall worker.
     models = getattr(cfg, 'models', None)
@@ -89,13 +100,12 @@ def request_config(cfg, role, default, *, ceiling=False):
     provider = models._provider(data, model_id)
     if not provider:
         raise SettingsError('请先在模型设置里选择可用的模型。')
-    name = model_id.removeprefix(BUILTIN_PREFIX) if model_id.startswith(BUILTIN_PREFIX) else provider['endpoint_name']
     provider['_request_options'] = data['request_options'].get(role, {})
     provider['_settings_revision'] = revision
     limit, _ = output_capacity(provider, data, role, False)
     if models.blocked or models.revision != revision or models.data is not data:
         raise SettingsError('准备模型请求时设置已变更，本次未发送。')
-    return replace(cfg, provider=provider, provider_name=name,
+    return replace(cfg, provider=provider, provider_name=_provider_name(model_id, provider),
                    max_output_tokens=(min(default, limit) if ceiling else limit) if limit else default)
 
 
@@ -125,6 +135,43 @@ def basic_request_update(payload):
     return item['role'], item['values']
 
 
+def _validate_options(value):
+    if not isinstance(value, dict) or set(value) - REQUEST_FIELDS:
+        raise SettingsError('高级参数包含不支持的字段。')
+    for key in ('temperature', 'top_p'):
+        if key in value:
+            number = value[key]
+            if type(number) not in (int, float) or not math.isfinite(number) or not 0 <= number <= (2 if key == 'temperature' else 1):
+                raise SettingsError(f'{key} 超出范围。')
+    if 'max_tokens' in value:
+        number = value['max_tokens']
+        if type(number) is not int or not 1 <= number <= MAX_OUTPUT_TOKENS:
+            raise SettingsError('输出长度必须在 1 到 2000000 tokens 之间。')
+    if 'reasoning_effort' in value and value['reasoning_effort'] not in (
+            'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
+        raise SettingsError('推理强度只能是 none、minimal、low、medium、high、xhigh 或 max。')
+    body = value.get('extra_body', {})
+    if not isinstance(body, dict):
+        raise SettingsError('自定义请求体必须是有效 JSON。')
+    _validate_extra(body)
+    try:
+        body_size = len(json.dumps(body, ensure_ascii=False, allow_nan=False))
+    except (TypeError, ValueError):
+        raise SettingsError('自定义请求体必须是有效 JSON。') from None
+    if body_size > 4096:
+        raise SettingsError('自定义请求体过长。')
+    headers = value.get('extra_headers', {})
+    if not isinstance(headers, dict) or len(headers) > 12:
+        raise SettingsError('自定义请求头格式无效或数量过多。')
+    for name, content in headers.items():
+        if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9-]{1,60}', name)
+                or re.search(r'authorization|cookie|key|token|secret|password|host|content-length', name, re.I)
+                or not isinstance(content, str) or not content or len(content) > 256
+                or not content.isprintable() or re.search(r'(?i)(sk-|gh[pousr]_|bearer\s)', content)):
+            raise SettingsError('自定义请求头不能包含凭据或受保护字段。')
+    return {key: item for key, item in value.items() if key in BASIC_REQUEST_FIELDS or item}
+
+
 def _decimal(value, label, *, allow_zero=False, maximum=None):
     try:
         result = Decimal(str(value).strip())
@@ -135,6 +182,40 @@ def _decimal(value, label, *, allow_zero=False, maximum=None):
     if maximum is not None and result > maximum:
         raise SettingsError(f'{label}不能超过 {maximum}。')
     return result
+
+
+def _token_prices(row, *, builtin=False):
+    input_key, cache_key, output_key = TOKEN_PRICES
+    labels = {key: key for key in TOKEN_PRICES} if builtin else TOKEN_PRICES
+    maximum = Decimal(10000)
+    entered = _decimal(row.get(input_key), labels[input_key], allow_zero=builtin, maximum=maximum)
+    output = _decimal(row.get(output_key), labels[output_key], allow_zero=builtin, maximum=maximum)
+    cached_raw = row.get(cache_key)
+    cached = (entered if not builtin and cached_raw in (None, '') else
+              _decimal(cached_raw, labels[cache_key], allow_zero=True, maximum=maximum if builtin else None))
+    if cached > entered:
+        raise SettingsError('缓存输入价格不能比输入价格高。')
+    return {input_key: entered, output_key: output, cache_key: cached}
+
+
+def _max_input(value):
+    if type(value) is not int or not 4096 <= value <= MAX_OUTPUT_TOKENS:
+        raise SettingsError('最长输入要在 4096 到 2000000 tokens 之间。')
+    return value
+
+
+def _reasoning_field(value):
+    if value not in ('', 'reasoning_content', 'reasoning'):
+        raise SettingsError('推理字段只能是 reasoning_content 或 reasoning。')
+    return value
+
+
+def _modalities(modalities, *, unique=False):
+    if (not isinstance(modalities, list) or 'text' not in modalities
+            or any(item not in ('text', 'image') for item in modalities)
+            or (unique and len(set(modalities)) != len(modalities))):
+        raise SettingsError('输入能力只能是 text 或 image，且必须包含 text。')
+    return modalities
 
 
 def _text(value, label, limit):
@@ -172,13 +253,26 @@ class ModelSettings:
         self.default = BUILTIN_PREFIX + default_name
         self.lock = threading.RLock()
         self.env_lock = _ENV_LOCK
+        self.lock_path = self.path.with_name('models.json.lock')
         self.blocked = False
         self.revision = 0
         self._source_bytes = None
-        with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
+        with _ENV_LOCK, self.lock, exclusive_file_lock(self.lock_path):
             self._recover()
-            self.data = self._clean(self._read_protocol(self._upgrade_retired_choices(self._read())))
-            self._source_bytes = self._current_bytes()
+            self._load()
+
+    def _load(self):
+        self.data = self._clean(self._read_protocol(self._upgrade_retired_choices(self._read())))
+        self._source_bytes = self._current_bytes()
+
+    def _check_source(self):
+        if self._current_bytes() != self._source_bytes:
+            raise SettingsError('模型配置已被另一个进程修改；请刷新模型设置后重试。')
+
+    def _publish(self, data):
+        self.data = data
+        self._source_bytes = self._current_bytes()
+        self.revision += 1
 
     def _current_bytes(self):
         def read(path):
@@ -197,11 +291,10 @@ class ModelSettings:
 
     def reload(self):
         """Re-read models.json so an instance that lost a race can edit again after a refresh."""
-        with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
+        with _ENV_LOCK, self.lock, exclusive_file_lock(self.lock_path):
             if self.blocked or self.journal.exists():
                 self._recover()
-            self.data = self._clean(self._read_protocol(self._upgrade_retired_choices(self._read())))
-            self._source_bytes = self._current_bytes()
+            self._load()
             self.revision += 1
         return self.public()
 
@@ -322,28 +415,14 @@ class ModelSettings:
 
     def _clean(self, raw):
         """Keep only entries that would pass the settings page's own checks."""
-        data = {'endpoints': [], 'models': [], 'use': {}, 'limits': {},
-                'request_options': {}, 'presets': {}, 'builtin_overrides': {}, 'output_limits': {},
-                'authorized_models': []}
         for field, kind in (('endpoints', list), ('models', list), ('use', dict), ('limits', dict)):
             if field in raw and not isinstance(raw[field], kind):
                 raise SettingsError(f'模型配置 models.json 的 {field} 格式错误；原文件已保留。')
-        for item in raw.get('endpoints') or []:
-            try:
-                data['endpoints'].append(self._endpoint(item, existing={}))
-            except (SettingsError, TypeError, AttributeError) as exc:
-                raise SettingsError(f'模型配置 models.json 的接口无效：{exc}；原文件已保留。') from None
-        endpoint_ids = {item['id'] for item in data['endpoints']}
-        if len(endpoint_ids) != len(data['endpoints']):
-            raise SettingsError('模型配置 models.json 的接口 ID 重复；原文件已保留。')
-        for item in raw.get('models') or []:
-            try:
-                model = self._model(item, endpoint_ids)
-            except (SettingsError, TypeError, AttributeError) as exc:
-                raise SettingsError(f'模型配置 models.json 的模型无效：{exc}；原文件已保留。') from None
-            data['models'].append(model)
-        if len({item['id'] for item in data['models']}) != len(data['models']):
-            raise SettingsError('模型配置 models.json 的模型 ID 重复；原文件已保留。')
+        try:
+            endpoints, models, _ = self._catalog(raw.get('endpoints', ()), raw.get('models', ()))
+        except (SettingsError, TypeError, AttributeError) as exc:
+            raise SettingsError(f'模型配置 models.json 的接口或模型无效：{exc}；原文件已保留。') from None
+        data = {'endpoints': endpoints, 'models': models, 'use': {}}
         use = raw.get('use') if isinstance(raw.get('use'), dict) else {}
         for role in ROLES:
             if role in use:
@@ -357,26 +436,24 @@ class ModelSettings:
             data['limits'] = self._limits(limits) if limits else {}
         except SettingsError as exc:
             raise SettingsError(f'模型配置 models.json 的费用上限无效：{exc}；原文件已保留。') from None
-        data['request_options'] = self._request_options(raw.get('request_options', {}))
-        data['presets'] = self._presets(raw.get('presets', {}))
-        data['builtin_overrides'] = self._builtin_overrides(raw.get('builtin_overrides', {}), persisted=True)
-        data['output_limits'] = self._output_limits(raw.get('output_limits', {}))
+        data.update(self._settings_options(raw, persisted=True))
         data['authorized_models'] = self._authorized_models(data, raw.get('authorized_models', []))
         return data
+
+    def _settings_options(self, fields, *, persisted=False):
+        return {'request_options': self._request_options(fields.get('request_options', {})),
+                'presets': self._presets(fields.get('presets', {})),
+                'builtin_overrides': self._builtin_overrides(fields.get('builtin_overrides', {}), persisted=persisted),
+                'output_limits': self._output_limits(fields.get('output_limits', {}))}
 
     def _authorized_models(self, data, raw):
         if raw is None:
             return []
         if not isinstance(raw, list):
             raise SettingsError('授权候选模型列表格式无效；原文件已保留。')
-        seen, result = set(), []
-        for item in raw:
-            if not isinstance(item, str) or self._provider(data, item) is None:
-                raise SettingsError('授权候选模型不存在或无效；原文件已保留。')
-            if item not in seen:
-                seen.add(item)
-                result.append(item)
-        return result
+        if any(not isinstance(item, str) or self._provider(data, item) is None for item in raw):
+            raise SettingsError('授权候选模型不存在或无效；原文件已保留。')
+        return list(dict.fromkeys(raw))
 
     @staticmethod
     def _output_limits(raw):
@@ -397,7 +474,7 @@ class ModelSettings:
 
     @staticmethod
     def _protocol_overrides(raw):
-        values = {key: raw[key] for key in ('requires_user_wake', 'story_thinking') if key in raw}
+        values = {key: raw[key] for key in PROTOCOL_FIELDS if key in raw}
         if 'requires_user_wake' in values and type(values['requires_user_wake']) is not bool:
             raise SettingsError('系统唤醒边界必须是布尔值。')
         if 'story_thinking' in values and values['story_thinking'] not in ('enabled', 'disabled'):
@@ -405,9 +482,8 @@ class ModelSettings:
         return values
 
     def _builtin_overrides(self, raw, *, persisted=False):
-        fields = {'model', 'base_url', 'thinking', 'max_input_tokens', 'max_output_tokens', 'input_cny_per_million',
-                  'cached_input_cny_per_million', 'output_cny_per_million', 'reasoning_field', 'input_modalities',
-                  'requires_user_wake', 'story_thinking'}
+        fields = {'model', 'base_url', 'thinking', 'max_input_tokens', 'max_output_tokens',
+                  'reasoning_field', 'input_modalities', *TOKEN_PRICES, *PROTOCOL_FIELDS}
         if not isinstance(raw, dict) or set(raw) - set(self.builtins):
             raise SettingsError('内置模型配置无效。')
         result = {}
@@ -424,89 +500,74 @@ class ModelSettings:
             merged['base_url'] = _base_url(merged['base_url'])
             if merged.get('thinking', 'enabled') not in ('enabled', 'disabled'):
                 raise SettingsError('思考模式无效。')
-            if type(merged['max_input_tokens']) is not int or not 4096 <= merged['max_input_tokens'] <= 2_000_000:
-                raise SettingsError('最长输入要在 4096 到 2000000 tokens 之间。')
+            _max_input(merged['max_input_tokens'])
             if 'max_output_tokens' in value and (type(value['max_output_tokens']) is not int
                                                   or not 1 <= value['max_output_tokens'] <= MAX_OUTPUT_TOKENS):
                 raise SettingsError('内置模型输出上限必须在 1 到 2000000 tokens 之间。')
-            if merged.get('reasoning_field', '') not in ('', 'reasoning_content', 'reasoning'):
-                raise SettingsError('推理字段只能是 reasoning_content 或 reasoning。')
+            _reasoning_field(merged.get('reasoning_field', ''))
             if 'input_modalities' in merged:
-                modalities = merged['input_modalities']
-                if (not isinstance(modalities, list) or 'text' not in modalities
-                        or any(item not in ('text', 'image') for item in modalities)
-                        or len(set(modalities)) != len(modalities)):
-                    raise SettingsError('输入能力只能是 text 或 image，且必须包含 text。')
-            for field in ('input_cny_per_million', 'cached_input_cny_per_million', 'output_cny_per_million'):
-                merged[field] = _decimal(merged[field], field, allow_zero=True, maximum=Decimal(10000))
-            if merged['cached_input_cny_per_million'] > merged['input_cny_per_million']:
-                raise SettingsError('缓存输入价格不能比输入价格高。')
+                _modalities(merged['input_modalities'], unique=True)
+            merged.update(_token_prices(merged, builtin=True))
             result[name] = {key: str(merged[key]) if key.endswith('_cny_per_million') else merged[key]
                             for key in value}
         return result
 
     @staticmethod
     def _request_options(raw):
-        if not isinstance(raw, dict) or any(role not in ROLES for role in raw):
+        if not isinstance(raw, dict) or raw.keys() - set(ROLES):
             raise SettingsError('高级参数用途无效。')
-        result = {}
-        for role, value in raw.items():
-            if not isinstance(value, dict) or set(value) - REQUEST_FIELDS:
-                raise SettingsError('高级参数包含不支持的字段。')
-            options = {}
-            for key in ('temperature', 'top_p'):
-                if key in value:
-                    number = value[key]
-                    if type(number) not in (int, float) or not math.isfinite(number) or not 0 <= number <= (2 if key == 'temperature' else 1):
-                        raise SettingsError(f'{key} 超出范围。')
-                    options[key] = number
-            if 'max_tokens' in value:
-                number = value['max_tokens']
-                if type(number) is not int or not 1 <= number <= MAX_OUTPUT_TOKENS:
-                    raise SettingsError('输出长度必须在 1 到 2000000 tokens 之间。')
-                options['max_tokens'] = number
-            if 'reasoning_effort' in value:
-                if value['reasoning_effort'] not in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
-                    raise SettingsError('推理强度只能是 none、minimal、low、medium、high、xhigh 或 max。')
-                options['reasoning_effort'] = value['reasoning_effort']
-            body = value.get('extra_body', {})
-            if not isinstance(body, dict):
-                raise SettingsError('自定义请求体必须是有效 JSON。')
-            _validate_extra(body)
-            try:
-                body_size = len(json.dumps(body, ensure_ascii=False, allow_nan=False))
-            except (TypeError, ValueError):
-                raise SettingsError('自定义请求体必须是有效 JSON。') from None
-            if body_size > 4096:
-                raise SettingsError('自定义请求体过长。')
-            if body:
-                options['extra_body'] = body
-            headers = value.get('extra_headers', {})
-            if not isinstance(headers, dict) or len(headers) > 12:
-                raise SettingsError('自定义请求头格式无效或数量过多。')
-            for name, content in headers.items():
-                if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9-]{1,60}', name)
-                        or re.search(r'authorization|cookie|key|token|secret|password|host|content-length', name, re.I)
-                        or not isinstance(content, str) or not content or len(content) > 256
-                        or not content.isprintable() or re.search(r'(?i)(sk-|gh[pousr]_|bearer\s)', content)):
-                    raise SettingsError('自定义请求头不能包含凭据或受保护字段。')
-            if headers:
-                options['extra_headers'] = headers
-            if options:
-                result[role] = options
-        return result
+        return {role: options for role, value in raw.items() if (options := _validate_options(value))}
 
-    @classmethod
-    def _presets(cls, raw):
+    @staticmethod
+    def _presets(raw):
         if not isinstance(raw, dict) or len(raw) > 12:
             raise SettingsError('预设格式无效或数量过多。')
-        result = {}
-        for name, options in raw.items():
-            if not isinstance(name, str) or not re.fullmatch(r'[\w\u4e00-\u9fff -]{1,40}', name):
-                raise SettingsError('预设名称无效。')
-            # Presets are purpose-independent; validate through the same request path.
-            result[name] = cls._request_options({'peter': options}).get('peter', {})
-        return result
+        if any(not isinstance(name, str) or not re.fullmatch(r'[\w\u4e00-\u9fff -]{1,40}', name) for name in raw):
+            raise SettingsError('预设名称无效。')
+        return {name: _validate_options(options) for name, options in raw.items()}
+
+    def _catalog(self, endpoints_in, models_in, *, current=None):
+        endpoints, models, keys = {}, {}, {}
+        editing = current is not None
+        old_endpoints = {item['id']: item for item in current['endpoints']} if editing else {}
+        old_models = {item['id']: item for item in current['models']} if editing else {}
+        changed_urls = set()
+        for item in endpoints_in:
+            if not isinstance(item, dict):
+                raise SettingsError('设置格式不对。')
+            endpoint = self._endpoint(item, existing=old_endpoints.keys() | endpoints.keys())
+            endpoint_id = endpoint['id']
+            if endpoint_id in endpoints:
+                raise SettingsError('两个接口不能使用相同 ID。')
+            endpoints[endpoint_id] = endpoint
+            if editing:
+                old_endpoint = old_endpoints.get(endpoint_id)
+                key = item.get('key')
+                url_changed = old_endpoint is not None and endpoint['base_url'] != old_endpoint['base_url']
+                if isinstance(key, str) and key.strip():
+                    keys[endpoint['key_env']] = _key(key)
+                elif old_endpoint is None:
+                    raise SettingsError(f'新接口“{endpoint["name"]}”要填 API Key。')
+                elif url_changed:
+                    raise SettingsError('接口地址已变更，请填写该地址的 API Key 后再保存。')
+                if url_changed:
+                    changed_urls.add(endpoint_id)
+        if editing and len({endpoint['name'] for endpoint in endpoints.values()}) != len(endpoints):
+            raise SettingsError('两个接口不能同名。')
+        for item in models_in:
+            if not isinstance(item, dict):
+                raise SettingsError('设置格式不对。')
+            previous = old_models.get(item['id'], {}) if isinstance(item.get('id'), str) else {}
+            if ('input_modalities' not in item and 'input_modalities' in previous
+                    and all(item.get(key) == previous.get(key) for key in ('endpoint', 'model'))):
+                item = {**item, 'input_modalities': previous['input_modalities']}
+            model = self._model(item, endpoints)
+            if model['id'] in models:
+                raise SettingsError('两个模型不能使用相同 ID。')
+            if model['endpoint'] in changed_urls:
+                model.pop('provider_output_tokens', None)
+            models[model['id']] = model
+        return list(endpoints.values()), list(models.values()), keys
 
     def _endpoint(self, item, existing):
         endpoint_id = item.get('id')
@@ -534,38 +595,21 @@ class ModelSettings:
         if billing == 'call':
             model['cny_per_call'] = str(_decimal(item.get('cny_per_call'), '每次价格', maximum=Decimal(100)))
         else:
-            model['input_cny_per_million'] = str(_decimal(item.get('input_cny_per_million'), '输入价格',
-                                                          maximum=Decimal(10000)))
-            model['output_cny_per_million'] = str(_decimal(item.get('output_cny_per_million'), '输出价格',
-                                                           maximum=Decimal(10000)))
-            cached = item.get('cached_input_cny_per_million')
-            cached = (Decimal(model['input_cny_per_million']) if cached in (None, '')
-                      else _decimal(cached, '缓存输入价格', allow_zero=True))
-            if cached > Decimal(model['input_cny_per_million']):
-                raise SettingsError('缓存输入价格不能比输入价格高。')
-            model['cached_input_cny_per_million'] = str(cached)
+            model.update({key: str(value) for key, value in _token_prices(item).items()})
         max_input = item.get('max_input_tokens', DEFAULT_MAX_INPUT)
         try:
             max_input = int(max_input)
         except (TypeError, ValueError):
             raise SettingsError('最长输入要填整数。') from None
-        if not 4096 <= max_input <= 2_000_000:
-            raise SettingsError('最长输入要在 4096 到 2000000 tokens 之间。')
-        model['max_input_tokens'] = max_input
+        model['max_input_tokens'] = _max_input(max_input)
         advertised_output = item.get('provider_output_tokens')
         if type(advertised_output) is int and 0 < advertised_output <= 2_000_000:
             model['provider_output_tokens'] = advertised_output
-        reasoning_field = str(item.get('reasoning_field') or '').strip()
-        if reasoning_field and reasoning_field not in ('reasoning_content', 'reasoning'):
-            raise SettingsError('推理字段只能是 reasoning_content 或 reasoning。')
-        if reasoning_field:
+        if reasoning_field := _reasoning_field(str(item.get('reasoning_field') or '').strip()):
             model['reasoning_field'] = reasoning_field
         modalities = item.get('input_modalities')
         if modalities is not None:
-            if (not isinstance(modalities, list) or not modalities or 'text' not in modalities
-                    or any(value not in ('text', 'image') for value in modalities)):
-                raise SettingsError('输入能力只能是 text 或 image，且必须包含 text。')
-            model['input_modalities'] = modalities
+            model['input_modalities'] = _modalities(modalities)
         model.update(self._protocol_overrides(item))
         return model
 
@@ -586,9 +630,7 @@ class ModelSettings:
             if provider is None:
                 return None
             merged = {**provider, **data.get('builtin_overrides', {}).get(name, {})}
-            for key in ('input_cny_per_million', 'cached_input_cny_per_million', 'output_cny_per_million'):
-                merged[key] = Decimal(merged[key])
-            return merged
+            return {**merged, **{key: Decimal(merged[key]) for key in TOKEN_PRICES}}
         model = next((item for item in data['models'] if item['id'] == model_id), None)
         endpoint = model and next((item for item in data['endpoints'] if item['id'] == model['endpoint']), None)
         if not endpoint:
@@ -598,27 +640,16 @@ class ModelSettings:
                     'thinking': 'enabled' if model['thinking'] else 'disabled',
                     'max_input_tokens': model['max_input_tokens'],
                     'label': model['label'] or model['model'], 'endpoint_name': endpoint['name']}
-        provider.update(self._protocol_overrides(model))
-        if model.get('provider_output_tokens'):
-            provider['provider_output_tokens'] = model['provider_output_tokens']
-        if model.get('reasoning_field'):
-            provider['reasoning_field'] = model['reasoning_field']
-        if model.get('input_modalities'):
-            provider['input_modalities'] = model['input_modalities']
+        provider.update({key: model[key] for key in MODEL_CAPABILITIES if key in model})
         if model['billing'] == 'call':
             provider['cny_per_call'] = Decimal(model['cny_per_call'])
-            for key in ('input_cny_per_million', 'cached_input_cny_per_million', 'output_cny_per_million'):
-                provider[key] = Decimal(0)
-        else:
-            for key in ('input_cny_per_million', 'cached_input_cny_per_million', 'output_cny_per_million'):
-                provider[key] = Decimal(model[key])
+        provider.update({key: Decimal(model.get(key, 0)) for key in TOKEN_PRICES})
         return provider
 
     def _choice_ok(self, data, role, model_id):
         if role in ('glance', 'autonomy') and model_id == FOLLOW_CHAT:
             return True
-        provider = self._provider(data, model_id)
-        return provider is not None
+        return self._provider(data, model_id) is not None
 
     def selected(self, role):
         """Stored selection; an empty delegate role follows chat."""
@@ -639,20 +670,18 @@ class ModelSettings:
                         return BUILTIN_PREFIX + name
                 return FOLLOW_CHAT
             if role == 'autonomy' and 'autonomy' not in self.data['use']:
-                chat_id = self.data['use'].get('peter', self.default)
-                if self._choice_ok(self.data, role, chat_id):
-                    return chat_id
-                if self._choice_ok(self.data, role, self.default):
-                    return self.default
-                for name in self.builtins:
-                    candidate = BUILTIN_PREFIX + name
-                    if self._choice_ok(self.data, role, candidate):
-                        return candidate
-                for item in self.data['models']:
-                    if self._choice_ok(self.data, role, item['id']):
-                        return item['id']
-                return None
+                candidates = (self.data['use'].get('peter', self.default), self.default,
+                              *(BUILTIN_PREFIX + name for name in self.builtins),
+                              *(item['id'] for item in self.data['models']))
+                return next((model_id for model_id in candidates if self._choice_ok(self.data, role, model_id)), None)
             return self.data['use'].get(role, self.default)
+
+    def _effective_choice(self, role):
+        model_id = self.selected(role)
+        if model_id == FOLLOW_CHAT or (role == 'delegate' and model_id is None):
+            return 'peter', self.selected('peter')
+        return role, model_id
+
 
     # ---- what the program uses ----------------------------------------
     def chosen(self, role):
@@ -660,9 +689,7 @@ class ModelSettings:
         with self.lock:
             if self.blocked:
                 raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
-            model_id = self.selected(role)
-            if model_id == FOLLOW_CHAT or (role == 'delegate' and model_id is None):
-                return self.chosen('peter')
+            role, model_id = self._effective_choice(role)
             if role == 'autonomy' and model_id is None:
                 raise SettingsError('自主活动尚无可用的 API 模型；请先添加或启用一个 API 模型。')
             provider = self._provider(self.data, model_id)
@@ -672,11 +699,7 @@ class ModelSettings:
                 if role == 'background':
                     raise SettingsError('还没有可用的记忆后台模型；请先在模型设置里选择。')
                 raise SettingsError(f'{role} 选中的模型无效；已停止模型请求。')
-            if model_id.startswith(BUILTIN_PREFIX):
-                name = model_id[len(BUILTIN_PREFIX):]
-            else:
-                name = provider['endpoint_name']
-            return model_id, name, provider
+            return model_id, _provider_name(model_id, provider), provider
 
     def startup_choice(self, role):
         """Like chosen(), but None instead of an exception when Lan has no usable model yet.
@@ -693,9 +716,7 @@ class ModelSettings:
 
     def primary_id(self, role='peter'):
         with self.lock:
-            model_id = self.selected(role)
-            if model_id == FOLLOW_CHAT or (role == 'delegate' and model_id is None):
-                model_id = self.selected('peter')
+            _, model_id = self._effective_choice(role)
             return model_id if self._provider(self.data, model_id) is not None else None
 
     def is_authorized(self, model_id, *, role='peter'):
@@ -712,22 +733,17 @@ class ModelSettings:
             if self.blocked:
                 raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
             env = self._env_values()
-            primary = self.primary_id(role)
+            _, primary = self._effective_choice(role)
             ordered = ([primary] if primary else []) + list(self.data.get('authorized_models', ()))
-            seen, items = set(), []
-            for model_id in ordered:
-                if not model_id or model_id in seen:
-                    continue
+            items = []
+            for model_id in dict.fromkeys(ordered):
                 provider = self._provider(self.data, model_id)
                 if provider is None:
                     continue
-                seen.add(model_id)
                 provider['_settings_revision'] = self.revision
                 provider['_request_options'] = self.data['request_options'].get(role, {})
-                name = (model_id[len(BUILTIN_PREFIX):] if model_id.startswith(BUILTIN_PREFIX)
-                        else provider.get('endpoint_name', ''))
                 items.append({
-                    'id': model_id, 'name': name, 'provider': provider,
+                    'id': model_id, 'name': _provider_name(model_id, provider), 'provider': provider,
                     'is_default': model_id == primary, 'authorized': True,
                     'key_set': self._key_available(provider, env),
                 })
@@ -805,8 +821,8 @@ class ModelSettings:
                     'limits': {'daily_cny': format_cny(daily), 'monthly_cny': format_cny(monthly)}}
 
     # ---- changes from the settings page -------------------------------
-    def fallback_change(self, payload):
-        """Build a one-model change from the latest list under the caller’s save lock."""
+    def _fallback_change(self, payload):
+        """Edit the authorized list under the save lock without overwriting other choices."""
         item = payload['fallback']
         if (set(payload) != {'fallback'} or not isinstance(item, dict)
                 or set(item) != {'id', 'enabled'} or not isinstance(item['id'], str)
@@ -820,21 +836,8 @@ class ModelSettings:
             selected.remove(model_id)
         return {'authorized_models': selected}
 
-    def runtime_save_changes(self, payload):
-        """Compare request-sensitive model edits before saving a busy session."""
-        requested_output_limits = self._output_limits(payload.get('output_limits', self.data['output_limits']))
-        output_change = (
-            'output_limits' in payload
-            and requested_output_limits != self.data['output_limits']
-            and requested_output_limits != self.effective_output_limits()
-        )
-        builtin_change = self._builtin_overrides(
-            payload.get('builtin_overrides', self.data['builtin_overrides'])
-        ) != self.data['builtin_overrides']
-        return output_change, builtin_change
-
-    def save(self, payload):
-        """Save configuration using the existing model-settings transaction."""
+    def save(self, payload, *, busy=False):
+        """Validate and commit the configuration against one saved generation."""
         if not isinstance(payload, dict):
             raise SettingsError('设置格式不对。')
         endpoints_in = payload.get('endpoints') or []
@@ -842,58 +845,18 @@ class ModelSettings:
         if (not isinstance(endpoints_in, list) or not isinstance(models_in, list)
                 or len(endpoints_in) > MAX_ENDPOINTS or len(models_in) > MAX_MODELS):
             raise SettingsError('接口或模型太多了。')
-        with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
+        with _ENV_LOCK, self.lock, exclusive_file_lock(self.lock_path):
             if self.blocked or self.journal.exists():
                 self._recover()
                 self._source_bytes = self._current_bytes()
-            if self._current_bytes() != self._source_bytes:
-                raise SettingsError('模型配置已被另一个进程修改；请刷新模型设置后重试。')
-            if 'endpoints' not in payload and 'models' not in payload:
-                # A limits-only save (the budget workspace) must not wipe endpoints, models,
-                # keys or the role selections by treating the missing lists as empty.
-                endpoints = [dict(item) for item in self.data['endpoints']]
-                models = [dict(item) for item in self.data['models']]
-                endpoint_ids = {item['id'] for item in endpoints}
-                new_keys = {}
+            self._check_source()
+            if 'fallback' in payload:
+                payload = self._fallback_change(payload)
+            if 'endpoints' in payload or 'models' in payload:
+                endpoints, models, new_keys = self._catalog(endpoints_in, models_in, current=self.data)
             else:
-                endpoints, new_keys = [], {}
-                known = {item['id']: item for item in self.data['endpoints']}
-                taken = set(known)
-                for item in endpoints_in:
-                    if not isinstance(item, dict):
-                        raise SettingsError('设置格式不对。')
-                    endpoint = self._endpoint(item, existing=taken)
-                    taken.add(endpoint['id'])
-                    key = item.get('key')
-                    if isinstance(key, str) and key.strip():
-                        new_keys[endpoint['key_env']] = _key(key)
-                    elif endpoint['id'] not in known:
-                        raise SettingsError(f'新接口“{endpoint["name"]}”要填 API Key。')
-                    elif endpoint['base_url'] != known[endpoint['id']]['base_url']:
-                        raise SettingsError('接口地址已变更，请填写该地址的 API Key 后再保存。')
-                    endpoints.append(endpoint)
-                if len({item['name'] for item in endpoints}) != len(endpoints):
-                    raise SettingsError('两个接口不能同名。')
-                if len({item['id'] for item in endpoints}) != len(endpoints):
-                    raise SettingsError('两个接口不能使用相同 ID。')
-                endpoint_ids = {item['id'] for item in endpoints}
-                models = []
-                changed_urls = {endpoint['id'] for endpoint in endpoints if endpoint['id'] in known
-                                and known[endpoint['id']]['base_url'] != endpoint['base_url']}
-                previous_models = {item['id']: item for item in self.data['models']}
-                for item in models_in:
-                    if not isinstance(item, dict):
-                        raise SettingsError('设置格式不对。')
-                    previous = previous_models.get(item.get('id'), {}) if isinstance(item.get('id'), str) else {}
-                    if ('input_modalities' not in item and 'input_modalities' in previous
-                            and all(item.get(key) == previous.get(key) for key in ('endpoint', 'model'))):
-                        item = {**item, 'input_modalities': previous['input_modalities']}
-                    model = self._model(item, endpoint_ids)
-                    if model['endpoint'] in changed_urls:
-                        model.pop('provider_output_tokens', None)
-                    models.append(model)
-                if len({item['id'] for item in models}) != len(models):
-                    raise SettingsError('两个模型不能使用相同 ID。')
+                endpoints, models, new_keys = self.data['endpoints'], self.data['models'], {}
+            endpoint_ids = {item['id'] for item in endpoints}
             limits = (self._limits(payload.get('limits') or {}) if 'limits' in payload
                       else dict(self.data['limits']))
             request_options = payload.get('request_options', self.data['request_options'])
@@ -902,10 +865,10 @@ class ModelSettings:
                 current = {key: value for key, value in request_options.get(role, {}).items()
                            if key not in BASIC_REQUEST_FIELDS}
                 request_options = {**request_options, role: {**current, **values}}
-            request_options = self._request_options(request_options)
-            presets = self._presets(payload.get('presets', self.data['presets']))
-            builtin_overrides = self._builtin_overrides(payload.get('builtin_overrides', self.data['builtin_overrides']))
-            output_limits = self._output_limits(payload.get('output_limits', self.data['output_limits']))
+            options = self._settings_options({**self.data, **payload, 'request_options': request_options})
+            if busy and (options['builtin_overrides'] != self.data['builtin_overrides']
+                         or options['output_limits'] not in (self.data['output_limits'], self.effective_output_limits())):
+                raise SettingsError('正在运行模型请求，请结束后再修改输出上限。')
             builtin_keys = payload.get('builtin_keys', {})
             if not isinstance(builtin_keys, dict) or set(builtin_keys) - set(self.builtins):
                 raise SettingsError('内置模型密钥设置无效。')
@@ -914,9 +877,7 @@ class ModelSettings:
                     raise SettingsError('API Key 格式无效。')
                 new_keys[self.builtins[name]['api_key_env']] = _key(key)
             data = {'endpoints': endpoints, 'models': models, 'use': {}, 'limits': limits,
-                    'request_options': request_options, 'presets': presets,
-                    'builtin_overrides': builtin_overrides, 'output_limits': output_limits,
-                    'authorized_models': []}
+                    **options, 'authorized_models': []}
             if 'authorized_models' in payload:
                 data['authorized_models'] = self._authorized_models(data, payload.get('authorized_models'))
             else:
@@ -930,68 +891,54 @@ class ModelSettings:
                 if self._choice_ok(data, role, model_id):
                     data['use'][role] = model_id
             removed = [item['key_env'] for item in self.data['endpoints'] if item['id'] not in endpoint_ids]
-            if not new_keys and not removed:
-                self._write(data)
-                self.data = data
-                self._source_bytes = self._current_bytes()
-                self.revision += 1
-                return self.public()
-            record = {'state': 'prepared', 'env': snapshot_base64(self.env_path),
-                      'models': snapshot_base64(self.path),
-                      'env_mode': stat.S_IMODE(self.env_path.stat().st_mode) if self.env_path.exists() else 0o600}
-            atomic_write_bytes(self.journal, json.dumps(record).encode('utf-8'))
-            try:
-                self._write_env(new_keys, removed)
-                self._write(data)
-                atomic_write_bytes(self.journal, json.dumps({**record, 'state': 'committed'}).encode('utf-8'))
-            except Exception:
-                self._recover()
-                self._source_bytes = self._current_bytes()
-                raise
-            self.data = data
-            self._source_bytes = self._current_bytes()
-            self.revision += 1
-            try:
-                self.journal.unlink()
-                sync_directory(self.journal.parent)
-            except OSError:
-                # The files and the committed marker are durable. A leftover marker is
-                # cleaned on restart; cleanup must not turn a committed save into failure.
-                pass
+            self._save_files(data, new_keys, removed)
             return self.public()
+
+    def _save_files(self, data, new_keys, removed):
+        if not new_keys and not removed:
+            self._write(data)
+            self._publish(data)
+            return
+        record = {'state': 'prepared', 'env': snapshot_base64(self.env_path),
+                  'models': snapshot_base64(self.path),
+                  'env_mode': stat.S_IMODE(self.env_path.stat().st_mode) if self.env_path.exists() else 0o600}
+        atomic_write_bytes(self.journal, json.dumps(record).encode('utf-8'))
+        try:
+            self._write_env(new_keys, removed)
+            self._write(data)
+            atomic_write_bytes(self.journal, json.dumps({**record, 'state': 'committed'}).encode('utf-8'))
+        except Exception:
+            self._recover()
+            self._source_bytes = self._current_bytes()
+            raise
+        self._publish(data)
+        try:
+            self.journal.unlink()
+            sync_directory(self.journal.parent)
+        except OSError:
+            # The files and the committed marker are durable. A leftover marker is
+            # cleaned on restart; cleanup must not turn a committed save into failure.
+            pass
 
     def use(self, role, model_id):
         if role not in ROLES:
             raise SettingsError('不认识的用途。')
-        with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
+        with _ENV_LOCK, self.lock, exclusive_file_lock(self.lock_path):
             if self.blocked or self.journal.exists():
                 raise SettingsError('模型设置保存未完成；请重启恢复后再切换。')
-            if self._current_bytes() != self._source_bytes:
-                raise SettingsError('模型配置已被另一个进程修改；请刷新模型设置后重试。')
-            if role == 'delegate' and model_id in (None, ''):
-                data = {**self.data, 'use': {key: value for key, value in self.data['use'].items()
-                                             if key != 'delegate'}}
-                self._write(data)
-                self.data = data
-                self._source_bytes = self._current_bytes()
-                self.revision += 1
-                return None, None, None
-            if role == 'autonomy' and model_id == FOLLOW_CHAT:
-                data = {**self.data, 'use': {key: value for key, value in self.data['use'].items()
-                                             if key != 'autonomy'}}
-                self._write(data)
-                self.data = data
-                self._source_bytes = self._current_bytes()
-                self.revision += 1
-                return None, None, None
-            if not self._choice_ok(self.data, role, model_id):
+            self._check_source()
+            use = dict(self.data['use'])
+            clear = (role == 'delegate' and model_id in (None, '')) or (role == 'autonomy' and model_id == FOLLOW_CHAT)
+            if clear:
+                use.pop(role, None)
+            elif not self._choice_ok(self.data, role, model_id):
                 raise SettingsError('这个模型已经不在列表里了。')
-            data = {**self.data, 'use': {**self.data['use'], role: model_id}}
+            else:
+                use[role] = model_id
+            data = {**self.data, 'use': use}
             self._write(data)
-            self.data = data
-            self._source_bytes = self._current_bytes()
-            self.revision += 1
-            return self.chosen(role)
+            self._publish(data)
+            return (None, None, None) if clear else self.chosen(role)
 
     def _write(self, data):
         raw = json.dumps({**data, 'model_schema': 2}, ensure_ascii=False, indent=2)

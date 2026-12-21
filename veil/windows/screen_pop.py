@@ -115,9 +115,8 @@ def screen_state():
         return True, True, None
 
 
-def screen_pop_history_context(store, cfg, limit=10):
+def screen_pop_history_context(rows, limit=10):
     """Summarize program-recorded screen-pop lifecycle events without their text."""
-    rows = store.read_tail(f'{cfg.id}/tools.jsonl', 2000)
     grouped = {}
     for row in rows:
         if not isinstance(row, dict) or row.get('tool') != 'screen_pop':
