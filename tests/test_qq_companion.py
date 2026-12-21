@@ -84,7 +84,7 @@ class QQBridgeTest(QQFixture):
         self.assertEqual(state, '成功', req_out)
         by_peer = {row['peer']: row for row in json.loads(req_out)}
         self.assertCountEqual(list(by_peer), ['1200', '2002'])
-        from veil.chat.mcp_turn import invoke_mcp
+        from veil.chat.tool_dispatch import invoke_mcp
         for peer, flag, _ in ((1200, 'owner-request', ''), (2002, 'friend-request', '')):
             res, st, _ = invoke_mcp(self.chat, 'mcp__qq__friend',
                                     {'action': 'accept', 'ref': by_peer[str(peer)]['ref']}, 'wake', flag, True)
@@ -180,7 +180,7 @@ class QQBridgeTest(QQFixture):
 
     def test_delayed_reply_keeps_its_qq_destination_after_desktop_turn(self):
         from tests.test_free_reply import _tool_message
-        from veil.chat.delivery import reply_later_due
+        from veil.chat.reply_cadence import reply_later_due
 
         pending = self.store.root / 'test/reply-later.json'
         self.script = lambda messages, tools: _tool_message(
@@ -249,7 +249,7 @@ class QQBridgeTest(QQFixture):
         self.assertIn('during an autonomous wake via QQ', str(self.requests[-1][0]))
 
     def test_owner_sticker_is_an_image_in_both_protocol_and_timeline(self):
-        from veil.chat.mcp_turn import invoke_mcp
+        from veil.chat.tool_dispatch import invoke_mcp
         from veil.chat.stickers import StickerLibrary
 
         library = StickerLibrary(self.store.root / 'stickers')
@@ -293,8 +293,8 @@ class QQBridgeTest(QQFixture):
                 if source == 'qq':
                     self.qq.receive((message_id, '1200', 'message', '901', 1711000000, '', []))
                     self.qq.history.state(message_id, 'admitted')
-                self.assertEqual(compositor.submit(f'part {index}', message_id, source=source), 'accepted')
-            batch = compositor._chat_batch(compositor.input_coordinator.get_nowait())
+                self.assertEqual(compositor.submit(f'part {index}', message_id, source=source).status, 'accepted')
+            batch = compositor._chat_batch(compositor.input_coordinator.take())
             self.chat.send(str(batch), user_events=batch.user_events)
             remote = self.packets()
             self.assertEqual(len(remote), seq)
@@ -377,7 +377,7 @@ class QQBridgeTest(QQFixture):
 
     def test_request_now_addresses_the_deferred_qq_conversation(self):
         from tests.test_free_reply import _tool_message
-        from veil.chat.delivery import request_reply
+        from veil.chat.reply_cadence import request_reply
 
         self.script = lambda *_: _tool_message(('r', 'reply_later', {'minutes': 5, 'note': 'defer'}))
         self.endpoint.emit(1200, 115, 'Think about this?')
@@ -433,7 +433,7 @@ class QQBridgeTest(QQFixture):
         eventually(lambda: not list((self.store.root / 'test/qq-pending').glob('*.json')))
 
     def test_manual_retry_of_interrupted_turn_uses_original_qq_route(self):
-        from veil.chat.delivery import request_reply
+        from veil.chat.reply_cadence import request_reply
         from veil.core.agent_types import RequestFailed
 
         def fail(*_):
@@ -474,7 +474,7 @@ class QQBridgeTest(QQFixture):
         self.assertEqual([user['media']['name'], user['media']['album'][0]['name']], ['qq-1.png', 'qq-2.png'])
 
     def test_lab_photo_is_preserved_in_profile_and_private_message_payloads(self):
-        from veil.chat.mcp_turn import invoke_mcp
+        from veil.chat.tool_dispatch import invoke_mcp
         from veil.tools.tools_agent import FilesystemTools
 
         cfg = replace(self.chat.cfg, tools={**self.chat.cfg.tools, 'lab': 'lab'})

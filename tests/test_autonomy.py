@@ -3,7 +3,6 @@ from veil.chat import delivery as chat_delivery
 from veil.chat import tool_schemas as chat_tools
 from veil.chat import interactions as chat_interactions
 import json
-import queue
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -1036,9 +1035,9 @@ daily_budget_cny = "2"
         def step(messages, **kwargs):
             n = model.call_count
             if n == 1:
-                self.assertEqual(self.hub.submit('Earlier message', choice + '-earlier'), 'accepted')
-                self.assertEqual(self.hub.submit('Live ' + choice, choice), 'accepted')
-                self.assertEqual(self.hub.submit('Live ' + choice, choice), 'duplicate')
+                self.assertEqual(self.hub.submit('Earlier message', choice + '-earlier').status, 'accepted')
+                self.assertEqual(self.hub.submit('Live ' + choice, choice).status, 'accepted')
+                self.assertEqual(self.hub.submit('Live ' + choice, choice).status, 'duplicate')
                 self.assertFalse(self.hub.autonomy_interrupted.is_set())
                 return tool('write_file', {'operation': 'append', 'path': 'lab/before.md', 'content': 'before'}, 'before')
             if n == 2:
@@ -1056,7 +1055,7 @@ daily_budget_cny = "2"
         chat = Chat(cfg, self.store, self.budget, model, tools=_directory(tools), output=self.hub.output)
         controller = AutonomyController(chat, self.hub)
         self.hub.chat, self.hub.autonomy = chat, controller
-        chat.claim_steer, chat.steer_pending = self.hub.claim_steer, self.hub.steer_pending
+        chat.claim_steer, chat.steer_pending = self.hub.claim_steer, self.hub.input_coordinator.steer_pending
         self.hub.background_state.claim_wake()
         controller.run()
         self.assertEqual(model.call_count, 4)
@@ -1096,8 +1095,8 @@ daily_budget_cny = "2"
         def reply(messages, **kwargs):
             contents = [json.dumps(message['content']) for message in messages if message['role'] == 'user']
             if model.call_count == 1:
-                self.assertEqual(self.hub.submit('first note', 'first'), 'accepted')
-                self.assertEqual(self.hub.submit('second note', 'second'), 'accepted')
+                self.assertEqual(self.hub.submit('first note', 'first').status, 'accepted')
+                self.assertEqual(self.hub.submit('second note', 'second').status, 'accepted')
                 return (final if outcome == 'end' else read), 100, 20, 0
             if outcome == 'limit':
                 self.assertIsNone(kwargs.get('tools'))
@@ -1118,7 +1117,7 @@ daily_budget_cny = "2"
         chat.message_receipt_output = self.hub.output
         glance = GlanceController(chat, self.hub)
         self.hub.chat = chat
-        chat.claim_steer, chat.steer_pending = self.hub.claim_steer, self.hub.steer_pending
+        chat.claim_steer, chat.steer_pending = self.hub.claim_steer, self.hub.input_coordinator.steer_pending
         if outcome == 'limit':
             glance.max_steps = 1
         if ordinary_wake:
@@ -1173,7 +1172,7 @@ daily_budget_cny = "2"
                     else:
                         self.assertIsNone(self.hub._chat_input(item))
                 complete.assert_called_once_with(False)
-                self.assertFalse(self.hub.transcribing_voice)
+                self.assertFalse(self.hub.input_coordinator.transcribing_voice)
                 self.model.assert_not_called()
 
     def test_chat_queued_during_due_check_wins_over_autonomy_wake(self):
@@ -1545,7 +1544,7 @@ daily_budget_cny = "2"
 
         self.activity.set(True)
         self.hub.chat = self.chat
-        self.hub.set_composing(True)
+        self.hub.input_coordinator.set_composing(True)
         self.chat.output = self.hub.output
         self.chat.sticker_library = StickerLibrary(self.root / 'stickers')
         self.chat.sticker_library.add_bytes('dogs', 'hello', b'\x89PNG\r\n\x1a\n' + b'0' * 20, create_pack=True)
@@ -1577,10 +1576,9 @@ daily_budget_cny = "2"
             self.hub._flush_autonomy_messages()
             self.assertEqual(self.store.read(self.chat.path), [])
             self.chat.turn.memory_refs = []
-            self.hub.set_composing(False)
+            self.hub.input_coordinator.set_composing(False)
             self.hub.next_calendar_poll = float('inf')
-            with patch.object(self.hub.input_coordinator, 'get_nowait', side_effect=queue.Empty), \
-                 patch.object(self.hub.input_coordinator, 'get', side_effect=EOFError):
+            with patch.object(self.hub.input_coordinator, 'take', side_effect=(None, EOFError)):
                 with self.assertRaises(EOFError):
                     self.hub.input_fn()
             self.hub._flush_autonomy_messages()
@@ -1597,7 +1595,7 @@ daily_budget_cny = "2"
     def test_queued_bubble_flushes_after_the_user_batch_commits(self):
         self.hub.chat = self.chat
         self.chat.output = self.hub.output
-        self.hub.set_composing(True)
+        self.hub.input_coordinator.set_composing(True)
         self.chat.turn.autonomy = True
         self.chat.bg = BackgroundContext(run_id='wake-before-batch', composing_active=self.hub.is_user_composing)
         self.assertEqual(chat_delivery.send_message(self.chat, '{"text": "held"}', 'wake', 'tool')[1], '已暂缓')
@@ -1605,7 +1603,7 @@ daily_budget_cny = "2"
 
         self.hub.input_coordinator.enqueue('first')
         self.hub.input_coordinator.enqueue('second')
-        self.hub.set_composing(False)
+        self.hub.input_coordinator.set_composing(False)
         user_input = self.hub.input_fn()
         self.assertEqual(str(user_input), 'first\nsecond')
         self.assertEqual(self.store.read(self.chat.path), [])
@@ -1617,12 +1615,12 @@ daily_budget_cny = "2"
 
     def test_stop_cancels_a_queued_autonomous_bubble(self):
         self.hub.chat = self.chat
-        self.hub.set_composing(True)
+        self.hub.input_coordinator.set_composing(True)
         self.chat.turn.autonomy = True
         self.chat.bg = BackgroundContext(run_id='wake-1', composing_active=self.hub.is_user_composing)
         self.assertEqual(chat_delivery.send_message(self.chat, '{"text": "queued"}', 'reply', 'tool')[1], '已暂缓')
         self.assertTrue(self.hub.stop_turn())
-        self.hub.set_composing(False)
+        self.hub.input_coordinator.set_composing(False)
         self.hub._flush_autonomy_messages()
         self.assertEqual(self.store.read(self.chat.path), [])
 

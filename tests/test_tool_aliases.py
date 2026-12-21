@@ -1,4 +1,4 @@
-from veil.chat import tool_schemas as chat_tools
+from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -110,7 +110,7 @@ class ToolAliasTests(unittest.TestCase):
             self.assertIn('snoop_github', {row['function']['name'] for row in schemas})
             call = SimpleNamespace(id='mcp-call', function=SimpleNamespace(
                 name='snoop_github', arguments='{}'))
-            execution = chat_tools._execute_tool_call(chat, call, 'request', 'mcp-call', True, schemas)
+            execution = chat_dispatch._execute_tool_call(chat, call, 'request', 'mcp-call', True, schemas)
             self.assertEqual(execution.state, '成功')
             self.assertEqual(invoke.call_args.args[0], 'mcp__veil_github__github_read')
             self.assertEqual(invoke.call_args.args[1], {})
@@ -166,7 +166,7 @@ class ToolAliasTests(unittest.TestCase):
             self.assertNotIn('windows_foreground', {row['function']['name'] for row in offered})
             for name, expected in (('peek_screen', '成功'), ('windows_foreground', '被拒绝')):
                 call = SimpleNamespace(id=name, function=SimpleNamespace(name=name, arguments='{}'))
-                result = chat_tools._execute_tool_call(chat, call, 'request', name, False, offered)
+                result = chat_dispatch._execute_tool_call(chat, call, 'request', name, False, offered)
                 self.assertEqual(result.state, expected)
             self.assertEqual(execute.call_count, 1)
             self.assertEqual(execute.call_args.args[:3], ('windows_foreground', {}, chat.approval))
@@ -174,7 +174,7 @@ class ToolAliasTests(unittest.TestCase):
             allowed.clear()
             self.assertEqual(manager.tools, [])
             stale = SimpleNamespace(id='stale', function=SimpleNamespace(name='peek_screen', arguments='{}'))
-            result = chat_tools._execute_tool_call(chat, stale, 'request', 'stale', False, offered)
+            result = chat_dispatch._execute_tool_call(chat, stale, 'request', 'stale', False, offered)
             self.assertEqual(result.state, '被拒绝')
             self.assertEqual(execute.call_count, 1)
 

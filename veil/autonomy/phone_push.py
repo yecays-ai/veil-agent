@@ -119,19 +119,24 @@ def record_phone_view(hub, value, after):
         hub.cond.notify_all()
 
 
-def _phone_saw_message(hub, event_id, binding):
+def _phone_saw_message(hub, event_id, binding, *, ordinary_chat=False):
     # The live edge can already have the event queued for its reveal animation.
     # Otherwise require that the actual message is visible in the viewport.
     def decision():
-        seen, mode, rendered, stamp, cursor = getattr(hub, 'phone_view', (None, 'other', (), 0, 0))
+        receipt = getattr(hub, 'phone_view', None)
+        seen, mode, rendered, stamp, cursor = receipt or (None, 'other', (), 0, 0)
         if seen == binding and time.monotonic() - stamp < 2:
-            if mode == 'other':
-                return False
-            if event_id in rendered or (mode == 'live' and event_id <= cursor):
+            if mode != 'other' and (event_id in rendered or (mode == 'live' and event_id <= cursor)):
                 return True
+            # A receipt without this message only counts if it arrived while waiting.
+            if ordinary_chat and receipt is before:
+                return None
+            if ordinary_chat or mode == 'other':
+                return mode != 'other'
         return None
 
     with hub.cond:
+        before = getattr(hub, 'phone_view', None)
         hub.cond.wait_for(lambda: decision() is not None, timeout=2)
         return decision() is True
 
@@ -193,7 +198,7 @@ def _send_checked(path, state, kind, title, approval=None, body=None):
 
 
 def _deliver_web(path, previous, cfg, kind, store, approval, view=None, body=None):
-    if view and _phone_saw_message(*view, _binding(previous)):
+    if view and _phone_saw_message(*view, _binding(previous), ordinary_chat=kind == 'chat'):
         return False
     status = 0
     try:

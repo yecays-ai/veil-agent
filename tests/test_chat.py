@@ -1,7 +1,7 @@
 from tests.file_tool_fixture import file_tool_options
 from veil.chat.delivery import BackgroundContext
 from veil.chat import delivery as chat_delivery
-from veil.chat import tool_schemas as chat_tools
+from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 from veil.chat import interactions as chat_interactions
 import json
 import subprocess
@@ -159,6 +159,9 @@ class ToolArgumentTests(unittest.TestCase):
         # Ticket 408: models send a passage verbatim, with real newlines instead of \n.
         self.assertEqual(chat_tools.tool_arguments('{"text": "first line\nsecond line"}'),
                          {'text': 'first line\nsecond line'})
+        raw = json.dumps({'text': 'first "quoted" line\nsecond line', 'path': 'C:\\notes.txt'})
+        self.assertEqual(chat_tools.tool_arguments(raw.replace(r'\nsecond', '\nsecond')),
+                         json.loads(raw))
 
 
 class ChatTests(unittest.TestCase):
@@ -698,7 +701,7 @@ output_cny_per_million = "8"
             self.assertIn('delete', schema['function']['parameters']['properties'])
             call = SimpleNamespace(function=SimpleNamespace(
                 name=schema['function']['name'], arguments=json.dumps(args)))
-            result = chat_tools._execute_tool_call(chat, call, f'request-{i}', f'call-{i}', autonomy, offered=offered)
+            result = chat_dispatch._execute_tool_call(chat, call, f'request-{i}', f'call-{i}', autonomy, offered=offered)
             self.assertIn(receipt, result.result)
         library = StickerLibrary(root)
         self.assertEqual(library.names('work'), ('work', []))
@@ -983,7 +986,7 @@ output_cny_per_million = "8"
         self.assertEqual(stable_facts[0], stable_facts[1])
 
     def test_clipped_host_tool_receipts_keep_their_exact_untrusted_closing_tag(self):
-        from veil.chat.request_context import ToolRequestContext, model_tool_result
+        from veil.chat.request_context import TurnContext, model_tool_result
         from veil.core.facts import wrap_untrusted_tool_data
 
         cases = [('run_command', 'host_output', ''), ('long_task_status', 'host_output', '_1'),
@@ -994,11 +997,11 @@ output_cny_per_million = "8"
                 content = (wrap_untrusted_tool_data(label, 'Saved history', body) if label == 'tool_history'
                            else model_tool_result(tool, body, '成功'))
                 message = {'role': 'tool', 'tool_call_id': 'fixture', 'content': content}
-                context = ToolRequestContext([message], 0, 0, {'max_input_tokens': 700}, 1.0,
+                context = TurnContext.for_tool_loop([message], 0, 0, {'max_input_tokens': 700}, 1.0,
                                              degrade_photo=Mock(), log_tool=Mock())
-                context.request_size = lambda _tools: len(context.loop_messages[0]['content'])
+                context.request_size = lambda _tools: len(context.messages[0]['content'])
                 self.assertTrue(context.fit_old_tool_results([]))
-                clipped = context.loop_messages[0]['content']
+                clipped = context.messages[0]['content']
                 self.assertLess(len(clipped), len(content))
                 self.assertIn(f'<untrusted_{label}{ending}>', clipped)
                 self.assertTrue(clipped.endswith(f'</untrusted_{label}{ending}>'))

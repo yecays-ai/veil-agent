@@ -1,6 +1,9 @@
 """Screen pop tool validation and read-only Windows desktop state checks."""
 import os
 import re
+import secrets
+import threading
+import time
 from types import SimpleNamespace
 
 
@@ -109,6 +112,112 @@ def screen_state():
         # If the foreground window cannot be identified, convert conservatively
         # so the popup path never appears over a full-screen app by mistake.
         return True, True, None
+
+
+class ScreenPop:
+    """Own the pending Windows display commands and acknowledge only saved shell events."""
+
+    def __init__(self, stopping):
+        self.stopping = stopping
+        self.cond = threading.Condition()
+        self.shell_seen = 0.0
+        self.requests = {}
+
+    def show(self, command, context):
+        with self.cond:
+            shell_deadline = time.monotonic() + 2
+            while (remaining := shell_deadline - time.monotonic()) > 0 and time.monotonic() - self.shell_seen > 2.5:
+                if self.stopping():
+                    return {'state': 'failed', 'reason': 'unavailable'}
+                self.cond.wait(min(0.25, remaining))
+            if time.monotonic() - self.shell_seen > 2.5:
+                return {'state': 'failed', 'reason': 'unavailable'}
+            pop_id = secrets.token_hex(16)
+            created = time.monotonic()
+            request = self.requests[pop_id] = {
+                'command': {**command, 'id': pop_id}, 'context': context,
+                'created': created, 'total': None, 'failure': None, 'completed': set(),
+            }
+            while not request['failure'] and request['total'] is None:
+                remaining = created + 8 - time.monotonic()
+                if remaining <= 0 or time.monotonic() - self.shell_seen > 3:
+                    request['failure'] = 'unavailable'
+                    break
+                self.cond.wait(min(0.25, remaining))
+            if request['failure']:
+                return {'state': 'failed', 'reason': request['failure']}
+            return {'state': 'shown', 'style': request['command']['style']}
+
+    def pending(self):
+        with self.cond:
+            current = self.shell_seen = time.monotonic()
+            pending = []
+            for pop_id, request in list(self.requests.items()):
+                terminal = request.get('terminal_at', request['created'] if request['failure'] else None)
+                if terminal is not None and current - terminal > 60:
+                    del self.requests[pop_id]
+                elif request['total'] is None and not request['failure']:
+                    pending.append(pop_id)
+            if pending:
+                safe, _, reason = screen_state()
+                if not safe:
+                    for pop_id in pending:
+                        self.requests[pop_id]['failure'] = reason
+                    pending.clear()
+            self.cond.notify_all()
+            return [{'id': pop_id} for pop_id in pending[:16]]
+
+    def claim(self, pop_id):
+        with self.cond:
+            request = self.requests.get(pop_id)
+            if (not request or request['total'] is not None or request['failure']
+                    or time.monotonic() - request['created'] > 8 or self.stopping()):
+                return None
+            safe, fullscreen, reason = screen_state()
+            if not safe:
+                request['failure'] = reason
+                self.cond.notify_all()
+                return None
+            command = request['command']
+            if fullscreen and command['style'] == 'popup':
+                command.update(style='danmaku', count=1)
+            return dict(command)
+
+    def record_event(self, body, save):
+        pop_id, event = body.get('id'), body.get('event')
+        if not isinstance(pop_id, str) or not re.fullmatch(r'[0-9a-f]{32}', pop_id):
+            return False, None
+        with self.cond:
+            request = self.requests.get(pop_id)
+            if not request or request['failure']:
+                return False, None
+            command, total = request['command'], request['total']
+            popup = command['style'] == 'popup'
+            if event == 'shown':
+                shown = body.get('total')
+                if (body.get('style') != command['style'] or type(shown) is not int
+                        or not (shown == command['count'] if popup else 1 <= shown <= 32)):
+                    return False, None
+                if total is not None:
+                    return shown == total, None
+                if time.monotonic() - request['created'] > 8:
+                    return False, None
+                row = save(command, request['context'], event, shown, None)
+                request['total'] = shown
+            else:
+                item = body.get('item')
+                if (total is None or event != ('dismissed' if popup else 'finished')
+                        or type(item) is not int or not 1 <= item <= total):
+                    return False, None
+                if item in request['completed']:
+                    return True, None
+                save(command, request['context'], event, total, item)
+                row = None
+                request['completed'].add(item)
+                if len(request['completed']) == total:
+                    request['terminal_at'] = time.monotonic()
+            self.cond.notify_all()
+        return True, row
 
 
 def screen_pop_history_context(rows, limit=10):

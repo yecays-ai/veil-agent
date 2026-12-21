@@ -3,7 +3,7 @@
 Every id, exact text, author and byte count used below comes from profile_manifest or from the
 receipt; the test never feeds him an id or original text that the product did not show him.
 """
-from veil.chat import tool_schemas as chat_tools
+from veil.chat import tool_dispatch as chat_dispatch
 from veil.persona import persona_versions
 import json
 import re
@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 
 from veil.core.agent_types import UserError
 from veil.core.veil_agent import Budget, Chat, Store, load_character
-from veil.chat.profile_tools import ONGOING_TOOL, PROFILE_EDIT, PROFILE_MANIFEST
+from veil.chat.tool_schemas import ONGOING_TOOL, PROFILE_EDIT, PROFILE_MANIFEST
 from tests.test_learned_context import add_note
 
 
@@ -94,7 +94,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
     def run_tool(self, chat, name, args):
         offered = {'profile_edit': [PROFILE_EDIT], 'profile_manifest': [PROFILE_MANIFEST],
                    'ongoing_update': [ONGOING_TOOL]}[name]
-        return chat_tools._execute_tool_call(chat, self.call(name, args), 'req-1', 'call-1', False, offered)
+        return chat_dispatch._execute_tool_call(chat, self.call(name, args), 'req-1', 'call-1', False, offered)
 
     def manifest(self, chat, section=None):
         args = {'section': section} if section else {}

@@ -323,14 +323,14 @@ class ApiRoutes:
                          'user_name': user_name(getattr(self.hub.chat, 'cfg', None)), 'ready': self.hub.ready, 'stopped': self.hub.stopped})
 
     def _get_chat_archive(self, url, query):
-        from veil.server import chat_archive
+        from veil.server import chat_timeline
         chat = self.hub.chat
         if chat is None:
             return http_response(503, {'error': '聊天记录还没准备好。'})
         elif url.path.endswith('/search'):
-            return http_response(*chat_archive.search(chat, query))
+            return http_response(*chat_timeline.archive_search(chat, query))
         else:
-            return http_response(*chat_archive.together(chat))
+            return http_response(*chat_timeline.archive_together(chat))
 
     def _get_peter_page_versions(self):
         from veil.brain.brain_p4_api import learned_versions
@@ -462,42 +462,30 @@ class ApiRoutes:
         return http_response(200 if ok else 409, {'ok': True, 'message': message, **extra} if ok else {'error': message})
 
     def _post_send(self, body):
-        text = body.get('text')
-        request_id = body.get('request_id')
+        text, request_id = body.get('text'), body.get('request_id')
         if not isinstance(text, str) or not text.strip():
             return http_response(400, {'error': 'empty'})
-        elif not isinstance(request_id, str) or not request_id or len(request_id) > 100:
+        if not isinstance(request_id, str) or not request_id or len(request_id) > 100:
             return http_response(400, {'error': 'request_id'})
-        else:
-            text = text.strip()
-            supplied_media = body.get('media') if 'media' in body else None
-            if (supplied_media is not None and
-                    (not isinstance(supplied_media, dict) or supplied_media.get('id') is None)):
-                result = 'media'
-            else:
-                media_id = supplied_media.get('id') if supplied_media is not None else None
-                result = self.hub.submit(text, request_id, media_id, source=self.chat_device())
-            if result in ('accepted', 'duplicate'):
-                if result == 'accepted' and text == '/quit':
-                    self.hub.push('notice', '正在保存并退出，稍等几秒，然后可以关掉这个页面。')
-                return http_response(200, {'ok': True, 'duplicate': result == 'duplicate'})
-            elif result == 'media':
-                return http_response(400, {'error': 'invalid media'})
-            elif result == 'media_command':
-                return http_response(400, {'error': 'media cannot be sent with a command'})
-            else:
-                response = {'error': result}
-                storage = result in ('storage', 'media_storage')
-                if storage:
-                    response['message'] = self.hub.submit_errors.pop(request_id, '')
-                info = self.hub.media.info(media_id) if result != 'storage' and isinstance(media_id, str) else None
-                if info and info.get('kind') == 'voice':
-                    if not storage:
-                        self.hub.mark_voice_unsent(info, identity_text(
-                            '{character_name} 正在回复或暂时不可用；录音和识别文字已保留，可以重试发送。',
-                            getattr(self.hub.chat, 'cfg', None)))
-                    response['media'] = self.hub.media.info(media_id)
-                return http_response(500 if storage else 409, response)
+        supplied_media = body.get('media')
+        if supplied_media is not None and (not isinstance(supplied_media, dict) or supplied_media.get('id') is None):
+            return http_response(400, {'error': 'invalid media'})
+        media_id = supplied_media['id'] if supplied_media is not None else None
+        text = text.strip()
+        result, message = self.hub.submit(text, request_id, media_id, source=self.chat_device())
+        if result in ('accepted', 'duplicate'):
+            if result == 'accepted' and text == '/quit':
+                self.hub.push('notice', '正在保存并退出，稍等几秒，然后可以关掉这个页面。')
+            return http_response(200, {'ok': True, 'duplicate': result == 'duplicate'})
+        if result in ('media', 'media_command'):
+            return http_response(400, {'error': 'invalid media' if result == 'media' else 'media cannot be sent with a command'})
+        storage = result in ('storage', 'media_storage')
+        response = {'error': result, **({'message': message} if storage else {})}
+        if result != 'storage' and isinstance(media_id, str) and (info := self.hub.media.info(media_id)) and info.get('kind') == 'voice':
+            if not storage:
+                info['delivery_error'] = identity_text('{character_name} 正在回复或暂时不可用；录音和识别文字已保留，可以重试发送。', getattr(self.hub.chat, 'cfg', None))
+            response['media'] = info
+        return http_response(500 if storage else 409, response)
 
     def _post_voice_retry(self, body):
         media_id = body.get('media_id')
@@ -535,7 +523,7 @@ class ApiRoutes:
         raw_seq = body.get('seq')
         seq = raw_seq if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) else None
         cancelled = body['composing'] is False and body.get('cancelled') is True
-        if cancelled or self.hub.set_composing(body['composing'], client_id=client_id, seq=seq):
+        if cancelled or self.hub.input_coordinator.set_composing(body['composing'], client_id=client_id, seq=seq):
             if cancelled and self.hub.chat is not None:
                 from veil.chat.interactions import record_typing_cancelled
                 try:
@@ -729,11 +717,11 @@ class ApiRoutes:
             return http_response(404, {'error': 'not found'})
 
     def _post_chat_archive(self, body):
-        from veil.server import chat_archive
+        from veil.server import chat_timeline
         if self.hub.chat is None:
             return http_response(503, {'error': '聊天记录还没准备好。'})
         else:
-            return http_response(*chat_archive.together(self.hub.chat, body))
+            return http_response(*chat_timeline.archive_together(self.hub.chat, body))
 
     def _post_translate(self, body):
         from veil.server.chat_translation import translate_bubble

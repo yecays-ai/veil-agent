@@ -23,12 +23,10 @@ class GlanceContinuityTests(unittest.TestCase):
         hub = Hub('Test', ActivityState(self.store.root / 'test/resident-state.json'))
         hub.chat = self.chat
         pop_id = 'a' * 32
-        hub.screen_pop_requests[pop_id] = {
-            'id': pop_id, 'command': {'text': text, 'count': 1},
-            'request_id': 'fictional-request', 'call_id': 'fictional-call',
-            'autonomy_run_id': 'glance:' + started_at, 'style': 'danmaku',
-            'expected': None, 'created': time.monotonic(), 'shown': False,
-            'failure': None, 'cancelled': False, 'events': set(), 'completed': set(),
+        hub.screen_pop.requests[pop_id] = {
+            'command': {'id': pop_id, 'text': text, 'count': 1, 'style': 'danmaku'},
+            'context': ('fictional-request', 'fictional-call', 'glance:' + started_at),
+            'total': None, 'created': time.monotonic(), 'failure': None, 'completed': set(),
         }
         return hub, pop_id
 
@@ -92,10 +90,10 @@ class GlanceContinuityTests(unittest.TestCase):
         self.chat.bg = BackgroundContext(run_id='glance:' + stamp, on_message=hub.output)
         shown = {'id': pop_id, 'event': 'shown', 'style': 'danmaku', 'total': 1}
         second_pop_id = 'b' * 32
-        first = hub.screen_pop_requests[pop_id]
-        hub.screen_pop_requests[second_pop_id] = {
-            **first, 'id': second_pop_id, 'call_id': 'another-call', 'style': 'popup',
-            'events': set(), 'completed': set(),
+        first = hub.screen_pop.requests[pop_id]
+        hub.screen_pop.requests[second_pop_id] = {
+            **first, 'command': {**first['command'], 'id': second_pop_id, 'style': 'popup'},
+            'context': (first['context'][0], 'another-call', first['context'][2]), 'completed': set(),
         }
         with patch.object(phone_push, 'notify') as notify:
             notify.assert_not_called()
@@ -195,12 +193,12 @@ class GlanceContinuityTests(unittest.TestCase):
         # Invalid acknowledgement and cancelled requests are never remembered as shown.
         self.assertFalse(hub.record_screen_pop_event({
             'id': pop_id, 'event': 'shown', 'style': 'popup', 'total': 1}))
-        hub.screen_pop_requests[pop_id]['cancelled'] = True
+        hub.screen_pop.requests[pop_id]['failure'] = 'unavailable'
         self.assertFalse(hub.record_screen_pop_event({
             'id': pop_id, 'event': 'shown', 'style': 'danmaku', 'total': 1}))
         self.assertNotIn('Not displayed', recent_experience_context(self.store, self.cfg))
         begin_glance(self.store, self.cfg, '2099-01-01T00:00:00+08:00')
-        hub.screen_pop_requests[pop_id]['cancelled'] = False
+        hub.screen_pop.requests[pop_id]['failure'] = None
         hub.record_screen_pop_event({
             'id': pop_id, 'event': 'shown', 'style': 'danmaku', 'total': 1})
         self.assertNotIn('Not displayed', recent_experience_context(self.store, self.cfg))

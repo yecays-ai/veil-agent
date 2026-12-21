@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -15,7 +16,7 @@ from veil.autonomy.autonomy import AutonomyController, GlanceController
 from veil.autonomy.long_tasks import PausedTasks
 from veil.chat import delivery as chat_delivery
 from veil.chat.delivery import TurnState
-from veil.chat.request_context import InitialRequest
+from veil.chat.request_context import TurnContext
 from veil.chat.tool_turn import ToolTurn
 from veil.core.agent_types import RequestNotSent, SavedBubble, now
 from veil.core.budget import ActivityState, Budget
@@ -211,11 +212,11 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         self.assertEqual(chat_delivery.memory_ref_fields(fake_legacy), {'memory_refs': []})
 
     def test_initial_request_does_not_smuggle_chat_or_mutate_turn_memory_refs(self):
-        """Counterexample for B: InitialRequest must not clear chat.turn.memory_refs or expose initial.chat to ToolTurn."""
-        for cls in (InitialRequest, ToolTurn):
+        """Counterexample for B: TurnContext must not clear chat.turn.memory_refs or expose initial.chat to ToolTurn."""
+        for cls in (TurnContext, ToolTurn):
             for name, method in inspect.getmembers(cls, inspect.isfunction):
                 self.assertFalse({'chat', 'hub'} & set(inspect.signature(method).parameters), name)
-        request = InitialRequest.__new__(InitialRequest)
+        request = TurnContext.__new__(TurnContext)
         request.heart_message = {'content': 'private'}
         request.thought_offer, request.heart_time = None, None
         request.projected_heart = 'note'
@@ -263,8 +264,11 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         run = ToolTurn.run
 
         def inspect_execution(execution):
-            for owner in (execution, execution.initial, execution.inputs, execution.calls,
-                          execution.model, execution.model.snapshots):
+            params = set(inspect.signature(ToolTurn.__init__).parameters)
+            self.assertFalse({'chat', 'session'} & params)
+            self.assertLessEqual(len(params), 8)
+            for owner in (execution, execution.context, execution.snapshots,
+                          execution.deps, execution.hooks, execution.spec):
                 self.assertFalse(any(value is chat for value in vars(owner).values()), type(owner).__name__)
             executions.append(execution)
             return run(execution)
@@ -280,9 +284,9 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         self.assertIsNot(first.turn, second.turn)
         self.assertIs(second.turn, chat.turn)
         with patch.object(chat.pending_approvals, 'confirm_delivery') as confirm:
-            first.model.confirm_delivery([], None)
+            first._confirm_delivery([])
             confirm.assert_not_called()
-            second.model.confirm_delivery([], None)
+            second._confirm_delivery([])
             confirm.assert_called_once_with([])
         chat_delivery.emit_reply_bubbles(chat, outputs.append)
         self.assertIn('secret-fact-42', r2)
@@ -347,10 +351,10 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         # Command stops batch merging
         coord.enqueue(ChatInput('msg-a', None, message_id='ma'))
         coord.enqueue(ChatInput('/cost', None, message_id='mc'))
-        first = coord.get_nowait()
+        first = coord.take()
         drained = coord.drain_batch(first)
         self.assertEqual([str(x) for x in drained], ['msg-a'])
-        self.assertEqual(str(coord.get_nowait()), '/cost')
+        self.assertEqual(str(coord.take()), '/cost')
 
     def test_b2_exp5_swap_output_sink_without_rebuilding_chat(self):
         """B2 Experiment 5: Swap output boundary on same Chat instance without mutating chat.output/approval."""
@@ -491,6 +495,160 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         # Pending reservations must be 0 (pre-dispatch failure released cleanly, no double release)
         _, _, pending = self.budget.totals()
         self.assertEqual(pending, Decimal('0'))
+
+    def test_user_stop_halts_subsequent_tools_in_same_batch(self):
+        """Setting user_stop during one tool in a batch prevents any later tool in the same batch from running."""
+        from veil.chat import tool_dispatch as chat_dispatch
+        from veil.core.agent_types import RequestFailed
+        from veil.tools.tools_agent import FilesystemTools
+        from tests.file_tool_fixture import file_tool_options
+
+        files = FilesystemTools(self.root, self.cfg, self.store)
+        (files.workspace / 'note.txt').write_text('hello', encoding='utf-8')
+        options = file_tool_options(files)
+        seen = []
+
+        def model(messages, **kwargs):
+            return _tool_msg([
+                _call('read_text_file', {'path': 'note.txt'}, 'c-1'),
+                _call('send_message', {'text': 'AFTER_STOP'}, 'c-2'),
+            ]), 90, 25, 0
+
+        chat = Chat(self.cfg, self.store, self.budget, model, **options, approval=lambda _p='': 'y', output=lambda _: None)
+        self.addCleanup(chat.mcp_services.close)
+        real_exec = chat_dispatch._execute_tool_call
+
+        def wrapped(c, call, *args, **kwargs):
+            seen.append((call.function.name, c.user_stop.is_set()))
+            res = real_exec(c, call, *args, **kwargs)
+            if call.function.name == 'read_text_file':
+                c.user_stop.set()
+            return res
+
+        with patch.object(chat_dispatch, '_execute_tool_call', wrapped):
+            with self.assertRaises(RequestFailed):
+                chat.send('Read and reply')
+
+        self.assertEqual(seen, [('read_text_file', False)])
+        self.assertEqual(chat.turn.sent_messages, [])
+
+    def test_autonomy_flush_does_not_hold_input_lock_during_disk_io_and_preserves_order(self):
+        """Autonomy disk writes and history reload run outside Hub.cond while preserving FIFO delivery order."""
+        from veil.core.budget import ActivityState
+        from veil.server.web_agent import Hub
+
+        chat = Chat(self.cfg, self.store, self.budget, lambda m, **kw: (_text_msg('ok'), 10, 5, 0), output=lambda _: None)
+        self.addCleanup(chat.mcp_services.close)
+        hub = Hub(self.cfg.name, ActivityState(self.root / 'resident-state.json'),
+                  media_root=self.root / 'media', data_root=self.root / 'data', config_root=self.root)
+        hub.chat = chat
+        emitted = []
+        chat._held_autonomy_messages = {
+            ('run-1', 'c1'): ({'role': 'assistant', 'content': 'first', 'request_id': 'r1', 'message_id': 'm1', 'autonomy_run_id': 'run-1'},
+                              lambda b: emitted.append(b.row['content'])),
+            ('run-1', 'c2'): ({'role': 'assistant', 'content': 'second', 'request_id': 'r1', 'message_id': 'm2', 'autonomy_run_id': 'run-1'},
+                              lambda b: emitted.append(b.row['content'])),
+        }
+
+        entered_write = threading.Event()
+        release_write = threading.Event()
+        real_append = self.store.append
+
+        def slow_append(path, row):
+            if path == chat.path and row.get('content') == 'first':
+                entered_write.set()
+                release_write.wait(5)
+            return real_append(path, row)
+
+        with patch.object(self.store, 'append', slow_append):
+            flusher = threading.Thread(target=hub._flush_autonomy_messages, daemon=True)
+            flusher.start()
+            self.assertTrue(entered_write.wait(2))
+            # Updating composing state on another thread must NOT block on the slow disk write.
+            done = threading.Event()
+            def update_composing():
+                hub.input_coordinator.set_composing(True, client_id='win-1', seq=1)
+                hub.input_coordinator.set_composing(False, client_id='win-1', seq=2)
+                done.set()
+            updater = threading.Thread(target=update_composing, daemon=True)
+            updater.start()
+            self.assertTrue(done.wait(1.0), 'set_composing was blocked by autonomy disk flush')
+            updater.join(1)
+            release_write.set()
+            flusher.join(5)
+
+        self.assertEqual(emitted, ['first', 'second'])
+        saved = [r['content'] for r in self.store.read(chat.path) if r.get('role') == 'assistant']
+        self.assertEqual(saved, ['first', 'second'])
+
+    def test_stop_cancels_unclaimed_bubbles_before_acknowledging_inflight_delivery(self):
+        self._assert_stop_waits_for_autonomy_commit(held=True)
+
+    def test_stop_does_not_acknowledge_direct_delivery_while_it_commits(self):
+        self._assert_stop_waits_for_autonomy_commit(held=False)
+
+    def _assert_stop_waits_for_autonomy_commit(self, *, held):
+        from veil.server.web_agent import Hub
+
+        chat = Chat(self.cfg, self.store, self.budget, lambda m, **kw: (_text_msg('ok'), 10, 5, 0), output=lambda _: None)
+        self.addCleanup(chat.mcp_services.close)
+        hub = Hub(self.cfg.name, ActivityState(self.root / 'resident-state.json'),
+                  media_root=self.root / 'media', data_root=self.root / 'data', config_root=self.root)
+        hub.chat = chat
+
+        emitted = []
+        def record(bubble):
+            emitted.append(bubble.row['content'])
+
+        if held:
+            chat._held_autonomy_messages = {
+                ('run', str(n)): ({'role': 'assistant', 'content': f'bubble {n}', 'request_id': 'r',
+                                   'message_id': f'm{n}'}, record)
+                for n in (1, 2)
+            }
+            deliver = hub._flush_autonomy_messages
+            interrupted = chat.user_stop
+        else:
+            interrupted = hub.background_state.interrupted
+
+            def deliver():
+                chat.turn.autonomy = True
+                with chat.background_turn('run', background_state=hub.background_state, message_lock=hub.cond,
+                                          on_message=record, should_yield=hub.background_state.should_yield):
+                    chat_delivery.send_message(chat, '{"text":"bubble 1"}', 'r', 'c1')
+
+        entered_write = threading.Event()
+        release_write = threading.Event()
+        acknowledged = threading.Event()
+        append = self.store.append
+
+        def slow_append(path, row):
+            if path == chat.path and row.get('content') == 'bubble 1':
+                entered_write.set()
+                release_write.wait(5)
+            return append(path, row)
+
+        def stop():
+            if hub.stop_turn():
+                acknowledged.set()
+
+        with patch.object(self.store, 'append', slow_append):
+            flush = threading.Thread(target=deliver, daemon=True)
+            flush.start()
+            self.assertTrue(entered_write.wait(2))
+            halt = threading.Thread(target=stop, daemon=True)
+            halt.start()
+            try:
+                self.assertTrue(interrupted.wait(2))
+                self.assertFalse(acknowledged.is_set(), 'Stop acknowledged a bubble that was still committing')
+                self.assertFalse(getattr(chat, '_held_autonomy_messages', None))
+            finally:
+                release_write.set()
+                flush.join(2)
+                halt.join(2)
+
+        self.assertTrue(acknowledged.is_set())
+        self.assertEqual(emitted, ['bubble 1'])
 
 
 if __name__ == '__main__':

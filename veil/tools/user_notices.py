@@ -1,7 +1,7 @@
 """Single-delivery notices for settings and background work."""
 import json
 from veil.tools.host_turn import execution_task, host_work_scope
-from veil.chat import delivery
+from veil.chat import delivery, reply_cadence
 from veil.core.agent_types import ChatOutput, LifeNotice, RequestFailed, TooLong
 import threading
 import uuid
@@ -388,8 +388,11 @@ def daily_due(chat, due, output):
         failure = exc
     else:
         failure = None
-    if delivery.interrupted_wake(chat, reply, output, f"系统通知：每日待办唤醒被用户打断（{due['day']}），未发出回复。",
-                    f"interrupted:daily:{due['day']}"):
+    if reply_cadence.interrupted_wake(
+        chat, reply, output,
+        f"系统通知：每日待办唤醒被用户打断（{due['day']}），未发出回复。",
+        f"interrupted:daily:{due['day']}",
+    ):
         return
     if failure:
         output(str(failure))
@@ -447,7 +450,9 @@ def calendar_due(chat, due, output):
             return
         label = f"{due['time']} {due['title']}"
         event_id = f"interrupted:calendar:{due['id']}:{due['schedule_revision']}"
-        if not delivery.interrupted_wake(chat, reply, output, f'系统通知：定时/待办唤醒被用户打断（{label}），未发出回复。', event_id):
+        if not reply_cadence.interrupted_wake(
+            chat, reply, output, f'系统通知：定时/待办唤醒被用户打断（{label}），未发出回复。', event_id
+        ):
             if str(reply or '').strip():
                 delivery.emit_reply_bubbles(chat, output)
             else:

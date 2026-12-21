@@ -1,39 +1,80 @@
-"""Per-session input occupancy, multi-client composing state, queueing, batching, and steer claiming.
+"""Single-lock input queue, multi-client composing state, batching, and steer claiming."""
 
-Owns input waiting and batch release decisions without holding Chat, Hub, models, budget, or memory.
-"""
-from __future__ import annotations
-
-import queue
+from collections import OrderedDict, deque
+from contextlib import contextmanager
+from typing import NamedTuple
 import threading
 import time
 
 TYPING_MAX_WAIT_SECONDS = 90.0
+MAX_SUBMISSIONS = 1024
+
+
+class SubmissionReceipt(NamedTuple):
+    status: str
+    message: str = ''
+
+
+class ChatInput(str):
+    def __new__(cls, text, media, complete=None, message_id=None, user_events=None, persisted=False, source=None):
+        value = super().__new__(cls, text)
+        value.media = media
+        value.complete = complete or (lambda _: None)
+        value.message_id = message_id
+        value.user_events = user_events
+        value.persisted = persisted
+        value.source = source
+        return value
 
 
 class InputCoordinator:
-    """Single decision point for input occupancy, waiting, batching, and steer claiming."""
+    """Coordinate queued chat inputs, composing deadlines, voice transcription waits, and steer previews."""
 
-    def __init__(
-        self,
-        *,
-        clock=None,
-        composing_timeout=None,
-        is_stopping=None,
-        is_user_stop=None,
-        is_action=None,
-    ):
+    def __init__(self, *, clock=None, composing_timeout=None, is_stopping=None, is_user_stop=None, is_action=None, starting=False):
         self._clock = clock
         self._composing_timeout = None if composing_timeout is None else float(composing_timeout)
         self._is_stopping = is_stopping or (lambda: False)
         self._is_user_stop = is_user_stop or (lambda: False)
         self._is_action = is_action or (lambda item: hasattr(item, 'action') and not isinstance(item, str))
         self.cond = threading.Condition()
-        self._inbox = queue.Queue()
+        self._queue = deque()
         self.composing_clients = {}
         self.composing_client_seqs = {}
         self.transcribing_voice = False
-        self.submission_pending = False
+        self.submission_pending = starting
+        self.submissions = OrderedDict()
+
+    @contextmanager
+    def admission(self, request_id, digest):
+        with self.cond:
+            if request_id in self.submissions:
+                status = 'duplicate' if self.submissions[request_id] == digest else 'conflict'
+            elif self._is_stopping():
+                status = 'stopped'
+            elif self.submission_pending:
+                status = 'busy'
+            else:
+                self.submission_pending, status = True, None
+        try:
+            yield status
+        finally:
+            if status is None:
+                self.release_admission()
+
+    def release_admission(self):
+        with self.cond:
+            self.submission_pending = False
+            self.cond.notify_all()
+
+    def remember_submission(self, request_id, digest):
+        with self.cond:
+            self.submissions[request_id] = digest
+            if len(self.submissions) > MAX_SUBMISSIONS:
+                self.submissions.popitem(last=False)
+
+    def forget_submission(self, request_id):
+        with self.cond:
+            self.submissions.pop(request_id, None)
 
     def clock(self):
         return self._clock() if self._clock is not None else time.monotonic()
@@ -49,31 +90,34 @@ class InputCoordinator:
     def is_action(self, item):
         return bool(self._is_action(item))
 
+    def _is_barrier(self, item):
+        return self.is_action(item) or self.is_command(item)
+
     def notify_all(self):
         with self.cond:
             self.cond.notify_all()
 
     def is_empty(self):
-        return self._inbox.empty()
+        with self.cond:
+            return not self._queue
 
     def peek_head(self):
-        with self._inbox.mutex:
-            return self._inbox.queue[0] if self._inbox.queue else None
+        with self.cond:
+            return self._queue[0] if self._queue else None
 
     def has_action(self, action_name):
-        with self._inbox.mutex:
-            return any(self.is_action(i) and getattr(i, 'action', None) == action_name for i in self._inbox.queue)
+        with self.cond:
+            return any(self.is_action(item) and getattr(item, 'action', None) == action_name for item in self._queue)
 
     def enqueue(self, item):
         with self.cond:
-            self._inbox.put(item)
+            self._queue.append(item)
             self.cond.notify_all()
 
-    def get_nowait(self):
-        return self._inbox.get_nowait()
-
-    def get(self, timeout=None):
-        return self._inbox.get(timeout=timeout)
+    def take(self, timeout=0):
+        with self.cond:
+            if self.cond.wait_for(lambda: self._queue, timeout):
+                return self._queue.popleft()
 
     def set_transcribing(self, active):
         with self.cond:
@@ -81,21 +125,20 @@ class InputCoordinator:
             self.cond.notify_all()
 
     def prune_composing(self, current=None):
-        current = self.clock() if current is None else current
-        expired = [k for k, seen_at in self.composing_clients.items() if current - seen_at >= self.composing_timeout]
+        now_t = self.clock() if current is None else current
+        expired = [cid for cid, seen in self.composing_clients.items() if now_t - seen >= self.composing_timeout]
         for cid in expired:
             del self.composing_clients[cid]
         return bool(self.composing_clients)
 
     def set_composing(self, composing, client_id=None, seq=None):
-        """Track per-client composing presence with monotonic sequence guard."""
         with self.cond:
             if self._is_stopping():
                 return False
             key = str(client_id or 'default')
             if seq is not None:
-                previous = self.composing_client_seqs.get(key)
-                if previous is not None and seq <= previous:
+                prev = self.composing_client_seqs.get(key)
+                if prev is not None and seq <= prev:
                     return True
                 self.composing_client_seqs[key] = seq
             now_t = self.clock()
@@ -113,7 +156,7 @@ class InputCoordinator:
                 self.prune_composing()
                 or self.transcribing_voice
                 or self.submission_pending
-                or (include_queued and not self._inbox.empty())
+                or (include_queued and self._queue)
             )
 
     def wait_for_complete_expression(self, *, interruptible=False):
@@ -127,66 +170,40 @@ class InputCoordinator:
         return False
 
     def drain_batch(self, first):
-        """Drain contiguous user messages following `first`, stopping before any action or slash command."""
-        if self.is_action(first):
+        if self._is_barrier(first):
             return [first]
         rows = [first]
-        while not self.is_command(first):
-            with self._inbox.mutex:
-                if (
-                    not self._inbox.queue
-                    or self.is_action(self._inbox.queue[0])
-                    or self.is_command(self._inbox.queue[0])
-                ):
-                    break
-                item = self._inbox.queue.popleft()
-                self._inbox.not_full.notify()
-            rows.append(item)
+        with self.cond:
+            while self._queue and not self._is_barrier(self._queue[0]):
+                rows.append(self._queue.popleft())
         return rows
 
     def steer_pending(self):
-        first = self.peek_head()
-        return not self.is_command(first) and self.is_composing()
+        return not self.is_command(self.peek_head()) and self.is_composing()
 
     def preview_steer(self, *, assemble, is_input=None):
-        """Preview contiguous queued inputs without removing them until `consume()` runs."""
-        if self.is_composing(include_queued=False):
-            return None
-        with self._inbox.mutex:
-            queued = tuple(self._inbox.queue)
-        rows = []
-        for item in queued:
-            if self.is_action(item) or self.is_command(item) or (is_input is not None and not is_input(item)):
-                break
-            rows.append(item)
+        with self.cond:
+            if self.is_composing(include_queued=False):
+                return None
+            rows = []
+            for item in self._queue:
+                if self._is_barrier(item) or (is_input is not None and not is_input(item)):
+                    break
+                rows.append(item)
         if not rows:
             return None
 
         def consume():
-            with self._inbox.not_full:
+            with self.cond:
                 for _ in rows:
-                    self._inbox.queue.popleft()
-                self._inbox.not_full.notify_all()
+                    if self._queue:
+                        self._queue.popleft()
+                self.cond.notify_all()
 
         return assemble(rows, consume)
 
-    def claim_steer(self, *, wait=True, assemble_batch, assemble_preview, wait_fn=None, is_input=None):
-        first = self.peek_head()
-        if self.is_action(first) or self.is_command(first):
-            return None
-        if not wait:
-            return self.preview_steer(assemble=assemble_preview, is_input=is_input)
-        if self.is_composing():
-            (wait_fn or self.wait_for_complete_expression)(interruptible=True)
-            if self._is_user_stop():
+    def pop_steer_head(self):
+        with self.cond:
+            if not self._queue or self._is_barrier(self._queue[0]):
                 return None
-        with self._inbox.mutex:
-            if (
-                not self._inbox.queue
-                or self.is_action(self._inbox.queue[0])
-                or self.is_command(self._inbox.queue[0])
-            ):
-                return None
-            first = self._inbox.queue.popleft()
-            self._inbox.not_full.notify()
-        return assemble_batch(first)
+            return self._queue.popleft()

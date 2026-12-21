@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from veil.core.agent_types import SavedBubble
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.core.agent_types import RequestFailed
-from veil.chat import delivery as chat_delivery
+from veil.chat import delivery as chat_delivery, reply_cadence as chat_cadence
 from veil.tools import user_notices
 from veil.server.chat_timeline import restore_chat_timeline
 from veil.server.web_agent import ChatInput, Hub
@@ -53,15 +53,15 @@ class FreeReplyTests(unittest.TestCase):
         chat.message_receipt_output = hub.output
         hub.chat = chat
         hub.busy = True
-        self.assertEqual(hub.submit('one', 'id-1'), 'accepted')
-        self.assertEqual(hub.submit('two', 'id-2'), 'accepted')
+        self.assertEqual(hub.submit('one', 'id-1').status, 'accepted')
+        self.assertEqual(hub.submit('two', 'id-2').status, 'accepted')
         self.assertEqual([r['content'] for r in self.store.read('test/incoming-submissions.jsonl')
                           if r.get('state') == 'received'], ['one', 'two'])
         # Accepted messages survive a restart until the turn commits them.
         self.assertEqual(self.store.read('test/chat.jsonl'), [])
         restarted = Chat(self.cfg, self.store, Budget(self.store), model)
-        self.assertEqual([row['content'] for row in restarted.recover_uncommitted_incoming()], ['one', 'two'])
-        batch = hub._chat_batch(hub.input_coordinator.get_nowait())
+        self.assertEqual([row['content'] for row in restarted.recover_uncommitted_incoming()[0]], ['one', 'two'])
+        batch = hub._chat_batch(hub.input_coordinator.take())
         self.assertEqual([x['content'] for x in batch.user_events], ['one', 'two'])
         chat.send(str(batch), user_events=batch.user_events)
         rows = self.store.read('test/chat.jsonl')
@@ -71,7 +71,7 @@ class FreeReplyTests(unittest.TestCase):
                           if e['kind'] in ('message_processing', 'message_read')],
                          [('message_processing', 'id-2'), ('message_read', 'id-2')])
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['read_message_id'], 'id-2')
-        self.assertEqual(restarted.recover_uncommitted_incoming(), [])
+        self.assertEqual(restarted.recover_uncommitted_incoming()[0], [])
 
     def test_plain_reply_with_unknown_sticker_is_shown_without_another_request(self):
         from veil.chat.stickers import StickerLibrary
@@ -157,9 +157,9 @@ class FreeReplyTests(unittest.TestCase):
         chat = Chat(cfg, self.store, Budget(self.store), Mock(), output=[].append)
         reminder = json.dumps({'minutes': 5, 'note': 'check later'})
         chat.turn.reply_later_batch = 'original'
-        self.assertEqual(chat_delivery.reply_later(chat, reminder)[1], '成功')
+        self.assertEqual(chat_cadence.reply_later(chat, reminder)[1], '成功')
         chat.turn.reply_later_batch = 'another'
-        result, state, _ = chat_delivery.reply_later(chat, reminder)
+        result, state, _ = chat_cadence.reply_later(chat, reminder)
         self.assertEqual(state, '被拒绝')
         self.assertIn('At most 1', result)
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
@@ -167,17 +167,17 @@ class FreeReplyTests(unittest.TestCase):
         saved['pending'][0]['state'] = 'claimed'
         self.store.replace('test/reply-later.json', saved)
         chat.turn.reply_later_batch = 'original'
-        result, state, _ = chat_delivery.reply_later(chat, reminder)
+        result, state, _ = chat_cadence.reply_later(chat, reminder)
         self.assertEqual(state, '被拒绝')
         self.assertIn('at most 1', result)
 
     def test_reply_later_cancel_in_same_turn_preserves_send_message_done(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
-        chat_delivery.reply_later(chat, json.dumps({'minutes': 5, 'note': 'later'}))
+        chat_cadence.reply_later(chat, json.dumps({'minutes': 5, 'note': 'later'}))
         self.assertTrue(chat.turn.reply_later_called)
         chat_delivery.send_message(chat, json.dumps({'text': 'done message', 'done': True}), 'req-1')
         self.assertTrue(chat.turn.message_turn_done)
-        chat_delivery.reply_later(chat, json.dumps({'cancel': True}))
+        chat_cadence.reply_later(chat, json.dumps({'cancel': True}))
         self.assertFalse(chat.turn.reply_later_called)
         # message_turn_done prevents turn_done from being cleared
         self.assertTrue(chat.turn.turn_done)
@@ -204,7 +204,7 @@ class FreeReplyTests(unittest.TestCase):
             return item
 
         with patch.object(hub, '_chat_input', side_effect=convert_and_publish):
-            batch = hub._chat_batch(hub.input_coordinator.get_nowait())
+            batch = hub._chat_batch(hub.input_coordinator.take())
         batch.complete(True)
         self.assertEqual([event['kind'] for event in hub.events], ['user', 'user', 'assistant'])
         self.assertEqual([event.get('message_id') for event in hub.events[:2]], ['id-1', 'id-2'])
@@ -227,14 +227,14 @@ class FreeReplyTests(unittest.TestCase):
             return res
         hub._chat_input = mock_chat_input
 
-        batch = hub._chat_batch(hub.input_coordinator.get_nowait())
+        batch = hub._chat_batch(hub.input_coordinator.take())
         self.assertEqual([row['message_id'] for row in batch.user_events], ['id-a', 'id-b'])
         self.assertEqual([row['content'] for row in batch.user_events],
                          ['[voice message] hello voice', 'text B'])
         self.assertIn('hello voice', str(batch))
 
         # C arrived after the batch was collected; it stays next in the queue, not out of order.
-        third_item = hub.input_coordinator.get_nowait()
+        third_item = hub.input_coordinator.take()
         self.assertEqual(third_item.message_id, 'id-c')
         self.assertEqual(str(third_item), 'text C')
         self.assertTrue(hub.input_coordinator.is_empty())
@@ -312,14 +312,14 @@ class FreeReplyTests(unittest.TestCase):
             return _text_message('Not delivered'), 10, 2, 0
 
         chat.model.side_effect = generate
-        chat_delivery.request_reply(chat, {}, Mock())
+        chat_cadence.request_reply(chat, {}, Mock())
         self.assertFalse(chat.turn.delivered)
         self.assertEqual(pending()['state'], 'pending')
         chat.user_stop.clear()
         chat.wait_for_composer = None
         chat.model.side_effect = None
         chat.model.return_value = _text_message('Delivered'), 10, 2, 0
-        chat_delivery.request_reply(chat, {}, Mock())
+        chat_cadence.request_reply(chat, {}, Mock())
         self.assertTrue(chat.turn.delivered)
         self.assertEqual(pending()['state'], 'cancelled_by_request_reply')
 
@@ -341,14 +341,14 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual((pending['batch_id'], pending['request_id'], pending['state']),
                          ('reply_later:rl-2', 'reply_later:rl-2', 'pending'))
         with patch.object(chat, 'send', return_value='好的'), patch.object(chat_delivery, 'emit_reply_bubbles'):
-            chat_delivery.reply_later_due(chat, due, lambda *_: None)
+            chat_cadence.reply_later_due(chat, due, lambda *_: None)
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['pending'][0]['state'], 'replied')
         self.assertTrue(saved['pending'][0]['finished_at'])
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
         self.seed_due_reply_later('rl-3', state='claimed')
         with patch.object(chat, 'send', side_effect=RequestFailed('模型接口出错。')):
-            chat_delivery.reply_later_due(chat, {'id': 'rl-3', 'batch_id': 'batch-1'}, lambda *_: None)
+            chat_cadence.reply_later_due(chat, {'id': 'rl-3', 'batch_id': 'batch-1'}, lambda *_: None)
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['pending'][0]['state'], 'failed')
         self.assertIn('模型接口出错', saved['pending'][0]['reason'])
@@ -383,12 +383,12 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual(chat.send('Reply when ready'), '')
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'reply_later')
         from datetime import datetime, timedelta
-        with patch.object(chat_delivery, 'datetime', wraps=datetime) as clock:
+        with patch.object(chat_cadence, 'datetime', wraps=datetime) as clock:
             clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=6)
             action, due = user_notices.claim_due_scheduled_work(chat)
         self.assertEqual(action, 'reply_later_due')
         self.assertIn('first', due['note'])
-        chat_delivery.reply_later_due(chat, due, output.append)
+        chat_cadence.reply_later_due(chat, due, output.append)
         path = self.store.root / 'test/reply-later.json'
         rows = json.loads(path.read_text(encoding='utf-8'))['pending']
         self.assertEqual([(row['note'], row['state']) for row in rows],
@@ -407,7 +407,7 @@ class FreeReplyTests(unittest.TestCase):
         self.assertIn('定时回复记录读不到', str(note))
         self.assertIsNone(user_notices.claim_due_scheduled_work(chat))
         for args in ({'minutes': 5, 'note': 'never overwrite'}, {'cancel': True}):
-            detail, result, _ = chat_delivery.reply_later(chat, json.dumps(args))
+            detail, result, _ = chat_cadence.reply_later(chat, json.dumps(args))
             self.assertEqual(result, '出错')
             self.assertIn('原记录未改动', detail)
             self.assertEqual(path.read_bytes(), damaged)
@@ -535,18 +535,18 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         import time
         hub = self.hub()
         hub.input_coordinator.enqueue(ChatInput('wait', None, None, 'id-1', persisted=False))
-        hub.set_composing(True)
+        hub.input_coordinator.set_composing(True)
 
         def keep_typing_then_send():
             for _ in range(5):
                 time.sleep(0.1)
-                hub.set_composing(True)
+                hub.input_coordinator.set_composing(True)
             hub.input_coordinator.enqueue(ChatInput('listen to me', None, None, 'id-2', persisted=False))
-            hub.set_composing(False)
+            hub.input_coordinator.set_composing(False)
 
         worker = threading.Thread(target=keep_typing_then_send)
         worker.start()
-        batch = hub._input_fn()
+        batch = hub.input_fn()
         worker.join()
         self.assertEqual([row['content'] for row in batch.user_events], ['wait', 'listen to me'])
 
@@ -556,16 +556,16 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         import time
         hub = self.hub()
         hub.input_coordinator.enqueue(ChatInput('first', None, None, 'id-1', persisted=False))
-        hub.set_composing(True)
+        hub.input_coordinator.set_composing(True)
 
         def finish_the_expression():
             time.sleep(0.3)
             hub.input_coordinator.enqueue(ChatInput('[表情包：fictional/pack]', None, None, 'id-2', persisted=False))
-            hub.set_composing(False)
+            hub.input_coordinator.set_composing(False)
 
         worker = threading.Thread(target=finish_the_expression)
         worker.start()
-        batch = hub._input_fn()
+        batch = hub.input_fn()
         worker.join()
         self.assertEqual([row['content'] for row in batch.user_events],
                          ['first', '[表情包：fictional/pack]'])
@@ -577,26 +577,26 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         hub = self.hub()
         hub.input_coordinator.enqueue(ChatInput('first', None, None, 'id-1', persisted=False))
         with hub.cond:
-            hub.transcribing_voice = True
+            hub.input_coordinator.set_transcribing(True)
 
         def finish_transcription():
             time.sleep(0.25)
             with hub.cond:
                 hub.input_coordinator.enqueue(ChatInput('after voice', None, None, 'id-2', persisted=False))
-                hub.transcribing_voice = False
+                hub.input_coordinator.set_transcribing(False)
                 hub.cond.notify_all()
 
         worker = threading.Thread(target=finish_transcription)
         worker.start()
-        batch = hub._input_fn()
+        batch = hub.input_fn()
         worker.join()
         self.assertEqual([row['content'] for row in batch.user_events], ['first', 'after voice'])
 
         hub2 = self.hub()
         hub2.input_coordinator.enqueue(ChatInput('stuck', None, None, 'id-3', persisted=False))
-        hub2.set_composing(True)
+        hub2.input_coordinator.set_composing(True)
         with patch('veil.server.input_coordinator.TYPING_MAX_WAIT_SECONDS', 0.15):
-            hub2._input_fn()
+            hub2.input_fn()
         self.assertFalse(hub2.is_user_composing())
 
     def test_manual_reply_still_waits_and_inflight_result_waits_again(self):
@@ -614,26 +614,26 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         chat = Chat(self.cfg, self.store, Budget(self.store), model, output=hub.output)
         self.addCleanup(chat.mcp_services.close)
         hub.chat = chat
-        chat.wait_for_composer = lambda: hub._wait_for_complete_expression(interruptible=True)
-        hub.set_composing(True, 'phone')
+        chat.wait_for_composer = lambda: hub.input_coordinator.wait_for_complete_expression(interruptible=True)
+        hub.input_coordinator.set_composing(True, 'phone')
         with ThreadPoolExecutor(max_workers=1) as pool:
             turn = pool.submit(chat.send, 'Please reply', force_reply=True, persist_user=False)
             try:
                 self.assertFalse(started.wait(0.15))
-                hub.set_composing(False, 'phone')
+                hub.input_coordinator.set_composing(False, 'phone')
                 self.assertTrue(started.wait(4))
-                hub.set_composing(True, 'stickers')
+                hub.input_coordinator.set_composing(True, 'stickers')
                 finish.set()
                 self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read(chat.path)))
                 with self.assertRaises(TimeoutError):
                     turn.result(timeout=0.18)
                 self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read(chat.path)))
-                hub.set_composing(False, 'stickers')
+                hub.input_coordinator.set_composing(False, 'stickers')
                 self.assertEqual(turn.result(timeout=4), 'Now I can answer.')
             finally:
                 finish.set()
-                hub.set_composing(False, 'phone')
-                hub.set_composing(False, 'stickers')
+                hub.input_coordinator.set_composing(False, 'phone')
+                hub.input_coordinator.set_composing(False, 'stickers')
 
     def test_composing_heartbeat_survives_max_wait_and_detached_window_cannot_clear_main(self):
         import threading
@@ -641,25 +641,25 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         from unittest.mock import patch
 
         hub = self.hub()
-        hub.set_composing(True, client_id='main-win')
-        hub.set_composing(False, client_id='detached-activity')
+        hub.input_coordinator.set_composing(True, client_id='main-win')
+        hub.input_coordinator.set_composing(False, client_id='detached-activity')
         self.assertTrue(hub.is_user_composing())
 
         hub.input_coordinator.enqueue(ChatInput('first', None, None, 'id-1', persisted=False))
 
         def keep_recording():
             time.sleep(0.06)
-            hub.set_composing(True, client_id='main-win')
+            hub.input_coordinator.set_composing(True, client_id='main-win')
             time.sleep(0.06)
-            hub.set_composing(True, client_id='main-win')
+            hub.input_coordinator.set_composing(True, client_id='main-win')
             time.sleep(0.06)
             hub.input_coordinator.enqueue(ChatInput('voice-note', None, None, 'id-2', persisted=False))
-            hub.set_composing(False, client_id='main-win')
+            hub.input_coordinator.set_composing(False, client_id='main-win')
 
         worker = threading.Thread(target=keep_recording)
         with patch('veil.server.input_coordinator.TYPING_MAX_WAIT_SECONDS', 0.12):
             worker.start()
-            batch = hub._input_fn()
+            batch = hub.input_fn()
         worker.join()
         self.assertEqual([row['content'] for row in batch.user_events], ['first', 'voice-note'])
         self.assertFalse(hub.is_user_composing())
@@ -669,40 +669,40 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         for first in (False, True):
             with self.subTest(newer_state=first):
                 client = f'window-{first}'
-                hub.set_composing(first, client_id=client, seq=20)
-                hub.set_composing(not first, client_id=client, seq=19)
+                hub.input_coordinator.set_composing(first, client_id=client, seq=20)
+                hub.input_coordinator.set_composing(not first, client_id=client, seq=19)
                 self.assertEqual(hub.is_user_composing(), first)
-                hub.set_composing(False, client_id=client, seq=21)
+                hub.input_coordinator.set_composing(False, client_id=client, seq=21)
 
     def test_composing_order_survives_expiry_and_unsequenced_cancel(self):
         hub = self.hub()
-        with patch('veil.server.input_coordinator.time.monotonic', return_value=100):
-            hub.set_composing(True, client_id='desk', seq=2)
-            hub.set_composing(False, client_id='desk')  # The desktop draft-cancel path has no seq.
-            hub.set_composing(True, client_id='desk', seq=1)
+        with patch('veil.server.web_agent.time.monotonic', return_value=100):
+            hub.input_coordinator.set_composing(True, client_id='desk', seq=2)
+            hub.input_coordinator.set_composing(False, client_id='desk')  # The desktop draft-cancel path has no seq.
+            hub.input_coordinator.set_composing(True, client_id='desk', seq=1)
             self.assertFalse(hub.is_user_composing())
-            hub.set_composing(True, client_id='phone', seq=3)
-        with patch('veil.server.input_coordinator.time.monotonic', return_value=200):
+            hub.input_coordinator.set_composing(True, client_id='phone', seq=3)
+        with patch('veil.server.web_agent.time.monotonic', return_value=200):
             self.assertFalse(hub.is_user_composing())
-            hub.set_composing(True, client_id='phone', seq=2)
+            hub.input_coordinator.set_composing(True, client_id='phone', seq=2)
             self.assertFalse(hub.is_user_composing())
-            hub.set_composing(True, client_id='phone', seq=4)
+            hub.input_coordinator.set_composing(True, client_id='phone', seq=4)
             self.assertTrue(hub.is_user_composing())
 
     def test_live_composer_is_not_cleared_while_waiting(self):
         from concurrent.futures import ThreadPoolExecutor
 
         hub = self.hub()
-        hub.set_composing(True, 'phone')
+        hub.input_coordinator.set_composing(True, 'phone')
         hub.input_coordinator.enqueue(ChatInput('before choosing', None, None, 'id-1', persisted=False))
         with ThreadPoolExecutor(max_workers=1) as pool:
-            waiting = pool.submit(hub._input_fn)
+            waiting = pool.submit(hub.input_fn)
             try:
                 with self.assertRaises(TimeoutError):
                     waiting.result(timeout=0.16)
                 self.assertTrue(hub.is_user_composing())
                 hub.input_coordinator.enqueue(ChatInput('[表情包：fictional/pack]', None, None, 'id-2', persisted=False))
             finally:
-                hub.set_composing(False, 'phone')
+                hub.input_coordinator.set_composing(False, 'phone')
             batch = waiting.result(timeout=2)
         self.assertEqual(len(batch.user_events), 2)

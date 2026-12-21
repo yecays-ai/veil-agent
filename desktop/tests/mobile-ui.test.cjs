@@ -305,13 +305,13 @@ test('a covered phone chat does not claim the underlying messages were seen', ()
   vm.runInNewContext(source.slice(start, end), context);
   assert.equal(context.phoneView(), ':chat:19,20', 'hidden modal must not block actual exposure');
   modal.visible = true;
-  assert.equal(context.phoneView(), ':other', 'image lightbox covers the chat');
+  assert.equal(context.phoneView(), ':chat:', 'image lightbox covers the chat without claiming a visible message');
   modal.style.visibility = 'hidden';
   assert.equal(context.phoneView(), ':chat:19,20');
   modal.style.visibility = 'visible'; modal.style.opacity = '0';
   assert.equal(context.phoneView(), ':chat:19,20');
   modal.style.opacity = '1'; ariaModal = []; nativeOpen = true;
-  assert.equal(context.phoneView(), ':other', 'native settings or inspection dialog covers chat');
+  assert.equal(context.phoneView(), ':chat:', 'native settings or inspection dialog covers chat without claiming a visible message');
   nativeOpen = false;
   assert.equal(context.phoneView(), ':chat:19,20', 'closing dialog restores normal receipts');
   log.scrollTop = 300;

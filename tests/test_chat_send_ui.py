@@ -38,7 +38,7 @@ class ChatSendUITests(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         collect, reply = Event(), Event()
-        fixture.hub._wait_for_complete_expression = lambda: collect.wait(10)
+        fixture.hub.input_coordinator.wait_for_complete_expression = lambda **_: collect.wait(10)
         def answer(*args, **kwargs):
             reply.wait(10)
             return 'A fictional reply', 100, 20, 10

@@ -1,6 +1,6 @@
 from tests.test_wake_control import write_wake_character
 from veil.chat.delivery import BackgroundContext
-from veil.chat import tool_schemas as chat_tools
+from veil.chat import tool_dispatch as chat_dispatch
 import contextlib
 import json
 import os
@@ -866,7 +866,7 @@ idle_seconds = 3
 
             chat.bg = BackgroundContext(should_yield=lambda: True)
             before_actions = list(backend.actions)
-            paused = chat_tools._execute_tool_call(chat, call, 'autonomy-request', 'autonomy-call', True)
+            paused = chat_dispatch._execute_tool_call(chat, call, 'autonomy-request', 'autonomy-call', True)
             self.assertEqual(paused.state, '中断')
             self.assertEqual(backend.actions, before_actions)
 

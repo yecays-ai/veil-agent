@@ -438,11 +438,13 @@ def stop_turn(hub):
         if hub.chat is None:
             return False
         from veil.chat.delivery import cancel_autonomy_messages
-        cancelled_delivery = cancel_autonomy_messages(hub.chat)
+        chat = hub.chat
+        cancelled_delivery = cancel_autonomy_messages(chat)
+        delivering = getattr(chat, '_autonomy_delivery_committing', None)
         stopped_job = False
         active = hub.busy or hub.autonomy_busy
         if hub.autonomy_busy:
-            hub.request_background_interrupt()
+            hub.background_state.request_interrupt()
         elif active:
             hub.chat.user_stop.set()
         hub.cond.notify_all()
@@ -455,9 +457,13 @@ def stop_turn(hub):
             cancelled = tasks is not None and tasks.cancel_paused_task('user_stop')
         except UserError:
             cancelled = False
+        if active and hub.pending is not None:
+            hub.answer(hub.pending, 'cancel')  # stopping is distinct from Lan clicking Reject
+        # A claimed bubble may be committing outside the input lock. Let it finish
+        # before acknowledging Stop; the remaining held bubbles were cancelled above.
+        if delivering:
+            hub.cond.wait_for(lambda: chat._autonomy_delivery_committing is not delivering)
         if not active:
-            return bool(stopped_job or cancelled or cancelled_delivery)
-        if hub.pending is not None:
-            hub.answers.put('cancel')  # stopping is distinct from Lan clicking Reject
+            return bool(stopped_job or cancelled or cancelled_delivery or delivering)
         hub.push('notice', '已叫停，等这一步说完就停。')
         return True

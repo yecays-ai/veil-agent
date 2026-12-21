@@ -1,66 +1,80 @@
-"""Validation shared by Lab attachments and chat rendering."""
+"""Validation, capture staging, and durable media storage shared by Lab attachments and chat."""
 import base64
-import json
+from collections import OrderedDict
+from dataclasses import dataclass
 import hmac
+import html
+import json
 import logging
 import math
-import threading
-import time
-from collections import OrderedDict
-from pathlib import Path
-from veil.core.agent_types import UserError
 import os
-from dataclasses import dataclass
-import html
+from pathlib import Path
 import re
 import secrets
 import stat
+import threading
+import time
 
+from veil.core.agent_types import UserError, identity_text
+from veil.paths import atomic_write_bytes, file_identity, is_reparse_or_link
 
-MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
-MAX_PHOTO_BYTES = 5 * 1024 * 1024
+MAX_ATTACHMENT_BYTES = MAX_PHOTO_BYTES = 5 * 1024 * 1024
+MAX_VOICE_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_PENDING_MEDIA, PENDING_MEDIA_TTL = 32, 3600
+logger = logging.getLogger(__name__)
+
+_TEXT_EXTS = (
+    '.txt', '.md', '.markdown', '.json', '.csv', '.tsv', '.log', '.xml', '.yaml', '.yml',
+    '.toml', '.ini', '.css', '.js', '.ts', '.jsx', '.tsx', '.py', '.sh', '.sql', '.bat', '.cmd', '.ps1', '.svg',
+)
 ATTACHMENT_TYPES = {
-    '.html': ('text/html', 'html'),
-    '.htm': ('text/html', 'html'),
-    '.png': ('image/png', 'image'),
-    '.jpg': ('image/jpeg', 'image'),
-    '.jpeg': ('image/jpeg', 'image'),
-    '.gif': ('image/gif', 'image'),
-    '.webp': ('image/webp', 'image'),
-    '.txt': ('text/plain', 'text'),
-    '.md': ('text/plain', 'text'),
-    '.markdown': ('text/plain', 'text'),
-    '.json': ('text/plain', 'text'),
-    '.csv': ('text/plain', 'text'),
-    '.tsv': ('text/plain', 'text'),
-    '.log': ('text/plain', 'text'),
-    '.xml': ('text/plain', 'text'),
-    '.yaml': ('text/plain', 'text'),
-    '.yml': ('text/plain', 'text'),
-    '.toml': ('text/plain', 'text'),
-    '.ini': ('text/plain', 'text'),
-    '.css': ('text/plain', 'text'),
-    '.js': ('text/plain', 'text'),
-    '.ts': ('text/plain', 'text'),
-    '.jsx': ('text/plain', 'text'),
-    '.tsx': ('text/plain', 'text'),
-    '.py': ('text/plain', 'text'),
-    '.sh': ('text/plain', 'text'),
-    '.sql': ('text/plain', 'text'),
-    '.bat': ('text/plain', 'text'),
-    '.cmd': ('text/plain', 'text'),
-    '.ps1': ('text/plain', 'text'),
-    '.svg': ('text/plain', 'text'),
+    '.html': ('text/html', 'html'), '.htm': ('text/html', 'html'),
+    '.png': ('image/png', 'image'), '.jpg': ('image/jpeg', 'image'), '.jpeg': ('image/jpeg', 'image'),
+    '.gif': ('image/gif', 'image'), '.webp': ('image/webp', 'image'),
+    **dict.fromkeys(_TEXT_EXTS, ('text/plain', 'text')),
 }
 ATTACHMENT_EXTENSIONS = frozenset(ATTACHMENT_TYPES)
-MEDIA_ID_RE = re.compile(r'^[0-9a-f]{32}$')
+MEDIA_ID_RE = MEDIA_ID_PATTERN = re.compile(r'^[0-9a-f]{32}$')
+VOICE_MIME = 'audio/mpeg'
+VOICE_TYPES = {'audio/webm': '.webm', 'audio/ogg': '.ogg', 'audio/mp4': '.m4a', 'audio/wav': '.wav'}
+MEDIA_TYPES = {
+    'image/png': ('.png', 'png'), 'image/jpeg': ('.jpg', 'jpg'),
+    'image/gif': ('.gif', 'gif'), 'image/webp': ('.webp', 'webp'),
+}
+_DATA_IMAGE_RE = re.compile(r'^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$', re.I)
 
 
 def redirected_path(path):
-    """Detect symlinks and Windows reparse points without following the path."""
-    info = path.lstat()
-    return stat.S_ISLNK(info.st_mode) or bool(
-        getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400))
+    return is_reparse_or_link(path.lstat())
+
+
+def sniff_image(raw):
+    """Detect png/jpg/gif/webp magic bytes or return None."""
+    if not isinstance(raw, (bytes, bytearray)):
+        return None
+    if raw.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'png'
+    if raw.startswith(b'\xff\xd8\xff'):
+        return 'jpg'
+    if raw.startswith((b'GIF87a', b'GIF89a')):
+        return 'gif'
+    if len(raw) >= 12 and raw[:4] == b'RIFF' and raw[8:12] == b'WEBP':
+        return 'webp'
+    return None
+
+
+def _valid_image_magic(suffix, raw):
+    expected = {'.png': 'png', '.jpg': 'jpg', '.jpeg': 'jpg', '.gif': 'gif', '.webp': 'webp'}.get(suffix)
+    return expected is None or sniff_image(raw) == expected
+
+
+def _valid_voice_magic(mime, raw):
+    return (
+        (mime == 'audio/webm' and raw.startswith(b'\x1a\x45\xdf\xa3'))
+        or (mime == 'audio/ogg' and raw.startswith(b'OggS'))
+        or (mime == 'audio/mp4' and len(raw) >= 12 and raw[4:8] == b'ftyp')
+        or (mime == 'audio/wav' and raw.startswith(b'RIFF') and raw[8:12] == b'WAVE')
+    )
 
 
 def attachment_name(value):
@@ -68,33 +82,23 @@ def attachment_name(value):
     if not isinstance(value, str) or not value or '\x00' in value:
         raise ValueError('invalid attachment name')
     name = value.replace('\\', '/').rsplit('/', 1)[-1]
-    if (not name or name in ('.', '..') or any(ord(char) < 32 or ord(char) == 127 for char in name)
-            or '/' in name or '\\' in name):
+    if not name or name in ('.', '..') or any(ord(c) < 32 or ord(c) == 127 for c in name) or '/' in name or '\\' in name:
         raise ValueError('invalid attachment name')
-    suffix = name.rpartition('.')[2]
-    suffix = ('.' + suffix.lower()) if suffix else ''
+    suffix = ('.' + name.rpartition('.')[2].lower()) if '.' in name else ''
     if suffix not in ATTACHMENT_TYPES:
         raise ValueError('unsupported attachment type')
     if len(name) > 120:
-        stem = name[:-len(suffix)] if suffix else name
-        name = stem[:120 - len(suffix)] + suffix
+        name = name[:-len(suffix)][:120 - len(suffix)] + suffix
     return name, suffix
 
 
 def inspect_attachment(name, raw):
-    """Validate the formats ticket 101 can safely preview, and return metadata."""
-    if not isinstance(raw, bytes) or not raw or len(raw) > MAX_ATTACHMENT_BYTES:
+    """Validate previewable attachment formats and return metadata."""
+    if not isinstance(raw, bytes) or not 1 <= len(raw) <= MAX_ATTACHMENT_BYTES:
         raise ValueError('attachment must be between 1 byte and 5 MB')
     safe_name, suffix = attachment_name(name)
     mime, view = ATTACHMENT_TYPES[suffix]
-    signatures = {
-        '.png': raw.startswith(b'\x89PNG\r\n\x1a\n'),
-        '.jpg': raw.startswith(b'\xff\xd8\xff'),
-        '.jpeg': raw.startswith(b'\xff\xd8\xff'),
-        '.gif': raw.startswith((b'GIF87a', b'GIF89a')),
-        '.webp': len(raw) >= 12 and raw[:4] == b'RIFF' and raw[8:12] == b'WEBP',
-    }
-    if suffix in signatures and not signatures[suffix]:
+    if not _valid_image_magic(suffix, raw):
         raise ValueError('image content does not match its file extension')
     if view in ('text', 'html'):
         try:
@@ -105,20 +109,16 @@ def inspect_attachment(name, raw):
 
 
 def valid_attachment_row(row):
-    if not isinstance(row, dict) or row.get('kind') != 'attachment':
-        return False
-    media_id, filename, name = row.get('id'), row.get('filename'), row.get('name')
-    if not isinstance(media_id, str) or not MEDIA_ID_RE.fullmatch(media_id):
+    if not isinstance(row, dict) or row.get('kind') != 'attachment' or not isinstance(mid := row.get('id'), str) or not MEDIA_ID_RE.fullmatch(mid):
         return False
     try:
-        safe_name, suffix = attachment_name(name)
+        safe_name, suffix = attachment_name(row.get('name'))
     except ValueError:
         return False
     mime, view = ATTACHMENT_TYPES[suffix]
-    return (filename == media_id + suffix and row.get('mime') == mime and row.get('view') == view
-            and safe_name == name and type(row.get('size')) is int
-            and 0 < row['size'] <= MAX_ATTACHMENT_BYTES
-            and isinstance(row.get('request_id'), str))
+    return (row.get('filename') == mid + suffix and row.get('mime') == mime and row.get('view') == view
+            and safe_name == row.get('name') and type(row.get('size')) is int
+            and 0 < row['size'] <= MAX_ATTACHMENT_BYTES and isinstance(row.get('request_id'), str))
 
 
 @dataclass(frozen=True)
@@ -145,154 +145,94 @@ class CaptureToolResult(str):
         return value
 
 
-_DATA_IMAGE_RE = re.compile(r'^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$', re.IGNORECASE)
-
-
 def decode_image_data_uri(uri):
-    """Decode and validate a base64 image data URI -> (suffix, raw_bytes), or None if invalid."""
-    if not isinstance(uri, str):
-        return None
-    match = _DATA_IMAGE_RE.fullmatch(uri.strip())
+    match = _DATA_IMAGE_RE.fullmatch(uri.strip()) if isinstance(uri, str) else None
     if not match:
         return None
-    fmt = match.group(1).lower()
-    suffix = '.jpg' if fmt == 'jpeg' else '.' + fmt
+    suffix = '.jpg' if match[1].lower() == 'jpeg' else '.' + match[1].lower()
     try:
-        raw = base64.b64decode(match.group(2), validate=True)
+        raw = base64.b64decode(match[2], validate=True)
         inspect_attachment('capture' + suffix, raw)
+        return suffix, raw
     except ValueError:
         return None
-    return suffix, raw
 
 
 def render_html_card_png(html_doc, *, width=760, height=540, renderer=None):
     """Render static data-only HTML into PNG bytes with scripts and network disabled."""
     if renderer is not None:
         raw = renderer(html_doc)
-        inspect_attachment('capture.png', raw)
-        return raw
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True)
-        try:
-            context = browser.new_context(
-                viewport={'width': width, 'height': height},
-                device_scale_factor=2,
-                java_script_enabled=False,
-            )
-            page = context.new_page()
-            page.route('**/*', lambda route: route.abort())
-            page.set_content(html_doc, wait_until='load')
-            card = page.locator('#capture-card')
-            if card.count():
-                raw = card.first.screenshot(type='png')
-            else:
-                raw = page.screenshot(type='png', full_page=True)
-        finally:
-            browser.close()
+    else:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            try:
+                page = browser.new_context(viewport={'width': width, 'height': height}, device_scale_factor=2, java_script_enabled=False).new_page()
+                page.route('**/*', lambda route: route.abort())
+                page.set_content(html_doc, wait_until='load')
+                card = page.locator('#capture-card')
+                raw = card.first.screenshot(type='png') if card.count() else page.screenshot(type='png', full_page=True)
+            finally:
+                browser.close()
     inspect_attachment('capture.png', raw)
     return raw
 
 
 def render_garden_thread_png(thread_data, *, capture_floor=None, renderer=None):
     """Render a sanitized Galatea Garden thread (or specific floor) card to PNG bytes."""
-    title = html.escape(str(thread_data.get('title') or f"帖子 #{thread_data.get('id', '')}")[:160])
-    author = html.escape(str(thread_data.get('author_id') or '匿名居民')[:60])
-    tags = [html.escape(str(tag)[:30]) for tag in (thread_data.get('tags') or [])[:6] if tag]
-    thread_id = thread_data.get('id')
-    reply_total = thread_data.get('reply_total')
-    replies = [item for item in (thread_data.get('replies') or []) if isinstance(item, dict)]
-
-    selected = []
-    if capture_floor is not None:
-        focus = next((item for item in replies if item.get('floor') == capture_floor), None)
-        if focus is not None:
-            idx = replies.index(focus)
-            start = max(0, idx - 1)
-            selected = replies[start:min(len(replies), start + 4)]
-    if not selected:
-        selected = replies[:4]
-
-    opening = html.escape(str(thread_data.get('body') or '')[:900]).replace('\n', '<br>')
-    cards = [f'<div class="reply focus"><div class="reply-body">{opening}</div></div>'] if opening else []
+    esc = lambda val, n=900: html.escape(str(val or '')[:n])
+    title = esc(thread_data.get('title') or f"帖子 #{thread_data.get('id', '')}", 160)
+    tags = [esc(t, 30) for t in (thread_data.get('tags') or [])[:6] if t]
+    replies = [r for r in (thread_data.get('replies') or []) if isinstance(r, dict)]
+    focus = next((i for i, r in enumerate(replies) if capture_floor is not None and r.get('floor') == capture_floor), None)
+    selected = replies[max(0, focus - 1):max(0, focus - 1) + 4] if focus is not None else replies[:4]
+    opening = esc(thread_data.get('body')).replace('\n', '<br>')
+    cards = [f'<div class="r f"><div class="b">{opening}</div></div>'] if opening else []
     for item in selected:
-        floor = item.get('floor')
-        is_focus = capture_floor is not None and floor == capture_floor
-        r_author = html.escape(str(item.get('author_id') or '未知')[:60])
-        r_body = html.escape(str(item.get('body') or '')[:900]).replace('\n', '<br>')
-        reply_to = item.get('reply_to')
-        reply_badge = f'<span class="meta">回复 #{html.escape(str(reply_to))}</span>' if reply_to is not None else ''
-        cls = 'reply focus' if is_focus else 'reply'
-        cards.append(
-            f'<div class="{cls}">'
-            f'<div class="reply-head"><span class="floor">#{html.escape(str(floor))} 楼</span>'
-            f'<span class="author">{r_author}</span>{reply_badge}</div>'
-            f'<div class="reply-body">{r_body}</div>'
-            f'</div>'
-        )
-    if not cards:
-        cards.append('<div class="reply focus"><div class="reply-body">（暂无可见内容）</div></div>')
-
-    tag_html = ''.join(f'<span class="tag">{tag}</span>' for tag in tags)
-    meta_parts = [f'楼主: {author}']
-    if thread_id is not None:
-        meta_parts.append(f'ID {html.escape(str(thread_id))}')
-    if reply_total is not None:
-        meta_parts.append(f'共 {html.escape(str(reply_total))} 条回复')
-    if capture_floor is not None:
-        meta_parts.append(f'截取 #{html.escape(str(capture_floor))} 楼')
-
-    tags_block = f'<div class="tags">{tag_html}</div>' if tag_html else ''
-    html_doc = (
-        '<!doctype html><html><head><meta charset="utf-8"><style>'
-        'body{margin:0;padding:0;background:#fffdf8;font-family:"Microsoft YaHei","PingFang SC",sans-serif;color:#2c2520;}'
-        '#capture-card{max-width:680px;background:#fffdf8;padding:22px 24px;}'
-        '.kicker{font-size:12px;letter-spacing:.08em;color:#8a735c;text-transform:uppercase;margin-bottom:6px;}'
-        'h1{font-size:20px;line-height:1.45;margin:0 0 10px 0;color:#1f1915;}'
-        '.head-meta{font-size:13px;color:#6c5c4d;display:flex;flex-wrap:wrap;gap:12px;margin-bottom:10px;}'
-        '.tags{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;}'
-        '.tag{background:#f0e6d8;color:#694f37;font-size:12px;padding:2px 9px;border-radius:999px;}'
-        '.reply{border-top:1px solid #ebe1d3;padding:12px 4px;margin-top:6px;}'
-        '.reply.focus{border-left:3px solid #9d5b34;background:#fff8ef;padding:12px 14px;border-radius:6px;}'
-        '.reply-head{display:flex;align-items:center;gap:8px;font-size:12px;color:#7a6756;margin-bottom:6px;}'
-        '.floor{font-weight:700;color:#8e4c26;}.author{font-weight:600;color:#3d322a;}'
-        '.reply-body{font-size:15px;line-height:1.7;color:#2b231d;word-break:break-word;}'
-        '</style></head><body><div id="capture-card">'
-        '<div class="kicker">Galatea Garden</div>'
-        f'<h1>{title}</h1>'
-        f'<div class="head-meta">{" · ".join(meta_parts)}</div>'
-        f'{tags_block}'
-        f'{"".join(cards)}'
-        '</div></body></html>'
-    )
-    return render_html_card_png(html_doc, renderer=renderer)
+        cls = 'r f' if capture_floor is not None and item.get('floor') == capture_floor else 'r'
+        rto = f'<span class="m">回复 #{esc(item["reply_to"], 20)}</span>' if item.get('reply_to') is not None else ''
+        cards.append(f'<div class="{cls}"><div class="h"><span class="fl">#{esc(item.get("floor"), 20)} 楼</span>'
+                     f'<span class="a">{esc(item.get("author_id") or "未知", 60)}</span>{rto}</div>'
+                     f'<div class="b">{esc(item.get("body")).replace(chr(10), "<br>")}</div></div>')
+    meta = [f'楼主: {esc(thread_data.get("author_id") or "匿名居民", 60)}',
+            *([f'ID {esc(thread_data["id"], 40)}'] if thread_data.get('id') is not None else []),
+            *([f'共 {esc(thread_data["reply_total"], 20)} 条回复'] if thread_data.get('reply_total') is not None else []),
+            *([f'截取 #{esc(capture_floor, 20)} 楼'] if capture_floor is not None else [])]
+    tags_html = ('<div class="ts">' + ''.join(f'<span class="t">{t}</span>' for t in tags) + '</div>') if tags else ''
+    css = ('body{margin:0;background:#fffdf8;font-family:"Microsoft YaHei","PingFang SC",sans-serif;color:#2c2520}'
+           '#capture-card{max-width:680px;background:#fffdf8;padding:22px 24px}.k{font-size:12px;letter-spacing:.08em;color:#8a735c;text-transform:uppercase;margin-bottom:6px}'
+           'h1{font-size:20px;line-height:1.45;margin:0 0 10px;color:#1f1915}.hm{font-size:13px;color:#6c5c4d;display:flex;flex-wrap:wrap;gap:12px;margin-bottom:10px}'
+           '.ts{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}.t{background:#f0e6d8;color:#694f37;font-size:12px;padding:2px 9px;border-radius:999px}'
+           '.r{border-top:1px solid #ebe1d3;padding:12px 4px;margin-top:6px}.r.f{border-left:3px solid #9d5b34;background:#fff8ef;padding:12px 14px;border-radius:6px}'
+           '.h{display:flex;align-items:center;gap:8px;font-size:12px;color:#7a6756;margin-bottom:6px}.fl{font-weight:700;color:#8e4c26}'
+           '.a{font-weight:600;color:#3d322a}.b{font-size:15px;line-height:1.7;color:#2b231d;word-break:break-word}')
+    body = ''.join(cards or ['<div class="r f"><div class="b">（暂无可见内容）</div></div>'])
+    return render_html_card_png(
+        f'<!doctype html><html><head><meta charset="utf-8"><style>{css}</style></head><body><div id="capture-card">'
+        f'<div class="k">Galatea Garden</div><h1>{title}</h1><div class="hm">{" · ".join(meta)}</div>{tags_html}{body}</div></body></html>',
+        renderer=renderer)
 
 
 def register_tool_captures(chat, result):
-    payloads = getattr(result, 'capture_payload', None)
-    if not payloads:
+    if not (payloads := getattr(result, 'capture_payload', None)):
         return result
-    if not isinstance(chat.turn.captures, dict):
-        chat.turn.captures = {}
-    notes = []
-    remaining = 8 * MAX_ATTACHMENT_BYTES - sum(len(p.data) for p in chat.turn.captures.values())
-    skipped = 0
+    captures = chat.turn.captures if isinstance(chat.turn.captures, dict) else {}
+    chat.turn.captures = captures
+    notes, skipped = [], 0
+    remaining = 8 * MAX_ATTACHMENT_BYTES - sum(len(p.data) for p in captures.values())
     for payload in payloads:
         if len(payload.data) > min(MAX_ATTACHMENT_BYTES, remaining):
             skipped += 1
             continue
         remaining -= len(payload.data)
         token = 'cap_' + secrets.token_urlsafe(9)
-        chat.turn.captures[token] = payload
-        notes.append(
-            f'[capture_ref: {token} | source: {payload.source} | summary: {payload.summary} '
-            f'- pass capture_ref="{token}" to send_message to share this image; valid only in this turn]'
-        )
+        captures[token] = payload
+        notes.append(f'[capture_ref: {token} | source: {payload.source} | summary: {payload.summary} '
+                     f'- pass capture_ref="{token}" to send_message to share this image; valid only in this turn]')
     if skipped:
-        notes.append(f"{skipped} image(s) exceeded the attachment capacity; existing capture_refs remain usable.")
+        notes.append(f'{skipped} image(s) exceeded the attachment capacity; existing capture_refs remain usable.')
     return CaptureToolResult(
-        str(result) + '\n' + '\n'.join(notes),
-        capture_payload=payloads,
+        str(result) + '\n' + '\n'.join(notes), capture_payload=payloads,
         activity_detail=getattr(result, 'activity_detail', None),
         image_data_uris=getattr(result, 'image_data_uris', ()),
         image_prompt=getattr(result, 'image_prompt', ''),
@@ -308,176 +248,133 @@ def printer_image_result(text, blocks):
     raise RuntimeError('No usable printer proof image was returned.')
 
 
-VOICE_TYPES = {
-    'audio/webm': '.webm',
-    'audio/ogg': '.ogg',
-    'audio/mp4': '.m4a',
-    'audio/wav': '.wav',
-}
-VOICE_MIME = 'audio/mpeg'
-MEDIA_ID_PATTERN = re.compile(r'^[0-9a-f]{32}$')
-MEDIA_TYPES = {
-    'image/png': ('.png', b'\x89PNG\r\n\x1a\n'),
-    'image/jpeg': ('.jpg', b'\xff\xd8\xff'),
-    'image/gif': ('.gif', b'GIF8'),
-    'image/webp': ('.webp', b'RIFF'),
-}
-
-
 def valid_media_row(row):
     if not isinstance(row, dict):
         return False
     if row.get('kind') == 'attachment':
         return valid_attachment_row(row)
-    media_id, filename, mime = row.get('id'), row.get('filename'), row.get('mime')
-    suffix = (MEDIA_TYPES[mime][0] if mime in MEDIA_TYPES else
-              ('.mp3' if mime == VOICE_MIME else VOICE_TYPES.get(mime)))
-    return (isinstance(media_id, str) and MEDIA_ID_PATTERN.fullmatch(media_id) is not None
-            and isinstance(mime, str) and suffix is not None
-            and filename == media_id + suffix
+    mid, mime = row.get('id'), row.get('mime')
+    suffix = MEDIA_TYPES[mime][0] if mime in MEDIA_TYPES else ('.mp3' if mime == VOICE_MIME else VOICE_TYPES.get(mime))
+    digest = row.get('submission_digest')
+    return (isinstance(mid, str) and bool(MEDIA_ID_PATTERN.fullmatch(mid))
+            and isinstance(mime, str) and suffix is not None and row.get('filename') == mid + suffix
             and isinstance(row.get('name'), str) and isinstance(row.get('request_id'), str)
-            and (row.get('submission_digest') is None or
-                 (isinstance(row.get('submission_digest'), str)
-                  and re.fullmatch(r'[0-9a-f]{64}', row['submission_digest']) is not None)))
+            and (digest is None or (isinstance(digest, str) and bool(re.fullmatch(r'[0-9a-f]{64}', digest)))))
 
 
 def recover_media(root, media_index):
     index = root / 'index.jsonl'
     try:
-        raw_index = index.read_bytes()
-        lines = raw_index.splitlines(keepends=True)
+        lines = index.read_bytes().splitlines(keepends=True)
         if lines and not lines[-1].endswith((b'\n', b'\r')):
-            lines.pop()  # an interrupted final append was never committed
-            repaired = index.with_suffix('.repair')
-            repaired.write_bytes(b''.join(lines))
-            repaired.replace(index)
-        for raw_line in lines:
-            if not raw_line.strip():
-                continue
-            row = json.loads(raw_line.decode('utf-8'))
-            if not valid_media_row(row):
-                raise ValueError('invalid media index row')
-            media_index[row['id']] = row
+            lines.pop()
+            atomic_write_bytes(index, b''.join(lines), mode=None, sync_parent=False)
+        for line in lines:
+            if line.strip():
+                row = json.loads(line.decode('utf-8'))
+                if not valid_media_row(row):
+                    raise ValueError('invalid media index row')
+                media_index[row['id']] = row
     except FileNotFoundError:
         pass
-    recovered_voice = False
-    voice_mimes = {suffix: mime for mime, suffix in VOICE_TYPES.items()}
-    indexed = {row['filename'] for row in media_index.values()}
-    for candidate in root.iterdir():
-        if not candidate.is_file() or candidate.name in indexed:
+    recovered_voice, voice_mimes, indexed = False, {s: m for m, s in VOICE_TYPES.items()}, {r['filename'] for r in media_index.values()}
+    for cand in root.iterdir():
+        if not cand.is_file() or cand.name in indexed:
             continue
-        attachment_match = re.fullmatch(r'([0-9a-f]{32})(\.[a-z0-9]{1,12})', candidate.name)
-        if attachment_match and attachment_match.group(2) in ATTACHMENT_EXTENSIONS:
-            candidate.unlink(missing_ok=True)
-            continue
-        match = re.fullmatch(r'([0-9a-f]{32})\.(png|jpg|gif|webp|webm|ogg|m4a|wav)', candidate.name)
-        if not match:
-            continue
-        media_id, suffix = match.groups()
-        mime = voice_mimes.get('.' + suffix)
-        marker = root / ('.' + media_id + '.voice-pending')
-        if mime and marker.is_file() and not marker.is_symlink():
-            if candidate.is_symlink():
-                continue
-            media_index[media_id] = {
-                'id': media_id, 'filename': candidate.name, 'mime': mime,
-                'kind': 'voice', 'name': 'voice', 'request_id': 'voice-' + media_id,
-                'transcript': '',
-                'transcription_error': '上次保存中断，录音已恢复；可以重试识别。'}
-            recovered_voice = True
-        elif not mime:
-            candidate.unlink(missing_ok=True)
+        if (m := re.fullmatch(r'([0-9a-f]{32})(\.[a-z0-9]{1,12})', cand.name)) and m[2] in ATTACHMENT_EXTENSIONS:
+            cand.unlink(missing_ok=True)
+        elif m := re.fullmatch(r'([0-9a-f]{32})\.(png|jpg|gif|webp|webm|ogg|m4a|wav)', cand.name):
+            mime, marker = voice_mimes.get('.' + m[2]), root / ('.' + m[1] + '.voice-pending')
+            if mime and marker.is_file() and not marker.is_symlink() and not cand.is_symlink():
+                media_index[m[1]] = {'id': m[1], 'filename': cand.name, 'mime': mime, 'kind': 'voice', 'name': 'voice',
+                                     'request_id': 'voice-' + m[1], 'transcript': '', 'transcription_error': '上次保存中断，录音已恢复；可以重试识别。'}
+                recovered_voice = True
+            elif not mime:
+                cand.unlink(missing_ok=True)
     return recovered_voice
 
 
 def read_attachment(root, row):
     path = root / row['filename']
     try:
-        if (redirected_path(root) or redirected_path(path)
-                or not path.is_file()):
+        if redirected_path(root) or redirected_path(path) or not path.is_file():
             return None
         before = path.stat(follow_symlinks=False)
         if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size != row['size']:
             return None
+        ident = file_identity(before)[:4]
         fd = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0))
         with os.fdopen(fd, 'rb') as handle:
-            opened = os.fstat(handle.fileno())
-            identity = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
-            if (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns) != identity:
+            if file_identity(os.fstat(handle.fileno()))[:4] != ident:
                 return None
             raw = handle.read(MAX_ATTACHMENT_BYTES + 1)
-            after_read = os.fstat(handle.fileno())
-        after = path.stat(follow_symlinks=False)
-        if (len(raw) != row['size'] or len(raw) > MAX_ATTACHMENT_BYTES or
-                any((item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns) != identity
-                    for item in (after_read, after))):
+            if file_identity(os.fstat(handle.fileno()))[:4] != ident:
+                return None
+        if len(raw) != row['size'] or file_identity(path.stat(follow_symlinks=False))[:4] != ident:
             return None
-        try:
-            metadata = inspect_attachment(row['name'], raw)
-        except ValueError:
-            return None
-        if any(row.get(key) != metadata[key] for key in ('name', 'mime', 'view', 'size')):
-            return None
-        return row, raw
-    except OSError:
+        meta = inspect_attachment(row['name'], raw)
+        return (row, raw) if all(row.get(k) == meta[k] for k in ('name', 'mime', 'view', 'size')) else None
+    except (OSError, ValueError):
         return None
 
 
-MAX_VOICE_UPLOAD_BYTES = 10 * 1024 * 1024
-MAX_PENDING_MEDIA = 32
-PENDING_MEDIA_TTL = 60 * 60
-logger = logging.getLogger(__name__)
-
-
 class MediaFiles:
-    """Per-instance upload staging, durable media index and crash recovery."""
+    """Per-instance upload staging, durable media index, and crash recovery."""
 
     def __init__(self, media_root):
         self.root = Path(media_root) if media_root else None
-        self.index = {}
-        self.startup_media_ids = set()
-        self.pending_media = OrderedDict()
-        self.pending_media_times = {}
+        self.index, self.startup_media_ids = {}, set()
+        self.pending_media, self.pending_media_times = OrderedDict(), {}
         self.lock = threading.RLock()
-        if self.root:
-            self.root.mkdir(parents=True, exist_ok=True)
-            if redirected_path(self.root) or not self.root.is_dir():
-                raise UserError('附件目录被重定向，已停止；请保留 data 文件夹。')
-            self.upload_root = self.root / '.uploads'
-            self.upload_root.mkdir(exist_ok=True)
-            if redirected_path(self.upload_root) or not self.upload_root.is_dir():
-                raise UserError('附件临时目录被重定向，已停止；请保留 data 文件夹。')
-            for upload in self.upload_root.iterdir():
-                if upload.is_file():
-                    upload.unlink(missing_ok=True)
-            try:
-                recovered = recover_media(self.root, self.index)
-            except (OSError, ValueError) as exc:
-                raise UserError('媒体索引无法读取，已停止；请保留 data 文件夹。') from exc
-            if recovered:
+        if not self.root:
+            return
+        for directory, err in ((self.root, '附件目录被重定向，已停止；请保留 data 文件夹。'),
+                               (self.root / '.uploads', '附件临时目录被重定向，已停止；请保留 data 文件夹。')):
+            directory.mkdir(parents=True, exist_ok=True)
+            if redirected_path(directory) or not directory.is_dir():
+                raise UserError(err)
+        self.upload_root = self.root / '.uploads'
+        for f in self.upload_root.iterdir():
+            if f.is_file():
+                f.unlink(missing_ok=True)
+        try:
+            if recover_media(self.root, self.index):
                 self.rewrite_index()
-            for marker in self.root.glob('.' + ('[0-9a-f]' * 32) + '.voice-pending'):
-                marker.unlink(missing_ok=True)
-            self.startup_media_ids = set(self.index)
+        except (OSError, ValueError) as exc:
+            raise UserError('媒体索引无法读取，已停止；请保留 data 文件夹。') from exc
+        for marker in self.root.glob('.' + ('[0-9a-f]' * 32) + '.voice-pending'):
+            marker.unlink(missing_ok=True)
+        self.startup_media_ids = set(self.index)
+
+    def rewrite_index(self, index=None):
+        data = ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in self.index.values()).encode('utf-8')
+        atomic_write_bytes(index or self.root / 'index.jsonl', data, mode=None, sync_parent=False)
+
+    def _index_add(self, mid, row, *cleanup_paths):
+        try:
+            self.index[mid] = row
+            self.rewrite_index()
+        except OSError:
+            self.index.pop(mid, None)
+            for p in cleanup_paths:
+                p.unlink(missing_ok=True)
+            raise
 
     def discard_unsent_voice(self, keep_ids):
-        """Delete recordings that were never sent in an earlier run; they are not replayed."""
         with self.lock:
-            unsent = [row for row in self.index.values()
-                      if row.get('kind') == 'voice' and row['id'] in self.startup_media_ids
-                      and row['id'] not in keep_ids and not row.get('delivery_pending')
-                      and row.get('request_id') == 'voice-' + row['id']]
             removed = []
-            for row in unsent:
-                try:
-                    (self.root / row['filename']).unlink(missing_ok=True)
-                except OSError:
-                    logger.warning('Unsent voice recording could not be deleted: %s', row['id'])
-                    continue
-                removed.append(row['id'])
+            for row in list(self.index.values()):
+                if (row.get('kind') == 'voice' and row['id'] in self.startup_media_ids
+                        and row['id'] not in keep_ids and not row.get('delivery_pending')
+                        and row.get('request_id') == 'voice-' + row['id']):
+                    try:
+                        (self.root / row['filename']).unlink(missing_ok=True)
+                        removed.append(row['id'])
+                    except OSError:
+                        logger.warning('Unsent voice recording could not be deleted: %s', row['id'])
             if removed:
-                for media_id in removed:
-                    self.index.pop(media_id, None)
+                for mid in removed:
+                    self.index.pop(mid, None)
                 try:
                     self.rewrite_index()
                 except OSError:
@@ -485,8 +382,7 @@ class MediaFiles:
 
     def info(self, media_id):
         with self.lock:
-            row = self.index.get(media_id)
-            return dict(row) if row else None
+            return dict(row) if (row := self.index.get(media_id)) else None
 
     def attachment_info(self, media_id):
         row = self.info(media_id)
@@ -497,86 +393,62 @@ class MediaFiles:
             return None
         raw = snapshot.get('data')
         try:
-            metadata = inspect_attachment(snapshot.get('name'), raw)
+            meta = inspect_attachment(snapshot.get('name'), raw)
         except ValueError:
             return None
-        if any(snapshot.get(key) != metadata[key] for key in ('name', 'mime', 'view', 'size')):
+        if any(snapshot.get(k) != meta[k] for k in ('name', 'mime', 'view', 'size')):
             return None
-        media_id = secrets.token_hex(16)
-        filename = media_id + metadata['suffix']
-        row = {'id': media_id, 'filename': filename, 'mime': metadata['mime'],
-               'view': metadata['view'], 'kind': 'attachment', 'name': metadata['name'],
-               'size': metadata['size'], 'request_id': 'assistant-attachment-' + media_id}
+        mid = secrets.token_hex(16)
+        filename = mid + meta['suffix']
+        row = {'id': mid, 'filename': filename, 'mime': meta['mime'], 'view': meta['view'], 'kind': 'attachment',
+               'name': meta['name'], 'size': meta['size'], 'request_id': 'assistant-attachment-' + mid}
         target = self.root / filename
         with self.lock:
             if redirected_path(self.root) or not self.root.is_dir():
                 raise OSError('attachment directory redirected')
-            if media_id in self.index or target.exists() or target.is_symlink():
+            if mid in self.index or target.exists() or target.is_symlink():
                 return None
-            created = False
-            try:
-                with target.open('xb', buffering=0) as handle:
-                    created = True
-                    if handle.write(raw) != len(raw):
-                        raise OSError('short attachment write')
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                self.index[media_id] = row
-                self.rewrite_index()
-            except OSError:
-                if created:
-                    self.index.pop(media_id, None)
-                    target.unlink(missing_ok=True)
-                raise
+            atomic_write_bytes(target, raw, mode=None, sync_parent=False, replace=False)
+            self._index_add(mid, row, target)
         return dict(row)
 
     def read_attachment(self, media_id):
         row = self.attachment_info(media_id)
-        if not row:
-            return None
-        return read_attachment(self.root, row)
+        return read_attachment(self.root, row) if row else None
 
     def register_voice_media(self, media):
         if not isinstance(media, dict) or media.get('mime') != VOICE_MIME:
             return None
-        media_id, filename = media.get('id'), media.get('filename')
-        if (not isinstance(media_id, str) or MEDIA_ID_PATTERN.fullmatch(media_id) is None
-                or filename != media_id + '.mp3'):
+        mid = media.get('id')
+        if not isinstance(mid, str) or not MEDIA_ID_PATTERN.fullmatch(mid) or media.get('filename') != mid + '.mp3':
             return None
-        row = {key: media[key] for key in ('id', 'filename', 'path', 'mime', 'name') if key in media}
-        row['request_id'] = 'assistant-voice-' + media_id
+        row = {**{k: media[k] for k in ('id', 'filename', 'path', 'mime', 'name') if k in media}, 'request_id': 'assistant-voice-' + mid}
         with self.lock:
-            self.index[media_id] = row
+            self.index[mid] = row
         return dict(row)
 
     def media_for_request(self, request_id):
         with self.lock:
-            for row in reversed(list(self.index.values())):
-                if row.get('request_id') == request_id:
-                    return dict(row)
-        return None
+            return next((dict(r) for r in reversed(list(self.index.values())) if r.get('request_id') == request_id), None)
 
     def save_media(self, mime, raw, original_name='image', upload_id=None):
-        if (self.root is None or mime not in MEDIA_TYPES or not isinstance(original_name, str)
-                or not raw or len(raw) > MAX_PHOTO_BYTES):
+        if self.root is None or mime not in MEDIA_TYPES or not isinstance(original_name, str) or not 1 <= len(raw) <= MAX_PHOTO_BYTES:
             return None
-        suffix, signature = MEDIA_TYPES[mime]
-        if not raw.startswith(signature) or (mime == 'image/webp' and raw[8:12] != b'WEBP'):
+        suffix, kind = MEDIA_TYPES[mime]
+        if sniff_image(raw) != kind:
             return None
-        media_id = (hmac.digest(json.dumps([upload_id, mime, original_name]).encode(),
-                                raw, 'sha256').hex()[:32] if upload_id else secrets.token_hex(16))
-        filename = media_id + suffix
-        row = dict(id=media_id, filename=filename, mime=mime, name=Path(original_name).name[:120] or 'image')
+        mid = hmac.digest(json.dumps([upload_id, mime, original_name]).encode(), raw, 'sha256').hex()[:32] if upload_id else secrets.token_hex(16)
+        filename = mid + suffix
+        row = {'id': mid, 'filename': filename, 'mime': mime, 'name': Path(original_name).name[:120] or 'image'}
         with self.lock:
             cutoff = time.monotonic() - PENDING_MEDIA_TTL
-            for expired_id in [key for key, created in self.pending_media_times.items() if created <= cutoff]:
-                expired_row = self.pending_media.pop(expired_id, None)
-                self.pending_media_times.pop(expired_id, None)
-                if expired_row:
-                    (self.upload_root / expired_row['filename']).unlink(missing_ok=True)
-            if media_id in self.pending_media:
-                return dict(self.pending_media[media_id])
-            if media_id in self.index or len(self.pending_media) >= MAX_PENDING_MEDIA:
+            for exp in [k for k, ts in self.pending_media_times.items() if ts <= cutoff]:
+                if old := self.pending_media.pop(exp, None):
+                    (self.upload_root / old['filename']).unlink(missing_ok=True)
+                self.pending_media_times.pop(exp, None)
+            if mid in self.pending_media:
+                return dict(self.pending_media[mid])
+            if mid in self.index or len(self.pending_media) >= MAX_PENDING_MEDIA:
                 return None
             pending_path = self.upload_root / filename
             try:
@@ -584,95 +456,52 @@ class MediaFiles:
             except OSError:
                 pending_path.unlink(missing_ok=True)
                 raise
-            self.pending_media[media_id] = row
-            self.pending_media_times[media_id] = time.monotonic()
+            self.pending_media[mid], self.pending_media_times[mid] = row, time.monotonic()
         return dict(row)
 
     def save_voice(self, mime, raw, original_name='voice', duration=None):
-        """Durably save a recording before transcription so failures can be retried."""
-        if (self.root is None or mime not in VOICE_TYPES or not isinstance(original_name, str)
-                or not raw or len(raw) > MAX_VOICE_UPLOAD_BYTES):
+        if (
+            self.root is None or mime not in VOICE_TYPES or not isinstance(original_name, str)
+            or not 1 <= len(raw) <= MAX_VOICE_UPLOAD_BYTES or not _valid_voice_magic(mime, raw)
+        ):
             return None
-        valid_container = ((mime == 'audio/webm' and raw.startswith(b'\x1a\x45\xdf\xa3'))
-                           or (mime == 'audio/ogg' and raw.startswith(b'OggS'))
-                           or (mime == 'audio/mp4' and len(raw) >= 12 and raw[4:8] == b'ftyp')
-                           or (mime == 'audio/wav' and raw.startswith(b'RIFF') and raw[8:12] == b'WAVE'))
-        if not valid_container:
-            return None
-        media_id = secrets.token_hex(16)
-        filename = media_id + VOICE_TYPES[mime]
-        row = {'id': media_id, 'filename': filename, 'mime': mime, 'kind': 'voice',
-               'name': Path(original_name).name[:120] or 'voice', 'request_id': 'voice-' + media_id,
-               'transcript': '', 'transcription_error': ''}
-        if isinstance(duration, (int, float)) and not isinstance(duration, bool):
-            val = float(duration)
-            if math.isfinite(val) and 0 < val <= 1200:
-                row['duration'] = int(val) if val.is_integer() else round(val, 1)
-        target = self.root / filename
-        index = self.root / 'index.jsonl'
-        marker = self.root / ('.' + media_id + '.voice-pending')
+        mid = secrets.token_hex(16)
+        filename = mid + VOICE_TYPES[mime]
+        row = {'id': mid, 'filename': filename, 'mime': mime, 'kind': 'voice', 'name': Path(original_name).name[:120] or 'voice',
+               'request_id': 'voice-' + mid, 'transcript': '', 'transcription_error': '',
+               **({'duration': int(duration) if float(duration).is_integer() else round(float(duration), 1)}
+                  if isinstance(duration, (int, float)) and not isinstance(duration, bool) and math.isfinite(duration) and 0 < duration <= 1200 else {})}
+        target, marker = self.root / filename, self.root / ('.' + mid + '.voice-pending')
         with self.lock:
             try:
-                with marker.open('xb', buffering=0) as handle:
-                    payload = json.dumps({'id': media_id, 'mime': mime, 'name': row['name']}).encode('utf-8')
-                    if handle.write(payload) != len(payload):
-                        raise OSError('short voice recovery marker write')
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                with target.open('wb', buffering=0) as handle:
-                    if handle.write(raw) != len(raw):
-                        raise OSError('short voice write')
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                self.index[media_id] = row
-                self.rewrite_index(index)
+                payload = json.dumps({'id': mid, 'mime': mime, 'name': row['name']}).encode('utf-8')
+                atomic_write_bytes(marker, payload, mode=None, sync_parent=False, replace=False)
+                atomic_write_bytes(target, raw, mode=None, sync_parent=False)
+                self._index_add(mid, row, target, marker)
                 marker.unlink(missing_ok=True)
             except OSError:
-                self.index.pop(media_id, None)
                 target.unlink(missing_ok=True)
                 marker.unlink(missing_ok=True)
                 raise
         return dict(row)
 
-    def rewrite_index(self, index=None):
-        index = index or self.root / 'index.jsonl'
-        replacement = index.with_suffix('.tmp')
-        data = ''.join(json.dumps(row, ensure_ascii=False) + '\n'
-                       for row in self.index.values()).encode('utf-8')
-        try:
-            with replacement.open('wb', buffering=0) as handle:
-                if handle.write(data) != len(data):
-                    raise OSError('short media index write')
-                handle.flush()
-                os.fsync(handle.fileno())
-            replacement.replace(index)
-        except OSError:
-            replacement.unlink(missing_ok=True)
-            raise
-
     def record_voice_result(self, media_id, transcript, error):
         with self.lock:
-            row = self.index.get(media_id)
-            if not row:
-                return
-            row['transcript'] = transcript
-            row['transcription_error'] = error
-            self.rewrite_index()
+            if row := self.index.get(media_id):
+                row['transcript'], row['transcription_error'] = transcript, error
+                self.rewrite_index()
 
     def commit_uploads(self, ids, request_id, digest):
         if not isinstance(ids, list):
             return self.commit_media(ids, request_id, digest)
         if not ids or len(ids) != len(set(ids)):
             return None
-        rows = []
-        complete = False
+        rows, complete = [], False
         with self.lock:
-            # Do not discard files which were committed by an earlier admission.
             existing = {mid for mid in ids if mid in self.index}
             try:
                 for mid in ids:
-                    row = self.commit_media(mid, request_id, digest)
-                    if not row:
+                    if not (row := self.commit_media(mid, request_id, digest)):
                         return None
                     rows.append(row)
                 complete = True
@@ -684,54 +513,34 @@ class MediaFiles:
                             self.discard(row['id'])
 
     def commit_media(self, media_id, request_id, submission_digest):
-        """Move one uploaded image into durable history, or return an existing commit."""
         if media_id is None:
             return None
         with self.lock:
-            existing = self.index.get(media_id)
-            if existing:
+            if existing := self.index.get(media_id):
                 if existing.get('request_id') == request_id:
                     return dict(existing)
                 if existing.get('kind') == 'voice' and existing.get('request_id', '').startswith('voice-'):
-                    existing['request_id'] = request_id
-                    existing['submission_digest'] = submission_digest.hex()
-                    existing['delivery_pending'] = True
+                    existing.update(request_id=request_id, submission_digest=submission_digest.hex(), delivery_pending=True)
                     existing.pop('delivery_error', None)
                     self.rewrite_index()
                     return dict(existing)
                 return None
-            pending = self.pending_media.get(media_id)
-            if not pending:
+            if not (pending := self.pending_media.get(media_id)):
                 return None
-            row = {**pending, 'request_id': request_id}
-            if submission_digest is not None:
-                row['submission_digest'] = submission_digest.hex()
-            if row.get('kind') == 'voice':
-                row['delivery_pending'] = True
-            source = self.upload_root / row['filename']
-            target = self.root / row['filename']
-            index = self.root / 'index.jsonl'
-            replacement = index.with_suffix('.tmp')
+            row = {**pending, 'request_id': request_id,
+                   **({'submission_digest': submission_digest.hex()} if submission_digest is not None else {}),
+                   **({'delivery_pending': True} if pending.get('kind') == 'voice' else {})}
+            source, target = self.upload_root / row['filename'], self.root / row['filename']
             moved = False
             try:
-                with source.open('rb+') as image_handle:
-                    os.fsync(image_handle.fileno())
+                with source.open('rb+') as handle:
+                    os.fsync(handle.fileno())
                 source.replace(target)
                 moved = True
-                data = (json.dumps(row, ensure_ascii=False) + '\n').encode('utf-8')
-                previous = index.read_bytes() if index.exists() else b''
-                with replacement.open('wb', buffering=0) as handle:
-                    combined = previous + data
-                    if handle.write(combined) != len(combined):
-                        raise OSError('short media index write')
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                replacement.replace(index)
+                self.index[media_id] = row
+                self.rewrite_index()
             except OSError:
-                try:
-                    replacement.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                self.index.pop(media_id, None)
                 if moved:
                     try:
                         target.replace(source)
@@ -740,13 +549,11 @@ class MediaFiles:
                 raise
             self.pending_media.pop(media_id, None)
             self.pending_media_times.pop(media_id, None)
-            self.index[media_id] = row
             return dict(row)
 
     def discard(self, media_id):
         with self.lock:
-            row = self.index.pop(media_id, None)
-            if not row:
+            if not (row := self.index.pop(media_id, None)):
                 return
             try:
                 self.rewrite_index()
@@ -756,19 +563,25 @@ class MediaFiles:
         try:
             (self.root / row['filename']).unlink(missing_ok=True)
         except OSError:
-            # The chat ledger and media index no longer reference it. A locked
-            # file is harmless and can be reclaimed on a later startup.
             pass
+
+    def return_voice_to_draft(self, media, request_id):
+        if isinstance(media, dict) and media.get('kind') == 'voice':
+            with self.lock:
+                row = self.index.get(media.get('id'))
+                if row and row.get('delivery_pending') and row['request_id'] == request_id:
+                    row['request_id'] = 'voice-' + row['id']
+                    row['delivery_error'] = identity_text('语音没有交给 {character_name}；录音已保留，可以重试识别。', None)
+                    row.pop('submission_digest', None)
+                    row.pop('delivery_pending', None)
+                    self.rewrite_index()
 
     def finish_voice(self, media):
         with self.lock:
-            row = self.index.get(media.get('id'))
-            if row and row.get('delivery_pending'):
+            if (row := self.index.get(media.get('id'))) and row.get('delivery_pending'):
                 row.pop('delivery_pending', None)
                 try:
                     self.rewrite_index()
                 except OSError:
                     row['delivery_pending'] = True
-            if row:
-                media = dict(row)
-        return media
+            return dict(row) if row else media

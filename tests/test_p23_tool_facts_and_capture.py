@@ -1,5 +1,5 @@
 from veil.chat import delivery as chat_delivery
-from veil.chat import tool_schemas as chat_tools
+from veil.chat import tool_dispatch as chat_dispatch
 from veil.chat import interactions as chat_interactions
 import json
 from pathlib import Path
@@ -85,7 +85,7 @@ max_result_bytes = 500
         return lib
 
     def test_printer_receipt_survives_stop_after_submit(self):
-        from veil.chat.mcp_turn import invoke_mcp
+        from veil.chat.tool_dispatch import invoke_mcp
         chat = Chat(self.cfg, self.store, self.budget, Mock(), output=lambda _: None)
         self.addCleanup(chat.mcp_services.close)
         submit = 'mcp__printer__submit_print'
@@ -156,8 +156,7 @@ max_result_bytes = 500
 
     def test_recent_print_original_is_private_and_rolls_with_chat(self):
         import base64
-        from veil.chat.mcp_turn import project_recent_print
-        from veil.chat.request_context import first_exchange_end, fit_initial_context
+        from veil.chat.request_context import first_exchange_end, fit_initial_context, project_recent_print
         from veil.core.facts import wrap_untrusted_tool_data
 
         proof = 'a' * 32
@@ -395,7 +394,7 @@ max_result_bytes = 500
                                                   'call_id': f'filler:{index}'})
         chat = Chat(self.cfg, self.store, self.budget, Mock(), output=lambda _: None)
         self.assertNotIn('garden_reply', recent_tool_facts_context(self.store.read_tail('test/tools.jsonl', 400)))
-        result = chat_tools._execute_tool_call(chat,
+        result = chat_dispatch._execute_tool_call(chat,
             self.tool_call('search_chat_history', '{"tool":"garden_reply","since":"2026-11-02","until":"2026-11-02"}'),
             'now', 'query', False)
         self.assertIn('thread_id=4 | result: floor=7', result.result)

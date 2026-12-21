@@ -35,7 +35,7 @@ if (!window.veilDesktop) {
       if (!node.getClientRects().length) return false;
       const style = getComputedStyle(node);
       return style.visibility === 'visible' && style.opacity !== '0';
-    })) return ':other';
+    })) return ':chat:';
     const log = document.querySelector('#log');
     const bounds = log.getBoundingClientRect();
     const following = log.scrollHeight - log.scrollTop - log.clientHeight < 80;

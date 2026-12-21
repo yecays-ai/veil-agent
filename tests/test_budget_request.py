@@ -293,7 +293,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         from veil.tools.user_notices import deliver
         item = self.chat.pending_approvals.add('预算 B', kind='budget', amount_cny='1')
         self.hub.decide_pending({'id': item['id'], 'decision': 'denied'})
-        action = self.hub._input_fn()
+        action = self.hub.input_fn()
         deliver(self.chat, action.payload, Mock())
         self.assertIn('denied', self.model.call_args.args[0][-1]['content'])
         self.assertIsNone(self.chat.pending_approvals.take_budget_grant(item['id']))

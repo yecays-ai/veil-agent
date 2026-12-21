@@ -71,7 +71,7 @@ max_steps = 2
         self.assertIn('failed', states)
 
         # 4. Verify recover_uncommitted_incoming does NOT return the failed image
-        uncommitted = self.chat.recover_uncommitted_incoming()
+        uncommitted = self.chat.recover_uncommitted_incoming()[0]
         self.assertEqual(uncommitted, [])
 
         # 5. Lan abandons the image and continues chatting text
@@ -82,7 +82,7 @@ max_steps = 2
 
         # 6. Simulate server restart: create a new Chat instance
         reopened_chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=[].append)
-        recovered_on_restart = reopened_chat.recover_uncommitted_incoming()
+        recovered_on_restart = reopened_chat.recover_uncommitted_incoming()[0]
 
         # The failed image MUST NOT be recovered!
         self.assertEqual(recovered_on_restart, [])
@@ -97,7 +97,7 @@ max_steps = 2
         self.chat.persist_incoming('pending QQ photo', 'pending-qq-photo', media=self.valid_media, source='qq')
         reopened = Chat(self.cfg, Store(self.root / 'data'), Budget(self.store), self.model, output=[].append)
 
-        self.assertEqual([row['message_id'] for row in reopened.recover_uncommitted_incoming()],
+        self.assertEqual([row['message_id'] for row in reopened.recover_uncommitted_incoming()[0]],
                          ['pending-text', 'pending-qq-photo'])
         self.assertEqual([row['message_id'] for row in reopened.history_events if row.get('role') == 'user'],
                          [delivered])
@@ -114,7 +114,7 @@ max_steps = 2
         # Server crashes here without committing or failing.
         # Now restart VEIL:
         reopened_chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=[].append)
-        recovered = reopened_chat.recover_uncommitted_incoming()
+        recovered = reopened_chat.recover_uncommitted_incoming()[0]
 
         # Must NOT re-enter queue automatically
         self.assertEqual(recovered, [])
@@ -140,7 +140,7 @@ max_steps = 2
         self.assertEqual(latest.get('reason'), 'new_conversation')
 
         # Reopen check
-        self.assertEqual(self.chat.recover_uncommitted_incoming(), [])
+        self.assertEqual(self.chat.recover_uncommitted_incoming()[0], [])
 
     def test_normal_single_image_fits_by_pruning_history_and_memories(self):
         """Sending a single normal image with long history and memories must fit by pruning croppable context."""
@@ -203,7 +203,7 @@ max_steps = 2
 
         req_id = 'req-uncommitted-001'
         self.chat.persist_incoming('test text', req_id, media=self.valid_media)
-        hub.submissions[req_id] = b'dummy'
+        hub.input_coordinator.submissions[req_id] = b'dummy'
 
         hub.finish_media_submission(committed=False, text='test text', media=self.valid_media, request_id=req_id)
 
@@ -211,7 +211,7 @@ max_steps = 2
         latest = [r for r in rows if r.get('message_id') == req_id][-1]
         self.assertEqual(latest.get('state'), 'failed')
         self.assertEqual(latest.get('reason'), 'submission_uncommitted')
-        self.assertNotIn(req_id, hub.submissions)
+        self.assertNotIn(req_id, hub.input_coordinator.submissions)
 
     def test_missing_media_file_fails_recovery(self):
         """A received message whose media file is deleted/missing must be marked failed and not recovered."""
@@ -219,7 +219,7 @@ max_steps = 2
         missing_media = {'id': 'media-ghost', 'filename': 'ghost.png', 'mime': 'image/png'}
         self.chat.persist_incoming('ghost image', req_id, media=missing_media)
 
-        recovered = self.chat.recover_uncommitted_incoming()
+        recovered = self.chat.recover_uncommitted_incoming()[0]
         self.assertEqual(recovered, [])
 
         rows = self.store.read('peter/incoming-submissions.jsonl')

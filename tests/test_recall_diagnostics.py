@@ -104,7 +104,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
             footer.append(str(messages))
             if len(footer) == 1:
                 if not after_send:
-                    self.assertEqual(hub.submit('new input', 'followup'), 'accepted')
+                    self.assertEqual(hub.submit('new input', 'followup').status, 'accepted')
                 return _tool_message(('first-send', 'send_message', {'text': 'Initial bubble', 'done': False})), 100, 20, 0
             if name == 'no_final_delivery':
                 raise RuntimeError('fixture model transport failed')
@@ -112,20 +112,20 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
 
         def output(row):
             if after_send and str(row) == 'Example: Initial bubble':
-                self.assertEqual(hub.submit('new input', 'followup'), 'accepted')
+                self.assertEqual(hub.submit('new input', 'followup').status, 'accepted')
 
         chat = Chat(cfg, store, Budget(store), model, memory=memory, output=output)
         hub.chat = chat
-        chat.claim_steer, chat.steer_pending = hub.claim_steer, hub.steer_pending
-        self.assertEqual(hub.submit('original question', 'first'), 'accepted')
-        initial = hub._chat_batch(hub.input_coordinator.get_nowait())
+        chat.claim_steer, chat.steer_pending = hub.claim_steer, hub.input_coordinator.steer_pending
+        self.assertEqual(hub.submit('original question', 'first').status, 'accepted')
+        initial = hub._chat_batch(hub.input_coordinator.take())
 
         batches = iter([('rose',), later])
         def candidates(*_a, **_kw):
             hits = [(key, ROWS[key]['content']) for key in next(batches)]
             return hits, [], hits, True
 
-        with patch.object(hub, '_wait_for_complete_expression'), patch.object(
+        with patch.object(hub.input_coordinator, 'wait_for_complete_expression'), patch.object(
                 memory, '_find_recall_candidates', side_effect=candidates), patch.dict(
                 memory.recall_settings, {'cooldown_turns': 0}):
             if name == 'no_final_delivery':

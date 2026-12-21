@@ -1,4 +1,4 @@
-from veil.chat import tool_schemas as chat_tools
+from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 import json
 import tempfile
 from contextlib import ExitStack
@@ -57,7 +57,7 @@ class InternalFailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             store = Store(Path(temp) / 'data')
             fake = SimpleNamespace(store=store, cfg=SimpleNamespace(id='test'))
-            note = chat_tools._internal_note(
+            note = chat_dispatch._internal_note(
                 fake, 'long_task_update',
                 UserError('Long-task state could not be saved safely; the previous version was preserved.'),
                 '{"a": 1}')
@@ -158,7 +158,7 @@ max_result_bytes = 200
             self.assertIn(name, names)
         call = SimpleNamespace(id='real-' + name,
                                function=SimpleNamespace(name=name, arguments=arguments))
-        return chat_tools._execute_tool_call(self.chat, call, 'probe', 'step:0', False, offered)
+        return chat_dispatch._execute_tool_call(self.chat, call, 'probe', 'step:0', False, offered)
 
     def test_json_parse_failure_redacts_the_arguments(self):
         execution = self.probe('read_text_file', '{"api_key": "fixture-value", bad')

@@ -20,7 +20,7 @@ from veil.core.agent_types import BudgetExceeded, RequestFailed, RequestNotSent,
 from veil.core.budget import Budget
 from veil.core.character_config import load_character
 from veil.core.veil_agent import ActivityState, Chat, make_model, run_chat
-from veil.chat import delivery
+from veil.chat import reply_cadence
 from veil.tools import user_notices
 from veil.server.web_agent import ChatAction, Hub
 from veil.system import ledger_recovery
@@ -152,7 +152,7 @@ def _tool_call(call_id, name, arguments):
 
 
 def resume_claimed(chat, task, output, *, runner=None):
-    chat.paused_tasks.resume(chat, task, output, runner, delivery.resume_receipt)
+    chat.paused_tasks.resume(chat, task, output, runner, reply_cadence.resume_receipt)
 
 
 class FakeProviderHarness:
@@ -475,7 +475,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         hub = Hub('Test', ActivityState(store.root / 'test/state.json'), media_root=store.root / 'test/media')
         hub.chat = chat
         chat.claim_steer = hub.claim_steer
-        with patch.object(hub, '_wait_for_complete_expression'):
+        with patch.object(hub.input_coordinator, 'wait_for_complete_expression'):
             self.assertEqual(chat.send('Hello.', message_id='first'), 'Updated reply.')
         first, second = harness.calls
         self.assertFalse(first['tools'] or second['tools'])
@@ -745,7 +745,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 hub.chat, hub.busy = chat, False
 
                 self.assertEqual(message_action(hub, 'regenerate', original['message_id']), '已开始重新生成。')
-                inputs = iter((hub.input_coordinator.get_nowait(), '/quit'))
+                inputs = iter((hub.input_coordinator.take(), '/quit'))
                 output = []
                 run_chat(chat, lambda _: next(inputs), output.append, drop=lambda: False, start_notes=False)
 
@@ -994,14 +994,14 @@ class G202ModelRoutingTests(unittest.TestCase):
         due = restarted.paused_tasks.claim_due_paused_task(restarted)
         self.assertIsNotNone(due)
         normal_output, normal_approval = restarted.output, restarted.approval
-        reopened_hub.set_composing(True)
+        reopened_hub.input_coordinator.set_composing(True)
         resume_claimed(restarted, due, reopened_hub.output, runner=reopened)
         self.assertFalse(reopened_hub.autonomy_busy)
         reopened_hub._flush_autonomy_messages()
         self.assertFalse(any(row.get('content') == 'A real resumed bubble.'
                              for row in store.read('test/chat.jsonl')))
         self.assertFalse(any(event.get('text') == 'A real resumed bubble.' for event in reopened_hub.events))
-        reopened_hub.set_composing(False)
+        reopened_hub.input_coordinator.set_composing(False)
         reopened_hub._flush_autonomy_messages()
         reopened_hub._flush_autonomy_messages()
         task = restarted.paused_tasks.paused_task()
