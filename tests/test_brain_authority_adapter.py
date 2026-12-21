@@ -74,7 +74,7 @@ class AuthorityTests(unittest.TestCase):
                 'SELECT vector_state FROM memories WHERE id=?', (memory_id,)).fetchone()[0], 'pending')
         finally:
             connection.close()
-        self.authority._last_pending_retry = 0.0
+        self.authority._last_pending_retry = float('-inf')
         self.authority.call('hold', {'content': 'second body', 'title': 'S'},
                             embedder=lambda _text: [0.3] * 1024)
         connection = sqlite3.connect(self.db)

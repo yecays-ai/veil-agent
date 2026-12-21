@@ -492,7 +492,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             raise UserError('经历整理的事件还在等待恢复，没有推进游标。')
         memory_id, stage_id = saved['memory_id'], saved['stage_id']
         if not (saved.get('duplicate') and any(r.get('kind') == 'entry' and r.get('stage_id') == stage_id for r in rows)):
-            self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id, 'stage_id': stage_id, 'time': self.budget.clock()})
+            self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id, 'stage_id': stage_id, 'source_key': source_key, 'entry_index': index, 'time': self.budget.clock()})
         return memory_id
 
     def _preserve_rejected_update(self, update, seen, source_key, reason):

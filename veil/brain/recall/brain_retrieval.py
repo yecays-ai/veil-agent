@@ -82,12 +82,12 @@ class RecallVector(tuple):
 
 
 class BrainIndex:
-    """Read-only index over brain.db. Rebuilt when the file changes; never writes to it."""
+    """Read-only index over brain.db. Reuses unchanged tokens after writes; never writes to it."""
 
     def __init__(self, db_path, *, weight_vector=0.65, weight_keyword=0.35, stopwords_enabled=False):
         self.db_path, self.weight_vector, self.weight_keyword = Path(db_path), weight_vector, weight_keyword
         self.stopwords_enabled, self.lock = bool(stopwords_enabled), threading.RLock()
-        self.signature, self.rows, self.bm25, self.embedding_model = None, [], None, ''
+        self.signature, self.rows, self.words, self.bm25, self.embedding_model = None, [], [], None, ''
 
     def _signature(self):
         try:
@@ -98,22 +98,27 @@ class BrainIndex:
 
     def _load(self):
         from rank_bm25 import BM25Okapi
-        rows = []
+        previous = {(row[0], *row[3:]): words for row, words in zip(self.rows, self.words)}
         with BrainRead(self.db_path) as reader:
             reader.connection.execute('BEGIN')
             embedding_model = reader.embedding_model()
-            source = model_recall_rows(reader.connection, 'm.id,m.created,m.importance,m.title,m.body,m.body_sha256', legacy_reader=True)
+            rows = [(key, created, imp, title or '', rev) for key, created, imp, title, rev in
+                    model_recall_rows(reader.connection, 'm.id,m.created,m.importance,m.title,m.body_sha256', legacy_reader=True)]
+            missing = [row[0] for row in rows if not row[4] or (row[0], *row[3:]) not in previous]
+            bodies = dict(model_recall_rows(
+                reader.connection, 'm.id,m.body', ' AND m.id IN (SELECT value FROM json_each(?))',
+                (json.dumps(missing),), legacy_reader=True)) if missing else {}
 
-            def corpus():
-                for key, created, imp, title, body, rev in source:
-                    rows.append((key, created, imp, title or '', self._body_revision(body, rev)))
-                    yield tokenize(f"{title or ''}\n{body or ''}", stopwords_enabled=self.stopwords_enabled)
-
-            try:
-                bm25 = BM25Okapi(corpus())
-            except ZeroDivisionError:
-                bm25 = None
-        self.rows, self.bm25, self.embedding_model = rows, bm25, embedding_model
+        words = []
+        for i, (key, created, imp, title, rev) in enumerate(rows):
+            if key in bodies:
+                body = bodies[key]
+                rows[i] = key, created, imp, title, self._body_revision(body, rev)
+                words.append(tokenize(f"{title}\n{body or ''}", stopwords_enabled=self.stopwords_enabled))
+            else:
+                words.append(previous[key, title, rev])
+        self.rows, self.words, self.bm25, self.embedding_model = (
+            rows, words, BM25Okapi(words) if any(words) else None, embedding_model)
 
     def refresh(self, force=False):
         if (sig := self._signature()) is None:
