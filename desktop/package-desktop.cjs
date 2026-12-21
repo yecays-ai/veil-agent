@@ -199,7 +199,15 @@ function main() {
   fs.mkdirSync(stagingOutDir, { recursive: true });
 
   const packager = path.join(desktopDir, 'node_modules', '@electron', 'packager', 'bin', 'electron-packager.mjs');
+  // Plist 5.0.1 is patched; the Electron packaging libraries still import its old default export.
+  const plist = require('node:url').pathToFileURL(require.resolve('plist')).href;
+  const compat = 'data:text/javascript,' + encodeURIComponent('import * as plist from ' + JSON.stringify(plist) + '; export default plist;');
+  const loader = 'data:text/javascript,' + encodeURIComponent(
+    "import { registerHooks } from 'node:module'; registerHooks({resolve(name, context, next) {" +
+    "return name === 'plist' && context.parentURL?.includes('/node_modules/@electron/')" +
+    " ? {url: " + JSON.stringify(compat) + ", shortCircuit: true} : next(name, context); }});");
   const args = [
+    '--import=' + loader,
     packager,
     '.',
     'VEIL',

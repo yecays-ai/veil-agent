@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 import json
 import re
 import signal
-from threading import RLock, current_thread, main_thread
+from threading import Condition, RLock, current_thread, main_thread
 from typing import Any
 import uuid
 
@@ -435,6 +435,16 @@ def cancel_autonomy_messages(chat):
 
 def autonomy_delivery_lock(chat):
     return chat.__dict__.setdefault('_autonomy_delivery_lock', RLock())
+
+
+@contextmanager
+def autonomy_delivery_receipt(chat, cond):
+    try:
+        yield
+    finally:
+        with cond:
+            chat._autonomy_delivery_committing = None
+            cond.notify_all()
 
 
 def pop_held_autonomy_message(chat):
@@ -869,18 +879,23 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
             if not autonomy or fields['heart_note']:
                 extra.update(fields)
         event, output = _reply_event(chat, content, request_id, mid=mid, extra=extra), (bg.on_message if bg else None) or chat.output
-        if not print_receipt and autonomy:
+        cond = input_gate if isinstance(input_gate, Condition) else None
+        if autonomy:
             with input_gate:
-                if bg and bg.should_yield and bg.should_yield():
-                    chat.turn.autonomy_interrupted = True
-                    _discard_prepared_message(chat, event)
-                    return 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'send_message'
-                pending = getattr(chat, '_held_autonomy_messages', None)
-                if pending or (bg and callable(bg.composing_active) and bg.composing_active()):
-                    chat._held_autonomy_messages = pending = {} if pending is None else pending
-                    pending[key] = event, output
-                    return queued
-        _save_prepared_message(chat, event, output)
+                if not print_receipt:
+                    if bg and bg.should_yield and bg.should_yield():
+                        chat.turn.autonomy_interrupted = True
+                        _discard_prepared_message(chat, event)
+                        return 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'send_message'
+                    pending = getattr(chat, '_held_autonomy_messages', None)
+                    if pending or (bg and callable(bg.composing_active) and bg.composing_active()):
+                        chat._held_autonomy_messages = pending = {} if pending is None else pending
+                        pending[key] = event, output
+                        return queued
+                if cond is not None:
+                    chat._autonomy_delivery_committing = object()
+        with (autonomy_delivery_receipt(chat, cond) if cond is not None else nullcontext()):
+            _save_prepared_message(chat, event, output)
     if voice_failure:
         return f'Voice generation failed: {voice_failure} The message was sent as text instead.', '成功', 'send_message（语音失败，已发文字）'
     result = (identity_text(

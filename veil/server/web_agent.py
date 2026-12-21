@@ -18,7 +18,8 @@ from veil.autonomy.autonomy import AutonomyController, BackgroundRunState, Glanc
 from veil.chat import tool_schemas as chat_tools, voice_output
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles
 from veil.chat.delivery import (
-    autonomy_delivery_lock, deliver_held_autonomy_message, pop_held_autonomy_message, settle_submission,
+    autonomy_delivery_lock, autonomy_delivery_receipt, deliver_held_autonomy_message,
+    pop_held_autonomy_message, settle_submission,
 )
 from veil.chat.session import run_chat
 from veil.core.agent_types import SavedBubble, UserError, external_chat_source, identity_names, identity_text, now
@@ -366,9 +367,11 @@ class Hub:
                     if self.chat is not chat or self.stopping or self.stopped or self.is_user_composing():
                         return
                     item = pop_held_autonomy_message(chat)
-                if item is None:
-                    return
-                deliver_held_autonomy_message(chat, *item)
+                    if item is None:
+                        return
+                    chat._autonomy_delivery_committing = object()
+                with autonomy_delivery_receipt(chat, self.cond):
+                    deliver_held_autonomy_message(chat, *item)
 
     def _take_chat_input(self, text):
         composing = not (isinstance(text, ChatAction) or InputCoordinator.is_command(text))

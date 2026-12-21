@@ -581,6 +581,75 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         saved = [r['content'] for r in self.store.read(chat.path) if r.get('role') == 'assistant']
         self.assertEqual(saved, ['first', 'second'])
 
+    def test_stop_cancels_unclaimed_bubbles_before_acknowledging_inflight_delivery(self):
+        self._assert_stop_waits_for_autonomy_commit(held=True)
+
+    def test_stop_does_not_acknowledge_direct_delivery_while_it_commits(self):
+        self._assert_stop_waits_for_autonomy_commit(held=False)
+
+    def _assert_stop_waits_for_autonomy_commit(self, *, held):
+        from veil.server.web_agent import Hub
+
+        chat = Chat(self.cfg, self.store, self.budget, lambda m, **kw: (_text_msg('ok'), 10, 5, 0), output=lambda _: None)
+        self.addCleanup(chat.mcp_services.close)
+        hub = Hub(self.cfg.name, ActivityState(self.root / 'resident-state.json'),
+                  media_root=self.root / 'media', data_root=self.root / 'data', config_root=self.root)
+        hub.chat = chat
+
+        emitted = []
+        def record(bubble):
+            emitted.append(bubble.row['content'])
+
+        if held:
+            chat._held_autonomy_messages = {
+                ('run', str(n)): ({'role': 'assistant', 'content': f'bubble {n}', 'request_id': 'r',
+                                   'message_id': f'm{n}'}, record)
+                for n in (1, 2)
+            }
+            deliver = hub._flush_autonomy_messages
+            interrupted = chat.user_stop
+        else:
+            interrupted = hub.background_state.interrupted
+
+            def deliver():
+                chat.turn.autonomy = True
+                with chat.background_turn('run', background_state=hub.background_state, message_lock=hub.cond,
+                                          on_message=record, should_yield=hub.background_state.should_yield):
+                    chat_delivery.send_message(chat, '{"text":"bubble 1"}', 'r', 'c1')
+
+        entered_write = threading.Event()
+        release_write = threading.Event()
+        acknowledged = threading.Event()
+        append = self.store.append
+
+        def slow_append(path, row):
+            if path == chat.path and row.get('content') == 'bubble 1':
+                entered_write.set()
+                release_write.wait(5)
+            return append(path, row)
+
+        def stop():
+            if hub.stop_turn():
+                acknowledged.set()
+
+        with patch.object(self.store, 'append', slow_append):
+            flush = threading.Thread(target=deliver, daemon=True)
+            flush.start()
+            self.assertTrue(entered_write.wait(2))
+            halt = threading.Thread(target=stop, daemon=True)
+            halt.start()
+            try:
+                self.assertTrue(interrupted.wait(2))
+                self.assertFalse(acknowledged.is_set(), 'Stop acknowledged a bubble that was still committing')
+                self.assertFalse(getattr(chat, '_held_autonomy_messages', None))
+            finally:
+                release_write.set()
+                flush.join(2)
+                halt.join(2)
+
+        self.assertTrue(acknowledged.is_set())
+        self.assertEqual(emitted, ['bubble 1'])
+
 
 if __name__ == '__main__':
     unittest.main()
