@@ -33,7 +33,7 @@ from veil.core.model_settings import request_config
 _LOCKS, _LOCKS_GUARD = {}, threading.Lock()
 MIN_MERGE_CONFIDENCE = 0.6
 DEFAULTS = {
-    'enabled': False, 'evidence_minutes': 30, 'evidence_items': 8, 'evidence_chars': 400,
+    'evidence_minutes': 30, 'evidence_items': 8, 'evidence_chars': 400,
     'summary_chars': 0, 'stage_chars': 0, 'story_batch_chars': 12000,
     'search_query_chars': 2000, 'timeline_page': 20,
 }
@@ -271,7 +271,6 @@ class EventMemory:
         self.cost_category, self.daily_cap, self.locked = cost_category, daily_cap, None
         raw = settings if isinstance(settings, dict) else {}
         self.settings = {k: (raw[k] if k in raw and type(raw[k]) is type(v) else v) for k, v in DEFAULTS.items()}
-        self.settings['enabled'] = bool(raw.get('enabled', True))
         self.story = EventStory(self.cfg, self.store, self.settings, self._db_path,
                                 self._visible, model if callable(model) else None, self._event_model)
         self.recovery = EventRecovery(memory, self.story, locked=self._is_locked, edited=self._lan_edited,
@@ -343,7 +342,7 @@ class EventMemory:
         if events:
             query, cap = f'{title}\n{stage["text"]}', self.settings['search_query_chars']
             try:
-                hits = self.memory.search(query[:cap] if cap > 0 else query, limit=8, rows=True)
+                hits = self.memory.search(query[:cap] if cap > 0 else query, limit=8, use_vectors=self.model is not None)
             except Exception:
                 hits = []
             ranked = _rank_candidates(stage, events, hits)
@@ -474,7 +473,7 @@ class EventMemory:
 
     @_serialized
     def record(self, text, title, *, why='', at=None, importance=None, pinned=None,
-               interpretation='', event_id=None, source=None, source_key='', resume_batch=False):
+               interpretation='', event_id=None, source=None, source_key='', resume_batch=False, related_memory_id=None):
         authority, saved_at = self.memory.brain_authority, datetime.now().astimezone()
         occurred = record_time(at) or self._infer_at(saved_at)
         text = ' '.join((text or '').split())
@@ -498,6 +497,7 @@ class EventMemory:
             'at_known': bool(occurred), 'saved_at': saved_at.isoformat(),
             'text': text[:limit] if limit > 0 else text, 'facts': facts(text), 'why': why,
             **({'source_key': source_key} if source_key else {}),
+            **({'related_memory_id': related_memory_id} if related_memory_id else {}),
             **({'source': summary} if (summary := self._normalise_source(source)) else {}),
             **({'interpretation': ' '.join(interpretation.split())[:300]} if interpretation else {}),
         }
@@ -573,6 +573,10 @@ class EventMemory:
         event = self._event(event_id)
         if event is None or is_retired(event) or not self._visible(event):
             return 'closed'
+        for mid in merge_sources or ():
+            candidate = self.event_row_for_memory(mid)
+            if candidate and candidate['event_id'] != event_id and (is_retired(candidate) or self._lan_edited(candidate)):
+                return 'merge_blocked'
         memory_id, old_story = event.get('memory_id'), event.get('story') or ''
         if seen_story is not None and seen_story != old_story:
             return 'conflict'

@@ -46,8 +46,7 @@ class WriterTests(unittest.TestCase):
         return sqlite3.connect(self.db)
 
     def test_create_saved_and_pending_are_distinct(self):
-        connection = self.connect()
-        try:
+        with closing(self.connect()) as connection:
             first = seed_memory(connection, {'body': 'one', 'title': 'One'},
                                                embedder=lambda _: vector())
             self.assertEqual(first['status'], 'saved')
@@ -58,12 +57,9 @@ class WriterTests(unittest.TestCase):
             self.assertEqual(connection.execute('SELECT vector_state FROM memories WHERE id=?',
                                                 (second['memory_id'],)).fetchone()[0], 'pending')
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM vectors').fetchone()[0], 1)
-        finally:
-            connection.close()
 
     def test_update_rejects_a_stale_hash_inside_the_write_transaction(self):
-        connection = self.connect()
-        try:
+        with closing(self.connect()) as connection:
             created = seed_memory(connection, {'body': 'one', 'title': 'One'},
                                                  embedder=lambda _: vector())
             memory_id = created['memory_id']
@@ -82,12 +78,9 @@ class WriterTests(unittest.TestCase):
             self.assertEqual('saved', result['status'])
             self.assertEqual('two', connection.execute(
                 'SELECT body FROM memories WHERE id=?', (memory_id,)).fetchone()[0])
-        finally:
-            connection.close()
 
     def test_hard_delete_keeps_only_a_minimal_tombstone(self):
-        connection = self.connect()
-        try:
+        with closing(self.connect()) as connection:
             created = seed_memory(connection, {'body': 'secret body', 'title': 'S'},
                                                  embedder=lambda _: vector())
             # Trigger a state change so a sidecar_event row exists before hard delete.
@@ -109,26 +102,20 @@ class WriterTests(unittest.TestCase):
             row = connection.execute('SELECT memory_id,deleted_at,reason_hash FROM tombstones').fetchone()
             self.assertEqual(row[0], created['memory_id'])
             self.assertNotIn('secret', json.dumps(row, ensure_ascii=False))
-        finally:
-            connection.close()
 
     def test_hard_delete_old_schema_without_event_tables(self):
-        connection = self.connect()
-        try:
+        with closing(self.connect()) as connection:
             created = seed_memory(connection, {'body': 'old schema'}, embedder=None)
             for table in ('sidecar_events', 'event_sources', 'event_stages', 'events'):
                 connection.execute('DROP TABLE IF EXISTS %s' % table)
             connection.commit()
             brain_writer.hard_delete(connection, created['memory_id'], 'old schema')
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM memories').fetchone()[0], 0)
-        finally:
-            connection.close()
 
     def test_hard_delete_keeps_shared_event_and_counts_real_sources(self):
         from veil.brain.storage import brain_events
 
-        connection = self.connect()
-        try:
+        with closing(self.connect()) as connection:
             brain_events.ensure_schema(connection)
             first = seed_memory(connection, {'body': 'one'}, embedder=None)
             second = seed_memory(connection, {'body': 'two'}, embedder=None)
@@ -142,12 +129,9 @@ class WriterTests(unittest.TestCase):
             brain_writer.hard_delete(connection, first['memory_id'], 'shared')
             self.assertEqual(brain_events.read_event(connection, 'e1')['source_count'], 1)
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM event_sources WHERE event_id="e1"').fetchone()[0], 1)
-        finally:
-            connection.close()
 
     def test_hard_delete_scrubs_delete_requests_and_event_ledger_text(self):
-        connection = self.connect()
-        try:
+        with closing(self.connect()) as connection:
             from veil.brain.storage import brain_events
             brain_events.ensure_schema(connection)
             created = seed_memory(connection, {'body': 'secret body'}, embedder=None)
@@ -170,12 +154,9 @@ class WriterTests(unittest.TestCase):
             reason, raw = connection.execute('SELECT reason,raw_json FROM delete_requests').fetchone()
             self.assertEqual('', reason)
             self.assertNotIn('secret', raw)
-        finally:
-            connection.close()
 
     def test_updating_the_body_leaves_the_frontmatter_untouched(self):
-        connection = self.connect()
-        try:
+        with closing(self.connect()) as connection:
             created = seed_memory(connection, {'body': 'old body', 'title': 'One'},
                                                  embedder=None)
             memory_id = created['memory_id']
@@ -194,8 +175,6 @@ class WriterTests(unittest.TestCase):
             self.assertIn('title: old body title', raw)
             self.assertIn('new body', raw)
             self.assertNotIn('\nold body\n', raw)
-        finally:
-            connection.close()
 
     def test_native_card_is_rendered_from_sqlite_only_at_the_read_and_version_boundary(self):
         from veil.brain.storage.brain_read import BrainRead
@@ -265,29 +244,23 @@ class WriterTests(unittest.TestCase):
         self.assertTrue(veil_brain.check_db(self.db)['digest_ok'])
 
     def test_pending_vector_retry_is_idempotent(self):
-        connection = self.connect()
-        try:
+        with closing(self.connect()) as connection:
             created = seed_memory(connection, {'body': 'retry me'}, embedder=None)
             self.assertEqual(created['status'], 'saved_index_pending')
-            first = brain_writer.retry_pending_vectors(connection, lambda _: vector())
-            second = brain_writer.retry_pending_vectors(connection, lambda _: vector())
+            first = brain_writer.retry_pending_vectors(lambda: closing(self.connect()), lambda _: vector())
+            second = brain_writer.retry_pending_vectors(lambda: closing(self.connect()), lambda _: vector())
             self.assertEqual(first['saved'], 1)
             self.assertEqual(second['retried'], 0)
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM vectors').fetchone()[0], 1)
-        finally:
-            connection.close()
 
     def test_failed_insert_rolls_back_without_journal(self):
-        connection = self.connect()
-        try:
+        with closing(self.connect()) as connection:
             seed_memory(connection, {'body': 'one'}, embedder=lambda _: vector())
             before = connection.execute('SELECT COUNT(*) FROM write_journal').fetchone()[0]
             with self.assertRaises(sqlite3.IntegrityError):
                 seed_memory(connection, {'id': 'dup', 'body': 'a'}, embedder=lambda _: vector())
                 seed_memory(connection, {'id': 'dup', 'body': 'b'}, embedder=lambda _: vector())
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM write_journal').fetchone()[0], before + 1)
-        finally:
-            connection.close()
 
 
 if __name__ == '__main__':

@@ -5,12 +5,14 @@ Search and recall policy live in veil.brain.recall — never imported here.
 """
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext, suppress
 from datetime import datetime
 import json
 from pathlib import Path
 import sqlite3
+from threading import Lock
 import time
+from weakref import WeakValueDictionary
 
 from veil.brain.storage import brain_events, brain_writer
 from veil.brain.storage.brain_lock import write_lock
@@ -116,9 +118,6 @@ def prepare_brain_database(store, role):
         return initialize(db_path)
 
 
-prepare = prepare_brain_database
-
-
 # ---------- Sidecar flag facade ----------
 
 class Sidecar:
@@ -146,7 +145,7 @@ class Sidecar:
         self._add(memory_id, 'link', to=to)
 
 
-# ---------- Transactional write coordinator ----------
+_claimed_writes, _claims_guard = WeakValueDictionary(), Lock()
 
 _ACTIVE = ("m.bucket IN ('dynamic','permanent') AND m.type IS NOT 'archived' AND NOT m.is_deleted AND NOT m.is_tombstone "
            "AND NOT EXISTS (SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')")
@@ -169,92 +168,100 @@ class BrainAuthority:
         self.db_path = Path(store.root) / cfg.id / 'brain.db'
         if not self.db_path.is_file():
             raise FileNotFoundError(str(self.db_path))
-        self._last_pending_retry, self._pending_vector_cursor = 0.0, 0
+        self._last_pending_retry, self._pending_vector_cursor = float('-inf'), 0
 
-    @staticmethod
-    def _embed_callable(embedder):
-        if embedder is None:
-            return None
-        return method if callable(method := getattr(embedder, 'embed', None)) else embedder
+    @contextmanager
+    def _writer(self, timeout=None):
+        with write_lock(self.store, self.cfg.id, timeout=timeout), closing(brain_writer.connect_write(self.db_path)) as db:
+            yield db
 
     def embedding_model(self):
         return str(((getattr(self.cfg, 'memory', {}) or {}).get('model')) or '').strip()
 
     def call(self, name, args, embedder=None, *, claim=None, via=None):
-        if name in ('hold', 'trace'):
+        with _claims_guard:
+            turn = _claimed_writes.setdefault((self.db_path, claim[1]), Lock()) if claim else nullcontext()
+        with turn:
             return self._write(name, args, embedder, claim, via)
-        raise ValueError(f'unsupported authority tool: {name}')
 
     def _write(self, name, args, embedder, claim, via):
+        if name not in ('hold', 'trace'):
+            raise ValueError(f'unsupported authority tool: {name}')
         operation_id, fingerprint, legacy_fp = claim or (None, None, None)
-        embed = self._embed_callable(embedder)
-        with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.db_path)) as db:
-            if claim:
-                q = "SELECT seq, detail_json FROM write_journal WHERE json_extract(detail_json,'$.pending_fingerprint')=?"
-                pending = db.execute(q, (fingerprint,)).fetchone()
-                old = not pending and legacy_fp
-                if old:
-                    pending = db.execute(q, (legacy_fp,)).fetchone()
-                if pending:
-                    detail = json.loads(pending[1])
-                    if 'reply' not in detail or (old and name == 'hold'):
-                        raise UnconfirmedWrite(detail['operation_id'])
-                    reply = detail['reply']
-                    return (EditedMemoryBody(reply) if detail.get('edited') else reply), pending[0], detail['operation_id']
-            body, key, old_s, new_s = args.get('content'), args.get('bucket_id'), args.get('old_str'), args.get('new_str')
-            replace = name == 'trace' and isinstance(old_s, str) and bool(old_s) and isinstance(new_s, str)
-            current = db.execute('SELECT body FROM memories WHERE id=?', (key,)).fetchone() if key and (body or replace) else None
-            if replace:
-                if current is None:
-                    raise LocalWriteNotSent(f'missing memory: {key}')
-                if current[0].find(old_s) != current[0].rfind(old_s):
-                    raise AmbiguousMemoryPassage('The passage is not unique. Choose a longer exact passage; nothing was changed.')
-                body = current[0].replace(old_s, new_s, 1)
-                args = {**args, 'content': body}
-            if (name == 'hold' or replace or (isinstance(body, str) and body)) and (not isinstance(body, str) or not body.strip()):
-                raise LocalWriteNotSent('empty memory content')
-            if name == 'trace' and args.get('_panel_edit') and body and (event := memory_story(db, key)):
-                args = {**args, '_panel_event': event[0], '_panel_story': body}
-                body = args['content'] = story_projection(body, args.get('_panel_summary_chars', 0))
-            vector = (brain_writer._vector(body, None, embed)
-                      if isinstance(body, str) and body and (current is None or current[0] != body) and not args.get('merge_into')
-                      else (None, None))
-            with brain_writer._write_tx(db):
-                last = db.execute('SELECT coalesce(max(seq),0) FROM write_journal').fetchone()[0] if claim else 0
-                result, ready, key = (self._hold if name == 'hold' else self._trace)(db, args, vector, brain_writer.embedding_model_of(embed))
-                if via and via != 'edit':
-                    brain_writer.apply_sidecar(db, dict(memory_id=key, kind='source', via=via))
-                if via in ('edit', 'rewrite', 'experience-rewrite') and db.execute('SELECT 1 FROM sidecar_state WHERE memory_id=? AND lan_edited IS NOT NULL', (key,)).fetchone():
-                    brain_writer.apply_sidecar(db, dict(memory_id=key, kind='peter_after_lan'))
+        embed = method if callable(method := getattr(embedder, 'embed', None)) else embedder
+        key, old_s, new_s = args.get('bucket_id'), args.get('old_str'), args.get('new_str')
+        replace = name == 'trace' and isinstance(old_s, str) and bool(old_s) and isinstance(new_s, str)
+        vector = None
+        while True:
+            with self._writer() as db:
                 if claim:
-                    detail = {'operation_id': operation_id, 'pending_fingerprint': fingerprint,
-                              'reply': str(result), 'edited': isinstance(result, EditedMemoryBody)}
-                    receipt = db.execute(
-                        "UPDATE write_journal SET detail_json=json_patch(detail_json,?) WHERE seq="
-                        "(SELECT seq FROM write_journal WHERE seq>? ORDER BY seq LIMIT 1) RETURNING seq",
-                        (json.dumps(detail), last)).fetchone()
-                    row = receipt[0] if receipt else brain_writer._journal(db, 'noop', key, detail, 'saved')
+                    pending = db.execute("SELECT seq,detail_json FROM write_journal WHERE json_extract(detail_json,'$.pending_fingerprint') IN (?,?) "
+                                         "ORDER BY json_extract(detail_json,'$.pending_fingerprint') != ? LIMIT 1", (fingerprint, legacy_fp, fingerprint)).fetchone()
+                    if pending:
+                        detail = json.loads(pending[1])
+                        if 'reply' not in detail or (name == 'hold' and detail['pending_fingerprint'] != fingerprint):
+                            raise UnconfirmedWrite(detail['operation_id'])
+                        reply = detail['reply']
+                        return (EditedMemoryBody(reply) if detail.get('edited') else reply), pending[0], detail['operation_id']
+                current = db.execute('SELECT body,title,why_remembered,importance,pinned,bucket,type,is_deleted,is_tombstone FROM memories WHERE id=?', (key,)).fetchone() if key else None
+                if vector is not None and current != snapshot:
+                    raise brain_writer.WriteConflict(key)
+                if vector is None:
+                    body, snapshot = args.get('content'), current
+                    if replace:
+                        if current is None:
+                            raise LocalWriteNotSent(f'missing memory: {key}')
+                        if current[0].find(old_s) != current[0].rfind(old_s):
+                            raise AmbiguousMemoryPassage('The passage is not unique. Choose a longer exact passage; nothing was changed.')
+                        body = current[0].replace(old_s, new_s, 1)
+                        args = {**args, 'content': body}
+                    if (name == 'hold' or replace or (isinstance(body, str) and body)) and (not isinstance(body, str) or not body.strip()):
+                        raise LocalWriteNotSent('empty memory content')
+                    if name == 'trace' and args.get('_panel_edit') and body and (event := memory_story(db, key)):
+                        args = {**args, '_panel_event': event[0], '_panel_story': body}
+                        body = args['content'] = story_projection(body, args.get('_panel_summary_chars', 0))
+                    if not isinstance(body, str) or not body or (current and current[0] == body) or args.get('merge_into'):
+                        vector = (None, None)
+                if vector is not None:
+                    with brain_writer._write_tx(db):
+                        last = db.execute('SELECT coalesce(max(seq),0) FROM write_journal').fetchone()[0] if claim else 0
+                        result, ready, key = (self._hold if name == 'hold' else self._trace)(db, args, vector, brain_writer.embedding_model_of(embed))
+                        if via and via != 'edit':
+                            brain_writer.apply_sidecar(db, dict(memory_id=key, kind='source', via=via))
+                        if via in ('edit', 'rewrite', 'experience-rewrite') and db.execute('SELECT 1 FROM sidecar_state WHERE memory_id=? AND lan_edited IS NOT NULL', (key,)).fetchone():
+                            brain_writer.apply_sidecar(db, dict(memory_id=key, kind='peter_after_lan'))
+                        if claim:
+                            detail = {'operation_id': operation_id, 'pending_fingerprint': fingerprint,
+                                      'reply': str(result), 'edited': isinstance(result, EditedMemoryBody)}
+                            receipt = db.execute(
+                                "UPDATE write_journal SET detail_json=json_patch(detail_json,?) WHERE seq="
+                                "(SELECT seq FROM write_journal WHERE seq>? ORDER BY seq LIMIT 1) RETURNING seq",
+                                (json.dumps(detail), last)).fetchone()
+                            row = receipt[0] if receipt else brain_writer._journal(db, 'noop', key, detail, 'saved')
+                    break
+            vector = brain_writer._vector(body, None, embed)
         if ready and embed is not None:
             self._retry_pending(embed)
         return (result, row, operation_id) if claim else result
 
     def acknowledge(self, seq, operation_id):
-        with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.db_path)) as db, db:
+        with self._writer() as db, db:
             db.execute("UPDATE write_journal SET detail_json=json_remove(detail_json,'$.pending_fingerprint','$.reply','$.edited') "
                        "WHERE seq=? AND json_extract(detail_json,'$.operation_id')=?", (seq, operation_id))
 
     def _retry_pending(self, embed):
-        try:
-            with write_lock(self.store, self.cfg.id, timeout=0), closing(brain_writer.connect_write(self.db_path)) as db:
+        with suppress(Exception):
+            with self._writer(timeout=0) as db:
                 now = time.monotonic()
-                if (self._last_pending_retry and now - self._last_pending_retry < 60) or not db.execute(
+                if now - self._last_pending_retry < 60 or not db.execute(
                         "SELECT 1 FROM memories WHERE vector_state='pending' AND is_deleted=0 AND is_tombstone=0 LIMIT 1").fetchone():
                     return
-                self._last_pending_retry = now
+                self._last_pending_retry = float('inf')
+            try:
                 self._pending_vector_cursor = brain_writer.retry_pending_vectors(
-                    db, embed, model=self.embedding_model(), after=self._pending_vector_cursor)['cursor']
-        except Exception:
-            return
+                    self._writer, embed, model=self.embedding_model(), after=self._pending_vector_cursor)['cursor']
+            finally:
+                self._last_pending_retry = now
 
     def _hold(self, db, args, vector, model):
         link, pinned = args.get('link_to'), args.get('pinned') is True
@@ -287,9 +294,9 @@ class BrainAuthority:
             **({'pinned': args['pinned'], **({'importance': 10} if args['pinned'] else {})} if 'pinned' in args and isinstance(args['pinned'], bool) else {}),
         }
         archive, restore, body_changed, seen_bodies = args.get('archive') in (1, True), args.get('restore') in (1, True), False, args.get('_seen_bodies') or {}
-        if not args.get('_panel_edit') and (changes or archive or restore or merge_into or seen_bodies):
-            if _locked_memory(conn, (memory_id, *seen_bodies, merge_into if isinstance(merge_into, str) else None)):
-                raise ProjectionLocked('This memory was locked on the memory page; nothing was changed.')
+        if (not args.get('_panel_edit') and (changes or archive or restore or merge_into or seen_bodies)
+                and _locked_memory(conn, (memory_id, *seen_bodies, merge_into if isinstance(merge_into, str) else None))):
+            raise ProjectionLocked('This memory was locked on the memory page; nothing was changed.')
         if isinstance(merge_into, str) and merge_into:
             brain_writer.apply_merge_into(conn, memory_id, merge_into, 'tool merge')
             return f'已归档→{memory_id}', False, memory_id
@@ -332,22 +339,20 @@ class BrainAuthority:
         return (EditedMemoryBody(reply) if body_changed else reply), status == 'saved' and vector[1] == 'ready', memory_id
 
     def write_event_rows(self, write, *, require_unlocked=()):
-        with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.db_path)) as db, brain_writer._write_tx(db):
+        with self._writer() as db, brain_writer._write_tx(db):
             if _locked_memory(db, require_unlocked):
                 return False
-            result = write(db)
-            return True if result is None else result
+            return True if (result := write(db)) is None else result
 
     def commit_event_bundle(self, *, event, stage=None, projection=None, title='', importance=None, pinned=None,
                             embedder=None, old_story='', operation_reason='事件故事更新', ledger_rows=(),
                             seen_projection=None, defer_story=False, allow_locked_stage=False, abort_on_locked=False,
                             merge_sources=None, seen_event=..., archive_raw=False):
-        embed = self._embed_callable(embedder)
-        with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.db_path)) as conn, conn:
-            memory_id, result = event.get('memory_id'), None
-            vector, state = brain_writer._vector(projection, None, embed) if projection and projection != seen_projection else (None, None)
-            embed_model = brain_writer.embedding_model_of(embed)
-            conn.execute('BEGIN IMMEDIATE')
+        embed = method if callable(method := getattr(embedder, 'embed', None)) else embedder
+        memory_id, result = event.get('memory_id'), None
+        vector, state = brain_writer._vector(projection, None, embed) if projection and projection != seen_projection else (None, None)
+        embed_model = brain_writer.embedding_model_of(embed)
+        with self._writer() as conn, brain_writer._write_tx(conn):
             if seen_event is not ... and next(iter(brain_events.read_rows(conn, 'events', event['event_id'])), None) != seen_event:
                 raise ProjectionConflict('event changed concurrently')
             if stage is not None and conn.execute("SELECT 1 FROM event_stages WHERE stage_id=? AND state IN ('committed','superseded')", (stage['stage_id'],)).fetchone():
@@ -382,20 +387,22 @@ class BrainAuthority:
                     event = {**event, 'memory_id': memory_id}
             if merge_sources:
                 self._apply_event_merge(conn, event, merge_sources)
-            brain_events.upsert_event(conn, dict(event), commit=False, ensure=False)
+            brain_events.upsert_event(conn, event, commit=False, ensure=False)
             if stage is not None:
-                brain_events.upsert_stage(conn, dict(stage), commit=False, ensure=False)
+                brain_events.upsert_stage(conn, stage, commit=False, ensure=False)
                 if memory_id:
                     conn.execute('INSERT OR IGNORE INTO event_sources(event_id,ord,memory_id,part) VALUES(?,?,?,?)', (event['event_id'], 0, memory_id, 'projection'))
+                    if ((link := stage.get('related_memory_id')) and link != memory_id
+                            and conn.execute(f'SELECT 1 FROM memories m WHERE m.id=? AND {_ACTIVE}', (link,)).fetchone()):
+                        brain_writer._set_link(conn, memory_id, link, present=True)
             if old_story and old_story != event.get('story') and result is None:
                 brain_events.append_ledger(conn, 'event-version', {'event_id': event['event_id'], 'memory_id': memory_id,
                                                                    'old_story': old_story, 'old_content': None, 'at': brain_writer.now()})
             for kind, row in ledger_rows:
-                brain_events.append_ledger(conn, kind, dict(row))
-            brain_writer.apply_digest(conn)
-        if embed is not None and result and result.get('vector_state') == 'ready':
+                brain_events.append_ledger(conn, kind, row)
+        if embed is not None and (result or {}).get('vector_state') == 'ready':
             self._retry_pending(embed)
-        return {'memory_id': (result or {}).get('memory_id') or event.get('memory_id'),
+        return {'memory_id': memory_id,
                 'index_pending': (result or {}).get('vector_state') == 'pending',
                 'changed': bool(result and result.get('changed', True)), 'locked': locked, 'event': event}
 

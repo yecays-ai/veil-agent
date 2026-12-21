@@ -9,11 +9,13 @@ from decimal import Decimal
 
 from veil import prompts
 from veil.brain.background_tick import PeriodicBackgroundTick
+from veil.brain.consolidation_state import experience_cap, load_experience_settings as load_settings
 from veil.brain.content_safety import contains_secret
 from veil.brain.event_story import preview
+from veil.brain.memory_agent import record_memory, revise_memory
 from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS
 from veil.brain.recent_experiences import ExperienceRecoveryMixin, FAILURE_LEDGER, REVIEW_LEDGER
-from veil.brain.storage.brain_authority import LocalWriteNotSent, ProjectionLocked, Sidecar
+from veil.brain.storage.brain_authority import ProjectionLocked, Sidecar
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead, aware_record_time
 from veil.brain.storage.brain_writer import WriteConflict
@@ -22,6 +24,7 @@ from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError, char
 from veil.core.facts import estimate_request_tokens
 from veil.core.model_settings import request_config
 
+__all__ = ['COST_CATEGORY', 'ExperienceMemory', 'experience_cap', 'load_settings']
 COST_CATEGORY = 'experience_memory'
 COST_ACCOUNTING = 'experience-memory'
 TICK_SECONDS = 300
@@ -41,49 +44,7 @@ LIBRARY_HITS = 6
 STAGE_HITS = 4
 OWN_SAVES = 3
 BACKFILL = timedelta(days=3)
-DEFAULTS = {'enabled': False, 'min_chars': 3000, 'floor_chars': 200, 'idle_minutes': 30,
-            'day_end': '23:30', 'day_end_idle_minutes': 10, 'daily_budget_cny': Decimal('1'),
-            'recent_days': 3, 'recent_chars': 1500}
 CONTEXT_HEADING = prompts.text('memory.experience.heading')
-
-
-def load_settings(raw):
-    """Validated [memory.experience] table; unknown keys are refused."""
-    settings = dict(DEFAULTS)
-    if raw is None:
-        return settings
-    if not isinstance(raw, dict) or set(raw) - set(DEFAULTS):
-        raise ValueError('memory.experience has unknown keys')
-    for key, value in raw.items():
-        if key == 'enabled':
-            if type(value) is not bool:
-                raise ValueError('memory.experience.enabled must be boolean')
-        elif key == 'day_end':
-            datetime.strptime(value, '%H:%M')
-        elif key == 'daily_budget_cny':
-            value = Decimal(str(value))
-            if not value.is_finite() or value < 0:
-                raise ValueError('memory.experience.daily_budget_cny must not be negative')
-        elif type(value) is not int or value < 0:
-            raise ValueError(f'memory.experience.{key} must be a whole number')
-        settings[key] = value
-    return settings
-
-
-def experience_cap(store, path, fallback):
-    full = store.root / path
-    try:
-        state = json.loads(full.read_text(encoding='utf-8'))
-        if not isinstance(state, dict):
-            return Decimal(0)
-        if type(state.get('enabled')) is bool and 'daily_budget_cny' not in state:
-            return fallback
-        cap = Decimal(str(state['daily_budget_cny']))
-        return cap if cap.is_finite() and 0 <= cap <= 1000 else Decimal(0)
-    except FileNotFoundError:
-        return fallback
-    except (OSError, ValueError, TypeError, KeyError, ArithmeticError):
-        return Decimal(0)
 
 
 class ExperienceMemory(ExperienceRecoveryMixin):
@@ -93,8 +54,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         self.path, self.switch_path, self.failures_path = f'{cfg.id}/{REVIEW_LEDGER}', f'{cfg.id}/experience-memory.json', f'{cfg.id}/{FAILURE_LEDGER}'
         self._retried, self._failure_context, self._lock = 0, None, threading.Lock()
         self._scheduler = PeriodicBackgroundTick(f'{cfg.id}-experience-memory', TICK_SECONDS, self.tick)
-        event_cfg = (cfg.memory or {}).get('events')
-        self.events = memory.event_memory(model) if isinstance(event_cfg, dict) and event_cfg.get('enabled') else None
+        self.events = memory.event_memory(model) if memory is not None else None
         self.sidecar = self.events.sidecar if self.events is not None else Sidecar(store, cfg.id, budget.clock)
         if getattr(self.budget, 'reconcile_unsettled', None):
             self.budget.reconcile_unsettled({COST_ACCOUNTING}, character=cfg.id)
@@ -518,45 +478,21 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             decisions.append(item)
         return decisions, review, dropped + len(review)
 
-    def _save_entry(self, entry, span, source=None, source_key='', index=0):
-        continues, args = entry.get('continues'), {'content': entry['text'], 'title': entry['title']}
-        if source_key and self.events is None:
-            for row in self._events():
-                if row.get('kind') == 'entry' and row.get('source_key') == source_key and row.get('entry_index', 0) == index:
-                    return row.get('memory_id')
-        if self.events is not None:
-            target_event = self.events.event_for_memory(continues) if continues else None
-            try:
-                saved = self.events.record(entry['text'], entry['title'], why='经历整理', event_id=target_event,
-                                           at=(source or {}).get('to'), source=source,
-                                           source_key=f'{source_key}:entry:{index}' if source_key else '', resume_batch=True)
-            except Exception as exc:
-                raise UserError('经历整理的事件没有保存成功；这批消息会重试，不推进游标。') from exc
-            if not saved or saved.get('pending'):
-                raise UserError('经历整理的事件还在等待恢复，没有推进游标。')
-            memory_id, duplicate = saved.get('memory_id'), saved.get('duplicate')
-            if not duplicate and continues and not target_event and memory_id:
-                try:
-                    self.sidecar.link(memory_id, continues)
-                except Exception as exc:
-                    logging.getLogger(__name__).warning('experience continuation link failed (%s)', type(exc).__name__)
-            if not (duplicate and any(r.get('kind') == 'entry' and r.get('stage_id') == saved['stage_id'] for r in self._events())):
-                self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id, 'stage_id': saved['stage_id'], 'time': self.budget.clock()})
-            return memory_id
-        if continues:
-            args['link_to'] = continues
-        try:
-            saved = self.memory.call('hold', args, via='experience')
-        except LocalWriteNotSent as exc:
-            if not continues or str(exc) != 'link target no longer available':
-                raise
-            args.pop('link_to')
-            continues = None
-            saved = self.memory.call('hold', args, via='experience')
-        memory_id = self.memory.created_id(saved)
-        self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id, 'title': entry['title'], 'covers': span,
-                                      'continues': continues, 'source_key': source_key, 'entry_index': index,
-                                      'source': source, 'time': self.budget.clock()})
+    def _save_entry(self, entry, source, source_key, index):
+        rows = self._events()
+        # A batch can cross an upgrade after a standalone entry was stored, but before the cursor advanced.
+        if source_key and (prior := next((r for r in rows if r.get('kind') == 'entry' and r.get('source_key') == source_key
+                                         and r.get('entry_index', 0) == index), None)):
+            return prior.get('memory_id')
+        saved = record_memory(self.memory, {'content': entry['text'], 'title': entry['title'],
+                                          'link_to': entry.get('continues')},
+                              events=self.events, via='experience', source=source,
+                              source_key=f'{source_key}:entry:{index}' if source_key else '')
+        if saved.get('pending'):
+            raise UserError('经历整理的事件还在等待恢复，没有推进游标。')
+        memory_id, stage_id = saved['memory_id'], saved['stage_id']
+        if not (saved.get('duplicate') and any(r.get('kind') == 'entry' and r.get('stage_id') == stage_id for r in rows)):
+            self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id, 'stage_id': stage_id, 'time': self.budget.clock()})
         return memory_id
 
     def _preserve_rejected_update(self, update, seen, source_key, reason):
@@ -571,8 +507,10 @@ class ExperienceMemory(ExperienceRecoveryMixin):
 
     def _save_update(self, update, seen=None, source_key='', source=None, *, recovery=False):
         memory_id = update['id']
+        reported = source_key and any(r.get('kind') == 'update' and r.get('source_key') == source_key
+                                      and r.get('memory_id') == memory_id for r in self._events())
         if source_key and self.events and self.events.revision_recorded(source_key):
-            if self._alive(memory_id) and not any(r.get('kind') == 'update' and r.get('source_key') == source_key and r.get('memory_id') == memory_id for r in self._events()):
+            if self._alive(memory_id) and not reported:
                 event = self.events.event_row_for_memory(memory_id)
                 self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'time': self.budget.clock(),
                                               'source_key': source_key, 'event_id': event['event_id'] if event else None})
@@ -587,9 +525,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             if not recovery:
                 self._preserve_rejected_update(update, seen, source_key, 'event closed')
             return 'closed'
-        if status == 'merged':
-            event = None
-        if source_key and event is None and any(r.get('kind') == 'update' and r.get('source_key') == source_key and r.get('memory_id') == memory_id for r in self._events()):
+        if reported:
             return 'covered' if recovery else True
         if recovery and (not isinstance(seen, str) or not seen.strip()):
             return 'no-version'
@@ -600,31 +536,24 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             return 'covered' if previous.strip() == update['text'].strip() else 'changed'
         if not previous or (seen is not None and previous.strip() != seen.strip()):
             return False
-        if event:
-            event_id = event['event_id']
-            res = self.events.revise(event_id, update['text'].strip(), self.memory.title_for(memory_id) or 'Event',
-                                     seen=previous, source=source, source_key=source_key, why='经历整理：按后来的变化重写')
-            if res != 'revised':
-                if res == 'closed' and not recovery:
-                    self._preserve_rejected_update(update, seen, source_key, 'event closed')
-                return res if res in ('locked', 'closed') else False
-            self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'time': self.budget.clock(),
-                                          'event_id': event_id, 'source_key': source_key})
-            return True
         text = update['text'].strip()
-        if text == previous.strip():
-            return True
         try:
-            self.memory.call('trace', {'bucket_id': memory_id, 'content': text, 'edit_reason': '经历整理：按后来的变化重写',
-                                       'expected_sha256': hashlib.sha256(previous.encode('utf-8')).hexdigest()}, via='experience-rewrite')
+            result, event_id, _ = revise_memory(self.memory, memory_id, text, previous, events=self.events,
+                                                via='experience-rewrite', reason='经历整理：按后来的变化重写',
+                                                source=source, source_key=source_key)
         except ProjectionLocked:
             return 'locked'
         except WriteConflict:
             return False
-        if (stored := self.memory.content_for(memory_id)) is None or stored.strip() != text:
-            raise UserError('经历整理的重写没有得到确认；原记忆的旧版本已存档。')
-        self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'time': self.budget.clock(), 'source': source,
-                                      **({'source_key': source_key} if source_key else {})})
+        if result == 'unchanged':
+            return True
+        if result != 'revised':
+            if result == 'closed' and not recovery:
+                self._preserve_rejected_update(update, seen, source_key, 'event closed')
+            return result if result in ('locked', 'closed') else False
+        self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'time': self.budget.clock(),
+                                      **({'event_id': event_id} if event_id else {'source': source}),
+                                      **({'source_key': source_key} if source_key or event_id else {})})
         return True
 
     def _digest(self, batch, reason, events):
@@ -681,7 +610,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             for item in sorted(decisions, key=lambda it: it['kind'] != 'update'):
                 evidence = self._chat_source(batch, item['messages'])
                 if item['kind'] == 'entry':
-                    written += self._save_entry(item, span, evidence, source_key, item['entry_index']) is not None
+                    written += self._save_entry(item, evidence, source_key, item['entry_index']) is not None
                     continue
                 mid, seen, update_key = item['id'], item['seen'], f'{source_key}:{item["id"]}'
                 result = self._save_update(item, seen, source_key=update_key, source=evidence)

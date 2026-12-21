@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 
 from test_brain_writer import seed_memory
 from test_native_memory import fixture_event_append
+from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain
 from veil.brain.event_memory import EventMemory
@@ -283,14 +284,11 @@ class TestVectorRetryGuards(BrainMemoryFixture):
 
     def test_retry_never_indexes_a_rewritten_body(self):
         def embedder(_body):
-            other = sqlite3.connect(str(self.db_path), timeout=30)
-            other.execute("UPDATE memories SET body='newer body', vector_state='pending' "
-                          "WHERE id='mem-vec-1'")
-            other.commit()
-            other.close()
+            with self.memory.brain_authority._writer(timeout=0) as other, brain_writer._write_tx(other):
+                other.execute("UPDATE memories SET body='newer body', vector_state='pending' WHERE id='mem-vec-1'")
             return [0.1] * 1024
 
-        brain_writer.retry_pending_vectors(self.connection, embedder)
+        self.memory.brain_authority._retry_pending(embedder)
         row = self.connection.execute(
             "SELECT body, vector_state FROM memories WHERE id='mem-vec-1'").fetchone()
         self.assertEqual(row['body'], 'newer body')
@@ -299,23 +297,19 @@ class TestVectorRetryGuards(BrainMemoryFixture):
 
     def test_index_retry_failure_does_not_fail_a_committed_bundle(self):
         authority = self.memory.brain_authority
-        real_connect = brain_writer.connect_write
-        calls = {'count': 0}
+        def embed(_):
+            with write_lock(self.memory.store, self.memory.cfg.id, timeout=0):
+                return [0.5] * 1024
 
-        def flaky_connect(path):
-            calls['count'] += 1
-            if calls['count'] > 1:
-                raise sqlite3.OperationalError('cannot open database')
-            return real_connect(path)
-
-        with patch.object(brain_writer, 'connect_write', flaky_connect):
+        connection = brain_writer.connect_write(self.db_path)
+        with patch.object(brain_writer, 'connect_write', side_effect=[connection, sqlite3.OperationalError('cannot open database')]):
             result = authority.commit_event_bundle(
                 event={'event_id': 'evt-retry-1', 'memory_id': 'mem-vec-1',
                        'story': 'a story', 'status': 'active', 'sources': []},
                 projection='a story',
                 title='Retry',
-                embedder=lambda _text: [0.5] * 1024,
-                operation_reason='retry failure test')
+                embedder=embed, operation_reason='retry failure test')
+        self.assertFalse(result['index_pending'], 'the embedder must run outside the role lock')
         self.assertEqual(result['memory_id'], 'mem-vec-1')
         row = self.connection.execute(
             "SELECT story FROM events WHERE event_id='evt-retry-1'").fetchone()

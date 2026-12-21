@@ -1,4 +1,7 @@
 """P2-A: authority adapter routes hold/trace to Brain and never calls Ombre."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from threading import Event
 from test_brain_writer import seed_memory
 import sqlite3
 import tempfile
@@ -25,6 +28,35 @@ class AuthorityTests(unittest.TestCase):
         self.cfg = SimpleNamespace(id='fake', memory={'brain': {'write_authority': True, 'shadow': False}})
         self.store = SimpleNamespace(root=self.root)
         self.authority = brain_authority.BrainAuthority(self.cfg, self.store)
+
+    def test_overlapping_replay_reuses_the_receipt_without_paying_for_a_second_vector(self):
+        entered, release, replay_started, duplicate = (Event() for _ in range(4))
+        sends, args = [], {'content': 'One receipt only.', 'title': 'Replay'}
+        peer = brain_authority.BrainAuthority(self.cfg, self.store)
+
+        def embed(text):
+            sends.append(text)
+            (entered if len(sends) == 1 else duplicate).set()
+            self.assertTrue(release.wait(5))
+            return [0.25]
+
+        def replay():
+            replay_started.set()
+            return peer.call('hold', args, embed, claim=('replay', 'same-fingerprint', None))
+
+        with ThreadPoolExecutor(2) as pool:
+            original = pool.submit(self.authority.call, 'hold', args, embed, claim=('original', 'same-fingerprint', None))
+            try:
+                self.assertTrue(entered.wait(5))
+                retry = pool.submit(replay)
+                self.assertTrue(replay_started.wait(5))
+                self.assertFalse(duplicate.wait(0.2))
+            finally:
+                release.set()
+            self.assertEqual(original.result(5), retry.result(5))
+        self.assertEqual(sends, [args['content']])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM memories').fetchone()[0], 1)
 
     def test_index_failure_is_reported_and_retried_on_next_write(self):
         """P2-A: a failed embedding is saved_index_pending, never reported as fully saved, and is

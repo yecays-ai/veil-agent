@@ -11,6 +11,7 @@ import unicodedata
 import uuid
 
 from veil.brain.event_story import is_retired
+from veil.brain.memory_agent import record_memory, revise_memory
 from veil.brain.memory_lookup import MemoryLookup, bound_memory_result, date_bound
 from veil.brain.memory_tool_protocol import (
     HOLD, MEMORY_CATALOG, MEMORY_HISTORY, MEMORY_READ, MEMORY_TIMELINE,
@@ -43,7 +44,7 @@ class NativeMemoryTools:
         self.search_results, self.description, self.autonomy_mode = {}, DESCRIPTION, False
         self.events = memory.event_memory(self.model)
         self.sidecar = self.events.sidecar if self.events is not None else Sidecar(memory.store, memory.cfg.id, memory.budget.clock)
-        if self.events is not None:
+        if self.events is not None and isinstance(settings := (memory.cfg.memory or {}).get('events'), dict) and settings.get('enabled', True):
             try:
                 self.events.dream_pass('startup')
             except Exception as exc:
@@ -409,12 +410,12 @@ class NativeMemoryTools:
     def _related(self, title, content, exclude=()):
         try:
             hits = self.memory.search(f'{title}\n{content}'[:1000], limit=3 + SEARCH_SPARE_HITS, rows=True)
-            visible = self.memory.context_visible([(h['id'], '') for h in hits])[:3]
+            visible = self.memory.context_visible([(h['id'], '') for h in hits if h['id'] not in exclude])[:3]
         except Exception:
             return []
         found = []
         for key, _ in visible:
-            if key in exclude or (body := self.memory.content_for(key)) is None or not self.memory.refresh_visibility(key):
+            if (body := self.memory.content_for(key)) is None or not self.memory.refresh_visibility(key):
                 continue
             self._cache_search_result(key, body)
             found.append((key, body))
@@ -466,40 +467,28 @@ class NativeMemoryTools:
                     return f'{PINNED_LIMIT} memories are already pinned. Unpin one with trace first, or save this one without pinned.', '被拒绝', summary
         if target_id is not None:
             return self._rewrite(args, summary)
-        interpretation = ' '.join(str(args.get('interpretation') or '').split())[:300]
-        if self.events is not None and link_to is not None and (event_id := self.events.event_for_memory(link_to)):
-            if not self._editable(link_to):
-                return 'link_to must be a memory you were shown and can still see; nothing was saved.', '被拒绝', summary
-            try:
-                saved = self.events.record(content.strip(), title.strip(), why=why, event_id=event_id, interpretation=interpretation)
-            except Exception:
-                return 'The experience could not be updated; nothing was saved.', '出错', summary
-            if saved.get('pending'):
-                return 'Stage journaled, awaiting recovery. Do not save again.', '出错', summary
-            return f'Added to experience {event_id}.{self._event_note(saved)}', '成功', summary
-        if self.events is not None and link_to is None:
-            try:
-                saved = self.events.record(content.strip(), title.strip(), why=why, importance=importance, pinned=pinned, interpretation=interpretation)
-            except Exception:
-                return 'The event save failed before anything was written; nothing was saved.', '出错', summary
-            if saved:
-                if saved.get('pending'):
-                    return 'The stage is saved but not yet committed; the program will finish it. Do not save it again.', '出错', summary
-                if saved.get('locked'):
-                    return identity_text('{user_name} locked this memory or it is archived, so its story was not rewritten; the stage is saved.', self.memory.cfg), '成功', summary
-                if not saved.get('changed'):
-                    return 'The stage is saved; the story projection will be retried later.', '出错', summary
-                head = 'Continued the same experience' if saved.get('updated') else 'New experience'
-                return f"{head}: 《{saved['title']}》 (event {saved['event_id']}). Later parts of the same thing update this one; use memory_timeline to read it from the start.{self._event_note(saved)}", '成功', f'故事：{summary}'
         if link_to is not None and (not isinstance(link_to, str) or not self._editable(link_to)):
             return 'link_to must be a memory you were shown: an automatic recall, a breath_search result or one the program offered. Search again and use its ID.', '被拒绝', summary
-        related = self._related(title.strip(), content.strip()) if link_to is None else []
-        hold_args = {k: v for k, v in dict(content=content.strip(), title=title.strip(), why_remembered=why.strip(),
-                                           meaning=interpretation, pinned=pinned, importance=importance, link_to=link_to).items() if v}
-        memory_id = self.memory.created_id(self.memory.call('hold', hold_args, via='hold'))
-        linked = f'，接着「{self.memory.title_for(link_to) or link_to}」' if (memory_id and link_to is not None and link_to != memory_id) else ''
-        related_hint = f" Related visible memories: {', '.join(k for k, _ in related)}; use target_id or link_to on a later save if they belong together." if related else ''
-        return f'Memory saved. memory_id: {memory_id}' + (f' It continues {link_to}.' if linked else '') + related_hint, '成功', f'新建：{summary}{linked}'
+        fields = {k: v for k, v in dict(content=content.strip(), title=title.strip(), why_remembered=why.strip(),
+                                        meaning=' '.join(str(args.get('interpretation') or '').split())[:300],
+                                        pinned=pinned, importance=importance, link_to=link_to).items() if v}
+        saved = record_memory(self.memory, fields, events=self.events, via='hold')
+        if event_id := saved.get('event_id'):
+            if saved.get('pending'):
+                return 'The stage is saved but not yet committed; the program will finish it. Do not save it again.', '出错', summary
+            if link_to:
+                return f'Added to experience {event_id}.{self._event_note(saved)}', '成功', summary
+            if saved.get('locked'):
+                return identity_text('{user_name} locked this memory or it is archived, so its story was not rewritten; the stage is saved.', self.memory.cfg), '成功', summary
+            if not saved.get('changed'):
+                return 'The stage is saved; the story projection will be retried later.', '出错', summary
+            head = 'Continued the same experience' if saved.get('updated') else 'New experience'
+            return f"{head}: 《{saved['title']}》 (event {event_id}). Later parts of the same thing update this one; use memory_timeline to read it from the start.{self._event_note(saved)}", '成功', f'故事：{summary}'
+        memory_id = saved['memory_id']
+        related = self._related(fields['title'], fields['content'], exclude=(memory_id,)) if link_to is None else []
+        linked = f'，接着「{self.memory.title_for(link_to) or link_to}」' if link_to and link_to != memory_id else ''
+        hint = f" Related visible memories: {', '.join(k for k, _ in related)}; use target_id or link_to on a later save if they belong together." if related else ''
+        return f'Memory saved. memory_id: {memory_id}' + (f' It continues {link_to}.' if linked else '') + hint, '成功', f'新建：{summary}{linked}'
 
     def _rewrite(self, args, summary):
         target_id, content, why, title = args.get('target_id'), args['content'].strip(), args.get('why_remembered', ''), args.get('title')
@@ -520,53 +509,38 @@ class NativeMemoryTools:
             return 'A memory selected for merging is archived or unavailable; no update was made.', '被拒绝', summary
         if refusal := self._locked_refusal([target_id, *source_ids]):
             return refusal, '被拒绝', summary
-        if self.events is not None and (event_id := self.events.event_for_memory(target_id)):
-            return self._rewrite_event(event_id, args, summary, previous, sources)
-        if content == previous.strip() and not source_ids and not (isinstance(title, str) and title.strip()) and self.memory.content_for(target_id) == previous:
-            return 'This is already exactly what the memory says; nothing was written.', '成功', f'已存在：{summary}'
-        trace_args = {
-            'bucket_id': target_id, 'content': content, 'edit_reason': 'hold(target_id) 重写', 'archive_raw': True,
-            '_seen_bodies': {target_id: previous, **sources},
-            **({'title': title.strip()[:TITLE_LIMIT]} if isinstance(title, str) and title.strip() else {}),
-            **({'why_remembered': why.strip()} if why.strip() else {}),
-        }
         try:
-            receipt = self.memory.call('trace', trace_args, via='rewrite')
+            reason, event_id, receipt = revise_memory(
+                self.memory, target_id, content, previous, events=self.events, via='rewrite',
+                reason='hold(target_id) 重写', title=title.strip()[:TITLE_LIMIT] if isinstance(title, str) else '',
+                why=why.strip(), sources=sources, archive_raw=True)
         except WriteConflict as exc:
             self.search_results.clear()
             return f"{'The target' if exc.args == (target_id,) else 'A source memory'} changed after search. Nothing was updated; search again before retrying.", '出错', summary
-        self.search_results[target_id] = content
-        for sid in source_ids:
-            self.search_results.pop(sid, None)
-        result = (identity_text('The memory was rewritten; its previous version was archived and {user_name} can restore it.', self.memory.cfg)
-                  if isinstance(receipt, EditedMemoryBody) else 'The requested changes were saved.')
-        if source_ids:
-            result += f' Archived as copies of it: {", ".join(source_ids)}.'
-        return result, '成功', f'重写：{summary}（{target_id}）' + (f'；归档 {len(source_ids)} 条重复' if source_ids else '')
-
-    def _rewrite_event(self, event_id, args, summary, seen, sources):
-        target_id, title, content = args['target_id'], args.get('title'), args['content']
-        for source_id in sources:
-            src_ev = self.events.event_row_for_memory(source_id)
-            if src_ev and src_ev['event_id'] != event_id and (is_retired(src_ev) or self.events._lan_edited(src_ev)):
-                return identity_text('A memory selected for merging is closed, merged, or edited by {user_name}; nothing was updated.', self.memory.cfg), '被拒绝', summary
-        reason = self.events.revise(event_id, content.strip(), title.strip() if isinstance(title, str) else '',
-                                    seen=seen, why='hold(target_id)', merge_sources=sources or None)
+        if reason == 'unchanged':
+            return 'This is already exactly what the memory says; nothing was written.', '成功', f'已存在：{summary}'
         if reason != 'revised':
             if reason == 'conflict':
-                self.search_results = {}
+                self.search_results.clear()
             msgs = {
                 'closed': 'This experience is closed or merged; nothing was rewritten.',
                 'empty': 'content must not be empty; nothing was rewritten.',
                 'write_failed': 'Saving this revision failed; nothing was rewritten.',
                 'conflict': 'The target changed after search, so it was not updated. Run breath_search again before retrying.',
+                'merge_blocked': 'A memory selected for merging is closed, merged, or edited by {user_name}; nothing was updated.',
             }
-            return msgs.get(reason, identity_text('This experience was changed by {user_name} or is locked; nothing was rewritten.', self.memory.cfg)), '被拒绝', summary
-        for sid in sources:
+            return identity_text(msgs.get(reason, 'This experience was changed by {user_name} or is locked; nothing was rewritten.'), self.memory.cfg), '被拒绝', summary
+        for sid in source_ids:
             self.search_results.pop(sid, None)
         if (refreshed := self.memory.content_for(target_id)) is not None:
             self.search_results[target_id] = refreshed
-        return f'Experience story rewritten (event {event_id}).' + (f' Archived duplicates: {", ".join(sources)}.' if sources else ''), '成功', summary
+        if event_id:
+            return f'Experience story rewritten (event {event_id}).' + (f' Archived duplicates: {", ".join(sources)}.' if sources else ''), '成功', summary
+        result = (identity_text('The memory was rewritten; its previous version was archived and {user_name} can restore it.', self.memory.cfg)
+                  if isinstance(receipt, EditedMemoryBody) else 'The requested changes were saved.')
+        if source_ids:
+            result += f' Archived as copies of it: {", ".join(source_ids)}.'
+        return result, '成功', f'重写：{summary}（{target_id}）' + (f'；归档 {len(source_ids)} 条重复' if source_ids else '')
 
     def _search(self, args):
         query = args.get('query')

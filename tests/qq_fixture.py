@@ -184,7 +184,7 @@ class QQFixture(unittest.TestCase):
         role = self.store.root / 'test'
         role.mkdir(exist_ok=True)
         if self.use_brain:
-            from veil.brain.storage.brain_authority import prepare
+            from veil.brain.storage.brain_authority import prepare_brain_database as prepare
 
             prepare(self.store, cfg.id)
         self.endpoint = QQEndpoint()

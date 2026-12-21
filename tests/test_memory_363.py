@@ -72,6 +72,38 @@ class NewSaveTests(Fixture):
         self.assertNotIn('Not saved yet', result)
         self.assertNotIn('先看相关记忆', summary)
 
+    def test_same_body_hold_updates_the_reason_and_keeps_a_version_without_embedding(self):
+        text = 'The blue lamp belongs upstairs.'
+        reply, status, _ = self.hold(title='Blue lamp', content=text, why_remembered='original reason')
+        self.assertEqual(status, '成功', reply)
+        key = reply.split('memory_id: ')[1].split()[0]
+        self.assertIn(key, self.tools.invoke('breath_search', {'query': 'blue lamp'}, None)[0])
+        embed = Mock(side_effect=AssertionError('metadata does not need re-embedding'))
+        self.memory.embedder = lambda: embed
+        reply, status, _ = self.hold(target_id=key, content=text, why_remembered='corrected reason')
+        self.assertEqual(status, '成功', reply)
+        self.assertNotIn('nothing was written', reply)
+        card = self.memory._brain_read(lambda r: r.memory(key))
+        self.assertEqual(card['why_remembered'], 'corrected reason')
+        self.assertEqual(card['body'], text)
+        version, = self.memory._brain_read(lambda r: r.versions(key))
+        self.assertEqual(version['fields'], ['why_remembered'])
+        self.assertIn(text, version['old_content'])
+        self.assertIn('why_remembered: original reason', version['old_content'])
+        embed.assert_not_called()
+
+    def test_inflight_rewrite_cannot_overwrite_a_title_only_panel_edit(self):
+        from veil.brain.storage.brain_writer import WriteConflict
+        key = self.saved('Draft', 'First draft.')
+        def embed(_):
+            with self.memory.brain_authority._writer(timeout=0):
+                pass
+            self.assertTrue(self.native.panel_edit(key, {'title': 'Lan corrected this'})[0])
+            return [0.25]
+        with self.assertRaises(WriteConflict):
+            self.memory.brain_authority.call('trace', {'bucket_id': key, 'content': 'Stale edit', 'title': 'Old title'}, embed)
+        self.assertEqual((self.memory.title_for(key), self.memory.content_for(key)), ('Lan corrected this', 'First draft.'))
+
     def test_long_memory_saves_and_restores_exact_body(self):
         text = ('fog tide, again and again. ' * 120).strip()
         key = self.saved('Long', text)

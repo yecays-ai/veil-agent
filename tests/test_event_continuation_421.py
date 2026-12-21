@@ -845,7 +845,7 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(feature._events(), [])
         feature._save_entry({'title': 'Ocean', 'text': 'I remember swimming.',
                              'continues': 'unrelated-memory'},
-                            [first, last], swim, 'recovery-check')
+                            swim, 'recovery-check', 0)
         stage, = feature.events.stages(saved['event_id'])
         entry = feature._events()[-1]
         self.assertEqual(entry['memory_id'], saved['memory_id'])

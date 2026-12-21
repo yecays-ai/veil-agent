@@ -12,6 +12,7 @@ from unittest.mock import Mock
 from unittest import mock
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 from tests.timeline_support import without_time
 from veil.core.agent_types import BudgetExceeded, UserError
@@ -107,7 +108,8 @@ class Fixture(unittest.TestCase):
         initialize(self.store.root / 'fake' / 'brain.db')
         self.ombre = FakeOmbre()
         self.ombre.db = self.store.root / 'fake' / 'brain.db'
-        self.ombre.event_memory = lambda model: self._event_stub(model)
+        self.stages, self.links = {}, []
+        self.ombre.event_memory = self._event_stub
 
         self.ombre.version_counts = {}
         self.requests, self.replies, self.kwargs = [], [], []
@@ -129,6 +131,21 @@ class Fixture(unittest.TestCase):
         self.ombre.store, self.ombre.cfg = self.store, self.cfg
         self.ombre.brain_authority = Mock()  # this story-budget fixture never opens or writes SQLite
         sidecar = Sidecar(self.store, self.cfg.id, self.budget.clock)
+        if not (self.cfg.memory or {}).get('events'):
+            def record(text, title, *, source_key, related_memory_id=None, **_):
+                if source_key and source_key in self.stages:
+                    return {**self.stages[source_key], 'duplicate': True}
+                mid = self.ombre.created_id(self.ombre.call('hold', {'content': text, 'title': title}))
+                receipt = {'memory_id': mid, 'stage_id': 'stage-' + mid}
+                if related_memory_id:
+                    self.links.append((mid, related_memory_id))
+                if source_key:
+                    self.stages[source_key] = receipt
+                return receipt
+
+            return SimpleNamespace(sidecar=sidecar, record=record, event_for_memory=lambda _: None,
+                                   event_row_for_memory=lambda _: None, revision_recorded=lambda _: False,
+                                   dream_pass=lambda _: 0)
         return EventMemory(self.ombre, model=model, sidecar=sidecar, budget=self.budget,
                            cost_category='experience_memory',
                            daily_cap=lambda: experience_cap(self.store, 'fake/experience-memory.json', None))
@@ -433,7 +450,7 @@ class WritingTests(Fixture):
         self.assertEqual(self.ombre.items['long']['content'], '账' * 70000 + '结尾')   # not rewritten
         new = self.ombre.items['m3']                                         # the continuation was saved
         self.assertEqual(new['title'], '后来')
-        self.assertEqual(self.ombre.calls[-1][1]['link_to'], 'long')
+        self.assertEqual(self.links[-1], ('m3', 'long'))
 
     def test_a_long_later_stage_is_saved_whole_and_stays_linked(self):
         # Ticket 421: no 600-character cap; a real development is kept whole, not cut into a fragment.
@@ -444,7 +461,7 @@ class WritingTests(Fixture):
         self.tidy('written', [{'title': '被绊了', 'text': long_text, 'continues': 'old'}])
         self.assertEqual(len(self.requests), 1)                    # no shortening round at all
         self.assertEqual(self.ombre.items['m2']['content'], long_text)
-        self.assertEqual(self.ombre.calls[-1][1]['link_to'], 'old')
+        self.assertEqual(self.links[-1], ('m2', 'old'))
 
     def test_a_memory_saved_before_the_sidecar_noted_saves_is_found_by_its_creation_time(self):
         self.ombre.items['early'] = {'title': 'drawers', 'content': '11月15日上午我把工具放进了新抽屉。'}
@@ -749,6 +766,121 @@ class RealMemoryTests(test_native_memory.Fixture):
         self.assertEqual(receipt['source']['message_ids'], ['20-a0'])
         self.assertIn('后来觉得还不错', feature.context()['content'])
 
+
+    def test_upgrade_keeps_a_committed_standalone_entry_and_reuses_the_event_stage_after_a_crash(self):
+        self.cfg.memory['experience'] = {}
+        feature = ExperienceMemory(self.cfg, self.store, Budget(self.store), Mock(),
+                                   'fake/chat.jsonl', self.memory, load_settings({'enabled': True}))
+        original = self.memory.content_for('mem001')
+        old = 'chat:older-message'
+        self.store.append(feature.path, {'kind': 'entry', 'source_key': old, 'entry_index': 0,
+                                         'memory_id': 'mem001'})
+        entry = {'title': 'Lamp', 'text': 'I left the lamp upstairs.', 'continues': 'mem001'}
+        self.assertEqual(feature._save_entry(entry, None, old, 0), 'mem001')
+        self.assertFalse(feature.events.stages())
+        with mock.patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError('interrupted')):
+            with self.assertRaisesRegex(UserError, '还在等待恢复'):
+                feature._save_entry(entry, None, 'chat:new-message', 0)
+        self.assertEqual(feature.events.retry_pending(), 1)
+        mid = feature._save_entry(entry, None, 'chat:new-message', 0)
+        self.assertEqual(feature._save_entry({**entry, 'text': 'Another extraction phrasing.'}, None,
+                                             'chat:new-message', 0), mid)
+        self.assertNotEqual(mid, 'mem001')
+        self.assertEqual(feature.sidecar.get(mid)['links'], ['mem001'])
+        self.assertEqual(len(feature.events.stages()), 1)
+        self.assertEqual(self.memory.content_for('mem001'), original)
+        from veil.server.http_routes import ApiRoutes
+        routes = ApiRoutes()
+        routes.hub = SimpleNamespace(memory_tools=SimpleNamespace(events=feature.events, memory=self.memory))
+        event_id = feature.events.event_for_memory(mid)
+        for deleted in (False, True):
+            if deleted:
+                self.assertTrue(self.native.panel_delete('mem001')[0])
+                self.assertEqual(feature.sidecar.get(mid)['links'], [])
+            reply = routes._get_memory(SimpleNamespace(path='/api/memory/event'), {'id': [event_id]})
+            self.assertEqual(reply.status_code, 200)
+            self.assertNotIn('related_memory_id', json.loads(reply.body)['stages'][0])
+
+    def test_pending_event_survives_hard_deletion_of_its_related_note_without_a_dangling_link(self):
+        self.cfg.memory['experience'] = {}
+        feature = ExperienceMemory(self.cfg, self.store, Budget(self.store), Mock(),
+                                   'fake/chat.jsonl', self.memory, load_settings({'enabled': True}))
+        entry = {'title': 'Lamp', 'text': 'I took the lamp upstairs.', 'continues': 'mem001'}
+        with mock.patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError('interrupted')):
+            with self.assertRaisesRegex(UserError, '还在等待恢复'):
+                feature._save_entry(entry, None, 'chat:first', 0)
+        pending = feature.events.story.read_events('event-stages', stage_scope='runnable')
+        self.assertTrue(pending)
+        self.assertEqual(pending[0]['related_memory_id'], 'mem001')
+        self.assertTrue(self.native.panel_delete('mem001')[0])
+        self.assertNotIn('related_memory_id', feature.events.story.read_events('event-stages', stage_scope='runnable')[0])
+        with mock.patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError('interrupted')):
+            with self.assertRaises(UserError):
+                feature._save_entry({**entry, 'text': 'A different lamp.'}, None, 'chat:late', 0)
+        pending = feature.events.story.read_events('event-stages', stage_scope='runnable')
+        self.assertEqual(len(pending), 2)
+        self.assertTrue(all('related_memory_id' not in row for row in pending))
+        self.assertEqual(feature.events.retry_pending(), 2)
+        mid = feature._save_entry(entry, None, 'chat:first', 0)
+        self.assertEqual(self.memory.content_for(mid), entry['text'])
+        self.assertTrue(self.memory.deleted_for('mem001'))
+        self.assertNotIn('mem001', feature.sidecar.get(mid).get('links', ()))
+
+    def test_experience_settings_do_not_turn_plain_foreground_hold_into_an_event_or_recover_on_startup(self):
+        from veil.brain.memory_native import NativeMemoryTools
+
+        self.cfg.memory['experience'] = {'enabled': False}
+        events = self.memory.event_memory()
+        with mock.patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError('interrupted')):
+            self.assertTrue(events.record('I walked home in the rain.', 'Walk')['pending'])
+        for settings in (None, {'enabled': False}):
+            with self.subTest(settings=settings), mock.patch.object(events.recovery, 'retry_pending', wraps=events.recovery.retry_pending) as recover:
+                if settings is not None:
+                    self.cfg.memory['events'] = settings
+                tools = NativeMemoryTools(self.memory, model=Mock(side_effect=AssertionError('no model configured')))
+                recover.assert_not_called()
+        del self.cfg.memory['events']
+        reply, status, _ = tools.invoke('hold', {'title': 'Lamp', 'content': 'I bought a reading lamp.'})
+        self.assertEqual(status, '成功', reply)
+        self.assertIn('memory_id: ', reply)
+        self.assertFalse(events.event_for_memory(reply.split('memory_id: ')[1].split()[0]))
+        self.assertEqual(events.retry_pending(), 1)
+        event_id = next(iter(events.events()))
+        projection = events.detail(event_id)['memory_id']
+        self.memory.mark_surfaced((projection,))
+        for settings in (None, {'enabled': False}):
+            with self.subTest(link_settings=settings):
+                if settings is not None:
+                    self.cfg.memory['events'] = settings
+                text = 'The sky cleared just before our door.'
+                reply, status, _ = tools.invoke('hold', {'title': 'Walk', 'content': text, 'link_to': projection})
+                self.assertEqual(status, '成功', reply)
+                mid = reply.split('memory_id: ')[1].split()[0]
+                self.assertEqual(self.memory.content_for(mid), text)
+                self.assertEqual(tools.sidecar.get(mid)['links'], [projection])
+                self.assertEqual(len(events.detail(event_id)['stages']), 1)
+
+    def test_retired_event_switch_still_uses_timeline_without_calling_event_models(self):
+        from veil.brain.memory_native import NativeMemoryTools
+        model = Mock(side_effect=AssertionError('the legacy switch did not allow model calls'))
+        self.cfg.memory['events'] = {'enabled': False}
+        tools = NativeMemoryTools(self.memory, model=model)
+        result, status, _ = tools.invoke('hold', {'title': 'Lamp', 'content': 'I left the lamp upstairs.'})
+        self.assertEqual(status, '成功', result)
+        event = next(iter(tools.events.events()))
+        result, status, _ = tools.invoke('memory_timeline', {'event_id': event})
+        self.assertEqual(status, '成功', result)
+        self.assertIn('the lamp upstairs', result)
+        self.assertIsNone(tools.events.model)
+        lookup, status, _ = tools.invoke('breath_search', {'query': 'old memory body'})
+        self.assertEqual(status, '成功', lookup)
+        self.assertIn('mem001', lookup)
+        result, status, _ = tools.invoke('hold', {'title': 'Old note continued', 'content': 'A separate note.',
+                                                  'link_to': 'mem001'})
+        self.assertEqual(status, '成功', result)
+        self.assertIn('It continues mem001.', result)
+        self.assertEqual(len(tools.events.stages()), 1)
+        model.assert_not_called()
 
     def test_committed_event_update_is_replayed_from_sqlite_after_receipt_write_fails(self):
         from veil.brain.event_memory import EventMemory

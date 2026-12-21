@@ -246,7 +246,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
 
         send = self.embedding_sender()
         self.budget.daily = Decimal('0.00001')
-        events = EventMemory(self.memory, settings={'enabled': True})
+        events = EventMemory(self.memory, model=None)
         first = events.record('The teal whale print.', 'Whale', at='2026-10-01')
         self.assertTrue(first['index_pending'])
         self.assertEqual(send.call_count, 0)
@@ -261,10 +261,10 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         result = events.apply_dream_revision(mem, {'story': 'Rain made the ride home feel quiet.', 'reason': 'tidy'})
         self.assertEqual(result, 'revised')
         self.assertEqual([c.args[0] for c in send.call_args_list], [
-            'Cycling\nBiked home in the rain.', 'Biked home in the rain.',  # grouping query, current projection
+            'Biked home in the rain.',  # no grouping model: keyword candidates incur no embedding charge
             'The teal whale print.', 'Rain made the ride home feel quiet.'])  # backlog, Dream projection
-        self.assertEqual([settled['usage_tokens'] for _, settled in self.settle_log(4)], [17] * 4)
-        self.assertEqual(self.budget.totals(), (Decimal('0.000068'), Decimal('0.000068'), 0))
+        self.assertEqual([settled['usage_tokens'] for _, settled in self.settle_log(3)], [17] * 3)
+        self.assertEqual(self.budget.totals(), (Decimal('0.000051'), Decimal('0.000051'), 0))
 
     def test_embedding_uncertainty_keeps_exact_reservation_identity_and_no_replay(self):
         for i, (error, accounting, charged) in enumerate((
