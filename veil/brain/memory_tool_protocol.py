@@ -113,7 +113,7 @@ MEMORY_TIMELINE = SimpleNamespace(name='memory_timeline', description=(
             'limit': {'type': 'integer', 'minimum': 1, 'maximum': 60}}})
 MEMORY_READ = SimpleNamespace(name='memory_read', description=(
     'Read a visible memory and its metadata by memory_id from memory_catalog. For more, pass '
-    'next_offset (Unicode characters) and version. Stop at null; restart if version changes. '
+    'next_offset as offset (Unicode characters), and version. Stop at null; restart if version changes. '
     'Read-only; no model or embeddings.'), inputSchema={
         'type': 'object', 'required': ['memory_id'], 'additionalProperties': False,
         'properties': {'memory_id': {'type': 'string'}, 'offset': {'type': 'integer', 'minimum': 0}, 'version': {'type': 'string'}}})

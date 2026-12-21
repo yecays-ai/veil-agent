@@ -542,6 +542,8 @@ class Chat:
                 self._active_capability_schemas = None
                 self.turn.captures = {}
                 vars(self.model_router.turn).clear()
+                if self.turn.requested_reply and self.turn.delivered:
+                    chat_delivery.pending_reply_later_context(self, cancel=True)
                 if self.memory is not None:
                     for name in ('confirm_delivery' if self.turn.delivered else 'rollback_recall', 'save_recall_debug'):
                         if callback := getattr(self.memory, name, None):
@@ -552,9 +554,10 @@ class Chat:
               reply_later_batch=None, user_events=None, memory_query=None,
               transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
-              reply_route=None, reply_origin=None):
-        dropped = self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
+              reply_route=None, reply_origin=None, requested_reply=False):
+        dropped = self._begin_send(autonomy, force_reply or requested_reply, reply_later_batch, user_events, regeneration_parent_message_id,
                          reaction_notice=reaction_notice)
+        self.turn.requested_reply = requested_reply
         route = [None]
         if not autonomy and not regeneration_parent_message_id:
             if user_events:
@@ -616,7 +619,9 @@ class Chat:
             if life_note:
                 changing += '\n' + life_note
             sources = ((identity_text('{user_name}的设置通知', self.cfg), self.user_notices.chat_context),)
-            for label, reader in (*sources, ('待审批记录', self.pending_approvals.context)):
+            if not system_event:
+                sources += (('待审批记录', self.pending_approvals.context),)
+            for label, reader in sources:
                 try:
                     block = reader()
                 except UserError as exc:

@@ -298,6 +298,31 @@ class FreeReplyTests(unittest.TestCase):
             'id': row_id, 'batch_id': 'batch-1', 'due': '2020-01-01T00:00:00+08:00',
             'note': 'think again', 'state': state}], 'wake_log': []})
 
+    def test_request_reply_consumes_deferred_work_only_after_delivery(self):
+        self.seed_due_reply_later()
+        pending = lambda: json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))['pending'][0]
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=Mock())
+        self.addCleanup(chat.mcp_services.close)
+
+        def generate(*_args, **_kwargs):
+            def stop():
+                chat.user_stop.set()
+                return False
+            chat.wait_for_composer = stop
+            return _text_message('Not delivered'), 10, 2, 0
+
+        chat.model.side_effect = generate
+        chat_delivery.request_reply(chat, {}, Mock())
+        self.assertFalse(chat.turn.delivered)
+        self.assertEqual(pending()['state'], 'pending')
+        chat.user_stop.clear()
+        chat.wait_for_composer = None
+        chat.model.side_effect = None
+        chat.model.return_value = _text_message('Delivered'), 10, 2, 0
+        chat_delivery.request_reply(chat, {}, Mock())
+        self.assertTrue(chat.turn.delivered)
+        self.assertEqual(pending()['state'], 'cancelled_by_request_reply')
+
     def test_reply_later_cap_does_not_starve_a_paused_turn(self):
         router = Mock()
         router.claim_due_paused_task.return_value = {'id': 'paused'}
@@ -447,6 +472,27 @@ class LanWroteMeanwhileTests(unittest.TestCase):
 
     def assistant_rows(self):
         return [row['content'] for row in self.store.read('test/chat.jsonl') if row.get('role') == 'assistant']
+
+    def test_request_reply_steer_does_not_consume_deferred_work_until_delivery(self):
+        FreeReplyTests.seed_due_reply_later(self)
+        chat, prompts = self.chat_with([_text_message('Interrupted'), _text_message('Interrupted again')], ['request'])
+        self.addCleanup(chat.mcp_services.close)
+        claim = chat.claim_steer
+        chat.claim_steer = lambda: SimpleNamespace(action='request_reply') if claim() else None
+
+        def stop():
+            if len(prompts) == 2:
+                chat.user_stop.set()
+                return False
+            return True
+
+        chat.wait_for_composer = stop
+        with self.assertRaises(RequestFailed):
+            chat.send('Check on this')
+        self.assertEqual(len(prompts), 2)
+        self.assertIn('Request Reply', str(prompts[1]))
+        raw = (self.store.root / 'test/reply-later.json').read_text(encoding='utf-8')
+        self.assertEqual(json.loads(raw)['pending'][0]['state'], 'pending')
 
     def test_done_does_not_end_the_turn_over_her_newer_message(self):
         chat, prompts = self.chat_with([

@@ -156,10 +156,10 @@ class ToolTurn:
     def take_steer(self, steered):
         chat = self.chat
         if getattr(steered, 'action', None) == 'request_reply':
-            chat.turn.force_reply = True
+            chat.turn.force_reply = chat.turn.requested_reply = True
             text = '\n\n'.join(filter(None, (
                 identity_text('{user_name} pressed Request Reply: she wants an actual reply now. reply_later is unavailable.', chat.cfg),
-                chat_delivery.pending_reply_later_context(chat, cancel=True))))
+                chat_delivery.pending_reply_later_context(chat))))
             self.loop_messages.append({'role': 'system', 'content': text})
         else:
             if self.autonomy:

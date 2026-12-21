@@ -31,6 +31,7 @@ class TurnState:
     """Per-turn temporary state and delivery outcome; created fresh on every send()."""
     autonomy: bool = False
     force_reply: bool = False
+    requested_reply: bool = False
     reply_later_batch: Any = None
     regeneration_parent_message_id: Any = None
     regeneration_replaced_ids: Any = frozenset()
@@ -1013,14 +1014,14 @@ def request_reply(chat, queued, output):
     if 'last_reply' in queued and latest_reply_message_id(chat) != queued['last_reply']:
         return
     try:
-        pending_later, deferred = _pending_reply_later(chat, cancel=True)
+        pending_later, deferred = _pending_reply_later(chat)
         current_req = next((r.get('request_id') for r in reversed(chat.history_events) if r.get('role') == 'user' and not r.get('recalled')), None)
         failed = _failed_chat_batch(chat, current_req)
         cp = chat.investigation.read()
         resume = bool(current_req and cp and cp.get('request_id') == current_req and cp.get('status') in ('active', 'interrupted'))
         reply = chat.send(
             identity_text('{user_name} pressed Request Reply.', chat.cfg),
-            persist_user=False, force_reply=True,
+            persist_user=False, requested_reply=True,
             reply_route=deferred.get('reply_route', [deferred.get('reply_source')]) if deferred else chat.reply_route_for_request(current_req),
             reply_origin=deferred.get('reply_origin') if deferred else current_req,
             retry_of_request_id=failed.get('request_id') if failed else current_req if resume else None,

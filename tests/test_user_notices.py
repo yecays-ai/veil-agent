@@ -458,6 +458,38 @@ class UserNoticeTests(NoticeFixture):
         self.assertEqual([(item['alarm_id'], item['state']) for item in alarms], [('alarm-1', 'pending')])
         self.assertEqual(len(self.chat.user_notices.pending()), 0)
 
+    def test_stop_at_notice_delivery_leaves_notice_and_approval_for_next_chat(self):
+        approvals = self.chat.pending_approvals
+        approval = approvals.decide(approvals.add('Use the fictional tool.')['id'], 'denied')
+        self.add_notice()
+
+        def generate(*_args, **_kwargs):
+            def stop():
+                self.chat.user_stop.set()
+                return False
+            self.chat.wait_for_composer = stop
+            return 'Not delivered', 100, 30, 0
+
+        self.model.side_effect = generate
+        self.wake_once()
+        pending = self.chat.user_notices.pending()
+        self.assertEqual(len(pending), 1)
+        self.assertTrue(pending[0]['wake_attempted'])
+        self.assertFalse(self.chat.turn.delivered)
+
+        self.chat.user_stop.clear()
+        self.chat.wait_for_composer = None
+        user_notices.deliver(self.chat, approval, Mock())
+        self.assertFalse(read_items(approvals.path)['items'][0].get('told_at'))
+        self.assertFalse(self.chat.turn.delivered)
+
+        self.chat.user_stop.clear()
+        self.chat.wait_for_composer = None
+        self.model.side_effect = None
+        self.chat.send('Now continue.')
+        self.assertTrue(read_items(approvals.path)['items'][0].get('told_at'))
+        self.assertEqual(self.chat.user_notices.pending(), [])
+
     def test_unsent_wake_request_keeps_the_notice_for_chat(self):
         self.budget.daily = Decimal('0.000001')
         self.add_notice()
