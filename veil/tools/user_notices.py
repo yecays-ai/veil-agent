@@ -1,6 +1,6 @@
 """Single-delivery notices for settings and background work."""
 import json
-from veil.tools.tool_access import execution_task, host_work_scope
+from veil.tools.host_turn import execution_task, host_work_scope
 from veil.chat import delivery
 from veil.core.agent_types import ChatOutput, LifeNotice, RequestFailed, TooLong
 import threading

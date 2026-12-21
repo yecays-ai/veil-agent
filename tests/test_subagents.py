@@ -24,7 +24,7 @@ from veil.server.settings_notices import stop_turn
 from veil.server.web_agent import Hub
 from veil.system.ledger_recovery import Store
 from veil.tools.subagents import Subagents, _build_subagent_tools
-from veil.tools.tool_access import execution_task
+from veil.tools.host_turn import execution_task
 from veil.tools.tools_agent import FilesystemTools
 from veil.tools.user_notices import UserNotices, deliver
 

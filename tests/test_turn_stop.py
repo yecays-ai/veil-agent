@@ -168,7 +168,7 @@ class TurnStopTests(unittest.TestCase):
         from veil.server.web_agent import Hub
         from veil.tools.host_execution import invoke_run_command
         from veil.tools.host_jobs import HostJobs
-        from veil.tools.tool_access import execution_task
+        from veil.tools.host_turn import execution_task
         from veil.tools.user_notices import UserNotices
 
         hub = Hub('Test', ActivityState(self.store.root / 'test' / 'resident-state.json'),

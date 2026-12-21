@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from tests.timeline_support import without_time
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.chat.chat_search import search_tool_history
-from veil.tools.tool_facts import recent_tool_facts_context, tool_activity_metadata
+from veil.tools.tool_activity import recent_tool_facts_context, tool_activity_metadata
 from veil.chat.attachment_utils import CapturePayload, CaptureToolResult
 from veil.chat.stickers import StickerLibrary
 from veil.core.veil_agent import (
@@ -229,7 +229,7 @@ max_result_bytes = 500
             (self.message([self.tool_call(tool, json.dumps({
                 'thread_id': 42, 'url': 'https://example.invalid/PRIVATE_URL_PATH?token=private#secret',
                 'query': 'PRIVATE_SEARCH, id=991122',
-                'body': private, 'token': 'sk-1234567890abcdef',
+                'body': private, 'token': 'fake-credential',
             }), 'read-ok'), self.tool_call(tool, '{"thread_id":99}', 'read-failed')]), 100, 20, 0),
             (self.message(content='Finished this activity.'), 100, 20, 0),
         ])
@@ -243,7 +243,7 @@ max_result_bytes = 500
         chat.mcp_services.needs_checkpoint.return_value = False
         chat.mcp_services.invoke.side_effect = [
             (json.dumps({'data': {'thread_id': 42, 'id': 88, 'floor': 7, 'body': private, 'title': 'PRIVATE_RESULT_TITLE',
-                                 'token': 'sk-1234567890abcdef'}}), '成功', tool),
+                                 'token': 'fake-credential'}}), '成功', tool),
             ('Failed to read thread 99.', '出错', tool),
         ]
         activity = ActivityState(self.store.root / 'test' / 'resident-state.json')
@@ -258,7 +258,7 @@ max_result_bytes = 500
         self.assertEqual(succeeded['result_id'], 'id=88, thread_id=42, floor=7')
         self.assertEqual(failed['state'], '出错')
         self.assertNotIn('result_id', failed)
-        for forbidden in (private, 'sk-1234567890abcdef', '?token=', '#secret'):
+        for forbidden in (private, 'fake-credential', '?token=', '#secret'):
             self.assertNotIn(forbidden, json.dumps(row['tools']))
 
         dream = Mock(return_value=('{"cognition_updates":[]}', 100, 20, 0, 'stop'))
@@ -274,7 +274,7 @@ max_result_bytes = 500
         self.assertEqual(tools[0]['tool'], tool)
         self.assertEqual(tools[0]['tool_target'], succeeded['tool_target'])
         self.assertEqual(tools[0]['result_id'], succeeded['result_id'])
-        for forbidden in (private, 'sk-1234567890abcdef', '?token=', '#secret', 'thread_id=99',
+        for forbidden in (private, 'fake-credential', '?token=', '#secret', 'thread_id=99',
                           'PRIVATE_SEARCH', '991122', 'PRIVATE_RESULT_TITLE', 'PRIVATE_URL_PATH'):
             self.assertNotIn(forbidden, json.dumps(payload))
 
@@ -283,13 +283,13 @@ max_result_bytes = 500
         meta = tool_activity_metadata(
             'mcp__galatea_garden__create_reply',
             'mcp__galatea_garden__create_reply',
-            {'thread_id': 42, 'body': 'SECRET_LONG_BODY', 'token': 'sk-1234567890abcdef'},
+            {'thread_id': 42, 'body': 'SECRET_LONG_BODY', 'token': 'fake-credential'},
             json.dumps({'id': 88, 'thread_id': 42, 'floor': 7}),
             '成功',
         )
         self.assertIn('thread_id=42', meta['tool_target'])
         self.assertNotIn('SECRET_LONG_BODY', meta['tool_target'])
-        self.assertNotIn('sk-1234567890', json.dumps(meta))
+        self.assertNotIn('fake-credential', json.dumps(meta))
         self.assertIn('floor=7', meta['result_id'])
 
         from datetime import datetime

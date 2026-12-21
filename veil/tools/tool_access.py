@@ -1,99 +1,13 @@
 """One table for what each tool does to Lan's things.
 
 Flags: r = read-only inside a long task, w = side effects inside a long task,
-d = read-only subagent mode may use it, f = full subagent (including non-host workspace use), p = replay read-only (re-reading does not prove a prior write succeeded).
+d = read-only subagent mode may use it, f = full subagent (including non-host workspace use), p = replay read-only (re-reading does not prove a prior write succeeded),
+o = polling: confirmed repeats are safe in a fresh wake after an interruption.
 This module owns registration policy and model-facing availability. Implementations enforce their operation-specific scope.
 """
-from contextlib import contextmanager
-from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from collections.abc import Callable, Iterable
 from typing import Protocol
-import json
-import threading
-import time
-
-_execution_task = ContextVar('execution_task', default='')
-_host_work = ContextVar('host_work', default=None)
-_subagent_id = ContextVar('subagent_id', default='')
-
-
-@dataclass(frozen=True)
-class HostWork:
-    """Provenance for an active owner request, held only in this process."""
-    role: str
-    request: str
-    deadline: float = field(default_factory=lambda: time.monotonic() + 1800)
-    cancelled: threading.Event = field(default_factory=threading.Event)
-
-    def valid(self, role):
-        return self.role == role and time.monotonic() < self.deadline and not self.cancelled.is_set()
-
-
-@contextmanager
-def _bind(var, value):
-    token = var.set(value)
-    try:
-        yield
-    finally:
-        var.reset(token)
-
-
-def current_host_work():
-    return _host_work.get()
-
-
-def host_work_scope(work):
-    return _bind(_host_work, work)
-
-
-def current_execution_task():
-    return _execution_task.get()
-
-
-def execution_task(task_id):
-    return _bind(_execution_task, task_id or '')
-
-
-def current_subagent_id():
-    return _subagent_id.get()
-
-
-def subagent_scope(sub_id):
-    return _bind(_subagent_id, sub_id or '')
-
-
-class HostTurn(threading.local):
-    def __init__(self, character_id):
-        self.character_id = character_id
-        self.owner_host_turn = self.host_work_followup = False
-
-    @contextmanager
-    def scope(self, chat, text, autonomy, kwargs):
-        system_event = kwargs.get('system_event')
-        work = current_host_work() if system_event else None
-        eligible = not (autonomy or (chat.bg and chat.bg.is_glance) or kwargs.get('reaction_notice'))
-        self.owner_host_turn = bool(eligible and (
-            (work and work.valid(chat.cfg.id)) if system_event else kwargs.get('persist_user', True)))
-        self.host_work_followup = bool(system_event and self.owner_host_turn)
-        notices = getattr(chat, 'user_notices', None)
-        if self.owner_host_turn and not system_event and (
-                getattr(notices, 'host_jobs', None) or getattr(notices, 'subagents', None)):
-            work = HostWork(chat.cfg.id, text)
-        try:
-            with host_work_scope(work if self.owner_host_turn else None):
-                yield
-        finally:
-            self.owner_host_turn = self.host_work_followup = False
-
-    def host_access(self):
-        if not self.owner_host_turn:
-            return False
-        return True if not self.host_work_followup else bool((w := current_host_work()) and w.valid(self.character_id))
-
-    def owner_job_controls(self):
-        return self.host_access() and not self.host_work_followup
-
 
 # Only these built-in tools can enter the service directory. Per-turn tools are
 # offered by chat itself; external MCP services use their own explicit configuration.
@@ -158,6 +72,7 @@ TOOL_ACCESS = {
                      'mcp__nowhere__quotes', 'mcp__nowhere__souvenir', 'mcp__nowhere__where_am_i',
                      'mcp__printer__preview_image', 'mcp__printer__preview_note', 'mcp__printer__read_print'), 'r'),
     'lab_file_digest': 'rd',
+    'mcp__galatea_garden__list_notifications': 'o',
     'browser': 'dp',
     'search_chat_history': 'p',
     **dict.fromkeys(('web_fetch', 'web_research', 'web_search'), 'fp'),
@@ -174,6 +89,7 @@ def tools_with(flag):
 SIDE_EFFECT_TOOLS = tools_with('w')
 READ_ONLY_TOOLS = tools_with('r')
 REPLAY_READ_ONLY_TOOLS = READ_ONLY_TOOLS | tools_with('p')
+POLLING_TOOLS = tools_with('o')
 
 
 def replay_has_side_effect(name, explicit=None):
@@ -193,44 +109,6 @@ def capability_policy_label(policy, canonical_name, cfg):
         'workspace': 'Direct use anywhere in your own workspace (replaced or deleted files keep a previous version)',
         'lab': 'Preview or open workspace HTML pages',
     }.get(policy, 'Available')
-
-
-def task_jobs(jobs, task_id):
-    host, subs = getattr(jobs, 'host_jobs', None), getattr(jobs, 'subagents', None)
-    data = (*(host.snapshot() if host else ()), *(subs.snapshot() if subs else ()))
-    return [{k: r[k] for k in ('job_id', 'subagent_id', 'label', 'status', 'files', 'native_outputs') if k in r}
-            for r in data if r.get('execution_task_id') == task_id]
-
-
-def is_live_job_poll(name, args, result):
-    if (name != 'long_task_status' or not isinstance(args, dict) or not args.get('job_id')
-            or args.get('action', 'status') not in ('status', 'output') or not isinstance(result, str)):
-        return False
-    try:
-        row = json.loads(result)
-    except ValueError:
-        return False
-    return isinstance(row, dict) and args['job_id'] in (row.get('job_id'), row.get('subagent_id')) and row.get('status') in ('running', 'stopping')
-
-
-def job_control(jobs, args, *, owner=False):
-    host, subs = getattr(jobs, 'host_jobs', None), getattr(jobs, 'subagents', None)
-    job_id = str(args.get('job_id', ''))
-    if subs and job_id.startswith('sub-'):
-        return subs.control({**args, 'action': args.get('action', 'status')}, owner=owner)
-    if args.get('action') == 'list' and set(args) == {'action'} and owner:
-        if host and subs:
-            rows = [*({k: r.get(k) for k in ('job_id', 'status', 'cwd', 'started_at')} for r in host.snapshot()),
-                    *({k: r.get(k) for k in ('job_id', 'subagent_id', 'label', 'status', 'started_at')} for r in subs.snapshot())]
-            return json.dumps(rows, ensure_ascii=False), '成功', 'background jobs'
-        if host or subs:
-            return (host or subs).control(args, owner=owner)
-    if host and job_id.startswith('host-'):
-        return host.control(args, owner=owner)
-    job_id, action = args.get('job_id'), args.get('action', 'status')
-    if set(args) - {'job_id', 'action'} or not isinstance(job_id, str) or action not in ('status', 'stop'):
-        return 'Give a job_id and status or stop.', '被拒绝', 'job'
-    return 'Unknown job.', '被拒绝', 'job'
 
 
 class ToolSchema(Protocol):

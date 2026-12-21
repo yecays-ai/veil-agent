@@ -6,7 +6,8 @@ from veil.chat.interactions import project_message_states
 from veil.core.agent_types import user_name
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.tools.tool_facts import (
-    DEFAULT_RESULT_BYTES, _classify_tool_fact_row, _clip_result, _without_link_credentials, tool_fact_rows,
+    DEFAULT_RESULT_BYTES, classify_tool_fact_row, _clip_result, strip_link_credentials,
+    tool_fact_rows,
 )
 
 CONTEXT_EACH_SIDE = 2
@@ -349,8 +350,8 @@ def search_tool_history(rows, tool, keywords, since=None, until=None, *, sanitiz
         when = _local(row.get('time'))
         if not _in_period(when, first, last):
             continue
-        _tag, status = _classify_tool_fact_row(row, orphaned=orphaned)
-        clean = _without_link_credentials if any(name.startswith('mcp__') for name in names) else str
+        _tag, status = classify_tool_fact_row(row, orphaned=orphaned)
+        clean = strip_link_credentials if any(name.startswith('mcp__') for name in names) else str
         target = clean(str(row.get('tool_target') or row.get('path') or ''))
         if target in names:
             target = ''

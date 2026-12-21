@@ -597,8 +597,8 @@ class WindowsInteractionTests(unittest.TestCase):
 
         from veil.autonomy.long_tasks import LongTaskStore
         from veil.chat.chat_search import search_tool_history
-        from veil.tools.tool_facts import (recent_tool_facts_context, record_tool_activity,
-                                            safe_tool_activity_detail, side_effect_receipts)
+        from veil.tools.tool_activity import recent_tool_facts_context
+        from veil.tools.tool_facts import record_tool_activity, safe_tool_activity_detail, side_effect_receipts
         from veil.system.runtime_monitor import RuntimeMonitor
 
         name = 'windows_control_action'

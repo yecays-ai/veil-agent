@@ -16,7 +16,8 @@ from veil.brain.memory_tool_protocol import NATIVE_TOOLS
 from veil.core.agent_types import character_name, identity_text, UserError
 from veil.paths import atomic_write_bytes, file_identity, is_reparse_or_link, lab_name_problem
 from veil.tools import approvals, tool_failures
-from veil.tools.tool_access import ToolBinding, ToolDirectory, tool_policy, current_subagent_id
+from veil.tools.tool_access import ToolBinding, ToolDirectory, tool_policy
+from veil.tools.host_turn import current_subagent_id
 from veil.core.capability_state import capability_transaction, save_capabilities, record_update
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, inspect_attachment
 from veil.integrations.web_tools import WEB_TOOL_NAMES

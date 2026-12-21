@@ -15,7 +15,7 @@ from veil.core.agent_types import NOT_ASKED, UserError
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
 from veil.server.web_agent import Hub
 from veil.tools import approvals
-from veil.tools.tool_access import execution_task
+from veil.tools.host_turn import execution_task
 from veil.tools.pending_approvals import PendingApprovals
 
 

@@ -9,10 +9,8 @@ from veil import prompts
 from veil.chat import delivery as chat_delivery, tool_schemas as chat_tools
 from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.bubble_split import _filter_delivered_restatement, join_reply_continuation
-from veil.tools.tool_facts import (
-    LOOP_DEDUP_TOOLS, autonomous_receipt_metadata, mcp_tool_fact_metadata, record_tool_activity,
-    tool_activity_metadata, visible_tool_timeline,
-)
+from veil.tools.tool_facts import LOOP_DEDUP_TOOLS, autonomous_receipt_metadata, record_tool_activity
+from veil.tools.tool_activity import mcp_tool_fact_metadata, tool_activity_metadata, visible_tool_timeline
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS
 from veil.chat.request_context import (
     OMITTED_RESULT, ToolRequestContext, assistant_retry_turn, copy_reasoning, empty_memory_notice,
@@ -28,9 +26,9 @@ from veil.core.facts import (
 )
 from veil.persona.background import append_context_log
 from veil.system.request_snapshots import TurnSnapshots
-from veil.tools.tool_access import (
-    WINDOWS_WRITES, current_execution_task, execution_task, is_live_job_poll, replay_has_side_effect,
-)
+from veil.tools.tool_access import WINDOWS_WRITES, replay_has_side_effect
+from veil.tools.host_turn import current_execution_task, execution_task
+from veil.tools.job_control import is_live_job_poll
 from veil.tools.tool_aliases import alias_system_messages
 
 LIMIT_MESSAGE = 'The tool-step limit for this request has been reached.'

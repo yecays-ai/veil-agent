@@ -4,7 +4,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from veil.server.activity_view import live_context, tool_activity_snapshot
-from veil.tools.tool_facts import nowhere_activity_metadata, safe_tool_activity_detail
+from veil.tools.tool_activity import nowhere_activity_metadata
+from veil.tools.tool_facts import safe_tool_activity_detail
 from veil.core.veil_agent import Store
 from veil.server.web_agent import Hub
 

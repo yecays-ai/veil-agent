@@ -16,7 +16,9 @@ from veil.core.model_routing import (
     read_routing_state, save_routing_state,
 )
 from veil.system import ledger_recovery
-from veil.tools.tool_access import SIDE_EFFECT_TOOLS, current_execution_task, job_control, task_jobs
+from veil.tools.tool_access import SIDE_EFFECT_TOOLS
+from veil.tools.host_turn import current_execution_task
+from veil.tools.job_control import job_control, task_jobs
 
 
 TASK_STATUS = ('active', 'paused', 'blocked', 'completed')
@@ -368,7 +370,7 @@ class LongTaskStore:
         return f"Long task updated; status: {task['status']}.", '成功', task['title']
 
     @staticmethod
-    def _normalized_target(target):
+    def normalized_target(target):
         value = ntpath.normcase(ntpath.normpath(str(target).strip()))
         return value.replace('\\', '/').casefold().rstrip('/')
 
@@ -440,11 +442,11 @@ class LongTaskStore:
             if (request_id, call_id) not in verified:
                 yield {'request_id': request_id, 'call_id': call_id, 'time': pending['started_at'],
                        'tool': pending['tool'], 'target': pending['target'],
-                       'target_key': pending.get('normalized_target') or self._normalized_target(pending['target'])}
+                       'target_key': pending.get('normalized_target') or self.normalized_target(pending['target'])}
 
     def legacy_replay_refusal(self, name, target):
         """A historical unknown receipt blocks only its operation, not new work."""
-        normalized = self._normalized_target(target)
+        normalized = self.normalized_target(target)
         if any(item['tool'] == name and item['target_key'] == normalized
                for item in self.legacy_unknown_actions()):
             return 'A prior operation on this target has an unknown outcome. Verify it without repeating it.'

@@ -11,7 +11,7 @@ from veil.brain.recall.recall_budget import protected_recent_tokens, reading_too
 from veil.brain.relationship_base import build as build_relationship_base, message as relationship_message
 from veil.chat import delivery as chat_delivery
 from veil.chat.chat_search import project_search_history
-from veil.tools.tool_facts import recent_tool_facts_context
+from veil.tools.tool_activity import recent_tool_facts_context
 from veil.chat.history_compaction import compacted_history_context
 from veil.chat.interactions import (
     autonomy_message_note, is_interaction_states_note, private_note_replies, private_note_sources,
@@ -627,7 +627,7 @@ class InitialRequest:
             self.time_ledger['content'] = self.time_ledger_base
 
     def fit(self, *, autonomy, persist_user, tool_rows, reaction_notice=None):
-        chat, cfg = self.chat, self.cfg
+        chat = self.chat
         self._fit_private_context(self.runtime_required, lambda: self.bound(required=True) > self.limit)
         # Drop whole relationship entries before touching the newest exchange.
         while self.relationship.get('items') and self.bound(required=True) > self.limit:

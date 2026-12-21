@@ -523,17 +523,21 @@ class WindowsInteractionTools:
             return WindowsToolResult('Each move must specify icon_id (str), x (int), and y (int).', activity_detail='参数无效。'), '被拒绝'
 
         def op(stopped):
-            res = self.desktop_icons_manager.arrange_icons(moves=moves, should_stop=self._desktop_icon_stop(stopped), trigger='autonomous_arrange')
-            moved = res['moved_count']
-            detail = (f'整理桌面图标 {moved} 个（备份快照: {res["snapshot_id"]}）。' if not res.get('interrupted')
-                      else f'整理桌面图标被用户操作打断，已完成 {moved} 个。')
-            msg = f'已整理 {moved} 个桌面图标。' if not res.get('interrupted') else '用户操作打断图标整理。'
-            if res.get('obstructions'):
-                detail += ' 注意：桌面被整理软件覆盖，屏幕上可能看不到变化。'
-                msg += '（屏幕上可能看不到变化）'
-            return self._success(res, detail, msg)
+            return self.desktop_icons_manager.arrange_icons(moves=moves, should_stop=self._desktop_icon_stop(stopped), trigger='autonomous_arrange')
 
-        return self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=True)
+        res, error = self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=True)
+        if error:
+            return res, error
+        moved = res['moved_count']
+        if res['interrupted']:
+            msg, state = f'图标整理已中断，已移动 {moved} 个。', '部分完成' if moved else '中断'
+        else:
+            msg, state = f'已整理 {moved} 个桌面图标。', None
+        detail = f'{msg}（备份快照: {res["snapshot_id"]}）'
+        if res.get('obstructions'):
+            detail += ' 注意：桌面被整理软件覆盖，屏幕上可能看不到变化。'
+            msg += '（屏幕上可能看不到变化）'
+        return self._success(res, detail, msg), state
 
     def _desktop_icons_restore(self, args, should_stop, summary):
         if set(args) - {'snapshot_id'} or ('snapshot_id' in args and (not isinstance(args.get('snapshot_id'), str) or not args['snapshot_id'])):
@@ -548,7 +552,7 @@ class WindowsInteractionTools:
         cnt = res['restored_count']
         interrupted = res.get('interrupted')
         if interrupted:
-            msg, state = f'图标恢复已中断，已恢复 {cnt} 个。', '中断'
+            msg, state = f'图标恢复已中断，已恢复 {cnt} 个。', '部分完成' if cnt else '中断'
         elif res['status'] in ('no_match', 'conflict_blocked'):
             msg, state = res['message'], '被拒绝'
         elif res['status'] == 'partial':

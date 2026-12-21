@@ -405,7 +405,7 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.assertTrue(jobs.start.call_args.kwargs['detach'])
 
     def test_subagent_cannot_detach_a_process(self):
-        from veil.tools.tool_access import subagent_scope
+        from veil.tools.host_turn import subagent_scope
 
         with subagent_scope('sub-test'), patch('veil.tools.host_execution.run_host_command') as run:
             for background in (False, True):
@@ -446,7 +446,7 @@ class HostCommandExecutionTests(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt', 'Windows app launch')
     def test_background_app_handoff_leaves_app_running_and_reports_late_stop(self):
         from veil.tools.host_jobs import HostJobs
-        from veil.tools.tool_access import execution_task
+        from veil.tools.host_turn import execution_task
 
         ready, command = self._app_command()
         jobs = HostJobs(SimpleNamespace(path=self.root / 'notices.json', add=lambda *args, **kwargs: None))
@@ -467,7 +467,7 @@ class HostCommandExecutionTests(unittest.TestCase):
 
     def test_background_job_record_decodes_gbk_on_both_streams(self):
         from veil.tools.host_jobs import HostJobs
-        from veil.tools.tool_access import execution_task
+        from veil.tools.host_turn import execution_task
 
         jobs = HostJobs(SimpleNamespace(path=self.root / 'notices.json', add=lambda *args, **kwargs: None))
         text = '价格：100元'
@@ -514,7 +514,7 @@ class HostCommandExecutionTests(unittest.TestCase):
 
     def test_background_runner_uses_the_same_timeout_result(self):
         from veil.tools.host_jobs import HostJobs
-        from veil.tools.tool_access import execution_task
+        from veil.tools.host_turn import execution_task
 
         notices = SimpleNamespace(path=self.root / 'notices.json', add=lambda *args, **kwargs: None)
         jobs = HostJobs(notices)
@@ -1111,7 +1111,7 @@ enabled = true
     @unittest.skipUnless(os.name == 'nt', 'Windows host output')
     def test_running_job_pages_utf8_without_hiding_log_cap(self):
         from veil.autonomy.long_tasks import LongTaskStore
-        from veil.tools.tool_access import execution_task
+        from veil.tools.host_turn import execution_task
         from veil.tools.user_notices import UserNotices
         from unittest.mock import patch
 
@@ -1290,7 +1290,7 @@ enabled = true
 
             from veil.core.veil_agent import ActivityState
             from veil.server.web_agent import Hub
-            from veil.tools.tool_access import current_host_work
+            from veil.tools.host_turn import current_host_work
 
             planned.append(('run_command', {'command': 'Write-Output ready',
                                             'cwd': str(project), 'background': True}))

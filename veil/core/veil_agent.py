@@ -8,7 +8,7 @@ import uuid
 import threading
 from pathlib import Path
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES
-from veil.tools.tool_facts import interrupted_tool_action_context, visible_tool_timeline
+from veil.tools.tool_activity import interrupted_tool_action_context, visible_tool_timeline
 from veil.chat.request_context import (
     InitialRequest, autonomy_message_facts, model_history_messages, user_message_content,
 )
@@ -109,7 +109,7 @@ class Chat:
         for name, adapter in (tool_adapters or {}).items():
             self.mcp_services.register_adapter(name, adapter)
         from veil.autonomy.long_tasks import LongTaskStore, PausedTasks
-        from veil.tools.tool_access import HostTurn
+        from veil.tools.host_turn import HostTurn
         self.host_turn, self.paused_tasks = HostTurn(cfg.id), PausedTasks(self.model_router, store, cfg.id)
         self.long_tasks = LongTaskStore(store, cfg.id, host_jobs=hasattr(self.user_notices, 'host_jobs'))
         from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint

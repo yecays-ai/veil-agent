@@ -22,10 +22,12 @@ from veil.paths import atomic_write_bytes
 from veil.tools.host_execution import truncate_utf8_middle
 from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path
 from veil.tools.host_jobs import JobRecords
-from veil.tools.tool_access import (
+from veil.tools.host_turn import (
     current_execution_task, current_host_work, execution_task, host_work_scope,
-    is_live_job_poll, subagent_scope, tools_with,
+    subagent_scope,
 )
+from veil.tools.job_control import is_live_job_poll
+from veil.tools.tool_access import tools_with
 from veil.windows.windows_observer import observation_image_message
 
 ACTIVE = ('running', 'stopping')

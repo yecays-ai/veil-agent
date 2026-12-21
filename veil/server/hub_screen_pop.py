@@ -4,7 +4,8 @@ import secrets
 import time
 
 from veil.autonomy import phone_push
-from veil.tools.tool_facts import append_tool_receipt, visible_tool_timeline
+from veil.tools.tool_facts import append_tool_receipt
+from veil.tools.tool_activity import visible_tool_timeline
 from veil.core.agent_types import UserError, now
 
 
