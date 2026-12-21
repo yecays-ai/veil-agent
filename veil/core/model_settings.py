@@ -57,6 +57,10 @@ class SettingsError(ValueError):
     """A change Lan made on the settings page that cannot be saved; the text is shown to her."""
 
 
+class SettingsConflict(SettingsError):
+    """The model settings changed on disk before this edit could be saved."""
+
+
 def _validate_extra(body, *, nested=False):
     if isinstance(body, list):
         for value in body:
@@ -283,7 +287,7 @@ class ModelSettings:
 
     def _check_source(self):
         if self._current_bytes() != self._source_bytes:
-            raise SettingsError('模型配置已被另一个进程修改；请刷新模型设置后重试。')
+            raise SettingsConflict('模型配置已被另一个进程修改；请核对最新设置后重试。')
 
     def _publish(self, data):
         self.data = data

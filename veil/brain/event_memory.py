@@ -23,7 +23,7 @@ from veil.brain.storage import brain_events, brain_read, brain_writer
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.brain.storage.brain_read import BrainRead, linked_events
 from veil.brain.storage.primitives import (
-    CLOSED_EMPTIED, CLOSED_FINISHED, is_finished, is_retired, parse_json_object,
+    CLOSED_EMPTIED, CLOSED_FINISHED, event_clock_time, is_finished, is_retired, parse_json_object,
     recall_visible, record_time, reopened, story_edited_after_save,
 )
 from veil.core.agent_types import UserError
@@ -65,9 +65,9 @@ def _rank_candidates(stage, events, hits):
         if owner := owners.get(hit['id']):
             score, reasons = scores.get(owner, (0, []))
             scores[owner] = score + 4, [*reasons, 'memory search hit']
-    now = record_time(stage['at']) or record_time(stage['saved_at'])
+    now = event_clock_time(stage['at']) or event_clock_time(stage['saved_at'])
     for ev in events[:5]:
-        if (last := record_time(ev.get('last_at'))) and abs((now - last).total_seconds()) <= 3 * 86400:
+        if (last := event_clock_time(ev.get('last_at'))) and abs((now - last).total_seconds()) <= 3 * 86400:
             key = ev['event_id']
             score, reasons = scores.get(key, (0, []))
             scores[key] = score + 1, [*reasons, 'recent event']
@@ -378,7 +378,7 @@ class EventMemory:
                 rows = self.store.read_tail(f'{self.cfg.id}/{name}.jsonl', 20)
             except Exception:
                 continue
-            stamps.extend(s for r in rows if (s := record_time(r.get('time'))) is not None and cutoff <= s <= now)
+            stamps.extend(s for r in rows if (s := event_clock_time(r.get('time'))) is not None and cutoff <= s <= now)
         return max(stamps) if stamps else None
 
     @staticmethod

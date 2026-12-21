@@ -115,6 +115,11 @@ def aware_record_time(value):
     return stamp if stamp is not None and stamp.tzinfo is not None else None
 
 
+def event_clock_time(value):
+    stamp = value if isinstance(value, datetime) else record_time(value.strip() if isinstance(value, str) else value)
+    return stamp.replace(tzinfo=timezone.utc) if stamp is not None and stamp.tzinfo is None else stamp
+
+
 def record_wall_time(value):
     if not isinstance(value, str) or not value.strip():
         return None

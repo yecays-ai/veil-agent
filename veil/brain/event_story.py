@@ -14,7 +14,7 @@ from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLoc
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.storage.primitives import (
     CLOSED_EMPTIED, CLOSED_FINISHED, is_finished, is_retired, parse_json_object,
-    record_time, reopened, story_edited_after_save, story_projection,
+    event_clock_time, record_time, reopened, story_edited_after_save, story_projection,
 )
 from veil.core.facts import estimate_request_tokens
 
@@ -395,6 +395,7 @@ class EventStory:
         return story_projection(story, self.settings.get('summary_chars') or 0)
 
     def _evidence_rows(self, kind, filename, limit, now):
+        now = event_clock_time(now)
         cutoff = now - timedelta(minutes=max(1, self.settings['evidence_minutes']))
         try:
             rows = self.store.read_tail(f'{self.cfg.id}/{filename}.jsonl', limit)
@@ -405,7 +406,7 @@ class EventStory:
         keys = ('result', 'result_reason', 'note', 'decision') if kind == 'autonomy' else (
             ('content',) if kind == 'chat' else ('detail', 'path', 'text', 'summary'))
         for row in rows:
-            stamp = record_time(row.get('finished_at') if kind == 'autonomy' else row.get('time'))
+            stamp = event_clock_time(row.get('finished_at') if kind == 'autonomy' else row.get('time'))
             if stamp is None or not cutoff <= stamp <= now:
                 continue
             if texts := tuple(dict.fromkeys(row[k] for k in keys if isinstance(row.get(k), str) and row[k].strip())):

@@ -4,9 +4,7 @@ from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from veil.brain.storage.primitives import (
-    aware_record_time as _parse_dt, load_json_dict, sha256_hex,
-)
+from veil.brain.storage.primitives import event_clock_time as _parse_dt, load_json_dict, sha256_hex
 
 DEFAULTS = {
     # Default off for gray-scale rollout per PR #455 AB-E1 decision table.

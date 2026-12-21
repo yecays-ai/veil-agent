@@ -379,7 +379,11 @@ output_cny_per_million = "2"
     def test_model_settings_conflict_reloads_output_only_changes_for_the_next_request(self):
         from veil.core.veil_agent import ActivityState
         from veil.server.web_agent import Hub
+        from veil.server.local_http import LocalRequestHandler
+        from types import SimpleNamespace
 
+        with (self.root / '.env').open('a', encoding='utf-8') as env:
+            env.write('OTHER_KEY=fixture-second-provider\n')
         writer = load_character(self.root, 'test')
         cfg = load_character(self.root, 'test')
         store = Store(self.root / 'data')
@@ -392,14 +396,26 @@ output_cny_per_million = "2"
             clients, model = make_model(self.root, cfg)
             with clients:
                 hub.chat = Chat(cfg, store, Budget(store), model)
-                writer.models.save({'output_limits': {'chat': 500, 'tools': 800}})
-                with self.assertRaisesRegex(SettingsError, '另一个进程'):
-                    hub.save_models({'output_limits': {'chat': 300}})
+                hub.refresh_models()
+                writer.models.save({**RELAY, 'output_limits': {'chat': 500, 'tools': 800}})
+                writer.models.use('background', 'builtin:other')
+                def post(path, body):
+                    return LocalRequestHandler._post_models(
+                        SimpleNamespace(hub=hub), SimpleNamespace(path=path), body)
+                result = post('/api/models', {'endpoints': [], 'output_limits': {'chat': 300}})
+                self.assertEqual(result.status_code, 409)
+                view = json.loads(result.body)['models']
+                self.assertEqual(view, hub.models_view)
+                self.assertEqual(view['endpoints'][0]['name'], 'relay')
+                self.assertEqual(hub.background_running, 'builtin:other')
                 hub.chat.send('fixture after stale save')
                 writer.models.save({'output_limits': {'chat': 650, 'tools': 800}})
-                with self.assertRaisesRegex(SettingsError, '另一个进程'):
-                    hub.use_model('peter', 'builtin:other')
+                writer.models.use('peter', 'builtin:other')
+                result = post('/api/models/use', {'role': 'peter', 'model': 'builtin:fake'})
+                self.assertEqual(result.status_code, 409)
+                self.assertEqual(json.loads(result.body)['models']['use']['peter'], 'builtin:other')
                 hub.chat.send('fixture after stale model switch')
+                self.assertEqual(post('/api/models/use', {'role': 'peter', 'model': 'builtin:fake'}).status_code, 200)
         self.assertEqual([_request_payload(r)['max_tokens'] for r in seen], [500, 650])
         self.assertEqual(hub.chat.cfg.provider['model'], 'fake-model')
 

@@ -22,6 +22,7 @@ from veil.core.agent_types import (
     SavedBubble, UserError, external_chat_source, identity_names, identity_text, now,
 )
 from veil.core.budget import ActivityState
+from veil.core.model_settings import SettingsConflict
 from veil.core.veil_agent import load_chat_profile, prepare_chat
 from veil.paths import PROJECT_ROOT as ROOT
 from veil.server import settings_notices
@@ -501,19 +502,21 @@ class Hub(ScreenPopMixin):
         self.models_view = view
         return view
 
+    def _change_models(self, action):
+        models = self.chat.cfg.models
+        with models.env_lock, models.lock:
+            try:
+                action(models)
+            except SettingsConflict:
+                self.refresh_models(reload=True)
+                raise
+            return self.refresh_models()
+
     def save_models(self, payload):
-        view, self.background_running = self.chat.save_models(
-            payload, busy=self.busy or self.autonomy_busy, acceptance_limits=self.acceptance_limits
-        )
-        self.models_view = view
-        return view
+        return self._change_models(lambda models: models.save(payload, busy=self.busy or self.autonomy_busy))
 
     def use_model(self, role, model_id):
-        view, self.background_running = self.chat.use_model(
-            role, model_id, acceptance_limits=self.acceptance_limits
-        )
-        self.models_view = view
-        return view
+        return self._change_models(lambda models: models.use(role, model_id))
 
     def _enqueue(self, text, media, request_id, persisted, source, received, digest, mid=None):
         complete = lambda committed: self.finish_media_submission(committed, text, media, request_id, source, received)

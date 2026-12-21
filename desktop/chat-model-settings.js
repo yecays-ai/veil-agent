@@ -215,7 +215,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     modelsSaving=true;showModelsError('');
     try{
       const r=await api('/api/models',change);const data=await r.json();
-      if(!r.ok){const msg=(data&&(data.message||data.error))||'保存失败，检查 Agent 连接';showModelsError(msg);add('error',msg);return false}
+      if(!r.ok){if(data?.models)renderModels(data.models);const msg=(data&&(data.message||data.error))||'保存失败，检查 Agent 连接';showModelsError(msg);add('error',msg);return false}
       modelsSignature='';renderModels(data.models);if(done)add('notice',done);return true;
     }catch(e){const msg='保存失败，检查 Agent 连接';showModelsError(msg);add('error',msg);return false}
     finally{modelsSaving=false;$('model-switch').disabled=isStopping();renderFallbacks()}
@@ -225,7 +225,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     modelsSaving=true;
     try{
       const r=await api('/api/models/use',{role,model:id});const data=await r.json();
-      if(!r.ok){add('error',(data&&data.message)||'切换失败，重试');modelsSignature='';renderModels(modelsView);return}
+      if(!r.ok){add('error',(data&&data.message)||'切换失败，重试');modelsSignature='';renderModels(data?.models||modelsView);return}
       modelsSignature='';renderModels(data.models);
       const m=data.models.models.find(x=>x.id===id);
       if(role==='glance'||role==='autonomy'||role==='delegate'){

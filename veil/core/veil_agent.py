@@ -571,23 +571,6 @@ class Chat:
         view.update(background_running=background_running, background_restart=False)
         return view, background_running
 
-    def _change_models(self, action, *, acceptance_limits=None):
-        models = self.cfg.models
-        try:
-            with models.env_lock, models.lock:
-                action(models)
-        except SettingsError as exc:
-            if '另一个进程' in str(exc):
-                self.sync_models(reload=True, acceptance_limits=acceptance_limits)
-            raise
-        return self.sync_models(acceptance_limits=acceptance_limits)
-
-    def save_models(self, payload, *, busy=False, acceptance_limits=None):
-        return self._change_models(lambda models: models.save(payload, busy=busy), acceptance_limits=acceptance_limits)
-
-    def use_model(self, role, model_id, *, acceptance_limits=None):
-        return self._change_models(lambda models: models.use(role, model_id), acceptance_limits=acceptance_limits)
-
     def _request_approval(self, args):
         return approval_requests.request(self, args)
 

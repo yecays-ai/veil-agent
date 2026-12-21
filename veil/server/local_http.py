@@ -807,7 +807,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         return http_response(200, {'ok': True, 'enabled': enabled})
 
     def _post_models(self, url, body):
-        from veil.core.model_settings import SettingsError
+        from veil.core.model_settings import SettingsConflict, SettingsError
         try:
             with self.hub.cond:
                 if self.hub.stopping or self.hub.stopped or self.hub.chat is None or self.hub.chat.cfg.models is None:
@@ -823,6 +823,8 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                 view = self.hub.save_models(body)
             else:
                 view = self.hub.use_model(body.get('role'), body.get('model'))
+        except SettingsConflict as exc:
+            return http_response(409, {'ok': False, 'message': str(exc), 'models': self.hub.models_view})
         except SettingsError as exc:
             return http_response(400, {'ok': False, 'message': str(exc)})
         except OSError:
