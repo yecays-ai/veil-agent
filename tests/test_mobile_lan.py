@@ -29,6 +29,8 @@ def serve(server):
 
 
 class FakeDesktop(BaseHTTPRequestHandler):
+    model_status = 200
+
     def do_GET(self):
         self.reply()
 
@@ -65,7 +67,7 @@ class FakeDesktop(BaseHTTPRequestHandler):
                     value['services'].append({'managed': 'nowhere', 'status': 'connected',
                                               'observer_url': self.server.observer})
             content, mime = json.dumps(value).encode(), 'application/json'
-        self.send_response(200)
+        self.send_response(self.model_status if self.path in ('/api/models', '/api/models/use') else 200)
         self.send_header('Content-Type', mime)
         self.send_header('Content-Length', str(len(content)))
         self.end_headers()
@@ -259,6 +261,13 @@ class MobileLanTest(TestCase):
             self.assertEqual(json.loads(body)['models'], {'request_options': {'peter': {'temperature': 0.7}}})
             _, _, events = self.request(port, '/api/events')
             self.assertEqual(json.loads(events)['models'], json.loads(body)['models'])
+            with patch.object(FakeDesktop, 'model_status', 409):
+                selection = {'role': 'autonomy', 'model': 'mock'}
+                for path, payload in (('/api/models', advanced), ('/api/models/use', selection)):
+                    with self.subTest(conflict=path):
+                        status, _, conflict = self.request(port, path, payload)
+                        self.assertEqual(status, 409)
+                        self.assertEqual(json.loads(conflict)['models'], json.loads(body)['models'])
             before = len(calls)
             for denied in (
                 {**advanced, 'endpoints': []},

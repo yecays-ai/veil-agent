@@ -328,7 +328,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
                                   'error': 'Check the computer for MCP error details' if row.get('error') else None}
                                  for row in view['services']],
                 }).encode()
-            if path in {'/api/events', '/api/models', '/api/models/use'} and upstream.status == 200:
+            if path in {'/api/events', '/api/models', '/api/models/use'} and upstream.status in {200, 409}:
                 view = json.loads(result)
                 models = view.get('models')
                 if isinstance(models, dict):
