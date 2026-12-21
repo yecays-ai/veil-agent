@@ -20,6 +20,7 @@ PROMPT_MODULES = (
     'veil/tools/user_notices.py',
     'veil/chat/request_context.py',
     'veil/chat/delivery.py',
+    'veil/chat/tool_dispatch.py',
     'veil/integrations/qq_adapter.py',
     'veil/chat/history_compaction.py',
     'veil/chat/interactions.py',

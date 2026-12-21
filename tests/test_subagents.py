@@ -1,6 +1,6 @@
 """Parallel subagents: real host execution, non-blocking chat, stop, permissions, budget and restart."""
 from tests.file_tool_fixture import file_tool_options
-from veil.chat import tool_schemas as chat_tools
+from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 from decimal import Decimal
 import json
 import os
@@ -323,7 +323,7 @@ class ParallelSubagentTests(unittest.TestCase):
         self.assertNotIn('subagent', seen_tools[-1])
         chat.send('System notice without host work.', persist_user=False, system_event=True)
         self.assertNotIn('subagent', seen_tools[-1])
-        res, state, _ = chat_tools._invoke_subagent_tool(chat, {'action': 'start', 'task': 'escape'}, autonomy=True)
+        res, state, _ = chat_dispatch._invoke_subagent_tool(chat, {'action': 'start', 'task': 'escape'}, autonomy=True)
         self.assertEqual(state, '被拒绝')
         self.assertIn('owner', res.lower())
 

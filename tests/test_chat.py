@@ -1,7 +1,7 @@
 from tests.file_tool_fixture import file_tool_options
 from veil.chat.delivery import BackgroundContext
 from veil.chat import delivery as chat_delivery
-from veil.chat import tool_schemas as chat_tools
+from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 from veil.chat import interactions as chat_interactions
 import json
 import subprocess
@@ -698,7 +698,7 @@ output_cny_per_million = "8"
             self.assertIn('delete', schema['function']['parameters']['properties'])
             call = SimpleNamespace(function=SimpleNamespace(
                 name=schema['function']['name'], arguments=json.dumps(args)))
-            result = chat_tools._execute_tool_call(chat, call, f'request-{i}', f'call-{i}', autonomy, offered=offered)
+            result = chat_dispatch._execute_tool_call(chat, call, f'request-{i}', f'call-{i}', autonomy, offered=offered)
             self.assertIn(receipt, result.result)
         library = StickerLibrary(root)
         self.assertEqual(library.names('work'), ('work', []))

@@ -1,4 +1,4 @@
-from veil.chat import delivery as chat_delivery, tool_schemas as chat_tools
+from veil.chat import delivery as chat_delivery, tool_dispatch as chat_dispatch
 import copy
 import json
 import unittest
@@ -354,7 +354,7 @@ class ConversationConsistencyTests(unittest.TestCase):
 
         chat, hub, shown = self.make_chat(model)
         inputs = iter(['save a fact', ChatAction('request_reply', {}), '/quit'])
-        with patch.object(chat_tools, '_execute_tool_call', execute):
+        with patch.object(chat_dispatch, '_execute_tool_call', execute):
             run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
         self.assertEqual(execute.call_count, 1)
         self.assertTrue(any('already completed' in str(message) for message in sent[-1][0]))
@@ -402,7 +402,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         chat.investigation.record('separate unfinished task', 'old-request', 'profile_edit',
                                   _fact_edit('unrelated'), '\u6210\u529f', 'other file', 'saved')
         chat.investigation.interrupt('tool_failure', 'old-request')
-        with patch.object(chat_tools, '_execute_tool_call', execute):
+        with patch.object(chat_dispatch, '_execute_tool_call', execute):
             with self.assertRaises(RequestFailed):
                 chat.send('save the current fact')
         self.assertEqual(chat.investigation.read()['request_id'], 'old-request')
@@ -411,7 +411,7 @@ class ConversationConsistencyTests(unittest.TestCase):
                         _text_message('the current fact was already saved')])
         reopened, _, shown = self.make_chat(lambda *a, **k: (next(actions), 10, 2, 0))
         inputs = iter([ChatAction('request_reply', {}), '/quit'])
-        with patch.object(chat_tools, '_execute_tool_call', execute):
+        with patch.object(chat_dispatch, '_execute_tool_call', execute):
             run_chat(reopened, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
         self.assertEqual(execute.call_count, 1)
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
@@ -446,7 +446,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         )
         chat, hub, shown = self.make_chat(model)
         inputs = iter(['old failed task', '/new', ChatAction('request_reply', {}), '/quit'])
-        with patch.object(chat_tools, '_execute_tool_call', Mock(return_value=_ToolExecution('saved', '成功', 'file'))):
+        with patch.object(chat_dispatch, '_execute_tool_call', Mock(return_value=_ToolExecution('saved', '成功', 'file'))):
             run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
         self.assertNotIn('continue investigation', str(sent[-1][0]))
         self.assertIn('Lan pressed Request Reply.', str(sent[-1][0]))
@@ -463,7 +463,7 @@ class ConversationConsistencyTests(unittest.TestCase):
             _tool_message(('a-again', 'profile_edit', _fact_edit('fact A'))), _text_message('version three'),
         )
         chat, hub, shown = self.make_chat(model)
-        with patch.object(chat_tools, '_execute_tool_call', execute):
+        with patch.object(chat_dispatch, '_execute_tool_call', execute):
             chat.send('save facts', message_id='original-facts')
             for _ in range(2):
                 chat, hub, shown = self.make_chat(model)
@@ -550,7 +550,7 @@ class ConversationConsistencyTests(unittest.TestCase):
                               _text_message('check the earlier result first')])
                 chat, hub, shown = self.make_chat(lambda *a, **k: (next(calls), 10, 2, 0))
                 execute = Mock()
-                with patch.object(chat_tools, '_execute_tool_call', execute):
+                with patch.object(chat_dispatch, '_execute_tool_call', execute):
                     chat.send('save a fact')
                 self.store.append('test/tools.jsonl', {
                     'request_id': chat.turn.reply_request_id, 'call_id': 'uncertain',
@@ -562,7 +562,7 @@ class ConversationConsistencyTests(unittest.TestCase):
                         'tool': 'profile_edit', 'state': state, 'detail': 'interrupted during execution'})
                 parent, removed = chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id)
                 inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
-                with patch.object(chat_tools, '_execute_tool_call', execute):
+                with patch.object(chat_dispatch, '_execute_tool_call', execute):
                     run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
                 execute.assert_not_called()
                 self.assertIn('check the earlier result first', str(chat.history))

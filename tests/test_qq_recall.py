@@ -9,7 +9,7 @@ from aiohttp import web
 from tests.qq_fixture import QQFixture, eventually
 from tests.test_free_reply import _tool_message
 from veil.chat.interactions import RecallRejected
-from veil.chat.tool_schemas import invoke_mcp
+from veil.chat.tool_dispatch import invoke_mcp
 from veil.core.agent_types import RequestFailed, now
 from veil.integrations.qq_history import event_key
 

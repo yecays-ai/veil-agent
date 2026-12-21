@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 import json
 import re
 import signal
-from threading import current_thread, main_thread
+from threading import RLock, current_thread, main_thread
 from typing import Any
 import uuid
 
@@ -421,14 +421,26 @@ def cancel_autonomy_messages(chat):
     return True
 
 
-def flush_autonomy_messages(chat):
+def autonomy_delivery_lock(chat):
+    return chat.__dict__.setdefault('_autonomy_delivery_lock', RLock())
+
+
+def pop_held_autonomy_message(chat):
     pending = getattr(chat, '_held_autonomy_messages', None)
-    while pending:
-        event, output = pending.pop(next(iter(pending)))
-        try:
-            _save_prepared_message(chat, event, output, track=False)
-        except (OSError, UserError):
-            turn_output(chat)(ChatOutput('一条自主消息未能确认送达，请在聊天记录里核对。', request_id=event['request_id'], is_error=True))
+    return pending.pop(next(iter(pending))) if pending else None
+
+
+def deliver_held_autonomy_message(chat, event, output):
+    try:
+        _save_prepared_message(chat, event, output, track=False)
+    except (OSError, UserError):
+        turn_output(chat)(ChatOutput('一条自主消息未能确认送达，请在聊天记录里核对。', request_id=event['request_id'], is_error=True))
+
+
+def flush_autonomy_messages(chat):
+    with autonomy_delivery_lock(chat):
+        while (item := pop_held_autonomy_message(chat)) is not None:
+            deliver_held_autonomy_message(chat, *item)
 
 
 @dataclass(frozen=True)
@@ -737,7 +749,7 @@ def send_message(chat, arguments, request_id, tool_call_id=None, split=True):
             return first
         saved, split, tool_call_id = first[1] != '已存在', True, (f'{tool_call_id}:text' if tool_call_id else tool_call_id)
     parts = split_bubbles(args['text']) if split and (chat.cfg.tools or {}).get('split_bubbles', True) and not args.get('voice') and args.keys() <= {'text', 'done', 'voice'} else []
-    gate = chat.bg.message_lock if len(parts) > 1 and chat.turn.autonomy and chat.bg else None
+    gate = autonomy_delivery_lock(chat) if len(parts) > 1 and chat.turn.autonomy and chat.bg else None
     with (gate if gate is not None else nullcontext()):
         try:
             if len(parts) <= 1:
@@ -762,21 +774,22 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
     if not print_receipt and chat.wait_for_composer and not chat.wait_for_composer():
         return 'This turn was stopped; no message was sent.', '被拒绝', 'send_message'
     bg = chat.bg if autonomy else None
-    with (bg.message_lock if bg and bg.message_lock is not None else nullcontext()):
-        if not print_receipt and bg and bg.should_yield and bg.should_yield():
-            chat.turn.autonomy_interrupted = True
-            return 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'send_message'
-        run_id = bg.run_id if bg else None
-        if autonomy and (not isinstance(run_id, str) or not run_id or not isinstance(tool_call_id, str) or not tool_call_id):
-            return 'The current autonomous wake or tool-call identifier is missing; nothing was sent.', '被拒绝', 'send_message'
-        pending, key = getattr(chat, '_held_autonomy_messages', None), (run_id, tool_call_id)
-        if autonomy:
-            if any(r.get('autonomy_run_id') == run_id and r.get('autonomy_tool_call_id') == tool_call_id for r in chat.store.read_incremental(chat.path)):
-                chat.history, chat.rounds = chat.recent()
-                return 'This message was already saved and will not be sent again.', '已存在', 'send_message'
+    input_gate = bg.message_lock if bg and bg.message_lock is not None else nullcontext()
+    with (autonomy_delivery_lock(chat) if autonomy else nullcontext()):
+        with input_gate:
+            if not print_receipt and bg and bg.should_yield and bg.should_yield():
+                chat.turn.autonomy_interrupted = True
+                return 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'send_message'
+            run_id = bg.run_id if bg else None
+            if autonomy and (not isinstance(run_id, str) or not run_id or not isinstance(tool_call_id, str) or not tool_call_id):
+                return 'The current autonomous wake or tool-call identifier is missing; nothing was sent.', '被拒绝', 'send_message'
+            pending, key = getattr(chat, '_held_autonomy_messages', None), (run_id, tool_call_id)
             queued = ('Message queued in memory; not saved or delivered yet.', '已暂缓', 'send_message')
-            if pending and key in pending:
+            if autonomy and pending and key in pending:
                 return queued
+        if autonomy and any(r.get('autonomy_run_id') == run_id and r.get('autonomy_tool_call_id') == tool_call_id for r in chat.store.read_incremental(chat.path)):
+            chat.history, chat.rounds = chat.recent()
+            return 'This message was already saved and will not be sent again.', '已存在', 'send_message'
         voice_requested = args.get('voice') is True
         if voice_requested and not autonomy and external_chat_source(getattr(chat, 'reply_source', None)):
             return f'{chat.reply_source.upper()} voice is unavailable. Use text or an image.', '被拒绝', 'send_message'
@@ -817,10 +830,17 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
             if not autonomy or fields['heart_note']:
                 extra.update(fields)
         event, output = _reply_event(chat, content, request_id, mid=mid, extra=extra), (bg.on_message if bg else None) or chat.output
-        if not print_receipt and autonomy and (pending or (bg and callable(bg.composing_active) and bg.composing_active())):
-            chat._held_autonomy_messages = pending = {} if pending is None else pending
-            pending[key] = event, output
-            return queued
+        if not print_receipt and autonomy:
+            with input_gate:
+                if bg and bg.should_yield and bg.should_yield():
+                    chat.turn.autonomy_interrupted = True
+                    _discard_prepared_message(chat, event)
+                    return 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'send_message'
+                pending = getattr(chat, '_held_autonomy_messages', None)
+                if pending or (bg and callable(bg.composing_active) and bg.composing_active()):
+                    chat._held_autonomy_messages = pending = {} if pending is None else pending
+                    pending[key] = event, output
+                    return queued
         _save_prepared_message(chat, event, output)
     if voice_failure:
         return f'Voice generation failed: {voice_failure} The message was sent as text instead.', '成功', 'send_message（语音失败，已发文字）'

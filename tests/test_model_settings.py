@@ -1,4 +1,4 @@
-from veil.chat import tool_schemas as chat_tools
+from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 import json
 import tempfile
 import unittest
@@ -176,7 +176,7 @@ class ModelSettingsTests(unittest.TestCase):
             runner.control.side_effect = lambda args, *, start_fn, **_: start_fn(args)
             runner.start.side_effect = lambda *_a, deps, **_kw: (deps['step_cfg'].provider['model'], deps['purpose'])
             def pick():
-                return chat_tools._invoke_subagent_tool(chat, {'task': 'Fictional routing check'}, False)
+                return chat_dispatch._invoke_subagent_tool(chat, {'task': 'Fictional routing check'}, False)
             with patch.object(chat.user_notices, 'subagents', runner):
                 self.assertEqual(pick(), ('fake-model', 'peter'))
                 main_model = chat_cfg.models.chosen('peter')[0]

@@ -17,7 +17,7 @@ from veil.autonomy import phone_push
 from veil.autonomy.autonomy import AutonomyController, BackgroundRunState, GlanceController
 from veil.chat import tool_schemas as chat_tools, voice_output
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles
-from veil.chat.delivery import flush_autonomy_messages, settle_submission
+from veil.chat.delivery import autonomy_delivery_lock, deliver_held_autonomy_message, pop_held_autonomy_message, settle_submission
 from veil.chat.session import run_chat
 from veil.core.agent_types import SavedBubble, UserError, external_chat_source, identity_names, identity_text, now
 from veil.core.budget import ActivityState
@@ -482,9 +482,17 @@ class Hub:
         return self._input_fn()
 
     def _flush_autonomy_messages(self):
-        with self.cond:
-            if self.chat is not None and not (self.stopping or self.stopped or self.is_user_composing()):
-                flush_autonomy_messages(self.chat)
+        if (chat := self.chat) is None:
+            return
+        with autonomy_delivery_lock(chat):
+            while True:
+                with self.cond:
+                    if self.chat is not chat or self.stopping or self.stopped or self.is_user_composing():
+                        return
+                    item = pop_held_autonomy_message(chat)
+                if item is None:
+                    return
+                deliver_held_autonomy_message(chat, *item)
 
     def _take_chat_input(self, text):
         composing = not (isinstance(text, ChatAction) or InputCoordinator.is_command(text))

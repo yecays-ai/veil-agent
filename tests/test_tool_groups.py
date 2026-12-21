@@ -1,6 +1,6 @@
 from tests.test_wake_control import write_wake_character
 from tests.file_tool_fixture import file_tool_options
-from veil.chat import tool_schemas as chat_tools
+from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 import json
 import tempfile
 import unittest
@@ -92,7 +92,7 @@ tool_groups = ["web", "github"]
         chat.tool_groups = ('lab',)
         chat.cfg.tools['enabled'] = False
         self.assertNotIn('subagent', names())
-        _, state, _ = chat_tools._invoke_subagent_tool(chat, {'action': 'start', 'task': 'Inspect'}, autonomy=False)
+        _, state, _ = chat_dispatch._invoke_subagent_tool(chat, {'action': 'start', 'task': 'Inspect'}, autonomy=False)
         self.assertEqual(state, '被拒绝')
 
     def test_model_expands_groups_through_dispatch_without_unlocking_other_tools(self):
@@ -111,7 +111,7 @@ tool_groups = ["web", "github"]
         def dispatch(name, arguments, step):
             call = SimpleNamespace(id=f'c{step}', function=SimpleNamespace(
                 name=name, arguments=json.dumps(arguments)))
-            return chat_tools._execute_tool_call(self.chat, call, 'req', f'step:{step}', False, chat_tools.tool_schemas(self.chat))
+            return chat_dispatch._execute_tool_call(self.chat, call, 'req', f'step:{step}', False, chat_tools.tool_schemas(self.chat))
 
         self.assertEqual(dispatch('expand_capability', {'groups': ['web']}, 0).state, '成功')
         self.assertIn('web_search', self.names())
