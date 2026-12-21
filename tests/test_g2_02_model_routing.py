@@ -918,6 +918,27 @@ class G202ModelRoutingTests(unittest.TestCase):
                                            retry_of_request_id=original['request_id']), 'Done.')
                 self.assertEqual(len(tools.invocations), 1)
 
+    def test_failed_autonomy_resume_does_not_create_another_task(self):
+        harness, _ = _offline_until_recovered('Never returned while offline.')
+        _, _, budget, chat, _ = self._make_chat(harness)
+        wake_id = 'same-wake'
+        chat.activity_enabled = lambda: True
+        with chat.background_turn(wake_id), budget.autonomous(chat.cfg.id, wake_id=wake_id):
+            with self.assertRaises(RequestFailed):
+                chat.send('Continue this wake.', autonomy=True)
+        previous = chat.paused_tasks.paused_task()
+        self.assertIsNotNone(previous)
+        for attempt in range(previous['max_resume_attempts']):
+            self._advance(3600)
+            task = chat.paused_tasks.claim_due_paused_task(chat)
+            self.assertIsNotNone(task)
+            resume_claimed(chat, task, lambda *_: None)
+            current = chat.paused_tasks.paused_task(previous['id'])
+            self.assertEqual(current['resume_attempts'], attempt + 1)
+            self.assertEqual(current['request_id'], previous['request_id'])
+        self._advance(3600)
+        self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
+
     def test_autonomous_wake_resume_keeps_id_and_delivers_real_bubble(self):
         from veil.autonomy.autonomy import AutonomyController
         from veil.core.veil_agent import ActivityState

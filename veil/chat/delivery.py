@@ -710,7 +710,7 @@ def send_message(chat, arguments, request_id, tool_call_id=None, split=True):
 
 def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, print_receipt=None, reply_to=None, card=None, include_heart=True):
     text, autonomy = args.get('text', ''), chat.turn.autonomy
-    if chat.wait_for_composer and not chat.wait_for_composer():
+    if not print_receipt and chat.wait_for_composer and not chat.wait_for_composer():
         return 'This turn was stopped; no message was sent.', '被拒绝', 'send_message'
     bg = chat.bg if autonomy else None
     with (bg.message_lock if bg and bg.message_lock is not None else nullcontext()):
@@ -1018,7 +1018,7 @@ def request_reply(chat, queued, output):
         failed = _failed_chat_batch(chat, current_req)
         cp = chat.investigation.read()
         resume = bool(current_req and cp and cp.get('request_id') == current_req and cp.get('status') in ('active', 'interrupted'))
-        chat.send(
+        reply = chat.send(
             identity_text('{user_name} pressed Request Reply.', chat.cfg),
             persist_user=False, force_reply=True,
             reply_route=deferred.get('reply_route', [deferred.get('reply_source')]) if deferred else chat.reply_route_for_request(current_req),
@@ -1027,7 +1027,7 @@ def request_reply(chat, queued, output):
             extra_context='\n\n'.join(x for x in (
                 identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg), pending_later) if x))
         emit_reply_bubbles(chat, output)
-        if failed:
+        if failed and chat.turn.resolve_outcome(reply, stopped=chat.user_stop.is_set(), require_delivery=True)[0] == 'replied':
             record_processing(chat, failed['batch_id'], 'replied')
             chat.paused_tasks.cancel_paused_task('reply_delivered', request_id=failed['request_id'])
     except (TooLong, RequestFailed, UserError) as exc:

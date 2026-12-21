@@ -70,6 +70,20 @@ test('mobile keyboard, sticker and plus use live visibility, not typing idle tim
   assert.deepEqual(detached.signals(),[]);
 });
 
+test('desktop pointer-down into either panel does not release waiting chat before click',async()=>{
+  for(const id of ['composer-more','sticker-button']){
+    const f=fixture(),button=f.$(id);
+    f.document.activeElement=f.input;
+    f.input.value='unsent draft';
+    f.input.events.input();
+    let cancelled=false;
+    button.events.mousedown?.({button:0,preventDefault(){cancelled=true}});
+    if(!cancelled){f.document.activeElement=null;f.input.blur()}
+    await button.onclick();
+    assert.deepEqual(f.signals().map(x=>x.composing),[true]);
+  }
+});
+
 test('sticker panel stays open and each click is admitted in order after closing',async()=>{
   const calls=[];
   let release;

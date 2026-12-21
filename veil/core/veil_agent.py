@@ -679,7 +679,7 @@ class Chat:
                     self.investigation.interrupt(reason, request_id, resuming)
             if autonomy:
                 long_tasks.record_paused_task(
-                    self, exc, request_id=request_id, text=text, spend_before=spend_before)
+                    self, exc, request_id=retry_of_request_id or request_id, text=text, spend_before=spend_before)
             if not self.turn.persisted and context.mids:
                 self.fail_incoming(context.mids, reason=str(exc))
             if processing_batch:
@@ -694,6 +694,13 @@ class Chat:
             self.turn.autonomy_interrupted = True
         if self.wait_for_composer and not self.wait_for_composer():
             self.turn.autonomy_interrupted |= autonomy
+            if not autonomy:
+                turn.interrupt('user_stop')
+                self.history, self.rounds = self.recent()
+                if processing_batch:
+                    state, read_id, _ = self.turn.resolve_outcome('', message_ids=context.mids, stopped=True, require_delivery=True)
+                    record_processing(self, processing_batch, state, request_id=request_id, read_message_id=read_id,
+                                      reason='已停止，未发送新回复。' if state == 'failed' else '')
             return ''
         return chat_delivery._publish_send_reply(self, reply, request_id, autonomy, opening_turn, processing_batch, context.mids)
 

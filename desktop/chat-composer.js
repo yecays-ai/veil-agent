@@ -85,6 +85,9 @@ window.createVeilComposer = ({ $, input, root, api, clientId, enabled, stickers,
   input.addEventListener('compositionend',()=>{ime=false;sync()});
   document.addEventListener('visibilitychange',sync);
   window.addEventListener('veil:composer-visibility',changed);
+  for(const button of [more,stickerButton])button.addEventListener('mousedown',event=>{
+    if(event.button===0&&document.activeElement===input)event.preventDefault();
+  });
   more.onclick=()=>setPanel(panel?null:'plus');
   document.addEventListener('click',event=>{if(!event.composedPath().includes(root))setPanel(null)});
 

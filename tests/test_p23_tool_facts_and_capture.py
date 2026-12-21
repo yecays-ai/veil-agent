@@ -84,6 +84,24 @@ max_result_bytes = 500
         lib.add_bytes('pack', 'wave', FAKE_PNG, create_pack=True)
         return lib
 
+    def test_printer_receipt_survives_stop_after_submit(self):
+        from veil.chat.mcp_turn import invoke_mcp
+        chat = Chat(self.cfg, self.store, self.budget, Mock(), output=lambda _: None)
+        self.addCleanup(chat.mcp_services.close)
+        submit = 'mcp__printer__submit_print'
+        proof = 'b' * 32
+        chat.wait_for_composer = lambda: not chat.user_stop.is_set()
+
+        def submitted(*_args, **_kwargs):
+            chat.user_stop.set()
+            return 'Submitted.', '成功', submit
+
+        with patch.object(chat.mcp_services, 'invoke', side_effect=submitted) as invoke:
+            self.assertEqual(invoke_mcp(chat, submit, {'proof': proof}, 'request', 'print', False)[0], 'Submitted.')
+        invoke.assert_called_once()
+        rows = self.store.read('test/chat.jsonl')
+        self.assertEqual([row.get('print_proof_id') for row in rows if row.get('print_receipt')], [proof])
+
     def test_printer_proof_stays_private_and_only_submit_gets_a_chat_receipt(self):
         import base64
         from mcp.types import ImageContent

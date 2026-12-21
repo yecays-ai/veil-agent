@@ -1768,6 +1768,37 @@ output_cny_per_million = "8"
             self.hub.set_composing(False, 'phone')
             worker.join(5)
 
+    def test_stop_after_model_finishes_closes_processing_record_without_publishing_reply(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.addCleanup(chat.mcp_services.close)
+
+        def stop_before_final_delivery():
+            chat.user_stop.set()
+            return False
+
+        from veil.chat.tool_turn import ToolTurn
+        run = ToolTurn.run
+
+        def finish(turn):
+            reply = run(turn)
+            chat.wait_for_composer = stop_before_final_delivery
+            return reply
+
+        with patch.object(ToolTurn, 'run', finish):
+            self.assertEqual(chat.send('Keep this input', message_id='held'), '')
+        self.model.assert_called_once()
+        self.assertEqual([r['content'] for r in self.store.read(chat.path)], ['Keep this input'])
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
+        self.assertTrue(any('Keep this input' in str(row) for row in chat.history))
+
+        chat.user_stop.clear()
+        chat.wait_for_composer = None
+        from veil.chat.delivery import request_reply
+        with patch.object(ToolTurn, 'run', finish):
+            request_reply(chat, {}, lambda _: None)
+        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
+
     def test_stop_commits_held_messages_without_sending_and_next_message_still_works(self):
         held = {'held-first': '[表情包：测试/一]', 'held-second': '[表情包：测试/二]'}
 
