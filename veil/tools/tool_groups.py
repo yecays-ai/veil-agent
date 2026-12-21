@@ -59,9 +59,8 @@ GROUP_TOOL_PREFIXES = {
 GROUP_SUMMARIES = {
     'web': 'available public web tools',
     'github': 'reading the GitHub project',
-    'desktop_control': 'desktop, image and window tools for this turn',
-    'memory_admin': 'managing memories: editing or deleting one, browsing the catalog and history, '
-                    'or reflecting on experience',
+    'desktop_control': 'window actions and image tools',
+    'memory_admin': 'editing or deleting one memory, catalog, history and reflection',
     'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
     'garden_play': 'the Nostos game in the garden',
     'garden_games': 'board games and game chat in the Galatea garden',
@@ -69,8 +68,8 @@ GROUP_SUMMARIES = {
     'nowhere': 'Nowhere travel',
     'xiaohongshu': 'Xiaohongshu',
     'other': 'newer abilities that are not sorted into a group yet',
-    'lab': 'workspace files, Lab pages and available local tools',
-    'self': 'your own rhythm and records: wake timing, virtual cards, and ability history',
+    'lab': 'Lab files, Python and delegated work',
+    'self': 'wake rhythm, virtual cards and ability history',
 }
 # Ticket 216's single `social` group, kept so a role can go back to it by listing "social" instead of its parts.
 SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'xiaohongshu')
@@ -160,12 +159,10 @@ def expand_schema(hidden, *, local_mcp=False):
     listing = '; '.join(map(label, hidden))
     return {'type': 'function', 'function': {
         'name': EXPAND_TOOL_NAME,
-        'description': ('Open more of your abilities for now. Groups: ' + listing + '. Their tools become callable '
-                        'on your next step. Use tools already listed directly; open a group proactively when you '
-                        'want a tool that is not listed yet. Permissions and approvals stay the same.'),
+        'description': 'Open tools for the next step: ' + listing + '. Use listed tools directly. Permissions unchanged.',
         'parameters': {'type': 'object', 'properties': {
             'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(hidden)}, 'minItems': 1},
-            'reason': {'type': 'string', 'description': 'Optional, for yourself.'},
+            'reason': {'type': 'string'},
         }, 'required': ['groups'], 'additionalProperties': False}}}
 
 

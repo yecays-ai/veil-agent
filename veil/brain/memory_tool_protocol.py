@@ -39,11 +39,10 @@ HOLD = SimpleNamespace(name='hold', inputSchema={
         'not a side conversation that reminded you of it. Only say you remembered it if this tool succeeded.'))
 SEARCH = SimpleNamespace(name='breath_search', inputSchema={
     'type': 'object', 'required': ['query'], 'additionalProperties': False,
-    'properties': {'query': {'type': 'string', 'description': 'What to look for.'},
-                   'date_from': {'type': 'string', 'description': 'Optional YYYY-MM-DD: only memories created on or after it.'},
-                   'date_to': {'type': 'string', 'description': 'Optional YYYY-MM-DD: only memories created on or before it.'}}},
-    description='Look up your saved memories when automatic recall did not bring up what you need. '
-                'date_from / date_to only search memories created in that period.')
+    'properties': {'query': {'type': 'string'},
+                   'date_from': {'type': 'string', 'description': 'Created on or after YYYY-MM-DD.'},
+                   'date_to': {'type': 'string', 'description': 'Created on or before YYYY-MM-DD.'}}},
+    description='Find saved memories when automatic recall misses them.')
 
 TRACE = SimpleNamespace(name='trace', inputSchema={
     'type': 'object', 'required': ['bucket_id'], 'additionalProperties': False,
@@ -113,10 +112,9 @@ MEMORY_TIMELINE = SimpleNamespace(name='memory_timeline', description=(
             'offset': {'type': 'integer', 'minimum': 0},
             'limit': {'type': 'integer', 'minimum': 1, 'maximum': 60}}})
 MEMORY_READ = SimpleNamespace(name='memory_read', description=(
-    'Read one exact slice of a current visible memory, with its metadata. Use the memory_id from '
-    'memory_catalog; pass the returned next_offset as offset until next_offset is null. Offsets count '
-    'Unicode characters; send back the version on later pages and restart if it changed. Read only; no '
-    'embeddings or model call.'), inputSchema={
+    'Read a visible memory and its metadata by memory_id from memory_catalog. For more, pass '
+    'next_offset (Unicode characters) and version. Stop at null; restart if version changes. '
+    'Read-only; no model or embeddings.'), inputSchema={
         'type': 'object', 'required': ['memory_id'], 'additionalProperties': False,
         'properties': {'memory_id': {'type': 'string'}, 'offset': {'type': 'integer', 'minimum': 0}, 'version': {'type': 'string'}}})
 
