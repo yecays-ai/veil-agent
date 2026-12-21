@@ -536,7 +536,7 @@ class ModelRouter:
 
     def _prepare_candidate(self, base_cfg, budget, model, candidate, role, messages, tools, *, autonomy=False,
                            budget_preflight=False, select_only=False, switched_tool_route=False, precomputed_tokens=None,
-                           transform_messages=None):
+                           transform_messages=None, ignore_cooldown=False):
         cfg = self._candidate_cfg(base_cfg, candidate, role, tools, autonomy=autonomy)
         budget._require_verified()
         model_id = candidate['id']
@@ -546,7 +546,7 @@ class ModelRouter:
             if self._should_check_key(base_cfg, model, for_select=select_only) and not candidate.get('key_set', False):
                 return 'missing_key', None
         health = self.candidate_health(model_id)
-        if health['in_cooldown']:
+        if health['in_cooldown'] and not ignore_cooldown:
             return f"in_cooldown:{health['cooldown_until']}", None
         history = messages if select_only else self._candidate_messages(base_cfg, candidate, messages, role=role, cand_cfg=cfg)
         if switched_tool_route:
@@ -665,7 +665,8 @@ class ModelRouter:
                 reason, prepared = self._prepare_candidate(
                     chat.cfg, chat.budget, chat.model, candidate, role, messages, tools,
                     autonomy=chat.turn.autonomy, switched_tool_route=tool_turn and not same,
-                    precomputed_tokens=precomputed_tokens if same else None, transform_messages=transform_messages)
+                    precomputed_tokens=precomputed_tokens if same else None, transform_messages=transform_messages,
+                    ignore_cooldown=not autonomy and candidate is ordered[0])
                 if reason:
                     failed.append((cand_id, reason))
                     continue
@@ -708,7 +709,7 @@ class ModelRouter:
                         accept_unknown_usage=not tool_turn, **options)
                 except RequestNotSent:
                     total_attempts -= 1
-                    if short_receipt or not has_real_models or len(ordered) == 1:
+                    if not autonomy or short_receipt or not has_real_models or len(ordered) == 1:
                         raise
                     failed.append((cand_id, 'not_sent'))
                     continue
@@ -716,7 +717,7 @@ class ModelRouter:
                     exc, kind, allow_failover = error
                     provider_failure = (kind, request_failed(chat, exc, cand_cfg.provider, kind))
                     failed.append((cand_id, kind))
-                    if short_receipt or not allow_failover:
+                    if not autonomy or short_receipt or not allow_failover:
                         break
                     continue
                 if response is None and not autonomy and chat.user_stop.is_set():
@@ -756,6 +757,6 @@ class ModelRouter:
         if total_attempts == MAX_TOTAL_ATTEMPTS:
             err.chat_message = '已试过三条模型线路，本轮已停止。' + str(err)
         err.all_candidates_unavailable = (
-            not short_receipt and total_attempts < MAX_TOTAL_ATTEMPTS
+            autonomy and not short_receipt and total_attempts < MAX_TOTAL_ATTEMPTS
             and not (failed and all(reason in TERMINAL_FAILURE_KINDS for _, reason in failed)))
         raise err

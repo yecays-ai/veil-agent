@@ -547,7 +547,7 @@ class Chat:
               reply_later_batch=None, user_events=None, memory_query=None,
               transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
-              allow_auto_resume=True, reply_route=None, reply_origin=None):
+              reply_route=None, reply_origin=None):
         dropped = self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
                          reaction_notice=reaction_notice)
         route = [None]
@@ -672,10 +672,9 @@ class Chat:
                 else:
                     resuming = bool(retry_of_request_id) and self.investigation.resumes(retry_of_request_id)
                     self.investigation.interrupt(reason, request_id, resuming)
-            if allow_auto_resume:
+            if autonomy:
                 long_tasks.record_paused_task(
-                    self, exc, request_id=request_id, text=text, autonomy=autonomy,
-                    retry_of_request_id=retry_of_request_id, spend_before=spend_before)
+                    self, exc, request_id=request_id, text=text, spend_before=spend_before)
             if not self.turn.persisted and context.mids:
                 self.fail_incoming(context.mids, reason=str(exc))
             if processing_batch:

@@ -641,9 +641,8 @@ class PausedTasks:
                 self._save(state)
             now_dt = self.router._now()
             task = next((item for item in self._records(state)
-                         if item['status'] == 'waiting'
-                         and (not item.get('autonomy') or not callable(getattr(chat, 'activity_enabled', None))
-                              or chat.activity_enabled())
+                         if item['status'] == 'waiting' and item.get('autonomy')
+                         and (not callable(getattr(chat, 'activity_enabled', None)) or chat.activity_enabled())
                          and (_parse_iso(item.get('resume_after')) or now_dt) <= now_dt), None)
             if task is None:
                 return None
@@ -687,24 +686,20 @@ class PausedTasks:
             self._claimed_task_id = task['id']
             return dict(task)
 
-    def resume(self, chat, task, output, runner, validate_input, publish_receipt):
+    def resume(self, chat, task, output, runner, publish_receipt):
         task_id = task.get('id')
         if chat.user_stop.is_set() or self.is_paused_task_cancelled(task_id):
             self.cancel_paused_task('user_stop', task_id=task_id)
             return
-        autonomous = task.get('autonomy')
-        if not autonomous and (reason := validate_input(chat, task)):
-            self.cancel_paused_task(reason, task_id=task_id)
+        if not task.get('autonomy'):
+            self.cancel_paused_task('manual_retry_required', task_id=task_id)
             return
         text = task.get('input_text') or task.get('goal') or 'continue'
         send = {'persist_user': False, 'retry_of_request_id': task.get('request_id') or None,
                 'paused_task_id': task_id, 'extra_context': self.resume_context(task),
                 'reply_route': task.get('reply_route'), 'reply_origin': task.get('reply_origin')}
         try:
-            if autonomous:
-                self._resume_wake(chat, task, text, send, output, runner)
-            else:
-                reply = chat.send(text, force_reply=True, **send)
+            self._resume_wake(chat, task, text, send, output, runner)
         except (TooLong, RequestFailed, UserError) as exc:
             terminal = self._finish_claim(task_id, False, exc)
             if terminal and (terminal['status'] == 'exhausted' or
@@ -716,8 +711,6 @@ class PausedTasks:
             raise
         else:
             self._finish_claim(task_id, True)
-            if not autonomous:
-                publish_receipt(chat, task, output, reply)
 
     @staticmethod
     def _resume_wake(chat, task, text, send, output, runner):
@@ -758,7 +751,7 @@ def turn_spend_marker(chat):
     except UserError:
         return None
 
-def record_paused_task(chat, exc, *, request_id, text, autonomy, retry_of_request_id=None, spend_before=None):
+def record_paused_task(chat, exc, *, request_id, text, spend_before=None):
     """Persist an interrupted task when all authorized model candidates are unavailable."""
     tasks = getattr(chat, 'paused_tasks', None)
     if tasks is None or not getattr(exc, 'all_candidates_unavailable', False) or chat.user_stop.is_set():
@@ -766,10 +759,8 @@ def record_paused_task(chat, exc, *, request_id, text, autonomy, retry_of_reques
     # A glance is about the current moment. A delayed replay is a different action.
     if chat.bg and chat.bg.is_glance:
         return None
-    role = 'autonomy' if autonomy else 'peter'
-    task = chat.long_tasks.read() if autonomy else None
+    task = chat.long_tasks.read()
     task_id = task['task_id'] if isinstance(task, dict) and task.get('status') == 'active' else ''
-    origin_request = retry_of_request_id or request_id
     goal = str(text or '')[:500]
     try:
         day, _, pending = chat.budget.totals()
@@ -777,12 +768,10 @@ def record_paused_task(chat, exc, *, request_id, text, autonomy, retry_of_reques
     except UserError:
         cost = Decimal(0)
     record = tasks.save_paused_task(
-        chat, role=role, autonomy=autonomy, request_id=origin_request, goal=goal,
+        chat, role='autonomy', autonomy=True, request_id=request_id, goal=goal,
         input_text=text, completed_results=list(chat.turn.tool_summaries or ()),
         failure_reason=str(exc), failed_candidates=getattr(exc, 'failed_candidates', ()),
         cost_cny=format_cny(cost), task_id=task_id,
         reply_route=chat.turn.reply_route, reply_origin=chat.turn.reply_origin,
     )
-    if not autonomy:
-        chat._capture_work_checkpoint(False)
     return record

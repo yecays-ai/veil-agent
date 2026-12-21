@@ -70,7 +70,7 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
         'request_reply': lambda p: chat_delivery.request_reply(chat, p, output),
         'system_notice': lambda p: user_notices.deliver(chat, p, output),
         'reply_later_due': lambda p: chat_delivery.reply_later_due(chat, p, output),
-        'paused_task_resume': lambda p: chat.paused_tasks.resume(chat, p, output, autonomy, chat_delivery.resume_problem, chat_delivery.resume_receipt),
+        'paused_task_resume': lambda p: chat.paused_tasks.resume(chat, p, output, autonomy, chat_delivery.resume_receipt),
         'calendar_reminder_due': lambda p: user_notices.calendar_due(chat, p, output),
         'calendar_daily_due': lambda p: user_notices.daily_due(chat, p, output),
         'scheduled_notice': output,

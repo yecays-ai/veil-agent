@@ -759,7 +759,7 @@ max_result_bytes = 200
         self.assertLess(Decimal(reserves[0]['amount']), full_window)
         self.assertEqual(self.budget.totals()[2], 0)
 
-    def test_length_finish_refuses_partial_write_and_recovers_at_most_once(self):
+    def test_length_finish_refuses_partial_write_and_does_not_retry(self):
         first = self.message([self.tool_call('write_file',
             '{"path":"journal.md","content":"partial"}', 'write')])
         model = Mock(return_value=(first, 100, 50, 0, 'length'))
@@ -768,10 +768,10 @@ max_result_bytes = 200
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
         self.assertIn('output limit', chat.send('create journal.md'))
         tools.invoke.assert_not_called()
-        self.assertEqual(model.call_count, 2)
+        model.assert_called_once()
         self.assertTrue(any('output limit' in line for line in output))
 
-    def test_output_recovery_keeps_confirmed_write_and_discards_truncated_json(self):
+    def test_chat_truncation_keeps_confirmed_write_and_discards_truncated_json(self):
         self.cfg.tools.update(max_steps=5, max_output_tokens=1024, host_execution=False)
         self.cfg.provider['max_input_tokens'] = 32768
         tools = FilesystemTools(self.root, self.cfg, self.store)
@@ -779,25 +779,20 @@ max_result_bytes = 200
             (tools.workspace / path).write_bytes(b'original:')
         first = self.message([self.tool_call('write_file', '{"operation":"append","path":"one","content":"kept"}', 'ok')])
         partial = self.message([self.tool_call('write_file', '{"operation":"append","path":"two","content":"BROKEN', 'bad')])
-        recovered = self.message([self.tool_call('write_file', '{"operation":"append","path":"two","content":"small"}', 'new')])
         snapshots = []
-        replies = iter([(first, 100, 20, 0), (partial, 120, 1024, 0, 'length'),
-                        (recovered, 140, 20, 0), (self.message(content='done'), 160, 20, 0)])
+        replies = iter([(first, 100, 20, 0), (partial, 120, 1024, 0, 'length')])
         def model(messages, **kwargs):
             snapshots.append(json.loads(json.dumps(messages)))
             return next(replies)
         approval = Mock(side_effect=AssertionError('owned workspace append should not ask'))
         chat = Chat(self.cfg, self.store, self.budget, model, **file_tool_options(tools), approval=approval, output=lambda _: None)
         self.addCleanup(chat.mcp_services.close)
-        self.assertEqual(chat.send('continue'), 'done')
+        self.assertIn('output limit', chat.send('continue'))
         self.assertEqual((tools.workspace / 'one').read_bytes(), b'original:kept')
-        self.assertEqual((tools.workspace / 'two').read_bytes(), b'original:small')
+        self.assertEqual((tools.workspace / 'two').read_bytes(), b'original:')
         approval.assert_not_called()
-        serialized = json.dumps(snapshots[2])
-        self.assertNotIn('BROKEN', serialized)
-        self.assertIn('kept', serialized)
-        self.assertEqual(chat.turn.tool_stop_reason, '')
-        self.assert_completed_tool_calls(self.store.read('test/tools.jsonl'), 2)
+        self.assertEqual(len(snapshots), 2)
+        self.assert_completed_tool_calls(self.store.read('test/tools.jsonl'), 1)
         self.assertEqual(self.budget.totals()[2], 0)
 
     def test_output_recovery_respects_remaining_steps(self):
@@ -811,23 +806,14 @@ max_result_bytes = 200
         tools.invoke.assert_not_called()
         self.assertEqual(self.budget.totals()[2], 0)
 
-    def test_length_finish_keeps_text_when_no_tool_was_called(self):
-        self.cfg.tools['max_output_tokens'] = 10
-        model = Mock(side_effect=[(self.message(content='A partial ans'), 100, 50, 0, 'length'),
-                                 (self.message(content='answer.'), 120, 20, 0)])
-        tools = stub_tools('write_file')
-        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
-        self.assertEqual(chat.send('explain this'), 'A partial answer.')
-        self.assertEqual(model.call_count, 2)
-        self.assertEqual(model.call_args_list[1].kwargs['max_tokens'], self.cfg.max_output_tokens)
-        self.assertEqual(chat.turn.tool_stop_reason, '')
-        reservations = [row for row in self.store.read('costs.jsonl') if row.get('type') == 'reserve']
-        output_only = (self.cfg.max_output_tokens * self.cfg.provider['output_cny_per_million']) / Decimal(1_000_000)
-        full_window = (self.cfg.provider['max_input_tokens'] * self.cfg.provider['input_cny_per_million']
-                       + self.cfg.max_output_tokens * self.cfg.provider['output_cny_per_million']) / Decimal(1_000_000)
-        self.assertGreater(Decimal(reservations[1]['amount']), output_only)
-        self.assertLess(Decimal(reservations[1]['amount']), full_window)
-        tools.invoke.assert_not_called()
+    def test_chat_length_stop_keeps_partial_text_without_second_request(self):
+        model = Mock(return_value=(self.message(content='A partial answer'), 100, 50, 0, 'length'))
+        output = []
+        chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
+        self.assertEqual(chat.send('explain this'), 'A partial answer')
+        model.assert_called_once()
+        self.assertTrue(any(getattr(item, 'is_error', False) for item in output))
+        self.assertEqual(self.budget.totals()[2], 0)
 
     def test_length_finish_with_no_text_is_reported_not_silent(self):
         self.cfg.tools['max_output_tokens'] = 10
@@ -840,87 +826,32 @@ max_result_bytes = 200
             chat.send('explain this')
 
         self.assertIn('空内容', str(caught.exception))
-        self.assertEqual(model.call_count, 2)
+        model.assert_called_once()
         diagnostics = [row for row in self.store.read('test/memory/_agent/diagnostics.jsonl')
                        if row.get('code') == 'empty_reply']
         self.assertEqual(diagnostics[-1]['finish_reason'], 'length')
         self.assertFalse(any(row.get('role') == 'assistant'
                              for row in self.store.read('test/chat.jsonl')))
 
-    def test_forced_reply_empty_retry_reserves_and_settles_its_cost(self):
+    def test_forced_reply_empty_response_keeps_one_settlement(self):
         model = Mock(side_effect=[(self.message(content=''), 100, 50, 0, 'length'),
                                  (self.message(content='actual reply'), 120, 20, 0)])
         chat = Chat(self.cfg, self.store, self.budget, model, output=lambda _: None)
 
-        self.assertEqual(chat.send('reply now', force_reply=True), 'actual reply')
+        with self.assertRaisesRegex(RequestFailed, '空内容'):
+            chat.send('reply now', force_reply=True)
 
         rows = self.store.read('costs.jsonl')
-        self.assertEqual(len([row for row in rows if row.get('type') == 'dispatch']), 2)
+        self.assertEqual(len([row for row in rows if row.get('type') == 'dispatch']), 1)
         self.assertEqual(len([row for row in rows if row.get('type') == 'settle'
-                              and row.get('accounting') != 'request-not-sent']), 2)
+                              and row.get('accounting') != 'request-not-sent']), 1)
         self.assertEqual(self.budget.totals()[2], 0)
-
-    def test_provider_failure_or_interruption_keeps_the_partial_reply_and_reports_separately(self):
-        partial = 'A partial sentence'
-        first = (self.message(content=partial), 100, 50, 0, 'length')
-        for label, failure in (('provider', ValueError('maximum context length exceeded')),
-                               ('interrupted', KeyboardInterrupt())):
-            with self.subTest(failure=label):
-                store = Store(self.root / f'continuation-{label}')
-                output = []
-                model = Mock(side_effect=[first, failure])
-                chat = Chat(self.cfg, store, Budget(store), model, output=output.append)
-                self.addCleanup(chat.mcp_services.close)
-                self.assertEqual(chat.send('finish this'), partial)
-                self.assertEqual([row['content'] for row in store.read('test/chat.jsonl')
-                                  if row.get('role') == 'assistant'], [partial])
-                self.assertTrue(any(getattr(item, 'is_error', False) for item in output))
-                if label == 'provider':
-                    self.assertEqual(chat.turn.tool_stop_reason, str(output[-1]))
-
-    def test_continuation_does_not_swallow_dispatch_ledger_failure(self):
-        model = Mock(return_value=(self.message(content='A partial sentence'), 100, 50, 0, 'length'))
-        chat = Chat(self.cfg, self.store, self.budget, model, output=lambda _: None)
-        with patch.object(self.budget, 'mark_dispatched', side_effect=[None, UserError('ledger write failed')]):
-            with self.assertRaisesRegex(UserError, 'ledger write failed'):
-                chat.send('finish this')
-        model.assert_called_once()
-
-    def test_user_stop_during_continuation_drops_unsent_draft(self):
-        output = []
-        calls = [0]
-        chat = None
-        def model(*_args, **_kwargs):
-            calls[0] += 1
-            if calls[0] == 2:
-                chat.user_stop.set()
-                return self.message(content='and finished.'), 120, 20, 0
-            return self.message(content='A partial sentence'), 100, 50, 0, 'length'
-        chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
-
-        with self.assertRaisesRegex(RequestFailed, '已停止'):
-            chat.send('finish this')
-        self.assertFalse(any(row.get('role') == 'assistant' for row in self.store.read('test/chat.jsonl')))
 
     def test_long_continuation_overlap_is_removed(self):
         repeated = 'already said ' * 200
         self.assertEqual(join_reply_continuation('Before. ' + repeated,
                                                  repeated + 'and finished.'),
                          'Before. ' + repeated + 'and finished.')
-
-    def test_plain_reply_continuation_stops_after_one_retry(self):
-        output = []
-        model = Mock(side_effect=[(self.message(content='A partial answer.'), 100, 50, 0, 'length'),
-                                 (self.message(content=' Still incomplete.'), 120, 50, 0, 'length')])
-        chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
-
-        reply = chat.send('explain this')
-
-        self.assertEqual(reply, 'A partial answer. Still incomplete.')
-        self.assertEqual(model.call_count, 2)
-        self.assertEqual(chat.turn.tool_stop_reason, '模型回复达到输出上限，结果不完整。')
-        self.assertEqual([str(item) for item in output if getattr(item, 'is_error', False)],
-                         ['模型回复达到输出上限，结果不完整。'])
 
     def test_chat_permission_still_needs_terminal_y_and_shows_refusal(self):
         self.cfg.user_name = 'Lan'

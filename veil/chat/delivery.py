@@ -947,37 +947,7 @@ def reconcile_reply_later(chat):
     chat.store.replace(f'{chat.cfg.id}/reply-later.json', saved)
 
 
-def resume_input_is_current(chat, task):
-    rid = task.get('request_id')
-    if not rid:
-        return True
-    history = chat_interactions.chat_rows(chat)
-    rows = {r['message_id']: r for r in history[chat.session_start:] if r.get('role') == 'user' and r.get('request_id') == rid}
-    if any(r.get('recalled') for r in rows.values()):
-        return False
-    processing = chat.store.read(f'{chat.cfg.id}/{PROCESSING_LOG}')
-    batch = next((r.get('batch_id') for r in reversed(processing) if r.get('request_id') == rid and r.get('state') == 'failed'), None)
-    if not batch:
-        return bool(rows) or not any(r.get('request_id') == rid and r.get('role') == 'user' for r in history[:chat.session_start])
-    orig = next((r['message_ids'] for r in processing if r.get('batch_id') == batch and r.get('message_ids')), ())
-    return bool(rows) and {k for k in orig if k} <= rows.keys()
-
-
-def resume_problem(chat, task):
-    created = datetime.fromisoformat(task['created_at'])
-    if any(r['request_id'] == task.get('request_id') and r['state'] == 'replied' and datetime.fromisoformat(r['at']) >= created
-           for r in _chat_processing(chat)):
-        return 'reply_delivered'
-    return None if resume_input_is_current(chat, task) else 'input_removed'
-
-
-def resume_receipt(chat, task, output, reply=None, *, terminal=None):
-    if terminal is None:
-        if batch := _failed_chat_batch(chat, task.get('request_id')):
-            record_processing(chat, batch['batch_id'], 'replied')
-            chat.paused_tasks.cancel_paused_task('reply_delivered', request_id=batch['request_id'])
-        emit_reply_bubbles(chat, output)
-        return
+def resume_receipt(chat, task, output, *, terminal):
     prefix = '自动续跑失败' if terminal['status'] == 'exhausted' else '自动续跑已停止'
     reason = str(terminal.get('failure_reason') or terminal.get('cancel_reason') or '').strip()
     output(ChatOutput(prefix + '，这条消息没有完成。' + (f'原因：{reason}' if reason else ''),
@@ -1048,7 +1018,7 @@ def request_reply(chat, queued, output):
         resume = bool(current_req and cp and cp.get('request_id') == current_req and cp.get('status') in ('active', 'interrupted'))
         chat.send(
             identity_text('{user_name} pressed Request Reply.', chat.cfg),
-            persist_user=False, force_reply=True, allow_auto_resume=False,
+            persist_user=False, force_reply=True,
             reply_route=deferred.get('reply_route', [deferred.get('reply_source')]) if deferred else chat.reply_route_for_request(current_req),
             reply_origin=deferred.get('reply_origin') if deferred else current_req,
             retry_of_request_id=failed.get('request_id') if failed else current_req if resume else None,
