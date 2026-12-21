@@ -36,7 +36,8 @@ MAX_DAILY_CAP = Decimal(1000)
 DEFAULT_MAX_INPUT = 32768
 MAX_OUTPUT_TOKENS = 2_000_000
 BASIC_REQUEST_FIELDS = frozenset({'temperature', 'top_p', 'max_tokens', 'reasoning_effort'})
-REQUEST_FIELDS = BASIC_REQUEST_FIELDS | {'extra_body', 'extra_headers'}
+ROUTE_REQUEST_FIELDS = (BASIC_REQUEST_FIELDS - {'max_tokens'}) | {'extra_body', 'extra_headers'}
+REQUEST_FIELDS = BASIC_REQUEST_FIELDS | ROUTE_REQUEST_FIELDS
 PROTECTED_BODY = frozenset({'model', 'messages', 'tools', 'tool_choice', 'stream', 'max_tokens',
                             'response_format', 'api_key', 'authorization', 'n'})
 MAX_ENDPOINTS = 20
@@ -64,9 +65,24 @@ def _validate_extra(body, *, nested=False):
             _validate_extra(value, nested=True)
 
 
+def _route_key(provider):
+    if provider:
+        return json.dumps([provider.get('api_key_env'), (provider.get('base_url') or '').rstrip('/'),
+                           provider.get('model')], ensure_ascii=False, separators=(',', ':'))
+    return None
+
+
+def request_options_for(provider, data, role):
+    generic = data.get('request_options', {}).get(role, {})
+    scoped = data.get('route_request_options', {}).get(role, {}).get(_route_key(provider), {})
+    return {**generic, **scoped}
+
+
 def output_capacity(provider, data, role, tool_turn):
     key = 'tools' if tool_turn else 'chat'
-    options = data.get('request_options', {}).get(role, {})
+    options = provider.get('_request_options')
+    if options is None:
+        options = request_options_for(provider, data, role)
     native_output, native_window = native_token_limits(provider)
     caps = (data.get('output_limits', {}).get(key), provider.get('max_output_tokens'),
             provider.get('provider_output_tokens'), options.get('max_tokens'),
@@ -85,12 +101,12 @@ def request_config(cfg, role, default, *, ceiling=False):
         raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
     revision = models.revision
     data = models.data
-    model_id = data['use'].get(role, models.default)
+    model_id = models._effective_id(data, role)
     provider = models._provider(data, model_id)
     if not provider:
         raise SettingsError('请先在模型设置里选择可用的模型。')
     name = model_id.removeprefix(BUILTIN_PREFIX) if model_id.startswith(BUILTIN_PREFIX) else provider['endpoint_name']
-    provider['_request_options'] = data['request_options'].get(role, {})
+    provider['_request_options'] = request_options_for(provider, data, role)
     provider['_settings_revision'] = revision
     limit, _ = output_capacity(provider, data, role, False)
     if models.blocked or models.revision != revision or models.data is not data:
@@ -357,11 +373,23 @@ class ModelSettings:
             data['limits'] = self._limits(limits) if limits else {}
         except SettingsError as exc:
             raise SettingsError(f'模型配置 models.json 的费用上限无效：{exc}；原文件已保留。') from None
-        data['request_options'] = self._request_options(raw.get('request_options', {}))
         data['presets'] = self._presets(raw.get('presets', {}))
         data['builtin_overrides'] = self._builtin_overrides(raw.get('builtin_overrides', {}), persisted=True)
         data['output_limits'] = self._output_limits(raw.get('output_limits', {}))
         data['authorized_models'] = self._authorized_models(data, raw.get('authorized_models', []))
+        profiles = raw.get('route_request_options', {})
+        if not isinstance(profiles, dict) or any(role not in ROLES or not isinstance(by_route, dict)
+                                                for role, by_route in profiles.items()):
+            raise SettingsError('模型专属请求参数格式无效。')
+        data['route_request_options'] = {
+            role: {key: {name: value for name, value in
+                         self._request_options({role: options}).get(role, {}).items()
+                         if name in ROUTE_REQUEST_FIELDS}
+                   for key, options in by_route.items()}
+            for role, by_route in profiles.items()
+        }
+        self._store_options(data, self._request_options(raw.get('request_options', {})),
+                            migrate='route_request_options' not in raw)
         return data
 
     def _authorized_models(self, data, raw):
@@ -444,6 +472,48 @@ class ModelSettings:
             result[name] = {key: str(merged[key]) if key.endswith('_cny_per_million') else merged[key]
                             for key in value}
         return result
+
+    def _effective_id(self, data, role):
+        selected = self._selected(data, role)
+        if selected == FOLLOW_CHAT or (role == 'delegate' and selected is None):
+            return self._selected(data, 'peter')
+        return selected
+
+    def _active_provider(self, data, role):
+        return self._provider(data, self._effective_id(data, role)) or {}
+
+    def _store_options(self, data, options, *, migrate=False, previous=None):
+        profiles = data['route_request_options']
+        generic = data['request_options'] = {}
+        for role in ROLES:
+            current = options.get(role, {})
+            basic = {key: value for key, value in current.items() if key not in ROUTE_REQUEST_FIELDS}
+            if basic:
+                generic[role] = basic
+            if not migrate and previous is None:
+                continue
+            provider = self._active_provider(data, role)
+            route = _route_key(provider)
+            before = self._active_provider(previous, role) if previous is not None else {}
+            # An options echo from a model/endpoint edit cannot rebind provider fields.
+            scoped = {key: value for key, value in current.items() if key in ROUTE_REQUEST_FIELDS}
+            if route is None or (previous is not None and _route_key(before) != route):
+                old = request_options_for(before, previous, role) if previous is not None else {}
+                if scoped and any(old.get(key) != value for key, value in scoped.items()):
+                    raise SettingsError('请先保存模型选择，再设置该模型的专属请求参数。')
+                continue
+            if scoped or route in profiles.get(role, {}):
+                by_route = profiles.setdefault(role, {})
+                if scoped:
+                    by_route[route] = scoped
+                else:
+                    by_route.pop(route, None)
+                if not by_route:
+                    profiles.pop(role, None)
+
+    def _public_options(self, data):
+        return {role: options for role in ROLES
+                if (options := request_options_for(self._active_provider(data, role), data, role))}
 
     @staticmethod
     def _request_options(raw):
@@ -623,36 +693,39 @@ class ModelSettings:
     def selected(self, role):
         """Stored selection; an empty delegate role follows chat."""
         with self.lock:
-            if role == 'delegate':
-                return self.data['use'].get('delegate')
-            if role == 'glance':
-                stored = self.data['use'].get('glance')
-                if stored is not None:
-                    return stored
-                # Preserve the recipient of screen captures for existing, unset roles.
-                for item in self.data['models']:
-                    names = ((item.get('label') or '').lower(), item['model'].lower())
-                    if any(GLANCE_DEFAULT_MODEL in name for name in names) and self._provider(self.data, item['id']):
-                        return item['id']
-                for name, provider in self.builtins.items():
-                    if GLANCE_DEFAULT_MODEL in name.lower() or GLANCE_DEFAULT_MODEL in provider['model'].lower():
-                        return BUILTIN_PREFIX + name
-                return FOLLOW_CHAT
-            if role == 'autonomy' and 'autonomy' not in self.data['use']:
-                chat_id = self.data['use'].get('peter', self.default)
-                if self._choice_ok(self.data, role, chat_id):
-                    return chat_id
-                if self._choice_ok(self.data, role, self.default):
-                    return self.default
-                for name in self.builtins:
-                    candidate = BUILTIN_PREFIX + name
-                    if self._choice_ok(self.data, role, candidate):
-                        return candidate
-                for item in self.data['models']:
-                    if self._choice_ok(self.data, role, item['id']):
-                        return item['id']
-                return None
-            return self.data['use'].get(role, self.default)
+            return self._selected(self.data, role)
+
+    def _selected(self, data, role):
+        if role == 'delegate':
+            return data['use'].get('delegate')
+        if role == 'glance':
+            stored = data['use'].get('glance')
+            if stored is not None:
+                return stored
+            # Preserve the recipient of screen captures for existing, unset roles.
+            for item in data['models']:
+                names = ((item.get('label') or '').lower(), item['model'].lower())
+                if any(GLANCE_DEFAULT_MODEL in name for name in names) and self._provider(data, item['id']):
+                    return item['id']
+            for name, provider in self.builtins.items():
+                if GLANCE_DEFAULT_MODEL in name.lower() or GLANCE_DEFAULT_MODEL in provider['model'].lower():
+                    return BUILTIN_PREFIX + name
+            return FOLLOW_CHAT
+        if role == 'autonomy' and 'autonomy' not in data['use']:
+            chat_id = data['use'].get('peter', self.default)
+            if self._choice_ok(data, role, chat_id):
+                return chat_id
+            if self._choice_ok(data, role, self.default):
+                return self.default
+            for name in self.builtins:
+                candidate = BUILTIN_PREFIX + name
+                if self._choice_ok(data, role, candidate):
+                    return candidate
+            for item in data['models']:
+                if self._choice_ok(data, role, item['id']):
+                    return item['id']
+            return None
+        return data['use'].get(role, self.default)
 
     # ---- what the program uses ----------------------------------------
     def chosen(self, role):
@@ -660,9 +733,7 @@ class ModelSettings:
         with self.lock:
             if self.blocked:
                 raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
-            model_id = self.selected(role)
-            if model_id == FOLLOW_CHAT or (role == 'delegate' and model_id is None):
-                return self.chosen('peter')
+            model_id = self._effective_id(self.data, role)
             if role == 'autonomy' and model_id is None:
                 raise SettingsError('自主活动尚无可用的 API 模型；请先添加或启用一个 API 模型。')
             provider = self._provider(self.data, model_id)
@@ -693,9 +764,7 @@ class ModelSettings:
 
     def primary_id(self, role='peter'):
         with self.lock:
-            model_id = self.selected(role)
-            if model_id == FOLLOW_CHAT or (role == 'delegate' and model_id is None):
-                model_id = self.selected('peter')
+            model_id = self._effective_id(self.data, role)
             return model_id if self._provider(self.data, model_id) is not None else None
 
     def is_authorized(self, model_id, *, role='peter'):
@@ -723,7 +792,7 @@ class ModelSettings:
                     continue
                 seen.add(model_id)
                 provider['_settings_revision'] = self.revision
-                provider['_request_options'] = self.data['request_options'].get(role, {})
+                provider['_request_options'] = request_options_for(provider, self.data, role)
                 name = (model_id[len(BUILTIN_PREFIX):] if model_id.startswith(BUILTIN_PREFIX)
                         else provider.get('endpoint_name', ''))
                 items.append({
@@ -797,7 +866,7 @@ class ModelSettings:
             return {'endpoints': endpoints, 'models': models, 'use': use,
                     'use_explicit': {role: role in self.data['use'] for role in ROLES},
                     'migration_notice': notice,
-                    'request_options': self.data['request_options'], 'presets': self.data['presets'],
+                    'request_options': self._public_options(self.data), 'presets': self.data['presets'],
                     'builtin_overrides': self.data['builtin_overrides'],
                     'output_limits': self.effective_output_limits(), 'output_ceiling': MAX_OUTPUT_TOKENS,
                     'output_limit_overrides': dict(self.data['output_limits']),
@@ -896,7 +965,7 @@ class ModelSettings:
                     raise SettingsError('两个模型不能使用相同 ID。')
             limits = (self._limits(payload.get('limits') or {}) if 'limits' in payload
                       else dict(self.data['limits']))
-            request_options = payload.get('request_options', self.data['request_options'])
+            request_options = payload.get('request_options', self._public_options(self.data))
             if 'request_parameters' in payload:
                 role, values = basic_request_update(payload)
                 current = {key: value for key, value in request_options.get(role, {}).items()
@@ -914,7 +983,9 @@ class ModelSettings:
                     raise SettingsError('API Key 格式无效。')
                 new_keys[self.builtins[name]['api_key_env']] = _key(key)
             data = {'endpoints': endpoints, 'models': models, 'use': {}, 'limits': limits,
-                    'request_options': request_options, 'presets': presets,
+                    'request_options': self.data['request_options'], 'presets': presets,
+                    'route_request_options': {role: dict(profiles) for role, profiles
+                                              in self.data['route_request_options'].items()},
                     'builtin_overrides': builtin_overrides, 'output_limits': output_limits,
                     'authorized_models': []}
             if 'authorized_models' in payload:
@@ -929,6 +1000,8 @@ class ModelSettings:
                     continue
                 if self._choice_ok(data, role, model_id):
                     data['use'][role] = model_id
+            if 'request_options' in payload or 'request_parameters' in payload:
+                self._store_options(data, request_options, previous=self.data)
             removed = [item['key_env'] for item in self.data['endpoints'] if item['id'] not in endpoint_ids]
             if not new_keys and not removed:
                 self._write(data)

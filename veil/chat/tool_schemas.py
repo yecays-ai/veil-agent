@@ -16,6 +16,7 @@ from veil.core.agent_types import UserError, _ToolExecution, identity_text, now
 from veil.core.budget import ActivityState
 from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
 from veil.core.model_routing import MODEL_ROUTING_TOOL
+from veil.core.model_settings import request_options_for
 from veil.tools import pending_approvals as approval_requests, tool_failures
 from veil.tools.subagents import SUBAGENT_TOOL
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name
@@ -514,7 +515,7 @@ def _invoke_subagent_tool(chat, args, autonomy):
         else:
             route, pname, provider, purpose = models.primary_id() if models else chat.cfg.provider_name, chat.cfg.provider_name, dict(chat.cfg.provider), 'peter'
         if models is not None:
-            provider['_request_options'] = models.data['request_options'].get(purpose, {})
+            provider['_request_options'] = request_options_for(provider, models.data, purpose)
         selected = replace(chat.cfg, provider=provider, provider_name=pname)
         tool_out, window = chat.model_router._output_capacity(selected, purpose, True)
         step_cfg = replace(selected, max_output_tokens=tool_out or chat.cfg.tools.get('max_output_tokens', chat.cfg.max_output_tokens))

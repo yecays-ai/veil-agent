@@ -71,3 +71,30 @@ test('phone advanced form saves and resets only basic parameters', async () => {
     { request_parameters: { role: 'autonomy', values: {} } },
   ]);
 });
+
+test('switching chat model or following chat refreshes the selected model and its profile', async () => {
+  const { $, window } = setup(true);
+  const sent = [], notices = [];
+  let view = { use: {peter:'a',autonomy:'b'}, endpoints: [], output_limits: {chat:1024, tools:128},
+    models: ['a','b'].map(id => ({id, model:id, builtin:true, key_set:true})),
+    request_options: {peter:{reasoning_effort:'high'}} };
+  const api = async (path, body) => {
+    assert.equal(path, '/api/models/use');
+    sent.push([body.role, body.model]);
+    const use = {...view.use, [body.role]:body.model};
+    view = {...view, use, request_options: use.peter==='a' ? {peter:{reasoning_effort:'high'}} : {}};
+    return {ok:true,json:async()=>({models:view})};
+  };
+  $('model-advanced-purpose').value = 'peter';
+  window.createVeilModelSettings({ $, api, add:(...x)=>notices.push(x), syncVeilSelect() {}, isStopping:()=>false })(view);
+  assert.equal($('model-advanced-reasoning').value,'high');
+  await $('model-switch').onchange({target:{value:'b'}});
+  assert.equal($('model-advanced-reasoning').value,'');
+  await $('model-switch').onchange({target:{value:'a'}});
+  assert.equal($('model-advanced-reasoning').value,'high');
+  $('model-advanced-purpose').value = 'autonomy';
+  await $('use-autonomy').onchange({target:{value:'follow-chat'}});
+  assert.equal($('model-advanced-selected').textContent,'当前模型：a');
+  assert.deepEqual(sent,[['peter','b'],['peter','a'],['autonomy','follow-chat']]);
+  assert.ok(notices.every(([kind])=>kind==='notice'));
+});

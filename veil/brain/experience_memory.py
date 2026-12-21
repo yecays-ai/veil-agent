@@ -523,7 +523,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
 
     def _retry_unusable_reply(self, messages, stage):
         try:
-            return self._request(messages, stage, thinking='disabled')
+            return self._request(messages, stage, thinking='prefer_disabled')
         except BudgetExceeded as exc:
             # The first request was paid; a refused retry must still back off this batch.
             raise UserError('整理返回的内容不可用，剩余额度不足以重试；聊天记录不受影响。') from exc
@@ -548,7 +548,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         if usable(output):
             return output
         self._record_failure('first', 'cut_off' if cut and finish == 'length' else 'unreadable',
-                             thinking='disabled', finish_reason=finish, completion_tokens=used,
+                             thinking='prefer_disabled', finish_reason=finish, completion_tokens=used,
                              output=output if isinstance(output, str) else '',
                              **({} if cut else {'format_retried': 1}))
         if cut:
