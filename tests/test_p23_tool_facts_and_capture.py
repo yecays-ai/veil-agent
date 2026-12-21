@@ -84,6 +84,24 @@ max_result_bytes = 500
         lib.add_bytes('pack', 'wave', FAKE_PNG, create_pack=True)
         return lib
 
+    def test_printer_receipt_survives_stop_after_submit(self):
+        from veil.chat.mcp_turn import invoke_mcp
+        chat = Chat(self.cfg, self.store, self.budget, Mock(), output=lambda _: None)
+        self.addCleanup(chat.mcp_services.close)
+        submit = 'mcp__printer__submit_print'
+        proof = 'b' * 32
+        chat.wait_for_composer = lambda: not chat.user_stop.is_set()
+
+        def submitted(*_args, **_kwargs):
+            chat.user_stop.set()
+            return 'Submitted.', '成功', submit
+
+        with patch.object(chat.mcp_services, 'invoke', side_effect=submitted) as invoke:
+            self.assertEqual(invoke_mcp(chat, submit, {'proof': proof}, 'request', 'print', False)[0], 'Submitted.')
+        invoke.assert_called_once()
+        rows = self.store.read('test/chat.jsonl')
+        self.assertEqual([row.get('print_proof_id') for row in rows if row.get('print_receipt')], [proof])
+
     def test_printer_proof_stays_private_and_only_submit_gets_a_chat_receipt(self):
         import base64
         from mcp.types import ImageContent
@@ -616,7 +634,7 @@ max_result_bytes = 500
         hub._remove_unreferenced_media([recalled.get('media'), *(recalled.get('attachments') or [])])
         self.assertFalse(saved_file.exists())
 
-    def test_empty_reply_on_final_tool_step_recovers_with_text_only_call(self):
+    def test_empty_reply_on_final_tool_step_does_not_retry(self):
         from dataclasses import replace
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2, 'max_output_tokens': 200})
         seen_tools = []
@@ -638,12 +656,12 @@ max_result_bytes = 500
         fake_tools.invoke = Mock(return_value=('note body', '成功', 'lab/a.md'))
         fake_tools.permission_for = lambda _: 'allow'
         chat = Chat(cfg, self.store, self.budget, model, tools=fake_tools, output=lambda _: None)
-        reply = chat.send('今晚在忙什么？')
-        self.assertEqual(reply, '刚看完了笔记，跟你说一下')
-        self.assertEqual(len(seen_tools), 3)
-        self.assertIsNone(seen_tools[2])
+        from veil.core.agent_types import RequestFailed
+        with self.assertRaisesRegex(RequestFailed, '空内容'):
+            chat.send('今晚在忙什么？')
+        self.assertEqual(len(seen_tools), 2)
         self.assertEqual(chat.investigation.read()['status'], 'interrupted')
-        self.assertEqual(chat.investigation.read()['reason'], 'step_limit')
+        self.assertEqual(chat.investigation.read()['reason'], 'tool_failure')
 
     def test_autonomy_history_keeps_tool_refs_and_handles_legacy_and_unknown(self):
         from dataclasses import replace

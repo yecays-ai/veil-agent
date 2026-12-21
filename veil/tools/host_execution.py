@@ -27,19 +27,18 @@ MAX_CAPTURE_BYTES = 2 * 1024 * 1024
 HOST_COMMAND_TOOL = SimpleNamespace(
     name=HOST_COMMAND_TOOL_NAME,
     description=(
-        'Run PowerShell on this Windows host (Python, Node, npm, pip, Git, gh, tests, etc.) under the '
-        'current user environment. Returns exit code and output. background=true returns a job with no '
-        'timer unless supplied. detach=true lets an app/service started by the command '
-        'keep running after success, outside job stop controls; redirect app logs to a file if needed.'
+        'Run PowerShell under the current Windows user (Python, Git, tests, etc.). Returns '
+        'output and exit code, or a job ID in background. Redirect app logs to a file when '
+        'needed.'
     ),
     inputSchema={
         'type': 'object',
         'properties': {
-            'background': {'type': 'boolean', 'description': 'Return a job ID without waiting.'},
-            'command': {'type': 'string', 'description': 'PowerShell command or script to run.'},
-            'cwd': {'type': 'string', 'description': 'Working directory (absolute path or relative to workspace). Defaults to workspace.'},
-            'detach': {'type': 'boolean', 'description': 'Keep an app or service after a successful return. Timeout, stop, and a failed launcher still clean up. Default false.'},
-            'timeout': {'type': 'integer', 'minimum': 1, 'description': 'Seconds. Foreground default 120/max 600; background has no timer unless supplied.'},
+            'background': {'type': 'boolean', 'description': 'Return a job ID. Without timeout, no timer.'},
+            'command': {'type': 'string'},
+            'cwd': {'type': 'string', 'description': 'Absolute or workspace-relative; default workspace.'},
+            'detach': {'type': 'boolean', 'description': 'Keep app/service after success, outside job stops. Default false; timeout, failure or stop still cleans up.'},
+            'timeout': {'type': 'integer', 'minimum': 1, 'description': 'Seconds; foreground defaults to 120, max 600.'},
         },
         'required': ['command'],
         'additionalProperties': False,

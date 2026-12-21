@@ -169,7 +169,7 @@ async function sendBubbleReads(){
 
 let stopReplyPending=false, stopReplyInFlight=false;
 function phoneComposerOpen(){
-  return window.veilMobile&&(composerPanel||window.veilMobile.isEditingDraft?.()||document.documentElement.classList.contains('phone-keyboard-open'));
+  return window.veilMobile&&chatComposer.isOpen();
 }
 function setBusy(b){
   busy=b;
@@ -177,14 +177,15 @@ function setBusy(b){
   if(!b&&!stopReplyInFlight)stopReplyPending=false;
   const waiting=(b||revealQueue.length>0)&&!stopReplyPending;
   const hasDraft=!!box.value.trim()||selectedImages.length>0;
-  const canStop=(waiting||backgroundCount>0)&&!hasDraft&&!transcribingVoice&&!stopping&&!stopped;
+  const stopAvailable=(waiting||backgroundCount>0)&&!transcribingVoice&&!stopping&&!stopped;
+  const canStop=stopAvailable&&!hasDraft;
   const mode=canStop?'stop':'send';
   if(sendBtn.dataset.mode!==mode)sendBtn.dataset.mode=mode;
   const stopLabel=stopReplyInFlight||stopReplyPending?'正在停止回复':b?'停止回复':revealQueue.length?'立即显示剩余消息':'停止后台任务（'+backgroundCount+'）';
   const label=stopReplyInFlight||canStop?stopLabel:'发送';
   sendBtn.setAttribute('aria-label',label);sendBtn.title=label;
   sendBtn.disabled=stopReplyInFlight||(canStop?stopReplyPending:(sending||choosingImage||voiceSending||stopping||stopped||!!voiceRecorder||voicePermissionPending));
-  const replyBtn=$('request-reply'),stopInComposer=(waiting||backgroundCount>0)&&hasDraft&&!transcribingVoice&&!stopping&&!stopped;
+  const replyBtn=$('request-reply'),stopInComposer=stopAvailable&&hasDraft;
   replyBtn.dataset.mode=stopInComposer?'stop':'request';
   replyBtn.title=stopInComposer?stopLabel:'请求回复';
   replyBtn.setAttribute('aria-label',replyBtn.title);
@@ -370,10 +371,18 @@ function recallAllowed(node){
 }
 function showMessageEditDialog(node){
   const input=veilElement('textarea');input.value=node.dataset.messageText||'';input.maxLength=12000;input.rows=5;input.setAttribute('aria-label','Message text');
-  const cancel=veilElement('button','','Cancel'),save=veilElement('button','','Save');
-  const close=openChatDialog({title:'Edit message', content:[input], buttons:[cancel,save], initialFocus:input,
+  const cancel=veilElement('button','','Cancel'),save=veilElement('button','','Save'),status=veilElement('p');
+  status.setAttribute('role','alert');
+  const close=openChatDialog({title:'Edit message', content:[input,status], buttons:[cancel,save], initialFocus:input,
     cancelButton:cancel, returnFocus:node, dismissLabel:'Cancel edit', dialogClass:'chat-edit-dialog'});
-  save.onclick=()=>{const content=input.value.trim();if(!content){notify('Message cannot be empty.','error');input.focus();return}close();void runMessageAction('edit',node.dataset.messageId,{content})};
+  save.onclick=async()=>{
+    const content=input.value.trim();
+    if(!content){status.textContent='消息不能为空。';input.focus();return}
+    status.textContent='';save.disabled=true;input.readOnly=true;
+    const error=await runMessageAction('edit',node.dataset.messageId,{content});
+    if(!error){close();return}
+    status.textContent=error;save.disabled=false;input.readOnly=false;input.focus();
+  };
   input.setSelectionRange(input.value.length,input.value.length);
 }
 function showMessageActions(event,node){
@@ -412,29 +421,30 @@ function showMessageActions(event,node){
     button.disabled=disabled===true||('requiresIdle' in button.dataset&&(busy||sending));
     button.innerHTML=window.veilIcon(iconName,24)+`<small>${label}</small>`;
     button.onclick=()=>{
-      if(action==='delete'){closeMessageActions();showMessageDeleteConfirm(node);return}
+      closeMessageActions();
+      if(action==='delete'){showMessageDeleteConfirm(node);return}
       if(action==='copy'){
-        const content=node.dataset.messageText||'';closeMessageActions();
+        const content=node.dataset.messageText||'';
         (window.veilDesktop?.copyText?window.veilDesktop.copyText(content):navigator.clipboard.writeText(content)).then(()=>notify('消息已复制。')).catch(()=>notify('复制失败','error'));
         return;
       }
       if(action==='transcribe'){
         const text=node.querySelector('.msg-voice .voice-transcript');
         if(text){text.hidden=!text.hidden;if(!text.hidden&&!user)window.veilInteractions?.reportVoiceState(node.dataset.messageId,'transcript_viewed')}
-        closeMessageActions();return;
+        return;
       }
-      if(action==='quote'){closeMessageActions();quoteMessage(node);return}
-      if(action==='memory'||action==='heart'){closeMessageActions();inspection.showMessageMemory(node,action==='heart');return}
-      if(action==='request'){closeMessageActions();inspection.openSnapshotForMessage(node.dataset.messageId);return}
-      if(action==='select'){closeMessageActions();multiSelect=true;selectedMessageIds.add(node.dataset.messageId);updateSelectionBar();refreshMessageSelection();return}
+      if(action==='quote'){quoteMessage(node);return}
+      if(action==='memory'||action==='heart'){inspection.showMessageMemory(node,action==='heart');return}
+      if(action==='request'){inspection.openSnapshotForMessage(node.dataset.messageId);return}
+      if(action==='select'){multiSelect=true;selectedMessageIds.add(node.dataset.messageId);updateSelectionBar();refreshMessageSelection();return}
       if(action==='download'){
-        const filename=node.dataset.mediaFilename;closeMessageActions();
+        const filename=node.dataset.mediaFilename;
         if(filename)window.veilDesktop.mediaUrl(filename).then(url=>{const link=document.createElement('a');link.href=url;link.download=filename;link.click()}).catch(()=>notify('Unable to download this voice message.','error'));
         return;
       }
-      if(action==='edit'){closeMessageActions();showMessageEditDialog(node);return}
-      if(action==='favorite'){closeMessageActions();void runMessageAction('favorite',node.dataset.messageId,{favorite:node.dataset.favorite!=='true'});return}
-      closeMessageActions();void runMessageAction(action,node.dataset.messageId);
+      if(action==='edit'){showMessageEditDialog(node);return}
+      if(action==='favorite'){void runMessageAction('favorite',node.dataset.messageId,{favorite:node.dataset.favorite!=='true'});return}
+      void runMessageAction(action,node.dataset.messageId);
     };
     menu.appendChild(button);
   }
@@ -445,10 +455,16 @@ function showMessageActions(event,node){
 function showMessageDeleteConfirm(node,messageIds=null){
   const title=messageIds?.length>1?'Delete selected messages?':'Delete message?';
   const text=veilElement('p','','This will permanently remove the selected chat record(s), attached media when no longer referenced, and their future conversation context.');
-  const cancel=veilElement('button','','Cancel'),remove=veilElement('button','danger','Delete');
-  const close=openChatDialog({title, content:[text], buttons:[cancel,remove], initialFocus:remove,
+  const cancel=veilElement('button','','Cancel'),remove=veilElement('button','danger','Delete'),status=veilElement('p');
+  status.setAttribute('role','alert');
+  const close=openChatDialog({title, content:[text,status], buttons:[cancel,remove], initialFocus:remove,
     cancelButton:cancel, returnFocus:node||$('selection-delete'), dismissLabel:'Cancel delete', role:'alertdialog'});
-  remove.onclick=()=>{close();void runMessageAction('delete',node?.dataset.messageId,messageIds?{message_ids:messageIds}:undefined)};
+  remove.onclick=async()=>{
+    remove.disabled=true;status.textContent='';
+    const error=await runMessageAction('delete',node?.dataset.messageId,messageIds?{message_ids:messageIds}:undefined);
+    if(!error)close();
+    else{status.textContent=error;remove.disabled=false}
+  };
 }
 async function runMessageAction(action,messageId,extra={}){
   try{
@@ -458,7 +474,11 @@ async function runMessageAction(action,messageId,extra={}){
     notify(result.message||'Done');
     if(action==='delete'&&extra.message_ids){multiSelect=false;selectedMessageIds.clear();updateSelectionBar();refreshMessageSelection()}
     if(action==='regenerate')setBusy(true);
-  }catch(error){notify(error.message||'Message action failed.','error')}
+  }catch(error){
+    const message=error.message||'消息操作没成功。';
+    if(action!=='edit'&&action!=='delete')notify(message,'error');
+    return message;
+  }
 }
 function refreshMessageSelection(){
   document.querySelectorAll('.msg[data-message-id]').forEach(node=>node.classList.toggle('is-selected',selectedMessageIds.has(node.dataset.messageId)));
@@ -615,221 +635,35 @@ function renderVirtualCard(node,card,result=false){
   updateFavoriteBadge(node,favorite);
 }
 
-// Sticker library, bubble rendering and composer panel bindings (invoked by chat.js).
+// Render a persisted sticker message without depending on the input panel.
 const missingStickers=new Set();
-function loadStickers(force=false){
-  if(stickerLib&&!force)return Promise.resolve(stickerLib);
-  if(!stickerLoading)stickerLoading=api('/api/stickers').then(async r=>{const d=await r.json();if(!r.ok)throw new Error(d.error||'表情包读取失败');stickerLib=d;return d}).finally(()=>{stickerLoading=null});
-  return stickerLoading;
-}
+const STICKER_MARK=/^\[表情包：([^\[\]\/\n]{1,30})\/([^\[\]\n]{1,40})\]\n?([\s\S]*)$/;
 function findSticker(lib,pack,name){
   const p=(lib.packs||[]).find(x=>x.name.toLowerCase()===pack.trim().toLowerCase());
   return p&&p.stickers.find(s=>s.name.toLowerCase()===name.trim().toLowerCase())||null;
 }
-function stickerBubble(d,text){
+function stickerBubble(d,text,loadCatalog){
   if(!canLoadChatMedia)return false;
   const m=STICKER_MARK.exec(text||'');if(!m)return false;
   d.classList.add('sticker-msg');
   const holder=document.createElement('div');holder.className='msg-sticker-wrap';
   const label=document.createElement('span');label.className='msg-sticker-label';label.textContent=`表情包：${m[1]}/${m[2]}`;
   holder.appendChild(label);d.appendChild(holder);
-  // a sticker used to turn the whole message into a bare image, so any text after the
-  // marker inherited that transparent styling and lost its bubble. The text now gets its own bubble
-  // (.msg-sticker-caption); old messages re-render this way too, nothing to migrate.
   const caption=m[3]&&m[3].trim();if(caption){const c=document.createElement('div');c.className='msg-sticker-caption';c.innerHTML=render(caption);d.appendChild(c)}
   const file=lib=>lib.history?.[`[表情包：${m[1]}/${m[2]}]`]||findSticker(lib,m[1],m[2])?.file;
-  const show=lib=>{
-    const stickerFile=file(lib);if(!stickerFile)return;
-    window.veilDesktop.stickerUrl(stickerFile).then(url=>{
-      const img=document.createElement('img');
-      img.className='msg-sticker';
-      img.alt=`${m[1]}/${m[2]}`;
-      img.loading='lazy';
-      img.onload=()=>{
-        label.remove()
-      };
-      img.src=url;
-      holder.appendChild(img)
-    }).catch(()=>{
-    });
-  };
-  loadStickers().then(lib=>{
-    if(file(lib)||missingStickers.has(m[0]))return show(lib);
-    missingStickers.add(m[0]);
-    return loadStickers(true).then(show);
+  loadCatalog().then(async lib=>{
+    const key=m[1]+'/'+m[2];
+    let stickerFile=file(lib);
+    if(!stickerFile&&!missingStickers.has(key)){
+      missingStickers.add(key);
+      stickerFile=file(await loadCatalog(true));
+    }
+    if(!stickerFile)return;
+    const img=document.createElement('img');
+    img.className='msg-sticker';img.alt=key;img.loading='lazy';
+    img.onload=()=>label.remove();
+    img.src=await window.veilDesktop.stickerUrl(stickerFile);
+    holder.appendChild(img);
   }).catch(()=>{});
   return true;
-}
-
-function bindVeilStickers() {
-  const stickerButton=$('sticker-button'),stickerPacks=$('sticker-packs'),stickerGrid=$('sticker-grid'),stickerTools=$('sticker-tools'),stickerStatus=$('sticker-status');
-  function stickerSay(text){stickerStatus.textContent=text||'';stickerStatus.hidden=!text}
-  async function stickerPost(body){
-    const r=await api('/api/stickers',body,120000);const d=await r.json();
-    if(!r.ok)throw new Error(d.error||'没成功');
-    stickerLib=d;return d;
-  }
-  function stickerCurrentPack(){const packs=stickerLib?.packs||[];return packs.find(p=>p.id===stickerPackId)||packs[0]||null}
-  function renderStickers(){
-    const pack=stickerCurrentPack();stickerPackId=pack?.id||null;
-    stickerPacks.replaceChildren();
-    for(const p of stickerLib?.packs||[]){
-      const b=document.createElement('button');b.type='button';b.className='sticker-tab';b.role='tab';b.setAttribute('aria-selected',String(p.id===stickerPackId));
-      b.textContent=p.name;b.title=`${p.name}，${p.stickers.length} 个表情`;b.onclick=event=>{event.stopPropagation();stickerPackId=p.id;renderStickers()};stickerPacks.appendChild(b);
-    }
-    stickerGrid.replaceChildren();
-    if(!pack){
-      const e=document.createElement('div');
-      e.className='sticker-empty';
-      const p=document.createElement('p');
-      p.textContent='还没有表情包';
-      const b=document.createElement('button');
-      b.type='button';
-      b.textContent='导入表情包';
-      b.onclick=event=>{
-        event.stopPropagation();
-        stickerManage=true;
-        renderStickers()
-      };
-      e.append(p,b);
-      stickerGrid.appendChild(e)
-    }
-    else if(!pack.stickers.length){const e=document.createElement('p');e.className='sticker-empty';e.textContent='还没有表情';stickerGrid.appendChild(e)}
-    else for(const s of pack.stickers){
-      const tile=document.createElement(stickerManage?'div':'button');tile.className=stickerManage?'sticker-tile':'sticker-cell';tile.title=s.name;
-      if(!stickerManage){tile.type='button';tile.setAttribute('aria-label',`发送表情包 ${s.name}`)}
-      const img=document.createElement('img');img.alt=s.name;img.loading='lazy';
-      window.veilDesktop.stickerUrl(s.file).then(url=>{img.src=url}).catch(()=>{});
-      if(stickerManage){
-        const name=document.createElement('input');name.value=s.name;name.maxLength=10;name.title='改名，最多 10 字';
-        name.onkeydown=e=>{if(e.key==='Enter')name.blur()};
-        name.onchange=async()=>{try{await stickerPost({action:'rename',id:s.id,name:name.value});renderStickers()}catch(e){stickerSay(e.message);name.value=s.name}};
-        const del=document.createElement('button');del.type='button';del.className='sticker-del';del.textContent='×';del.title='删除这张';
-        del.onclick=async()=>{
-          if(del.dataset.sure!=='1'){
-            del.dataset.sure='1';
-            del.textContent='确定？';
-            setTimeout(()=>{
-              del.dataset.sure='';
-              del.textContent='×'
-            },3000);
-            return
-          }
-          try{
-            await stickerPost({action:'delete',id:s.id});
-            renderStickers()
-          }catch(e){
-            stickerSay(e.message)
-          }
-        };
-        tile.append(img,name,del);
-      }else{
-        const label=document.createElement('span');label.textContent=s.name;
-        tile.append(img,label);
-        tile.onclick=()=>{
-          if(selectedImages.length){
-            stickerSay('先处理发送区里的图片');
-            return
-          }
-          if(stopping||stopped||sending||voiceSending){
-            stickerSay('发送或录音中，稍后再点');
-            return
-          }
-          send(`[表情包：${pack.name}/${s.name}]`);
-          closeStickerPanel()
-        };
-      }
-      stickerGrid.appendChild(tile);
-    }
-    stickerTools.hidden=!stickerManage;
-    $('sticker-manage').setAttribute('aria-label',stickerManage?'完成管理':'管理表情包');
-    $('sticker-manage').title=stickerManage?'完成管理':'管理表情包';
-    $('sticker-manage').innerHTML=window.veilIcon(stickerManage?'check':'settings-2',18);
-    $('sticker-pack-name').value=pack?.name||'';
-  }
-  async function openStickerPanel(){
-    setComposerPanel('stickers');
-    stickerSay('载入中…');
-    try{await loadStickers(true)}catch(e){stickerSay(e.message);return}
-    stickerSay('');
-    renderStickers();
-  }
-  function closeStickerPanel(){setComposerPanel(null);stickerManage=false}
-  stickerButton.onclick=()=>{composerPanel==='stickers'?closeStickerPanel():openStickerPanel()};
-  $('sticker-manage').onclick=()=>{stickerManage=!stickerManage;stickerSay('');renderStickers()};
-  $('sticker-add-pack').onclick=async()=>{
-    const input=$('sticker-new-pack');if(!input.value.trim())return;
-    try{const d=await stickerPost({action:'add_pack',name:input.value});stickerPackId=d.pack.id;input.value='';stickerSay('');renderStickers()}catch(e){stickerSay(e.message)}
-  };
-  $('sticker-rename-pack').onclick=async()=>{
-    const pack=stickerCurrentPack();
-    if(!pack)return;
-    try{
-      await stickerPost({action:'rename_pack',id:pack.id,name:$('sticker-pack-name').value});
-      stickerSay('');
-      renderStickers()
-    }catch(e){
-      stickerSay(e.message)
-    }
-  };
-  $('sticker-delete-pack').onclick=async e=>{
-    const pack=stickerCurrentPack();if(!pack)return;const b=e.currentTarget;
-    if(b.dataset.sure!=='1'||b.dataset.packId!==pack.id){
-      b.dataset.sure='1';
-      b.dataset.packId=pack.id;
-      b.textContent=`再点一次删除「${pack.name}」和里面的 ${pack.stickers.length} 张`;
-      setTimeout(()=>{
-        if(b.dataset.packId===pack.id){
-          b.dataset.sure='';
-          b.dataset.packId='';
-          b.textContent='删除图集'
-        }
-      },4000);
-      return
-    }
-    b.dataset.sure='';b.dataset.packId='';b.textContent='删除图集';
-    try{await stickerPost({action:'delete_pack',id:pack.id});stickerPackId=null;renderStickers()}catch(err){stickerSay(err.message)}
-  };
-  $('sticker-add-links').onclick=async()=>{
-    const pack=stickerCurrentPack(),box=$('sticker-links');
-    if(!pack){stickerSay('先新建图集');return}
-    if(!box.value.trim())return;
-    const button=$('sticker-add-links');button.disabled=true;
-    try{
-      const parsed=await stickerPost({action:'parse',text:box.value});
-      const rows=parsed.rows;let added=0,done=0;const failed=[];
-      try{
-        for(;done<rows.length;done+=10){
-          stickerSay(`下载 ${Math.min(done+10,rows.length)}/${rows.length}…`);
-          const d=await stickerPost({action:'add_links',pack:pack.id,rows:rows.slice(done,done+10)});
-          added+=d.added;failed.push(...d.failed);
-        }
-      }catch(e){
-        // Keep only what was not saved yet, so a retry never adds the same pictures twice.
-        const left=[...failed,...rows.slice(done)].map(f=>`${f.name||''}：${f.url||''}`);
-        box.value=left.join('\n');renderStickers();
-        stickerSay(`中途出错：${e.message}。已加 ${added} 张，其余可重试`);
-        return;
-      }
-      const skipped=parsed.skipped.length;
-      box.value=failed.map(f=>`${f.name||''}：${f.url||''}`).join('\n');
-      stickerSay(`添加了 ${added} 张`+(failed.length?`，${failed.length} 张没下载成（可重试）`:'')+(skipped?`，${skipped} 行看不懂，跳过`:''));
-      renderStickers();
-    }catch(e){stickerSay(e.message)}finally{button.disabled=false}
-  };
-  $('sticker-upload').onclick=()=>$('sticker-file').click();
-  $('sticker-file').onchange=async e=>{
-    const pack=stickerCurrentPack();const files=[...e.target.files];e.target.value='';
-    if(!pack||!files.length)return;let ok=0;const bad=[];
-    for(const file of files){
-      try{
-        if(file.size>2*1024*1024)throw new Error('超过 2MB');
-        const dataUrl=await fileAsDataUrl(file);
-        const r=await api('/api/stickers/upload',{pack:pack.id,name:file.name.replace(/\.[^.]+$/,'').slice(0,10)||'表情',data:dataUrl.slice(dataUrl.indexOf(',')+1)},60000);
-        const d=await r.json();if(!r.ok)throw new Error(d.error||'没成功');stickerLib=d;ok++;
-      }catch(err){bad.push(`${file.name}（${err.message}）`)}
-    }
-    stickerSay((ok?`上传了 ${ok} 张`:'')+(bad.length?` 没成功：${bad.join('、')}`:''));renderStickers();
-  };
-
 }

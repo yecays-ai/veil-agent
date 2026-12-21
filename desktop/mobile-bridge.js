@@ -226,14 +226,15 @@ if (!window.veilDesktop) {
     onPinnedState: listen, openApprovals: no, notifyApproval: no
   };
   const draft = document.getElementById('box');
-  const send = document.getElementById('send');
-  // Keep the input focused during the tap, before WebKit can dismiss the keyboard.
-  // The existing click handler still owns sending, including keyboard/VoiceOver activation.
+  // Hand off to sending or the plus panel before WebKit blurs the draft.
   const keepDraftFocus = event => {
     if (event.button === 0 && document.activeElement === draft) event.preventDefault();
   };
-  send.addEventListener('pointerdown', keepDraftFocus);
-  send.addEventListener('mousedown', keepDraftFocus);
+  for (const id of ['send', 'composer-more']) {
+    const button = document.getElementById(id);
+    button.addEventListener('pointerdown', keepDraftFocus);
+    button.addEventListener('mousedown', keepDraftFocus);
+  }
 
   // Focus is synchronous; the iPhone keyboard geometry can arrive a few frames later.
   let dismissedKeyboard = false;

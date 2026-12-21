@@ -312,8 +312,8 @@ def open_tool_services(stack, files, native, web_factory, jobs):
 def attach_game_tool(directory, game):
     schema = _schema(
         'open_lab_game',
-        "Open a playable HTML game from your workspace in the user's browser and return its link. Keep each game in its own folder. At game end, call window.veilGame.saveResult with a stable round_id, score, duration_ms, ending and an ISO ended_at; the page shows a save receipt or an error. You can later read scores.jsonl from the same game folder.",
-        {'path': {'type': 'string', 'description': 'HTML entry path in your workspace, e.g. lab/game/index.html.'}}, ['path'])
+        'Open a workspace HTML game for the user and return its link. Use a separate folder per game. Call window.veilGame.saveResult with a stable round_id, score, duration_ms, ending and ISO ended_at. Check its receipt or read scores.jsonl there.',
+        {'path': {'type': 'string', 'description': 'Workspace-relative HTML entry, e.g. lab/game/index.html.'}}, ['path'])
     directory.bindings.append(ToolBinding(lambda: (schema,), lambda n, a, p, stop, _: _open_lab_game(game, a), _path_preview))
 
 
@@ -411,7 +411,7 @@ class FilesystemTools:
                     {'source': {'type': 'string', 'description': 'Existing file path in your workspace.'},
                      'destination': {'type': 'string', 'description': 'New file path in your workspace.'}}, ['source', 'destination']),
             _schema('lab_file_digest',
-                    'Return the byte length and a content fingerprint of one regular file inside your workspace. Metadata only; file content is not returned.',
+                    'Read a workspace file’s byte length and fingerprint, not its content.',
                     {'path': {'type': 'string'}}, ['path']),
         ))
 

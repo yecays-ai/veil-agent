@@ -32,11 +32,10 @@ STATUS_TOOL_NAME = 'mcp_status'
 STATUS_TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': STATUS_TOOL_NAME,
     'description': (
-        'Check your MCP connections (services such as the Galatea garden). Shows each service, whether it is '
-        'connected, the failure reason and when the program retries next. Pass retry with a service id to '
-        'reconnect it right now. Use it when an MCP tool is missing or fails with a connection problem.'),
+        'Show MCP connection, error and next retry per service. Pass retry to reconnect one '
+        'missing or disconnected service.'),
     'parameters': {'type': 'object', 'properties': {
-        'retry': {'type': 'string', 'description': 'Optional service id to reconnect now.'}},
+        'retry': {'type': 'string', 'description': 'Service ID to reconnect.'}},
         'additionalProperties': False}}}
 
 

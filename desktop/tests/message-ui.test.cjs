@@ -248,16 +248,13 @@ test('a removed sticker still displays its original file in a past chat bubble',
   });
   const browser = {
     canLoadChatMedia: true,
-    STICKER_MARK: /^\[\u8868\u60c5\u5305\uff1a([^/]+)\/([^\]]+)\](.*)$/,
-    stickerLib: { packs: [], history: { '[\u8868\u60c5\u5305\uff1aold/dot]': 'original.svg' } },
-    stickerLoading: null,
     document: { createElement: element },
     window: { veilDesktop: { async stickerUrl(file) { urls.push(file); return file; } } },
   };
-  vm.runInNewContext(functionSource('const missingStickers=', 'function bindVeilStickers(')
+  vm.runInNewContext(source.slice(source.indexOf('const missingStickers='))
     + '\nthis.renderSticker=stickerBubble;', browser);
   const bubble = element();
-  assert.equal(browser.renderSticker(bubble, '[\u8868\u60c5\u5305\uff1aold/dot]'), true);
+  assert.equal(browser.renderSticker(bubble, '[\u8868\u60c5\u5305\uff1aold/dot]', async()=>({packs:[],history:{'[\u8868\u60c5\u5305\uff1aold/dot]':'original.svg'}})), true);
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(urls, ['original.svg']);
   assert.equal(bubble.children[0].children[1].src, 'original.svg');

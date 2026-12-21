@@ -19,17 +19,15 @@ INTERACTION_STATES_HEADER = 'Saved chat states (newest = 1; omit current and syn
 MESSAGE_INTERACT_TOOL = {'type': 'function', 'function': {
     'name': 'message_interact',
     'description': (
-        'React to a chat message with an emoji sticker, or favorite/unfavorite a message. '
-        'Works on recent or older messages (pass message_id like chat:<id> from the timeline or search_chat_history). '
-        'You may react without sending text when an emoji alone is enough.'
+        'React to or bookmark a recent or older chat message without sending text. Use the '
+        'ID from the timeline or search_chat_history.'
     ),
     'parameters': {'type': 'object', 'properties': {
-        'action': {'type': 'string', 'enum': ['react', 'favorite'],
-                   'description': 'react to add/change/remove an emoji sticker; favorite to bookmark or unbookmark.'},
-        'message_id': {'type': 'string', 'maxLength': 120, 'description': 'Target message id (chat:<id> or <id>).'},
+        'action': {'type': 'string', 'enum': ['react', 'favorite']},
+        'message_id': {'type': 'string', 'maxLength': 120, 'description': 'chat:<id> or <id>.'},
         'emoji': {'type': 'string', 'maxLength': 16,
-                  'description': 'For action=react: one emoji to apply, or empty string to remove your reaction.'},
-        'favorite': {'type': 'boolean', 'description': 'For action=favorite: true to favorite, false to unfavorite.'},
+                  'description': 'One emoji, or empty to remove.'},
+        'favorite': {'type': 'boolean', 'description': 'True to bookmark, false to undo.'},
     }, 'required': ['action', 'message_id'], 'additionalProperties': False},
 }}
 

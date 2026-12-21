@@ -361,6 +361,10 @@ def deliver(chat, payload, output):
             chat.user_notices.mark_wake_failed(ids)
         output(ChatOutput(str(exc), is_error=True))
     else:
+        if chat.user_stop.is_set() and not chat.turn.delivered:
+            if ids:
+                chat.user_notices.mark_wake_failed(ids)
+            return
         if ids:
             chat.user_notices.mark_wake_delivered(ids)
         if receipt:

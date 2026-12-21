@@ -14,39 +14,10 @@ let activityFilter='all',toolActivity=[],autonomyActivity=[],glanceActivity=[],d
 const activityRowNodes=new Map();
 const pageQuery=new URLSearchParams(location.search),detachedView=pageQuery.get('detached')==='1'?pageQuery.get('view'):null;
 const canLoadChatMedia=!detachedView||detachedView==='chat';
-const canSyncComposing=canLoadChatMedia;
-const newMessageId=()=>crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''),composingClientId=newMessageId();
+const newMessageId=()=>crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
 let selectedImages=[];
 const MAX_IMAGES=6;
-let imageUploading=false,choosingImage=false,pickerOpen=false,composerPanel=null,composerFollowingBottom=true;
-let draftActive=false,draftTimer;
-let composingState=null,composingHeartbeat=null,lastComposingAt=0,composingSeq=0;
-const COMPOSING_HEARTBEAT_MS=25000;
-function syncComposing(){
-  if(!canSyncComposing)return;
-  reportComposing(draftActive||composerPanel==='stickers'||selectedImages.length>0||imageUploading||choosingImage
-    ||pickerOpen||!!voiceRecorder||voicePermissionPending||voiceSending);
-}
-function reportComposing(value){
-  // Best-effort presence signal: keep active composing alive past TTL; never retry failed pushes.
-  if(typeof canSyncComposing==='boolean'&&!canSyncComposing)return;
-  const now=Date.now();
-  if(value===composingState&&(!value||now-lastComposingAt<COMPOSING_HEARTBEAT_MS))return;
-  composingState=value;
-  lastComposingAt=now;
-  if(composingHeartbeat&&typeof clearTimeout==='function'){clearTimeout(composingHeartbeat);composingHeartbeat=null}
-  const seq=++composingSeq,payload={composing:value,seq};
-  if(typeof composingClientId==='string'&&composingClientId)payload.client_id=composingClientId;
-  const failed=()=>{if(composingSeq===seq)composingState=null};
-  api('/api/composing',payload).then(r=>{if(!r.ok)failed()}).catch(failed);
-  if(value)scheduleComposingHeartbeat();
-}
-function scheduleComposingHeartbeat(){
-  if(composingHeartbeat&&typeof clearTimeout==='function'){clearTimeout(composingHeartbeat);composingHeartbeat=null}
-  if(composingState!==true)return;
-  composingHeartbeat=setTimeout(()=>{composingHeartbeat=null;lastComposingAt=0;syncComposing()},COMPOSING_HEARTBEAT_MS);
-  if(composingHeartbeat&&typeof composingHeartbeat.unref==='function')composingHeartbeat.unref();
-}
+let imageUploading=false,choosingImage=false,pickerOpen=false,composerFollowingBottom=true;
 let voiceRecorder=null,voiceStream=null,voiceChunks=[],voiceStarted=0,voiceTimer=null,voiceCancelled=false,voiceSending=false,voicePermissionPending=false;
 const unsentVoiceBlobs=new Map();
 let imageChoice=0;
@@ -128,7 +99,7 @@ function showEvent(e,motion=false){
       const bubble=findMessageBubble(e.message_id);
       if(bubble?.matches('.assistant:not(.recalled)'))bubble.classList.toggle('has-heart',e.has_heart);
     }
-    window.veilInteractions?.applyMessageUpdate(e,{findMessageBubble,stickerBubble,render,updateFavoriteBadge,drawMessageQuote,queueBubbleTranslation,refreshMessageQuotes,renderVirtualCard});
+    window.veilInteractions?.applyMessageUpdate(e,{findMessageBubble,stickerBubble:drawSticker,render,updateFavoriteBadge,drawMessageQuote,queueBubbleTranslation,refreshMessageQuotes,renderVirtualCard});
     return;
   }
   if(e.kind==='voice_status'&&e.media?.id){
@@ -138,7 +109,7 @@ function showEvent(e,motion=false){
   }
   if(e.kind==='reset'){
     resetChatTimeline();
-    scrollIfFollowing(()=>add('notice',e.text,e.id,e.time));
+    scrollIfFollowing(()=>add('notice',e.text,e));
     return;
   }
   if(e.kind==='user'&&e.media?.kind==='voice'){
@@ -147,7 +118,7 @@ function showEvent(e,motion=false){
   }
   if(e.kind==='trace'){scrollIfFollowing(()=>addTrace(e));return}
   if(e.kind==='notice'&&typeof e.life_id==='string'){
-    scrollIfFollowing(()=>{const line=add('notice',e.text,e.id,e.time);if(!line)return;line.classList.add('life-notice');
+    scrollIfFollowing(()=>{const line=add('notice',e.text,e);if(!line)return;line.classList.add('life-notice');
       if(e.calendar_undo_id){const open=document.createElement('button');open.textContent='打开';open.onclick=()=>openLifeRecord(e.life_id);
         const undo=document.createElement('button');
         undo.textContent='撤销';
@@ -208,11 +179,9 @@ function showEvent(e,motion=false){
     return;
   }
   const pending=e.kind==='user'&&takePendingText(e.request_id||e.message_id);
-  if(pending){
-    scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event,pending,e));
-  }else{
-    renderBubbleWithMotion(e,()=>scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event,null,e,Boolean(motion)&&(e.kind==='user'||e.kind==='assistant'))),motion);
-  }
+  const paint=()=>scrollIfFollowing(()=>add(e.kind,e.text,e,pending,!pending&&motion&&(e.kind==='user'||e.kind==='assistant')));
+  if(pending)paint();
+  else renderBubbleWithMotion(e,paint,motion);
   if(e.kind==='approval'&&e.id!==pendingApproval)finishApproval(e.id);
   else if(e.kind==='approval')window.veilApprovalsNotify?.focusRequested();
 }
@@ -238,7 +207,8 @@ function flushRevealQueue(){
 function receiveEvent(e,initial){
   if(e.id&&displayedEventIds.has(e.id))return;
   if(e.kind==='error'&&e.request_id&&displayedErrorRequests.has(e.request_id))return;
-  if(e.kind==='message_read'||e.kind==='message_processing'){showEvent(e);return}
+  if(e.kind==='message_read'||e.kind==='message_processing'||
+     (e.kind==='message_updated'&&e.edited&&findMessageBubble(e.message_id))){showEvent(e);return}
   if(initial||e.history){
     if(e.kind==='user'){roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false}
     if(e.kind==='assistant')roundHasReply=true;
@@ -250,7 +220,9 @@ function receiveEvent(e,initial){
     setBusy(busy);
   }else{prefetchLiveBubble(e);revealQueue.push(e);revealNext()}
 }
-function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachments=[],virtualCard=null,virtualCardEvent=null,pending=null,event=null,liveMessage=false){
+function add(kind,text,event={},pending=null,liveMessage=false){
+  const {id,time,media,message_id:messageId,request_id:requestId,favorite,attachments,
+    virtual_card:virtualCard,virtual_card_event:virtualCardEvent}=event;
   if(kind==='error'){
     // 只按事件身份去重：同一请求/同一事件重复送达只显示一次；不同请求相同文案都必须显示。
     if(requestId&&displayedErrorRequests.has(requestId))return;
@@ -298,7 +270,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
       renderChatAlbum(d,media,text,photoGroup);
     }else if(virtualCard)renderVirtualCard(d,virtualCard);
     else if(virtualCardEvent)renderVirtualCard(d,virtualCardEvent,true);
-    else if(!pending||preview||d.dataset.previewText!==text){if(!stickerBubble(d,text))d.innerHTML=render(text);}
+    else if(!pending||preview||d.dataset.previewText!==text){if(!drawSticker(d,text))d.innerHTML=render(text);}
     if(preview)d.dataset.previewText=text;else delete d.dataset.previewText;
     for(const attachment of Array.isArray(attachments)?attachments:[]){const card=createAttachmentCard(attachment);if(card)d.appendChild(card)}
     if(event?.recalled){d.classList.add('recalled');d.textContent='已撤回这条消息'}
@@ -482,7 +454,7 @@ async function poll(){
   }
 }
 imageButton.onclick=()=>{pickerOpen=true;syncComposing();imageFile.click()};
-imageFile.onchange=()=>{pickerOpen=false;setComposerPanel(null);chooseImages(imageFile.files||[])};
+imageFile.onchange=()=>{chooseImages(imageFile.files||[]);pickerOpen=false;setComposerPanel(null);syncComposing()};
 ['dragenter','dragover'].forEach(type=>composer.addEventListener(type,e=>{e.preventDefault();composer.classList.add('image-drop-active')}));
 ['dragleave','drop'].forEach(type=>composer.addEventListener(type,e=>{e.preventDefault();if(type==='drop')chooseImages(e.dataTransfer?.files||[]);composer.classList.remove('image-drop-active')}));
 if(document.addEventListener)document.addEventListener('paste',e=>{
@@ -493,22 +465,21 @@ voiceHold.addEventListener('click',()=>{if(voiceRecorder)stopVoice(false);else i
 $('voice-record-cancel').addEventListener('click',()=>stopVoice(true));
 window.addEventListener('keydown',e=>{if(e.key==='Escape'&&(voiceRecorder||voicePermissionPending)){e.preventDefault();stopVoice(true)}});
 window.addEventListener('pagehide',()=>{if(voiceRecorder||voicePermissionPending){stopVoice(true);stopVoiceTracks()}});
-async function send(text){
+async function send(text,sticker=false){
   const fromBox=!text;
   text=(text||box.value).trim();
-  const attached=selectedImages.slice();
-  if((!text&&!attached.length)||stopReplyInFlight||stopping||stopped||sending||choosingImage||voiceSending)return;
+  const attached=sticker?[]:selectedImages.slice();
+  if((!text&&!attached.length)||stopReplyInFlight||stopping||stopped||(sending&&!sticker)||choosingImage||voiceSending)return;
   if(attached.length&&text.startsWith('/')){add('error','图片和命令不能一起发');return}
   const draftText=text,quote=fromBox?pendingQuote:null;
   if(quote)text=`> ${quote.who}：\n`+quote.text.split('\n').map(line=>'> '+line).join('\n')+'\n\n'+text;
-  const payloadKey=text+'\0'+attached.map(item=>item.key).join(',');
-  const requestId=!attached.length&&fromBox?(draftRequests.get(payloadKey)||newMessageId()):newMessageId();
-  if(!attached.length&&fromBox){if(!draftRequests.has(payloadKey))draftRequests.set(payloadKey,requestId);if(!text.startsWith('/'))rememberBubbleOrigin(requestId)}
+  const requestId=!attached.length&&fromBox?(draftRequests.get(text)||newMessageId()):newMessageId();
+  if(!attached.length&&fromBox){if(!draftRequests.has(text))draftRequests.set(text,requestId);if(!text.startsWith('/'))rememberBubbleOrigin(requestId)}
   const preview=fromBox&&!attached.length&&!text.startsWith('/');
-  const clearDraft=()=>{window.veilInteractions?.markDraftSent();box.value='';resizeBox();draftActive=false;syncComposing();if(quote&&pendingQuote===quote)clearQuote()};
+  const clearDraft=()=>{chatComposer.forgetDraft();box.value='';resizeBox();syncComposing();if(quote&&pendingQuote===quote)clearQuote()};
   const restore=()=>{
     if(!preview)return false;
-    if(findMessageBubble(requestId)){draftRequests.delete(payloadKey);return true}
+    if(findMessageBubble(requestId)){draftRequests.delete(text);return true}
     const node=takePendingText(requestId);
     if(!node)return false;
     scrollIfFollowing(()=>{node.remove();syncMessageReceipt()});
@@ -517,13 +488,13 @@ async function send(text){
     resizeBox();box.dispatchEvent(new Event("input"));
     return false;
   };
-  sending=true;setBusy(busy);
+  if(!sticker){sending=true;setBusy(busy)}
   try{
     if(preview){
       flushRevealQueue();
       const event={kind:'user',request_id:requestId};
       renderBubbleWithMotion(event,()=>scrollIfFollowing(()=>{
-        const node=add('user',text,null,new Date().toISOString(),null,null,requestId,false,[],null,null,true);
+        const node=add('user',text,{time:new Date().toISOString(),request_id:requestId},true);
         pendingTextBubbles.set(requestId,node);
         clearDraft();
         return node;
@@ -536,14 +507,14 @@ async function send(text){
       if(restore())return;
       const errMsg=r.status===409&&result.error==='busy'?'正在处理上一条消息，没发送'
         :(result.error==='storage'&&result.message?'消息没存上，输入已保留'+result.message:'请求没成功，输入已保留');
-      add('error',errMsg,null,null,null,null,requestId);
+      add('error',errMsg,{request_id:requestId});
       return;
     }
     if(fromBox){
       if(!preview&&box.value.trim()===draftText){
         clearDraft();
       }
-      draftRequests.delete(payloadKey);
+      draftRequests.delete(text);
     }
     if(result.duplicate){
       if(preview&&findMessageBubble(requestId))takePendingText(requestId)?.remove();
@@ -552,9 +523,9 @@ async function send(text){
   }catch(e){
     if(restore())return;
     if(attached.length)return;
-    add('error','结果未确认，输入已保留',null,null,null,null,requestId);
+    add('error','结果未确认，输入已保留',{request_id:requestId});
   }
-  finally{sending=false;setBusy(busy)}
+  finally{if(!sticker){sending=false;setBusy(busy)}}
 }
 $('new-chat').onclick=()=>{
   if(busy||sending||stopping||stopped||revealQueue.length)return;
@@ -565,15 +536,9 @@ sendBtn.onclick=()=>sendBtn.dataset.mode==='stop'?stopTurn():send();
 box.addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(sendBtn.dataset.mode!=='stop')send()}
 });
-window.veilInteractions?.trackDraftInput(box);
-if(window.veilMobile)window.addEventListener('veil:composer-visibility',()=>setBusy(busy));
 box.addEventListener('input',()=>{
   photoDraftRevision++;
   resizeBox();setBusy(busy);
-  clearTimeout(draftTimer);
-  draftActive=!!box.value;
-  syncComposing();
-  if(draftActive)draftTimer=setTimeout(()=>{draftActive=false;syncComposing()},4000);
 });
 $('request-reply').onclick=requestReply;
 document.querySelectorAll('[data-cmd]').forEach(b=>b.onclick=()=>{
@@ -718,33 +683,27 @@ function refreshRailDate(){
   railDateTimer=setTimeout(refreshRailDate,new Date(now.getFullYear(),now.getMonth(),now.getDate()+1).getTime()-now.getTime()+50)
 }
 refreshRailDate();
-const composerMore=$('composer-more'),composerNode=$('composer');
-const composerTray=$('composer-tray'),stickerPanel=$('sticker-panel');
-function setComposerPanel(panel){
-  composerPanel=panel;
-  if(panel!=='stickers')stickerManage=false;
-  composerNode.classList.toggle('tools-open',panel==='plus');
-  composerNode.classList.toggle('stickers-open',panel==='stickers');
-  composerMore.setAttribute('aria-expanded',String(panel!==null));
-  composerTray.hidden=panel!=='plus';
-  stickerPanel.hidden=panel!=='stickers';
-  $('sticker-button').setAttribute('aria-expanded',String(panel==='stickers'));
-  syncComposing();
-  setBusy(busy)
-}
-box.addEventListener('focus',()=>{if(composerPanel)setComposerPanel(null)});
+const stickerCatalog=window.createVeilStickerCatalog(api);
+const drawSticker=(node,text)=>stickerBubble(node,text,stickerCatalog.load);
+const virtualDialog=$('virtual-card-dialog'),virtualForm=$('virtual-card-form'),virtualError=$('virtual-card-error');
+const chatComposer=window.createVeilComposer({
+  $,input:box,root:composer,api,clientId:newMessageId(),enabled:canLoadChatMedia,stickers:stickerCatalog,
+  readFile:fileAsDataUrl,stickerUrl:file=>window.veilDesktop.stickerUrl(file),
+  mediaActive:()=>virtualDialog.open||selectedImages.length>0||imageUploading||choosingImage||pickerOpen
+    ||!!voiceRecorder||voicePermissionPending||voiceSending,
+  stickerBlockReason:()=>selectedImages.length?'先处理发送区里的图片'
+    :(stopping||stopped||voiceSending)?'发送或录音中，稍后再点':'',
+  onSticker:text=>send(text,true),onChange:()=>setBusy(busy),
+});
+const {sync:syncComposing,setPanel:setComposerPanel}=chatComposer;
 imageFile.addEventListener('cancel',()=>{pickerOpen=false;setComposerPanel(null);syncComposing()});
-window.addEventListener('focus',()=>{if(pickerOpen){pickerOpen=false;syncComposing()}});
-composerMore.onclick=event=>{event.stopPropagation();if(window.veilMobile&&!composerPanel)box.blur();setComposerPanel(composerPanel?null:'plus')};
 log.addEventListener('scroll',()=>{composerFollowingBottom=log.scrollHeight-log.scrollTop-log.clientHeight<80});
 new ResizeObserver(()=>{if(composerFollowingBottom)requestAnimationFrame(()=>{log.scrollTop=log.scrollHeight})}).observe($('composer-footer'));
-document.addEventListener('click',event=>{if(!composerNode.contains(event.target))setComposerPanel(null)});
-const virtualDialog=$('virtual-card-dialog'),virtualForm=$('virtual-card-form');
+virtualDialog.addEventListener('close',syncComposing);
 let virtualCardKind='transfer',virtualClientId='';
 function openVirtualCard(kind){
-  virtualCardKind=kind;
-  virtualClientId=(crypto.randomUUID?crypto.randomUUID():Math.random().toString(36).slice(2)+Date.now().toString(36)).replace(/[^A-Za-z0-9_-]/g,'').slice(0,64);
-  if(virtualClientId.length<8)virtualClientId=('card'+Date.now().toString(36)+'00000000').slice(0,16);
+  virtualCardKind=kind;virtualError.textContent='';
+  virtualClientId=newMessageId();
   const transfer=kind==='transfer';
   $('virtual-card-title').textContent=transfer?'发送虚拟转账':'送一份虚拟礼物';
   $('virtual-card-submit').textContent=transfer?'发送转账':'送出礼物';
@@ -752,7 +711,7 @@ function openVirtualCard(kind){
   $('virtual-card-icon-label').hidden=transfer;$('virtual-card-gift-label').hidden=transfer;
   $('virtual-card-amount').required=transfer;$('virtual-card-content').required=!transfer;
   $('virtual-card-amount').value='';$('virtual-card-note').value='';$('virtual-card-icon').value='🎁';$('virtual-card-content').value='';
-  setComposerPanel(null);virtualDialog.showModal();(transfer?$('virtual-card-amount'):$('virtual-card-icon')).focus();
+  virtualDialog.showModal();setComposerPanel(null);(transfer?$('virtual-card-amount'):$('virtual-card-icon')).focus();
 }
 $('transfer-button').onclick=()=>openVirtualCard('transfer');
 $('gift-button').onclick=()=>openVirtualCard('gift');
@@ -763,13 +722,13 @@ virtualForm.onsubmit=async event=>{
   const card=transfer
     ?{amount:$('virtual-card-amount').value.trim(),note:$('virtual-card-note').value,client_id:virtualClientId}
     :{icon:$('virtual-card-icon').value.trim()||'🎁',content:$('virtual-card-content').value,client_id:virtualClientId};
-  const submit=$('virtual-card-submit');submit.disabled=true;
+  const submit=$('virtual-card-submit');submit.disabled=true;virtualError.textContent='';
   try{
     const r=await api('/api/message/action',{action:transfer?'create_transfer':'create_gift',card});
     const data=await r.json();
-    if(!r.ok||!data||data.ok===false){add('error',(data&&data.message)||'卡片发送失败，重试');return}
+    if(!r.ok||!data||data.ok===false){virtualError.textContent=data?.message||'卡片没发出去。';return}
     virtualDialog.close();
-  }catch(error){add('error',error.message||'卡片发送失败，重试')}
+  }catch(error){virtualError.textContent=error.message||'卡片没发出去。'}
   finally{submit.disabled=false}
 };
 
@@ -855,11 +814,6 @@ configOverviewRefresh.onclick=async()=>{
 };
 const syncVeilSelect=bindSelectControls();
 const renderModels=window.createVeilModelSettings({$,api,add,syncVeilSelect,isStopping:()=>stopping||stopped});
-
-// ---- Ticket 222: stickers (表情包). In chat a sticker is the text "[表情包：图集/名字]"; the window draws the picture. ----
-var STICKER_MARK=/^\[表情包：([^\[\]\/\n]{1,30})\/([^\[\]\n]{1,40})\]\n?([\s\S]*)$/;
-var stickerLib=null,stickerLoading=null,stickerPackId=null,stickerManage=false;
-bindVeilStickers();
 
 (()=>{
   const KEY='veil-avatar';

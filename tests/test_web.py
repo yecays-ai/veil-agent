@@ -1732,6 +1732,102 @@ output_cny_per_million = "8"
                          ['keep this message'])
         self.assertFalse(any(e['kind'] == 'assistant' for e in self.hub.events))
 
+    def test_stop_interrupts_an_autonomous_response_while_composer_stays_open(self):
+        from veil.autonomy.autonomy import AutonomyController
+
+        started, returned = threading.Event(), threading.Event()
+
+        def model(*_args, **_kwargs):
+            started.set()
+            self.assertTrue(returned.wait(5))
+            return 'Unpublished autonomous answer', 100, 20, 10
+
+        self.model.side_effect = model
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat, self.hub.autonomy_busy = chat, True
+        chat.wait_for_composer = lambda: self.hub._wait_for_complete_expression(interruptible=True)
+        self.hub.activity.set(True)
+        controller = AutonomyController(chat, self.hub)
+        worker = threading.Thread(target=controller.run)
+        worker.start()
+        try:
+            self.assertTrue(started.wait(3))
+            self.assertEqual(self.call('/api/composing', {
+                'composing': True, 'client_id': 'phone', 'seq': 1,
+            })[0], 200)
+            self.assertEqual(self.call('/api/stop', {})[0], 200)
+            returned.set()
+            worker.join(2)
+            self.assertFalse(worker.is_alive(), 'Stop must finish without closing the composer')
+            self.assertTrue(self.hub.is_user_composing())
+            self.assertEqual(controller.rows[-1]['result'], '被打断')
+            self.assertFalse(any(e['kind'] == 'assistant' for e in self.hub.events))
+            self.model.assert_called_once()
+        finally:
+            returned.set()
+            self.hub.set_composing(False, 'phone')
+            worker.join(5)
+
+    def test_stop_after_model_finishes_closes_processing_record_without_publishing_reply(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.addCleanup(chat.mcp_services.close)
+
+        def stop_before_final_delivery():
+            chat.user_stop.set()
+            return False
+
+        from veil.chat.tool_turn import ToolTurn
+        run = ToolTurn.run
+
+        def finish(turn):
+            reply = run(turn)
+            chat.wait_for_composer = stop_before_final_delivery
+            return reply
+
+        with patch.object(ToolTurn, 'run', finish):
+            self.assertEqual(chat.send('Keep this input', message_id='held'), '')
+        self.model.assert_called_once()
+        self.assertEqual([r['content'] for r in self.store.read(chat.path)], ['Keep this input'])
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
+        self.assertTrue(any('Keep this input' in str(row) for row in chat.history))
+
+        chat.user_stop.clear()
+        chat.wait_for_composer = None
+        from veil.chat.delivery import request_reply
+        with patch.object(ToolTurn, 'run', finish):
+            request_reply(chat, {}, lambda _: None)
+        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
+
+    def test_stop_commits_held_messages_without_sending_and_next_message_still_works(self):
+        held = {'held-first': '[表情包：测试/一]', 'held-second': '[表情包：测试/二]'}
+
+        def scenario(_):
+            self._wait_web_idle()
+            self.assertEqual(self.call('/api/composing', {
+                'composing': True, 'client_id': 'phone', 'seq': 1,
+            })[0], 200)
+            for request_id, text in held.items():
+                self.assertEqual(self.call('/api/send', {'text': text, 'request_id': request_id})[0], 200)
+            self.assertEqual(self.call('/api/stop', {})[0], 200)
+            self._wait_web_event(kind='error', request='held-second')
+            self.model.assert_not_called()
+            self.assertEqual(self.hub.chat.recover_uncommitted_incoming(), [])
+
+            self.assertEqual(self.call('/api/composing', {
+                'composing': False, 'client_id': 'phone', 'seq': 2,
+            })[0], 200)
+            self.assertEqual(self.call('/api/send', {'text': 'fresh message'})[0], 200)
+            self._wait_web_event(kind='assistant', text='A fictional reply')
+
+        self.run_loop(scenario)
+        self.model.assert_called_once()
+        self.assertEqual([(r['role'], r['content']) for r in self.store.read('test/chat.jsonl')],
+                         [('user', held['held-first']), ('user', held['held-second']), ('user', 'fresh message'),
+                          ('assistant', 'A fictional reply')])
+        stopped = [r for r in self.store.read('test/message-processing.jsonl') if r['state'] == 'failed']
+        self.assertEqual([r['message_ids'] for r in stopped], [list(held)])
+
     def test_terminal_pause_commands_are_persisted_without_model_calls(self):
         results = {}
 
@@ -2435,12 +2531,14 @@ output_cny_per_million = "8"
                                               'voice-restart', media=voice), 200)
         reopened = Chat(self.cfg, self.store, Budget(self.store), self.model)
         hub = Hub('Test', self.hub.activity, media_root=self.hub.media.root)
-        with patch('veil.server.web_agent.run_chat'):
+        def process_reopened(*args, **kwargs):
+            self.assertIn('phone-restart', hub.submissions)
+            self.assertTrue(any(e.get('text') == 'still queued' for e in hub.events))
+            batch = hub._chat_batch(hub.inbox.get_nowait())
+            reopened.send(str(batch), user_events=batch.user_events)
+
+        with patch('veil.server.web_agent.run_chat', side_effect=process_reopened):
             serve_chat(reopened, hub, acceptance=True)
-        self.assertIn('phone-restart', hub.submissions)
-        self.assertTrue(any(e.get('text') == 'still queued' for e in hub.events))
-        batch = hub._chat_batch(hub.inbox.get_nowait())
-        reopened.send(str(batch), user_events=batch.user_events)
         sent = str(self.model.call_args.args[0])
         self.assertIn('[from phone] still queued', sent)
         self.assertIn('[from phone] [voice message, 2s] a voice message', sent)

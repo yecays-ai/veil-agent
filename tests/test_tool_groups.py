@@ -59,16 +59,19 @@ tool_groups = ["web", "github"]
         }.items():
             self.assertEqual(group_of(name), group, name)
 
-    def test_print_note_is_offered_without_opening_the_rest_of_the_printer(self):
+    def test_printer_offers_live_preview_and_submit_without_expansion(self):
+        import asyncio
+        from scripts.veil_printer_mcp import server
+
         self.chat.tool_groups = ('other',)
-        printer = [{'type': 'function', 'function': {'name': name, 'description': 'Test printer tool',
-                                                   'parameters': {'type': 'object', 'properties': {}}}}
-                   for name in ('mcp__printer__print_note', 'mcp__printer__preview_image')]
+        printer = [{'type': 'function', 'function': {'name': 'mcp__printer__' + entry.name,
+                    'description': entry.description, 'parameters': entry.inputSchema}}
+                   for entry in asyncio.run(server.list_tools())]
         with patch.object(self.chat.mcp_services, 'schemas', return_value=printer):
-            schemas = {s['function']['name']: s['function'] for s in chat_tools.tool_schemas(self.chat)}
-        self.assertIn('mcp__printer__print_note', schemas)
-        self.assertNotIn('mcp__printer__preview_image', schemas)
-        self.assertNotIn('printing a note', schemas['expand_capability']['description'])
+            names = self.names()
+        self.assertLessEqual({'mcp__printer__preview_note', 'mcp__printer__preview_image',
+                              'mcp__printer__submit_print'}, names)
+        self.assertTrue({'mcp__printer__print_note', 'mcp__printer__read_print'}.isdisjoint(names))
 
     def test_subagent_is_available_on_demand_without_old_delegate(self):
         from veil.tools.tools_agent import FilesystemTools

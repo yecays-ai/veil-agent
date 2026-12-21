@@ -61,7 +61,6 @@ function loadInteractions(apiSpy) {
     document: { createElement: makeElement },
     api: apiSpy,
     characterName: () => 'Peter',
-    composingClientId: 'client-test',
     notify: () => {},
     findMessageBubble: () => null,
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
@@ -100,26 +99,6 @@ test('reaction CSS mirrors lower inner corners between assistant (bottom-right) 
   assert.match(css, /\.msg-reactions\{[^}]*bottom:-11px/);
 });
 
-test('draft cancellation sends only boolean flag and never includes draft text', async () => {
-  const calls = [];
-  const { api, timers } = loadInteractions(async (url, body) => {
-    calls.push({ url, body });
-    return { ok: true, json: async () => ({ ok: true }) };
-  });
-  const box = makeElement('textarea');
-  api.trackDraftInput(box);
-  box.value = 'secret unsent draft';
-  box.dispatch('input');
-  box.value = '';
-  box.dispatch('input');
-  assert.equal(timers.length, 1);
-  timers[0]();
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, '/api/composing');
-  assert.deepEqual({ ...calls[0].body }, { composing: false, cancelled: true, client_id: 'client-test' });
-  assert.equal(JSON.stringify(calls[0].body).includes('secret'), false);
-});
-
 test('quick reaction bar offers preset emojis plus expand button', () => {
   const { api } = loadInteractions(async () => ({ ok: true, json: async () => ({ ok: true, reactions: {} }) }));
   const bubble = makeElement('div');
@@ -138,7 +117,6 @@ test('localStorage errors never prevent mounting veilInteractions and applyMessa
     localStorage: { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } },
     api: async () => ({ ok: true, json: async () => ({ ok: true }) }),
     characterName: () => 'Peter',
-    composingClientId: 'client-test',
     notify: () => {},
     findMessageBubble: () => null,
     setTimeout: () => 1,
