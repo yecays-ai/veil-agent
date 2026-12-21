@@ -316,13 +316,13 @@ function openMoodPicker(day,section,restore=null){
 }
 // Daily todos stay in one fixed section that follows the selected day: today can be ticked, a past day shows that
 // day's log read-only ("没有记录" when nothing tells us), and a future day shows empty circles that cannot be ticked.
-function lifeDailySection(dailies,day,today){
+function lifeDailySection(dailies,day,today,weekly=[]){
   const section=document.createElement('section');
   section.className='agenda-group agenda-daily';
   const head=document.createElement('header');
   head.className='agenda-group-heading';
   const title=document.createElement('h3');
-  title.textContent=dailies.some(x=>x.repeat==='weekly')?'重复待办':'每日待办';
+  title.textContent=weekly.length?'重复待办':'每日待办';
   const count=document.createElement('span');
   head.append(title,count);
   section.append(head);
@@ -354,7 +354,16 @@ function lifeDailySection(dailies,day,today){
   }
   count.textContent=day>today?`${shown} 项 · 还没到`:day<today?`${done} / ${shown} · 只能看`:`${done} / ${shown}`;
   if(!shown){const empty=document.createElement('p');empty.className='agenda-empty';empty.textContent=dailies.length?'那天没有这些待办':'还没有每日待办';section.append(empty)}
-  if(day===today){const add=document.createElement('button');add.type='button';add.className='agenda-add';add.textContent='＋ 写一条每日待办';add.onclick=()=>lifeForm({kind:'note',date:today,repeat:'daily'});section.append(add)}
+  if(day===today){
+    for(const x of weekly.filter(x=>!dailies.includes(x)&&x.state!=='cancelled')){
+      const first=Date.parse(x.date),week=604800000;
+      const next=new Date(first+Math.max(0,Math.ceil((Date.parse(today)-first)/week))*week).toISOString().slice(0,10);
+      const link=document.createElement('button');link.type='button';link.className='agenda-add';
+      link.textContent=x.title+' · 下次 '+next.slice(5);
+      link.onclick=()=>{lifeDay=next;renderLife()};section.append(link);
+    }
+    const add=document.createElement('button');add.type='button';add.className='agenda-add';add.textContent='＋ 写一条每日待办';add.onclick=()=>lifeForm({kind:'note',date:today,repeat:'daily'});section.append(add)
+  }
   return section
 }
 function renderLife(){
@@ -370,7 +379,7 @@ function renderLife(){
   const dailies=relevant.filter(x=>x.kind==='note'&&(
     x.repeat==='daily'||x.repeat==='weekly'&&lifeWeeklyDue(x,lifeDay)
   )&&(lifeDay>=today||(x.created_at||'').slice(0,10)<=lifeDay||dayChecks[x.id]));
-  const hasWeekly=relevant.some(x=>x.kind==='note'&&x.repeat==='weekly');
+  const weekly=relevant.filter(x=>x.kind==='note'&&x.repeat==='weekly');
   const notes=relevant.filter(x=>lifeOneOffNote(x)&&(
     x.date===lifeDay||
     x.date<lifeDay&&x.state!=='completed'&&lifeDay>=today||
@@ -423,12 +432,7 @@ function renderLife(){
         agenda.append(planGroup)
       }
       const panel=document.createElement('div');panel.className='life-day-panel';
-      const recurring=lifeDailySection(dailies,lifeDay,today);
-      if(hasWeekly&&!dailies.some(x=>x.repeat==='weekly')){
-        const hint=document.createElement('p');hint.className='agenda-empty';
-        hint.textContent='每周待办在对应星期显示，可从日历切换日期。';recurring.append(hint);
-      }
-      panel.append(agenda,recurring,lifeDeadlineSection(relevant,today));
+      panel.append(agenda,lifeDailySection(dailies,lifeDay,today,weekly),lifeDeadlineSection(relevant,today));
       const wall=document.createElement('section');wall.className='life-note-wall';
       renderStickyWall(wall,true);
       host.append(wall,panel);
@@ -453,7 +457,8 @@ function renderLife(){
   if(stickyRows.length||lifeKind==='note'){
     const once=stickyRows.filter(lifeOneOffNote);
     host.append(lifeSticky(stickyRows.filter(x=>x.repeat==='daily'),today,today,true));
-    if(stickyRows.some(x=>x.repeat==='weekly'))host.append(lifeDailySection(stickyRows.filter(x=>x.repeat==='weekly'&&lifeWeeklyDue(x,lifeDay)),lifeDay,today));
+    const weekly=stickyRows.filter(x=>x.repeat==='weekly');
+    if(weekly.length)host.append(lifeDailySection(weekly.filter(x=>lifeWeeklyDue(x,lifeDay)),lifeDay,today,weekly));
     const dates=[...new Set([today,...once.map(x=>x.date)])].sort().reverse();
     for(const day of dates)host.append(lifeSticky(once.filter(x=>x.date===day),day,today,false))
   }

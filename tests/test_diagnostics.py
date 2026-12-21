@@ -155,6 +155,7 @@ class IssueTests(Base):
 
         write_rows(self.role_root / 'tools.jsonl', [
             self.tool_row(state='出错', time=iso(10), detail='Fictional tool failure'),
+            self.tool_row(state='被拒绝', time=iso(7), detail='Fictional permission check'),
             self.tool_row(tool='run_command', state='出错', time=iso(5), foreground_unknown=True,
                           side_effect=True, detail='Fixture transport disconnected'),
         ])
@@ -165,6 +166,11 @@ class IssueTests(Base):
         self.assertEqual([item['kind'] for item in failures], ['tool_error'])
         self.assertIn('Fictional tool failure', report_text(self.root, self.role,
                       issue_id=failures[0]['id'], failures_only=True))
+        self.assertIn('Fictional permission check', report_text(self.root, self.role))
+        report = report_text(self.root, self.role, failures_only=True)
+        self.assertIn('Fictional tool failure', report)
+        self.assertNotIn('Fictional permission check', report)
+        self.assertNotIn('Fixture transport disconnected', report)
 
     def test_checkpoint_uses_latest_exact_terminal_tool_receipt(self):
         unknown = {'time': iso(8), 'tool': 'write_file', 'call': 'saved-signature', 'state': '结果未知',

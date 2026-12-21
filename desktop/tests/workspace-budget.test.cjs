@@ -95,15 +95,19 @@ test('category and experience budgets save through existing endpoints', async ()
   assert.equal(inputs.at(-1).value, '0.5');
   assert.match(view.descendants('p').map(node => node.textContent).join(' '), /剩余额度.*剩余次数/);
   assert.ok(view.descendants('label').every(node => !node.textContent.includes('单次醒来')));
+  inputs[0].value = '12'; // Leave the daily limit draft open while saving a different form.
   inputs.at(-4).value = '3';
   inputs.at(-2).value = '0.75';
   await forms[2].listeners.submit({ preventDefault() {} });
+  assert.equal(inputs[0].value, '12');
   inputs.at(-1).value = '0.8';
   await forms[3].listeners.submit({ preventDefault() {} });
   assert.deepEqual(view.requests.filter(([, options]) => options?.method === 'POST').map(([url]) => url),
     ['/api/budget/category', '/api/experience-memory']);
   assert.deepEqual(view.bodies[0], { limits: { autonomy: '3', glance: '0.75' } });
   assert.deepEqual(view.bodies[1], { daily_budget_cny: '0.8' });
+  await forms[0].listeners.submit({ preventDefault() {} });
+  assert.deepEqual(view.bodies[2], { limits: { daily_cny: '12', monthly_cny: '25' } });
   const staleForm = stale.descendants('form')[2];
   await staleForm.listeners.submit({ preventDefault() {} });
   assert.equal(stale.bodies.length, 0);

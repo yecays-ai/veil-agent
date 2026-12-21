@@ -422,6 +422,8 @@ class Chat:
                 filename = media.get('filename') if isinstance(media, dict) else None
                 if filename and not (self.store.root / self.cfg.id / 'media' / filename).is_file():
                     self.fail_incoming([mid], reason='media_missing')
+                elif isinstance(media, dict) and media.get('kind') != 'voice' and not external_chat_source(definition.get('source')):
+                    self.fail_incoming([mid], reason='interrupted_image_send')
                 else:
                     to_recover.append(definition)
         if uncertain:

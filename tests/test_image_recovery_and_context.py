@@ -57,11 +57,6 @@ max_steps = 2
         req_id = 'req-img-failed-001'
         self.chat.persist_incoming('[图片]', req_id, media=self.valid_media)
 
-        # Verify it is initially pending before processing
-        pending = self.chat.recover_uncommitted_incoming()
-        self.assertEqual(len(pending), 1)
-        self.assertEqual(pending[0]['request_id'], req_id)
-
         # 2. Simulate send triggering TooLong
         from veil.chat import tool_schemas as chat_tools
         with patch.object(chat_tools, 'current_request_tool_schemas', return_value=[]):
@@ -91,6 +86,24 @@ max_steps = 2
 
         # The failed image MUST NOT be recovered!
         self.assertEqual(recovered_on_restart, [])
+
+    def test_restart_drops_queued_local_photo_but_keeps_delivered_photo_and_pending_text(self):
+        delivered = 'photo-already-delivered'
+        dropped = 'photo-interrupted-before-commit'
+        self.chat.persist_incoming('kept photo', delivered, media=self.valid_media)
+        self.chat.send('kept photo', media=self.valid_media, message_id=delivered)
+        self.chat.persist_incoming('dropped photo', dropped, media=self.valid_media)
+        self.chat.persist_incoming('pending text', 'pending-text')
+        self.chat.persist_incoming('pending QQ photo', 'pending-qq-photo', media=self.valid_media, source='qq')
+        reopened = Chat(self.cfg, Store(self.root / 'data'), Budget(self.store), self.model, output=[].append)
+
+        self.assertEqual([row['message_id'] for row in reopened.recover_uncommitted_incoming()],
+                         ['pending-text', 'pending-qq-photo'])
+        self.assertEqual([row['message_id'] for row in reopened.history_events if row.get('role') == 'user'],
+                         [delivered])
+        self.assertEqual([row['state'] for row in reopened.store.read('peter/incoming-submissions.jsonl')
+                          if row.get('message_id') == dropped], ['received', 'failed'])
+        self.assertTrue(self.test_img.exists())
 
     def test_interrupted_processing_marked_uncertain_and_not_auto_resent(self):
         """Simulate crash while processing: request outcome is uncertain and must not auto-produce chat."""

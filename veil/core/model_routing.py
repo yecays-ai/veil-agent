@@ -393,7 +393,7 @@ class ModelRouter:
                 if revision is not None:
                     bound['_settings_revision'] = revision
                 if '_request_options' in provider:
-                    bound['_request_options'] = provider['_request_options']
+                    bound.setdefault('_request_options', provider['_request_options'])
                 cfg = replace(cfg, provider=bound, provider_name=candidate['name'])
                 if tools is None:
                     return cfg
@@ -588,7 +588,7 @@ class ModelRouter:
         if thinking_wake and not effort_selected and (
                 tokens <= 4096 or getattr(self.turn, 'autonomy_no_thinking', False)):
             self.turn.autonomy_no_thinking = True  # Do not re-enable thinking within the tool exchange.
-            cfg = replace(cfg, provider={**cfg.provider, 'thinking': 'disabled'})
+            cfg = replace(cfg, provider={**cfg.provider, 'thinking': 'prefer_disabled'})
         return replace(cfg, max_output_tokens=tokens)
 
     def alternatives(self, chat, role, messages, tools, *, wider_than=0):

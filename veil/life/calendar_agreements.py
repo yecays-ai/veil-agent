@@ -63,7 +63,7 @@ class CalendarAgreements:
             output = chat.budget.request_model(
                 cfg, chat.model, [{'role': 'user', 'content': instruction}],
                 accounting='calendar-agreement', category='calendar_agreements',
-                json_output=True, thinking='disabled')[0]
+                json_output=True, thinking='prefer_disabled')[0]
             decision=json.loads(output)
             if not chat.life_records.auto_record_enabled(): return
             action=decision.get('action')

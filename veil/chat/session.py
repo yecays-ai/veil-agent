@@ -168,7 +168,12 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                 except (TooLong, RequestFailed, EmptyReplyError, BudgetExceeded, RequestNotSent) as exc:
                     if isinstance(exc, (EmptyReplyError, BudgetExceeded)):
                         chat.history, chat.rounds = chat.recent()
-                    output(ChatOutput(getattr(exc, 'chat_message', str(exc)), request_id=message_id, is_error=True))
+                    rows = getattr(raw_text, 'user_events', None) or ({'media': media, 'source': source},)
+                    if chat.turn.persisted or not all(
+                        isinstance(item := row.get('media'), dict) and item.get('kind') != 'voice'
+                        and not external_chat_source(row.get('source')) for row in rows
+                    ):
+                        output(ChatOutput(getattr(exc, 'chat_message', str(exc)), request_id=message_id, is_error=True))
                     if not isinstance(exc, TooLong):
                         notify_dropped()
                     continue

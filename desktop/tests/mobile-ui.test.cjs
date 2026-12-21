@@ -98,9 +98,9 @@ test('shared bubble motion pairs a confirmed local send and the first reply with
   assert.equal(effects.length, 3);
 });
 
-test('a pending phone reply keeps inspection available and waits to show dots until the keyboard closes', () => {
+test('a pending phone reply keeps inspection available and shows acknowledged processing without waiting for the keyboard to close', () => {
   const make = () => ({dataset:{},children:[],setAttribute(){}, querySelector(){return null}, remove(){}, append(...kids){this.children.push(...kids)}, appendChild(kid){this.children.push(kid)}});
-  let keyboard = false, editing = true;
+  let keyboard = false, editing = true, acknowledged = false;
   const nodes = new Map();
   const edit = {disabled:false}, inspect = {disabled:false};
   const context={
@@ -109,7 +109,7 @@ test('a pending phone reply keeps inspection available and waits to show dots un
     document:{getElementById:()=>null, documentElement:{classList:{contains:()=>keyboard}},createElement:make},
     $:id=>{if(!nodes.has(id))nodes.set(id,make());return nodes.get(id)},
     box:{value:''},sendBtn:make(),voiceHold:make(),col:make(),typing:null,composerPanel:null,
-    messageReceipt:null,replyDotsReady:()=>true,
+    messageReceipt:null,replyDotsReady:()=>acknowledged,
     busy:false,revealQueue:[],selectedImages:[],transcribingVoice:false,stopping:false,stopped:false,
     sending:false,choosingImage:false,voiceSending:false,voiceRecorder:null,
     voicePermissionPending:false,scrollIfFollowing:action=>action(),
@@ -117,17 +117,17 @@ test('a pending phone reply keeps inspection available and waits to show dots un
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../chat-bubbles.js'),'utf8'),context);
   vm.runInNewContext('messageActionLayer=globalThis.messageActionLayer',context);
   context.setBusy(true);
-  assert.equal(context.typing,null, 'do not flash dots before keyboard resize');
+  assert.equal(context.typing,null, 'do not show dots before processing is acknowledged');
   assert.equal(edit.disabled,true);
   assert.equal(inspect.disabled,false);
   editing=false;
-  keyboard=true;
+  keyboard=true; acknowledged=true;
   context.setBusy(true);
-  assert.equal(context.typing,null, 'do not flash dots during keyboard transition');
+  assert.equal(context.typing.children[1].children.length,3);
   keyboard=false;
   context.composerPanel='stickers';
   context.setBusy(true);
-  assert.equal(context.typing,null);
+  assert.equal(context.typing.children[1].children.length,3);
   context.composerPanel=null;
   context.setBusy(true);
   assert.equal(context.typing.children[1].children.length,3);

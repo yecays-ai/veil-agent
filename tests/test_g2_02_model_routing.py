@@ -725,7 +725,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_2_failover_to_backup_persists_cooldown_across_restart_without_probing(self):
-        def primary_handler(_req):
+        def primary_handler(request):
+            self.assertEqual(request['effort'], 'high')
             return httpx.Response(503, json={'error': {'message': 'temporarily unavailable'}})
 
         def backup_handler(req):
@@ -733,10 +734,18 @@ class G202ModelRoutingTests(unittest.TestCase):
             text = json.dumps(req['messages'], ensure_ascii=False)
             assert 'Test persona: concise companion.' in text
             assert 'Need continuity' in text
+            self.assertEqual(req['effort'], 'medium')
+            self.assertEqual(req['seed'], 19)
             return _fixture_reply('fake-backup', 'Served by backup.')
 
         harness = FakeProviderHarness({'fake-primary': primary_handler, 'fake-backup': backup_handler})
-        _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
+        cfg, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
+        cfg.models.use('peter', 'builtin:backup')
+        cfg.models.save({'request_options': {'peter': {
+            'reasoning_effort': 'medium', 'extra_body': {'seed': 19},
+        }}})
+        cfg.models.use('peter', 'builtin:primary')
+        cfg.models.save({'request_options': {'peter': {'reasoning_effort': 'high'}}})
 
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             reply = chat.send('Need continuity')
@@ -1678,7 +1687,10 @@ class G202ModelRoutingTests(unittest.TestCase):
             return _fixture_reply('custom-think', 'Noted.')
 
         harness = FakeProviderHarness({'custom-think': primary})
-        _, _, _, chat, _ = self._make_chat(harness, authorized=[])
+        cfg, _, _, chat, _ = self._make_chat(harness, authorized=[])
+        cfg.models.save({'request_options': {'autonomy': {
+            'extra_body': {'thinking': {'type': 'enabled'}},
+        }}})
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             self.assertEqual(chat.send('Check relay work.', autonomy=True), 'Relay done.')
             # System notice after assistant also gets user wake boundary because thinking=enabled
@@ -1691,12 +1703,12 @@ class G202ModelRoutingTests(unittest.TestCase):
         self._primary_provider('other-model', 'https://relay.example.invalid/v1', 'thinking = "enabled"')
         for settings, expected in (
                 ({'reasoning_effort': 'low', 'extra_body': {'reasoning_effort': 'none', 'seed': 19}}, 'low'),
-                ({'extra_body': {'reasoning_effort': 'high', 'seed': 19}}, 'high')):
+                ({'extra_body': {'reasoning_effort': 'high', 'seed': 19}}, 'high'), ({}, None)):
             with self.subTest(effort=expected):
                 def relay(request):
                     if request['thinking'] == {'type': 'disabled'} or request['effort'] != expected:
                         return httpx.Response(400, json={'error': {'message': 'reasoning effort none is unsupported'}})
-                    self.assertEqual(request['seed'], 19)
+                    self.assertEqual(request['seed'], 19 if expected else None)
                     if len(harness.calls) == 1:
                         return httpx.Response(200, json=_completion_json('other-model', tool_calls=[
                             _tool_call('status-1', 'autonomy_history', {}),
@@ -1704,7 +1716,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                     self.assertEqual(request['messages'][-1]['role'], 'tool')
                     return _fixture_reply('other-model', 'Finished the wake.')
                 harness = FakeProviderHarness({'other-model': relay})
-                cfg, store, budget, chat, _ = self._make_chat(harness, authorized=[], data_dir=expected)
+                cfg, store, budget, chat, _ = self._make_chat(harness, authorized=[], data_dir=expected or 'default')
                 cfg.models.save({'output_limits': {'tools': 4096}, 'request_options': {'autonomy': settings}})
                 with patch('openai.OpenAI', side_effect=harness.openai_factory):
                     self.assertEqual(chat.send('Check recent activity.', autonomy=True), 'Finished the wake.')

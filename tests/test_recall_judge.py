@@ -160,7 +160,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertIn('…ending:', user)
         self.assertIn('CLOSING_DETAIL', user)  # both ends survive the card budget
         self.assertNotIn('MIDDLE_ONLY_PRIVATE_MARKER', user)
-        self.assertEqual({'json_output': True, 'max_tokens': 200, 'thinking': 'disabled', 'request_timeout': 0.4},
+        self.assertEqual({'json_output': True, 'max_tokens': 200, 'thinking': 'prefer_disabled', 'request_timeout': 0.4},
                          {key: value for key, value in self.model.calls[0][1].items()})
 
     def test_an_immediate_follow_up_is_judged_again(self):

@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta
 import json
 
 
-from veil.chat.interactions import chat_rows
+from veil.chat.interactions import chat_rows, project_message_states
 
 
 def _rows(chat):
@@ -38,11 +38,16 @@ def search(chat, query):
         day = date.fromisoformat(query['day'][0]) if 'day' in query else None
     except ValueError:
         return 400, {'error': '搜索条件不正确。'}
-    if not term and day is None:
+    favorites = query.get('favorites') == ['1']
+    if not term and day is None and not favorites:
         return 200, {'items': [], 'more': False}
+    stars = project_message_states(chat) if favorites else {}
     matches = [row for row in reversed(_rows(chat))
-               if (day is None or _day(row) == day) and term in (row.get('content') or '').casefold()]
-    return 200, {'items': [_view(row) for row in matches[offset:offset + 30]],
+               if (day is None or _day(row) == day) and term in (row.get('content') or '').casefold()
+               and (not favorites or row.get('favorite') or stars.get(row['message_id'], {}).get('character_favorite'))]
+    return 200, {'items': [{**_view(row), 'favorite': bool(row.get('favorite')),
+                            'character_favorite': bool(stars.get(row['message_id'], {}).get('character_favorite'))}
+                           for row in matches[offset:offset + 30]],
                  'more': len(matches) > offset + 30}
 
 

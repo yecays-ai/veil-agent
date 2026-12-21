@@ -188,7 +188,7 @@ def start_maintenance(hub):
 
 def publish_maintenance(hub):
     """Project existing maintenance facts after the scheduled tick; never request a wake."""
-    from veil.brain.brain_health import health_report_state, load_health_settings, load_latest_report, load_scheduler_status, runtime_identity
+    from veil.brain.brain_health import health_report_state, load_health_settings, load_latest_report, load_scheduler_status
     from veil.system.ledger_recovery import is_unverified
     from veil.system.runtime_monitor import RuntimeMonitor
 
@@ -200,24 +200,15 @@ def publish_maintenance(hub):
         chat.user_notices.maintenance_transition(source, state, '维护：' + text)
 
     def health():
+        emit('recall_health', '', '')  # H-8 is history, not a pending repair.
         settings = load_health_settings(root, role)
         if not settings.get('enabled') or settings.get('schedule') == 'manual_only':
             message = '自动巡检已关闭或改为仅手动。此前巡检结果仍可在诊断查看。'
             emit('health', '', message)
-            emit('recall_health', '', message)
             return
         report = load_latest_report(root, role)
         state, scanned_at, _, stale = health_report_state(settings, report, load_scheduler_status(root, role), now)
         checks = (report or {}).get('checks') or []
-        current = runtime_identity()
-        h8 = next((check for check in checks if check.get('id') == 'H-8'), {})
-        if h8.get('runtime') == current and h8.get('scope') == 'current+retained-history':
-            if h8.get('severity') in ('error', 'warn'):
-                emit('recall_health', 'warning', '当前进程的运行巡检有提醒。历史窗口与当前进程明细见 Brain 健康页 H-8。')
-            elif h8.get('severity') == 'good':
-                emit('recall_health', '', '本次巡检未发现当前进程的运行异常，历史问题的恢复仍以实际回执为准。')
-        elif h8.get('runtime') and h8.get('runtime') != current:
-            emit('recall_health', '', '当前进程尚无运行巡检结果；以前的巡检保留在 Brain 健康页。')
         if state == 'scheduler_error':
             emit('health', 'error', '定时巡检失败。请在诊断查看失败原因。')
         elif state == 'incomplete':

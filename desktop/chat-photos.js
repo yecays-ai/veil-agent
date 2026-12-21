@@ -111,17 +111,8 @@ async function uploadImage(image){
   const dataUrl=await fileAsDataUrl(image.file), comma=dataUrl.indexOf(',');
   const r=await api('/api/media',{mime:image.mime,name:image.file.name,upload_id:image.key.replaceAll('-',''),data:dataUrl.slice(comma+1)});
   const result=await r.json();
-  if(!r.ok)throw Object.assign(new Error(result?.error||'image upload failed'),{result,status:r.status});
-  if(!result?.media?.id)throw new Error('missing upload receipt');
+  if(!r.ok||!result?.media?.id)throw Error('image upload failed');
   return result.media;
-}
-async function sendOneImage(image,caption){
-  const media=await uploadImage(image);
-  const r=await api('/api/send',{text:caption,request_id:image.photoRequestId,media:{id:media.id}});
-  if(!r.ok){
-    const result=await r.json().catch(()=>({}));
-    throw Object.assign(new Error(result.error||'send'),{result,status:r.status});
-  }
 }
 
 function clearSentPhotoDraft(draftText,quote,fromBox,revision){
@@ -150,16 +141,13 @@ async function sendPhotoGroup(images,text,quote,fromBox){
       if(!selectedImages.includes(image))continue;
       const last=images.filter(item=>selectedImages.includes(item)).at(-1)===image;
       if(image.cancel)image.cancel.disabled=true;
-      await sendOneImage(image,(last&&text)||'[图片]');
+      const {id}=await uploadImage(image);
+      const sent=await api('/api/send',{text:(last&&text)||'[图片]',request_id:image.photoRequestId,media:{id}});
+      if(!sent.ok)break;
       accepted.add(image);
       removeImage(image);
     }
-  }catch(error){
-    const kind=error.result?.error;
-    if(kind&&kind!=='timeout'){
-      notify(error.result.message||(kind==='busy'?'正在处理上一条消息':'图片没发送'),'error');
-    }
-  }finally{
+  }catch{}finally{
     if(!selectedImages.some(image=>!images.includes(image)))clearSentPhotoDraft(draftValue,quote,fromBox,revision);
     for(const image of images){
       if(!accepted.has(image))takePendingText(image.photoRequestId)?.remove();
