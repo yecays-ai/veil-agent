@@ -207,8 +207,8 @@ class Budget:
         cap = getattr(self, 'acceptance_limits', None)
         return (min(daily, cap[0]), min(monthly, cap[1])) if cap else (daily, monthly)
 
-    def _effective_limits(self, stamp=None):
-        daily, monthly = self._base_limits()
+    def _effective_limits(self, stamp=None, *, base=None):
+        daily, monthly = self._base_limits() if base is None else base
         grant = self.current_grant(stamp)
         return daily + grant, monthly + grant
 
@@ -839,29 +839,22 @@ class Budget:
                 self._model_display(run, stamp))
 
     @synchronized
-    def report_summary(self, character):
+    def reporting_snapshot(self, character, categories):
+        """Read reporting facts against one ledger, clock, and configuration snapshot."""
         stamp = self.clock()
         run = self._read_cost_totals()
         day, month, pending = self._period_totals(run, stamp)
-        daily, monthly = self._base_limits()
-        grant = self.current_grant(stamp)
-        caps = {'autonomy': self.autonomy_daily, 'glance': self.glance_daily}
-        categories = []
-        for key in ('autonomy', 'glance', 'delegate', 'experience_memory', 'recall_judge',
-                    'calendar_agreements', 'cognitive_consolidation'):
-            used, reserved = self._category_from_totals(run, None, stamp, key)
-            categories.append({'id': key, 'spent_cny': format_cny(used), 'pending_cny': format_cny(reserved),
-                               'limit_cny': format_cny(caps[key]) if key in caps else None})
-
-        def period(spent, base):
-            cap = base + grant
-            return {'spent_cny': format_cny(spent), 'limit_cny': format_cny(cap),
-                    'base_limit_cny': format_cny(base), 'remaining_cny': format_cny(cap - spent - pending)}
-
+        base = self._base_limits()
+        limits = self._effective_limits(stamp, base=base)
+        periods = {period: {'spent': used, 'limit': limit, 'base_limit': normal,
+                            'remaining': limit - used - pending}
+                   for period, used, limit, normal in zip(('daily', 'monthly'), (day, month), limits, base)}
         return stamp, self._category_from_totals(run, character, stamp, 'autonomy'), {
-            'daily': period(day, daily), 'monthly': period(month, monthly),
-            'pending_cny': format_cny(pending), 'ledger_unverified': ledger_recovery.is_unverified(self.store.root),
-            'categories': categories, 'model_summary': self._model_display(run, stamp),
+            'periods': periods, 'pending': pending,
+            'category_caps': {'autonomy': self.autonomy_daily, 'glance': self.glance_daily},
+            'category_spend': {key: self._category_from_totals(run, None, stamp, key) for key in categories},
+            'ledger_unverified': ledger_recovery.is_unverified(self.store.root),
+            'model_summary': self._model_display(run, stamp),
             'breakdown': self._breakdown(run, stamp),
         }
 
@@ -1014,12 +1007,5 @@ class Budget:
         except (KeyError, ValueError, TypeError, ArithmeticError) as exc:
             raise UserError(self._LEDGER_UNREADABLE) from exc
 
-        rows = []
-        for bucket in sorted(buckets.values(), key=lambda b: (b['date'], b['spent_cny'], b['category'], b['model']),
-                             reverse=True):
-            rows.append({
-                **bucket,
-                'spent_cny': format_cny(bucket['spent_cny']),
-                'pending_cny': format_cny(bucket['pending_cny']),
-            })
-        return rows
+        return sorted(buckets.values(), key=lambda row: (row['date'], row['spent_cny'], row['category'], row['model']),
+                      reverse=True)

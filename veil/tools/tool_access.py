@@ -259,19 +259,22 @@ class ToolDirectory:
         if self._begin is not None:
             self._begin(autonomy)
 
-    def _entries(self):
-        return {schema.name: (schema, binding)
-                for binding in self.bindings for schema in binding.schemas() if schema.name in LOCAL_TOOL_POLICIES}
-
     @property
     def tools(self):
-        return [schema for schema, _ in self._entries().values()]
+        return list({schema.name: schema for binding in self.bindings for schema in binding.schemas()
+                     if schema.name in LOCAL_TOOL_POLICIES}.values())
+
+    def _binding(self, name):
+        # Match the offered catalog's last provider without building the entire catalog.
+        if name in LOCAL_TOOL_POLICIES:
+            return next((binding for binding in reversed(self.bindings)
+                         if any(schema.name == name for schema in binding.schemas())), None)
 
     def invoke(self, name, args, approval=input, *, should_stop=None, owner_host_turn=False):
-        if (entry := self._entries().get(name)) is None:
+        if (binding := self._binding(name)) is None:
             return 'This tool is no longer available for the current role.', '被拒绝', name
-        return entry[1].execute(name, args, approval, should_stop, owner_host_turn)
+        return binding.execute(name, args, approval, should_stop, owner_host_turn)
 
     def preview_summary(self, name, args):
-        entry = self._entries().get(name)
-        return entry[1].preview(name, args) if entry else name
+        binding = self._binding(name)
+        return binding.preview(name, args) if binding else name

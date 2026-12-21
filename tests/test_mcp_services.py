@@ -69,11 +69,13 @@ class MCPServicesTest(unittest.TestCase):
             'id': 'echo', 'command': command or sys.executable, 'args': [str(FIXTURE)],
             'cwd': None, 'enabled': service_enabled, 'permission': permission}]}
 
-    def await_status(self, expected):
+    def await_status(self, expected, service=None):
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             self.manager.schemas()
-            if self.manager.view()['services'][0]['status'] == expected:
+            rows = self.manager.view()['services']
+            if any(row['status'] == expected for row in
+                   (rows[:1] if service is None else [row for row in rows if row['id'] == service])):
                 return
             time.sleep(0.05)
         self.fail(f'MCP service did not reach {expected}: {self.manager.view()}')
@@ -403,18 +405,30 @@ class MCPServicesTest(unittest.TestCase):
 
     def test_late_call_receipt_belongs_to_old_connection(self):
         cfg = self.config(permission='direct')
+        echo = cfg['services'][0]
+        other = {**echo, 'id': 'other'}
+        cfg['services'].append(other)
         def call(args):
             return self.manager.invoke('mcp__echo__echo', args, None)
         for fail_old in (True, False):
             self.manager.save(cfg)
             self.await_status('connected')
+            self.await_status('connected', 'other')
+            untouched = self.manager._link('other').worker
             old = self.manager._link('echo').worker
             real_call = old.call
             def delayed(*args, **kwargs):
                 value = real_call(*args, **kwargs)
-                self.manager.save(self.config(service_enabled=False))
-                self.manager.save(cfg)
+                revision = self.manager.revision
+                self.manager.save({**cfg, 'services': [{**echo, 'enabled': False}, other]},
+                                  expected_revision=revision)
+                with self.assertRaises(MCPConflict):
+                    self.manager.save(cfg, expected_revision=revision)
+                self.manager.save(cfg, expected_revision=self.manager.revision)
                 self.await_status('connected')
+                self.assertIs(self.manager._link('other').worker, untouched)
+                self.assertEqual(self.manager.invoke('mcp__other__echo', {'text': 'same connection'}, None)[0],
+                                 'same connection')
                 if fail_old:
                     raise mcp_services.MCPCallUncertain('late receipt')
                 self.assertEqual(call({})[1], '出错')

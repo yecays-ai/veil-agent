@@ -178,6 +178,31 @@ class ToolAliasTests(unittest.TestCase):
             self.assertEqual(result.state, '被拒绝')
             self.assertEqual(execute.call_count, 1)
 
+    def test_directory_looks_up_the_live_winner_without_building_the_catalog(self):
+        from veil.tools.tool_access import ToolBinding, ToolDirectory
+
+        def schema(name, label):
+            return SimpleNamespace(name=name, description=label, inputSchema={})
+
+        first = schema('web_search', 'first')
+        winner = schema('web_search', 'last')
+        other = schema('web_fetch', 'other')
+        before = Mock(return_value=[first, other])
+        after = Mock(return_value=[winner])
+        entry = Mock(return_value=('ok', '成功', 'last'))
+        directory = ToolDirectory([ToolBinding(before, Mock(), lambda *_: 'first'),
+                                   ToolBinding(after, entry, lambda *_: 'last')])
+        self.assertEqual(directory.tools, [winner, other])
+        before.reset_mock()
+        self.assertEqual(directory.preview_summary('web_search', {}), 'last')
+        self.assertEqual(directory.invoke('web_search', {})[2], 'last')
+        before.assert_not_called()
+        after.return_value = []
+        self.assertEqual(directory.preview_summary('web_search', {}), 'first')
+        before.return_value = [other]
+        self.assertEqual(directory.invoke('web_search', {})[1], '被拒绝')
+        entry.assert_called_once()
+
     def test_raw_message_call_guard_accepts_selected_alias(self):
         self.assertEqual(raw_tool_call_text_format('bubble_up(text="hello")',
                                                    {'send_message': 'bubble_up'}),

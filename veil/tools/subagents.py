@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from veil import prompts
 from veil.autonomy.long_tasks import HOST_RECEIPT_STATUS_TOOL
-from veil.tools.tool_facts import requires_replay_guard, record_tool_activity
+from veil.tools.tool_facts import record_tool_activity, replay_receipt, requires_replay_guard, tool_fact_rows
 from veil.chat.request_context import copy_reasoning, first_exchange_end, model_tool_result, reasoning_field_for
 from veil.core.agent_types import RequestNotSent, SubagentResult, UserError, identity_names, now
 from veil.core.facts import request_byte_size, stable_hash
@@ -360,14 +360,22 @@ class Subagents(JobRecords):
         else:
             side_effect = deps['tools'] is not None and requires_replay_guard(name, args, None)
 
+        store, arguments_hash = deps['store'], stable_hash(args)
+
         def record(state, summary, detail=None):
             record_tool_activity(
-                deps['store'], self.role, sub_id, name, str(summary)[:180], state, canonical_name=name,
+                store, self.role, sub_id, name, str(summary)[:180], state, canonical_name=name,
                 call_id=f'{sub_id}:{step}:{index}', detail=detail, stamp=now(),
                 metadata={'execution_task_id': data['execution_task_id'], 'subagent_id': sub_id,
-                          'category': 'delegate', 'side_effect': side_effect, 'arguments_hash': stable_hash(args)})
+                          'category': 'delegate', 'side_effect': side_effect, 'arguments_hash': arguments_hash})
 
         if side_effect:
+            rows = (row for row in store.read_incremental(f'{self.role}/tools.jsonl')
+                    if isinstance(row, dict) and row.get('request_id') == sub_id)
+            if replay_receipt(tool_fact_rows(rows), (name,), arguments_hash):
+                result = 'The earlier side effect completed or is unconfirmed; check its receipt and do not replay.'
+                record('被拒绝', name, result)
+                return result, '被拒绝', name, [], False
             record('进行中', name)
         try:
             if name == 'long_task_status':

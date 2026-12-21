@@ -369,6 +369,75 @@ class ParallelSubagentTests(unittest.TestCase):
                     self.assertTrue(any('not available' in result.lower() for result in results))
                     self.assertNotIn('outside-secret', str(results))
 
+    def test_subagent_checks_receipt_before_repeating_a_write_after_timeout(self):
+        self._try_repeating_child_write(verified_absent=False)
+
+    def test_subagent_can_retry_after_user_verifies_non_execution(self):
+        self._try_repeating_child_write(verified_absent=True)
+
+    def _try_repeating_child_write(self, verified_absent):
+        from veil.tools.tool_facts import verify_autonomous_action
+
+        cfg, store = _make_role(self.root, host_execution=True)
+        files = FilesystemTools(self.root, cfg, store)
+        options = file_tool_options(files)
+        directory = options['tools']
+        target = files.workspace / 'fixture.txt'
+        target.write_text('', encoding='utf-8')
+        action = {'operation': 'append', 'path': str(target), 'content': 'entry\n'}
+        read = {'path': str(target)}
+        dispatch = directory.invoke
+        write_attempts = []
+
+        def lost_receipt(name, *args, **kwargs):
+            if name != 'write_file':
+                return dispatch(name, *args, **kwargs)
+            write_attempts.append(name)
+            if not verified_absent or len(write_attempts) > 1:
+                result = dispatch(name, *args, **kwargs)
+                self.assertEqual(result[1], '成功')
+            if len(write_attempts) == 1:
+                raise TimeoutError('The fixture did not receive a write receipt')
+            return result
+
+        directory.invoke = Mock(side_effect=lost_receipt)
+        seen = []
+
+        def model(messages, **kwargs):
+            results = [row['content'] for row in messages if row['role'] == 'tool']
+            if 'background subagent' in messages[0]['content']:
+                seen[:] = results
+                if verified_absent and len(results) == 2:
+                    prior = next(row for row in store.read('test/tools.jsonl')
+                                 if row['tool'] == 'write_file' and row['state'] == '结果未知')
+                    self.assertTrue(verify_autonomous_action(store, 'test', prior['request_id'],
+                        prior['call_id'], 'not_executed', 'Temporary file is empty.', allow_foreground=True))
+                if len(results) < 4:
+                    step = len(results) // 2
+                    return _tool_msg([_call('write_file', action, f'append-{step}'),
+                                      _call('read_text_file', read, f'read-{step}')]), 40, 10, 0
+                return _text_msg('Checked the temporary file.'), 40, 10, 0
+            if not results:
+                return _tool_msg([_call('subagent', {'action': 'start', 'task': 'Append an entry and inspect.'})]), 50, 10, 0
+            return _text_msg('Dispatched.'), 50, 10, 0
+
+        chat = Chat(cfg, store, Budget(store), model, **options, output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        subs = chat.user_notices.subagents
+        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
+        chat.send('Delegate the temporary file task.')
+        _wait(lambda: not subs.active)
+        self.assertEqual(subs.snapshot()[0]['status'], 'done')
+        self.assertEqual(target.read_text(encoding='utf-8'), 'entry\n')
+        outcomes = [row['state'] for row in store.read('test/tools.jsonl')
+                    if row['tool'] == 'write_file' and row.get('subagent_id')]
+        if verified_absent:
+            self.assertEqual(outcomes, ['进行中', '结果未知', '已核实未执行', '进行中', '成功'])
+        else:
+            self.assertIn('do not replay', seen[2])
+            self.assertEqual(seen[1], seen[3])
+            self.assertEqual(outcomes, ['进行中', '结果未知', '被拒绝'])
+
     def test_budget_cap_blocks_subagent_and_request_not_sent_releases_reservation(self):
         cfg, store = _make_role(self.root, host_execution=True)
         files = FilesystemTools(self.root, cfg, store)

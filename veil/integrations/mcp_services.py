@@ -428,6 +428,8 @@ class MCPServices:
             raw = {**raw, 'services': [*rows, *managed.values()]}
         config = self._validate(raw)
         self._write_config(config)
+        # Revision guards config saves. Only the affected service gets a new link;
+        # a receipt may update status only while its link and worker still own it.
         old = {r['id']: r for r in self.config['services']}
         rows = {r['id']: r for r in config['services']}
         to_close = []

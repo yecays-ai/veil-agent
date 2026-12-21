@@ -11,6 +11,8 @@ from veil.core.facts import UNCONFIRMED_STATES, autonomy_tool_refs, stable_hash,
 from veil.life.life_state import local_time_label
 
 DEFAULT_RESULT_BYTES = 8192
+_CONFIRMED_EFFECTS = {'成功', '已核实执行'}
+_UNCERTAIN_EFFECTS = {'结果未确认', '部分完成'}
 
 # Only deterministic read-only tools are compacted when a repeat returns the exact same result.
 # Every call still executes, so a changed file/window/page is never hidden behind a stale cache.
@@ -138,8 +140,9 @@ def side_effect_receipts(rows):
     for row, orphaned in tool_fact_rows(rows):
         name = row.get('canonical_name') or row['tool']
         if name in WINDOWS_WRITES or row.get('side_effect', name in SIDE_EFFECT_TOOLS or name.startswith('mcp__')):
-            if orphaned or row.get('state') in ('结果未确认', '部分完成', '成功', '已核实执行'):
-                yield row, orphaned or row.get('state') not in ('成功', '已核实执行')
+            state = row.get('state')
+            if orphaned or state in _CONFIRMED_EFFECTS or state in _UNCERTAIN_EFFECTS:
+                yield row, orphaned or state not in _CONFIRMED_EFFECTS
 
 
 def _target_hash(target):
@@ -227,6 +230,16 @@ def requires_replay_guard(name, arguments, side_effect):
     return replay_has_side_effect(name, side_effect)
 
 
+def replay_receipt(facts, names, arguments_hash, *, recovering=False):
+    """Find durable evidence that blocks another dispatch of the same side effect."""
+    states = _CONFIRMED_EFFECTS | _UNCERTAIN_EFFECTS | {'进行中', '已停止'}
+    if not recovering:
+        states -= {'成功', '部分完成', '已停止'}
+    return next((row for row, _ in facts
+                 if (row.get('canonical_name') or row['tool']) in names
+                 and row.get('arguments_hash') == arguments_hash and row['state'] in states), None)
+
+
 def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prior_request_id,
                         parent_request_id, parent_message_id, current_rows, model_switched):
     """Use one interpretation of persisted receipts at retries, fallbacks and restarts."""
@@ -237,7 +250,7 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
             (prior_request_id and prior_request_id in (row.get('request_id'), row.get('retry_of_request_id')))
             or (parent_message_id and (row.get('request_id') == parent_request_id
                                        or row.get('regeneration_parent_message_id') == parent_message_id))))
-        prior = [row for row, _ in tool_fact_rows(rows)]
+        prior = list(tool_fact_rows(rows))
     latest = store.read_tail(f'{character}/autonomy.jsonl', 1) if autonomy else []
     recent = latest[0] if latest else {}
     interrupted = recent.get('started_at') if recent.get('result') in ('部分完成', '被打断', '失败') else None
@@ -288,19 +301,14 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
                     return f'An earlier autonomous operation on {evidence} was completed or is unverified. Check its receipt; do not replay.'
             return None
 
-        uncertain_states = ('进行中', *UNCONFIRMED_STATES)
-        protected_states = (*uncertain_states, '成功', '已停止', '部分完成')
         switched = model_switched() if callable(model_switched) else model_switched
-        current_states = protected_states if switched else uncertain_states
-        if any(matches(row) and row.get('arguments_hash') == arguments_hash and row['state'] in current_states
-               for row, _ in tool_fact_rows(current_rows)):
+        if replay_receipt(tool_fact_rows(current_rows), names, arguments_hash, recovering=switched):
             return ('This side effect already completed or has an unconfirmed outcome in this '
                     'turn; verify or reuse the recorded receipt instead of replaying it.')
-        for row in prior:
-            if matches(row) and row.get('arguments_hash') == arguments_hash and row['state'] in protected_states:
-                return ('This side effect was already completed or has an unconfirmed outcome in an '
-                        'earlier attempt; check the recorded result before doing anything else. '
-                        + str(row.get('detail') or row.get('path') or '')[:600])
+        if row := replay_receipt(prior, names, arguments_hash, recovering=True):
+            return ('This side effect was already completed or has an unconfirmed outcome in an '
+                    'earlier attempt; check the recorded result before doing anything else. '
+                    + str(row.get('detail') or row.get('path') or '')[:600])
         return None
 
     return guard

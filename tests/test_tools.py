@@ -491,6 +491,54 @@ max_result_bytes = 200
         self.assertEqual(new_file.read_text(encoding='utf-8'), 'payload')
         self.assertEqual(self.store.read('test/tools.jsonl')[-1]['state'], '成功')
 
+    def test_verified_execution_controls_retry_and_regeneration_without_its_old_checkpoint(self):
+        from veil.chat.delivery import prepare_regeneration
+        from veil.tools.tool_facts import verify_autonomous_action
+
+        self.cfg.tools['host_execution'] = True
+        self.cfg.provider['max_input_tokens'] = 32768
+        cases = ((retry, executed) for retry in ('retry', 'regenerate') for executed in (True, False))
+        for retry, executed in cases:
+            with self.subTest(retry=retry, executed=executed):
+                files = FilesystemTools(self.root, self.cfg, self.store)
+                options = file_tool_options(files)
+                directory = options['tools']
+                target = files.workspace / f'{retry}-{executed}.txt'
+                target.write_text('', encoding='utf-8')
+                args = {'operation': 'append', 'path': str(target), 'content': 'entry\n'}
+                action = self.message([self.tool_call('write_file', json.dumps(args), 'append')])
+                final = self.message(content='Checked the fixture.')
+                chat = Chat(self.cfg, self.store, self.budget, self._respond_with_proportional_usage(
+                    [action, final, action, final]), **options, output=lambda *_: None)
+                self.addCleanup(chat.mcp_services.close)
+                dispatch = directory.invoke
+
+                def lost_receipt(*args, **kwargs):
+                    if executed:
+                        self.assertEqual(dispatch(*args, **kwargs)[1], '成功')
+                    return 'Write receipt missing.', '结果未知', target.name
+
+                with patch.object(directory, 'invoke', side_effect=lost_receipt):
+                    chat.send('Append one entry to the isolated fixture.')
+                original = self.store.read('test/tools.jsonl')[-1]
+                self.assertEqual(original['state'], '结果未知')
+                self.assertTrue(verify_autonomous_action(self.store, 'test', original['request_id'],
+                    original['call_id'], 'executed' if executed else 'not_executed',
+                    'Compared the temporary file.', allow_foreground=True))
+                chat.investigation.record('Other task', 'unrelated', 'read_text_file', {'path': 'other.txt'},
+                                          '成功', 'other.txt', 'Unrelated checkpoint.')
+                self.assertEqual(chat.investigation.read()['request_id'], 'unrelated')
+                if retry == 'retry':
+                    chat.send('Please reply now.', persist_user=False, force_reply=True,
+                              retry_of_request_id=original['request_id'])
+                else:
+                    selected = self.store.read(chat.path)[-1]['message_id']
+                    user, _ = prepare_regeneration(chat, selected)
+                    chat.send(user['content'], persist_user=False, regeneration_parent_message_id=user['message_id'])
+                self.assertEqual(target.read_text(encoding='utf-8'), 'entry\n')
+                receipt = self.store.read('test/tools.jsonl')[-1]
+                self.assertEqual(receipt['state'], '被拒绝' if executed else '成功')
+
     def test_real_file_read_records_receipt_hash_and_provider_usage(self):
         self.cfg.provider['max_input_tokens'] = 32768
         tools = FilesystemTools(self.root, self.cfg, self.store)
