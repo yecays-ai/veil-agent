@@ -664,7 +664,7 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
                                  detail=message, confirmed=False,
                                  stable_key=f'mcp|{service_id}|{_text(message)}', extra=extra_fields))
     if failures_only:
-        issues = [row for row in issues if row['severity'] == 'error' or row['kind'] == 'denial']
+        issues = [row for row in issues if row['severity'] == 'error']
     issues.sort(key=lambda row: row.get('time') or row.get('observed_at') or '', reverse=True)
     rows = issues[:limit]
     # A later successful response must belong to the same request.
@@ -734,10 +734,10 @@ def overview(root, role, hub=None, hours=72, *, issue_limit=60, failures_only=Fa
 
 # --------------------------------------------------------------- report
 
-def _offline_report_data(root, role, hours):
+def _offline_report_data(root, role, hours, *, failures_only=False):
     # Fresh local facts cannot establish a current live connection. Only version and
     # configuration details, never a running/connected status, come from an old snapshot.
-    data = overview(root, role, hours=hours, issue_limit=ISSUE_LIMIT)
+    data = overview(root, role, hours=hours, issue_limit=ISSUE_LIMIT, failures_only=failures_only)
     snapshot = _json(_role_dir(root, role) / SNAPSHOT_NAME, {})
     if isinstance(snapshot, dict):
         data['snapshot_at'] = snapshot.get('generated_at')
@@ -762,9 +762,9 @@ def report_text(root, role, hub=None, hours=72, issue_id='', *, failures_only=Fa
         data = {'issues': recent_issues(root, role, hours=hours, now=now, hub=hub,
                                         failures_only=failures_only)}
     elif hub is None:
-        data = _offline_report_data(root, role, hours)
+        data = _offline_report_data(root, role, hours, failures_only=failures_only)
     else:
-        data = overview(root, role, hub=hub, hours=hours)
+        data = overview(root, role, hub=hub, hours=hours, failures_only=failures_only)
     return format_report(data, now, online=hub is not None, hours=hours, issue_id=issue_id)
 
 

@@ -154,10 +154,10 @@
     if (!host) return;
     host.replaceChildren();
     const activeHours = $('diag-hours')?.value || data.hours || 72;
-    const items = (data.issues || []).filter(item => item.severity === 'error' || item.kind === 'denial').slice(0, 60);
+    const items = data.issues || [];
     const summary = $('diag-issues-summary');
     const countVal = totalOverride ?? data.counts?.issues ?? items.length;
-    if (summary) summary.textContent = countVal + ' 条记录';
+    if (summary) summary.textContent = (countVal > items.length ? '显示 ' + items.length + ' / ' + countVal : items.length) + ' 条记录';
     if (!items.length) return void host.append(node('p', 'muted', '最近 ' + activeHours + ' 小时没有匹配的失败。'));
     items.slice(0, 8).forEach(issue => host.append(buildIssueRow(issue, data)));
     if (items.length > 8) {
@@ -237,10 +237,10 @@
   }
 
   function showReport() {
-    openWorkspaceModal('诊断报告', '不含聊天或记忆正文', async body => {
+    openWorkspaceModal('失败报告', '所选时间内的全部模块，不含聊天或记忆正文', async body => {
       try {
         const hours = $('diag-hours')?.value || '72';
-        const {text} = await fetchJson('/api/diagnostics/report?scope=overview&hours=' + encodeURIComponent(hours));
+        const {text} = await fetchJson('/api/diagnostics/report?scope=overview&failures=1&hours=' + encodeURIComponent(hours));
         body.append(button('复制', () => copy(text)), node('pre', 'report-preview-box', text));
       } catch (error) {
         body.append(node('p', 'muted', error.message));

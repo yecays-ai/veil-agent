@@ -50,7 +50,7 @@
     const stamp = item.time ? new Date(item.time) : null;
     label.textContent = speaker + (stamp && Number.isFinite(+stamp) ? ' · ' + stamp.toLocaleString('zh-CN', {
       month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'
-    }) : '');
+    }) : '') + (day === 'favorites' && !context ? ' · ' + (item.favorite && item.character_favorite ? '共同收藏' : item.favorite ? '你收藏的' : '对方收藏的') : '');
     const text = document.createElement('span');
     if (context) text.textContent = item.text || '［非文字消息］';
     else renderText(text, item.text);
@@ -60,7 +60,7 @@
 
   async function renderResults(append) {
     const ticket = ++sequence;
-    heading.textContent = day ? day + ' 的聊天' : '查找聊天记录';
+    heading.textContent = day === 'favorites' ? '收藏' : day ? day + ' 的聊天' : '查找聊天记录';
     form.hidden = false;
     if (!append) { offset = 0; results.replaceChildren(); }
     more.hidden = true;
@@ -68,7 +68,7 @@
     state.textContent = '正在找…';
     try {
       const params = new URLSearchParams({q:query,offset:String(offset)});
-      if (day) params.set('day',day);
+      if (day) day === 'favorites' ? params.set('favorites','1') : params.set('day',day);
       const data = await request('search?' + params);
       if (ticket !== sequence) return;
       for (const item of data.items) results.append(messageNode(item, false, false));
@@ -197,9 +197,10 @@
   };
 
   pick('chat-search-nav').onclick = () => openSearch();
+  pick('favorites-filter').onclick = () => openSearch('favorites');
   dialog.querySelector('[data-close]').onclick = () => dialog.close();
   dialog.addEventListener('close', () => { sequence++; });
-  form.onsubmit = event => { event.preventDefault(); query = input.value.trim(); day = ''; renderResults(false); };
+  form.onsubmit = event => { event.preventDefault(); query = input.value.trim(); if (day !== 'favorites') day = ''; renderResults(false); };
   more.onclick = () => renderResults(true);
   window.veilChatArchive = {loadTogether};
 })();

@@ -243,11 +243,12 @@ test('chat IPC scopes memory and maintenance actions to their supported windows'
     '/api/diagnostics/overview?failures=1',
     '/api/diagnostics/issues?failures=1&hours=72&limit=120&module=tools',
     '/api/diagnostics/report?scope=issue&failures=1&id=known-fixture&hours=72',
+    '/api/diagnostics/report?scope=overview&failures=1&hours=72',
   ]) assert.equal((await handler(diagnostics, route)).status, 200);
   for (const route of [
     '/api/diagnostics/overview?failures=0',
     '/api/diagnostics/issues?failures=1&failures=1',
-    '/api/diagnostics/report?scope=overview&failures=1',
+    '/api/diagnostics/report?scope=overview&failures=0',
     '/api/diagnostics/report?scope=issue&failures=1&id=known-fixture&extra=x',
   ]) assert.equal((await handler(diagnostics, route)).status, 403);
   assert.equal(forwarded[0].options.headers['X-Token'], 'fixture-token');

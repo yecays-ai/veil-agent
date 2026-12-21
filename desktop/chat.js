@@ -99,6 +99,8 @@ function showEvent(e,motion=false){
     return;
   }
   if(e.kind==='message_removed'){
+    const pending=takePendingText(e.message_id);
+    if(pending){pending.remove();refreshPhotoStack(pending.dataset.photoGroup)}
     removeMessageBubble(e.message_id);refreshMessageQuotes(e.message_id,null);
     return;
   }
@@ -250,9 +252,6 @@ function receiveEvent(e,initial){
 }
 function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachments=[],virtualCard=null,virtualCardEvent=null,pending=null,event=null,liveMessage=false){
   if(kind==='error'){
-    if(pendingTextBubbles.get(requestId)?.releasePhotoPreview){
-      takePendingText(requestId).remove();refreshPhotoStack(photoRequestGroup(requestId));
-    }
     // 只按事件身份去重：同一请求/同一事件重复送达只显示一次；不同请求相同文案都必须显示。
     if(requestId&&displayedErrorRequests.has(requestId))return;
     if(id&&displayedEventIds.has(id))return;
@@ -369,15 +368,6 @@ function addTrace(e){
 }
 $('quote-cancel').onclick=clearQuote;
 
-{
-  const favoritesButton=$('favorites-filter');
-  if(favoritesButton)favoritesButton.onclick=()=>{
-    const on=!col.classList.contains('only-favorites');
-    col.classList.toggle('only-favorites',on);favoritesButton.setAttribute('aria-pressed',String(on));
-    if(!on)log.scrollTop=log.scrollHeight;
-  };
-}
-
 async function api(path,body,timeoutMs=30000){
   const result=await window.veilDesktop.request(path,body,timeoutMs);
   return {ok:result.ok,status:result.status,json:async()=>result.data};
@@ -474,6 +464,7 @@ async function poll(){
       }
       after=e.id;
     }
+    if(stopped)for(const [id,node] of pendingTextBubbles)if(node.releasePhotoPreview)showEvent({kind:'message_removed',message_id:id});
     syncDesktopRail();
     transcribingVoice=s.transcribing_voice===true;setBusy(s.busy);
     if(initial&&s.events.length&&stick)log.scrollTop=log.scrollHeight;

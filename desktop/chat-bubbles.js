@@ -190,8 +190,7 @@ function setBusy(b){
   replyBtn.setAttribute('aria-label',replyBtn.title);
   replyBtn.disabled=stopReplyInFlight||(stopInComposer&&stopReplyPending);
   voiceHold.disabled=voiceHold.dataset?.unavailable==='true'||(sending||stopping||stopped||voiceSending)&&!voiceRecorder;
-  const stillComposing=phoneComposerOpen();
-  const showIndicator=waiting&&!stopped&&(transcribingVoice||(!stillComposing&&replyDotsReady()));
+  const showIndicator=waiting&&!stopped&&(transcribingVoice||replyDotsReady());
   if(showIndicator&&!typing){
     scrollIfFollowing(()=>{
       typing=document.createElement('div');typing.id='typing';typing.className='msg assistant';typing.setAttribute('role','status');

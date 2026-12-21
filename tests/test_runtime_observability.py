@@ -349,10 +349,11 @@ class RuntimeMonitorTests(unittest.TestCase):
                              {'id': 'H-8', 'severity': 'warn', 'runtime': runtime_identity(),
                               'scope': 'current+retained-history'}]}
         _save_report(root, 'fixture', report)
+        notices.maintenance_transition('recall_health', 'warning', 'Historical H-8 warning')
         self.monitor.observe_tool('run_command', '\u51fa\u9519', side_effect=True)
         settings_notices.publish_maintenance(hub)
         self.assertEqual({row['source'] for row in notices.maintenance_items()},
-                         {'service_exit', 'experience', 'health', 'recall_health', 'runtime'})
+                         {'service_exit', 'experience', 'health', 'runtime'})
         hub.started_at = crash.stat().st_mtime + 2
         worker_state.update(pending_chars=0, recovery={'pending': 0, 'needs-review': 0, 'needs-source': 0})
         report['checks'][1]['runtime'] = {'process_started_at': 'old-process'}

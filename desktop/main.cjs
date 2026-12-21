@@ -523,7 +523,7 @@ const CHAT_GET = new Map([
   ['/api/peter-page/versions', [noQuery, ['peter', ...BRAIN_VIEWS]]],
   ['/api/pending-approvals', [noQuery, ['activity', ...CONFIG_VIEWS]]],
   ['/api/chat/together', [noQuery, MAIN_ONLY]],
-  ['/api/chat/search', [onlyKeys('q', 'id', 'offset', 'day'), MAIN_ONLY]],
+  ['/api/chat/search', [onlyKeys('q', 'id', 'offset', 'day', 'favorites'), MAIN_ONLY]],
   ['/api/memory/events', [noQuery, ['memory', ...BRAIN_VIEWS]]],
   ['/api/memory/event', [(p, keys) => keys.length === 1 && keys[0] === 'id' && itemId.test(p.get('id') || ''), ['memory', ...BRAIN_VIEWS]]],
   ['/api/config/overview', [noQuery, SETTINGS_VIEWS]],
@@ -560,7 +560,7 @@ const CHAT_GET = new Map([
   ['/api/diagnostics/trace', [(p, keys) => keys.length === 1 && ['request_id', 'run_id', 'call_id'].includes(keys[0])
     && /^[A-Za-z0-9_:.+-]{1,120}$/.test(p.get(keys[0]) || ''), [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
   ['/api/diagnostics/report', [(p, keys) => onlyKeys('scope', 'id', 'hours', 'failures')(p, keys)
-    && (!p.has('failures') || (p.get('scope') === 'issue' && p.getAll('failures').length === 1 && p.get('failures') === '1'))
+    && (!p.has('failures') || (p.getAll('failures').length === 1 && p.get('failures') === '1'))
     && (p.get('scope') === 'overview' ? !p.has('id') : p.get('scope') === 'issue' && /^[A-Za-z0-9_.-]{1,120}$/.test(p.get('id') || ''))
     && optional(p, 'hours', /^[0-9]{1,3}$/), [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
   ['/api/mcp', [(p, keys) => noQuery(p, keys) || (keys.length === 1 && keys[0] === 'retry' && p.get('retry') === '1'),
