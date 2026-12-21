@@ -205,8 +205,8 @@ class DreamApplyMixin:
 
     def _night_start(self, moment):
         try:
-            from veil.brain.experience_memory import load_settings
-            hour, minute = [int(p) for p in load_settings((getattr(self.cfg, 'memory', None) or {}).get('experience'))['day_end'].split(':')]
+            from veil.brain.consolidation_state import load_experience_settings
+            hour, minute = [int(p) for p in load_experience_settings((getattr(self.cfg, 'memory', None) or {}).get('experience'))['day_end'].split(':')]
         except Exception:
             hour, minute = 23, 30
         boundary = moment.replace(hour=hour, minute=minute, second=0, microsecond=0)

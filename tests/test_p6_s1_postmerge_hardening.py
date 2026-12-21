@@ -43,8 +43,7 @@ class ModelSwitchRetryTests(MemoryFixture):
             connection.execute('DELETE FROM vectors')
             connection.commit()
         new_model = CountingEmbedder([1.0], 'model-b')
-        with self.db_conn() as connection:
-            blocked = brain_writer.retry_pending_vectors(connection, new_model.embed)
+        blocked = brain_writer.retry_pending_vectors(self.db_conn, new_model.embed)
         self.assertEqual(new_model.calls, 0, 'a model switch must not pay for a rejected embedding')
         self.assertEqual(blocked['blocked'], 'embedding_model_mismatch')
         self.assertEqual(blocked['saved'], 0)
@@ -58,7 +57,7 @@ class ModelSwitchRetryTests(MemoryFixture):
         self.assertEqual(result['memories_marked_pending'], 1)
         with self.db_conn() as connection:
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM vectors').fetchone()[0], 0)
-            self.assertEqual(brain_writer.retry_pending_vectors(connection, new_model.embed)['saved'], 1)
+        self.assertEqual(brain_writer.retry_pending_vectors(self.db_conn, new_model.embed)['saved'], 1)
         self.assertEqual(new_model.calls, 1)
         with BrainRead(self.db) as reader:
             self.assertEqual(reader.embedding_model(), 'model-b')

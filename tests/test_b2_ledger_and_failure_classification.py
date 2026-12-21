@@ -70,6 +70,24 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.assertTrue(self.activity.enabled())
         self.assertEqual(self.monitor.snapshot()['code'], 'memory_operation_not_sent')
 
+    def test_panel_title_edit_during_embedding_is_a_verified_no_write(self):
+        from veil.brain.memory_native import NativeMemoryTools
+
+        key = self.memory.created_id(self.memory.call('hold', {'content': 'Original body', 'title': 'Original'}))
+        tools = NativeMemoryTools(self.memory)
+
+        def edit_title(_text):
+            ok, message = tools.panel_edit(key, {'title': 'Lan edited this'})
+            self.assertTrue(ok, message)
+            return [1.0, 0.0]
+
+        self.embedding_sender(response=edit_title)
+        with self.assertRaises(brain_writer.WriteConflict):
+            self.memory.call('trace', {'bucket_id': key, 'content': 'Peter rewrite', 'title': 'Peter title'})
+        self.assertEqual(self.monitor.snapshot()['code'], 'memory_operation_not_sent')
+        self.assertEqual(self.monitor.snapshot()['classification'], 'safe_to_retry')
+        self.assertEqual(self.query('SELECT body,title FROM memories'), [('Original body', 'Lan edited this')])
+
     def test_linked_hold_rolls_back_body_and_receipt_together(self):
         key = self.memory.created_id(self.memory.call('hold', {'content': 'earlier memory'}))
         path = self.memory.brain_authority.db_path
@@ -246,7 +264,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
 
         send = self.embedding_sender()
         self.budget.daily = Decimal('0.00001')
-        events = EventMemory(self.memory, settings={'enabled': True})
+        events = EventMemory(self.memory, model=None)
         first = events.record('The teal whale print.', 'Whale', at='2026-10-01')
         self.assertTrue(first['index_pending'])
         self.assertEqual(send.call_count, 0)
@@ -261,10 +279,10 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         result = events.apply_dream_revision(mem, {'story': 'Rain made the ride home feel quiet.', 'reason': 'tidy'})
         self.assertEqual(result, 'revised')
         self.assertEqual([c.args[0] for c in send.call_args_list], [
-            'Cycling\nBiked home in the rain.', 'Biked home in the rain.',  # grouping query, current projection
+            'Biked home in the rain.',  # no grouping model: keyword candidates incur no embedding charge
             'The teal whale print.', 'Rain made the ride home feel quiet.'])  # backlog, Dream projection
-        self.assertEqual([settled['usage_tokens'] for _, settled in self.settle_log(4)], [17] * 4)
-        self.assertEqual(self.budget.totals(), (Decimal('0.000068'), Decimal('0.000068'), 0))
+        self.assertEqual([settled['usage_tokens'] for _, settled in self.settle_log(3)], [17] * 3)
+        self.assertEqual(self.budget.totals(), (Decimal('0.000051'), Decimal('0.000051'), 0))
 
     def test_embedding_uncertainty_keeps_exact_reservation_identity_and_no_replay(self):
         for i, (error, accounting, charged) in enumerate((

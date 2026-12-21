@@ -472,6 +472,9 @@ def _erase_memory(connection, memory_id, tables):
                   'memory_delivery_receipts', 'memory_importance_proposals'):
         if table in tables:
             connection.execute(f'DELETE FROM {table} WHERE memory_id=?', (memory_id,))
+    if connection.execute("SELECT 1 FROM pragma_table_info('event_stages') WHERE name='payload_json'").fetchone():
+        connection.execute("UPDATE event_stages SET payload_json=json_remove(payload_json,'$.related_memory_id') "
+                           "WHERE state='pending' AND json_extract(payload_json,'$.related_memory_id')=?", (memory_id,))
     if 'relations' in tables:
         connection.execute("DELETE FROM relations WHERE type='continuation' AND target_id=?", (memory_id,))
     if 'delete_requests' in tables:
@@ -553,33 +556,30 @@ def apply_merge_into(connection, source_id, target_id, reason=''):
     _journal(connection, 'merge', source_id, {'target': target_id}, 'saved')
 
 
-def retry_pending_vectors(connection, embedder, *, model='', after=0):
-    ensure_schema(connection)
-    pending = "vector_state='pending' AND is_deleted=0 AND is_tombstone=0"
-    total = connection.execute(f'SELECT count(*) FROM memories WHERE {pending}').fetchone()[0]
-    model, stored_model = str(model or '').strip() or embedding_model_of(embedder), _meta_model(connection)
-    if total and stored_model and model and stored_model != model:
-        return {'retried': 0, 'saved': 0, 'pending': total, 'cursor': after, 'blocked': 'embedding_model_mismatch',
-                'stored_model': stored_model, 'current_model': model}
-    query = f'SELECT rowid,id,body FROM memories WHERE {pending} AND rowid>? ORDER BY rowid LIMIT 11'
-    rows = connection.execute(query, (after,)).fetchall() or (connection.execute(query, (0,)).fetchall() if after else [])
-    retried = saved = 0
-    for after, memory_id, body in rows:
-        retried += 1
+def retry_pending_vectors(open_db, embedder, *, model='', after=0):
+    with open_db() as connection:
+        ensure_schema(connection)
+        pending = "vector_state='pending' AND is_deleted=0 AND is_tombstone=0"
+        total = connection.execute(f'SELECT count(*) FROM memories WHERE {pending}').fetchone()[0]
+        model, stored_model = str(model or '').strip() or embedding_model_of(embedder), _meta_model(connection)
+        if total and stored_model and model and stored_model != model:
+            return {'retried': 0, 'saved': 0, 'pending': total, 'cursor': after, 'blocked': 'embedding_model_mismatch',
+                    'stored_model': stored_model, 'current_model': model}
+        query = f'SELECT rowid,id,body FROM memories WHERE {pending} AND rowid>? ORDER BY rowid LIMIT 11'
+        rows = connection.execute(query, (after,)).fetchall() or (connection.execute(query, (0,)).fetchall() if after else [])
+    saved = retried = 0
+    for retried, (after, memory_id, body) in enumerate(rows, 1):
         try:
             values = _valid_vector(embedder(body))
-        except (TypeError, ValueError):
-            continue
         except Exception as exc:
-            if getattr(exc, 'status_code', None) in (400, 413, 422):
+            if isinstance(exc, (TypeError, ValueError)) or getattr(exc, 'status_code', None) in (400, 413, 422):
                 continue
             break
         if not values:
             continue
         try:
-            with connection:
-                connection.execute('BEGIN IMMEDIATE')
-                if not connection.execute("SELECT 1 FROM memories WHERE id=? AND body=? AND vector_state='pending' AND NOT is_deleted AND NOT is_tombstone",
+            with open_db() as connection, _write_tx(connection):
+                if not connection.execute(f'SELECT 1 FROM memories WHERE id=? AND body=? AND {pending}',
                                           (memory_id, body)).fetchone():
                     continue
                 values, _, _ = _vector_compat(connection, values, 'ready', model)
@@ -587,7 +587,6 @@ def retry_pending_vectors(connection, embedder, *, model='', after=0):
                     continue
                 _store_vector(connection, memory_id, _sha(body), values)
                 connection.execute("UPDATE memories SET vector_state='ready' WHERE id=?", (memory_id,))
-                apply_digest(connection)
         except Exception:
             break
         saved += 1

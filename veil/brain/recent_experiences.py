@@ -347,7 +347,7 @@ class ExperienceRecoveryMixin:
         if contains_secret(draft, item.get('title')):
             return 'archived', 'draft cannot be verified for automatic recovery', ''
         if item['kind'] == 'entry' and item.get('title'):
-            mid = self._save_entry({**item, 'text': draft}, item['covers'], item['source'], source_key, item['entry_index'])
+            mid = self._save_entry({**item, 'text': draft}, item['source'], source_key, item['entry_index'])
             return ('recovered', '', mid) if mid else ('covered', 'already written', '')
         if item['kind'] != 'update':
             return 'archived', 'missing title or unknown recovery kind', ''

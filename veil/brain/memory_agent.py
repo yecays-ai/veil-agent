@@ -15,6 +15,7 @@ from contextlib import closing
 from functools import partial
 from pathlib import Path
 
+from veil.brain.consolidation_state import experience_cap, load_experience_settings
 from veil.brain.recall import brain_retrieval, recall_budget
 from veil.brain.recall.recall_judge import JudgeFailed, RecallJudge, load_settings as judge_settings
 from veil.brain.recall.recall_rotation import Cooldown, select_blocks, settings as recall_settings
@@ -39,6 +40,45 @@ def memory_dir(root, character):
     if directory.resolve() != directory or not directory.is_relative_to(root):
         raise ValueError('memory directory redirects outside its role')
     return directory
+
+
+def record_memory(memory, fields, *, events, via, source=None, source_key=''):
+    """Choose one write path. An explicit link to a standalone note is not an event."""
+    link, settings = fields.get('link_to'), (memory.cfg.memory or {}).get('events')
+    target = events.event_for_memory(link) if events and link else None
+    from_chat = via == 'experience'
+    if events and (from_chat or (isinstance(settings, dict) and (not link or (target and settings.get('enabled', True))))):
+        return events.record(fields['content'], fields['title'], why='经历整理' if from_chat else fields.get('why_remembered', ''),
+                             importance=fields.get('importance'), pinned=fields.get('pinned'),
+                             interpretation=fields.get('meaning', ''), event_id=target,
+                             at=(source or {}).get('to'), source=source, source_key=source_key, resume_batch=from_chat,
+                             related_memory_id=link if from_chat and not target else None)
+    if from_chat:
+        raise UserError('经历整理需要事件写入；这批消息尚未保存。')
+    return {'memory_id': memory.created_id(memory.call('hold', fields, via=via))}
+
+
+def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='', why='',
+                  sources=None, source=None, source_key='', archive_raw=False):
+    """Revise event or standalone text without writing a second copy of the current body."""
+    event_id = None
+    if events and via != 'experience-rewrite':
+        event_id = events.event_for_memory(memory_id)
+    elif events and (event := events.event_row_for_memory(memory_id)) and event.get('status') != 'merged':
+        event_id, title = event['event_id'], memory.title_for(memory_id) or 'Event'
+    if event_id:
+        status = events.revise(event_id, text, title, seen=seen, why=reason, merge_sources=sources,
+                               source=source, source_key=source_key)
+        return status, event_id, None
+    if not sources and seen.strip() == text:
+        if title or why:
+            text = None  # Metadata-only; the transaction still checks the seen body.
+        elif memory.content_for(memory_id) == seen:
+            return 'unchanged', None, None
+    fields = {'bucket_id': memory_id, 'content': text, 'edit_reason': reason,
+              '_seen_bodies': {memory_id: seen, **(sources or {})}, 'archive_raw': archive_raw}
+    fields.update((k, v) for k, v in (('title', title), ('why_remembered', why)) if v)
+    return 'revised', None, memory.call('trace', fields, via=via)
 
 
 class Memory:
@@ -85,23 +125,24 @@ class Memory:
             return reader.opening_rows()
 
     def event_memory(self, model=None):
-        settings = (self.cfg.memory or {}).get('events')
-        if not isinstance(settings, dict) or not settings.get('enabled'):
+        config = self.cfg.memory or {}
+        settings = config.get('events')
+        explicit = isinstance(settings, dict)
+        if not explicit and config.get('experience') is None:
             return None
         with self.mutex:
             if not hasattr(self, '_event_memory'):
                 from veil.brain.event_memory import EventMemory
-                from veil.brain.experience_memory import experience_cap, load_settings
 
                 sidecar = Sidecar(self.store, self.cfg.id, self.budget.clock)
 
                 def daily_cap():
                     exp = (self.cfg.memory or {}).get('experience')
-                    fallback = load_settings(exp)['daily_budget_cny'] if exp is not None else None
+                    fallback = load_experience_settings(exp)['daily_budget_cny'] if exp is not None else None
                     return experience_cap(self.store, f'{self.cfg.id}/experience-memory.json', fallback)
-
                 self._event_memory = EventMemory(
-                    self, settings, model=model if model is not None else self.model, sidecar=sidecar,
+                    self, settings, model=(model if model is not None else self.model)
+                    if explicit and settings.get('enabled', True) else None, sidecar=sidecar,
                     budget=self.budget, cost_category='experience_memory', daily_cap=daily_cap)
                 self._event_memory.locked = sidecar.locked
             return self._event_memory
@@ -121,9 +162,9 @@ class Memory:
         payload = json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         return hmac.new(self._fingerprint_key, payload.encode('utf-8'), hashlib.sha256).hexdigest()
 
-    def search(self, query, *, limit=8, date_from='', date_to='', rows=True):
+    def search(self, query, *, limit=8, date_from='', date_to='', rows=True, use_vectors=True):
         try:
-            embedder = self.embedder()
+            embedder = self.embedder() if use_vectors else None
         except (AttributeError, RequestNotSent):
             embedder = None
         try:

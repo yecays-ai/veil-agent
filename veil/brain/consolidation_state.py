@@ -1,10 +1,53 @@
-"""Dream reply parsing, persistent state and redacted run log serialization."""
+"""Background memory settings, Dream parsing, and persistent run state."""
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from veil.brain.storage.primitives import event_clock_time as _parse_dt, load_json_dict, sha256_hex
+
+EXPERIENCE_DEFAULTS = {'enabled': False, 'min_chars': 3000, 'floor_chars': 200, 'idle_minutes': 30,
+            'day_end': '23:30', 'day_end_idle_minutes': 10, 'daily_budget_cny': Decimal('1'),
+            'recent_days': 3, 'recent_chars': 1500}
+
+def load_experience_settings(raw):
+    """Validated [memory.experience] table; unknown keys are refused."""
+    settings = dict(EXPERIENCE_DEFAULTS)
+    if raw is None:
+        return settings
+    if not isinstance(raw, dict) or set(raw) - set(EXPERIENCE_DEFAULTS):
+        raise ValueError('memory.experience has unknown keys')
+    for key, value in raw.items():
+        if key == 'enabled':
+            if type(value) is not bool:
+                raise ValueError('memory.experience.enabled must be boolean')
+        elif key == 'day_end':
+            datetime.strptime(value, '%H:%M')
+        elif key == 'daily_budget_cny':
+            value = Decimal(str(value))
+            if not value.is_finite() or value < 0:
+                raise ValueError('memory.experience.daily_budget_cny must not be negative')
+        elif type(value) is not int or value < 0:
+            raise ValueError(f'memory.experience.{key} must be a whole number')
+        settings[key] = value
+    return settings
+
+
+def experience_cap(store, path, fallback):
+    full = store.root / path
+    try:
+        state = json.loads(full.read_text(encoding='utf-8'))
+        if not isinstance(state, dict):
+            return Decimal(0)
+        if type(state.get('enabled')) is bool and 'daily_budget_cny' not in state:
+            return fallback
+        cap = Decimal(str(state['daily_budget_cny']))
+        return cap if cap.is_finite() and 0 <= cap <= 1000 else Decimal(0)
+    except FileNotFoundError:
+        return fallback
+    except (OSError, ValueError, TypeError, KeyError, ArithmeticError):
+        return Decimal(0)
+
 
 DEFAULTS = {
     # Default off for gray-scale rollout per PR #455 AB-E1 decision table.
