@@ -196,28 +196,18 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
             root = Path(tmp)
             _setup_workspace(root)
             seen = []
-            entered = threading.Event()
-
-            def switch():
-                entered.set()
-                hub.use_model('peter', 'builtin:beta')
-
             def on_request(body):
-                nonlocal pending
                 if len(seen) == 1:
-                    pending = pool.submit(switch)
-                    self.assertTrue(entered.wait(3))
-                    self.assertFalse(pending.done())
+                    # Complete the switch while the first request is still in transport.
+                    pool.submit(hub.use_model, 'peter', 'builtin:beta').result(timeout=5)
                     self.assertEqual(body['model'], 'alpha-model')
-                    self.assertEqual(chat.cfg.provider['model'], 'alpha-model')
+                    self.assertEqual(hub.models_view['use']['peter'], 'builtin:beta')
 
-            pending = None
             with (ThreadPoolExecutor(max_workers=1) as pool,
                   patch('openai.OpenAI', side_effect=_fake_openai(seen, on_request=on_request))):
                 _store, _budget, _cfg, clients, chat, hub = _boot(root)
                 try:
                     chat.send('in flight')
-                    pending.result(timeout=5)
                     chat.send('next after inflight')
                     self.assertEqual(seen[1]['model'], 'beta-model')
                 finally:
