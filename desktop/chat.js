@@ -454,7 +454,7 @@ async function poll(){
   }
 }
 imageButton.onclick=()=>{pickerOpen=true;syncComposing();imageFile.click()};
-imageFile.onchange=()=>{pickerOpen=false;setComposerPanel(null);chooseImages(imageFile.files||[])};
+imageFile.onchange=()=>{chooseImages(imageFile.files||[]);pickerOpen=false;setComposerPanel(null);syncComposing()};
 ['dragenter','dragover'].forEach(type=>composer.addEventListener(type,e=>{e.preventDefault();composer.classList.add('image-drop-active')}));
 ['dragleave','drop'].forEach(type=>composer.addEventListener(type,e=>{e.preventDefault();if(type==='drop')chooseImages(e.dataTransfer?.files||[]);composer.classList.remove('image-drop-active')}));
 if(document.addEventListener)document.addEventListener('paste',e=>{
@@ -685,10 +685,11 @@ function refreshRailDate(){
 refreshRailDate();
 const stickerCatalog=window.createVeilStickerCatalog(api);
 const drawSticker=(node,text)=>stickerBubble(node,text,stickerCatalog.load);
+const virtualDialog=$('virtual-card-dialog'),virtualForm=$('virtual-card-form'),virtualError=$('virtual-card-error');
 const chatComposer=window.createVeilComposer({
   $,input:box,root:composer,api,clientId:newMessageId(),enabled:canLoadChatMedia,stickers:stickerCatalog,
   readFile:fileAsDataUrl,stickerUrl:file=>window.veilDesktop.stickerUrl(file),
-  mediaActive:()=>selectedImages.length>0||imageUploading||choosingImage||pickerOpen
+  mediaActive:()=>virtualDialog.open||selectedImages.length>0||imageUploading||choosingImage||pickerOpen
     ||!!voiceRecorder||voicePermissionPending||voiceSending,
   stickerBlockReason:()=>selectedImages.length?'先处理发送区里的图片'
     :(stopping||stopped||voiceSending)?'发送或录音中，稍后再点':'',
@@ -696,10 +697,9 @@ const chatComposer=window.createVeilComposer({
 });
 const {sync:syncComposing,setPanel:setComposerPanel}=chatComposer;
 imageFile.addEventListener('cancel',()=>{pickerOpen=false;setComposerPanel(null);syncComposing()});
-window.addEventListener('focus',()=>{if(pickerOpen){pickerOpen=false;syncComposing()}});
 log.addEventListener('scroll',()=>{composerFollowingBottom=log.scrollHeight-log.scrollTop-log.clientHeight<80});
 new ResizeObserver(()=>{if(composerFollowingBottom)requestAnimationFrame(()=>{log.scrollTop=log.scrollHeight})}).observe($('composer-footer'));
-const virtualDialog=$('virtual-card-dialog'),virtualForm=$('virtual-card-form'),virtualError=$('virtual-card-error');
+virtualDialog.addEventListener('close',syncComposing);
 let virtualCardKind='transfer',virtualClientId='';
 function openVirtualCard(kind){
   virtualCardKind=kind;virtualError.textContent='';
@@ -711,7 +711,7 @@ function openVirtualCard(kind){
   $('virtual-card-icon-label').hidden=transfer;$('virtual-card-gift-label').hidden=transfer;
   $('virtual-card-amount').required=transfer;$('virtual-card-content').required=!transfer;
   $('virtual-card-amount').value='';$('virtual-card-note').value='';$('virtual-card-icon').value='🎁';$('virtual-card-content').value='';
-  setComposerPanel(null);virtualDialog.showModal();(transfer?$('virtual-card-amount'):$('virtual-card-icon')).focus();
+  virtualDialog.showModal();setComposerPanel(null);(transfer?$('virtual-card-amount'):$('virtual-card-icon')).focus();
 }
 $('transfer-button').onclick=()=>openVirtualCard('transfer');
 $('gift-button').onclick=()=>openVirtualCard('gift');
