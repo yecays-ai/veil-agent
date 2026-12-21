@@ -25,7 +25,7 @@ class QQOffTest(QQFixture):
                          [(mid, 'qq_disabled') for mid in message_ids])
 
     def assert_local_chat_works(self):
-        self.assertEqual(self.hub.submit('Still here on desktop.', 'local-after-off', source='desktop'), 'accepted')
+        self.assertEqual(self.hub.submit('Still here on desktop.', 'local-after-off', source='desktop').status, 'accepted')
         eventually(lambda: any(r.get('content') == 'An ordinary reply.' for r in self.store.read(self.chat.path)))
         self.assertEqual(len(self.requests), 1)
         self.assertIn('Still here on desktop.', str(self.requests[0][0]))

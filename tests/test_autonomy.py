@@ -1035,9 +1035,9 @@ daily_budget_cny = "2"
         def step(messages, **kwargs):
             n = model.call_count
             if n == 1:
-                self.assertEqual(self.hub.submit('Earlier message', choice + '-earlier'), 'accepted')
-                self.assertEqual(self.hub.submit('Live ' + choice, choice), 'accepted')
-                self.assertEqual(self.hub.submit('Live ' + choice, choice), 'duplicate')
+                self.assertEqual(self.hub.submit('Earlier message', choice + '-earlier').status, 'accepted')
+                self.assertEqual(self.hub.submit('Live ' + choice, choice).status, 'accepted')
+                self.assertEqual(self.hub.submit('Live ' + choice, choice).status, 'duplicate')
                 self.assertFalse(self.hub.autonomy_interrupted.is_set())
                 return tool('write_file', {'operation': 'append', 'path': 'lab/before.md', 'content': 'before'}, 'before')
             if n == 2:
@@ -1095,8 +1095,8 @@ daily_budget_cny = "2"
         def reply(messages, **kwargs):
             contents = [json.dumps(message['content']) for message in messages if message['role'] == 'user']
             if model.call_count == 1:
-                self.assertEqual(self.hub.submit('first note', 'first'), 'accepted')
-                self.assertEqual(self.hub.submit('second note', 'second'), 'accepted')
+                self.assertEqual(self.hub.submit('first note', 'first').status, 'accepted')
+                self.assertEqual(self.hub.submit('second note', 'second').status, 'accepted')
                 return (final if outcome == 'end' else read), 100, 20, 0
             if outcome == 'limit':
                 self.assertIsNone(kwargs.get('tools'))

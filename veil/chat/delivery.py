@@ -459,10 +459,16 @@ def deliver_held_autonomy_message(chat, event, output):
         turn_output(chat)(ChatOutput('一条自主消息未能确认送达，请在聊天记录里核对。', request_id=event['request_id'], is_error=True))
 
 
-def flush_autonomy_messages(chat):
+def flush_autonomy_messages(chat, cond=None, can_deliver=None):
     with autonomy_delivery_lock(chat):
-        while (item := pop_held_autonomy_message(chat)) is not None:
-            deliver_held_autonomy_message(chat, *item)
+        while True:
+            with cond if cond is not None else nullcontext():
+                if (can_deliver is not None and not can_deliver()) or (item := pop_held_autonomy_message(chat)) is None:
+                    return
+                if cond is not None:
+                    chat._autonomy_delivery_committing = object()
+            with autonomy_delivery_receipt(chat, cond) if cond is not None else nullcontext():
+                deliver_held_autonomy_message(chat, *item)
 
 
 @dataclass(frozen=True)
@@ -472,14 +478,14 @@ class SubmissionOutcome:
     remove_preview: bool = False
 
 
-def settle_submission(chat, request_id, committed, media, source, *, finish_voice, mark_unsent):
+def settle_submission(chat, request_id, committed, media, source, *, media_files):
     voice = isinstance(media, dict) and media.get('kind') == 'voice'
     preview = isinstance(media, dict) and not voice and not external_chat_source(source)
     if preview and not committed and chat is not None:
         committed = any(r.get('message_id') == request_id and r.get('role') == 'user' for r in reversed(chat.store.read_incremental(chat.path)))
     if committed:
-        return SubmissionOutcome(True, finish_voice(media) if voice else media)
-    mark_unsent(media)
+        return SubmissionOutcome(True, media_files.finish_voice(media) if voice else media)
+    media_files.return_voice_to_draft(media, request_id)
     if chat is not None and request_id:
         chat.fail_incoming([request_id], reason='submission_uncommitted')
     return SubmissionOutcome(False, remove_preview=preview)

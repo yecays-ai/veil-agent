@@ -1,11 +1,18 @@
 """Single-lock input queue, multi-client composing state, batching, and steer claiming."""
 
-from collections import deque
-import queue
+from collections import OrderedDict, deque
+from contextlib import contextmanager
+from typing import NamedTuple
 import threading
 import time
 
 TYPING_MAX_WAIT_SECONDS = 90.0
+MAX_SUBMISSIONS = 1024
+
+
+class SubmissionReceipt(NamedTuple):
+    status: str
+    message: str = ''
 
 
 class ChatInput(str):
@@ -23,7 +30,7 @@ class ChatInput(str):
 class InputCoordinator:
     """Coordinate queued chat inputs, composing deadlines, voice transcription waits, and steer previews."""
 
-    def __init__(self, *, clock=None, composing_timeout=None, is_stopping=None, is_user_stop=None, is_action=None):
+    def __init__(self, *, clock=None, composing_timeout=None, is_stopping=None, is_user_stop=None, is_action=None, starting=False):
         self._clock = clock
         self._composing_timeout = None if composing_timeout is None else float(composing_timeout)
         self._is_stopping = is_stopping or (lambda: False)
@@ -34,7 +41,40 @@ class InputCoordinator:
         self.composing_clients = {}
         self.composing_client_seqs = {}
         self.transcribing_voice = False
-        self.submission_pending = False
+        self.submission_pending = starting
+        self.submissions = OrderedDict()
+
+    @contextmanager
+    def admission(self, request_id, digest):
+        with self.cond:
+            if request_id in self.submissions:
+                status = 'duplicate' if self.submissions[request_id] == digest else 'conflict'
+            elif self._is_stopping():
+                status = 'stopped'
+            elif self.submission_pending:
+                status = 'busy'
+            else:
+                self.submission_pending, status = True, None
+        try:
+            yield status
+        finally:
+            if status is None:
+                self.release_admission()
+
+    def release_admission(self):
+        with self.cond:
+            self.submission_pending = False
+            self.cond.notify_all()
+
+    def remember_submission(self, request_id, digest):
+        with self.cond:
+            self.submissions[request_id] = digest
+            if len(self.submissions) > MAX_SUBMISSIONS:
+                self.submissions.popitem(last=False)
+
+    def forget_submission(self, request_id):
+        with self.cond:
+            self.submissions.pop(request_id, None)
 
     def clock(self):
         return self._clock() if self._clock is not None else time.monotonic()
@@ -73,12 +113,6 @@ class InputCoordinator:
         with self.cond:
             self._queue.append(item)
             self.cond.notify_all()
-
-    def get_nowait(self):
-        item = self.take()
-        if item is None:
-            raise queue.Empty
-        return item
 
     def take(self, timeout=0):
         with self.cond:

@@ -351,10 +351,10 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         # Command stops batch merging
         coord.enqueue(ChatInput('msg-a', None, message_id='ma'))
         coord.enqueue(ChatInput('/cost', None, message_id='mc'))
-        first = coord.get_nowait()
+        first = coord.take()
         drained = coord.drain_batch(first)
         self.assertEqual([str(x) for x in drained], ['msg-a'])
-        self.assertEqual(str(coord.get_nowait()), '/cost')
+        self.assertEqual(str(coord.take()), '/cost')
 
     def test_b2_exp5_swap_output_sink_without_rebuilding_chat(self):
         """B2 Experiment 5: Swap output boundary on same Chat instance without mutating chat.output/approval."""

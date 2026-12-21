@@ -163,7 +163,7 @@ class QQAdapter(Social):
                 media[0] if len(media) == 1 else media or None,
                 source='qq',
                 received=datetime.fromtimestamp(row['stamp']).astimezone().isoformat(),
-            )
+            ).status
             if result in ('storage', 'media_storage'):
                 raise UserError('QQ submission could not be saved locally; the message is still pending.')
             if result in ('busy', 'stopped'):

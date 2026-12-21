@@ -15,7 +15,7 @@ import stat
 import threading
 import time
 
-from veil.core.agent_types import UserError
+from veil.core.agent_types import UserError, identity_text
 from veil.paths import atomic_write_bytes, file_identity, is_reparse_or_link
 
 MAX_ATTACHMENT_BYTES = MAX_PHOTO_BYTES = 5 * 1024 * 1024
@@ -564,6 +564,17 @@ class MediaFiles:
             (self.root / row['filename']).unlink(missing_ok=True)
         except OSError:
             pass
+
+    def return_voice_to_draft(self, media, request_id):
+        if isinstance(media, dict) and media.get('kind') == 'voice':
+            with self.lock:
+                row = self.index.get(media.get('id'))
+                if row and row.get('delivery_pending') and row['request_id'] == request_id:
+                    row['request_id'] = 'voice-' + row['id']
+                    row['delivery_error'] = identity_text('语音没有交给 {character_name}；录音已保留，可以重试识别。', None)
+                    row.pop('submission_digest', None)
+                    row.pop('delivery_pending', None)
+                    self.rewrite_index()
 
     def finish_voice(self, media):
         with self.lock:

@@ -444,7 +444,7 @@ def stop_turn(hub):
         stopped_job = False
         active = hub.busy or hub.autonomy_busy
         if hub.autonomy_busy:
-            hub.request_background_interrupt()
+            hub.background_state.request_interrupt()
         elif active:
             hub.chat.user_stop.set()
         hub.cond.notify_all()

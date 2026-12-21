@@ -173,7 +173,7 @@ class Chat:
 
     def start_new_conversation(self):
         self.paused_tasks.cancel_paused_task('new_conversation')
-        if uncommitted := self.recover_uncommitted_incoming():
+        if (uncommitted := self.recover_uncommitted_incoming()[0]):
             self.cancel_incoming([r['message_id'] for r in uncommitted if r.get('message_id')], reason='new_conversation')
         payload = json.dumps({'start': len(self.store.read_incremental(self.path)), 'started_at': now()}) + '\n'
         atomic_write_bytes(self.session_path, payload.encode('utf-8'))
@@ -330,10 +330,12 @@ class Chat:
     def mark_incoming_uncertain(self, message_ids, reason='uncertain'):
         self._write_incoming_state(message_ids, 'uncertain', reason=str(reason))
 
-    def recover_uncommitted_incoming(self):
-        if not (rows := self.store.read_incremental(f'{self.cfg.id}/incoming-submissions.jsonl')):
-            return []
-        committed = {r.get('message_id') for r in self.store.read_incremental(self.path) if r.get('message_id')}
+    def recover_uncommitted_incoming(self, history=None):
+        """Return queueable rows and IDs protected by canonical delivery or an uncertain outcome."""
+        rows = self.store.read_incremental(f'{self.cfg.id}/incoming-submissions.jsonl')
+        if history is None:
+            history = self.store.read_incremental(self.path)
+        committed = {r['message_id'] for r in history if r.get('message_id')}
         defs, states = {}, {}
         for row in rows:
             if not (mid := row.get('message_id')):
@@ -359,7 +361,7 @@ class Chat:
                     recover.append(defn)
         if uncertain:
             self.mark_incoming_uncertain(uncertain, reason='interrupted_during_processing')
-        return recover
+        return recover, committed | {mid for mid, state in states.items() if state in ('processing', 'uncertain')}
 
     def _photo_content(self, text, media):
         if not isinstance(media, dict):

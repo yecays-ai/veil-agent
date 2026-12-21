@@ -475,7 +475,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         hub = Hub('Test', ActivityState(store.root / 'test/state.json'), media_root=store.root / 'test/media')
         hub.chat = chat
         chat.claim_steer = hub.claim_steer
-        with patch.object(hub, '_wait_for_complete_expression'):
+        with patch.object(hub.input_coordinator, 'wait_for_complete_expression'):
             self.assertEqual(chat.send('Hello.', message_id='first'), 'Updated reply.')
         first, second = harness.calls
         self.assertFalse(first['tools'] or second['tools'])
@@ -745,7 +745,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 hub.chat, hub.busy = chat, False
 
                 self.assertEqual(message_action(hub, 'regenerate', original['message_id']), '已开始重新生成。')
-                inputs = iter((hub.input_coordinator.get_nowait(), '/quit'))
+                inputs = iter((hub.input_coordinator.take(), '/quit'))
                 output = []
                 run_chat(chat, lambda _: next(inputs), output.append, drop=lambda: False, start_notes=False)
 

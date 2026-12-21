@@ -207,7 +207,7 @@ class UserNoticeTests(NoticeFixture):
             self.assertFalse(mcp.can_enable('missing'))
             self.assertTrue(mcp.can_enable('printer'))
             self.hub.decide_pending({'id': item['id'], 'decision': decision})
-            self.assertEqual(self.hub.input_coordinator.get_nowait().payload['status'], decision)
+            self.assertEqual(self.hub.input_coordinator.take().payload['status'], decision)
             self.assertEqual(mcp.can_enable('printer'), decision == 'denied')
         saved = {row['id']: row for row in json.loads(mcp.path.read_text(encoding='utf-8'))['services']}
         self.assertTrue(saved['printer']['enabled'])
@@ -595,7 +595,7 @@ class UserNoticeTests(NoticeFixture):
         action = ChatAction('system_notice', {'id': 'a1', 'status': 'approved'})
         self.hub.input_coordinator.enqueue(action)
         self.assertIsNone(self.hub.claim_steer())
-        self.assertIs(self.hub.input_coordinator.get_nowait(), action)
+        self.assertIs(self.hub.input_coordinator.take(), action)
         self.hub.input_coordinator.enqueue(ChatInput('hello', None, None, 'm1', persisted=False))
         self.assertEqual(str(self.hub.claim_steer()), 'hello')
 

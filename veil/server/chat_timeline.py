@@ -122,7 +122,7 @@ def queue_request_reply(hub):
         queued = {'last_reply': latest_reply_message_id(hub.chat)} if hub.busy and not hub.autonomy_busy and hub.chat else {}
         hub.input_coordinator.enqueue(ChatAction('request_reply', queued))
         if hub.autonomy_busy:
-            hub.request_background_interrupt()
+            hub.background_state.request_interrupt()
         hub.busy = True
         return True
 

@@ -53,15 +53,15 @@ class FreeReplyTests(unittest.TestCase):
         chat.message_receipt_output = hub.output
         hub.chat = chat
         hub.busy = True
-        self.assertEqual(hub.submit('one', 'id-1'), 'accepted')
-        self.assertEqual(hub.submit('two', 'id-2'), 'accepted')
+        self.assertEqual(hub.submit('one', 'id-1').status, 'accepted')
+        self.assertEqual(hub.submit('two', 'id-2').status, 'accepted')
         self.assertEqual([r['content'] for r in self.store.read('test/incoming-submissions.jsonl')
                           if r.get('state') == 'received'], ['one', 'two'])
         # Accepted messages survive a restart until the turn commits them.
         self.assertEqual(self.store.read('test/chat.jsonl'), [])
         restarted = Chat(self.cfg, self.store, Budget(self.store), model)
-        self.assertEqual([row['content'] for row in restarted.recover_uncommitted_incoming()], ['one', 'two'])
-        batch = hub._chat_batch(hub.input_coordinator.get_nowait())
+        self.assertEqual([row['content'] for row in restarted.recover_uncommitted_incoming()[0]], ['one', 'two'])
+        batch = hub._chat_batch(hub.input_coordinator.take())
         self.assertEqual([x['content'] for x in batch.user_events], ['one', 'two'])
         chat.send(str(batch), user_events=batch.user_events)
         rows = self.store.read('test/chat.jsonl')
@@ -71,7 +71,7 @@ class FreeReplyTests(unittest.TestCase):
                           if e['kind'] in ('message_processing', 'message_read')],
                          [('message_processing', 'id-2'), ('message_read', 'id-2')])
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['read_message_id'], 'id-2')
-        self.assertEqual(restarted.recover_uncommitted_incoming(), [])
+        self.assertEqual(restarted.recover_uncommitted_incoming()[0], [])
 
     def test_plain_reply_with_unknown_sticker_is_shown_without_another_request(self):
         from veil.chat.stickers import StickerLibrary
@@ -204,7 +204,7 @@ class FreeReplyTests(unittest.TestCase):
             return item
 
         with patch.object(hub, '_chat_input', side_effect=convert_and_publish):
-            batch = hub._chat_batch(hub.input_coordinator.get_nowait())
+            batch = hub._chat_batch(hub.input_coordinator.take())
         batch.complete(True)
         self.assertEqual([event['kind'] for event in hub.events], ['user', 'user', 'assistant'])
         self.assertEqual([event.get('message_id') for event in hub.events[:2]], ['id-1', 'id-2'])
@@ -227,14 +227,14 @@ class FreeReplyTests(unittest.TestCase):
             return res
         hub._chat_input = mock_chat_input
 
-        batch = hub._chat_batch(hub.input_coordinator.get_nowait())
+        batch = hub._chat_batch(hub.input_coordinator.take())
         self.assertEqual([row['message_id'] for row in batch.user_events], ['id-a', 'id-b'])
         self.assertEqual([row['content'] for row in batch.user_events],
                          ['[voice message] hello voice', 'text B'])
         self.assertIn('hello voice', str(batch))
 
         # C arrived after the batch was collected; it stays next in the queue, not out of order.
-        third_item = hub.input_coordinator.get_nowait()
+        third_item = hub.input_coordinator.take()
         self.assertEqual(third_item.message_id, 'id-c')
         self.assertEqual(str(third_item), 'text C')
         self.assertTrue(hub.input_coordinator.is_empty())
@@ -614,7 +614,7 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         chat = Chat(self.cfg, self.store, Budget(self.store), model, output=hub.output)
         self.addCleanup(chat.mcp_services.close)
         hub.chat = chat
-        chat.wait_for_composer = lambda: hub._wait_for_complete_expression(interruptible=True)
+        chat.wait_for_composer = lambda: hub.input_coordinator.wait_for_complete_expression(interruptible=True)
         hub.input_coordinator.set_composing(True, 'phone')
         with ThreadPoolExecutor(max_workers=1) as pool:
             turn = pool.submit(chat.send, 'Please reply', force_reply=True, persist_user=False)

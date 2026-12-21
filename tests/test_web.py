@@ -656,7 +656,7 @@ output_cny_per_million = "8"
 
     def _run_one_chat_input(self, chat):
         from veil.server.web_agent import ChatAction
-        queued = self.hub.input_coordinator.get_nowait()
+        queued = self.hub.input_coordinator.take()
         received = queued if isinstance(queued, ChatAction) else self.hub._chat_batch(queued)
         steps = iter((received, '/quit'))
         chat.life_records.set_auto_record_enabled(False)  # This fixture scripts only the conversation model.
@@ -1409,6 +1409,94 @@ output_cny_per_million = "8"
         self.assertIn('没有交给 角色', retained['delivery_error'])
         self.assertFalse(any(event['kind'] == 'user' for event in self.hub.snapshot(0)['events']))
 
+    def test_parallel_voice_submission_cannot_steal_the_first_requests_recording(self):
+        chat = self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        media = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional audio', 'voice.webm')
+        self.hub.media.record_voice_result(media['id'], 'fixture speech', '')
+        started, release = threading.Event(), threading.Event()
+        persist, first = chat.persist_incoming, []
+
+        def pause_after_claim(*args, **kwargs):
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError('test never released first admission')
+            return persist(*args, **kwargs)
+
+        def send(request_id):
+            return self.call('/api/send', {'text': '[voice message] fixture speech', 'request_id': request_id,
+                                           'media': {'id': media['id']}})[0]
+
+        with patch.object(chat, 'persist_incoming', side_effect=pause_after_claim):
+            worker = threading.Thread(target=lambda: first.append(send('voice-first')), daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(started.wait(3))
+                self.assertEqual(send('voice-second'), 409)
+                self.assertEqual(self.hub.media.info(media['id'])['request_id'], 'voice-first')
+            finally:
+                release.set()
+                worker.join(5)
+        self.assertEqual(first, [200])
+        self.assertEqual(self.hub.input_coordinator.take().message_id, 'voice-first')
+        self.assertTrue(self.hub.input_coordinator.is_empty())
+
+    def test_stop_after_persisting_voice_keeps_recording_retryable(self):
+        chat = self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        media = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional audio', 'voice.webm')
+        persist = chat.persist_incoming
+
+        def persist_and_stop(*args, **kwargs):
+            persist(*args, **kwargs)
+            self.hub.request_stop()
+
+        with patch.object(chat, 'persist_incoming', side_effect=persist_and_stop):
+            status, response = self.call('/api/send', {'text': 'fixture', 'request_id': 'voice-stopped',
+                                                       'media': {'id': media['id']}})
+        self.assertEqual((status, response['error']), (409, 'stopped'))
+        saved = self.hub.media.info(media['id'])
+        self.assertEqual(saved['request_id'], 'voice-' + media['id'])
+        self.assertNotIn('delivery_pending', saved)
+        self.assertNotIn('submission_digest', saved)
+        states = [r['state'] for r in self.store.read('test/incoming-submissions.jsonl')]
+        self.assertEqual(states, ['received', 'failed'])
+        self.assertTrue(self.hub.input_coordinator.is_empty())
+
+    def test_boot_uses_chat_receipts_not_media_files_to_decide_duplicates(self):
+        from veil.server.web_agent import _submission_digest
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        bodies = {}
+        for state in ('orphan', 'received', 'canonical', 'uncertain'):
+            media = self.hub.media.save_media('image/png', b'\x89PNG\r\n\x1a\n' + state.encode())
+            digest = _submission_digest(state, [media['id']])
+            media = self.hub.media.commit_media(media['id'], state, digest)
+            bodies[state] = {'text': state, 'request_id': state, 'media': {'id': media['id']}}
+            if state != 'orphan':
+                chat.persist_incoming(state, state, media, source='desktop')
+            if state == 'canonical':
+                self.store.append(chat.path, {'role': 'user', 'message_id': state, 'content': state, 'media': media})
+            if state == 'uncertain':
+                chat.mark_incoming_processing([state])
+
+        reopened = Hub('Test', self.hub.activity, media_root=self.hub.media.root, starting=True)
+        server = start_server(reopened, TOKEN, 0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_address[1]
+        self.assertEqual(self.call('/api/send', bodies['orphan'])[0], 409)
+
+        def replay(_chat, **_kwargs):
+            self.assertTrue(reopened.input_coordinator.is_empty(), 'no interrupted local photos are replayed')
+            for state in ('canonical', 'uncertain', 'orphan', 'received'):
+                status, receipt = self.call('/api/send', bodies[state])
+                self.assertEqual((status, receipt['duplicate']), (200, state in ('canonical', 'uncertain')))
+            self.assertEqual(reopened.input_coordinator.take().message_id, 'orphan')
+            self.assertEqual(reopened.input_coordinator.take().message_id, 'received')
+            self.assertTrue(reopened.input_coordinator.is_empty())
+
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=reopened.output)
+        with patch('veil.server.web_agent.run_chat', side_effect=replay):
+            serve_chat(chat, reopened, acceptance=True)
+
     def test_busy_voice_send_is_queued_with_same_idempotency_key(self):
         media = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional audio', 'voice.webm')
         self.hub.media.record_voice_result(media['id'], 'hello Peter', '')
@@ -1462,7 +1550,7 @@ output_cny_per_million = "8"
         hub = self.hub
         hub.busy = False
         media = hub.media.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional')
-        self.assertEqual(hub.submit('photo', 'failed-append', media['id']), 'accepted')
+        self.assertEqual(hub.submit('photo', 'failed-append', media['id']).status, 'accepted')
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
         append = self.store.append
         def fail_chat_row(path, row):
@@ -1522,15 +1610,15 @@ output_cny_per_million = "8"
             return commit(*args)
         with patch.object(hub.media, 'commit_media', side_effect=slow_commit):
             worker = threading.Thread(target=lambda: results.append(
-                hub.submit('photo', 'slow', media['id'])))
+                hub.submit('photo', 'slow', media['id']).status))
             worker.start()
             try:
                 self.assertTrue(entered.wait(2))
                 self.assertTrue(hub.cond.acquire(timeout=1), 'storage held the event lock')
                 try:
                     hub.push('notice', 'responsive')
-                    self.assertEqual(hub.submit('other', 'other'), 'busy')
-                    self.assertEqual(hub.submit('photo', 'slow', media['id']), 'busy')
+                    self.assertEqual(hub.submit('other', 'other').status, 'busy')
+                    self.assertEqual(hub.submit('photo', 'slow', media['id']).status, 'busy')
                     self.assertTrue(hub.input_coordinator.is_empty())
                 finally:
                     hub.cond.release()
@@ -1540,8 +1628,8 @@ output_cny_per_million = "8"
         self.assertFalse(worker.is_alive())
         self.assertEqual(results, ['accepted'])
         self.assertFalse(hub.input_coordinator.submission_pending)
-        self.assertEqual(hub.submit('photo', 'slow', media['id']), 'duplicate')
-        self.assertEqual(hub.input_coordinator.get_nowait().message_id, 'slow')
+        self.assertEqual(hub.submit('photo', 'slow', media['id']).status, 'duplicate')
+        self.assertEqual(hub.input_coordinator.take().message_id, 'slow')
         self.assertTrue(hub.input_coordinator.is_empty())
 
     def test_failed_image_storage_and_delivery_both_release_admission_for_retry(self):
@@ -1549,16 +1637,16 @@ output_cny_per_million = "8"
         hub.busy = False
         media = hub.media.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional')
         with patch.object(hub.media, 'commit_media', side_effect=OSError('fictional')):
-            self.assertEqual(hub.submit('photo', 'retry', media['id']), 'media_storage')
+            self.assertEqual(hub.submit('photo', 'retry', media['id']).status, 'media_storage')
         self.assertFalse(hub.input_coordinator.submission_pending)
         self.assertFalse(hub.busy)
-        self.assertNotIn('retry', hub.submissions)
-        self.assertEqual(hub.submit('photo', 'retry', media['id']), 'accepted')
+        self.assertNotIn('retry', hub.input_coordinator.submissions)
+        self.assertEqual(hub.submit('photo', 'retry', media['id']).status, 'accepted')
         committed = hub.media.info(media['id'])
         hub.finish_media_submission(False, 'photo', committed, 'retry')
-        self.assertNotIn('retry', hub.submissions)
+        self.assertNotIn('retry', hub.input_coordinator.submissions)
         hub.busy = False
-        self.assertEqual(hub.submit('photo', 'retry', media['id']), 'accepted')
+        self.assertEqual(hub.submit('photo', 'retry', media['id']).status, 'accepted')
 
     def test_failed_receipt_does_not_remove_a_photo_already_in_chat(self):
         request_id = 'durable-photo'
@@ -1574,21 +1662,21 @@ output_cny_per_million = "8"
         inputs = self.hub.input_coordinator
         self.assertFalse(hasattr(self.hub, 'inbox'))
         with patch.object(inputs, 'enqueue', wraps=inputs.enqueue) as enqueue:
-            self.assertEqual(self.hub.submit('hello', 'queue-test'), 'accepted')
+            self.assertEqual(self.hub.submit('hello', 'queue-test').status, 'accepted')
             enqueue.assert_called_once()
-        self.assertEqual(inputs.get_nowait().message_id, 'queue-test')
+        self.assertEqual(inputs.take().message_id, 'queue-test')
 
     def test_submission_deduplication_window_is_bounded(self):
         hub = Hub('Test', ActivityState(self.store.root / 'test' / 'other-state.json'))
-        with patch('veil.server.web_agent.MAX_SUBMISSIONS', 2):
+        with patch('veil.server.input_coordinator.MAX_SUBMISSIONS', 2):
             for text, request_id in (('one', 'one'), ('two', 'two')):
                 hub.busy = False
-                self.assertEqual(hub.submit(text, request_id), 'accepted')
-            self.assertEqual(hub.submit('one', 'one'), 'duplicate')
+                self.assertEqual(hub.submit(text, request_id).status, 'accepted')
+            self.assertEqual(hub.submit('one', 'one').status, 'duplicate')
             hub.busy = False
-            self.assertEqual(hub.submit('three', 'three'), 'accepted')
-            self.assertEqual(len(hub.submissions), 2)
-            self.assertNotIn('one', hub.submissions)
+            self.assertEqual(hub.submit('three', 'three').status, 'accepted')
+            self.assertEqual(len(hub.input_coordinator.submissions), 2)
+            self.assertNotIn('one', hub.input_coordinator.submissions)
 
     def wait(self, predicate, seconds=5):
         end = threading.Event()
@@ -1757,7 +1845,7 @@ output_cny_per_million = "8"
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.chat = chat
         self.hub.background_state.claim_wake()
-        chat.wait_for_composer = lambda: self.hub._wait_for_complete_expression(interruptible=True)
+        chat.wait_for_composer = lambda: self.hub.input_coordinator.wait_for_complete_expression(interruptible=True)
         self.hub.activity.set(True)
         controller = AutonomyController(chat, self.hub)
         worker = threading.Thread(target=controller.run)
@@ -1824,7 +1912,7 @@ output_cny_per_million = "8"
             self.assertEqual(self.call('/api/stop', {})[0], 200)
             self._wait_web_event(kind='error', request='held-second')
             self.model.assert_not_called()
-            self.assertEqual(self.hub.chat.recover_uncommitted_incoming(), [])
+            self.assertEqual(self.hub.chat.recover_uncommitted_incoming()[0], [])
 
             self.assertEqual(self.call('/api/composing', {
                 'composing': False, 'client_id': 'phone', 'seq': 2,
@@ -2486,7 +2574,7 @@ output_cny_per_million = "8"
             self.assertEqual(self._phone_send(phone_port, phone_token, 'from the phone', 'phone-1',
                                               device='desktop'), 200)
         # Interleaved arrivals become one turn, and each message keeps its own entry.
-        batch = self.hub._chat_batch(self.hub.input_coordinator.get_nowait())
+        batch = self.hub._chat_batch(self.hub.input_coordinator.take())
         expected = [('from the computer', 'desktop'), ('from the phone', 'phone')]
 
         def contents(rows):
@@ -2532,7 +2620,7 @@ output_cny_per_million = "8"
         self.assertEqual((last['request_id'], last['content'], last['source']),
                          ('current-autonomy', '[图片]', 'phone'))
         self.assertEqual(self._phone_send(self.port, TOKEN, 'unknown entrance', 'unknown-source'), 200)
-        unknown = self.hub.input_coordinator.get_nowait()
+        unknown = self.hub.input_coordinator.take()
         self.assertIsNone(unknown.source)
         index = next(i for i, row in enumerate(self.store.read('test/chat.jsonl'))
                      if row.get('message_id') == 'phone-steer')
@@ -2562,9 +2650,9 @@ output_cny_per_million = "8"
         reopened = Chat(self.cfg, self.store, Budget(self.store), self.model)
         hub = Hub('Test', self.hub.activity, media_root=self.hub.media.root)
         def process_reopened(*args, **kwargs):
-            self.assertIn('phone-restart', hub.submissions)
+            self.assertIn('phone-restart', hub.input_coordinator.submissions)
             self.assertTrue(any(e.get('text') == 'still queued' for e in hub.events))
-            batch = hub._chat_batch(hub.input_coordinator.get_nowait())
+            batch = hub._chat_batch(hub.input_coordinator.take())
             reopened.send(str(batch), user_events=batch.user_events)
 
         with patch('veil.server.web_agent.run_chat', side_effect=process_reopened):

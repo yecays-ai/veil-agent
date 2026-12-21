@@ -30,7 +30,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         chat.claim_steer = hub.claim_steer
         chat.steer_pending = hub.input_coordinator.steer_pending
         self.addCleanup(patch.stopall)
-        patch.object(hub, '_wait_for_complete_expression').start()
+        patch.object(hub.input_coordinator, 'wait_for_complete_expression').start()
         return chat, hub, shown
 
     def test_input_arriving_during_preparation_joins_one_real_request(self):
@@ -38,7 +38,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         model = lambda messages, **kw: (prompts.append(copy.deepcopy(messages)) or _text_message('complete'), 10, 2, 0)
         chat, hub, shown = self.make_chat(model)
         hub.submit('first', 'first')
-        initial = hub._chat_batch(hub.input_coordinator.get_nowait())
+        initial = hub._chat_batch(hub.input_coordinator.take())
         original = request_context.background_context
         queued = False
 
@@ -77,7 +77,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         def reply(messages, **kwargs):
             prompts.append(copy.deepcopy(messages))
             if len(prompts)==1:
-                self.assertEqual(hub.submit('A new detail: ' + 'y' * 4500, 'second'),'accepted')
+                self.assertEqual(hub.submit('A new detail: ' + 'y' * 4500, 'second').status,'accepted')
                 return 'Obsolete draft', 120, 10, 0
             return 'Updated reply', 150, 10, 0
 
@@ -96,12 +96,12 @@ class ConversationConsistencyTests(unittest.TestCase):
         chat, hub, _ = self.make_chat(lambda messages, **kw:
             (prompts.append(copy.deepcopy(messages)) or _text_message('done'), 10, 2, 0))
         hub.submit('First line', 'first')
-        initial=hub._chat_batch(hub.input_coordinator.get_nowait())
+        initial=hub._chat_batch(hub.input_coordinator.take())
         first=initial.user_events[0]
         self.assertEqual(chat.send(str(initial), user_events=[first, dict(first)]), 'done')
         self.assertEqual(timeline_texts(prompts[0][-1]['content']), 'First line')
         hub.submit('Second line', 'second')
-        steer=hub._chat_batch(hub.input_coordinator.get_nowait())
+        steer=hub._chat_batch(hub.input_coordinator.take())
         steer.user_events.append(dict(steer.user_events[0]))
         chat_delivery.accept_steer(chat, steer, 'owner-request')
         users=[row for row in self.store.read('test/chat.jsonl') if row['role']=='user']
@@ -174,9 +174,9 @@ class ConversationConsistencyTests(unittest.TestCase):
                     def wait(**kwargs):
                         if worker.ident is None:
                             worker.start()
-                        return Hub._wait_for_complete_expression(hub, **kwargs)
+                        return type(hub.input_coordinator).wait_for_complete_expression(hub.input_coordinator, **kwargs)
 
-                    hub._wait_for_complete_expression.side_effect = wait
+                    hub.input_coordinator.wait_for_complete_expression.side_effect = wait
                     try:
                         with patch.object(request_context, 'background_context', side_effect=prepare):
                             self.assertEqual(chat.send('first'), 'complete')

@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from tests.qq_fixture import QQFixture, eventually
 from veil.core.agent_types import UserError
+from veil.server.input_coordinator import SubmissionReceipt
 from veil.integrations.qq_history import QQHistory, event_key
 
 
@@ -11,7 +12,7 @@ class QQAdapterReliabilityTest(QQFixture):
     def test_incoming_message_reaches_chat_once_after_storage_or_admission_failure(self):
         for mid, field, target, failure in (
             (801, 'add', self.qq.history, UserError('fixture storage temporarily unavailable')),
-            (802, 'submit', self.hub, 'storage'),
+            (802, 'submit', self.hub, SubmissionReceipt('storage')),
         ):
             with self.subTest(stage=field):
                 real = getattr(target, field)
