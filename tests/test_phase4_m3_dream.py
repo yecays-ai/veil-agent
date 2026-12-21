@@ -369,7 +369,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(result['event_closures'], closures)
 
     def test_dream_uses_live_stage_quote_to_find_and_continue_an_old_event(self):
-        for action in ('forward', 'recall', 'reverse', 'single_slot'):
+        for action in ('forward', 'recall', 'reverse', 'reverse_legacy', 'single_slot'):
             with self.subTest(action=action), tempfile.TemporaryDirectory() as tmp:
                 now = ['2026-12-13T23:40:00+08:00']
                 store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
@@ -401,15 +401,16 @@ class Phase4M3DreamTests(unittest.TestCase):
                         'text': 'I should check where a key went before assuming it is gone.',
                         'evidence_refs': [item['source_chat']['ref']], 'reason': 'Avery gave the actual location.',
                     }], 'event_moves': [
-                        {'memory_ref': target['ref'] if action == 'reverse' else item['ref'],
-                         'to_event_ref': item['event_ref'] if action == 'reverse' else target['event_ref'],
+                        {'memory_ref': target['ref'] if action.startswith('reverse') else item['ref'],
+                         'to_event_ref': item['event_ref'] if action.startswith('reverse') else target['event_ref'],
                          'story': 'I was wrong about the copper key. She kept it safe in her blue envelope.',
                          'reason': 'She corrected the earlier whereabouts of that same key.'}
                     ]}), 120, 20, 0, 'stop'
 
                 try:
+                    old_time = '2026-11-21T20:00:00' + ('' if action == 'reverse_legacy' else '+08:00')
                     old = events.record('The Zurich observatory copper key had vanished.',
-                                        'Zurich copper key celestial stamp', at='2026-11-21T20:00:00+08:00',
+                                        'Zurich copper key celestial stamp', at=old_time,
                                         interpretation='I assumed that the key was gone.')['event_id']
                     for i in range(6):
                         linked = events.record(f'Oslo workshop safety poster missing lantern {i}.',
@@ -457,7 +458,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                         self.assertEqual(len(events.stages(old)), 1)
                     elif action == 'single_slot':
                         self.assertEqual(len(events.stages(old)), 1)
-                    elif action == 'reverse':
+                    elif action.startswith('reverse'):
                         self.assertEqual(out['results']['event_moves'][0]['outcome'], 'would_reverse_timeline')
                         self.assertEqual(len(events.stages(old)), 1)
                         self.assertEqual(len(events.stages(saved['event_id'])), 1)

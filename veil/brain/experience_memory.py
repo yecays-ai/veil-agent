@@ -1,56 +1,54 @@
 """Role-local experience memory from visible chat, with versioned rewrites and durable recovery."""
+import hashlib
 import json
 import logging
 import sqlite3
-import hashlib
 import threading
-from veil.core.model_settings import request_config
 from datetime import datetime, timedelta
 from decimal import Decimal
 
 from veil import prompts
-from veil.brain.event_story import preview
-from veil.brain.recent_experiences import ExperienceRecoveryMixin, FAILURE_LEDGER, REVIEW_LEDGER
-from veil.core.facts import estimate_request_tokens
-from veil.core.agent_types import user_name, character_name, BudgetExceeded, RequestFailed, UserError, format_cny
-from veil.brain.json_response import parse_json_object
-from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS
-from veil.brain.content_safety import contains_secret
-from veil.brain.memory_sidecar import Sidecar
 from veil.brain.background_tick import PeriodicBackgroundTick
-from veil.brain.storage.brain_read import BrainRead, aware_record_time
-from veil.brain.storage.brain_authority import LocalWriteNotSent, ProjectionLocked
+from veil.brain.content_safety import contains_secret
+from veil.brain.event_story import preview
+from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS
+from veil.brain.recent_experiences import ExperienceRecoveryMixin, FAILURE_LEDGER, REVIEW_LEDGER
+from veil.brain.storage.brain_authority import LocalWriteNotSent, ProjectionLocked, Sidecar
 from veil.brain.storage.brain_lock import write_lock
+from veil.brain.storage.brain_read import BrainRead, aware_record_time
 from veil.brain.storage.brain_writer import WriteConflict
+from veil.brain.storage.primitives import load_json_dict, parse_json_object
+from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError, character_name, format_cny, user_name
+from veil.core.facts import estimate_request_tokens
+from veil.core.model_settings import request_config
 
 COST_CATEGORY = 'experience_memory'
 COST_ACCOUNTING = 'experience-memory'
 TICK_SECONDS = 300
-MAX_ENTRIES = 2           # 2026-11-15 Lan: small things may simply be forgotten
+MAX_ENTRIES = 2
 MAX_UPDATES = 3
 TITLE_CHARS = 60
-MESSAGE_CHARS = 1500      # one chunk of a pasted wall; long messages are split, never clipped
-REQUEST_CHARS = 12000     # visible chat text per model call; the rest waits for the next tick
+MESSAGE_CHARS = 1500
+REQUEST_CHARS = 12000
 MAX_OUTPUT_TOKENS = 8000
-FAILURES_KEPT = 20        # ticket 386: what the model actually sent back when a run failed, newest kept
-FAILURE_CHARS = 4000      # of each reply kept there
+FAILURES_KEPT = 20
+FAILURE_CHARS = 4000
 BACKOFF = (timedelta(minutes=30), timedelta(hours=2))
-CANDIDATES = 12           # his latest entries offered for an update
+CANDIDATES = 12
 LIBRARY_QUERIES = 4
-LIBRARY_QUERY_CHARS = 800 # pieces of this size, so a memory Peter saved himself can be updated too
-LIBRARY_HITS = 6          # at most this many library memories are added to the candidates
-STAGE_HITS = 4            # ticket 368: and this many more, the other stages of an experience a hit belongs to
-OWN_SAVES = 3             # ticket 368: and the memories Peter saved or rewrote himself most recently
+LIBRARY_QUERY_CHARS = 800
+LIBRARY_HITS = 6
+STAGE_HITS = 4
+OWN_SAVES = 3
 BACKFILL = timedelta(days=3)
 DEFAULTS = {'enabled': False, 'min_chars': 3000, 'floor_chars': 200, 'idle_minutes': 30,
             'day_end': '23:30', 'day_end_idle_minutes': 10, 'daily_budget_cny': Decimal('1'),
             'recent_days': 3, 'recent_chars': 1500}
-
 CONTEXT_HEADING = prompts.text('memory.experience.heading')
 
 
 def load_settings(raw):
-    """Validated [memory.experience] table; unknown keys are refused so a typo cannot silently do nothing."""
+    """Validated [memory.experience] table; unknown keys are refused."""
     settings = dict(DEFAULTS)
     if raw is None:
         return settings
@@ -73,56 +71,42 @@ def load_settings(raw):
 
 
 def experience_cap(store, path, fallback):
+    full = store.root / path
     try:
-        state = json.loads((store.root / path).read_text(encoding='utf-8'))
+        state = json.loads(full.read_text(encoding='utf-8'))
         if not isinstance(state, dict):
             return Decimal(0)
         if type(state.get('enabled')) is bool and 'daily_budget_cny' not in state:
-            return fallback  # legacy switch saved only 'enabled'
+            return fallback
         cap = Decimal(str(state['daily_budget_cny']))
-        if cap.is_finite() and 0 <= cap <= 1000:
-            return cap
+        return cap if cap.is_finite() and 0 <= cap <= 1000 else Decimal(0)
     except FileNotFoundError:
         return fallback
     except (OSError, ValueError, TypeError, KeyError, ArithmeticError):
-        pass
-    return Decimal(0)
+        return Decimal(0)
 
 
 class ExperienceMemory(ExperienceRecoveryMixin):
     def __init__(self, cfg, store, budget, model, chat_path, memory, settings):
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
         self.chat_path, self.memory, self.settings = chat_path, memory, settings
-        self.path = f'{cfg.id}/{REVIEW_LEDGER}'
-        self.switch_path = f'{cfg.id}/experience-memory.json'
-        self.failures_path = f'{cfg.id}/{FAILURE_LEDGER}'
-        self._retried = 0       # cut-off answers asked again without thinking during this run
-        self._failure_context = None  # ticket 478: source_key/covers/message_ids of the batch being tidied
-        self._lock = threading.Lock()
+        self.path, self.switch_path, self.failures_path = f'{cfg.id}/{REVIEW_LEDGER}', f'{cfg.id}/experience-memory.json', f'{cfg.id}/{FAILURE_LEDGER}'
+        self._retried, self._failure_context, self._lock = 0, None, threading.Lock()
         self._scheduler = PeriodicBackgroundTick(f'{cfg.id}-experience-memory', TICK_SECONDS, self.tick)
-        self.sidecar = Sidecar(store, cfg.id, budget.clock)
-        event_settings = (cfg.memory or {}).get('events')
-        self.events = (memory.event_memory(model) if isinstance(event_settings, dict)
-                       and event_settings.get('enabled') else None)
-        if self.events is not None:
-            self.sidecar = self.events.sidecar
+        event_cfg = (cfg.memory or {}).get('events')
+        self.events = memory.event_memory(model) if isinstance(event_cfg, dict) and event_cfg.get('enabled') else None
+        self.sidecar = self.events.sidecar if self.events is not None else Sidecar(store, cfg.id, budget.clock)
         if getattr(self.budget, 'reconcile_unsettled', None):
             self.budget.reconcile_unsettled({COST_ACCOUNTING}, character=cfg.id)
 
     # --- Lan's switch -------------------------------------------------------------------------
     def enabled(self):
-        try:
-            state = json.loads((self.store.root / self.switch_path).read_text(encoding='utf-8'))
-            if isinstance(state, dict) and type(state.get('enabled')) is bool:
-                return state['enabled']
-        except (OSError, ValueError):
-            pass
-        return bool(self.settings['enabled'])
+        state = load_json_dict(self.store.root / self.switch_path)
+        return state['enabled'] if state and type(state.get('enabled')) is bool else bool(self.settings['enabled'])
 
     def set_enabled(self, enabled):
         with self._lock:
-            self.store.replace(self.switch_path, {'enabled': bool(enabled),
-                                  'daily_budget_cny': str(self._daily_cap())})
+            self.store.replace(self.switch_path, {'enabled': bool(enabled), 'daily_budget_cny': str(self._daily_cap())})
             return self.enabled()
 
     def set_daily_budget(self, amount):
@@ -154,7 +138,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             self.run_if_due()
         except Exception as exc:
             try:
-                last = next((row for row in reversed(self._events()) if row.get('kind') == 'error'), {})
+                last = next((r for r in reversed(self._events()) if r.get('kind') == 'error'), {})
                 if (aware_record_time(last.get('time')) or started - timedelta(seconds=1)) < started.replace(microsecond=0):
                     self.store.append(self.path, {'kind': 'error', 'reason': type(exc).__name__,
                                                   'detail': '后台循环未完成', 'time': self.budget.clock()})
@@ -175,71 +159,56 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         return self.store.read_incremental(self.path)
 
     def _visible(self, rows, start=0):
-        """Read only unsorted visible chat rows after the saved cursor."""
         for index in range(start, len(rows)):
             row = rows[index]
             content = row.get('content') if isinstance(row, dict) else None
             if (row.get('role') not in ('user', 'assistant') or not isinstance(content, str) or not content.strip()
                     or row.get('recalled') or row.get('virtual_card') or row.get('virtual_card_event')):
                 continue
-            stamp = aware_record_time(row.get('time'))
-            if stamp is None:
+            if (stamp := aware_record_time(row.get('time'))) is None:
                 continue
             item = {'position': index, 'id': row.get('message_id'), 'time': stamp,
                     'role': row['role'], 'text': ' '.join(content.split())}
             if row.get('autonomy_run_id'):
-                # Ticket 360: sent on his own during an autonomous wake, not part of a conversation.
-                item['own'] = (str(row['autonomy_origin']) if isinstance(row.get('autonomy_origin'), str)
-                               and row['autonomy_origin'] else True)
+                origin = row.get('autonomy_origin')
+                item['own'] = str(origin) if isinstance(origin, str) and origin else True
             yield item
 
     def _cursor(self, rows, events):
-        """Index of the first chat row not yet looked at."""
         for event in reversed(events):
             if event.get('kind') not in ('checkpoint', 'start'):
                 continue
-            message_id = event.get('through_message_id')
+            mid = event.get('through_message_id')
             next_id = event.get('next_message_id')
-            position = event.get('through_position')
-            # Use the saved position only when the identity still matches it.
-            if type(position) is int and 0 <= position <= len(rows):
-                if next_id and position < len(rows) and rows[position].get('message_id') == next_id:
-                    return position
-                if message_id and position and rows[position - 1].get('message_id') == message_id:
-                    return position
-            anchors = set(event.get('through_anchors') or [])
-            for wanted, advance in ((next_id, 0), (message_id, 1)):
+            pos = event.get('through_position')
+            if type(pos) is int and 0 <= pos <= len(rows):
+                # Trust the saved index only when the surrounding message IDs still match (guards against edits/deletes).
+                matches_next = bool(next_id and pos < len(rows) and rows[pos].get('message_id') == next_id)
+                matches_prev = bool(mid and pos > 0 and rows[pos - 1].get('message_id') == mid)
+                if matches_next or matches_prev:
+                    return pos
+            for wanted, advance in ((next_id, 0), (mid, 1)):
                 if isinstance(wanted, str):
-                    for index in range(len(rows) - 1, -1, -1):
-                        if rows[index].get('message_id') == wanted:
-                            return index + advance
-            if anchors:
-                # A surviving batch anchor must precede the old boundary.
-                end = min(position, len(rows)) if type(position) is int and position >= 0 else len(rows)
-                for index in range(end - 1, -1, -1):
-                    if rows[index].get('message_id') in anchors:
-                        return index + 1
+                    for i in range(len(rows) - 1, -1, -1):
+                        if rows[i].get('message_id') == wanted:
+                            return i + advance
+            if anchors := set(event.get('through_anchors') or []):
+                end = min(pos, len(rows)) if type(pos) is int and pos >= 0 else len(rows)
+                for i in range(end - 1, -1, -1):
+                    if rows[i].get('message_id') in anchors:
+                        return i + 1
             if event.get('kind') == 'start':
-                # A removed start anchor cannot justify skipping any remaining row.
-                # Keep the original bounded backfill, not a new cutoff based on today.
-                started = aware_record_time(event.get('time'))
-                if started is None:
+                if (started := aware_record_time(event.get('time'))) is None:
                     return 0
                 cutoff = started - BACKFILL
-                return next((i for i, row in enumerate(rows)
-                             if (stamp := aware_record_time(row.get('time'))) is None or stamp >= cutoff), len(rows))
-            # A missing/legacy positional checkpoint isn't safe after deletions.
-            # Revisit from the most recent surviving checkpoint or original backfill.
-        if events and any(event.get('kind') == 'checkpoint' for event in events):
+                return next((i for i, r in enumerate(rows) if (s := aware_record_time(r.get('time'))) is None or s >= cutoff), len(rows))
+        if events and any(e.get('kind') == 'checkpoint' for e in events):
             return 0
-        # First run: only the last few days, never the whole history.
-        cutoff = self._now() - BACKFILL
-        start = len(rows)
-        for index in range(len(rows) - 1, -1, -1):
-            stamp = aware_record_time(rows[index].get('time'))
-            if stamp is not None and stamp < cutoff:
+        cutoff, start = self._now() - BACKFILL, len(rows)
+        for i in range(len(rows) - 1, -1, -1):
+            if (stamp := aware_record_time(rows[i].get('time'))) is not None and stamp < cutoff:
                 break
-            start = index
+            start = i
         self.store.append(self.path, {'kind': 'start', 'through_position': start,
                                       'through_message_id': rows[start - 1].get('message_id') if start else None,
                                       'time': self.budget.clock()})
@@ -248,19 +217,14 @@ class ExperienceMemory(ExperienceRecoveryMixin):
     def pending(self, events=None):
         rows = self.store.read_incremental(self.chat_path)
         events = self._events() if events is None else events
-        start = self._cursor(rows, events)
-        progress = self._chunk_progress(events)
-        out = []
+        start, progress, out = self._cursor(rows, events), self._chunk_progress(events), []
         for item in self._visible(rows, start):
             chunks = self._message_chunks(item)
-            skip = 0
-            if progress and item.get('id') and progress.get('message_id') == item['id']:
-                skip = max(0, int(progress.get('next_chunk') or 0))
+            skip = max(0, int(progress.get('next_chunk') or 0)) if (progress and item.get('id') and progress.get('message_id') == item['id']) else 0
             out.extend(chunks[skip:])
         return out
 
     def _chunk_progress(self, events):
-        """A partially processed long message, only when no later checkpoint has passed it."""
         for event in reversed(events):
             if event.get('kind') == 'chunk-progress':
                 return event
@@ -270,17 +234,12 @@ class ExperienceMemory(ExperienceRecoveryMixin):
 
     @staticmethod
     def _split_message(text, limit):
-        """Split at paragraphs/sentences; hard-cut only when there is no boundary. Never drops text."""
         text = str(text or '')
         if len(text) <= limit:
             return [text]
         pieces, rest = [], text
         while len(rest) > limit:
-            cut = rest.rfind('\n', 0, limit + 1)
-            for mark in '。！？.!?':
-                pos = rest.rfind(mark, 0, limit + 1)
-                if pos + 1 > cut:
-                    cut = pos + 1
+            cut = max([rest.rfind('\n', 0, limit + 1), *(rest.rfind(m, 0, limit + 1) + 1 for m in '。！？.!?')])
             if cut < limit // 3:
                 cut = limit
             pieces.append(rest[:cut].rstrip() or rest[:cut])
@@ -294,30 +253,24 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         parts = self._split_message(item['text'], limit)
         if len(parts) == 1 and len(item['text']) <= limit:
             return [dict(item, chunk=0, chunks=1)]
-        return [{**item, 'text': part, 'chunk': index, 'chunks': len(parts)}
-                for index, part in enumerate(parts)]
+        return [{**item, 'text': part, 'chunk': i, 'chunks': len(parts)} for i, part in enumerate(parts)]
 
     def due(self, pending=None):
-        """Volume first, then time. Returns a reason or ''."""
         pending = self.pending() if pending is None else pending
         if not pending:
             return ''
-        now = self._now()
-        chars = sum(len(item['text']) for item in pending)
-        idle = now - pending[-1]['time']
+        now, chars, idle = self._now(), sum(len(it['text']) for it in pending), self._now() - pending[-1]['time']
         if chars >= self.settings['min_chars'] and idle >= timedelta(minutes=self.settings['idle_minutes']):
             return 'volume'
         if chars < self.settings['floor_chars']:
             return ''
         end = datetime.strptime(self.settings['day_end'], '%H:%M').time()
         local_now, last = now.astimezone(pending[-1]['time'].tzinfo), pending[-1]['time']
-        day_closing = local_now.date() > last.date() or local_now.time() >= end
-        if day_closing and idle >= timedelta(minutes=self.settings['day_end_idle_minutes']):
+        if (local_now.date() > last.date() or local_now.time() >= end) and idle >= timedelta(minutes=self.settings['day_end_idle_minutes']):
             return 'day_end'
         return ''
 
     def retry_at(self, events=None):
-        """Ticket 386: after failures in a row, the earliest time the same chat is tried again, or None."""
         failures = []
         for event in reversed(self._events() if events is None else events):
             if event.get('kind') in ('checkpoint', 'start'):
@@ -333,20 +286,15 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         return datetime.combine(local.date() + timedelta(days=1), datetime.min.time(), tzinfo=local.tzinfo)
 
     def _record_failure(self, stage, what, **fields):
-        """Ticket 386: keep what the model actually answered when a run fails, on Lan's computer only (the newest
-        FAILURES_KEPT). Never lets a logging problem take the run down."""
         try:
-            for key in ('output', 'draft'):
-                if isinstance(fields.get(key), str):
-                    fields[key] = fields[key][:FAILURE_CHARS]
-            context = {}
-            if isinstance(self._failure_context, dict):
-                context = {key: self._failure_context[key]
-                           for key in ('source_key', 'covers', 'message_ids')
-                           if self._failure_context.get(key)}
+            for k in ('output', 'draft'):
+                if isinstance(fields.get(k), str):
+                    fields[k] = fields[k][:FAILURE_CHARS]
+            ctx = ({k: self._failure_context[k] for k in ('source_key', 'covers', 'message_ids') if self._failure_context.get(k)}
+                   if isinstance(self._failure_context, dict) else {})
             self.store.append(self.failures_path, {
                 'time': self.budget.clock(), 'stage': stage, 'what': what,
-                'model': str((self.cfg.provider or {}).get('model') or ''), **context, **fields})
+                'model': str((self.cfg.provider or {}).get('model') or ''), **ctx, **fields})
             rows = self.store.read(self.failures_path)
             if len(rows) > FAILURES_KEPT:
                 self.store.remove_records(self.failures_path, range(len(rows) - FAILURES_KEPT))
@@ -364,46 +312,38 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         return day + waiting
 
     def run_if_due(self, force=False):
-        if self.memory is None:
-            return 'off'
-        if not self.enabled():
+        if self.memory is None or not self.enabled():
             return 'off'
         self._event_maintenance()
         with self._lock:
             if not self.enabled():
                 return 'off'
-            events = self._events()
-            self._failure_context = None
+            events, self._failure_context = self._events(), None
             recovery = self._recover_pending(force=force, rows=events)
             pending = self.pending(events)
             reason = 'forced' if force and pending else self.due(pending)
             if not reason:
                 return 'written' if recovery.get('written') else 'not_due'
-            retry_at = self.retry_at(events)
-            if not force and retry_at is not None and self._now() < retry_at:
+            if not force and (retry_at := self.retry_at(events)) is not None and self._now() < retry_at:
                 return 'waiting'
             batch, used = [], 0
             for item in pending:
-                text = item['text']          # already a bounded chunk; never clip a message
-                if batch and used + len(text) > REQUEST_CHARS:
+                if batch and used + len(item['text']) > REQUEST_CHARS:
                     break
-                batch.append({**item, 'text': text})
-                used += len(text)
+                batch.append({**item})
+                used += len(item['text'])
             try:
                 return self._digest(batch, reason, self._events() if recovery['written'] else events)
             finally:
                 self._failure_context = None
 
     def _alive(self, memory_id):
-        """Still stored and not hidden, archived or deleted (a memory Lan deleted is simply gone)."""
         return self.memory.refresh_visibility(memory_id)
 
     @staticmethod
     def _event_status(event):
         from veil.brain.event_story import is_finished
-        if is_finished(event):
-            return ''   # a matter at rest is still a place to continue; writing to it reopens it
-        return str((event or {}).get('status') or '')
+        return '' if is_finished(event) else str((event or {}).get('status') or '')
 
     def _own_saves(self):
         stamp = aware_record_time(self.budget.clock())
@@ -414,34 +354,25 @@ class ExperienceMemory(ExperienceRecoveryMixin):
 
     def _search_ids(self, query):
         try:
-            hits = self.memory.call('breath_search', {
-                'query': query, 'max_results': 3 + SEARCH_SPARE_HITS}, search_rows=True)
-            return [key for key, _ in self.memory.context_visible([(hit['id'], '') for hit in hits])[:3]]
+            hits = self.memory.search(query, limit=3 + SEARCH_SPARE_HITS, rows=True)
+            return [key for key, _ in self.memory.context_visible([(h['id'], '') for h in hits])[:3]]
         except Exception:
-            return []  # a failed search only means fewer candidates
+            return []
 
     def _library(self, batch, skip):
-        """2026-11-15 (Lan): memories anywhere in the library about what these messages talk about, so the same
-        matter is rewritten instead of saved again. Ticket 368 adds, without another model call: the other stages of
-        an experience a hit belongs to, and what Peter himself saved lately. Locked memories are never offered."""
-        text = '\n'.join(item['text'] for item in batch)
-        step = max(LIBRARY_QUERY_CHARS, -(-len(text) // LIBRARY_QUERIES))
-        found = []
+        text = '\n'.join(it['text'] for it in batch)
+        step, found = max(LIBRARY_QUERY_CHARS, -(-len(text) // LIBRARY_QUERIES)), []
         for start in range(0, len(text), step):
-            query = text[start:start + LIBRARY_QUERY_CHARS].strip()
-            if query:
-                found += [memory_id for memory_id in self._search_ids(query)
-                          if memory_id not in skip and memory_id not in found]
+            if query := text[start:start + LIBRARY_QUERY_CHARS].strip():
+                found.extend(mid for mid in self._search_ids(query) if mid not in skip and mid not in found)
         taken = set(skip)
         out = self._ordered_offers(found, taken, LIBRARY_HITS)
-        stage_ids = [stage['id'] for item in out for stage in item['stages']]
-        out.extend(self._ordered_offers(stage_ids, taken, STAGE_HITS))
+        out.extend(self._ordered_offers([s['id'] for it in out for s in it['stages']], taken, STAGE_HITS))
         out.extend(self._ordered_offers(self._own_saves(), taken, OWN_SAVES))
         return out
 
     def _ordered_offers(self, keys, taken, limit):
-        keys = [key for key in dict.fromkeys(keys) if key not in taken]
-        result = []
+        keys, result = [k for k in dict.fromkeys(keys) if k not in taken], []
         for start in range(0, len(keys), CANDIDATES * 2):
             part = keys[start:start + CANDIDATES * 2]
             offers = self.memory.experience_candidates(part, events=self.events is not None)
@@ -454,14 +385,12 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         return result
 
     def _fit_candidates(self, candidates, build):
-        limit = int((self.cfg.provider or {}).get('max_input_tokens') or 30000)
-        fitted = []
+        limit, fitted = int((self.cfg.provider or {}).get('max_input_tokens') or 30000), []
         for item in candidates:
             if estimate_request_tokens(build(fitted + [item])) > limit:
-                # Keep both ends of the last candidate without allowing a blind replacement.
-                item = dict(item, whole=False, text_truncated=True)
-                low, high = 0, len(item['text'])
                 body = item['text']
+                item = dict(item, whole=False, text_truncated=True)
+                low, high = 0, len(body)
                 while low < high:
                     mid = (low + high + 1) // 2
                     item['text'] = preview(body, mid)
@@ -476,16 +405,13 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         return fitted
 
     def _candidates(self, events):
-        """His latest entries that still exist and are not hidden, newest first."""
         receipts = {}
         for event in reversed(events):
-            key = event.get('memory_id')
-            if event.get('kind') == 'entry' and isinstance(key, str):
+            if event.get('kind') == 'entry' and isinstance(key := event.get('memory_id'), str):
                 receipts.setdefault(key, event)
         out = self._ordered_offers(receipts, set(), CANDIDATES)
         for item in out:
-            receipt = receipts[item['id']]
-            item['written'] = item['written'] or str(receipt.get('time', ''))[:10]
+            item['written'] = item['written'] or str(receipts[item['id']].get('time', ''))[:10]
         return out
 
     def _request_cfg(self):
@@ -500,20 +426,14 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         except BudgetExceeded:
             raise
         except Exception as exc:
-            self._record_failure(stage, 'request_failed', thinking=thinking or 'as_set', error=type(exc).__name__,
-                                 detail=str(exc)[:300])
+            self._record_failure(stage, 'request_failed', thinking=thinking or 'as_set', error=type(exc).__name__, detail=str(exc)[:300])
             if isinstance(exc, UserError):
                 raise
             raise RequestFailed('经历整理请求失败；聊天记录不受影响，稍后再试。') from exc
 
     def _format_repair_messages(self, messages, output):
-        """Ticket 478: one bounded repair ask for a non-truncated reply with the wrong shape.
-        The invalid text is shown back as data so the model can correct the keys without guessing."""
-        raw = str(output or '').strip()
-        parts = list(messages)
-        instruction = prompts.text('memory.experience.format_repair')
-        instruction += '\nRequired top-level JSON key(s): entries, updates.'
-        parts.append({'role': 'user', 'content': instruction})
+        raw, parts = str(output or '').strip(), list(messages)
+        parts.append({'role': 'user', 'content': prompts.text('memory.experience.format_repair') + '\nRequired top-level JSON key(s): entries, updates.'})
         if raw and not contains_secret(raw):
             parts.insert(-1, {'role': 'user', 'content': 'Previous invalid reply:\n' + raw[:2000]})
             limit = int(self.cfg.provider.get('max_input_tokens') or 0)
@@ -525,15 +445,10 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         try:
             return self._request(messages, stage, thinking='prefer_disabled')
         except BudgetExceeded as exc:
-            # The first request was paid; a refused retry must still back off this batch.
             raise UserError('整理返回的内容不可用，剩余额度不足以重试；聊天记录不受影响。') from exc
 
     def _call_model(self, messages):
-        """Only malformed JSON or truncation can trigger one protocol retry."""
-        def usable(text):
-            payload = parse_json_object(text)
-            return isinstance(payload, dict) and bool({'entries', 'updates'} & payload.keys())
-
+        usable = lambda text: isinstance(p := parse_json_object(text), dict) and bool({'entries', 'updates'} & p.keys())
         output, finish, used = self._request(messages, 'first')
         if usable(output):
             return output
@@ -549,46 +464,41 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             return output
         self._record_failure('first', 'cut_off' if cut and finish == 'length' else 'unreadable',
                              thinking='prefer_disabled', finish_reason=finish, completion_tokens=used,
-                             output=output if isinstance(output, str) else '',
-                             **({} if cut else {'format_retried': 1}))
-        if cut:
-            raise UserError('经历整理被截断：思考用完了字数，关掉思考重试也没写出结果；聊天记录不受影响。')
-        raise UserError('经历整理返回的格式仍不可用；聊天记录不受影响，稍后重试。')
+                             output=output if isinstance(output, str) else '', **({} if cut else {'format_retried': 1}))
+        raise UserError('经历整理被截断：思考用完了字数，关掉思考重试也没写出结果；聊天记录不受影响。' if cut
+                        else '经历整理返回的格式仍不可用；聊天记录不受影响，稍后重试。')
 
     @staticmethod
     def _chat_source(batch, refs=None):
         if isinstance(refs, list) and refs and all(type(n) is int and 1 <= n <= len(batch) for n in refs):
             batch = [batch[n - 1] for n in sorted(set(refs))]
-        ids = list(dict.fromkeys(row['id'] for row in batch if row.get('id')))
+        ids = list(dict.fromkeys(r['id'] for r in batch if r.get('id')))
         return {'kind': 'chat', 'from': batch[0]['time'].isoformat(), 'to': batch[-1]['time'].isoformat(),
                 'message_ids': ids, 'count': len(ids)}
 
     def _decisions(self, output, candidates):
-        """Accept the model's safe decisions and retain sensitive drafts locally only."""
         payload = parse_json_object(output)
         if not isinstance(payload, dict) or not ({'entries', 'updates'} & payload.keys()):
             raise UserError('经历整理没有返回可用的结果；聊天记录不受影响，稍后重试。')
-        offers = {item['id']: item for item in candidates}
-        accepted, review, dropped = [], [], 0
+        offers, accepted, review, dropped = {it['id']: it for it in candidates}, [], [], 0
         for kind, field, limit in (('update', 'updates', MAX_UPDATES), ('entry', 'entries', MAX_ENTRIES)):
             rows = payload.get(field) or []
             if not isinstance(rows, list):
                 raise UserError('经历整理结果格式无效；聊天记录不受影响，稍后重试。')
             dropped += max(0, len(rows) - limit)
-            for index, row in enumerate(rows[:limit]):
+            for idx, row in enumerate(rows[:limit]):
                 item = dict(row) if isinstance(row, dict) else {}
-                text = item.get('text')
-                text = text.strip() if isinstance(text, str) else ''
-                mid = item.get('id')
+                text = item.get('text').strip() if isinstance(item.get('text'), str) else ''
                 if kind == 'update':
+                    mid = item.get('id')
                     target = offers.get(mid) if isinstance(mid, str) else None
-                    valid = target and target.get('whole', True)
+                    valid = bool(target and target.get('whole', True))
                     item = {'id': mid, 'seen': (target or {}).get('text'), 'messages': item.get('messages')}
                 else:
                     title = ' '.join(str(item.get('title') or '').split())[:TITLE_CHARS]
                     continues = item.get('continues')
-                    valid = title
-                    item = {'entry_index': index, 'title': title, 'messages': item.get('messages'),
+                    valid = bool(title)
+                    item = {'entry_index': idx, 'title': title, 'messages': item.get('messages'),
                             'continues': continues if isinstance(continues, str) and continues in offers else None}
                 if not text or not valid:
                     dropped += 1
@@ -598,8 +508,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                     review.append(dict(item, ref=f'd{len(review)}', problem='contains secret-like text'))
                 else:
                     accepted.append(item)
-        updates = set()
-        decisions = []
+        updates, decisions = set(), []
         for item in accepted:
             if item['kind'] == 'update':
                 if item['id'] in updates:
@@ -610,39 +519,29 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         return decisions, review, dropped + len(review)
 
     def _save_entry(self, entry, span, source=None, source_key='', index=0):
-        continues = entry.get('continues')
-        args = {'content': entry['text'], 'title': entry['title']}
+        continues, args = entry.get('continues'), {'content': entry['text'], 'title': entry['title']}
         if source_key and self.events is None:
-            # Ordinary, non-event cards have no stage source key.
             for row in self._events():
-                if (row.get('kind') == 'entry' and row.get('source_key') == source_key
-                        and row.get('entry_index', 0) == index):
+                if row.get('kind') == 'entry' and row.get('source_key') == source_key and row.get('entry_index', 0) == index:
                     return row.get('memory_id')
         if self.events is not None:
             target_event = self.events.event_for_memory(continues) if continues else None
-            event_source_key = f'{source_key}:entry:{index}' if source_key else ''
             try:
-                # Ticket 421: the stage carries when the conversation happened and which messages it came
-                # from; the same batch is idempotent even when a retry crosses midnight.
-                saved = self.events.record(entry['text'], entry['title'], why='经历整理',
-                                           event_id=target_event, at=(source or {}).get('to'),
-                                           source=source, source_key=event_source_key, resume_batch=True)
+                saved = self.events.record(entry['text'], entry['title'], why='经历整理', event_id=target_event,
+                                           at=(source or {}).get('to'), source=source,
+                                           source_key=f'{source_key}:entry:{index}' if source_key else '', resume_batch=True)
             except Exception as exc:
                 raise UserError('经历整理的事件没有保存成功；这批消息会重试，不推进游标。') from exc
             if not saved or saved.get('pending'):
                 raise UserError('经历整理的事件还在等待恢复，没有推进游标。')
-            memory_id = saved.get('memory_id')
-            duplicate = saved.get('duplicate')
+            memory_id, duplicate = saved.get('memory_id'), saved.get('duplicate')
             if not duplicate and continues and not target_event and memory_id:
                 try:
                     self.sidecar.link(memory_id, continues)
                 except Exception as exc:
                     logging.getLogger(__name__).warning('experience continuation link failed (%s)', type(exc).__name__)
-            if duplicate and any(row.get('kind') == 'entry' and row.get('stage_id') == saved['stage_id']
-                                 for row in self._events()):
-                return memory_id
-            self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id,
-                                          'stage_id': saved['stage_id'], 'time': self.budget.clock()})
+            if not (duplicate and any(r.get('kind') == 'entry' and r.get('stage_id') == saved['stage_id'] for r in self._events())):
+                self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id, 'stage_id': saved['stage_id'], 'time': self.budget.clock()})
             return memory_id
         if continues:
             args['link_to'] = continues
@@ -655,41 +554,28 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             continues = None
             saved = self.memory.call('hold', args, via='experience')
         memory_id = self.memory.created_id(saved)
-        self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id, 'title': entry['title'],
-                                      'covers': span,
-                                      'continues': continues, 'source_key': source_key,
-                                      'entry_index': index, 'source': source,
-                                      'time': self.budget.clock()})
+        self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id, 'title': entry['title'], 'covers': span,
+                                      'continues': continues, 'source_key': source_key, 'entry_index': index,
+                                      'source': source, 'time': self.budget.clock()})
         return memory_id
 
     def _preserve_rejected_update(self, update, seen, source_key, reason):
-        """Keep a draft that can never be applied (for example a closed experience) where Lan can see it,
-        without putting the batch back into an endless retry."""
         key = source_key or f'rejected:{update["id"]}:{hashlib.sha1(str(update.get("text") or "").encode("utf-8")).hexdigest()[:10]}'
-        for row in self._events():
-            if (row.get('kind') == 'update-rejected' and row.get('source_key') == key
-                    and row.get('memory_id') == update['id']):
-                return
+        if any(r.get('kind') == 'update-rejected' and r.get('source_key') == key and r.get('memory_id') == update['id'] for r in self._events()):
+            return
         with write_lock(self.store, self.cfg.id):
             if self._alive(update['id']):
                 self.store.append(self.path, {'kind': 'update-rejected', 'memory_id': update['id'],
-                                              'text': str(update.get('text') or ''),
-                                              'seen': seen if isinstance(seen, str) else None,
-                                              'source_key': key, 'reason': reason,
-                                              'time': self.budget.clock()})
+                                              'text': str(update.get('text') or ''), 'seen': seen if isinstance(seen, str) else None,
+                                              'source_key': key, 'reason': reason, 'time': self.budget.clock()})
 
     def _save_update(self, update, seen=None, source_key='', source=None, *, recovery=False):
-        """Ticket 363: the entry is rewritten whole; the old version goes to the version record. `seen` is the
-        text the model rewrote from: if Lan changed the entry meanwhile, her text wins and this rewrite is dropped."""
         memory_id = update['id']
         if source_key and self.events and self.events.revision_recorded(source_key):
-            if self._alive(memory_id) and not any(
-                    row.get('kind') == 'update' and row.get('source_key') == source_key
-                    and row.get('memory_id') == memory_id for row in self._events()):
+            if self._alive(memory_id) and not any(r.get('kind') == 'update' and r.get('source_key') == source_key and r.get('memory_id') == memory_id for r in self._events()):
                 event = self.events.event_row_for_memory(memory_id)
-                self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id,
-                                              'time': self.budget.clock(), 'source_key': source_key,
-                                              'event_id': event['event_id'] if event else None})
+                self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'time': self.budget.clock(),
+                                              'source_key': source_key, 'event_id': event['event_id'] if event else None})
             return 'covered' if recovery else True
         if not memory_id or not self._alive(memory_id):
             return 'missing' if recovery else False
@@ -702,10 +588,8 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                 self._preserve_rejected_update(update, seen, source_key, 'event closed')
             return 'closed'
         if status == 'merged':
-            event = None  # the restored card is independent; its old event stays merged
-        if source_key and event is None and any(
-                row.get('kind') == 'update' and row.get('source_key') == source_key
-                and row.get('memory_id') == memory_id for row in self._events()):
+            event = None
+        if source_key and event is None and any(r.get('kind') == 'update' and r.get('source_key') == source_key and r.get('memory_id') == memory_id for r in self._events()):
             return 'covered' if recovery else True
         if recovery and (not isinstance(seen, str) or not seen.strip()):
             return 'no-version'
@@ -718,139 +602,107 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             return False
         if event:
             event_id = event['event_id']
-            status = self.events.revise(event_id, update['text'].strip(),
-                                        self.memory.title_for(memory_id) or 'Event',
-                                        seen=previous, source=source, source_key=source_key, why='经历整理：按后来的变化重写')
-            if status != 'revised':
-                if status == 'locked':
-                    return 'locked'
-                if status == 'closed':
-                    if not recovery:
-                        self._preserve_rejected_update(update, seen, source_key, 'event closed')
-                    return 'closed'
-                return False
-            self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id,
-                                          'time': self.budget.clock(), 'event_id': event_id,
-                                          'source_key': source_key})
+            res = self.events.revise(event_id, update['text'].strip(), self.memory.title_for(memory_id) or 'Event',
+                                     seen=previous, source=source, source_key=source_key, why='经历整理：按后来的变化重写')
+            if res != 'revised':
+                if res == 'closed' and not recovery:
+                    self._preserve_rejected_update(update, seen, source_key, 'event closed')
+                return res if res in ('locked', 'closed') else False
+            self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'time': self.budget.clock(),
+                                          'event_id': event_id, 'source_key': source_key})
             return True
         text = update['text'].strip()
         if text == previous.strip():
             return True
         try:
-            self.memory.call('trace', {'bucket_id': memory_id, 'content': text,
-                                       'edit_reason': '经历整理：按后来的变化重写',
+            self.memory.call('trace', {'bucket_id': memory_id, 'content': text, 'edit_reason': '经历整理：按后来的变化重写',
                                        'expected_sha256': hashlib.sha256(previous.encode('utf-8')).hexdigest()}, via='experience-rewrite')
         except ProjectionLocked:
             return 'locked'
         except WriteConflict:
             return False
-        stored = self.memory.content_for(memory_id)
-        if stored is None or stored.strip() != text:
+        if (stored := self.memory.content_for(memory_id)) is None or stored.strip() != text:
             raise UserError('经历整理的重写没有得到确认；原记忆的旧版本已存档。')
-        self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id,
-                                      'time': self.budget.clock(), 'source': source,
+        self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'time': self.budget.clock(), 'source': source,
                                       **({'source_key': source_key} if source_key else {})})
         return True
 
     def _digest(self, batch, reason, events):
-        last = batch[-1]
-        candidates = self._candidates(events)
+        last, candidates = batch[-1], self._candidates(events)
         if self._daily_cap() > self.spent_today():
-            # Searching costs a little embedding money: not once the day's ceiling is reached.
-            candidates += self._library(batch, {candidate['id'] for candidate in candidates})
-        zone = last['time'].tzinfo
+            candidates += self._library(batch, {c['id'] for c in candidates})
+        zone, first_day = last['time'].tzinfo, batch[0]['time']
+        prompt = prompts.text('memory.experience.prompt').format(
+            entry_chars=0, update_chars=0, max_entries=MAX_ENTRIES, user_name=user_name(self.cfg), character_name=character_name(self.cfg),
+            example_date=f'{first_day.strftime("%b")} {first_day.day} or {first_day.month}月{first_day.day}日')
 
-        def build(candidates):
+        def build(cands):
             data = {
                 'local_time_now': self._now().astimezone(zone).strftime('%Y-%m-%d %H:%M'),
-                'earlier_entries': [{**c, **({'too_long_to_rewrite': True} if not c['whole'] else {})}
-                                    for c in candidates],
-                'messages': [{'n': n, 'time': item['time'].strftime('%Y-%m-%d %H:%M'),
-                          'from': user_name(self.cfg) if item['role'] == 'user' else self.cfg.name, 'text': item['text'],
-                          **({'sent_on_your_own': ('after: ' + item['own']) if isinstance(item['own'], str)
-                              else 'during one of your autonomous wakes'} if item.get('own') else {})}
-                             for n, item in enumerate(batch, 1)],
+                'earlier_entries': [{**c, **({'too_long_to_rewrite': True} if not c['whole'] else {})} for c in cands],
+                'messages': [{'n': n, 'time': it['time'].strftime('%Y-%m-%d %H:%M'),
+                              'from': user_name(self.cfg) if it['role'] == 'user' else self.cfg.name, 'text': it['text'],
+                              **({'sent_on_your_own': ('after: ' + it['own']) if isinstance(it['own'], str)
+                                  else 'during one of your autonomous wakes'} if it.get('own') else {})}
+                             for n, it in enumerate(batch, 1)],
             }
-            return [{'role': 'system', 'content': self.cfg.persona},
-                    {'role': 'system', 'content': prompt},
+            return [{'role': 'system', 'content': self.cfg.persona}, {'role': 'system', 'content': prompt},
                     {'role': 'user', 'content': json.dumps(data, ensure_ascii=False, separators=(',', ':'))}]
-        first_day = batch[0]['time']
-        prompt = prompts.text('memory.experience.prompt').format(entry_chars=0, update_chars=0, max_entries=MAX_ENTRIES, user_name=user_name(self.cfg), character_name=character_name(self.cfg),
-                               example_date=f'{first_day.strftime("%b")} {first_day.day} or {first_day.month}月{first_day.day}日')
+
         candidates.sort(key=lambda c: c.get('written') or '', reverse=True)
         candidates = self._fit_candidates(candidates, build)
-        messages = build(candidates)
-        self._retried = 0
-        complete = [item for item in batch
-                    if int(item.get('chunk') or 0) == int(item.get('chunks') or 1) - 1]
-        if complete:
-            mark = {'through_message_id': complete[-1]['id'],
-                    'through_position': complete[-1]['position'] + 1,
-                    'through_anchors': [item['id'] for item in complete[-8:] if item.get('id')]}
-        else:
-            # Only part of one long message fits: keep the cursor at that message and remember the chunk.
-            mark = {'through_message_id': None, 'through_position': batch[0]['position'],
-                    'next_message_id': batch[0]['id']}
-        mark.update({'messages': len(batch), 'chars': sum(len(item['text']) for item in batch),
-                     'reason': reason,
-                     'covers': {'from': batch[0]['time'].isoformat(), 'to': last['time'].isoformat()}})
+        messages, self._retried = build(candidates), 0
+        complete = [it for it in batch if int(it.get('chunk') or 0) == int(it.get('chunks') or 1) - 1]
+        mark = ({'through_message_id': complete[-1]['id'], 'through_position': complete[-1]['position'] + 1,
+                 'through_anchors': [it['id'] for it in complete[-8:] if it.get('id')]} if complete
+                else {'through_message_id': None, 'through_position': batch[0]['position'], 'next_message_id': batch[0]['id']})
+        mark.update(messages=len(batch), chars=sum(len(it['text']) for it in batch), reason=reason,
+                    covers={'from': batch[0]['time'].isoformat(), 'to': last['time'].isoformat()})
         tail = batch[-1]
         progress = ({'message_id': tail['id'], 'next_chunk': int(tail.get('chunk') or 0) + 1}
-                    if int(tail.get('chunks') or 1) > 1
-                    and int(tail.get('chunk') or 0) < int(tail.get('chunks') or 1) - 1 else None)
+                    if int(tail.get('chunks') or 1) > 1 and int(tail.get('chunk') or 0) < int(tail.get('chunks') or 1) - 1 else None)
         span = [batch[0]['time'].isoformat(timespec='minutes'), last['time'].isoformat(timespec='minutes')]
-        deferred = 0
         source = self._chat_source(batch)
         message_ids = source['message_ids']
-        bits = [item['id'] if int(item.get('chunks') or 1) == 1
-                else f"{item['id']}#{int(item.get('chunk') or 0)}"
-                for item in batch if isinstance(item.get('id'), str) and item['id']]
+        bits = [it['id'] if int(it.get('chunks') or 1) == 1 else f"{it['id']}#{int(it.get('chunk') or 0)}"
+                for it in batch if isinstance(it.get('id'), str) and it['id']]
         source_key = ('chat:' + '|'.join(bits)) if bits else ('chat:' + ':'.join(span))
-        # Keep the source window with every failure so the cursor cannot orphan a draft.
         self._failure_context = {'source_key': source_key, 'covers': span, 'message_ids': message_ids}
-        written = updated = 0
-        failed = []
-        rejected = []
+        written = updated = deferred = 0
+        failed, rejected = [], []
         try:
             decisions, review, dropped = self._decisions(self._call_model(messages), candidates)
-            failed = [{k: row[k] for k in ('title', 'id', 'problem') if k in row} for row in review]
+            failed = [{k: r[k] for k in ('title', 'id', 'problem') if k in r} for r in review]
             if review:
                 self._save_review(source_key, [
-                    {**{k: v for k, v in row.items() if k not in ('text', 'messages')},
-                     'draft': row['text'], 'failure_time': self.budget.clock(),
-                     'model': str((self.cfg.provider or {}).get('model') or ''), 'what': 'unfixed_draft'}
-                    for row in review], covers=span, message_ids=message_ids, source=source)
-            for item in sorted(decisions, key=lambda item: item['kind'] != 'update'):
+                    {**{k: v for k, v in r.items() if k not in ('text', 'messages')}, 'draft': r['text'],
+                     'failure_time': self.budget.clock(), 'model': str((self.cfg.provider or {}).get('model') or ''), 'what': 'unfixed_draft'}
+                    for r in review], covers=span, message_ids=message_ids, source=source)
+            for item in sorted(decisions, key=lambda it: it['kind'] != 'update'):
                 evidence = self._chat_source(batch, item['messages'])
                 if item['kind'] == 'entry':
                     written += self._save_entry(item, span, evidence, source_key, item['entry_index']) is not None
                     continue
-                mid, seen = item['id'], item['seen']
-                update_key = f'{source_key}:{mid}'
+                mid, seen, update_key = item['id'], item['seen'], f'{source_key}:{item["id"]}'
                 result = self._save_update(item, seen, source_key=update_key, source=evidence)
                 if result == 'closed':
                     rejected.append({'memory_id': mid, 'reason': 'event closed'})
                 elif result == 'locked':
                     if not any(r.get('kind') == 'manual-review' and r.get('source_key') == update_key
-                               and any(isinstance(i, dict) and i.get('deferred') for i in r.get('items') or [])
-                               for r in events):
-                        draft = {'ref': 'deferred', 'kind': 'update', 'id': mid,
-                                 'draft': item['text'], 'seen': seen, 'deferred': True}
+                               and any(isinstance(i, dict) and i.get('deferred') for i in r.get('items') or []) for r in events):
+                        draft = {'ref': 'deferred', 'kind': 'update', 'id': mid, 'draft': item['text'], 'seen': seen, 'deferred': True}
                         if self._save_review(update_key, [draft], covers=span, message_ids=message_ids, source=evidence):
                             deferred += 1
                 elif result:
                     updated += 1
                 else:
-                    self.store.append(self.path, {'kind': 'update-conflict', 'memory_id': mid,
-                                                  'source_key': update_key,
-                                                  'reason': 'target changed, disappeared, locked, or rejected',
-                                                  'time': self.budget.clock()})
+                    self.store.append(self.path, {'kind': 'update-conflict', 'memory_id': mid, 'source_key': update_key,
+                                                  'reason': 'target changed, disappeared, locked, or rejected', 'time': self.budget.clock()})
                     raise UserError('经历整理的更新没有保存；保留当前记忆并等待重试，没有推进游标。')
         except BudgetExceeded:
             today = self.budget.clock()[:10]
             if not any(e.get('kind') == 'budget' and str(e.get('time', ''))[:10] == today for e in events):
-                self.store.append(self.path, {'kind': 'budget', 'time': self.budget.clock(),
-                                              'cap': str(self._daily_cap())})
+                self.store.append(self.path, {'kind': 'budget', 'time': self.budget.clock(), 'cap': str(self._daily_cap())})
             return 'budget'
         except Exception as exc:
             self.store.append(self.path, {'kind': 'error', 'reason': type(exc).__name__,
@@ -859,62 +711,44 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                                           **({'retried_without_thinking': self._retried} if self._retried else {})})
             if not isinstance(exc, UserError):
                 self._record_failure('save', 'error', error=type(exc).__name__, detail=str(exc)[:300])
-            # Ticket 421: the cursor must not advance unless every draft of this batch is safely stored.
-            # A retry is idempotent because stages are keyed by the source batch.
             raise
-        self.store.append(self.path, {'kind': 'checkpoint', **mark, 'written': written, 'updated': updated,
-                                      'dropped': dropped, 'time': self.budget.clock(),
-                                      **({'progress': progress} if progress else {}),
-                                      **({'unfixed': failed} if failed else {}),
-                                      **({'rejected': rejected} if rejected else {}),
+        self.store.append(self.path, {'kind': 'checkpoint', **mark, 'written': written, 'updated': updated, 'dropped': dropped,
+                                      'time': self.budget.clock(), **({'progress': progress} if progress else {}),
+                                      **({'unfixed': failed} if failed else {}), **({'rejected': rejected} if rejected else {}),
                                       **({'deferred': deferred} if deferred else {}),
                                       **({'retried_without_thinking': self._retried} if self._retried else {})})
         return 'written' if written or updated else 'skipped'
 
     # --- what the chat and Lan see ------------------------------------------------------------
     def context(self, *, entries=None, read_tool=None):
-        """Read current bodies for the recent experience block, including edits and deletions."""
         if not self.enabled() or self.memory is None or not self.settings['recent_days']:
             return None
         try:
+            from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS, bookends
             events = self._events()
-            cutoff = self._now() - timedelta(days=self.settings['recent_days'])
-            pending = getattr(self.memory, '_pending_recall', None) or {}
+            cutoff, pending = self._now() - timedelta(days=self.settings['recent_days']), getattr(self.memory, '_pending_recall', None) or {}
             lines, used, seen = [], 0, set()
             titles = {e.get('memory_id'): e for e in events if e.get('kind') == 'entry'}
-            budget = int(self.settings['recent_chars'])
-            title_lookup = getattr(self.memory, 'title_for', None)
+            budget, title_lookup = int(self.settings['recent_chars']), getattr(self.memory, 'title_for', None)
             for event in reversed(events):
-                memory_id = event.get('memory_id')
-                stamp = aware_record_time(event.get('time'))
-                origin = titles.get(memory_id)
-                if (event.get('kind') not in ('entry', 'update') or memory_id in seen
-                        or stamp is None or stamp < cutoff or (origin and origin.get('merged'))):
+                mid, stamp, origin = event.get('memory_id'), aware_record_time(event.get('time')), titles.get(event.get('memory_id'))
+                if event.get('kind') not in ('entry', 'update') or mid in seen or stamp is None or stamp < cutoff or (origin and origin.get('merged')):
                     continue
-                seen.add(memory_id)
-                if not self._alive(memory_id):
+                seen.add(mid)
+                if not self._alive(mid) or not (text := self.memory.content_for(mid)):
                     continue
-                text = self.memory.content_for(memory_id)
-                if not text:
-                    continue
-                title = (title_lookup(memory_id) if callable(title_lookup) else '') or (
-                    origin.get('title') if origin else '') or ''
+                title = (title_lookup(mid) if callable(title_lookup) else '') or (origin.get('title') if origin else '') or ''
                 sep = 1 if lines else 0
                 remaining = budget - used - sep
                 if remaining <= 0:
                     break
-                prefix = f'- {title}: ' if title else '- '
-                body = ' '.join(text.split())
-                pointer = ''
+                prefix, body, pointer = (f'- {title}: ' if title else '- '), ' '.join(text.split()), ''
                 line = f'{prefix}{body}'
-                from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS, bookends
                 if len(line) > remaining or (read_tool and len(body) > MEMORY_READ_PAGE_CHARS):
                     entry_cap = min(remaining, max(min(budget, 480), budget // 2))
-                    pointer = f' ({read_tool} with memory_id "{memory_id}")' if read_tool else ''
+                    pointer = f' ({read_tool} with memory_id "{mid}")' if read_tool else ''
                     body_limit = min(MEMORY_READ_PAGE_CHARS, entry_cap - len(prefix) - len(pointer)) if read_tool else entry_cap - len(prefix)
-                    # The search projection flattens paragraphs. Reuse only an equivalent story.
-                    story = next((b['text'].partition('\n')[2] for b in pending.get('blocks', ())
-                                  if b['id'] == memory_id), '')
+                    story = next((b['text'].partition('\n')[2] for b in pending.get('blocks', ()) if b['id'] == mid), '')
                     if story and ' '.join(story.split()) == body:
                         text = story
                     snippet = (bookends(text, lambda part: len(' '.join(part.split())) <= body_limit)
@@ -923,17 +757,16 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                         continue
                     body = ' '.join(snippet.split())
                     line = prefix + (body + pointer).strip()
-                lines.append((memory_id, body, line, pointer))
+                lines.append((mid, body, line, pointer))
                 used += sep + len(line)
             lines.reverse()
             if entries is not None:
                 entries.extend(lines)
-            return {'role': 'system', 'content': '\n'.join((CONTEXT_HEADING, *(line for _, _, line, _ in lines)))} if lines else None
+            return {'role': 'system', 'content': '\n'.join((CONTEXT_HEADING, *(l for _, _, l, _ in lines)))} if lines else None
         except Exception:
             return None
 
     def status(self):
-        """For the memory page: is it on, what happened last, what it cost today."""
         events = self._events()
         last = next((e for e in reversed(events) if e.get('kind') in ('checkpoint', 'error', 'budget')), None)
         try:
@@ -944,22 +777,19 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             spent = format_cny(self.spent_today())
         except Exception:
             spent = None
-        failures = self.failures()
-        deferred = (last or {}).get('deferred')
-        return {'enabled': self.enabled(), 'available': self.memory is not None,
-                'last': ({'kind': last['kind'], 'time': last.get('time'), 'written': last.get('written', 0),
-                          'updated': last.get('updated', 0), 'detail': last.get('detail', ''),
-                          'covers': last.get('covers'),
-                          'retried_without_thinking': last.get('retried_without_thinking', 0),
-                          'unfixed': len(last.get('unfixed') or []),
-                          'rejected': len(last.get('rejected') or []),
-                          'deferred': deferred if isinstance(deferred, int) else len(deferred or [])} if last else None),
-                'retry_at': (lambda at: at.isoformat(timespec='minutes') if at else None)(self.retry_at(events)),
-                'failures_kept': len(failures),
-                'drafts_kept': sum(1 for row in failures if row.get('draft')),
-                'recovery': self.recovery_summary(events),
-                'worker_exited': self._scheduler.exited(),
-                'pending_chars': sum(len(item['text']) for item in pending),
-                'min_chars': self.settings['min_chars'], 'spent_today': spent,
-            'daily_budget_cny': format_cny(self._daily_cap()),
-                'entries': sum(1 for e in events if e.get('kind') == 'entry')}
+        failures, deferred = self.failures(), (last or {}).get('deferred')
+        at = self.retry_at(events)
+        return {
+            'enabled': self.enabled(), 'available': self.memory is not None,
+            'last': ({'kind': last['kind'], 'time': last.get('time'), 'written': last.get('written', 0),
+                      'updated': last.get('updated', 0), 'detail': last.get('detail', ''), 'covers': last.get('covers'),
+                      'retried_without_thinking': last.get('retried_without_thinking', 0),
+                      'unfixed': len(last.get('unfixed') or []), 'rejected': len(last.get('rejected') or []),
+                      'deferred': deferred if isinstance(deferred, int) else len(deferred or [])} if last else None),
+            'retry_at': at.isoformat(timespec='minutes') if at else None,
+            'failures_kept': len(failures), 'drafts_kept': sum(1 for r in failures if r.get('draft')),
+            'recovery': self.recovery_summary(events), 'worker_exited': self._scheduler.exited(),
+            'pending_chars': sum(len(it['text']) for it in pending), 'min_chars': self.settings['min_chars'],
+            'spent_today': spent, 'daily_budget_cny': format_cny(self._daily_cap()),
+            'entries': sum(1 for e in events if e.get('kind') == 'entry'),
+        }

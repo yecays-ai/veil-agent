@@ -19,7 +19,7 @@ from veil.brain.memory_native import NativeMemoryTools
 
 from veil.brain.event_memory import EventMemory
 from veil.brain.memory_agent import Memory
-from veil.brain.memory_sidecar import Sidecar
+from veil.brain.storage.brain_authority import Sidecar
 from veil.brain.recall.recall_budget import (assemble, partial_text, protected_recent_tokens, split,
                            tokens_for, tokens_for_messages)
 from veil.brain.recall.recall_judge import DEFAULTS as JUDGE_DEFAULTS

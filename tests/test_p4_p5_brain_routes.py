@@ -13,6 +13,7 @@ import sqlite3
 
 from veil.brain.recall import recall_reports
 from veil.brain import brain_health, brain_p4_api
+from veil.brain.storage import brain_read
 from veil.system import diagnostics
 from veil.system import request_snapshots
 from veil.server import web_agent
@@ -118,13 +119,13 @@ class P4P5BrainRoutesTest(TestCase):
 
     @contextmanager
     def library_reads(self):
-        connect = brain_p4_api._ro_connect
+        connect = brain_read.connect_readonly
         queries = []
         def traced(path):
             db = connect(path)
             db.set_trace_callback(queries.append)
             return db
-        with patch.object(brain_p4_api, '_ro_connect', side_effect=traced):
+        with patch.object(brain_read, 'connect_readonly', side_effect=traced):
             yield queries
 
     def test_overview_and_library_serve_real_db_use_previous_version_without_mutation(self):
@@ -179,7 +180,7 @@ class P4P5BrainRoutesTest(TestCase):
                 [(f'decoy-{i}', '原文来源') for i in range(32)],
             )
 
-        with patch.object(brain_p4_api, 'memory_edit_revision', wraps=brain_p4_api.memory_edit_revision) as revision:
+        with patch.object(brain_read, 'memory_edit_revision', wraps=brain_read.memory_edit_revision) as revision:
             listed = self.library('q=m1&status=all&limit=1')
             self.assertEqual(33, listed['filtered'])
             self.assertNotEqual('m1', listed['items'][0]['memory_id'])

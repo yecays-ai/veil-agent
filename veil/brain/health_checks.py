@@ -1,11 +1,10 @@
 """Read-only checks of Brain records, links, events and retrieval integrity."""
-import hashlib
-import json
 import sqlite3
 import time
 from collections import Counter
 
-from veil.brain.storage.brain_read import record_wall_time as _parse_dt
+from veil.brain.storage.brain_events import STAGE_EVIDENCE
+from veil.brain.storage.primitives import json_load as _json_load, record_wall_time as _parse_dt, sha256_hex
 
 ORPHAN_SAMPLE_LIMIT = 15
 STAGE_EVIDENCE_LIMIT = 20000
@@ -43,19 +42,11 @@ def _safe_title(title, memory_id):
     return (text[:40] + ('…' if len(text) > 40 else '')) if text else str(memory_id)
 
 
-def _json_load(text, default):
-    try:
-        value = json.loads(text) if isinstance(text, str) else text
-        return value if value is not None else default
-    except (ValueError, TypeError):
-        return default
-
-
 def _exact_duplicate_groups(memories):
     sha_groups, norm_groups = {}, {}
     for record in memories:
         body = record['body'] or ''
-        sha = record['body_sha256'] or hashlib.sha256(body.encode('utf-8')).hexdigest()
+        sha = record['body_sha256'] or sha256_hex(body)
         sha_groups.setdefault(sha, []).append(record)
         norm = _norm_text(body)
         if len(norm) >= 12:
@@ -135,7 +126,6 @@ def _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_row
         sources = [f'SELECT event_id FROM {table}' for table in ('event_sources', 'event_stages') if table in tables]
         if 'event_ledger' in tables:
             if 'event_stages' in tables:
-                from veil.brain.storage.brain_events import STAGE_EVIDENCE
                 sources.append(f'SELECT event_id FROM {STAGE_EVIDENCE}')
             else:
                 sources.append("SELECT event_id FROM event_ledger WHERE kind='stage-evidence'")
@@ -261,7 +251,7 @@ def _check_integrity(conn, checks, live_mems, empty_versions, deadline):
         if i % 500 == 0:
             _guard(deadline)
         crlf_count += bool(r['has_crlf'])
-        calc = hashlib.sha256((r['body'] or '').encode('utf-8')).hexdigest()
+        calc = sha256_hex(r['body'] or '')
         if r['body_sha256'] and calc != r['body_sha256']:
             issues.append({'memId': r['id'], 'label': _safe_title(r['title'], r['id']),
                            'note': 'body_sha256 与正文实际哈希不一致'})

@@ -717,8 +717,16 @@ class PausedTasks:
         grant = pending.autonomy_grant_for_wake(run_id) if pending is not None else Decimal(0)
         base_cap = task.get('autonomy_base_budget')
         run_budget = Decimal(base_cap) + grant if base_cap is not None else None
-        with chat.background_turn(run_id, on_message=output, hub=runner.hub if runner else None,
-                                  should_yield=runner.should_yield if runner else None, run_budget=run_budget):
+        hub = getattr(runner, 'hub', None)
+        with chat.background_turn(
+            run_id, on_message=output,
+            background_state=getattr(hub, 'background_state', None),
+            message_lock=getattr(hub, 'cond', None),
+            composing_active=getattr(hub, 'is_user_composing', None),
+            should_yield=runner.should_yield if runner else None,
+            approval=getattr(runner, '_capture_approval', None),
+            run_budget=run_budget,
+        ):
             with chat.budget.autonomous(chat.cfg.id, wake_id=run_id), chat.budget.granted(grant):
                 chat.send(text, autonomy=True, **send)
             attempts = [row for row in chat.turn.tool_summaries if row.get('path') == 'send_message'

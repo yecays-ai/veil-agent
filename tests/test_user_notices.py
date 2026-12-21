@@ -207,7 +207,7 @@ class UserNoticeTests(NoticeFixture):
             self.assertFalse(mcp.can_enable('missing'))
             self.assertTrue(mcp.can_enable('printer'))
             self.hub.decide_pending({'id': item['id'], 'decision': decision})
-            self.assertEqual(self.hub.inbox.get_nowait().payload['status'], decision)
+            self.assertEqual(self.hub.input_coordinator.get_nowait().payload['status'], decision)
             self.assertEqual(mcp.can_enable('printer'), decision == 'denied')
         saved = {row['id']: row for row in json.loads(mcp.path.read_text(encoding='utf-8'))['services']}
         self.assertTrue(saved['printer']['enabled'])
@@ -593,10 +593,10 @@ class UserNoticeTests(NoticeFixture):
     def test_claim_steer_leaves_chat_action_in_inbox(self):
         from veil.server.web_agent import ChatAction
         action = ChatAction('system_notice', {'id': 'a1', 'status': 'approved'})
-        self.hub.inbox.put(action)
+        self.hub.input_coordinator.enqueue(action)
         self.assertIsNone(self.hub.claim_steer())
-        self.assertIs(self.hub.inbox.get_nowait(), action)
-        self.hub.inbox.put(ChatInput('hello', None, None, 'm1', persisted=False))
+        self.assertIs(self.hub.input_coordinator.get_nowait(), action)
+        self.hub.input_coordinator.enqueue(ChatInput('hello', None, None, 'm1', persisted=False))
         self.assertEqual(str(self.hub.claim_steer()), 'hello')
 
 

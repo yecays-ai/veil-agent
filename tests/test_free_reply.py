@@ -61,7 +61,7 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual(self.store.read('test/chat.jsonl'), [])
         restarted = Chat(self.cfg, self.store, Budget(self.store), model)
         self.assertEqual([row['content'] for row in restarted.recover_uncommitted_incoming()], ['one', 'two'])
-        batch = hub._chat_batch(hub.inbox.get_nowait())
+        batch = hub._chat_batch(hub.input_coordinator.get_nowait())
         self.assertEqual([x['content'] for x in batch.user_events], ['one', 'two'])
         chat.send(str(batch), user_events=batch.user_events)
         rows = self.store.read('test/chat.jsonl')
@@ -188,7 +188,7 @@ class FreeReplyTests(unittest.TestCase):
                   media_root=self.store.root / 'test/media')
 
         def queue(text, media, request_id):
-            hub.inbox.put(ChatInput(text, media,
+            hub.input_coordinator.enqueue(ChatInput(text, media,
                            lambda committed, t=text, m=media, r=request_id:
                            hub.finish_media_submission(committed, t, m, r),
                            request_id))
@@ -204,7 +204,7 @@ class FreeReplyTests(unittest.TestCase):
             return item
 
         with patch.object(hub, '_chat_input', side_effect=convert_and_publish):
-            batch = hub._chat_batch(hub.inbox.get_nowait())
+            batch = hub._chat_batch(hub.input_coordinator.get_nowait())
         batch.complete(True)
         self.assertEqual([event['kind'] for event in hub.events], ['user', 'user', 'assistant'])
         self.assertEqual([event.get('message_id') for event in hub.events[:2]], ['id-1', 'id-2'])
@@ -215,29 +215,29 @@ class FreeReplyTests(unittest.TestCase):
                   media_root=self.store.root / 'test/media')
         voice_media = {'id': 'v1', 'kind': 'voice', 'transcript': 'hello voice'}
         # P2-1: voice A and text B are one expression, still in the order she sent them.
-        hub.inbox.put(ChatInput('voice-raw', voice_media, None, 'id-a', persisted=True))
-        hub.inbox.put(ChatInput('text B', None, None, 'id-b', persisted=True))
+        hub.input_coordinator.enqueue(ChatInput('voice-raw', voice_media, None, 'id-a', persisted=True))
+        hub.input_coordinator.enqueue(ChatInput('text B', None, None, 'id-b', persisted=True))
         # Hook into _chat_input to simulate Lan sending text C during voice transcription
         orig_chat_input = hub._chat_input
         def mock_chat_input(row, **options):
             res = orig_chat_input(row, **options)
-            if row == 'voice-raw' and hub.inbox.empty():
+            if row == 'voice-raw' and hub.input_coordinator.is_empty():
                 # Concurrent message C arrives while voice A is processing
-                hub.inbox.put(ChatInput('text C', None, None, 'id-c', persisted=True))
+                hub.input_coordinator.enqueue(ChatInput('text C', None, None, 'id-c', persisted=True))
             return res
         hub._chat_input = mock_chat_input
 
-        batch = hub._chat_batch(hub.inbox.get_nowait())
+        batch = hub._chat_batch(hub.input_coordinator.get_nowait())
         self.assertEqual([row['message_id'] for row in batch.user_events], ['id-a', 'id-b'])
         self.assertEqual([row['content'] for row in batch.user_events],
                          ['[voice message] hello voice', 'text B'])
         self.assertIn('hello voice', str(batch))
 
         # C arrived after the batch was collected; it stays next in the queue, not out of order.
-        third_item = hub.inbox.get_nowait()
+        third_item = hub.input_coordinator.get_nowait()
         self.assertEqual(third_item.message_id, 'id-c')
         self.assertEqual(str(third_item), 'text C')
-        self.assertTrue(hub.inbox.empty())
+        self.assertTrue(hub.input_coordinator.is_empty())
 
     def test_reply_later_cancel_in_tool_loop_allows_continued_conversation(self):
         model, _ = _model_script(
@@ -534,14 +534,14 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         import threading
         import time
         hub = self.hub()
-        hub.inbox.put(ChatInput('wait', None, None, 'id-1', persisted=False))
+        hub.input_coordinator.enqueue(ChatInput('wait', None, None, 'id-1', persisted=False))
         hub.set_composing(True)
 
         def keep_typing_then_send():
             for _ in range(5):
                 time.sleep(0.1)
                 hub.set_composing(True)
-            hub.inbox.put(ChatInput('listen to me', None, None, 'id-2', persisted=False))
+            hub.input_coordinator.enqueue(ChatInput('listen to me', None, None, 'id-2', persisted=False))
             hub.set_composing(False)
 
         worker = threading.Thread(target=keep_typing_then_send)
@@ -555,12 +555,12 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         import threading
         import time
         hub = self.hub()
-        hub.inbox.put(ChatInput('first', None, None, 'id-1', persisted=False))
+        hub.input_coordinator.enqueue(ChatInput('first', None, None, 'id-1', persisted=False))
         hub.set_composing(True)
 
         def finish_the_expression():
             time.sleep(0.3)
-            hub.inbox.put(ChatInput('[表情包：fictional/pack]', None, None, 'id-2', persisted=False))
+            hub.input_coordinator.enqueue(ChatInput('[表情包：fictional/pack]', None, None, 'id-2', persisted=False))
             hub.set_composing(False)
 
         worker = threading.Thread(target=finish_the_expression)
@@ -575,14 +575,14 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         import time
         from unittest.mock import patch
         hub = self.hub()
-        hub.inbox.put(ChatInput('first', None, None, 'id-1', persisted=False))
+        hub.input_coordinator.enqueue(ChatInput('first', None, None, 'id-1', persisted=False))
         with hub.cond:
             hub.transcribing_voice = True
 
         def finish_transcription():
             time.sleep(0.25)
             with hub.cond:
-                hub.inbox.put(ChatInput('after voice', None, None, 'id-2', persisted=False))
+                hub.input_coordinator.enqueue(ChatInput('after voice', None, None, 'id-2', persisted=False))
                 hub.transcribing_voice = False
                 hub.cond.notify_all()
 
@@ -593,9 +593,9 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         self.assertEqual([row['content'] for row in batch.user_events], ['first', 'after voice'])
 
         hub2 = self.hub()
-        hub2.inbox.put(ChatInput('stuck', None, None, 'id-3', persisted=False))
+        hub2.input_coordinator.enqueue(ChatInput('stuck', None, None, 'id-3', persisted=False))
         hub2.set_composing(True)
-        with patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.15):
+        with patch('veil.server.input_coordinator.TYPING_MAX_WAIT_SECONDS', 0.15):
             hub2._input_fn()
         self.assertFalse(hub2.is_user_composing())
 
@@ -645,7 +645,7 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         hub.set_composing(False, client_id='detached-activity')
         self.assertTrue(hub.is_user_composing())
 
-        hub.inbox.put(ChatInput('first', None, None, 'id-1', persisted=False))
+        hub.input_coordinator.enqueue(ChatInput('first', None, None, 'id-1', persisted=False))
 
         def keep_recording():
             time.sleep(0.06)
@@ -653,11 +653,11 @@ class WaitWhileLanTypesTests(unittest.TestCase):
             time.sleep(0.06)
             hub.set_composing(True, client_id='main-win')
             time.sleep(0.06)
-            hub.inbox.put(ChatInput('voice-note', None, None, 'id-2', persisted=False))
+            hub.input_coordinator.enqueue(ChatInput('voice-note', None, None, 'id-2', persisted=False))
             hub.set_composing(False, client_id='main-win')
 
         worker = threading.Thread(target=keep_recording)
-        with patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.12):
+        with patch('veil.server.input_coordinator.TYPING_MAX_WAIT_SECONDS', 0.12):
             worker.start()
             batch = hub._input_fn()
         worker.join()
@@ -676,13 +676,13 @@ class WaitWhileLanTypesTests(unittest.TestCase):
 
     def test_composing_order_survives_expiry_and_unsequenced_cancel(self):
         hub = self.hub()
-        with patch('veil.server.web_agent.time.monotonic', return_value=100):
+        with patch('veil.server.input_coordinator.time.monotonic', return_value=100):
             hub.set_composing(True, client_id='desk', seq=2)
             hub.set_composing(False, client_id='desk')  # The desktop draft-cancel path has no seq.
             hub.set_composing(True, client_id='desk', seq=1)
             self.assertFalse(hub.is_user_composing())
             hub.set_composing(True, client_id='phone', seq=3)
-        with patch('veil.server.web_agent.time.monotonic', return_value=200):
+        with patch('veil.server.input_coordinator.time.monotonic', return_value=200):
             self.assertFalse(hub.is_user_composing())
             hub.set_composing(True, client_id='phone', seq=2)
             self.assertFalse(hub.is_user_composing())
@@ -694,14 +694,14 @@ class WaitWhileLanTypesTests(unittest.TestCase):
 
         hub = self.hub()
         hub.set_composing(True, 'phone')
-        hub.inbox.put(ChatInput('before choosing', None, None, 'id-1', persisted=False))
+        hub.input_coordinator.enqueue(ChatInput('before choosing', None, None, 'id-1', persisted=False))
         with ThreadPoolExecutor(max_workers=1) as pool:
             waiting = pool.submit(hub._input_fn)
             try:
                 with self.assertRaises(TimeoutError):
                     waiting.result(timeout=0.16)
                 self.assertTrue(hub.is_user_composing())
-                hub.inbox.put(ChatInput('[表情包：fictional/pack]', None, None, 'id-2', persisted=False))
+                hub.input_coordinator.enqueue(ChatInput('[表情包：fictional/pack]', None, None, 'id-2', persisted=False))
             finally:
                 hub.set_composing(False, 'phone')
             batch = waiting.result(timeout=2)

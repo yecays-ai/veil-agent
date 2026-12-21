@@ -294,7 +294,7 @@ class QQBridgeTest(QQFixture):
                     self.qq.receive((message_id, '1200', 'message', '901', 1711000000, '', []))
                     self.qq.history.state(message_id, 'admitted')
                 self.assertEqual(compositor.submit(f'part {index}', message_id, source=source), 'accepted')
-            batch = compositor._chat_batch(compositor.inbox.get_nowait())
+            batch = compositor._chat_batch(compositor.input_coordinator.get_nowait())
             self.chat.send(str(batch), user_events=batch.user_events)
             remote = self.packets()
             self.assertEqual(len(remote), seq)

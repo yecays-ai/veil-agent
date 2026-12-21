@@ -10,7 +10,7 @@ from pathlib import Path
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES
 from veil.tools.tool_activity import interrupted_tool_action_context, visible_tool_timeline
 from veil.chat.request_context import (
-    InitialRequest, autonomy_message_facts, model_history_messages, user_message_content,
+    prepare_request, start_request, autonomy_message_facts, model_history_messages, user_message_content,
 )
 from veil.system.ledger_recovery import Store as Store
 from veil.persona import persona_versions
@@ -33,7 +33,7 @@ from veil.core.agent_types import (
 )
 from veil.chat.delivery import TurnState, record_processing, saving
 from veil.chat import tool_schemas as chat_tools
-from veil.chat.tool_turn import ToolTurn
+from veil.chat.tool_turn import start_tool_turn
 from veil.tools.tool_aliases import validate_tool_aliases
 from veil.core.model_settings import SettingsError
 from veil.core.model_client import make_model as make_model
@@ -125,7 +125,6 @@ class Chat:
         # Peter's own index of thoughts that might carry on (one line each).
         from veil.autonomy.thoughts import ThoughtIndex
         self.thoughts = ThoughtIndex(store, cfg.id)
-        self.thought_sources = None
         self.autonomy_controller = None
         self.task_tools_enabled = bool(cfg.tools and cfg.tools.get('max_steps', 1) != 1)
         self.tool_mode = bool((cfg.tools and cfg.tools.get('enabled', True)) or (tools and tools.tools)
@@ -505,6 +504,43 @@ class Chat:
         except (OSError, UserError):
             pass
 
+    def bind_channel_hooks(
+        self, *, message_receipt_output=None, sticker_library=None, claim_steer=None,
+        steer_pending=None, screen_pop_handler=None, virtual_card_changed=None, wait_for_composer=None,
+        message_recalled=None, message_removed=None, activity_enabled=None,
+        glance_enabled=None, attachment_reader=None, attachment_saver=None,
+        attachment_discarder=None,
+    ):
+        """Explicit startup channel capability binding; replaces dynamic setattr loops."""
+        if message_receipt_output is not None:
+            self.message_receipt_output = message_receipt_output
+        if sticker_library is not None:
+            self.sticker_library = sticker_library
+        if claim_steer is not None:
+            self.claim_steer = claim_steer
+        if steer_pending is not None:
+            self.steer_pending = steer_pending
+        if screen_pop_handler is not None:
+            self.screen_pop_handler = screen_pop_handler
+        if wait_for_composer is not None:
+            self.wait_for_composer = wait_for_composer
+        if virtual_card_changed is not None:
+            self.virtual_card_changed = virtual_card_changed
+        if message_recalled is not None:
+            self.message_recalled = message_recalled
+        if message_removed is not None:
+            self.message_removed = message_removed
+        if activity_enabled is not None:
+            self.activity_enabled = activity_enabled
+        if glance_enabled is not None:
+            self.glance_enabled = glance_enabled
+        if attachment_reader is not None:
+            self.attachment_reader = attachment_reader
+        if attachment_saver is not None:
+            self.attachment_saver = attachment_saver
+        if attachment_discarder is not None:
+            self.attachment_discarder = attachment_discarder
+
     def sync_chat_model(self, choice):
         models = self.cfg.models
         if self.cfg.model_revision != models.revision:
@@ -513,6 +549,27 @@ class Chat:
             if self.cfg.tools:
                 self.cfg.tools['max_output_tokens'] = tools
             self.cfg.model_revision = models.revision
+
+    def sync_models(self, *, reload=False, acceptance_limits=None):
+        """Single owner for syncing model settings, budget bindings, and runtime provider views."""
+        models = getattr(self.cfg, 'models', None)
+        if models is None:
+            return None, None
+        if reload:
+            models.reload()
+        if (self.budget is not None and getattr(self.budget, 'model_settings', None) is None
+                and hasattr(self.budget, 'bind_model_settings')):
+            self.budget.bind_model_settings(models, acceptance_limits=acceptance_limits)
+        if models.revision != self.cfg.model_revision:
+            with models.env_lock, models.lock:
+                if (after := models.startup_choice('peter')) is not None:
+                    self.sync_chat_model(after)
+        view = models.public()
+        bg = models.startup_choice('background')
+        background_running = bg[0] if bg else None
+        self.cfg.background_provider = bg[2] if bg else None
+        view.update(background_running=background_running, background_restart=False)
+        return view, background_running
 
     def _request_approval(self, args):
         return approval_requests.request(self, args)
@@ -577,7 +634,11 @@ class Chat:
         if self.memory and opening_turn and self.opening_refresh_needed:
             self.memory.refresh_opening()
             self.opening_refresh_needed = False
-        context = InitialRequest(self, text, opening_turn=opening_turn, autonomy=autonomy,
+        if self.memory and self.turn.regeneration_parent_message_id:
+            # Regenerating redoes a turn; what that turn was given counts as not shown yet.
+            self.memory.release_recall(self.turn.regeneration_release_refs)
+        self.turn.regeneration_release_refs = []
+        context = start_request(self, text, opening_turn=opening_turn, autonomy=autonomy,
                                  memory_query=memory_query)
         # Per-turn facts and optional context blocks; saved task/life state rides in the changing tail.
         incoming_times = {}
@@ -634,13 +695,15 @@ class Chat:
         capability_snapshot = (chat_tools.current_capability_snapshot(self, tool_schema, include_names=False)
                                if (tool_schema or self.tools is not None or (isinstance(context.cfg.tools, dict) and context.cfg.tools.get('enabled', True)))
                                else None)
-        context.assemble(text, dropped=dropped, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
+        prepare_request(self, context, text, dropped=dropped, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
                          extra_context=extra_context, media=media, message_id=message_id,
                          persist_user=persist_user, reply_later_batch=reply_later_batch,
                          user_events=user_events, transient_images=transient_images, system_event=system_event,
                          event_time=event_time, tool_schema=tool_schema, capability_snapshot=capability_snapshot,
-                         tool_rows=tool_rows)
-        context.fit(autonomy=autonomy, persist_user=persist_user, reaction_notice=reaction_notice, tool_rows=tool_rows[-400:])
+                         tool_rows=tool_rows, reaction_notice=reaction_notice)
+        self.turn.heart_enabled = context.heart_enabled
+        self.turn.projected_heart = context.projected_heart
+        self.turn.thought_sources = context.thought_sources
         spend_before = long_tasks.turn_spend_marker(self)
         request_id = self.model_router.reserve_for_turn(self, context)
         self.turn.reply_origin = self.turn.reply_origin or request_id
@@ -664,7 +727,7 @@ class Chat:
             kind = request_kind(self, autonomy)
             self._log_context(kind, request_id, context)
             self.last_self = stable + '\n' + changing
-            turn = ToolTurn(context, request_id, processing_batch, text, retry_of_request_id, kind)
+            turn = start_tool_turn(self, context, request_id, processing_batch, text, retry_of_request_id, kind)
             reply = turn.run()
             if self.tool_mode:
                 self._capture_work_checkpoint(autonomy)

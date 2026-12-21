@@ -498,8 +498,8 @@ def _block_keys(blocks):
 class TurnSnapshots:
     """Write model requests and the relationship decision for one conversation turn."""
 
-    def __init__(self, chat, context, request_id, kind):
-        self.chat = chat
+    def __init__(self, context, request_id, kind, *, write_step, write_relationship):
+        self.write_step, self.write_relationship = write_step, write_relationship
         self.context = context
         self.request_id = request_id
         self.kind = kind
@@ -512,8 +512,8 @@ class TurnSnapshots:
 
     def step(self, step, messages, tools, sent=True, cfg=None):
         context = self.context
-        record_turn_step(
-            self.chat, messages, tools, labels_for=self.labels_for, request_id=self.request_id,
+        self.write_step(
+            messages, tools, labels_for=self.labels_for, request_id=self.request_id,
             step=step, kind=self.kind, message_ids=context.mids, calibration=context.calibration,
             image_tokens=context.image_tokens, cache_prefix=len(context.head), sent=sent, cfg=cfg or context.cfg)
 
@@ -522,8 +522,8 @@ class TurnSnapshots:
             return
         self.saved_relationship = True
         context = self.context
-        record_relationship_selection(
-            self.chat, self.request_id, messages, self.labels_for(messages), context.relationship,
+        self.write_relationship(
+            self.request_id, messages, self.labels_for(messages), context.relationship,
             context.relationship_preselected_ids, context.memory_space, context.calibration, context.skip_recall)
 
     def tool_step(self, step, messages, tools, cfg):

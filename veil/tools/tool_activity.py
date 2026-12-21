@@ -133,7 +133,10 @@ def mcp_tool_fact_metadata(canonical_name, logged_name, args, result, state):
     if state == '成功':
         payload = _result_object(result)
         data = payload.get('data')
-        result_id = _format_scalar_fields(data if isinstance(data, dict) else payload, _MCP_RESULT_KEYS)
+        inner = data if isinstance(data, dict) else payload
+        if payload.get('status') == 'write_confirmation_required' or inner.get('status') == 'write_confirmation_required':
+            metadata['fact_status'] = 'confirmation_required'
+        result_id = _format_scalar_fields(inner, _MCP_RESULT_KEYS)
         if result_id:
             metadata['result_id'] = result_id
     return metadata

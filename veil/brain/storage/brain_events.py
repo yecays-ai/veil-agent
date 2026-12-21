@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import sqlite3
 
+from veil.brain.storage.primitives import current_event_sql, record_time
+
 SCHEMA_VERSION = 5
 
 # P3-2: every remaining event-lifecycle ledger is a virtual JSONL path backed by brain.db.
@@ -252,8 +254,6 @@ _RUNNABLE_STAGES = f"""{_UNFINISHED_STAGES} AND NOT EXISTS (
         (SELECT NULLIF(e.memory_id,'') FROM events e WHERE e.event_id=event_stages.event_id),
         json_extract(event_stages.payload_json,'$.event_row.memory_id'))
 )"""
-def current_event_sql(status='status', reason="json_extract(payload_json,'$.closed_reason')"):
-    return f"{status} IS NOT 'merged' AND ({status} IS NOT 'closed' OR {reason}='finished')"
 
 
 def _duplicate_memories(status):
@@ -335,8 +335,6 @@ def read_event(connection, event_id):
 
 
 def ordered_stages(rows):
-    from veil.brain.storage.brain_read import record_time
-
     def instant(row):
         stamp = record_time(row.get('at')) or record_time(row.get('saved_at'))
         return stamp.astimezone().timestamp() if stamp else float('-inf')
@@ -346,8 +344,6 @@ def ordered_stages(rows):
 
 def stage_summary(stages):
     ordered = ordered_stages(stages)
-    from veil.brain.storage.brain_read import record_time
-
     known = [stage['at'] for stage in ordered if stage.get('at_known', True) and record_time(stage.get('at'))]
     return {'stage_count': len(ordered), 'belief_history': None,
             'first_at': known[0] if known else None, 'last_at': known[-1] if known else None,

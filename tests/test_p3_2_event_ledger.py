@@ -10,7 +10,7 @@ from pathlib import Path
 
 from veil.brain.storage import brain_events
 from veil.brain.storage.brain_migrate import migrate_role
-from veil.brain.storage.brain_authority_init import initialize
+from veil.brain.storage.brain_authority import initialize
 from veil.core.veil_agent import Store
 
 

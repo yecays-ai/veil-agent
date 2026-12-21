@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from test_native_memory import fixture_event_append
-from veil.brain.storage.brain_authority_init import initialize
+from veil.brain.storage.brain_authority import initialize
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
@@ -109,7 +109,7 @@ class BrainOnlyTests(BrainFixture):
             self.memory.refresh_opening()
             self.assertEqual(reads.call_count, 1)
             self.assertEqual([row['id'] for row in self.memory.opening], [pin, low])
-        with patch.object(self.memory.brain_authority, 'opening_rows', side_effect=AssertionError('unexpected re-read')), \
+        with patch.object(brain_read.BrainRead, 'opening_rows', side_effect=AssertionError('unexpected re-read')), \
              patch.object(self.memory, 'search_candidates', return_value=[]):
             messages = self.memory.context('hello')
         self.assertIn(f'[bucket_id:{pin}] Pinned\nfull pin [bucket_id:literal] inside the body'

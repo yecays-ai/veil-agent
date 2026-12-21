@@ -13,7 +13,9 @@ decides which of the retrieved candidates are shown this turn, and how much of e
   still use their configured cut and explicit read pointer.
 """
 import re
-from datetime import datetime, timezone
+
+from veil.brain.recall.brain_retrieval import cosine, format_hit
+from veil.brain.storage.primitives import created_key
 
 DEFAULTS = {
     'dedup': True,
@@ -56,10 +58,10 @@ def settings(memory_cfg):
     return result
 
 
-def same_event(a, b, vectors, threshold, cosine):
+def same_event(a, b, vectors, threshold, similarity_fn=cosine):
     if a in vectors and b in vectors:
         try:
-            return cosine(vectors[a], vectors[b]) >= threshold
+            return similarity_fn(vectors[a], vectors[b]) >= threshold
         except ValueError:
             return False
     return False
@@ -78,18 +80,6 @@ def experience_chain(key, neighbours, limit=12):
                 seen.add(other)
                 order.append(other)
     return order
-
-
-def created_key(created):
-    """Sort key for a memory's creation time. Whole timestamps, so stages written on the same day keep the order
-    they happened in; a bare date or something unreadable still sorts (by its text) instead of raising."""
-    try:
-        moment = datetime.fromisoformat(created)
-    except (TypeError, ValueError):
-        return (1, 0.0, str(created))
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return (0, moment.timestamp(), '')
 
 
 def directory_line(key, entries, size):
@@ -207,8 +197,6 @@ class Cooldown:
 def select_blocks(normal, opening_visible, metas, vectors, ledger, recall_cfg, *,
                   rotation, judge_status, widen, wake, chains):
     """Choose visible stories and their order without mutating recall or delivery state."""
-    from veil.brain.recall.brain_retrieval import cosine, format_hit
-
     candidates = list(dict(normal).items())
     if widen and not wake:
         candidates = rotate(candidates, metas, rotation)

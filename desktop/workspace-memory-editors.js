@@ -549,12 +549,14 @@ window.createVeilMemoryEditors = function ({
     host.replaceChildren(budgetCard, grid, ...consNodes, group('article', 'veil-card', techDet));
   }
 
+  const formatVersionCount = count => `版本: ${count ?? 0}`;
+
   function renderMemoryDetail(item, readerPane, edit, {reopen, refresh, deleted, notify}) {
     const badgeRow = el('div', 'index-tags');
-    badgeRow.append(pill(labelMemoryType(item.kind), 'rose'), pill(item.bucket === 'archive' ? '已归档' : (item.bucket === 'core' ? '核心' : '动态')));
+    const bucketLabel = item.archived || item.bucket === 'archive' ? '已归档' : (item.bucket === 'core' ? '核心' : '动态');
+    badgeRow.append(pill(labelMemoryType(item.kind), 'rose'), pill(bucketLabel));
     if (item.pinned) badgeRow.append(pill('置顶', 'gold'));
     if (item.locked) badgeRow.append(pill('锁定', 'warn'));
-    if (item.archived) badgeRow.append(pill('已归档'));
     if (item.vector_state && item.vector_state !== 'ready') badgeRow.append(pill('待补索引', 'warn'));
 
     const title = el('h3', 'reader-title', item.title);
@@ -564,7 +566,7 @@ window.createVeilMemoryEditors = function ({
       el('span', '', `重要度: ${item.importance ?? '—'} / 10`),
       el('span', '', `更新: ${formatTime(item.updated_at)}`),
       el('span', '', `召回: ${item.recalled ?? 0} 次`),
-      el('span', '', `版本: ${item.version_count ?? 0}`),
+      el('span', '', formatVersionCount(item.version_count)),
       el('span', '', `校验: ${shortSha(item.sha256)}`),
     );
 

@@ -1,11 +1,12 @@
 """Service-local autonomy timer, wake controls, glance check-ins, and durable activity log."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 from decimal import Decimal
 import json
 import os
 import random
 import sys
+import threading
 import time
 import uuid
 
@@ -16,7 +17,7 @@ from veil.chat import tool_schemas as chat_tools
 from veil.tools.tool_aliases import canonical_tool_name
 from veil.tools.tool_facts import interrupted_wake_tools, lab_files_changed
 from veil.core.agent_types import (
-    BudgetExceeded, EmptyReplyError, RequestFailed, RequestNotSent, TooLong, UserError, identity_text, not_asked, now,
+    AUTONOMY_WAKE, GLANCE_WAKE, BudgetExceeded, EmptyReplyError, RequestFailed, RequestNotSent, TooLong, UserError, identity_text, not_asked, now,
 )
 from veil.core.facts import (
     activity_view, short_activity_text as _short_context_value, tool_state,
@@ -39,6 +40,92 @@ MIN_NATURAL_GAP = 20
 LAB_LIST_LIMIT, LAB_PREVIEW_BYTES, LAB_PREVIEW_HEAD_BYTES = 12, 600, 300
 EARLIER_ACTIVITY_COUNT = 2
 STALE_TASK_DAYS = 3
+
+
+class BackgroundRunState:
+    """Own background scheduler busy and interrupt state; Hub only projects snapshots and forwards user requests."""
+
+    def __init__(self, *, on_change=None):
+        self._lock = threading.Lock()
+        self._depth = 0
+        self._claimed = False
+        self.interrupted = threading.Event()
+        self._on_change = on_change
+
+    @property
+    def busy(self):
+        with self._lock:
+            return self._depth > 0 or self._claimed
+
+    def claim_due(self, inputs, glance, autonomy, activity, *, stopping, on_claim):
+        # Probe outside the input lock. A user message may arrive during due().
+        for controller, wake in ((glance, GLANCE_WAKE), (autonomy, AUTONOMY_WAKE)):
+            if controller is None:
+                continue
+            periodic = wake is AUTONOMY_WAKE
+            composing = inputs.is_composing()
+            if composing or not controller.due():
+                continue
+            with inputs.cond:
+                if stopping() or not inputs.is_empty() or inputs.submission_pending:
+                    return None
+                composing = inputs.is_composing()
+                claimed = not composing and (not periodic or activity.enabled()) and controller.claim_due()
+                if claimed:
+                    self.claim_wake()
+                    on_claim()
+                    return wake
+        return None
+
+    def claim_wake(self):
+        with self._lock:
+            self._claimed = True
+            self.interrupted.clear()
+        if self._on_change:
+            self._on_change()
+
+    def reset_claim(self):
+        with self._lock:
+            self._claimed = False
+            if self._depth == 0:
+                self.interrupted.clear()
+        if self._on_change:
+            self._on_change()
+
+    def begin(self):
+        with self._lock:
+            self._depth += 1
+            self._claimed = False
+        if self._on_change:
+            self._on_change()
+
+    def end(self):
+        with self._lock:
+            self._depth = max(0, self._depth - 1)
+            if self._depth == 0:
+                self._claimed = False
+                self.interrupted.clear()
+        if self._on_change:
+            self._on_change()
+
+    @contextmanager
+    def scope(self):
+        self.begin()
+        try:
+            yield self
+        finally:
+            self.end()
+
+    def request_interrupt(self):
+        self.interrupted.set()
+        if self._on_change:
+            self._on_change()
+
+    def clear_interrupt(self):
+        self.interrupted.clear()
+
+    def should_yield(self, *, stopping=False, enabled=True):
+        return bool(stopping or self.interrupted.is_set() or not enabled)
 
 
 def _load_json(path, default, error_msg):
@@ -559,7 +646,13 @@ class AutonomyController:
         except (OSError, UserError):
             pass
 
+    def _background_state(self):
+        return getattr(self.hub, 'background_state', None)
+
     def should_yield(self):
+        state = self._background_state()
+        if state is not None:
+            return state.should_yield(stopping=self.hub.stopped, enabled=self.activity.enabled())
         return self.hub.stopped or self.hub.autonomy_interrupted.is_set() or not self.activity.enabled()
 
     def run(self):
@@ -570,7 +663,13 @@ class AutonomyController:
         delivery, grant, budget_exhausted, bg, turn = ExitStack(), Decimal(0), False, None, None
         try:
             bg = delivery.enter_context(self.chat.background_turn(
-                started_at, hub=self.hub, should_yield=self.should_yield, approval=self._capture_approval))
+                started_at,
+                background_state=self._background_state(),
+                message_lock=getattr(self.hub, 'cond', None),
+                composing_active=getattr(self.hub, 'is_user_composing', None),
+                should_yield=self.should_yield,
+                approval=self._capture_approval,
+            ))
             atomic_write_bytes(self.active_path, (json.dumps({'started_at': started_at}) + '\n').encode('utf-8'))
             pending_approvals = getattr(self.chat, 'pending_approvals', None)
             if pending_approvals is not None and not self.should_yield():
@@ -801,7 +900,13 @@ class GlanceController:
                 f"{metadata.get('title')!s:.200}; its contents could not be read. Reason: {str(observed)[:300]}", getattr(getattr(self, 'chat', None), 'cfg', None))), None
         return metadata, observed, None
 
+    def _background_state(self):
+        return getattr(self.hub, 'background_state', None)
+
     def should_yield(self):
+        state = self._background_state()
+        if state is not None:
+            return state.should_yield(stopping=self.hub.stopping or self.hub.stopped, enabled=self._desktop_is_open())
         return self.hub.stopping or self.hub.stopped or self.hub.autonomy_interrupted.is_set() or not self._desktop_is_open()
 
     def run(self):
@@ -811,7 +916,14 @@ class GlanceController:
         before, delivery, bg = Decimal(0), ExitStack(), None
         try:
             bg = delivery.enter_context(self.chat.background_turn(
-                'glance:' + started_at, hub=self.hub, should_yield=self.should_yield, approval=not_asked, glance_steps=self.max_steps))
+                'glance:' + started_at,
+                background_state=self._background_state(),
+                message_lock=getattr(self.hub, 'cond', None),
+                composing_active=getattr(self.hub, 'is_user_composing', None),
+                should_yield=self.should_yield,
+                approval=not_asked,
+                glance_steps=self.max_steps,
+            ))
             begin_glance(self.chat.store, self.chat.cfg, started_at)
             before = sum(self.chat.budget.category_totals(self.chat.cfg.id, category='glance'))
             metadata, observed, error = self._observe()

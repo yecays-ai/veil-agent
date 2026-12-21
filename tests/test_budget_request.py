@@ -145,7 +145,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         calls_before = self.model.call_count
         decision = self.hub.decide_pending({'id': pending[0]['id'], 'decision': 'approved'})
         self.assertEqual(decision['uses_left'], 1)
-        self.assertTrue(self.hub.inbox.empty())
+        self.assertTrue(self.hub.input_coordinator.is_empty())
         self.assertEqual(self.model.call_count, calls_before)
         self.assertTrue(any(row.get('message_id') == 'approval:' + pending[0]['id'] + ':decision'
                             for row in self.hub.events_after(0)))
@@ -165,7 +165,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
             row = self.chat.pending_approvals.add(scope, kind='budget', amount_cny='1',
                                                   target={'activity': scope})
             decision = self.hub.decide_pending({'id': row['id'], 'decision': 'approved'})
-            self.assertTrue(self.hub.inbox.empty())
+            self.assertTrue(self.hub.input_coordinator.is_empty())
             deliver(self.chat, decision, Mock())
             self.model.assert_not_called()
         self.chat.send('ordinary chat')
@@ -198,7 +198,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         item = self.chat.pending_approvals.add('自主活动预算审批', kind='budget', amount_cny='1',
                                               target={'activity': 'autonomy'})
         decision = self.hub.decide_pending({'id': item['id'], 'decision': 'denied'})
-        self.assertTrue(self.hub.inbox.empty())
+        self.assertTrue(self.hub.input_coordinator.is_empty())
         deliver(self.chat, decision, Mock())  # An already queued receipt is also inert.
         self.model.assert_not_called()
         self.assertIsNone(self.chat.pending_approvals.take_budget_grant(item['id'], activity='autonomy'))

@@ -572,10 +572,10 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
     for when, row in _recent(history[TOOLS_LOG], cutoff):
         request_id, run_id, call_id = (_text(row.get(key)) for key in ('request_id', 'autonomy_run_id', 'call_id'))
         state = row.get('state')
-        if state == '出错' and row.get('foreground_unknown') is True:
+        if row.get('fact_status') == 'unconfirmed' or (state == '出错' and row.get('foreground_unknown') is True):
             issues.append(_issue(when, 'tools', 'unknown_side_effect', 'attention',
-                                 f"{row.get('tool')} 调用报错，执行结果未确认",
-                                 detail=row.get('detail'), request_id=request_id, call_id=call_id))
+                                 f"{row.get('tool')} 执行结果未确认",
+                                 detail=row.get('detail'), request_id=request_id, run_id=run_id, call_id=call_id))
         elif state in ('出错', '失败'):
             issues.append(_issue(when, 'tools', 'tool_error', 'error', f"{row.get('tool')} 执行失败",
                                  detail=row.get('detail'), request_id=request_id, run_id=run_id, call_id=call_id))

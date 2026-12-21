@@ -7,7 +7,7 @@ from veil.core.agent_types import user_name
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.tools.tool_facts import (
     DEFAULT_RESULT_BYTES, classify_tool_fact_row, _clip_result, strip_link_credentials,
-    tool_fact_rows,
+    tool_fact_rows, tool_fact_status,
 )
 
 CONTEXT_EACH_SIDE = 2
@@ -353,7 +353,7 @@ def search_tool_history(rows, tool, keywords, since=None, until=None, *, sanitiz
             target = ''
         result_id = clean(str(row.get('result_id') or ''))
         detail = (sanitize(clean(str(row['detail'])))
-                  if status != 'not executed (confirmation requested)' and row.get('detail') else '')
+                  if row.get('detail') and tool_fact_status(row, orphaned=orphaned) != 'confirmation_required' else '')
         paths = [path for path in row.get('lab_outputs') or () if isinstance(path, str)]
         receipt = next((path for path in paths if any(word in path.casefold() for word in words)), None)
         artifacts = '; '.join(paths)

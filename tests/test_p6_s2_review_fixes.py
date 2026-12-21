@@ -37,7 +37,7 @@ def _brain_memory(root: Path, role='fake'):
     """A real Memory attached to a fresh Brain database (the production write path)."""
     store = Store(root / 'data')
     db = store.root / role / 'brain.db'
-    from veil.brain.storage.brain_authority_init import initialize
+    from veil.brain.storage.brain_authority import initialize
 
     initialize(db)
     provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
@@ -110,7 +110,7 @@ class TestEventWriteGuards(BrainMemoryFixture):
 
 class TestEvidenceTimeBoundary(unittest.TestCase):
     def test_autonomy_evidence_uses_completion_time_and_real_body_fields(self):
-        from veil.brain.storage.brain_authority_init import initialize
+        from veil.brain.storage.brain_authority import initialize
 
         with tempfile.TemporaryDirectory() as temp:
             store = Store(Path(temp) / 'data')

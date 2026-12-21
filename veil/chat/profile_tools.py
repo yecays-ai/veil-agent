@@ -28,14 +28,16 @@ def _edit(chat, args, autonomy):
     result = chat.profile.profile_edit(args, approval_preview=True)
     if not isinstance(result, dict):
         return result
-    if autonomy or getattr(chat, 'approval', None) is None:
+    from veil.chat.delivery import turn_approval
+    approval = turn_approval(chat, autonomy)
+    if autonomy or approval is None:
         return result['approval_message'], '被拒绝', 'profile_edit'
     prompt = '\n'.join(part for part in (
         result['approval_prompt'], result['diff'], 'Allow this one change? y/N') if part)
     base = result['base']
     try:
         approvals.authorize_now(
-            chat.approval, kind='action', summary=result['summary'][:200],
+            approval, kind='action', summary=result['summary'][:200],
             scope={'op': 'profile_edit', 'section': args['section'], 'change': base['fingerprint']},
             prompt=prompt,
             should_stop=lambda: bool(getattr(chat, 'user_stop', None) and chat.user_stop.is_set()))
@@ -52,7 +54,9 @@ def _ongoing(chat, args, autonomy, operation_id):
         return preview.get('message', 'Nothing was changed.'), '被拒绝', 'ongoing_update'
     approved = False
     if preview.get('needs_approval'):
-        if autonomy or getattr(chat, 'approval', None) is None:
+        from veil.chat.delivery import turn_approval
+        approval = turn_approval(chat, autonomy)
+        if autonomy or approval is None:
             return (preview.get('approval_message') or
                     'Nothing changed; night maintenance does not rewrite the user\'s text.'), '被拒绝', 'ongoing_update'
         prompt = '\n'.join(part for part in (
@@ -60,7 +64,7 @@ def _ongoing(chat, args, autonomy, operation_id):
             'Allow this one change? y/N') if part)
         try:
             approvals.authorize_now(
-                chat.approval, kind='action',
+                approval, kind='action',
                 summary=(preview.get('summary') or 'Ongoing edit')[:200],
                 scope={'op': 'ongoing_update', 'section': 'ongoing',
                        'change': (preview.get('base') or {}).get('fingerprint', '')},

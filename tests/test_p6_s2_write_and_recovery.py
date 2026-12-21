@@ -13,14 +13,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.p6_s2_recover_history import audit_failures, audit_recovery, recover_slice
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from veil.brain.storage import brain_authority_init
+from veil.brain.storage import brain_authority
 from veil.brain.storage import brain_events
 from veil.brain.storage import brain_writer
 
 
 def _init_db(db_path: Path) -> sqlite3.Connection:
     """Create a fresh brain.db with full schema."""
-    brain_authority_init.initialize(str(db_path))
+    brain_authority.initialize(str(db_path))
     conn = sqlite3.connect(str(db_path), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA journal_mode=DELETE')

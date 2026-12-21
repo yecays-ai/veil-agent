@@ -356,7 +356,7 @@ daily_budget_cny = "2"
         self.hub.autonomy_interrupted.set()
         original = self.chat.output
         with self.assertRaisesRegex(RuntimeError,'fictional send error'):
-            with self.chat.background_turn('fixture-wake', hub=self.hub, should_yield=self.controller.should_yield):
+            with self.chat.background_turn('fixture-wake', background_state=self.hub.background_state, message_lock=self.hub.cond, composing_active=self.hub.is_user_composing, should_yield=self.controller.should_yield):
                 self.assertTrue(self.hub.autonomy_busy)
                 self.assertTrue(self.hub.autonomy_interrupted.is_set())
                 raise RuntimeError('fictional send error')
@@ -1057,12 +1057,12 @@ daily_budget_cny = "2"
         controller = AutonomyController(chat, self.hub)
         self.hub.chat, self.hub.autonomy = chat, controller
         chat.claim_steer, chat.steer_pending = self.hub.claim_steer, self.hub.steer_pending
-        self.hub.autonomy_busy = True
+        self.hub.background_state.claim_wake()
         controller.run()
         self.assertEqual(model.call_count, 4)
         self.assertEqual([c.args[1]['path'] for c in tools.invoke.call_args_list],
                          ['lab/before.md', 'lab/after.md'])
-        self.assertTrue(self.hub.inbox.empty())
+        self.assertTrue(self.hub.input_coordinator.is_empty())
         rows = self.store.read(chat.path)
         self.assertEqual(sum(r.get('message_id') == choice for r in rows), 1)
         self.assertEqual(sum(r.get('content') == 'Answer now.' for r in rows), int(choice == 'send_message'))
@@ -1123,7 +1123,7 @@ daily_budget_cny = "2"
             glance.max_steps = 1
         if ordinary_wake:
             self.activity.set(True)
-            self.hub.autonomy_busy = True
+            self.hub.background_state.claim_wake()
             AutonomyController(chat, self.hub).run()
         else:
             with (patch.object(glance, '_observe', return_value=({'application': 'desktop'}, 'No active window.', None)),
@@ -1135,7 +1135,7 @@ daily_budget_cny = "2"
         self.assertFalse(any(row.get('read_message_id') for row in self.store.read('test/message-processing.jsonl')))
         stored = {row['message_id'] for row in self.store.read(chat.path) if row.get('message_id')}
         if outcome == 'accept':
-            self.assertTrue(self.hub.inbox.empty())
+            self.assertTrue(self.hub.input_coordinator.is_empty())
             self.assertTrue({'first', 'second'} <= stored)
         else:
             self.assertFalse({'first', 'second'} & stored)
@@ -1181,7 +1181,7 @@ daily_budget_cny = "2"
         self.hub.autonomy = self.controller
 
         def due_with_chat(*, allow_periodic=True):
-            self.hub.inbox.put('continue chat')
+            self.hub.input_coordinator.enqueue('continue chat')
             return True
         self.controller.due = due_with_chat
         self.assertEqual(self.hub.input_fn(), 'continue chat')
@@ -1579,8 +1579,8 @@ daily_budget_cny = "2"
             self.chat.turn.memory_refs = []
             self.hub.set_composing(False)
             self.hub.next_calendar_poll = float('inf')
-            with patch.object(self.hub.inbox, 'get_nowait', side_effect=queue.Empty), \
-                 patch.object(self.hub.inbox, 'get', side_effect=EOFError):
+            with patch.object(self.hub.input_coordinator, 'get_nowait', side_effect=queue.Empty), \
+                 patch.object(self.hub.input_coordinator, 'get', side_effect=EOFError):
                 with self.assertRaises(EOFError):
                     self.hub.input_fn()
             self.hub._flush_autonomy_messages()
@@ -1603,8 +1603,8 @@ daily_budget_cny = "2"
         self.assertEqual(chat_delivery.send_message(self.chat, '{"text": "held"}', 'wake', 'tool')[1], '已暂缓')
         self.chat.turn.autonomy = False
 
-        self.hub.inbox.put('first')
-        self.hub.inbox.put('second')
+        self.hub.input_coordinator.enqueue('first')
+        self.hub.input_coordinator.enqueue('second')
         self.hub.set_composing(False)
         user_input = self.hub.input_fn()
         self.assertEqual(str(user_input), 'first\nsecond')

@@ -114,3 +114,24 @@ test('switching chat model or following chat refreshes the selected model and it
   assert.deepEqual(sent,[['peter','b'],['peter','a'],['autonomy','follow-chat']]);
   assert.ok(notices.every(([kind])=>kind==='notice'));
 });
+
+test('a conflict replaces the stale catalog before the next edit or switch', async () => {
+  const { $, window } = setup(true);
+  const sent = [];
+  const old = { use: {peter:'a',autonomy:'b'}, endpoints: [], output_limits: {chat:1024, tools:128},
+    models: ['a','b','c'].map(id => ({id,model:id,builtin:true,key_set:true})) };
+  const fresh = {...old, use: {...old.use,peter:'b'}, output_limit_overrides:{chat:2048}};
+  const api = async (path, body) => {
+    sent.push([path,body.model]);
+    if (sent.length < 3) return {ok:false,json:async()=>({message:'conflict',
+      models:sent.length===1?fresh:{...fresh,output_limit_overrides:{chat:4096}}})};
+    return {ok:true,json:async()=>({models:old})};
+  };
+  window.createVeilModelSettings({$,api,add(){},syncVeilSelect(){},isStopping:()=>false})(old);
+  await $('model-switch').onchange({target:{value:'c'}});
+  assert.equal($('model-switch').value,'b');
+  await $('model-advanced-reset').onclick();
+  assert.equal($('model-chat-output-limit').value,4096);
+  await $('model-switch').onchange({target:{value:'a'}});
+  assert.deepEqual(sent,[['/api/models/use','c'],['/api/models',undefined],['/api/models/use','a']]);
+});

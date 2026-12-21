@@ -1,23 +1,19 @@
 """Relevance judge for automatic recall.
 
-The judge looks at a short candidate list (Brain's hybrid search hits plus nearest memories by vector)
-and chooses which directly bear on the message, best first, or none. It only chooses memories; it
-never writes, edits or hides one.
-
-Failure rule: the judge answering "none" means no memory this turn (nothing is filled back).
-Only a technical failure (timeout, request error, broken JSON, no embedding, budget) falls back
-to the candidate pool. Three failures in a row switch the judge off for a few minutes.
+Chooses which candidates directly bear on the message, best first, or none (never writes/edits).
+An explicit empty list means no memory this turn; only technical failures fall back to the pool.
 """
-from veil.core.agent_types import identity_text, user_name, character_name
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
+from decimal import Decimal
 import hashlib
 import json
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
-from decimal import Decimal
 
 from veil import prompts
-from veil.brain.recall.brain_retrieval import RecallVector
+from veil.brain.recall.brain_retrieval import QueryEmbedder, RecallVector, get_index, load_settings as load_retrieval_settings
+from veil.brain.storage.primitives import load_json_dict
+from veil.core.agent_types import character_name, identity_text, user_name
 from veil.core.model_client import CONNECTION_WARM_TIMEOUT_SECONDS
 from veil.core.model_settings import request_config
 
@@ -26,19 +22,8 @@ COST_ACCOUNTING = 'recall-judge'
 MAX_OUTPUT_TOKENS = 200
 QUERY_CHARS = 600
 CARD_CHARS = 300
-
-# Measured on this machine's recall diagnostics (last 200 turns, 2026-12-10): judge model time
-# median 0.84 s / p90 1.55 s / p99 3.28 s, embedding wait median 0.25 s / p90 0.87 s. Only 4
-# turns (2.0%) ran the judge past 2.5 s, so 2.5 s keeps the same single call and pool fallback
-# without a retry or extra path.
 DEFAULTS = {'enabled': True, 'timeout_seconds': 2.5, 'ombre_candidates': 8, 'vector_candidates': 8,
             'breaker_failures': 3, 'breaker_seconds': 300}
-
-# The same cold-socket cost the embedding client pays applies to the judge's own call (measured on
-# this machine: 1.0 s cold against 0.45 s warm for api.deepseek.com). While a conversation is
-# active, a free GET /models every KEEPALIVE_PING_SECONDS keeps both the embedding and the judge
-# sockets open; the keeper stops after KEEPALIVE_WINDOW_SECONDS without a recall turn, so an idle
-# Peter does not keep talking to the providers.
 KEEPALIVE_PING_SECONDS = 40.0
 KEEPALIVE_WINDOW_SECONDS = 600.0
 
@@ -48,8 +33,7 @@ def format_recent_context(recent, *, max_turns=2, user_clip=140, assistant_clip=
     for item in reversed(list(recent or [])):
         if not isinstance(item, dict) or item.get('role') not in ('user', 'assistant'):
             continue
-        cleaned = ' '.join(str(item.get('content') or '').split())
-        if not cleaned:
+        if not (cleaned := ' '.join(str(item.get('content') or '').split())):
             continue
         if item['role'] == 'user':
             rows.append((user_name(cfg), cleaned[:user_clip]))
@@ -58,39 +42,28 @@ def format_recent_context(recent, *, max_turns=2, user_clip=140, assistant_clip=
                 break
         else:
             rows.append((character_name(cfg), cleaned[:assistant_clip]))
-    rows.reverse()
-    return '\n'.join(f'{speaker}: {line}' for speaker, line in rows)
-
-
+    return '\n'.join(f'{s}: {l}' for s, l in reversed(rows))
 
 
 def load_settings(raw):
-    """[memory.recall_judge]; a bad value falls back to its default and never stops Peter from starting."""
-    settings = dict(DEFAULTS)
-    raw = raw if isinstance(raw, dict) else {}
+    settings, raw = dict(DEFAULTS), raw if isinstance(raw, dict) else {}
     if type(raw.get('enabled')) is bool:
         settings['enabled'] = raw['enabled']
-    value = raw.get('timeout_seconds')
-    if type(value) in (int, float) and 0.5 <= value <= 10:
-        settings['timeout_seconds'] = float(value)
-    for key, low, high in (('ombre_candidates', 0, 24), ('vector_candidates', 0, 16), ('breaker_failures', 1, 20),
-                           ('breaker_seconds', 5, 3600)):
-        value = raw.get(key)
-        if type(value) is int and low <= value <= high:
-            settings[key] = value
+    if type(t := raw.get('timeout_seconds')) in (int, float) and 0.5 <= t <= 10:
+        settings['timeout_seconds'] = float(t)
+    for k, lo, hi in (('ombre_candidates', 0, 24), ('vector_candidates', 0, 16), ('breaker_failures', 1, 20), ('breaker_seconds', 5, 3600)):
+        if type(v := raw.get(k)) is int and lo <= v <= hi:
+            settings[k] = v
     return settings
 
 
 class JudgeFailed(Exception):
-    """A technical failure: the caller keeps today's recall."""
-
     def __init__(self, reason, detail=''):
         super().__init__(f'{reason}: {detail}' if detail else reason)
         self.reason, self.detail = reason, detail
 
 
 def card_text(row):
-    """The judge sees structured title/tags and both ends of the stored body."""
     if not row:
         return ''
     title = row.get('title') or row.get('name') or ''
@@ -98,40 +71,28 @@ def card_text(row):
         tags = json.loads(row.get('tags_json') or '[]')
     except (TypeError, ValueError):
         tags = []
-    if not isinstance(tags, list):
-        tags = []
+    tags = tags if isinstance(tags, list) else []
     plain = ' '.join((row.get('body') or '').split())
     tail = plain[-130:]
     opening = '…opening: ' + plain[:90] if plain else ''
     closing = ('…ending: ' + tail)[:130] if len(tail) > 24 and tail not in plain[:150] else ''
-    parts = (title[:60], opening, closing, ' '.join(tag for tag in tags if isinstance(tag, str))[:30])
-    return ' | '.join(part for part in parts if part)[:CARD_CHARS]
+    parts = (title[:60], opening, closing, ' '.join(t for t in tags if isinstance(t, str))[:30])
+    return ' | '.join(p for p in parts if p)[:CARD_CHARS]
 
 
 def labels_for(count):
-    """A..Z, then A2..Z2 etc. — always parseable, so 32 candidates never become punctuation."""
-    result = []
-    for index in range(max(0, int(count))):
-        if index < 26:
-            result.append(chr(65 + index))
-        else:
-            result.append(f'{chr(65 + (index - 26) % 26)}{(index - 26) // 26 + 2}')
-    return result
+    return [chr(65 + i) if i < 26 else f'{chr(65 + (i - 26) % 26)}{(i - 26) // 26 + 2}' for i in range(max(0, int(count)))]
 
 
 def parse_choice(text, letters, max_picks=None):
-    """The picked ids, or JudgeFailed when the answer is not what was asked for. [] is a valid answer.
-
-    Ticket 419: no default cap. The judge may name every memory it was offered; the request budget
-    decides how many of them are actually injected."""
     try:
         data = json.loads(text)
     except (TypeError, ValueError) as exc:
         raise JudgeFailed('bad_json') from exc
     ids = data.get('ids') if isinstance(data, dict) else None
-    if not isinstance(ids, list) or any(not isinstance(item, str) for item in ids):
+    if not isinstance(ids, list) or any(not isinstance(it, str) for it in ids):
         raise JudgeFailed('bad_format')
-    picked = [letters[item] for item in dict.fromkeys(ids) if item in letters]
+    picked = [letters[it] for it in dict.fromkeys(ids) if it in letters]
     if max_picks is not None:
         picked = picked[:max_picks]
     if ids and not picked:
@@ -142,31 +103,17 @@ def parse_choice(text, letters, max_picks=None):
 class RecallJudge:
     def __init__(self, memory, cfg, model, settings):
         self.memory, self.cfg, self.model, self.settings = memory, cfg, model, settings
-        self.switch_path = f'{memory.cfg.id}/recall-judge.json'
-        self.clock = time.monotonic
-        self.failures = 0
-        self.open_until = 0.0
-        self.last = None
-        # Ticket 391: IDs the judge was shown and picked, for the read-only recall panel (never text).
+        self.switch_path, self.clock = f'{memory.cfg.id}/recall-judge.json', time.monotonic
+        self.failures, self.open_until, self.last = 0, 0.0, None
         self.last_choice = {'status': 'skipped', 'candidates': 0, 'picked': [], 'vector': []}
-        self._embedder = None
-        self._lock = threading.Lock()
+        self._embedder, self._lock = None, threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='recall-judge')
-        self._last_turn = 0.0
-        self._keeper = None
-        self._keeper_stop = threading.Event()
-        self._keeper_lock = threading.Lock()
-        self._warming = None
+        self._last_turn, self._keeper, self._warming = 0.0, None, None
+        self._keeper_stop, self._keeper_lock = threading.Event(), threading.Lock()
 
-    # --- the switch (Lan's): a file read every turn, so turning it off acts at once, nothing else changes ---
     def enabled(self):
-        try:
-            state = json.loads((self.memory.store.root / self.switch_path).read_text(encoding='utf-8'))
-            if isinstance(state, dict) and type(state.get('enabled')) is bool:
-                return state['enabled']
-        except (OSError, ValueError):
-            pass
-        return bool(self.settings['enabled'])
+        state = load_json_dict(self.memory.store.root / self.switch_path)
+        return state['enabled'] if state and type(state.get('enabled')) is bool else bool(self.settings['enabled'])
 
     def set_enabled(self, enabled):
         self.memory.store.replace(self.switch_path, {'enabled': bool(enabled)})
@@ -184,15 +131,13 @@ class RecallJudge:
     def close(self):
         with self._keeper_lock:
             self._keeper_stop.set()
-            keeper, warming = self._keeper, self._warming
-        for thread in (keeper, warming):
+            threads = (self._keeper, self._warming)
+        for thread in threads:
             if thread is not None and thread.is_alive():
                 thread.join(timeout=1.0)
         self._pool.shutdown(wait=False)
 
-    # --- one turn ---------------------------------------------------------------------------------------
     def make_embedder(self):
-        from veil.brain.recall.brain_retrieval import QueryEmbedder
         return QueryEmbedder(self.memory.cfg, self.memory.budget, timeout=self.settings['timeout_seconds'])
 
     def _embedding_client(self):
@@ -202,12 +147,10 @@ class RecallJudge:
             return self._embedder
 
     def _embed(self, text):
-        """Reserve and settle the actual query's embedding, never the prewarm."""
-        vector = self._embedding_client().embed(text[:QUERY_CHARS])
-        return RecallVector(vector) if vector else vector
+        vec = self._embedding_client().embed(text[:QUERY_CHARS])
+        return RecallVector(vec) if vec else vec
 
     def warm(self):
-        """Open both recall connections without sending a paid embedding."""
         def prewarm():
             try:
                 self._embedding_client().ping()
@@ -217,66 +160,46 @@ class RecallJudge:
         self._warm_model_async()
 
     def prefetch(self, query):
-        """Start embedding the query now, so it overlaps with reading the event ledger."""
         self._touch_connections()
         try:
             future = self._pool.submit(self._embed, query)
         except RuntimeError:
-            # The judge was closed between the touch and the submit: hand the caller its normal
-            # technical-failure path instead of raising out of the chat turn.
             future = Future()
             future.set_exception(JudgeFailed('closed'))
             return future
-        # On the first turn after an idle pause both sockets are cold; this warm-up runs beside the
-        # embedding so the judge call starts on a kept-alive connection instead of paying its own
-        # handshake after the embedding wait. It gets its own daemon thread: the free listing can
-        # block far longer than one embedding and must never hold a recall worker.
         self._warm_model_async()
-        # A memory write between turns makes the book index reload from brain.db; that read needs no
-        # query vector, so it runs now, while the embedding is in flight, instead of after the wait
-        # (it measured 0.31 s of the old synchronous turn).
         try:
-            index = self._index()
-            if index is not None:
+            if (index := self._index()) is not None:
                 index.refresh()
         except Exception:
-            pass  # the search below records the real failure; a cold index is not fatal
+            pass
         return future
 
-    # --- keeping the two recall sockets warm between turns ----------------------------------------
     def _touch_connections(self):
-        """A recall turn just started: keep both HTTPS pools alive while the conversation is active.
-
-        The keeper only sends the free GET /models listing, never an embedding or chat request, so it
-        books nothing and costs nothing. Both providers keep an idle socket open long past one chat
-        turn (>=120 s measured here) while httpx drops it after five seconds; this is what turns the
-        next turn's two handshakes into reused sockets."""
         with self._keeper_lock:
             if self._keeper_stop.is_set():
                 return
             self._last_turn = self.clock()
             if self._keeper is not None and self._keeper.is_alive():
                 return
-            self._keeper = threading.Thread(target=self._keep_connections, name='recall-keepalive',
-                                            daemon=True)
+            self._keeper = threading.Thread(target=self._keep_connections, name='recall-keepalive', daemon=True)
             self._keeper.start()
 
     def _keep_connections(self):
         try:
             while not self._keeper_stop.is_set():
                 if not self.active():
-                    return  # switched off or paused: stop sending provider traffic at once
+                    return
                 remaining = KEEPALIVE_WINDOW_SECONDS - (self.clock() - self._last_turn)
                 if remaining <= 0:
                     with self._keeper_lock:
                         if self.clock() - self._last_turn <= KEEPALIVE_WINDOW_SECONDS:
-                            continue  # a new turn arrived while this keeper was about to expire
+                            continue
                         self._keeper = None
                         return
                 if self._keeper_stop.wait(min(KEEPALIVE_PING_SECONDS, remaining)):
                     return
-                if (self.clock() - self._last_turn <= KEEPALIVE_WINDOW_SECONDS
-                        and self.active()):
+                if self.clock() - self._last_turn <= KEEPALIVE_WINDOW_SECONDS and self.active():
                     self._ping_connections()
         finally:
             with self._keeper_lock:
@@ -284,8 +207,7 @@ class RecallJudge:
                     self._keeper = None
 
     def _ping_connections(self):
-        ping = getattr(self._embedder, 'ping', None)
-        if callable(ping):
+        if callable(ping := getattr(self._embedder, 'ping', None)):
             try:
                 ping()
             except Exception:
@@ -293,7 +215,6 @@ class RecallJudge:
         self._warm_model()
 
     def _warm_model_async(self):
-        """Open the judge connection off the recall pool: a blocked listing must not delay a query."""
         with self._keeper_lock:
             if self._keeper_stop.is_set() or (self._warming is not None and self._warming.is_alive()):
                 return
@@ -301,8 +222,7 @@ class RecallJudge:
             self._warming.start()
 
     def _warm_model(self):
-        factory = getattr(self.model, 'provider_client', None)
-        if not callable(factory):
+        if not callable(factory := getattr(self.model, 'provider_client', None)):
             return
         try:
             provider = (request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS).provider
@@ -312,62 +232,41 @@ class RecallJudge:
             pass
 
     def _index(self):
-        """The book index this judge reads, or None when the memory layer keeps no Brain database."""
-        from veil.brain.recall import brain_retrieval
-        authority = getattr(self.memory, 'brain_authority', None)
-        if authority is None:
+        if (authority := getattr(self.memory, 'brain_authority', None)) is None:
             return None
-        settings = brain_retrieval.load_settings(
-            (getattr(getattr(self.memory, 'cfg', None), 'memory', {}) or {}).get('retrieval'))
-        return brain_retrieval.get_index(authority.db_path, settings)
+        settings = load_retrieval_settings((getattr(getattr(self.memory, 'cfg', None), 'memory', {}) or {}).get('retrieval'))
+        return get_index(authority.db_path, settings)
 
     def _vector_candidates(self, query_vector, taken):
         self._vector_note = {'skipped_dim': 0, 'skipped_model': False}
-        index = self._index()
-        if index is None:
+        if (index := self._index()) is None:
             return []
-        current_model = str((getattr(self.memory, 'cfg', None) and
-                             getattr(self.memory.cfg, 'memory', {}) or {}).get('model') or '').strip()
-        return index.vector_candidates(
-            query_vector, model=current_model, limit=self.settings['vector_candidates'],
-            excluded=taken, diagnostics=self._vector_note,
-        )
+        current_model = str((getattr(self.memory, 'cfg', None) and getattr(self.memory.cfg, 'memory', {}) or {}).get('model') or '').strip()
+        return index.vector_candidates(query_vector, model=current_model, limit=self.settings['vector_candidates'],
+                                       excluded=taken, diagnostics=self._vector_note)
 
     def _ask(self, messages):
-        """Runs in a worker: reserve, one call, settle. A late answer after the caller gave up is still settled."""
         cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS)
-        output, prompt_tokens, completion_tokens, cached_tokens = self.memory.budget.request_model(
+        output, pt, ct, cached = self.memory.budget.request_model(
             cfg, self.model, messages, role='background', accounting=COST_ACCOUNTING, category=COST_CATEGORY,
             json_output=True, thinking='prefer_disabled', request_timeout=self.settings['timeout_seconds'])
-        cached_tokens = getattr(cached_tokens, 'tokens', cached_tokens)
-        return output, {
-            'prompt_tokens': int(prompt_tokens or 0) if type(prompt_tokens) is int else 0,
-            'completion_tokens': int(completion_tokens or 0) if type(completion_tokens) is int else 0,
-            'cached_tokens': int(cached_tokens or 0) if type(cached_tokens) is int else 0,
-        }
+        cached = getattr(cached, 'tokens', cached)
+        return output, {k: (int(v or 0) if type(v) is int else 0)
+                        for k, v in (('prompt_tokens', pt), ('completion_tokens', ct), ('cached_tokens', cached))}
 
     def choose(self, query, pool, prefetched, *, wake=False, max_picks=None, candidate_limit=None,
                recent=None, excluded=(), embedding_wait_expired=False):
-        """(key, body) pairs the judge picked, best first; [] when it says none. Raises JudgeFailed on a technical failure."""
         started = self.clock()
-        # P6-S1 G-A12: the embedding request and the judge model request are separate calls with
-        # separate failure modes; one shared deadline let a slow embedding consume the model's whole
-        # budget and every failure came back as timeout:model. Each call keeps the configured timeout
-        # (the timeout parameter itself is unchanged and still waiting for the S4 experiment).
         embed_deadline = started + self.settings['timeout_seconds'] + 0.5
-        timings = {'embedding_seconds': 0.0, 'model_seconds': 0.0}
-        candidates, picked = [], []
+        timings, candidates, picked = {'embedding_seconds': 0.0, 'model_seconds': 0.0}, [], []
         self._vector_note = {}
+        eff_limit = self.settings['ombre_candidates'] if candidate_limit is None else candidate_limit
         self.last_choice = {'status': 'running', 'candidates': 0, 'picked': [], 'vector': [],
-                            'context_mode': 'wake' if wake else 'chat',
-                            'hybrid_limit': (self.settings['ombre_candidates']
-                                             if candidate_limit is None else candidate_limit),
-                            'vector_limit': self.settings['vector_candidates'],
-                            **timings}
+                            'context_mode': 'wake' if wake else 'chat', 'hybrid_limit': eff_limit,
+                            'vector_limit': self.settings['vector_candidates'], **timings}
         try:
-            pool = list(pool)[:self.settings['ombre_candidates'] if candidate_limit is None else candidate_limit]
+            pool = list(pool)[:eff_limit]
             try:
-                # Brain retrieval already waited the full interval on this same future.
                 wait = 0 if embedding_wait_expired else max(0.05, embed_deadline - self.clock())
                 query_vector = prefetched.result(timeout=wait)
                 timings['embedding_seconds'] = round(self.clock() - started, 3)
@@ -379,39 +278,29 @@ class RecallJudge:
             except Exception as exc:
                 raise JudgeFailed('embedding_error', type(exc).__name__) from exc
             try:
-                extra = self._vector_candidates(query_vector, {key for key, _ in pool}.union(excluded))
+                extra = self._vector_candidates(query_vector, {k for k, _ in pool}.union(excluded))
             except Exception as exc:
                 raise JudgeFailed('vectors_unreadable', type(exc).__name__) from exc
-            candidates = pool + extra
-            vector_keys = [key for key, _ in extra]
-            self.last_choice.update({'candidates': len(candidates),
-                                     'hybrid_candidates': len(pool),
-                                     'vector': vector_keys,
-                                     'vector_note': dict(self._vector_note)})
+            candidates, vector_keys = pool + extra, [k for k, _ in extra]
+            self.last_choice.update(candidates=len(candidates), hybrid_candidates=len(pool),
+                                    vector=vector_keys, vector_note=dict(self._vector_note))
             if not candidates:
-                self.last_choice.update({'status': 'empty', 'outcome': 'no_candidates', **timings})
+                self.last_choice.update(status='empty', outcome='no_candidates', **timings)
                 self._record('empty', started, candidates=0, picked=0, outcome='no_candidates', **timings)
                 return []
-            order = sorted(candidates, key=lambda item: hashlib.md5((query + item[0]).encode()).hexdigest())
+            order = sorted(candidates, key=lambda it: hashlib.md5((query + it[0]).encode()).hexdigest())
             letters = {label: key for label, (key, _) in zip(labels_for(len(order)), order)}
-            rows = self.memory._brain_read(lambda reader: reader.memories(letters.values()), default={})
+            rows = self.memory._brain_read(lambda r: r.memories(letters.values()), default={})
             lines = [f'{letter}) {card_text(rows.get(key))}' for letter, key in letters.items()]
             prompt = prompts.text('memory.judge.wake') if wake else identity_text(prompts.text('memory.judge.prompt'), self.cfg)
-            context_label = 'Autonomous activity context' if wake else identity_text('{user_name} just said', self.cfg)
+            ctx_label = 'Autonomous activity context' if wake else identity_text('{user_name} just said', self.cfg)
             recent_block = '' if wake else format_recent_context(recent, cfg=self.cfg)
-            user_parts = []
-            if recent_block:
-                user_parts.append('Recent conversation (context only; judge relevance to the latest message):\n'
-                                  + recent_block)
-            user_parts.append('%s: "%s"' % (context_label, query[:QUERY_CHARS]))
-            user_parts.append('Saved memories:\n' + '\n'.join(lines))
-            messages = [{'role': 'system', 'content': prompt},
-                        {'role': 'user', 'content': '\n\n'.join(user_parts)}]
-            future = self._pool.submit(self._ask, messages)
+            user_parts = ([f'Recent conversation (context only; judge relevance to the latest message):\n{recent_block}'] if recent_block else []) + [
+                f'{ctx_label}: "{query[:QUERY_CHARS]}"', 'Saved memories:\n' + '\n'.join(lines)]
+            future = self._pool.submit(self._ask, [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': '\n\n'.join(user_parts)}])
             model_started = self.clock()
-            model_deadline = model_started + self.settings['timeout_seconds'] + 0.5
             try:
-                text, usage = future.result(timeout=max(0.05, model_deadline - self.clock()))
+                text, usage = future.result(timeout=max(0.05, model_started + self.settings['timeout_seconds'] + 0.5 - self.clock()))
                 timings['model_seconds'] = round(self.clock() - model_started, 3)
             except FutureTimeout as exc:
                 timings['model_seconds'] = round(self.clock() - model_started, 3)
@@ -420,36 +309,28 @@ class RecallJudge:
                 raise JudgeFailed('request_error', type(exc).__name__) from exc
             keys = parse_choice(text, letters, max_picks=max_picks)
             bodies = dict(candidates)
-            picked = [(key, bodies[key]) for key in keys]
+            picked = [(k, bodies[k]) for k in keys]
             outcome = 'chosen' if picked else 'normal_empty'
-            self.last_choice.update({'status': 'chosen' if picked else 'empty', 'outcome': outcome,
-                                     'usage': usage, **timings,
-                                     'candidates': len(candidates), 'picked': list(keys), 'vector': vector_keys})
+            self.last_choice.update(status='chosen' if picked else 'empty', outcome=outcome, usage=usage, **timings,
+                                    candidates=len(candidates), picked=list(keys), vector=vector_keys)
         except JudgeFailed as failure:
             self._failed(failure.reason, started, len(candidates), failure.detail, **timings)
             raise
         with self._lock:
             self.failures = 0
-        self._record('ok' if picked else 'empty', started, candidates=len(candidates),
-                     picked=len(picked), outcome=outcome, usage=usage, **timings)
+        self._record('ok' if picked else 'empty', started, candidates=len(candidates), picked=len(picked), outcome=outcome, usage=usage, **timings)
         return picked
 
-    # --- bookkeeping --------------------------------------------------------------------------------------
     def _failed(self, reason, started, candidates, detail='', **timings):
-        # P6-S1 G-A12: keep the failure stage and the two timings visible, so P4/P5 can tell
-        # "normal empty recall", "embedding failed", "judge model failed" and "degraded to pool" apart.
-        self.last_choice.update({'status': 'failed', 'reason': reason, 'detail': detail,
-                                 'candidates': candidates, 'picked': [], **timings})
+        self.last_choice.update(status='failed', reason=reason, detail=detail, candidates=candidates, picked=[], **timings)
         with self._lock:
             self.failures += 1
             if self.failures >= self.settings['breaker_failures']:
                 self.open_until = self.clock() + self.settings['breaker_seconds']
-        self._record('failed', started, reason=reason, detail=detail, candidates=candidates,
-                     picked=0, **timings)
+        self._record('failed', started, reason=reason, detail=detail, candidates=candidates, picked=0, **timings)
 
     def _record(self, kind, started, **detail):
-        seconds = round(self.clock() - started, 3)
-        self.last = {'time': self.memory.budget.clock(), 'kind': kind, 'seconds': seconds, **detail}
+        self.last = {'time': self.memory.budget.clock(), 'kind': kind, 'seconds': round(self.clock() - started, 3), **detail}
         try:
             self.memory.store.append(self.memory.diagnostics, {'code': 'recall_judge', **self.last})
         except Exception:
@@ -462,5 +343,4 @@ class RecallJudge:
         except Exception:
             spent = None
         return {'enabled': self.enabled(), 'available': True, 'breaker_open': self.breaker_open(),
-                'timeout_seconds': self.settings['timeout_seconds'], 'last': dict(self.last) if self.last else None,
-                'spent_today': spent}
+                'timeout_seconds': self.settings['timeout_seconds'], 'last': dict(self.last) if self.last else None, 'spent_today': spent}

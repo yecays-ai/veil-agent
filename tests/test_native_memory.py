@@ -311,7 +311,7 @@ class NativeMemoryTests(Fixture):
         self.memory.title_for = Mock(side_effect=lambda key: '花园 ' + key)
         self.memory.content_for = Mock(side_effect=entries.get)
         response = [{'id': key, 'title': 'garden', 'body': 'snippet'} for key in entries]
-        self.memory.call = Mock(return_value=response)
+        self.memory.search = Mock(return_value=response)
         return native, entries
 
     def test_search_does_not_cut_off_later_timeline_ids(self):

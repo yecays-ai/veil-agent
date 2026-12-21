@@ -48,7 +48,7 @@ class QQOffTest(QQFixture):
                 self.endpoint.emit(1200, 302, '/quit')
                 queued = eventually(lambda: [r['message_id'] for r in self.store.read(self.intake)
                                              if r.get('source') == 'qq' and r.get('state') == 'received']
-                                    if self.hub.inbox.qsize() == 1 else None)
+                                    if not self.hub.input_coordinator.is_empty() else None)
                 self.assertEqual(len(queued), 2)
                 manager = self.chat.mcp_services
                 manager.save({'enabled': True, 'services': [{'id': 'qq', 'builtin': True, 'enabled': False}]})

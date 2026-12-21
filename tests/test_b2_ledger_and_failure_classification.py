@@ -30,7 +30,7 @@ from veil.system.runtime_monitor import RuntimeMonitor
 
 def create_brain(store, role='fake'):
     database = store.root / role / 'brain.db'
-    from veil.brain.storage.brain_authority_init import initialize
+    from veil.brain.storage.brain_authority import initialize
 
     initialize(database)
     return database

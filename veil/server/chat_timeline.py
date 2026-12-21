@@ -118,13 +118,12 @@ def queue_request_reply(hub):
     with hub.cond:
         if hub.stopping or hub.stopped:
             return False
-        with hub.inbox.mutex:
-            if any(isinstance(i, ChatAction) and i.action == 'request_reply' for i in hub.inbox.queue):
-                return True
+        if hub.input_coordinator.has_action('request_reply'):
+            return True
         queued = {'last_reply': latest_reply_message_id(hub.chat)} if hub.busy and not hub.autonomy_busy and hub.chat else {}
-        hub.inbox.put(ChatAction('request_reply', queued))
+        hub.input_coordinator.enqueue(ChatAction('request_reply', queued))
         if hub.autonomy_busy:
-            hub.autonomy_interrupted.set()
+            hub.request_background_interrupt()
         hub.busy = True
         return True
 
@@ -170,7 +169,7 @@ def _offer_reaction_reply(hub, payload):
                 and 0 <= timeline_time(payload['time']) - timeline_time(last['time']) <= REACTION_REPLY_WINDOW_SECONDS):
             from veil.core.facts import wrap_untrusted_tool_data
             notice = wrap_untrusted_tool_data('chat_reaction', 'Chat reaction:', f"{payload['text']} [chat:{last['message_id']}]")
-            hub.inbox.put(ChatAction('system_notice', (notice, (), (last['message_id'], payload['time'], payload['emoji']))))
+            hub.input_coordinator.enqueue(ChatAction('system_notice', (notice, (), (last['message_id'], payload['time'], payload['emoji']))))
             hub.busy = True
 
 
@@ -273,7 +272,7 @@ def message_action(hub, action, message_id=None, *, message_ids=None, content=No
         if action == 'regenerate':
             user, removed = chat_delivery.prepare_regeneration(hub.chat, message_id)
             with hub.cond:
-                hub.inbox.put(ChatAction('regenerate', {'user': user, 'remove_ids': removed}))
+                hub.input_coordinator.enqueue(ChatAction('regenerate', {'user': user, 'remove_ids': removed}))
                 queued = True
             return '已开始重新生成。'
         if action == 'delete':

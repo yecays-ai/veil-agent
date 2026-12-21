@@ -430,7 +430,7 @@ def post_maintenance_action(hub, path, body):
 def approval_decided(hub, item, action):
     _push_receipt(hub, hub.chat.pending_approvals.timeline_row(item, decision=True))
     if not scoped_budget_receipt(item):
-        hub.inbox.put(action('system_notice', item))
+        hub.input_coordinator.enqueue(action('system_notice', item))
 
 
 def stop_turn(hub):
@@ -442,7 +442,7 @@ def stop_turn(hub):
         stopped_job = False
         active = hub.busy or hub.autonomy_busy
         if hub.autonomy_busy:
-            hub.autonomy_interrupted.set()
+            hub.request_background_interrupt()
         elif active:
             hub.chat.user_stop.set()
         hub.cond.notify_all()

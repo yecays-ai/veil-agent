@@ -298,12 +298,12 @@ def truncate_utf8_middle(text, max_bytes, total_bytes=None):
 
 def format_command_result(result, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES):
     """Render HostCommandResult into `(text, state)` within the tool result byte budget."""
+    status = result.status
     if result.error:
-        return f'cwd: {result.cwd}\nerror: {result.error}', '出错'
+        return f'cwd: {result.cwd}\nerror: {result.error}', '结果未知' if status == 'unknown' else '出错'
     if result.stopped and not result.started:
         return f'cwd: {result.cwd}\nstatus: stopped before launch (command not started)', '被拒绝'
-    status = result.status
-    state = '失败' if status == 'unknown' else '成功' if status == 'done' else '出错'
+    state = '结果未知' if status == 'unknown' else '成功' if status == 'done' else '出错'
     if status == 'unknown':
         trigger = 'timed_out' if result.timed_out else 'stop requested' if result.stopped else 'shell exited'
         head = f'cwd: {result.cwd}\nstatus: unknown ({trigger}; process tree exit not verified)'

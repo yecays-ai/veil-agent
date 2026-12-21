@@ -745,7 +745,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 hub.chat, hub.busy = chat, False
 
                 self.assertEqual(message_action(hub, 'regenerate', original['message_id']), '已开始重新生成。')
-                inputs = iter((hub.inbox.get_nowait(), '/quit'))
+                inputs = iter((hub.input_coordinator.get_nowait(), '/quit'))
                 output = []
                 run_chat(chat, lambda _: next(inputs), output.append, drop=lambda: False, start_notes=False)
 

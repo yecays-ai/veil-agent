@@ -135,6 +135,7 @@ class _ToolExecution:
     summary: str
     activity_detail: str = None
     failure_detail: str = None
+    outcome_unknown: bool = False
 
 
 class LifeNotice(str):

@@ -12,7 +12,8 @@ from unittest.mock import Mock, patch
 from tests.timeline_support import without_time
 from veil.autonomy.autonomy import AutonomyController
 from veil.core.veil_agent import ActivityState, Budget, Character, Chat, Store
-from veil.server.web_agent import AUTONOMY_WAKE, GLANCE_WAKE, Hub
+from veil.core.agent_types import AUTONOMY_WAKE, GLANCE_WAKE
+from veil.server.web_agent import Hub
 
 
 class VoiceAndWakeTests(unittest.TestCase):
@@ -67,7 +68,7 @@ class VoiceAndWakeTests(unittest.TestCase):
                     hub.set_composing(False, 'window')
                     raise queue.Empty
 
-                with patch.object(hub.inbox, 'get', side_effect=finish_typing):
+                with patch.object(hub.input_coordinator, 'get', side_effect=finish_typing):
                     self.assertIs(hub._input_fn(), expected)
                 expected_claim = glance.claim_due if expected is GLANCE_WAKE else autonomy.claim_due
                 expected_claim.assert_called_once()
@@ -89,7 +90,7 @@ class VoiceAndWakeTests(unittest.TestCase):
             hub.set_composing(False, 'win-1')
             raise queue.Empty
 
-        with patch.object(hub.inbox, 'get', side_effect=close_composer):
+        with patch.object(hub.input_coordinator, 'get', side_effect=close_composer):
             self.assertIs(hub._input_fn(), AUTONOMY_WAKE)
         self.assertFalse(hub.is_user_composing())
         self.assertEqual(controller.claimed_wake_reason, 'Test reminder.')
