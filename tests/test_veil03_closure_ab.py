@@ -567,8 +567,8 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
             # Updating composing state on another thread must NOT block on the slow disk write.
             done = threading.Event()
             def update_composing():
-                hub.set_composing(True, client_id='win-1', seq=1)
-                hub.set_composing(False, client_id='win-1', seq=2)
+                hub.input_coordinator.set_composing(True, client_id='win-1', seq=1)
+                hub.input_coordinator.set_composing(False, client_id='win-1', seq=2)
                 done.set()
             updater = threading.Thread(target=update_composing, daemon=True)
             updater.start()

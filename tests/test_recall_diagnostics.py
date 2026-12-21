@@ -116,7 +116,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
 
         chat = Chat(cfg, store, Budget(store), model, memory=memory, output=output)
         hub.chat = chat
-        chat.claim_steer, chat.steer_pending = hub.claim_steer, hub.steer_pending
+        chat.claim_steer, chat.steer_pending = hub.claim_steer, hub.input_coordinator.steer_pending
         self.assertEqual(hub.submit('original question', 'first'), 'accepted')
         initial = hub._chat_batch(hub.input_coordinator.get_nowait())
 

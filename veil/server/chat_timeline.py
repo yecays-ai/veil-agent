@@ -237,7 +237,7 @@ def message_action(hub, action, message_id=None, *, message_ids=None, content=No
     with hub.cond:
         if hub.stopping or hub.stopped:
             return 'Agent 服务已退出。'
-        if hub.busy or hub.submission_pending or hub.autonomy_busy:
+        if hub.busy or hub.input_coordinator.submission_pending or hub.autonomy_busy:
             return identity_text('{character_name} 正在处理消息，请稍后再试。', getattr(hub.chat, 'cfg', None))
         hub.busy = True
     queued = False

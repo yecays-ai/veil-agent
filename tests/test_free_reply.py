@@ -535,18 +535,18 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         import time
         hub = self.hub()
         hub.input_coordinator.enqueue(ChatInput('wait', None, None, 'id-1', persisted=False))
-        hub.set_composing(True)
+        hub.input_coordinator.set_composing(True)
 
         def keep_typing_then_send():
             for _ in range(5):
                 time.sleep(0.1)
-                hub.set_composing(True)
+                hub.input_coordinator.set_composing(True)
             hub.input_coordinator.enqueue(ChatInput('listen to me', None, None, 'id-2', persisted=False))
-            hub.set_composing(False)
+            hub.input_coordinator.set_composing(False)
 
         worker = threading.Thread(target=keep_typing_then_send)
         worker.start()
-        batch = hub._input_fn()
+        batch = hub.input_fn()
         worker.join()
         self.assertEqual([row['content'] for row in batch.user_events], ['wait', 'listen to me'])
 
@@ -556,16 +556,16 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         import time
         hub = self.hub()
         hub.input_coordinator.enqueue(ChatInput('first', None, None, 'id-1', persisted=False))
-        hub.set_composing(True)
+        hub.input_coordinator.set_composing(True)
 
         def finish_the_expression():
             time.sleep(0.3)
             hub.input_coordinator.enqueue(ChatInput('[表情包：fictional/pack]', None, None, 'id-2', persisted=False))
-            hub.set_composing(False)
+            hub.input_coordinator.set_composing(False)
 
         worker = threading.Thread(target=finish_the_expression)
         worker.start()
-        batch = hub._input_fn()
+        batch = hub.input_fn()
         worker.join()
         self.assertEqual([row['content'] for row in batch.user_events],
                          ['first', '[表情包：fictional/pack]'])
@@ -577,26 +577,26 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         hub = self.hub()
         hub.input_coordinator.enqueue(ChatInput('first', None, None, 'id-1', persisted=False))
         with hub.cond:
-            hub.transcribing_voice = True
+            hub.input_coordinator.set_transcribing(True)
 
         def finish_transcription():
             time.sleep(0.25)
             with hub.cond:
                 hub.input_coordinator.enqueue(ChatInput('after voice', None, None, 'id-2', persisted=False))
-                hub.transcribing_voice = False
+                hub.input_coordinator.set_transcribing(False)
                 hub.cond.notify_all()
 
         worker = threading.Thread(target=finish_transcription)
         worker.start()
-        batch = hub._input_fn()
+        batch = hub.input_fn()
         worker.join()
         self.assertEqual([row['content'] for row in batch.user_events], ['first', 'after voice'])
 
         hub2 = self.hub()
         hub2.input_coordinator.enqueue(ChatInput('stuck', None, None, 'id-3', persisted=False))
-        hub2.set_composing(True)
-        with patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.15):
-            hub2._input_fn()
+        hub2.input_coordinator.set_composing(True)
+        with patch('veil.server.input_coordinator.TYPING_MAX_WAIT_SECONDS', 0.15):
+            hub2.input_fn()
         self.assertFalse(hub2.is_user_composing())
 
     def test_manual_reply_still_waits_and_inflight_result_waits_again(self):
@@ -615,25 +615,25 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         self.addCleanup(chat.mcp_services.close)
         hub.chat = chat
         chat.wait_for_composer = lambda: hub._wait_for_complete_expression(interruptible=True)
-        hub.set_composing(True, 'phone')
+        hub.input_coordinator.set_composing(True, 'phone')
         with ThreadPoolExecutor(max_workers=1) as pool:
             turn = pool.submit(chat.send, 'Please reply', force_reply=True, persist_user=False)
             try:
                 self.assertFalse(started.wait(0.15))
-                hub.set_composing(False, 'phone')
+                hub.input_coordinator.set_composing(False, 'phone')
                 self.assertTrue(started.wait(4))
-                hub.set_composing(True, 'stickers')
+                hub.input_coordinator.set_composing(True, 'stickers')
                 finish.set()
                 self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read(chat.path)))
                 with self.assertRaises(TimeoutError):
                     turn.result(timeout=0.18)
                 self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read(chat.path)))
-                hub.set_composing(False, 'stickers')
+                hub.input_coordinator.set_composing(False, 'stickers')
                 self.assertEqual(turn.result(timeout=4), 'Now I can answer.')
             finally:
                 finish.set()
-                hub.set_composing(False, 'phone')
-                hub.set_composing(False, 'stickers')
+                hub.input_coordinator.set_composing(False, 'phone')
+                hub.input_coordinator.set_composing(False, 'stickers')
 
     def test_composing_heartbeat_survives_max_wait_and_detached_window_cannot_clear_main(self):
         import threading
@@ -641,25 +641,25 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         from unittest.mock import patch
 
         hub = self.hub()
-        hub.set_composing(True, client_id='main-win')
-        hub.set_composing(False, client_id='detached-activity')
+        hub.input_coordinator.set_composing(True, client_id='main-win')
+        hub.input_coordinator.set_composing(False, client_id='detached-activity')
         self.assertTrue(hub.is_user_composing())
 
         hub.input_coordinator.enqueue(ChatInput('first', None, None, 'id-1', persisted=False))
 
         def keep_recording():
             time.sleep(0.06)
-            hub.set_composing(True, client_id='main-win')
+            hub.input_coordinator.set_composing(True, client_id='main-win')
             time.sleep(0.06)
-            hub.set_composing(True, client_id='main-win')
+            hub.input_coordinator.set_composing(True, client_id='main-win')
             time.sleep(0.06)
             hub.input_coordinator.enqueue(ChatInput('voice-note', None, None, 'id-2', persisted=False))
-            hub.set_composing(False, client_id='main-win')
+            hub.input_coordinator.set_composing(False, client_id='main-win')
 
         worker = threading.Thread(target=keep_recording)
-        with patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.12):
+        with patch('veil.server.input_coordinator.TYPING_MAX_WAIT_SECONDS', 0.12):
             worker.start()
-            batch = hub._input_fn()
+            batch = hub.input_fn()
         worker.join()
         self.assertEqual([row['content'] for row in batch.user_events], ['first', 'voice-note'])
         self.assertFalse(hub.is_user_composing())
@@ -669,40 +669,40 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         for first in (False, True):
             with self.subTest(newer_state=first):
                 client = f'window-{first}'
-                hub.set_composing(first, client_id=client, seq=20)
-                hub.set_composing(not first, client_id=client, seq=19)
+                hub.input_coordinator.set_composing(first, client_id=client, seq=20)
+                hub.input_coordinator.set_composing(not first, client_id=client, seq=19)
                 self.assertEqual(hub.is_user_composing(), first)
-                hub.set_composing(False, client_id=client, seq=21)
+                hub.input_coordinator.set_composing(False, client_id=client, seq=21)
 
     def test_composing_order_survives_expiry_and_unsequenced_cancel(self):
         hub = self.hub()
         with patch('veil.server.web_agent.time.monotonic', return_value=100):
-            hub.set_composing(True, client_id='desk', seq=2)
-            hub.set_composing(False, client_id='desk')  # The desktop draft-cancel path has no seq.
-            hub.set_composing(True, client_id='desk', seq=1)
+            hub.input_coordinator.set_composing(True, client_id='desk', seq=2)
+            hub.input_coordinator.set_composing(False, client_id='desk')  # The desktop draft-cancel path has no seq.
+            hub.input_coordinator.set_composing(True, client_id='desk', seq=1)
             self.assertFalse(hub.is_user_composing())
-            hub.set_composing(True, client_id='phone', seq=3)
+            hub.input_coordinator.set_composing(True, client_id='phone', seq=3)
         with patch('veil.server.web_agent.time.monotonic', return_value=200):
             self.assertFalse(hub.is_user_composing())
-            hub.set_composing(True, client_id='phone', seq=2)
+            hub.input_coordinator.set_composing(True, client_id='phone', seq=2)
             self.assertFalse(hub.is_user_composing())
-            hub.set_composing(True, client_id='phone', seq=4)
+            hub.input_coordinator.set_composing(True, client_id='phone', seq=4)
             self.assertTrue(hub.is_user_composing())
 
     def test_live_composer_is_not_cleared_while_waiting(self):
         from concurrent.futures import ThreadPoolExecutor
 
         hub = self.hub()
-        hub.set_composing(True, 'phone')
+        hub.input_coordinator.set_composing(True, 'phone')
         hub.input_coordinator.enqueue(ChatInput('before choosing', None, None, 'id-1', persisted=False))
         with ThreadPoolExecutor(max_workers=1) as pool:
-            waiting = pool.submit(hub._input_fn)
+            waiting = pool.submit(hub.input_fn)
             try:
                 with self.assertRaises(TimeoutError):
                     waiting.result(timeout=0.16)
                 self.assertTrue(hub.is_user_composing())
                 hub.input_coordinator.enqueue(ChatInput('[表情包：fictional/pack]', None, None, 'id-2', persisted=False))
             finally:
-                hub.set_composing(False, 'phone')
+                hub.input_coordinator.set_composing(False, 'phone')
             batch = waiting.result(timeout=2)
         self.assertEqual(len(batch.user_events), 2)

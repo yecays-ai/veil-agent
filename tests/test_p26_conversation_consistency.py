@@ -28,7 +28,7 @@ class ConversationConsistencyTests(unittest.TestCase):
                   media_root=self.store.root / 'test/media')
         hub.chat = chat
         chat.claim_steer = hub.claim_steer
-        chat.steer_pending = hub.steer_pending
+        chat.steer_pending = hub.input_coordinator.steer_pending
         self.addCleanup(patch.stopall)
         patch.object(hub, '_wait_for_complete_expression').start()
         return chat, hub, shown
@@ -139,10 +139,10 @@ class ConversationConsistencyTests(unittest.TestCase):
                     def signal(value):
                         active[0] = value
                         if state == 'composing':
-                            hub.set_composing(value)
+                            hub.input_coordinator.set_composing(value)
                         else:
                             with hub.cond:
-                                hub.transcribing_voice = value
+                                hub.input_coordinator.set_transcribing(value)
                                 hub.cond.notify_all()
 
                     def model(messages, **kwargs):

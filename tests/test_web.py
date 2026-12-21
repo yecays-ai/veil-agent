@@ -173,10 +173,10 @@ output_cny_per_million = "8"
         self.assertEqual(react('old-voice', '❤️')[0], 200)
         self.assertTrue(self.hub.input_coordinator.is_empty())
         seed('while-typing', now)
-        self.hub.set_composing(True)
+        self.hub.input_coordinator.set_composing(True)
         self.assertEqual(react('while-typing', '❤️')[0], 200)
         self.assertTrue(self.hub.input_coordinator.is_empty())
-        self.hub.set_composing(False)
+        self.hub.input_coordinator.set_composing(False)
 
         seed('latest-voice', now)
         self.assertEqual(react('latest-voice', '❤️')[0], 200)
@@ -1539,7 +1539,7 @@ output_cny_per_million = "8"
                 worker.join(5)
         self.assertFalse(worker.is_alive())
         self.assertEqual(results, ['accepted'])
-        self.assertFalse(hub.submission_pending)
+        self.assertFalse(hub.input_coordinator.submission_pending)
         self.assertEqual(hub.submit('photo', 'slow', media['id']), 'duplicate')
         self.assertEqual(hub.input_coordinator.get_nowait().message_id, 'slow')
         self.assertTrue(hub.input_coordinator.is_empty())
@@ -1550,7 +1550,7 @@ output_cny_per_million = "8"
         media = hub.media.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional')
         with patch.object(hub.media, 'commit_media', side_effect=OSError('fictional')):
             self.assertEqual(hub.submit('photo', 'retry', media['id']), 'media_storage')
-        self.assertFalse(hub.submission_pending)
+        self.assertFalse(hub.input_coordinator.submission_pending)
         self.assertFalse(hub.busy)
         self.assertNotIn('retry', hub.submissions)
         self.assertEqual(hub.submit('photo', 'retry', media['id']), 'accepted')
@@ -1777,7 +1777,7 @@ output_cny_per_million = "8"
             self.model.assert_called_once()
         finally:
             returned.set()
-            self.hub.set_composing(False, 'phone')
+            self.hub.input_coordinator.set_composing(False, 'phone')
             worker.join(5)
 
     def test_stop_after_model_finishes_closes_processing_record_without_publishing_reply(self):
@@ -2110,13 +2110,13 @@ output_cny_per_million = "8"
         path = chat.life_records.path
         intact = path.read_bytes()
         path.write_text('{', encoding='utf-8')
-        action = self.hub._input_fn()
+        action = self.hub.input_fn()
         self.assertEqual(action.action, 'scheduled_notice')
         self.hub.output(action.payload)
         self.assertIn('日历提醒读取失败', self.hub.events[-1]['text'])
         path.write_bytes(intact)
         self.hub.next_calendar_poll = 0
-        action = self.hub._input_fn()
+        action = self.hub.input_fn()
         self.assertEqual(action.action, 'calendar_reminder_due')
         self.assertEqual(action.payload['id'], event['id'])
 
@@ -2342,8 +2342,9 @@ output_cny_per_million = "8"
                 self.assertEqual(send.call_args.args[2], '给你发了一条新消息')
 
             from veil.server.settings_notices import publish_approval_request
-            with patch('veil.windows.screen_pop.screen_state', return_value=(True, False, None)):
+            with patch('veil.windows.screen_pop.screen_state', return_value=(True, False, None)) as probe:
                 for seen in (False, True):
+                    probe.return_value = True, seen, None
                     completed.clear()
                     poll(port, current, 'chat', binding)
                     self.call('/api/screen-pop/next')
@@ -2353,9 +2354,24 @@ output_cny_per_million = "8"
                     worker.start()
                     self.assertTrue(self.wait(lambda: self.call('/api/screen-pop/next')[1]['commands']))
                     pending = self.call('/api/screen-pop/next')[1]['commands'][0]
-                    self.assertEqual(self.call('/api/screen-pop/claim', pending)[0], 200)
-                    event = dict(pending, event='shown', total=1, style='popup')
+                    status, claim = self.call('/api/screen-pop/claim', pending)
+                    self.assertEqual(status, 200)
+                    style = 'danmaku' if seen else 'popup'
+                    self.assertEqual(claim['command']['style'], style)
+                    event = dict(pending, event='shown', total=1, style=style)
+                    with patch('veil.server.web_agent.append_tool_receipt', side_effect=OSError):
+                        self.assertEqual(self.call('/api/screen-pop/event', event)[0], 500)
+                        self.assertFalse(results, 'failed receipt must not acknowledge display')
                     self.assertEqual(self.call('/api/screen-pop/event', event)[0], 200)
+                    self.assertEqual(self.call('/api/screen-pop/event', event)[0], 200)
+                    finish, invalid = ('finished', 'dismissed') if seen else ('dismissed', 'finished')
+                    completion = dict(pending, event=finish, item=1)
+                    self.assertEqual(self.call('/api/screen-pop/event', dict(completion, event=invalid))[0], 409)
+                    self.assertEqual(self.call('/api/screen-pop/event', completion)[0], 200)
+                    self.assertEqual(self.call('/api/screen-pop/event', completion)[0], 200)
+                    rows = self.store.read(f'{self.cfg.id}/tools.jsonl')
+                    self.assertEqual(sum(row.get('call_id') == pending['id'] for row in rows), 1)
+                    self.assertEqual([row['screen_pop_event'] for row in rows[-2:]], ['shown', finish])
                     worker.join(3)
                     self.assertEqual(results[0]['state'], 'shown')
                     current = self.hub.last_event_id
@@ -2395,11 +2411,14 @@ output_cny_per_million = "8"
             with (patch('veil.windows.screen_pop.os.name', 'nt'),
                   patch.object(WindowsDesktopBackend, '_check_default_desktop', side_effect=error)):
                 self.assertEqual(screen_state(), (False, False, reason))
-                self.hub.screen_pop_requests = {'pending': {
-                    'created': time.monotonic(), 'shown': False, 'cancelled': False, 'failure': None,
+                self.hub.screen_pop.requests = {'pending': {
+                    'created': time.monotonic(), 'total': None, 'failure': None,
                 }}
-                self.assertEqual(self.hub.next_screen_pop(), [])
-                self.assertEqual(self.hub.screen_pop_requests['pending']['failure'], reason)
+                self.assertEqual(self.hub.screen_pop.pending(), [])
+                self.assertEqual(self.hub.screen_pop.requests['pending']['failure'], reason)
+                self.hub.screen_pop.requests['pending']['created'] -= 61
+                self.assertEqual(self.hub.screen_pop.pending(), [])
+                self.assertFalse(self.hub.screen_pop.requests)
 
     def test_locked_desktop_screen_pop_can_send_phone_without_claiming_windows_display(self):
         from tests.test_phone_push import subscription
@@ -2418,7 +2437,7 @@ output_cny_per_million = "8"
                 self.assertEqual(state, '成功')
                 self.assertIn('Nothing was displayed on Windows', result)
             self.assertEqual([c.args[1] for c in send.call_args_list], ['popup', 'danmaku'])
-            self.assertFalse(self.hub.screen_pop_requests)
+            self.assertFalse(self.hub.screen_pop.requests)
             self.assertEqual(len([e for e in self.hub.events if 'A private fixture' in e.get('text', '')]), 2)
 
     def _phone_gateway(self, folder, token):

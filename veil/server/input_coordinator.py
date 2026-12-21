@@ -75,23 +75,15 @@ class InputCoordinator:
             self.cond.notify_all()
 
     def get_nowait(self):
-        with self.cond:
-            if not self._queue:
-                raise queue.Empty
-            return self._queue.popleft()
+        item = self.take()
+        if item is None:
+            raise queue.Empty
+        return item
 
-    def get(self, timeout=None):
-        deadline = None if timeout is None else time.monotonic() + timeout
+    def take(self, timeout=0):
         with self.cond:
-            while not self._queue:
-                if deadline is not None:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise queue.Empty
-                else:
-                    remaining = None
-                self.cond.wait(remaining)
-            return self._queue.popleft()
+            if self.cond.wait_for(lambda: self._queue, timeout):
+                return self._queue.popleft()
 
     def set_transcribing(self, active):
         with self.cond:

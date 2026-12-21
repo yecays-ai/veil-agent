@@ -994,14 +994,14 @@ class G202ModelRoutingTests(unittest.TestCase):
         due = restarted.paused_tasks.claim_due_paused_task(restarted)
         self.assertIsNotNone(due)
         normal_output, normal_approval = restarted.output, restarted.approval
-        reopened_hub.set_composing(True)
+        reopened_hub.input_coordinator.set_composing(True)
         resume_claimed(restarted, due, reopened_hub.output, runner=reopened)
         self.assertFalse(reopened_hub.autonomy_busy)
         reopened_hub._flush_autonomy_messages()
         self.assertFalse(any(row.get('content') == 'A real resumed bubble.'
                              for row in store.read('test/chat.jsonl')))
         self.assertFalse(any(event.get('text') == 'A real resumed bubble.' for event in reopened_hub.events))
-        reopened_hub.set_composing(False)
+        reopened_hub.input_coordinator.set_composing(False)
         reopened_hub._flush_autonomy_messages()
         reopened_hub._flush_autonomy_messages()
         task = restarted.paused_tasks.paused_task()

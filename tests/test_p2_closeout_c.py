@@ -1,5 +1,4 @@
 """Product entry points for spoken messages and wake scheduling while composing."""
-import queue
 import tempfile
 import unittest
 from dataclasses import replace
@@ -60,16 +59,17 @@ class VoiceAndWakeTests(unittest.TestCase):
                 autonomy = SimpleNamespace(due=lambda *, allow_periodic=True: allow_periodic,
                                            claim_due=Mock(return_value=True))
                 hub.glance, hub.autonomy = (glance if expected is GLANCE_WAKE else None), autonomy
-                hub.set_composing(True, 'window')
+                hub.input_coordinator.set_composing(True, 'window')
 
-                def finish_typing(**_):
+                def finish_typing(timeout=0):
+                    if not timeout:
+                        return None
                     glance.claim_due.assert_not_called()
                     autonomy.claim_due.assert_not_called()
-                    hub.set_composing(False, 'window')
-                    raise queue.Empty
+                    hub.input_coordinator.set_composing(False, 'window')
 
-                with patch.object(hub.input_coordinator, 'get', side_effect=finish_typing):
-                    self.assertIs(hub._input_fn(), expected)
+                with patch.object(hub.input_coordinator, 'take', side_effect=finish_typing):
+                    self.assertIs(hub.input_fn(), expected)
                 expected_claim = glance.claim_due if expected is GLANCE_WAKE else autonomy.claim_due
                 expected_claim.assert_called_once()
 
@@ -84,14 +84,15 @@ class VoiceAndWakeTests(unittest.TestCase):
             'at': (datetime.now().astimezone() - timedelta(minutes=1)).isoformat(),
             'reason': 'Test reminder.', 'state': 'pending',
         }])
-        hub.set_composing(True, 'win-1')
-        def close_composer(*_a, **_kw):
+        hub.input_coordinator.set_composing(True, 'win-1')
+        def close_composer(timeout=0):
+            if not timeout:
+                return None
             self.assertEqual(controller._read_alarms()[-1]['state'], 'pending')
-            hub.set_composing(False, 'win-1')
-            raise queue.Empty
+            hub.input_coordinator.set_composing(False, 'win-1')
 
-        with patch.object(hub.input_coordinator, 'get', side_effect=close_composer):
-            self.assertIs(hub._input_fn(), AUTONOMY_WAKE)
+        with patch.object(hub.input_coordinator, 'take', side_effect=close_composer):
+            self.assertIs(hub.input_fn(), AUTONOMY_WAKE)
         self.assertFalse(hub.is_user_composing())
         self.assertEqual(controller.claimed_wake_reason, 'Test reminder.')
         self.assertEqual(controller._read_alarms()[-1]['state'], 'consumed')

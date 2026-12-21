@@ -80,7 +80,7 @@ class NoticeFixture(unittest.TestCase):
         return item
 
     def wake_once(self, output=None):
-        action = self.hub._input_fn()
+        action = self.hub.input_fn()
         self.assertEqual(action.action, 'system_notice')
         user_notices.deliver(self.chat, action.payload, output if output is not None else Mock())
 

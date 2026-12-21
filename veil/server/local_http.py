@@ -625,7 +625,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         if query:
             return http_response(400, {'error': 'query'})
         else:
-            return http_response(200, {'commands': self.hub.next_screen_pop()})
+            return http_response(200, {'commands': self.hub.screen_pop.pending()})
 
     def _get_desktop_icon_snapshots(self, _query):
         mgr = _get_desktop_icons_manager(self.hub)
@@ -726,7 +726,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         if url.path == '/api/screen-pop/claim':
             if set(body) != {'id'} or not isinstance(body.get('id'), str):
                 return http_response(400, {'error': 'invalid screen-pop id'})
-            command = self.hub.claim_screen_pop(body['id'])
+            command = self.hub.screen_pop.claim(body['id'])
             if command is None:
                 return http_response(409, {'error': 'screen-pop is no longer pending'})
             else:
