@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-14T15:34:43+00:00",
+  "generated_at": "2026-12-21T07:12:49+00:00",
   "repository": "yecays-ai/veil-agent",
   "window_weeks": 12,
   "history_status": "partial",
@@ -35,84 +35,94 @@
       "week": "2026-W51",
       "modes": {
         "并行": {
-          "samples": 2,
-          "wait_median_seconds": 704.0,
-          "usage_median_seconds": 1693.5
+          "samples": 4,
+          "wait_median_seconds": 656.5,
+          "usage_median_seconds": 1623.5
+        }
+      }
+    },
+    {
+      "week": "2026-W52",
+      "modes": {
+        "并行": {
+          "samples": 4,
+          "wait_median_seconds": 611.5,
+          "usage_median_seconds": 1519.5
         }
       }
     }
   ],
-  "samples": 8,
+  "samples": 14,
   "missed_job_reads": 0,
-  "sampled_runs": 30,
+  "sampled_runs": 32,
   "activity": {
     "latest_tests": {
       "name": "Tests",
       "event": "schedule",
       "status": "completed",
       "conclusion": "success",
-      "created_at": "2026-12-13T23:44:47Z",
-      "url": "https://github.com/yecays-ai/veil-agent/actions/runs/49180578264",
-      "duration_seconds": 1644.0
+      "created_at": "2026-12-20T14:30:30Z",
+      "url": "https://github.com/yecays-ai/veil-agent/actions/runs/50637728313",
+      "duration_seconds": 1421.0
     },
     "open_prs": [
       {
-        "number": 621,
-        "title": "恢复手机左滑看消息时间的跟手动效",
+        "number": 678,
+        "title": "Restore everyday tools in regular Peter chat",
         "draft": false,
-        "created_at": "2026-12-13T22:57:30Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/621",
-        "branch": "fix/mobile-time-swipe"
+        "created_at": "2026-12-21T07:09:56Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/678",
+        "branch": "fix/restore-chat-tools"
       }
     ],
     "recent_merged": [
       {
-        "number": 624,
-        "title": "防止立刻回复在换站后补发两遍",
-        "merged_at": "2026-12-14T12:21:29Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/624"
+        "number": 676,
+        "title": "工单 02：收拢工具权限、执行回执和模型费用边界",
+        "merged_at": "2026-12-21T04:30:10Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/676"
       },
       {
-        "number": 622,
-        "title": "Windows 桌面整理：按批准清单搬运，支持断点撤回",
-        "merged_at": "2026-12-14T00:04:37Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/622"
+        "number": 677,
+        "title": "换模型自动使用对应参数，修复后台推理协议",
+        "merged_at": "2026-12-21T04:17:34Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/677"
       },
       {
-        "number": 620,
-        "title": "主动回查旧事时顺手看到关联记忆",
-        "merged_at": "2026-12-13T22:58:10Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/620"
+        "number": 675,
+        "title": "修复中转自主活动覆盖推理强度",
+        "merged_at": "2026-12-21T02:29:02Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/675"
       },
       {
-        "number": 619,
-        "title": "让 Peter 接上滚出窗口的聊天",
-        "merged_at": "2026-12-13T21:27:47Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/619"
+        "number": 674,
+        "title": "工单 01：收敛消息状态与交付，保留后台接话",
+        "merged_at": "2026-12-21T00:47:11Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/674"
       },
       {
-        "number": 618,
-        "title": "Dream 用阶段原话找回旧事",
-        "merged_at": "2026-12-13T19:40:11Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/618"
+        "number": 673,
+        "title": "refactor(s2): 收敛工具、Windows 宿主执行、子 Agent 与 MCP 接入",
+        "merged_at": "2026-12-20T21:47:56Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/673"
       },
       {
-        "number": 617,
-        "title": "精简记忆召回与 Dream，接通原话回查",
-        "merged_at": "2026-12-13T17:27:10Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/617"
+        "number": 670,
+        "title": "替换 HTTP 服务层、Brain 读写与聊天投递、模型结算旧链路",
+        "merged_at": "2026-12-20T19:05:31Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/670"
       },
       {
-        "number": 616,
-        "title": "双向互动感知：语音转写、收藏和表情接话",
-        "merged_at": "2026-12-13T16:39:20Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/616"
+        "number": 668,
+        "title": "统一收尾：诊断、收藏、发图顺序与 QQ 回执",
+        "merged_at": "2026-12-20T06:38:20Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/668"
       },
       {
-        "number": 615,
-        "title": "心笺：让 Peter 带着自己的心情接住下一句",
-        "merged_at": "2026-12-13T14:40:18Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/615"
+        "number": 665,
+        "title": "S1 收拢聊天、模型路由、请求上下文和工具续接",
+        "merged_at": "2026-12-20T05:33:36Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/665"
       }
     ],
     "errors": []
