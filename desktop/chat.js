@@ -14,40 +14,10 @@ let activityFilter='all',toolActivity=[],autonomyActivity=[],glanceActivity=[],d
 const activityRowNodes=new Map();
 const pageQuery=new URLSearchParams(location.search),detachedView=pageQuery.get('detached')==='1'?pageQuery.get('view'):null;
 const canLoadChatMedia=!detachedView||detachedView==='chat';
-const canSyncComposing=canLoadChatMedia;
-const newMessageId=()=>crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''),composingClientId=newMessageId();
+const newMessageId=()=>crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
 let selectedImages=[];
 const MAX_IMAGES=6;
-let imageUploading=false,choosingImage=false,pickerOpen=false,composerPanel=null,composerFollowingBottom=true;
-let draftActive=false,imeActive=false,pendingStickerSends=0;
-let composingState=null,composingHeartbeat=null,lastComposingAt=0,composingSeq=0;
-const COMPOSING_HEARTBEAT_MS=25000;
-function syncComposing(){
-  if(!canSyncComposing)return;
-  const keyboard=window.veilMobile?.isEditingDraft?.()??(draftActive||imeActive);
-  reportComposing((!document.hidden&&(keyboard||composerPanel!==null))||selectedImages.length>0
-    ||pendingStickerSends>0||imageUploading||choosingImage||pickerOpen||!!voiceRecorder||voicePermissionPending||voiceSending);
-}
-function reportComposing(value){
-  // Best-effort presence signal: keep active composing alive past TTL; never retry failed pushes.
-  if(typeof canSyncComposing==='boolean'&&!canSyncComposing)return;
-  const now=Date.now();
-  if(value===composingState&&(!value||now-lastComposingAt<COMPOSING_HEARTBEAT_MS))return;
-  composingState=value;
-  lastComposingAt=now;
-  if(composingHeartbeat&&typeof clearTimeout==='function'){clearTimeout(composingHeartbeat);composingHeartbeat=null}
-  const seq=++composingSeq,payload={composing:value,seq};
-  if(typeof composingClientId==='string'&&composingClientId)payload.client_id=composingClientId;
-  const failed=()=>{if(composingSeq===seq)composingState=null};
-  api('/api/composing',payload).then(r=>{if(!r.ok)failed()}).catch(failed);
-  if(value)scheduleComposingHeartbeat();
-}
-function scheduleComposingHeartbeat(){
-  if(composingHeartbeat&&typeof clearTimeout==='function'){clearTimeout(composingHeartbeat);composingHeartbeat=null}
-  if(composingState!==true)return;
-  composingHeartbeat=setTimeout(()=>{composingHeartbeat=null;lastComposingAt=0;syncComposing()},COMPOSING_HEARTBEAT_MS);
-  if(composingHeartbeat&&typeof composingHeartbeat.unref==='function')composingHeartbeat.unref();
-}
+let imageUploading=false,choosingImage=false,pickerOpen=false,composerFollowingBottom=true;
 let voiceRecorder=null,voiceStream=null,voiceChunks=[],voiceStarted=0,voiceTimer=null,voiceCancelled=false,voiceSending=false,voicePermissionPending=false;
 const unsentVoiceBlobs=new Map();
 let imageChoice=0;
@@ -129,7 +99,7 @@ function showEvent(e,motion=false){
       const bubble=findMessageBubble(e.message_id);
       if(bubble?.matches('.assistant:not(.recalled)'))bubble.classList.toggle('has-heart',e.has_heart);
     }
-    window.veilInteractions?.applyMessageUpdate(e,{findMessageBubble,stickerBubble,render,updateFavoriteBadge,drawMessageQuote,queueBubbleTranslation,refreshMessageQuotes,renderVirtualCard});
+    window.veilInteractions?.applyMessageUpdate(e,{findMessageBubble,stickerBubble:drawSticker,render,updateFavoriteBadge,drawMessageQuote,queueBubbleTranslation,refreshMessageQuotes,renderVirtualCard});
     return;
   }
   if(e.kind==='voice_status'&&e.media?.id){
@@ -300,7 +270,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
       renderChatAlbum(d,media,text,photoGroup);
     }else if(virtualCard)renderVirtualCard(d,virtualCard);
     else if(virtualCardEvent)renderVirtualCard(d,virtualCardEvent,true);
-    else if(!pending||preview||d.dataset.previewText!==text){if(!stickerBubble(d,text))d.innerHTML=render(text);}
+    else if(!pending||preview||d.dataset.previewText!==text){if(!drawSticker(d,text))d.innerHTML=render(text);}
     if(preview)d.dataset.previewText=text;else delete d.dataset.previewText;
     for(const attachment of Array.isArray(attachments)?attachments:[]){const card=createAttachmentCard(attachment);if(card)d.appendChild(card)}
     if(event?.recalled){d.classList.add('recalled');d.textContent='已撤回这条消息'}
@@ -507,7 +477,7 @@ async function send(text,sticker=false){
   const requestId=!attached.length&&fromBox?(draftRequests.get(payloadKey)||newMessageId()):newMessageId();
   if(!attached.length&&fromBox){if(!draftRequests.has(payloadKey))draftRequests.set(payloadKey,requestId);if(!text.startsWith('/'))rememberBubbleOrigin(requestId)}
   const preview=fromBox&&!attached.length&&!text.startsWith('/');
-  const clearDraft=()=>{window.veilInteractions?.markDraftSent();box.value='';resizeBox();draftActive=false;syncComposing();if(quote&&pendingQuote===quote)clearQuote()};
+  const clearDraft=()=>{window.veilInteractions?.markDraftSent();box.value='';resizeBox();syncComposing();if(quote&&pendingQuote===quote)clearQuote()};
   const restore=()=>{
     if(!preview)return false;
     if(findMessageBubble(requestId)){draftRequests.delete(payloadKey);return true}
@@ -567,13 +537,9 @@ sendBtn.onclick=()=>sendBtn.dataset.mode==='stop'?stopTurn():send();
 box.addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(sendBtn.dataset.mode!=='stop')send()}
 });
-window.veilInteractions?.trackDraftInput(box);
-if(window.veilMobile)window.addEventListener('veil:composer-visibility',()=>{syncComposing();setBusy(busy)});
 box.addEventListener('input',()=>{
   photoDraftRevision++;
   resizeBox();setBusy(busy);
-  draftActive=!!box.value;
-  syncComposing();
 });
 $('request-reply').onclick=requestReply;
 document.querySelectorAll('[data-cmd]').forEach(b=>b.onclick=()=>{
@@ -718,36 +684,27 @@ function refreshRailDate(){
   railDateTimer=setTimeout(refreshRailDate,new Date(now.getFullYear(),now.getMonth(),now.getDate()+1).getTime()-now.getTime()+50)
 }
 refreshRailDate();
-const composerMore=$('composer-more'),composerNode=$('composer');
-const composerTray=$('composer-tray'),stickerPanel=$('sticker-panel');
-function setComposerPanel(panel){
-  composerPanel=panel;
-  if(panel&&window.veilMobile)box.blur();
-  if(panel!=='stickers')stickerManage=false;
-  composerNode.classList.toggle('tools-open',panel==='plus');
-  composerNode.classList.toggle('stickers-open',panel==='stickers');
-  composerMore.setAttribute('aria-expanded',String(panel!==null));
-  composerTray.hidden=panel!=='plus';
-  stickerPanel.hidden=panel!=='stickers';
-  $('sticker-button').setAttribute('aria-expanded',String(panel==='stickers'));
-  syncComposing();
-  setBusy(busy)
-}
-box.addEventListener('focus',()=>{draftActive=!!box.value;if(composerPanel)setComposerPanel(null);else syncComposing()});
-box.addEventListener('blur',()=>{draftActive=imeActive=false;syncComposing()});
-box.addEventListener('compositionstart',()=>{imeActive=true;syncComposing()});
-box.addEventListener('compositionend',()=>{imeActive=false;draftActive=!!box.value;syncComposing()});
-document.addEventListener('visibilitychange',syncComposing);
+const stickerCatalog=window.createVeilStickerCatalog(api);
+const drawSticker=(node,text)=>stickerBubble(node,text,stickerCatalog.load);
+const chatComposer=window.createVeilComposer({
+  $,input:box,root:composer,api,clientId:newMessageId(),enabled:canLoadChatMedia,stickers:stickerCatalog,
+  readFile:fileAsDataUrl,stickerUrl:file=>window.veilDesktop.stickerUrl(file),
+  mediaActive:()=>selectedImages.length>0||imageUploading||choosingImage||pickerOpen
+    ||!!voiceRecorder||voicePermissionPending||voiceSending,
+  stickerBlockReason:()=>selectedImages.length?'先处理发送区里的图片'
+    :(stopping||stopped||voiceSending)?'发送或录音中，稍后再点':'',
+  onSticker:text=>send(text,true),onChange:()=>setBusy(busy),
+});
+const {sync:syncComposing,setPanel:setComposerPanel}=chatComposer;
+window.veilInteractions?.trackDraftInput(box,chatComposer.reportDraftCancel);
 imageFile.addEventListener('cancel',()=>{pickerOpen=false;setComposerPanel(null);syncComposing()});
 window.addEventListener('focus',()=>{if(pickerOpen){pickerOpen=false;syncComposing()}});
-composerMore.onclick=event=>{event.stopPropagation();setComposerPanel(composerPanel?null:'plus')};
 log.addEventListener('scroll',()=>{composerFollowingBottom=log.scrollHeight-log.scrollTop-log.clientHeight<80});
 new ResizeObserver(()=>{if(composerFollowingBottom)requestAnimationFrame(()=>{log.scrollTop=log.scrollHeight})}).observe($('composer-footer'));
-document.addEventListener('click',event=>{if(!composerNode.contains(event.target))setComposerPanel(null)});
-const virtualDialog=$('virtual-card-dialog'),virtualForm=$('virtual-card-form');
+const virtualDialog=$('virtual-card-dialog'),virtualForm=$('virtual-card-form'),virtualError=$('virtual-card-error');
 let virtualCardKind='transfer',virtualClientId='';
 function openVirtualCard(kind){
-  virtualCardKind=kind;
+  virtualCardKind=kind;virtualError.textContent='';
   virtualClientId=(crypto.randomUUID?crypto.randomUUID():Math.random().toString(36).slice(2)+Date.now().toString(36)).replace(/[^A-Za-z0-9_-]/g,'').slice(0,64);
   if(virtualClientId.length<8)virtualClientId=('card'+Date.now().toString(36)+'00000000').slice(0,16);
   const transfer=kind==='transfer';
@@ -768,13 +725,13 @@ virtualForm.onsubmit=async event=>{
   const card=transfer
     ?{amount:$('virtual-card-amount').value.trim(),note:$('virtual-card-note').value,client_id:virtualClientId}
     :{icon:$('virtual-card-icon').value.trim()||'🎁',content:$('virtual-card-content').value,client_id:virtualClientId};
-  const submit=$('virtual-card-submit');submit.disabled=true;
+  const submit=$('virtual-card-submit');submit.disabled=true;virtualError.textContent='';
   try{
     const r=await api('/api/message/action',{action:transfer?'create_transfer':'create_gift',card});
     const data=await r.json();
-    if(!r.ok||!data||data.ok===false){add('error',(data&&data.message)||'卡片发送失败，重试');return}
+    if(!r.ok||!data||data.ok===false){virtualError.textContent=data?.message||'卡片没发出去。';return}
     virtualDialog.close();
-  }catch(error){add('error',error.message||'卡片发送失败，重试')}
+  }catch(error){virtualError.textContent=error.message||'卡片没发出去。'}
   finally{submit.disabled=false}
 };
 
@@ -860,11 +817,6 @@ configOverviewRefresh.onclick=async()=>{
 };
 const syncVeilSelect=bindSelectControls();
 const renderModels=window.createVeilModelSettings({$,api,add,syncVeilSelect,isStopping:()=>stopping||stopped});
-
-// ---- Ticket 222: stickers (表情包). In chat a sticker is the text "[表情包：图集/名字]"; the window draws the picture. ----
-var STICKER_MARK=/^\[表情包：([^\[\]\/\n]{1,30})\/([^\[\]\n]{1,40})\]\n?([\s\S]*)$/;
-var stickerLib=null,stickerLoading=null,stickerPackId=null,stickerManage=false;
-bindVeilStickers();
 
 (()=>{
   const KEY='veil-avatar';

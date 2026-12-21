@@ -302,7 +302,7 @@
     setTimeout(() => { draftSentRecently = false; }, 1500);
   }
 
-  function trackDraftInput(inputEl) {
+  function trackDraftInput(inputEl, onCancel) {
     if (!inputEl || inputEl.dataset.cancelTracked) return;
     inputEl.dataset.cancelTracked = '1';
     inputEl.addEventListener('input', () => {
@@ -320,11 +320,7 @@
         if (cancelTimer) clearTimeout(cancelTimer);
         cancelTimer = setTimeout(() => {
           cancelTimer = null;
-          if (!inputEl.value.trim() && !draftSentRecently && typeof api === 'function') {
-            const payload = { composing: false, cancelled: true };
-            if (typeof composingClientId === 'string' && composingClientId) payload.client_id = composingClientId;
-            api('/api/composing', payload).catch(() => {});
-          }
+          if (!inputEl.value.trim() && !draftSentRecently) onCancel?.();
         }, 1200);
       }
     });

@@ -117,7 +117,7 @@ async function uploadImage(image){
 
 function clearSentPhotoDraft(draftText,quote,fromBox,revision){
   if(fromBox&&photoDraftRevision===revision&&pendingQuote===quote&&box.value===draftText){
-    window.veilInteractions?.markDraftSent();box.value='';resizeBox();draftActive=false;syncComposing();
+    window.veilInteractions?.markDraftSent();box.value='';resizeBox();syncComposing();
     if(quote)clearQuote();
   }
 }
