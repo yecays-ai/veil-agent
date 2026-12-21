@@ -219,6 +219,8 @@ def upsert_stage(connection, row, index=None, *, commit=True, ensure=True):
     event_id = str(row.get('event_id') or '').strip()
     if not stage_id or not event_id:
         return
+    link = row.get('related_memory_id') if row.get('state') == 'pending' else None
+    keys = _STAGE_KEYS if link and connection.execute('SELECT 1 FROM memories WHERE id=? AND NOT is_deleted AND NOT is_tombstone', (link,)).fetchone() else (*_STAGE_KEYS, 'related_memory_id')
     write = connection.execute(
         'INSERT INTO event_stages(stage_id, event_id, at, state, text, facts_json, ord, payload_json) '
         'VALUES(?,?,?,?,?,?,COALESCE(?,(SELECT ord FROM event_stages WHERE stage_id=?), '
@@ -228,7 +230,7 @@ def upsert_stage(connection, row, index=None, *, commit=True, ensure=True):
         'facts_json=excluded.facts_json, ord=excluded.ord, payload_json=excluded.payload_json',
         (stage_id, event_id, row.get('at'), row.get('state'), row.get('text'),
          _as_json(row.get('facts')), index, stage_id,
-         _as_json({k: v for k, v in row.items() if k not in _STAGE_KEYS})))
+         _as_json({k: v for k, v in row.items() if k not in keys})))
     if commit:
         connection.commit()
     return write.rowcount == 1
@@ -310,7 +312,7 @@ def read_rows(connection, table, event_id=None, *, record_stage=None, memory_id=
 def retire_pending(connection, stage_ids):
     connection.execute(
         "UPDATE event_stages SET state='superseded', "
-        "payload_json=json_remove(payload_json, '$.event_row', '$.state') "
+        "payload_json=json_remove(payload_json, '$.event_row', '$.state', '$.related_memory_id') "
         "WHERE stage_id IN (SELECT value FROM json_each(?)) AND " + _UNFINISHED_STAGES,
         (_as_json(list(stage_ids)),))
 

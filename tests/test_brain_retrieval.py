@@ -131,6 +131,25 @@ class BrainRetrievalTests(unittest.TestCase):
             self.assertEqual(len(seen), count, 'hybrid and judge must share exact scores within one turn')
         self.assertTrue(all(len(row) == 5 for row in index.rows))  # metadata and revision only, not bodies
 
+    def test_keyword_refresh_reuses_unchanged_tokens_without_stale_results(self):
+        index = brain_retrieval.BrainIndex(self.db)
+        index.refresh()
+        body = 'Copper compass in the railway station.'
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE memories SET body=?,body_sha256=? WHERE id='blue'",
+                       (body, brain_writer._sha(body)))
+            db.execute("UPDATE memories SET title='Rainy walk' WHERE id='fight'")
+            db.execute("UPDATE memories SET is_deleted=1 WHERE id='hidden'")
+        with patch.object(brain_retrieval, 'tokenize', wraps=brain_retrieval.tokenize) as tokenize:
+            index.refresh(force=True)
+            self.assertEqual(len(tokenize.call_args_list), 2)
+            self.assertTrue(any(body in call.args[0] for call in tokenize.call_args_list))
+        fresh = brain_retrieval.BrainIndex(self.db)
+        for query in ('copper compass', 'rainy walk', 'blue color', '蓝色', '记忆吵架', '蘑菇'):
+            for vector in (None, self.embedder.embed(query)):
+                with self.subTest(query=query, hybrid=vector is not None):
+                    self.assertEqual(index.search(query, query_vector=vector), fresh.search(query, query_vector=vector))
+
     def test_edit_between_ranking_and_hydration_is_rescored_without_another_embedding(self):
         index = brain_retrieval.BrainIndex(self.db)
         hydrate = index._winner_content

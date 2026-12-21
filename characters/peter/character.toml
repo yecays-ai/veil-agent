@@ -82,8 +82,6 @@ recent_chars = 1500
 [memory.events]
 # Ticket 421: one experience, one memory. Peter's own saves and the background tidy first look for the
 # experience a new part belongs to; a real development continues it, an unrelated thing starts a new one.
-# `enabled = false` restores the old one-memory-per-save path; the event ledger stays on disk.
-enabled = true
 # stage_chars = 0            # 0 keeps the whole stage; the model's real output budget is the limit
 # summary_chars = 0         # 0 keeps the whole story; chat recall still obeys its token budget
 # story_batch_chars = 12000 # long events are merged in batches, never by cutting the request JSON
