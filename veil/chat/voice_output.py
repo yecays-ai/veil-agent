@@ -202,7 +202,9 @@ def transcribe_voice(config_root, raw, mime, name):
     try:
         started, b = time.monotonic(), '----veil-' + secrets.token_hex(12)
         body = (f'--{b}\r\nContent-Disposition: form-data; name="model"\r\n\r\nFunAudioLLM/SenseVoiceSmall\r\n'
-                f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: {mime}\r\n\r\n').encode() + raw + f'\r\n--{b}--\r\n'.encode()
+                f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+                f'Content-Type: {mime}\r\n\r\n'
+            ).encode() + raw + f'\r\n--{b}--\r\n'.encode()
         req = Request('https://api.siliconflow.cn/v1/audio/transcriptions', data=body,
                       headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'multipart/form-data; boundary=' + b})
         with urlopen(req, timeout=45) as resp:

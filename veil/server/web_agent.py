@@ -1,7 +1,7 @@
 """Local browser front end for the same chat loop the terminal uses."""
 import argparse
 import bisect
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from decimal import Decimal
 import hashlib
 import logging
@@ -17,7 +17,9 @@ from veil.autonomy import phone_push
 from veil.autonomy.autonomy import AutonomyController, BackgroundRunState, GlanceController
 from veil.chat import tool_schemas as chat_tools, voice_output
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles
-from veil.chat.delivery import autonomy_delivery_lock, deliver_held_autonomy_message, pop_held_autonomy_message, settle_submission
+from veil.chat.delivery import (
+    autonomy_delivery_lock, deliver_held_autonomy_message, pop_held_autonomy_message, settle_submission,
+)
 from veil.chat.session import run_chat
 from veil.core.agent_types import SavedBubble, UserError, external_chat_source, identity_names, identity_text, now
 from veil.core.budget import ActivityState
@@ -25,175 +27,27 @@ from veil.core.model_settings import SettingsConflict
 from veil.core.veil_agent import load_chat_profile, prepare_chat
 from veil.paths import PROJECT_ROOT as ROOT
 from veil.server import activity_view, settings_notices
-from veil.server.chat_timeline import ChatAction, bubble_fields, project_timeline_quotes, queue_request_reply, restore_chat_timeline
+from veil.server.chat_timeline import (
+    ChatAction, bubble_fields, project_timeline_quotes, queue_request_reply, restore_chat_timeline,
+)
+from veil.server.input_coordinator import (
+    TYPING_MAX_WAIT_SECONDS as TYPING_MAX_WAIT_SECONDS,
+    ChatInput as ChatInput,
+    InputCoordinator as InputCoordinator,
+)
 from veil.server.local_http import Listener, LocalRequestHandler, clear_endpoint, save_endpoint
 from veil.system.ledger_recovery import Store
 from veil.tools import user_notices
 from veil.tools.tool_activity import visible_tool_timeline
 from veil.tools.tool_facts import append_tool_receipt
 
-TYPING_MAX_WAIT_SECONDS, MAX_ACTIVE_VOICE_TRANSCRIPTIONS, MAX_SUBMISSIONS = 90.0, 4, 1024
+MAX_ACTIVE_VOICE_TRANSCRIPTIONS, MAX_SUBMISSIONS = 4, 1024
 MAX_LIVE_EVENTS, EVENT_TRIM_SLACK, APPROVAL_WAIT_SECONDS = 5000, 500, 600
 _NO_ANSWER, logger = object(), logging.getLogger(__name__)
 
 
 def _submission_digest(text, media_ids):
     return hashlib.sha256(text.encode('utf-8') + b'\0' + ','.join(media_ids).encode()).digest()
-
-
-class ChatInput(str):
-    def __new__(cls, text, media, complete=None, message_id=None, user_events=None, persisted=False, source=None):
-        v = super().__new__(cls, text)
-        v.media, v.complete = media, complete or (lambda _: None)
-        v.message_id, v.user_events, v.persisted, v.source = message_id, user_events, persisted, source
-        return v
-
-
-class InputCoordinator:
-    """Single-lock queue, multi-client composing state, batching, and steer claiming."""
-
-    def __init__(self, *, clock=None, composing_timeout=None, is_stopping=None, is_user_stop=None, is_action=None):
-        self._clock = clock
-        self._composing_timeout = None if composing_timeout is None else float(composing_timeout)
-        self._is_stopping = is_stopping or (lambda: False)
-        self._is_user_stop = is_user_stop or (lambda: False)
-        self._is_action = is_action or (lambda item: hasattr(item, 'action') and not isinstance(item, str))
-        self.cond, self._queue = threading.Condition(), deque()
-        self.composing_clients, self.composing_client_seqs = {}, {}
-        self.transcribing_voice = self.submission_pending = False
-
-    def clock(self):
-        return self._clock() if self._clock is not None else time.monotonic()
-
-    @property
-    def composing_timeout(self):
-        return TYPING_MAX_WAIT_SECONDS if self._composing_timeout is None else self._composing_timeout
-
-    @staticmethod
-    def is_command(item):
-        return isinstance(item, str) and item.lstrip().startswith('/')
-
-    def is_action(self, item):
-        return bool(self._is_action(item))
-
-    def _is_barrier(self, item):
-        return self.is_action(item) or self.is_command(item)
-
-    def notify_all(self):
-        with self.cond:
-            self.cond.notify_all()
-
-    def is_empty(self):
-        with self.cond:
-            return not self._queue
-
-    def peek_head(self):
-        with self.cond:
-            return self._queue[0] if self._queue else None
-
-    def has_action(self, action_name):
-        with self.cond:
-            return any(self.is_action(i) and getattr(i, 'action', None) == action_name for i in self._queue)
-
-    def enqueue(self, item):
-        with self.cond:
-            self._queue.append(item)
-            self.cond.notify_all()
-
-    def get_nowait(self):
-        with self.cond:
-            if not self._queue:
-                raise queue.Empty
-            return self._queue.popleft()
-
-    def get(self, timeout=None):
-        deadline = None if timeout is None else time.monotonic() + timeout
-        with self.cond:
-            while not self._queue:
-                if deadline is not None and (rem := deadline - time.monotonic()) <= 0:
-                    raise queue.Empty
-                self.cond.wait(None if deadline is None else rem)
-            return self._queue.popleft()
-
-    def set_transcribing(self, active):
-        with self.cond:
-            self.transcribing_voice = bool(active)
-            self.cond.notify_all()
-
-    def prune_composing(self, current=None):
-        now_t = self.clock() if current is None else current
-        for cid in [k for k, seen in self.composing_clients.items() if now_t - seen >= self.composing_timeout]:
-            del self.composing_clients[cid]
-        return bool(self.composing_clients)
-
-    def set_composing(self, composing, client_id=None, seq=None):
-        with self.cond:
-            if self._is_stopping():
-                return False
-            key = str(client_id or 'default')
-            if seq is not None:
-                if (prev := self.composing_client_seqs.get(key)) is not None and seq <= prev:
-                    return True
-                self.composing_client_seqs[key] = seq
-            now_t = self.clock()
-            if composing:
-                self.composing_clients[key] = now_t
-            else:
-                self.composing_clients.pop(key, None)
-            self.prune_composing(now_t)
-            self.cond.notify_all()
-            return True
-
-    def is_composing(self, *, include_queued=True):
-        with self.cond:
-            return bool(self.prune_composing() or self.transcribing_voice or self.submission_pending or (include_queued and self._queue))
-
-    def wait_for_complete_expression(self, *, interruptible=False):
-        with self.cond:
-            while not self._is_stopping():
-                if interruptible and self._is_user_stop():
-                    return False
-                if not self.is_composing(include_queued=False):
-                    return True
-                self.cond.wait(0.1)
-        return False
-
-    def drain_batch(self, first):
-        if self._is_barrier(first):
-            return [first]
-        rows = [first]
-        with self.cond:
-            while self._queue and not self._is_barrier(self._queue[0]):
-                rows.append(self._queue.popleft())
-        return rows
-
-    def steer_pending(self):
-        return not self.is_command(self.peek_head()) and self.is_composing()
-
-    def preview_steer(self, *, assemble, is_input=None):
-        with self.cond:
-            if self.is_composing(include_queued=False):
-                return None
-            rows = []
-            for item in self._queue:
-                if self._is_barrier(item) or (is_input is not None and not is_input(item)):
-                    break
-                rows.append(item)
-        if not rows:
-            return None
-
-        def consume():
-            with self.cond:
-                for _ in rows:
-                    if self._queue:
-                        self._queue.popleft()
-                self.cond.notify_all()
-
-        return assemble(rows, consume)
-
-    def pop_steer_head(self):
-        with self.cond:
-            return None if not self._queue or self._is_barrier(self._queue[0]) else self._queue.popleft()
 
 
 class Hub:
@@ -215,7 +69,11 @@ class Hub:
         self.last_client_seen = self.models_view = self.background_running = self.deferred_outputs = None
         self.events, self.last_event_id, self.submit_errors = [], 0, {}
         self.busy, self.stopping, self.stopped, self.ready, self.models_reload_pending = True, False, False, False, False
-        self.input_coordinator = InputCoordinator(is_stopping=lambda: self.stopping or self.stopped, is_user_stop=self._interrupt_input_wait, is_action=lambda item: isinstance(item, ChatAction))
+        self.input_coordinator = InputCoordinator(
+            is_stopping=lambda: self.stopping or self.stopped,
+            is_user_stop=self._interrupt_input_wait,
+            is_action=lambda item: isinstance(item, ChatAction),
+        )
         self.cond = self.input_coordinator.cond
         self.background_state = BackgroundRunState(on_change=self.input_coordinator.notify_all)
         self._approval_answer = _NO_ANSWER
@@ -235,7 +93,10 @@ class Hub:
     autonomy_busy = property(lambda self: self.background_state.busy)
     autonomy_interrupted = property(lambda self: self.background_state.interrupted)
     transcribing_voice = property(lambda self: self.input_coordinator.transcribing_voice, lambda self, v: self.input_coordinator.set_transcribing(v))
-    submission_pending = property(lambda self: self.input_coordinator.submission_pending, lambda self, v: setattr(self.input_coordinator, 'submission_pending', bool(v)))
+    submission_pending = property(
+        lambda self: self.input_coordinator.submission_pending,
+        lambda self, v: setattr(self.input_coordinator, 'submission_pending', bool(v)),
+    )
 
     def request_background_interrupt(self):
         self.background_state.request_interrupt()
@@ -359,7 +220,8 @@ class Hub:
         return queued
 
     def _interrupt_input_wait(self):
-        return bool(self.chat is not None and (self.chat.user_stop.is_set() or (self.chat.bg and self.chat.bg.should_yield and self.chat.bg.should_yield())))
+        bg_yield = bool(self.chat and self.chat.bg and self.chat.bg.should_yield and self.chat.bg.should_yield())
+        return bool(self.chat is not None and (self.chat.user_stop.is_set() or bg_yield))
 
     def _wait_for_complete_expression(self, *, interruptible=False):
         return self.input_coordinator.wait_for_complete_expression(interruptible=interruptible)
@@ -402,7 +264,10 @@ class Hub:
                 self._flush_outputs()
 
         last, single = converted[-1], len(converted) == 1
-        return ChatInput('\n'.join(map(str, converted)), last.media if single else None, complete, last.message_id, events, persisted=single and last.persisted, source=last.source if single else None)
+        return ChatInput(
+            '\n'.join(map(str, converted)), last.media if single else None, complete, last.message_id,
+            events, persisted=single and last.persisted, source=last.source if single else None,
+        )
 
     def mark_voice_unsent(self, media, error=identity_text('语音没有交给 {character_name}；录音已保留，可以重试识别。', None)):
         if not isinstance(media, dict) or media.get('kind') != 'voice':
@@ -432,12 +297,17 @@ class Hub:
                 self, row['content'], is_error=False, **({'source': row['source']} if external_chat_source(row.get('source')) else {}),
                 **({'time': row['time']} if row.get('time') else {}), **({'has_heart': True} if row.get('has_heart') else {}), **bubble_fields(self, row))
             return
-        mid, rid, trace, receipt, body = getattr(text, 'message_id', None), getattr(text, 'request_id', None), getattr(text, 'trace', None), getattr(text, 'receipt', None), str(text)
+        mid, rid = getattr(text, 'message_id', None), getattr(text, 'request_id', None)
+        trace, receipt, body = getattr(text, 'trace', None), getattr(text, 'receipt', None), str(text)
         if receipt in ('message_processing', 'message_read') and isinstance(mid, str):
             self.push(receipt, '', message_id=mid)
         elif trace in ('thought', 'tool'):
             el = getattr(text, 'elapsed', None)
-            self.push('trace', body, trace=trace, **({'request_id': rid} if isinstance(rid, str) else {}), **({'elapsed': el} if isinstance(el, (int, float)) else {}))
+            extra = {
+                **({'request_id': rid} if isinstance(rid, str) else {}),
+                **({'elapsed': el} if isinstance(el, (int, float)) else {}),
+            }
+            self.push('trace', body, trace=trace, **extra)
         elif getattr(text, 'reset', False):
             self.push('reset', body)
         elif getattr(text, 'is_error', False):
@@ -463,14 +333,20 @@ class Hub:
         self._publish_output(text)
 
     def finish_media_submission(self, committed, text, media, request_id, source=None, received=None):
-        outcome = settle_submission(self.chat, request_id, committed, media, source, finish_voice=self.media.finish_voice, mark_unsent=self.mark_voice_unsent)
+        outcome = settle_submission(
+            self.chat, request_id, committed, media, source,
+            finish_voice=self.media.finish_voice, mark_unsent=self.mark_voice_unsent,
+        )
         with self.cond:
             if not outcome.committed:
                 self.submissions.pop(request_id, None)
             if outcome.remove_preview:
                 self.push('message_removed', '', message_id=request_id)
             elif outcome.media:
-                self.push('user', text, media=outcome.media, request_id=request_id, message_id=request_id, source=source, **({'time': received} if received else {}))
+                self.push(
+                    'user', text, media=outcome.media, request_id=request_id, message_id=request_id,
+                    source=source, **({'time': received} if received else {}),
+                )
 
     def _flush_outputs(self):
         with self.cond:
@@ -739,7 +615,10 @@ class Hub:
         if coord._is_barrier(coord.peek_head()):
             return None
         if not wait:
-            return coord.preview_steer(assemble=lambda rows, consume: self._assemble_chat_batch(rows, consume=consume), is_input=lambda item: isinstance(item, ChatInput))
+            return coord.preview_steer(
+                assemble=lambda rows, consume: self._assemble_chat_batch(rows, consume=consume),
+                is_input=lambda item: isinstance(item, ChatInput),
+            )
         if coord.is_composing():
             self._wait_for_complete_expression(interruptible=True)
             if self._interrupt_input_wait():
@@ -828,7 +707,10 @@ class Hub:
             if event == 'shown':
                 style, total = body.get('style'), body.get('total')
                 maximum = e['command']['count'] if style == 'popup' else 32
-                if style != e['style'] or isinstance(total, bool) or not isinstance(total, int) or not 1 <= total <= maximum or (style == 'popup' and total != e['command']['count']):
+                if (
+                    style != e['style'] or isinstance(total, bool) or not isinstance(total, int)
+                    or not 1 <= total <= maximum or (style == 'popup' and total != e['command']['count'])
+                ):
                     return False
                 if e['shown']:
                     return e['expected'] == total
@@ -837,18 +719,26 @@ class Hub:
                 event_total, item = total, None
             else:
                 item = body.get('item')
-                if not e['shown'] or event != ('dismissed' if e['style'] == 'popup' else 'finished') or isinstance(item, bool) or not isinstance(item, int) or not 1 <= item <= e['expected']:
+                expected_ev = 'dismissed' if e['style'] == 'popup' else 'finished'
+                if (
+                    not e['shown'] or event != expected_ev or isinstance(item, bool)
+                    or not isinstance(item, int) or not 1 <= item <= e['expected']
+                ):
                     return False
                 if (event, item) in e['events']:
                     return True
                 event_total = e['expected']
             row = {'request_id': e['request_id'], 'call_id': e['call_id'], 'tool': 'screen_pop', 'path': e['style'], 'state': '成功',
                    'time': now(), 'screen_pop_event': event, 'screen_pop_style': e['style'], 'screen_pop_total': event_total,
-                   **({'screen_pop_item': item} if item is not None else {}), **({'autonomy_run_id': e['autonomy_run_id']} if e['autonomy_run_id'] else {})}
+                   **({'screen_pop_item': item} if item is not None else {}),
+                   **({'autonomy_run_id': e['autonomy_run_id']} if e['autonomy_run_id'] else {})}
             if event == 'shown':
                 from veil.brain.recent_experiences import record_screen_message
                 try:
-                    record_screen_message(self.chat.store, self.chat.cfg, call_id=e['call_id'] or pop_id, text=e['command']['text'], style=e['style'], stamp=row['time'], run_id=e['autonomy_run_id'])
+                    record_screen_message(
+                        self.chat.store, self.chat.cfg, call_id=e['call_id'] or pop_id,
+                        text=e['command']['text'], style=e['style'], stamp=row['time'], run_id=e['autonomy_run_id'],
+                    )
                 except (OSError, UserError):
                     pass
                 row.update(call_id=row['call_id'] or pop_id, screen_pop_text=e['command']['text'])
@@ -944,7 +834,10 @@ def serve_chat(chat, hub, acceptance=False):
     settings_notices.connect_approval_timeline(hub, chat, hub.publish_removed)
     settings_notices.start_maintenance(hub)
     restore_chat_timeline(hub, chat)
-    completed_voice = {m['media'].get('id') for m in chat.store.read_incremental(chat.path) if isinstance(m.get('media'), dict) and m['media'].get('kind') == 'voice'}
+    completed_voice = {
+        m['media'].get('id') for m in chat.store.read_incremental(chat.path)
+        if isinstance(m.get('media'), dict) and m['media'].get('kind') == 'voice'
+    }
     hub.media.discard_unsent_voice(completed_voice)
     incoming = chat.recover_uncommitted_incoming() if hasattr(chat, 'recover_uncommitted_incoming') else ()
     tracked_voice = completed_voice | {r['media']['id'] for r in incoming if r.get('media')}
@@ -999,12 +892,16 @@ def main(argv=None):
     p = argparse.ArgumentParser(description='VEIL 本机聊天服务（桌面版后端）')
     p.add_argument('--character', default='peter')
     p.add_argument('--port', type=int, default=0)
-    for flag, kw in (('--no-browser', {'action': 'store_true'}), ('--config-root', {'default': ''}), ('--data-dir', {'default': ''}), ('--acceptance', {'action': 'store_true'})):
+    for flag, kw in (
+        ('--no-browser', {'action': 'store_true'}), ('--config-root', {'default': ''}),
+        ('--data-dir', {'default': ''}), ('--acceptance', {'action': 'store_true'}),
+    ):
         p.add_argument(flag, help=argparse.SUPPRESS, **kw)
     args = p.parse_args(argv)
     if args.acceptance and (not args.config_root or not args.data_dir):
         p.error('--acceptance requires --config-root and --data-dir')
-    config_root, data_dir = Path(args.config_root).resolve() if args.config_root else ROOT, Path(args.data_dir).resolve() if args.data_dir else ROOT / 'data'
+    config_root = Path(args.config_root).resolve() if args.config_root else ROOT
+    data_dir = Path(args.data_dir).resolve() if args.data_dir else ROOT / 'data'
     if args.acceptance and (config_root == ROOT or data_dir == (ROOT / 'data').resolve()):
         p.error('--acceptance must not use the formal config or data directory')
     hub = token = server = None
@@ -1013,7 +910,11 @@ def main(argv=None):
         store = Store(data_dir)
         with store.lock():
             limits = (Decimal('2'), Decimal('20')) if args.acceptance else None
-            overrides = dict(memory={}, voice=None, windows_observation=None, windows_interaction=None, screen_pop=None, glance=None) if args.acceptance else {}
+            overrides = (
+                dict(memory={}, voice=None, windows_observation=None,
+                     windows_interaction=None, screen_pop=None, glance=None)
+                if args.acceptance else {}
+            )
             cfg, budget = load_chat_profile(config_root, store, args.character, acceptance_limits=limits, **overrides)
             connect, use_memory = prepare_chat(config_root, cfg, store, budget)
             activity = ActivityState(store.root / cfg.id / 'resident-state.json')

@@ -151,7 +151,12 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
                     content = (content + '\n' if content else '') + f'[Sent files: {json.dumps(names, ensure_ascii=False)}]'
                 if msg.get('reply_to'):
                     content = '[Quoted a user message] ' + content
-                if isinstance(src := msg.get('capture_source'), dict) and (parts := ' | '.join(filter(None, (str(src.get(k) or '').strip() for k in ('summary', 'source'))))):
+                src = msg.get('capture_source')
+                parts = (
+                    ' | '.join(filter(None, (str(src.get(k) or '').strip() for k in ('summary', 'source'))))
+                    if isinstance(src, dict) else ''
+                )
+                if parts:
                     content = (content + '\n' if content.strip() else '') + '[Shared captured image: ' + parts + ']'
             elif role == 'user' and isinstance(msg.get('media'), dict):
                 try:
@@ -224,9 +229,13 @@ def fit_messages(messages, history_start, history_count, over_limit, *, degrade_
     return history_count
 
 
-def fit_initial_context(history, recalled, auxiliary, search_evidence, history_allowance, auxiliary_allowance, ratio, image_tokens, over_limit, degrade_photo):
+def fit_initial_context(
+    history, recalled, auxiliary, search_evidence, history_allowance,
+    auxiliary_allowance, ratio, image_tokens, over_limit, degrade_photo,
+):
     fit_messages(history, 0, len(history), over_limit, degrade_photo=degrade_photo, history_allowance=history_allowance,
-                 auxiliary_allowance=auxiliary_allowance, ratio=ratio, image_tokens=image_tokens, search_evidence=search_evidence, auxiliary=auxiliary, recalled=recalled)
+                 auxiliary_allowance=auxiliary_allowance, ratio=ratio, image_tokens=image_tokens,
+                 search_evidence=search_evidence, auxiliary=auxiliary, recalled=recalled)
 
 
 def empty_memory_notice(message):
@@ -373,7 +382,8 @@ class TurnContext:
     def _fit_private_context(self, messages, over_limit):
         heart = self.heart_message
         if heart in messages and self.thought_offer and self.heart_time and over_limit():
-            heart['content'], self.thought_offer = PRIVATE_HEART_PREFIX + ' ' + json.dumps({'time': self.heart_time, 'text': self.projected_heart}, ensure_ascii=False), None
+            payload = json.dumps({'time': self.heart_time, 'text': self.projected_heart}, ensure_ascii=False)
+            heart['content'], self.thought_offer = PRIVATE_HEART_PREFIX + ' ' + payload, None
         if heart in messages and over_limit():
             messages.remove(heart)
             self.heart_message = self.projected_heart = self.thought_offer = None
@@ -386,7 +396,10 @@ class TurnContext:
         while self.relationship.get('items') and self.bound(required=True) > self.limit:
             self.relationship['dropped'].append({'id': self.relationship['items'].pop().get('id'), 'reason': 'budget'})
             self.relationship['text'] = '\n'.join(i['line'] for i in self.relationship['items'])
-            self.relationship.update(degraded=True, reason='budget', chars=len(self.relationship['text']), dropped_total=self.relationship['dropped_total'] + 1)
+            self.relationship.update(
+                degraded=True, reason='budget', chars=len(self.relationship['text']),
+                dropped_total=self.relationship['dropped_total'] + 1,
+            )
             if self.relationship['items']:
                 self.relationship_base_message['content'] = self.relationship['header'] + '\n' + self.relationship['text']
             else:
@@ -412,8 +425,11 @@ class TurnContext:
             self.memory.note_budget_dropped(k for m in before_trim for k in sources.get(id(m), ('', ()))[1] if k not in retained)
         if self.defer_recall and self.memory:
             self.dedup_experience(self.runtime_required)
-        fmt_usage = lambda comps, pos: '、'.join((u := [f'{n}≈{estimate_message_tokens(items, self.calibration, image_tokens=self.image_tokens)}' for n, items in comps],
-                                                 u.insert(pos, f'工具定义≈{math.ceil(request_schema_bytes(self.tool_schema) * self.calibration)}'), u)[2])
+        def fmt_usage(comps, pos):
+            parts = [f'{n}≈{estimate_message_tokens(items, self.calibration, image_tokens=self.image_tokens)}'
+                     for n, items in comps]
+            parts.insert(pos, f'工具定义≈{math.ceil(request_schema_bytes(self.tool_schema) * self.calibration)}')
+            return '、'.join(parts)
         if (total_est := self.bound()) > self.limit and not wider_route(self.payload()):
             usage = fmt_usage([('系统人设与身份', self.head), ('状态与权限', self.runtime_required), ('当前消息（含图片）', [self.user])], 1)
             raise TooLong(f'当前输入及必要上下文太长，超过模型上限（上限 {self.limit} tokens，必要估算≈{total_est} tokens）：'
@@ -430,7 +446,11 @@ class TurnContext:
             pos = next((i + 1 for i, m in enumerate(self.history) if (row := history_events.get(id(m))) and src in (
                 aware_record_time(row.get('heart_note_time')), aware_record_time((row.get('heart_followup') or {}).get('time')))), None)
             if pos is None:
-                pos = next((i for i, m in enumerate(self.history) if (row := history_events.get(id(m))) and (w := aware_record_time(row.get('time'))) and w > src), None)
+                pos = next(
+                    (i for i, m in enumerate(self.history)
+                     if (row := history_events.get(id(m))) and (w := aware_record_time(row.get('time'))) and w > src),
+                    None,
+                )
             if pos is not None:
                 self.runtime_required.remove(self.heart_message)
                 self.history.insert(pos, self.heart_message)
@@ -446,7 +466,8 @@ class TurnContext:
     def add_quote_targets(self, messages, rows, index=None):
         if not (ids := [r['message_id'] for r in rows if r.get('message_id') and r.get('persisted')]):
             return None
-        block = {'role': 'system', 'content': 'Current user message IDs in order (send_message.reply_to / message_interact): ' + ', '.join('chat:' + m for m in ids)}
+        header = 'Current user message IDs in order (send_message.reply_to / message_interact): '
+        block = {'role': 'system', 'content': header + ', '.join('chat:' + m for m in ids)}
         self.labels[id(block)] = 'quote_targets'
         messages.insert(len(messages) if index is None else index, block)
         return block
@@ -497,7 +518,10 @@ class TurnContext:
         if self.memory and not self.skip_recall:
             self.recalled_memories = self._recall(self.current_text, history)
             if self.defer_recall:
-                reserved = [m for m in sent_messages if m is not self.experience_message] + ([self.experience_original] if self.experience_original else [])
+                reserved = (
+                    [m for m in sent_messages if m is not self.experience_message]
+                    + ([self.experience_original] if self.experience_original else [])
+                )
                 space = max(0, self.limit - estimate_request_tokens(reserved, self.tool_schema, self.calibration, image_tokens=self.image_tokens))
                 self.recalled_memories = self.memory.finish_recall(space=space, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
                                                                    calibration=self.calibration, request_id=recall_id, read_tools=self.read_tools)
@@ -526,7 +550,9 @@ class TurnContext:
         est = self._estimate(offered)
         if not self.measured_estimate:
             return est
-        return math.ceil(self.measured_tokens * est / self.measured_estimate) if est < self.measured_estimate else self.measured_tokens + est - self.measured_estimate
+        if est < self.measured_estimate:
+            return math.ceil(self.measured_tokens * est / self.measured_estimate)
+        return self.measured_tokens + est - self.measured_estimate
 
     def fit_history(self, offered):
         if self.request_size(offered) > self.limit:
@@ -544,7 +570,10 @@ class TurnContext:
         notice = '\n[这条较早的工具结果已缩短，需要可再取一次。]'
         for msg in self.messages[self.history_start + self.history_count:]:
             content = msg.get('content')
-            if protected is msg or msg.get('role') != 'tool' or not isinstance(content, str) or len(shortened := _clip_tool_text(content, 600, notice)) >= len(content):
+            if protected is msg or msg.get('role') != 'tool' or not isinstance(content, str):
+                continue
+            shortened = _clip_tool_text(content, 600, notice)
+            if len(shortened) >= len(content):
                 continue
             msg['content'] = shortened
             if (call_id := msg.get('tool_call_id')) in self.results:
@@ -644,9 +673,13 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
     exp = getattr(chat, 'experience', None)
     request.experience_message = request.experience_original = (
         exp.context(entries=request.experience_entries, read_tool=request.read_tools.get('memory_read')) if exp and not request.skip_recall else None)
-    request.rows = chat_delivery._incoming_rows(user_events) if isinstance(user_events, list) and user_events else [{'content': text, 'message_id': message_id, 'media': media}]
+    request.rows = (
+        chat_delivery._incoming_rows(user_events) if isinstance(user_events, list) and user_events
+        else [{'content': text, 'message_id': message_id, 'media': media}]
+    )
     request.mids = [r.get('message_id') for r in request.rows if r.get('message_id')]
-    request.background_message, request.background_details = background_context(cfg.background, (text if isinstance(text, str) else '') + ('\n' + extra_context if autonomy and extra_context else ''), chat.history)
+    bg_query = (text if isinstance(text, str) else '') + ('\n' + extra_context if autonomy and extra_context else '')
+    request.background_message, request.background_details = background_context(cfg.background, bg_query, chat.history)
     work_cp = None
     if not autonomy and not (chat.bg and chat.bg.is_glance) and (cfg.context or {}).get('work_checkpoint', True):
         try:
@@ -657,7 +690,8 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
             pass
     request.auxiliary_context = []
     request.add(request.auxiliary_context, ('work_checkpoint', work_cp), ('background', request.background_message),
-                ('recall_candidates', recall_context(chat) if tool_schema else None), ('virtual_cards', chat_delivery.virtual_card_context(chat) if tool_schema else None),
+                ('recall_candidates', recall_context(chat) if tool_schema else None),
+                ('virtual_cards', chat_delivery.virtual_card_context(chat) if tool_schema else None),
                 ('recent_experiences', recent_experience_context(chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance')),
                 ('tool_facts', recent_tool_facts_context(tool_rows[-400:])), ('extra', None if reply_later_batch else extra_context),
                 ('screen_pop', screen_pop_history_context(tool_rows)))
@@ -682,7 +716,10 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
             if ideas:
                 request.thought_offer = (ch, content, ideas)
     for block in compacted_history_context(chat, groups=dropped):
-        request.add(request.auxiliary_context, ('history.compacted', wrap_untrusted_tool_data('history_compaction', 'Historical data only; use search_chat_history for exact quotes.', block)))
+        wrapped = wrap_untrusted_tool_data(
+            'history_compaction', 'Historical data only; use search_chat_history for exact quotes.', block,
+        )
+        request.add(request.auxiliary_context, ('history.compacted', wrapped))
     request.quote_targets = request.add_quote_targets(request.auxiliary_context, request.rows) if tool_schema else None
     request.runtime_required = req = []
     request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message), ('capability_state', capability_snapshot))
@@ -691,13 +728,15 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
     request._sync_capture(req)
     if (cfg.tools or {}).get('enabled', True) and isinstance(prob := chat.mcp_services.problem_note(), str):
         request.add(req, ('mcp_problem', prob))
-    request.time_ledger_base, request.time_ledger = changing, {'role': 'system', 'content': changing + ('\n\n' + heart_prompt if request.heart_enabled else '')}
+    request.time_ledger_base = changing
+    request.time_ledger = {'role': 'system', 'content': changing + ('\n\n' + heart_prompt if request.heart_enabled else '')}
     request.add(req, ('memory.ongoing', request.ongoing), ('extra', extra_context if reply_later_batch else None), ('time_ledger', request.time_ledger))
     events = getattr(chat, 'model_history_events', chat.history_events)[:len(chat.history)]
     ucontent = chat._user_content(text, media, request.rows if user_events else None)
     if images := [{'type': 'image_url', 'image_url': {'url': u}} for u in (transient_images or ()) if isinstance(u, str) and u.startswith('data:image/')]:
         ucontent = [*(ucontent if isinstance(ucontent, list) else [{'type': 'text', 'text': str(ucontent or '')}]), *images]
-    request.user = {'role': 'system' if system_event else 'user', 'content': with_timeline(ucontent, events[-1].get('time') if events else None, event_time or stamp)}
+    prev_time = events[-1].get('time') if events else None
+    request.user = {'role': 'system' if system_event else 'user', 'content': with_timeline(ucontent, prev_time, event_time or stamp)}
     if system_event:
         notice, wake = request.user, {'role': 'user', 'content': f'[VEIL runtime wake at {local_time_label(event_time or stamp)}; not a user message.]'}
         request.system_notice_boundary = chat.model_router.turn.system_notice_boundary = (notice, wake)
@@ -717,7 +756,10 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
     project_recent_print(chat, history, events, wrap_untrusted_tool_data, request.labels)
     try:
         request.fit(history, events, hist_events, search_evidence=search_ev, degrade_photo=chat._degrade_oldest_history_photo,
-                    wider_route=lambda msgs: any(chat.model_router.alternatives(chat, request.role, msgs, tool_schema, wider_than=request.limit)), trim_noted=chat.trim_noted)
+                    wider_route=lambda msgs: any(
+                        chat.model_router.alternatives(chat, request.role, msgs, tool_schema, wider_than=request.limit)
+                    ),
+                    trim_noted=chat.trim_noted)
     except TooLong:
         if not autonomy and persist_user and request.mids:
             chat.fail_incoming(request.mids, reason='too_long')

@@ -20,7 +20,7 @@ from veil.core.agent_types import BudgetExceeded, RequestFailed, RequestNotSent,
 from veil.core.budget import Budget
 from veil.core.character_config import load_character
 from veil.core.veil_agent import ActivityState, Chat, make_model, run_chat
-from veil.chat import delivery
+from veil.chat import reply_cadence
 from veil.tools import user_notices
 from veil.server.web_agent import ChatAction, Hub
 from veil.system import ledger_recovery
@@ -152,7 +152,7 @@ def _tool_call(call_id, name, arguments):
 
 
 def resume_claimed(chat, task, output, *, runner=None):
-    chat.paused_tasks.resume(chat, task, output, runner, delivery.resume_receipt)
+    chat.paused_tasks.resume(chat, task, output, runner, reply_cadence.resume_receipt)
 
 
 class FakeProviderHarness:

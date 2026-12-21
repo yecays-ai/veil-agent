@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from veil.core.agent_types import SavedBubble
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.core.agent_types import RequestFailed
-from veil.chat import delivery as chat_delivery
+from veil.chat import delivery as chat_delivery, reply_cadence as chat_cadence
 from veil.tools import user_notices
 from veil.server.chat_timeline import restore_chat_timeline
 from veil.server.web_agent import ChatInput, Hub
@@ -157,9 +157,9 @@ class FreeReplyTests(unittest.TestCase):
         chat = Chat(cfg, self.store, Budget(self.store), Mock(), output=[].append)
         reminder = json.dumps({'minutes': 5, 'note': 'check later'})
         chat.turn.reply_later_batch = 'original'
-        self.assertEqual(chat_delivery.reply_later(chat, reminder)[1], '成功')
+        self.assertEqual(chat_cadence.reply_later(chat, reminder)[1], '成功')
         chat.turn.reply_later_batch = 'another'
-        result, state, _ = chat_delivery.reply_later(chat, reminder)
+        result, state, _ = chat_cadence.reply_later(chat, reminder)
         self.assertEqual(state, '被拒绝')
         self.assertIn('At most 1', result)
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
@@ -167,17 +167,17 @@ class FreeReplyTests(unittest.TestCase):
         saved['pending'][0]['state'] = 'claimed'
         self.store.replace('test/reply-later.json', saved)
         chat.turn.reply_later_batch = 'original'
-        result, state, _ = chat_delivery.reply_later(chat, reminder)
+        result, state, _ = chat_cadence.reply_later(chat, reminder)
         self.assertEqual(state, '被拒绝')
         self.assertIn('at most 1', result)
 
     def test_reply_later_cancel_in_same_turn_preserves_send_message_done(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
-        chat_delivery.reply_later(chat, json.dumps({'minutes': 5, 'note': 'later'}))
+        chat_cadence.reply_later(chat, json.dumps({'minutes': 5, 'note': 'later'}))
         self.assertTrue(chat.turn.reply_later_called)
         chat_delivery.send_message(chat, json.dumps({'text': 'done message', 'done': True}), 'req-1')
         self.assertTrue(chat.turn.message_turn_done)
-        chat_delivery.reply_later(chat, json.dumps({'cancel': True}))
+        chat_cadence.reply_later(chat, json.dumps({'cancel': True}))
         self.assertFalse(chat.turn.reply_later_called)
         # message_turn_done prevents turn_done from being cleared
         self.assertTrue(chat.turn.turn_done)
@@ -312,14 +312,14 @@ class FreeReplyTests(unittest.TestCase):
             return _text_message('Not delivered'), 10, 2, 0
 
         chat.model.side_effect = generate
-        chat_delivery.request_reply(chat, {}, Mock())
+        chat_cadence.request_reply(chat, {}, Mock())
         self.assertFalse(chat.turn.delivered)
         self.assertEqual(pending()['state'], 'pending')
         chat.user_stop.clear()
         chat.wait_for_composer = None
         chat.model.side_effect = None
         chat.model.return_value = _text_message('Delivered'), 10, 2, 0
-        chat_delivery.request_reply(chat, {}, Mock())
+        chat_cadence.request_reply(chat, {}, Mock())
         self.assertTrue(chat.turn.delivered)
         self.assertEqual(pending()['state'], 'cancelled_by_request_reply')
 
@@ -341,14 +341,14 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual((pending['batch_id'], pending['request_id'], pending['state']),
                          ('reply_later:rl-2', 'reply_later:rl-2', 'pending'))
         with patch.object(chat, 'send', return_value='好的'), patch.object(chat_delivery, 'emit_reply_bubbles'):
-            chat_delivery.reply_later_due(chat, due, lambda *_: None)
+            chat_cadence.reply_later_due(chat, due, lambda *_: None)
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['pending'][0]['state'], 'replied')
         self.assertTrue(saved['pending'][0]['finished_at'])
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
         self.seed_due_reply_later('rl-3', state='claimed')
         with patch.object(chat, 'send', side_effect=RequestFailed('模型接口出错。')):
-            chat_delivery.reply_later_due(chat, {'id': 'rl-3', 'batch_id': 'batch-1'}, lambda *_: None)
+            chat_cadence.reply_later_due(chat, {'id': 'rl-3', 'batch_id': 'batch-1'}, lambda *_: None)
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['pending'][0]['state'], 'failed')
         self.assertIn('模型接口出错', saved['pending'][0]['reason'])
@@ -383,12 +383,12 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual(chat.send('Reply when ready'), '')
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'reply_later')
         from datetime import datetime, timedelta
-        with patch.object(chat_delivery, 'datetime', wraps=datetime) as clock:
+        with patch.object(chat_cadence, 'datetime', wraps=datetime) as clock:
             clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=6)
             action, due = user_notices.claim_due_scheduled_work(chat)
         self.assertEqual(action, 'reply_later_due')
         self.assertIn('first', due['note'])
-        chat_delivery.reply_later_due(chat, due, output.append)
+        chat_cadence.reply_later_due(chat, due, output.append)
         path = self.store.root / 'test/reply-later.json'
         rows = json.loads(path.read_text(encoding='utf-8'))['pending']
         self.assertEqual([(row['note'], row['state']) for row in rows],
@@ -407,7 +407,7 @@ class FreeReplyTests(unittest.TestCase):
         self.assertIn('定时回复记录读不到', str(note))
         self.assertIsNone(user_notices.claim_due_scheduled_work(chat))
         for args in ({'minutes': 5, 'note': 'never overwrite'}, {'cancel': True}):
-            detail, result, _ = chat_delivery.reply_later(chat, json.dumps(args))
+            detail, result, _ = chat_cadence.reply_later(chat, json.dumps(args))
             self.assertEqual(result, '出错')
             self.assertIn('原记录未改动', detail)
             self.assertEqual(path.read_bytes(), damaged)

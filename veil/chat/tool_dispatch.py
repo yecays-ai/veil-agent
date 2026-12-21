@@ -9,7 +9,7 @@ import sys
 import time
 from types import SimpleNamespace
 
-from veil.chat import delivery as chat_delivery, tool_schemas as chat_tools
+from veil.chat import delivery as chat_delivery, reply_cadence as chat_cadence, tool_schemas as chat_tools
 from veil.chat.interactions import RecallRejected, execute_message_interact
 from veil.core.agent_types import UserError, _ToolExecution, now
 from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
@@ -74,7 +74,11 @@ def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy):
             host_task=not autonomy and chat.host_turn.host_access())
     if name == 'mcp__printer__submit_print' and state == '成功':
         try:
-            recorded = chat_delivery._deliver_message(chat, {'text': '🖨️ 已提交一次打印。'}, request_id, tool_call_id, None, print_receipt=args.get('proof'))[1] in ('成功', '已存在')
+            status = chat_delivery._deliver_message(
+                chat, {'text': '🖨️ 已提交一次打印。'}, request_id, tool_call_id, None,
+                print_receipt=args.get('proof'),
+            )[1]
+            recorded = status in ('成功', '已存在')
         except (OSError, ValueError, UserError):
             recorded = False
         if not recorded:
@@ -123,7 +127,11 @@ def execute_profile_tool(chat, call, *, autonomy, request_id, tool_call_id):
                                    allow_protected=approved, expected_updated_at=base.get('updated_at'), expected_fingerprint=base.get('fingerprint'))
     if not isinstance(result := chat.profile.profile_edit(args, approval_preview=True), dict):
         return result
-    if refusal := _approve_profile(chat, autonomy, 'profile_edit', args['section'], result, 'Nothing changed: the user did not approve replacing her text.'):
+    refusal = _approve_profile(
+        chat, autonomy, 'profile_edit', args['section'], result,
+        'Nothing changed: the user did not approve replacing her text.',
+    )
+    if refusal:
         return refusal, '被拒绝', 'profile_edit'
     return chat.profile.profile_edit(args, approved_base=result['base'])
 
@@ -143,7 +151,8 @@ def _invoke_subagent_tool(chat, args, autonomy):
         elif ov := getattr(chat.model_router.turn, 'override', None):
             route, pname, provider, purpose = ov['id'], ov.get('channel') or chat.cfg.provider_name, dict(ov['provider']), 'peter'
         else:
-            route, pname, provider, purpose = models.primary_id() if models else chat.cfg.provider_name, chat.cfg.provider_name, dict(chat.cfg.provider), 'peter'
+            route = models.primary_id() if models else chat.cfg.provider_name
+            pname, provider, purpose = chat.cfg.provider_name, dict(chat.cfg.provider), 'peter'
         if models is not None:
             provider['_request_options'] = request_options_for(provider, models.data, purpose)
         selected = replace(chat.cfg, provider=provider, provider_name=pname)
@@ -198,16 +207,19 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
         except ValueError:
             sargs = None
         send_name = getattr(offered, 'aliases', chat.active_tool_aliases).get('send_message', 'send_message')
-        return (*stickers.run_tool(chat.sticker_library, sargs, chat.attachment_reader,
-                                   send_tool=send_name if any(s.get('function', {}).get('name') == send_name for s in offered) else None, author=chat.cfg.id), name)
+        has_send = any(s.get('function', {}).get('name') == send_name for s in offered)
+        return (*stickers.run_tool(
+            chat.sticker_library, sargs, chat.attachment_reader,
+            send_tool=send_name if has_send else None, author=chat.cfg.id,
+        ), name)
     if name == 'search_chat_history':
         from veil.chat.interactions import review_chat
         return (*review_chat(chat, jargs(), wrap_untrusted_tool_data), name)
     if chat.profile and name in ('profile_manifest', 'profile_edit', 'ongoing_update'):
         return execute_profile_tool(chat, call, autonomy=autonomy, request_id=request_id, tool_call_id=tool_call_id)
     simple = {
-        'reply_later': lambda: chat_delivery.reply_later(chat, call.function.arguments),
-        'stay_silent': lambda: chat_delivery.stay_silent(chat),
+        'reply_later': lambda: chat_cadence.reply_later(chat, call.function.arguments),
+        'stay_silent': lambda: chat_cadence.stay_silent(chat),
         'card_action': lambda: chat_delivery.card_action(chat, call.function.arguments),
         'message_interact': lambda: execute_message_interact(chat, call.function.arguments),
         'expand_capability': lambda: chat_tools.expand_capability(chat, call.function.arguments),
@@ -246,10 +258,15 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
             if canonical.startswith('mcp__'):
                 result, state, summary = invoke_mcp(chat, canonical, args, request_id, tool_call_id, autonomy)
             elif chat.long_tasks.handles(canonical):
-                result, state, summary = chat.long_tasks.invoke(canonical, args, chat_delivery.turn_approval(chat, autonomy), jobs=chat.user_notices, owner=not autonomy and chat.host_turn.owner_job_controls())
+                result, state, summary = chat.long_tasks.invoke(
+                    canonical, args, chat_delivery.turn_approval(chat, autonomy),
+                    jobs=chat.user_notices, owner=not autonomy and chat.host_turn.owner_job_controls(),
+                )
             elif chat.tools:
                 visual = canonical in WINDOWS_DESKTOP_TOOL_NAMES or canonical in ('browser', 'preview_lab_page', 'run_lab_python')
-                kw = {'should_stop': _stop_check(chat, autonomy), **({'owner_host_turn': not autonomy and chat.host_turn.host_access()} if not visual and getattr(chat.files, 'host_execution_enabled', False) is True else {})}
+                kw = {'should_stop': _stop_check(chat, autonomy)}
+                if not visual and getattr(chat.files, 'host_execution_enabled', False) is True:
+                    kw['owner_host_turn'] = not autonomy and chat.host_turn.host_access()
                 result, state, summary = chat.tools.invoke(canonical, args, chat_delivery.turn_approval(chat, autonomy), **kw)
                 if visual:
                     activity_detail = getattr(result, 'activity_detail', None)
@@ -268,7 +285,10 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
         _record_internal_failure(chat, canonical, eid, exc, getattr(call.function, 'arguments', None))
     text, ledger = tool_failures.finalize(result, state, activity_detail)
     structured = getattr(result, 'fix', None) is not None or getattr(result, 'received', None) is not None
-    return _ToolExecution(text, state, summary, activity_detail, failure_detail or (ledger if structured else None), outcome_unknown=failure_detail is not None)
+    return _ToolExecution(
+        text, state, summary, activity_detail,
+        failure_detail or (ledger if structured else None), outcome_unknown=failure_detail is not None,
+    )
 
 
 def _record_internal_failure(chat, tool, error_id, exc, arguments):
@@ -294,7 +314,8 @@ def _internal_note(chat, tool, exc, arguments):
 def _trace(chat, text, trace):
     from veil.tools.tools_agent import TraceLine
     started = chat.turn.trace_started
-    chat_delivery.turn_output(chat)(TraceLine(text, trace, chat.turn.trace_request_id, round(time.monotonic() - started, 1) if started is not None else None))
+    elapsed = round(time.monotonic() - started, 1) if started is not None else None
+    chat_delivery.turn_output(chat)(TraceLine(text, trace, chat.turn.trace_request_id, elapsed))
 
 
 def _record_tool_result(chat, call, execution, result_state, display_detail, summaries, log_tool, *, canonical_name=None):
@@ -302,7 +323,8 @@ def _record_tool_result(chat, call, execution, result_state, display_detail, sum
     name = call.function.name
     canonical = chat_tools._resolve_tool_name(chat, name) if canonical_name is None else canonical_name
     if canonical not in ('send_message', 'stay_silent', 'reply_later', 'message_interact') or result_state != '成功':
-        _trace(chat, display_call(chat.cfg, name, execution.summary, result_state, ' '.join(str(display_detail).split()) if result_state != '成功' else None), 'tool')
+        detail = ' '.join(str(display_detail).split()) if result_state != '成功' else None
+        _trace(chat, display_call(chat.cfg, name, execution.summary, result_state, detail), 'tool')
     delivery = {'result_state': result_state} if result_state != execution.state else {}
     summaries.append({'tool': name, 'path': execution.summary, 'state': execution.state, **delivery,
                       **({'failure_digest': hashlib.sha256(str(execution.failure_detail or execution.result).encode('utf-8', 'replace')).hexdigest()[:12]}

@@ -63,7 +63,10 @@ REQUEST_APPROVAL = _fn(
 APPROVAL_EXTRA_WAKE = _fn(
     'request_approval',
     description='Ask {user_name} for one more wake today if there’s something you want to come back to. This only sends a request; it does not change today’s budget or bypass quiet hours.',
-    props={**{k: REQUEST_APPROVAL['function']['parameters']['properties'][k] for k in ('summary', 'reason')}, 'kind': _p('string', enum=['extra_wake'])}, req=('kind', 'summary', 'reason'))
+    props={
+        **{k: REQUEST_APPROVAL['function']['parameters']['properties'][k] for k in ('summary', 'reason')},
+        'kind': _p('string', enum=['extra_wake']),
+    }, req=('kind', 'summary', 'reason'))
 AUTONOMY_SET_WAKE_RHYTHM = _fn(
     'set_wake_rhythm',
     description=('Choose how often you wake on your own for a while. normal: the usual rhythm. quieter: fewer natural wakes. '
@@ -75,7 +78,10 @@ AUTONOMY_SET_WAKE_RHYTHM = _fn(
            'reason': _p('string', description='One short sentence on why, for your future self.', maxLength=300)}, req=('mode',))
 SEND_MESSAGE = _fn('send_message', props={'text': _p('string'), 'done': _p('boolean', description='True ends the turn.')}, req=())
 STAY_SILENT = _fn('stay_silent')
-REPLY_LATER = _fn('reply_later', props={'minutes': _p('integer', minimum=1), 'at': _p('string', maxLength=64), 'note': _p('string', minLength=1, maxLength=300), 'cancel': _p('boolean')})
+REPLY_LATER = _fn('reply_later', props={
+    'minutes': _p('integer', minimum=1), 'at': _p('string', maxLength=64),
+    'note': _p('string', minLength=1, maxLength=300), 'cancel': _p('boolean'),
+})
 RECALL_MESSAGE = _fn('recall_message', props={'message_id': _p('string', minLength=1, maxLength=100)}, req=('message_id',))
 LOCAL_TOOL = _fn(
     'mcp_local',
@@ -117,8 +123,10 @@ def send_message_schema(voice=False, files=False, stickers=False, captures=False
     schema['function']['description'] = prompts.text('chat.send_message')
     schema['function']['parameters']['properties'].update({
         'reply_to': _p('string', description='Quoted user message chat:ID.'),
-        'transfer': {'type': 'object', 'description': 'Virtual transfer; no real money.', 'properties': {'amount': _p('number'), 'note': _p('string')}, 'required': ['amount']},
-        'gift': {'type': 'object', 'description': 'Virtual gift; no order or delivery.', 'properties': {'icon': _p('string'), 'content': _p('string')}, 'required': ['content']},
+        'transfer': {'type': 'object', 'description': 'Virtual transfer; no real money.',
+                     'properties': {'amount': _p('number'), 'note': _p('string')}, 'required': ['amount']},
+        'gift': {'type': 'object', 'description': 'Virtual gift; no order or delivery.',
+                 'properties': {'icon': _p('string'), 'content': _p('string')}, 'required': ['content']},
         **({'voice': _p('boolean', description='Send audio and keep the text.')} if voice else {}),
         **({'sticker': _p('string', description='Sticker pack/name from stickers. Sticker is a separate bubble; text follows if supplied.', maxLength=80)} if stickers else {}),
         **({'file': _p('string', description='One workspace file (snapshot), up to 5 MB. No links or non-UTF-8 text.', minLength=1, maxLength=240)} if files else {}),
@@ -128,7 +136,10 @@ def send_message_schema(voice=False, files=False, stickers=False, captures=False
 
 
 def can_manage_mcp(chat, inventory=False):
-    return chat.files is not None and chat.files.host_execution_enabled and (chat.cfg.tools or {}).get('enabled', True) and (inventory or chat.host_turn.owner_job_controls())
+    return (
+        chat.files is not None and chat.files.host_execution_enabled
+        and (chat.cfg.tools or {}).get('enabled', True) and (inventory or chat.host_turn.owner_job_controls())
+    )
 
 
 def connection_schemas(chat, inventory):
@@ -179,7 +190,9 @@ def tool_schemas(chat, inventory=False, full=False):
     tools_on, host_on = tcfg.get('enabled', True), tcfg.get('host_execution') is True
     owner = host_on if configurable else chat.host_turn.host_access()
     task_tools = [{'type': 'function', 'function': {'name': t.name, 'description': t.description, 'parameters': t.inputSchema}}
-                  for t in chat.long_tasks.offered_tools(owner=host_on if configurable else chat.host_turn.owner_job_controls())] if chat.task_tools_enabled else []
+                  for t in chat.long_tasks.offered_tools(
+                      owner=host_on if configurable else chat.host_turn.owner_job_controls()
+                  )] if chat.task_tools_enabled else []
     existing, messaging = permitted_tools(chat.tools.tools if chat.tools else [], host_execution=owner), []
     if (chat.cfg.tools and tools_on) or (chat.tools and chat.tools.tools):
         from veil.life.virtual_cards import CARD_ACTION
@@ -199,16 +212,19 @@ def tool_schemas(chat, inventory=False, full=False):
         *existing, *task_tools, *messaging,
         *([CAPABILITY_HISTORY, AUTONOMY_HISTORY_WITH_STATUS if chat.autonomy_controller else AUTONOMY_HISTORY, CHAT_SEARCH] if has_any else []),
         *([AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM] if chat.autonomy_controller is not None else []),
-        *([REQUEST_APPROVAL] if not chat.turn.autonomy and chat.tool_groups else [APPROVAL_EXTRA_WAKE] if approval_requests.last_wake_slot(chat) and chat.turn.autonomy else []),
+        *([REQUEST_APPROVAL] if not chat.turn.autonomy and chat.tool_groups
+          else [APPROVAL_EXTRA_WAKE] if approval_requests.last_wake_slot(chat) and chat.turn.autonomy else []),
         *([PROFILE_MANIFEST, PROFILE_EDIT, ONGOING_TOOL] if chat.profile and has_any else []),
         *([THOUGHT_TOOL] if has_any else []),
         *([{'type': 'function', 'function': {'name': LIFE_TOOL.name, 'description': LIFE_TOOL.description, 'parameters': LIFE_TOOL.inputSchema}}]
           if chat.cfg.id == 'peter' and chat.task_tools_enabled and tools_on else []),
         *connection_schemas(chat, configurable and host_on),
         *([{'type': 'function', 'function': dict(SUBAGENT_TOOL['function'])}]
-          if chat.tool_mode and not chat.turn.autonomy and not is_glance and getattr(chat.user_notices, 'subagents', None) is not None and owner and tools_on else []),
+          if (chat.tool_mode and not chat.turn.autonomy and not is_glance
+              and getattr(chat.user_notices, 'subagents', None) is not None and owner and tools_on) else []),
         *([{'type': 'function', 'function': dict(MODEL_ROUTING_TOOL['function'])}]
-          if chat.tool_mode and not is_glance and getattr(chat.cfg, 'models', None) is not None and (chat.tool_groups or chat.cfg.models.data.get('authorized_models') or configurable) else []),
+          if (chat.tool_mode and not is_glance and getattr(chat.cfg, 'models', None) is not None
+              and (chat.tool_groups or chat.cfg.models.data.get('authorized_models') or configurable)) else []),
     ]
     if chat.tool_groups and not configurable:
         from veil.tools.tool_groups import effective_group, expand_schema
@@ -255,7 +271,12 @@ def expand_capability(chat, arguments):
     for g in opened:
         chat.expanded_groups[g] = 1 if chat.turn.autonomy else CHAT_WARM_REQUESTS + 1
     schemas = tool_schemas(chat)
-    names = [s['function']['name'] for s in schemas if effective_group(_resolve_tool_name(chat, s['function']['name'], schemas), chat.tool_groups, autonomy=chat.turn.autonomy) in opened]
+    names = [
+        s['function']['name'] for s in schemas
+        if effective_group(
+            _resolve_tool_name(chat, s['function']['name'], schemas), chat.tool_groups, autonomy=chat.turn.autonomy
+        ) in opened
+    ]
     return f'Opened: {", ".join(opened)}. Available from your next step: {", ".join(names) or "none"}.', '成功', 'expand_capability'
 
 
@@ -277,14 +298,17 @@ def current_request_tool_schemas(chat):
 
 def current_capability_snapshot(chat, schemas=None, *, include_names=True):
     from veil.tools.tool_access import capability_policy_label, tool_policy
-    schemas = (chat._active_capability_schemas if chat._active_capability_schemas is not None else current_request_tool_schemas(chat)) if schemas is None else schemas
+    if schemas is None:
+        active = chat._active_capability_schemas
+        schemas = active if active is not None else current_request_tool_schemas(chat)
     groups, offered_names, rev = {}, [], {a: o for o, a in getattr(schemas, 'aliases', chat.active_tool_aliases).items()}
     for s in schemas:
         if not isinstance(name := s.get('function', {}).get('name'), str):
             continue
         canonical = rev.get(name, name)
         offered_names.append(name)
-        label = capability_policy_label(chat.mcp_services.permission_for(canonical) if canonical.startswith('mcp__') else tool_policy(canonical), canonical, chat.cfg)
+        policy = chat.mcp_services.permission_for(canonical) if canonical.startswith('mcp__') else tool_policy(canonical)
+        label = capability_policy_label(policy, canonical, chat.cfg)
         if include_names:
             groups.setdefault(label, []).append(name)
         else:

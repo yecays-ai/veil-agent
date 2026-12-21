@@ -1805,7 +1805,7 @@ output_cny_per_million = "8"
 
         chat.user_stop.clear()
         chat.wait_for_composer = None
-        from veil.chat.delivery import request_reply
+        from veil.chat.reply_cadence import request_reply
         with patch.object(ToolTurn, 'run', finish):
             request_reply(chat, {}, lambda _: None)
         self.assertEqual(self.model.call_count, 2)

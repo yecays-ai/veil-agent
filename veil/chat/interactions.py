@@ -163,7 +163,10 @@ def project_open_interaction_states(chat, events, *, reaction_notice=None):
             notes.append('Favorited by you')
         if notes:
             lines.append(f'- chat:{mid} (position {pos}): {"; ".join(notes)}')
-    return {'role': 'user', 'content': wrap_untrusted_tool_data('interaction_states', INTERACTION_STATES_HEADER, '\n'.join(reversed(lines)))} if lines else None
+    if not lines:
+        return None
+    body = wrap_untrusted_tool_data('interaction_states', INTERACTION_STATES_HEADER, '\n'.join(reversed(lines)))
+    return {'role': 'user', 'content': body}
 
 
 def interaction_activity(chat, event, row=None, *, include_partial=False):
@@ -363,7 +366,8 @@ def is_replaced_reply(chat, row):
 
 
 def is_private_note_reply(chat, row):
-    return (replaceable_reply(row) or (row.get('role') == 'assistant' and row.get('virtual_card') and not row.get('recalled'))) and not is_replaced_reply(chat, row)
+    is_card = row.get('role') == 'assistant' and row.get('virtual_card') and not row.get('recalled')
+    return (replaceable_reply(row) or is_card) and not is_replaced_reply(chat, row)
 
 
 def private_note_replies(chat):
@@ -390,11 +394,15 @@ def attach_private_note(chat, request_id, message_ids, note):
         if target is None and chat.turn.silent_chosen:
             for idx in range(len(rows) - 1, -1, -1):
                 r = rows[idx]
-                if r.get('role') == 'user' and not r.get('recalled') and (r.get('request_id') == request_id or (message_ids and r.get('message_id') == message_ids[-1])):
+                if (
+                    r.get('role') == 'user' and not r.get('recalled')
+                    and (r.get('request_id') == request_id or (message_ids and r.get('message_id') == message_ids[-1]))
+                ):
                     chat.store.update_record(chat.path, idx, {'heart_followup': {**note, 'request_id': request_id}})
                     return True
     if target is not None and callable(cb := getattr(chat, 'interaction_updated', None)):
-        cb({'kind': 'heart', 'message_id': target.get('message_id'), 'has_heart': bool(note['heart_note'] or target.get('heart_note') or target.get('heart_idea'))})
+        has_heart = bool(note['heart_note'] or target.get('heart_note') or target.get('heart_idea'))
+        cb({'kind': 'heart', 'message_id': target.get('message_id'), 'has_heart': has_heart})
     return target is not None
 
 
@@ -407,7 +415,10 @@ def message_record(chat, message_id):
 
 
 def delete_messages(chat, message_ids):
-    if not isinstance(message_ids, list) or not message_ids or any(not isinstance(m, str) for m in message_ids) or len(set(message_ids)) != len(message_ids):
+    if (
+        not isinstance(message_ids, list) or not message_ids
+        or any(not isinstance(m, str) for m in message_ids) or len(set(message_ids)) != len(message_ids)
+    ):
         raise UserError('请选择有效的消息。')
     rows, visible, req = chat_rows(chat), {r.get('message_id') for r in chat.history_events}, set(message_ids)
     selected = [(i, r) for i, r in enumerate(rows) if r['message_id'] in req]
@@ -452,7 +463,11 @@ def check_recallable(chat, message_id, role='user'):
         idx, row = message_record(chat, message_id)
     except MessageNotFound as exc:
         rid = chat.turn.recall_request_id
-        current = next(((i, r) for i, r in enumerate(chat_rows(chat)) if r.get('message_id') == message_id and r.get('request_id') == rid), None) if role == 'assistant' and rid else None
+        current = next(
+            ((i, r) for i, r in enumerate(chat_rows(chat))
+             if r.get('message_id') == message_id and r.get('request_id') == rid),
+            None,
+        ) if role == 'assistant' and rid else None
         if current is None:
             raise RecallRejected(str(exc)) from exc
         idx, row = current
@@ -532,7 +547,10 @@ def self_facts(cfg, budget, memory=False, capabilities=None, voice=False):
                   'Tools are enabled for this role, but the tool runtime is not available in this request; no tools can be called. '
                   if tools_on else 'You have no tools (cannot open files/folders or run scripts). '),
         'voice': 'You can speak in voice messages with send_message voice: true. ' if voice and capabilities else 'You have no voice. ',
-        'capabilities': 'Your callable tools are the ones defined for this request; capability_history has the dated record of changes. ' if capabilities else '',
+        'capabilities': (
+            'Your callable tools are the ones defined for this request; capability_history has the dated record of changes. '
+            if capabilities else ''
+        ),
         'maintenance': '',
     })
     return stable, f'Local time: {stamp} ({weekday}).\n' + budget.context_line(stamp, cfg.id)
@@ -553,12 +571,19 @@ def read_receipts(chat):
 
 
 def autonomy_message_note(message, facts):
-    if message['role'] != 'assistant' or not message.get('autonomy_run_id') or message.get('recalled') or (fact := facts.get(message.get('message_id'))) is None:
+    if (
+        message['role'] != 'assistant' or not message.get('autonomy_run_id')
+        or message.get('recalled') or (fact := facts.get(message.get('message_id'))) is None
+    ):
         return ''
     last_user, wakes = fact
     place = f", after: {message['autonomy_origin']}" if isinstance(message.get('autonomy_origin'), str) and message['autonomy_origin'] else ''
     channel = f" via {message['source'].upper()}" if external_chat_source(message.get('source')) else ''
-    since = f'; she had not written since {local_time_label(last_user)}; you had woken and messaged her {wakes} {"time" if wakes == 1 else "times"} since' if last_user else ''
+    unit = 'time' if wakes == 1 else 'times'
+    since = (
+        f'; she had not written since {local_time_label(last_user)}; '
+        f'you had woken and messaged her {wakes} {unit} since'
+    ) if last_user else ''
     return f'\n[p.s. you sent this on your own during an autonomous wake{channel}{place}{since}]'
 
 

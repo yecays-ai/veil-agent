@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 from tests.qq_fixture import QQFixture, eventually
 from tests.test_free_reply import _tool_message
-from veil.chat.delivery import reply_later_due, request_reply
+from veil.chat.reply_cadence import reply_later_due, request_reply
 from veil.core.agent_types import RequestFailed
 from veil.integrations.qq_history import event_key
 

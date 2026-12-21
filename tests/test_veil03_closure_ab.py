@@ -264,8 +264,11 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         run = ToolTurn.run
 
         def inspect_execution(execution):
-            self.assertFalse({'chat', 'session'} & set(inspect.signature(ToolTurn.__init__).parameters))
-            for owner in (execution, execution.context, execution.snapshots):
+            params = set(inspect.signature(ToolTurn.__init__).parameters)
+            self.assertFalse({'chat', 'session'} & params)
+            self.assertLessEqual(len(params), 8)
+            for owner in (execution, execution.context, execution.snapshots,
+                          execution.deps, execution.hooks, execution.spec):
                 self.assertFalse(any(value is chat for value in vars(owner).values()), type(owner).__name__)
             executions.append(execution)
             return run(execution)
@@ -303,7 +306,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
 
     def test_b2_exp2_standalone_input_coordinator_without_chat_or_hub(self):
         """B2 Experiment 2: Production InputCoordinator runs standalone with fake clock and real queue."""
-        from veil.server.web_agent import InputCoordinator
+        from veil.server.input_coordinator import InputCoordinator
 
         now_t = [100.0]
         coord = InputCoordinator(clock=lambda: now_t[0], composing_timeout=90.0)

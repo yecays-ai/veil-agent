@@ -460,7 +460,10 @@ class MediaFiles:
         return dict(row)
 
     def save_voice(self, mime, raw, original_name='voice', duration=None):
-        if self.root is None or mime not in VOICE_TYPES or not isinstance(original_name, str) or not 1 <= len(raw) <= MAX_VOICE_UPLOAD_BYTES or not _valid_voice_magic(mime, raw):
+        if (
+            self.root is None or mime not in VOICE_TYPES or not isinstance(original_name, str)
+            or not 1 <= len(raw) <= MAX_VOICE_UPLOAD_BYTES or not _valid_voice_magic(mime, raw)
+        ):
             return None
         mid = secrets.token_hex(16)
         filename = mid + VOICE_TYPES[mime]
@@ -471,7 +474,8 @@ class MediaFiles:
         target, marker = self.root / filename, self.root / ('.' + mid + '.voice-pending')
         with self.lock:
             try:
-                atomic_write_bytes(marker, json.dumps({'id': mid, 'mime': mime, 'name': row['name']}).encode('utf-8'), mode=None, sync_parent=False, replace=False)
+                payload = json.dumps({'id': mid, 'mime': mime, 'name': row['name']}).encode('utf-8')
+                atomic_write_bytes(marker, payload, mode=None, sync_parent=False, replace=False)
                 atomic_write_bytes(target, raw, mode=None, sync_parent=False)
                 self._index_add(mid, row, target, marker)
                 marker.unlink(missing_ok=True)

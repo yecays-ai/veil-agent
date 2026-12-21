@@ -1,7 +1,6 @@
-"""Publish messages and cards, track per-turn delivery state, and own reply-later/processing logs."""
+"""Publish messages and cards, track per-turn delivery state, and own the message-processing ledger."""
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
 import json
 import re
 import signal
@@ -12,7 +11,7 @@ import uuid
 from veil.brain.recent_experiences import record_experience
 from veil.chat import interactions as chat_interactions, stickers as sticker_module
 from veil.core.agent_types import (
-    BudgetExceeded, ChatOutput, EmptyReplyError, RequestFailed, SavedBubble, TooLong, UserError,
+    BudgetExceeded, ChatOutput, EmptyReplyError, RequestFailed, SavedBubble, UserError,
     external_chat_source, identity_fields, identity_text, now, semantic_role, user_name,
 )
 from veil.core.facts import decode_tool_arguments
@@ -133,7 +132,9 @@ class TurnState:
         return bool(self.sent_messages or self.reply_row_saved or (self.autonomy and self.autonomy_reply_delivered))
 
     def heart_fields(self):
-        return {} if self.heart_note is None or self.delivered_heart == self.heart_note else {'heart_note': self.heart_note, 'heart_note_time': self.heart_note_time}
+        if self.heart_note is None or self.delivered_heart == self.heart_note:
+            return {}
+        return {'heart_note': self.heart_note, 'heart_note_time': self.heart_note_time}
 
     def memory_ref_fields(self):
         refs = list(self.memory_refs or [])
@@ -311,7 +312,12 @@ def prepare_regeneration(chat, message_id):
     if not chat_interactions.replaceable_reply(selected) or not isinstance(rid, str):
         raise UserError(identity_text('这条 {character_name} 回复无法重新生成。', chat.cfg))
     turn_idx = [i for i, r in enumerate(rows) if chat_interactions.replaceable_reply(r) and r.get('request_id') == rid]
-    if not turn_idx or any((r.get('role') == 'user' or chat_interactions.replaceable_reply(r)) and i > max(turn_idx) and r.get('request_id') != rid for i, r in enumerate(rows)):
+    has_later_turn = any(
+        (r.get('role') == 'user' or chat_interactions.replaceable_reply(r))
+        and i > max(turn_idx) and r.get('request_id') != rid
+        for i, r in enumerate(rows)
+    ) if turn_idx else False
+    if not turn_idx or has_later_turn:
         raise UserError(identity_text('只能重新生成最近一轮 {character_name} 回复。', chat.cfg))
     first, parent_id = min(turn_idx), selected.get('regeneration_parent_message_id')
     if parent_id is not None:
@@ -325,7 +331,13 @@ def prepare_regeneration(chat, message_id):
     if ui is None:
         raise UserError('找不到这轮回复对应的用户消息。')
     user = dict(rows[ui])
-    user['user_events'] = [dict(r) for r in rows if r.get('role') == 'user' and (r.get('message_id') == user['message_id'] or (user.get('request_id') and r.get('request_id') == user['request_id']))]
+    user['user_events'] = [
+        dict(r) for r in rows
+        if r.get('role') == 'user' and (
+            r.get('message_id') == user['message_id']
+            or (user.get('request_id') and r.get('request_id') == user['request_id'])
+        )
+    ]
     user['content'] = '\n'.join(r['content'] for r in user['user_events'])
     removed = [rows[i]['message_id'] for i in turn_idx]
     chat.turn.regeneration_replaced_ids = frozenset(removed)
@@ -499,7 +511,11 @@ def _steer_events(item):
 
 def commit_steer(chat, item, request_id):
     with saving():
-        received = {r.get('message_id'): r.get('time') for r in chat.store.read_incremental(f'{chat.cfg.id}/incoming-submissions.jsonl') if r.get('state') == 'received'}
+        received = {
+            r.get('message_id'): r.get('time')
+            for r in chat.store.read_incremental(f'{chat.cfg.id}/incoming-submissions.jsonl')
+            if r.get('state') == 'received'
+        }
         _save_incoming_chat_rows(chat, _steer_events(item), request_id, received, chat.store.read_incremental(chat.path))
     if callable(complete := getattr(item, 'complete', None)):
         complete(True)
@@ -646,7 +662,10 @@ def card_action(chat, arguments):
     if callable(cb := getattr(chat, 'virtual_card_changed', None)):
         cb(args['message_id'], updated, content)
     ((chat.bg.on_message if chat.turn.autonomy and chat.bg else None) or chat.output)(SavedBubble(chat.cfg.name, event))
-    return f'Updated the virtual card {args["message_id"]} with {args["action"]}. Result message_id={event["message_id"]}. No real money or property moved.', '成功', 'card_action'
+    return (
+        f'Updated the virtual card {args["message_id"]} with {args["action"]}. '
+        f'Result message_id={event["message_id"]}. No real money or property moved.'
+    ), '成功', 'card_action'
 
 
 def virtual_card_context(chat):
@@ -658,7 +677,9 @@ def _prepare_attachment(chat, args, capture_payload):
         try:
             snap = chat.attachment_reader(args['file'])
         except (OSError, ValueError, UserError):
-            return None, ('The Lab file was rejected or could not be copied safely; nothing was sent. Use an ordinary supported file inside your own Lab, no larger than 5 MB.', '被拒绝', 'send_message')
+            msg = ('The Lab file was rejected or could not be copied safely; nothing was sent. '
+                   'Use an ordinary supported file inside your own Lab, no larger than 5 MB.')
+            return None, (msg, '被拒绝', 'send_message')
     elif capture_payload is not None:
         try:
             from veil.chat.attachment_utils import inspect_attachment
@@ -673,7 +694,8 @@ def _prepare_attachment(chat, args, capture_payload):
     except (OSError, ValueError, UserError):
         return None, ('The attachment was rejected or could not be saved safely; nothing was sent.', '被拒绝', 'send_message')
     if not isinstance(saved, dict):
-        return None, (f'The {"captured image" if capture_payload is not None else "Lab file"} could not be saved as an attachment; nothing was sent.', '出错', 'send_message')
+        kind = 'captured image' if capture_payload is not None else 'Lab file'
+        return None, (f'The {kind} could not be saved as an attachment; nothing was sent.', '出错', 'send_message')
     return saved, None
 
 
@@ -715,7 +737,11 @@ def send_message(chat, arguments, request_id, tool_call_id=None, split=True):
         ref = args.pop('sticker')
         pack, _, name = ref.partition('/') if isinstance(ref, str) else ('', '', '')
         if not (found := chat.sticker_library.find(pack, name) if name else None):
-            return reject(f'No sticker "{str(ref)[:80]}"; nothing was sent. {sticker_module.not_found_hint(chat.sticker_library, pack, name or None)} Use the stickers tool to list a pack, and copy "pack/name" exactly.')
+            hint = sticker_module.not_found_hint(chat.sticker_library, pack, name or None)
+            return reject(
+                f'No sticker "{str(ref)[:80]}"; nothing was sent. {hint} '
+                'Use the stickers tool to list a pack, and copy "pack/name" exactly.'
+            )
         marker = sticker_module.marker(found['pack'], found['name'])
         if (isinstance(args.get('text'), str) and args['text'].strip()) or 'capture_ref' in args or 'file' in args:
             prefix, _ = {'text': marker}, args.setdefault('text', '')
@@ -748,7 +774,11 @@ def send_message(chat, arguments, request_id, tool_call_id=None, split=True):
         if first[1] not in ('成功', '已存在', '已暂缓'):
             return first
         saved, split, tool_call_id = first[1] != '已存在', True, (f'{tool_call_id}:text' if tool_call_id else tool_call_id)
-    parts = split_bubbles(args['text']) if split and (chat.cfg.tools or {}).get('split_bubbles', True) and not args.get('voice') and args.keys() <= {'text', 'done', 'voice'} else []
+    can_split = (
+        split and (chat.cfg.tools or {}).get('split_bubbles', True)
+        and not args.get('voice') and args.keys() <= {'text', 'done', 'voice'}
+    )
+    parts = split_bubbles(args['text']) if can_split else []
     gate = autonomy_delivery_lock(chat) if len(parts) > 1 and chat.turn.autonomy and chat.bg else None
     with (gate if gate is not None else nullcontext()):
         try:
@@ -787,7 +817,10 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
             queued = ('Message queued in memory; not saved or delivered yet.', '已暂缓', 'send_message')
             if autonomy and pending and key in pending:
                 return queued
-        if autonomy and any(r.get('autonomy_run_id') == run_id and r.get('autonomy_tool_call_id') == tool_call_id for r in chat.store.read_incremental(chat.path)):
+        if autonomy and any(
+            r.get('autonomy_run_id') == run_id and r.get('autonomy_tool_call_id') == tool_call_id
+            for r in chat.store.read_incremental(chat.path)
+        ):
             chat.history, chat.rounds = chat.recent()
             return 'This message was already saved and will not be sent again.', '已存在', 'send_message'
         voice_requested = args.get('voice') is True
@@ -810,7 +843,10 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
                     raise
                 voice_failure = exc.user_message
         mid = uuid.uuid4().hex
-        content = card_text(card, mid, user_name(chat.cfg), chat.cfg.name) if card is not None else (f'语音生成失败：{voice_failure}\n{text}' if voice_failure else text)
+        content = (
+            card_text(card, mid, user_name(chat.cfg), chat.cfg.name) if card is not None
+            else (f'语音生成失败：{voice_failure}\n{text}' if voice_failure else text)
+        )
         extra = {k: v for k, v in (
             ('virtual_card', card), ('media', media), ('attachments', [attachment] if attachment else None), ('reply_to', reply_to),
             ('capture_source', {'source': capture_payload.source, 'summary': capture_payload.summary} if capture_payload else None),
@@ -825,7 +861,10 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
             extra.update(print_receipt=True, print_proof_id=print_receipt)
         elif include_heart and (fields := chat.turn.heart_fields()):
             if autonomy:
-                record_experience(chat.store, chat.cfg, {'kind': 'heart', 'id': 'heart', 'time': fields['heart_note_time'], 'heart_note': fields['heart_note']})
+                record_experience(chat.store, chat.cfg, {
+                    'kind': 'heart', 'id': 'heart',
+                    'time': fields['heart_note_time'], 'heart_note': fields['heart_note'],
+                })
                 chat.turn.delivered_heart = fields['heart_note']
             if not autonomy or fields['heart_note']:
                 extra.update(fields)
@@ -844,7 +883,9 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
         _save_prepared_message(chat, event, output)
     if voice_failure:
         return f'Voice generation failed: {voice_failure} The message was sent as text instead.', '成功', 'send_message（语音失败，已发文字）'
-    result = (identity_text(f'Sent a virtual {card["type"]} to {{user_name}}. message_id={mid}. It is an in-chat gesture, not real money or property.', chat.cfg)
+    result = (identity_text(
+        f'Sent a virtual {card["type"]} to {{user_name}}. message_id={mid}. '
+        'It is an in-chat gesture, not real money or property.', chat.cfg)
               if card is not None else 'Sent as a voice message.' if media else 'Sent.')
     if args.get('done') is True and (not autonomy or (bg and bg.is_glance)):
         chat.turn.turn_done = chat.turn.message_turn_done = True
@@ -852,263 +893,69 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
     return result, '成功', 'send_message'
 
 
-# ── Reply-later & processing ledger ──
+# ── Processing ledger readers ──
 
-def _read_reply_later(chat):
-    try:
-        saved = json.loads((chat.store.root / chat.cfg.id / 'reply-later.json').read_text(encoding='utf-8'))
-        if not isinstance(saved, dict) or any(not isinstance(saved.get(k, []), list) for k in ('pending', 'wake_log')):
-            raise ValueError('invalid reply-later ledger')
-        return saved
-    except FileNotFoundError:
-        return {'pending': [], 'wake_log': []}
-    except (OSError, ValueError) as exc:
-        raise UserError('定时回复记录读不到，原记录未改动。') from exc
-
-
-def _save_reply_later(chat, saved):
-    chat.store.replace(f'{chat.cfg.id}/reply-later.json', saved)
-
-
-def reply_later(chat, arguments):
-    try:
-        args = decode_tool_arguments(arguments)
-    except (ValueError, TypeError):
-        args = None
-    if chat.turn.force_reply:
-        return identity_text('reply_later is unavailable because {user_name} requested an actual reply now.', chat.cfg), '被拒绝', 'reply_later'
-    if isinstance(args, dict) and args.get('cancel') is True and set(args) == {'cancel'}:
-        try:
-            saved = _read_reply_later(chat)
-        except UserError as exc:
-            return str(exc), '出错', 'reply_later'
-        dropped = sum(1 for r in saved.get('pending', []) if isinstance(r, dict) and r.get('state') == 'pending' and not r.update(state='cancelled_by_peter'))
-        if dropped:
-            _save_reply_later(chat, saved)
-        if chat.turn.reply_later_called:
-            chat.turn.reply_later_called = False
-            if not chat.turn.message_turn_done and not chat.turn.silent_chosen:
-                chat.turn.turn_done = False
-        return (f'Cancelled {dropped} pending reply_later reminder(s).' if dropped else 'No reply_later is pending.'), '成功', 'reply_later'
-    if not isinstance(args, dict) or set(args) - {'minutes', 'at', 'note'} or not isinstance(args.get('note'), str) or not args['note'].strip() or (('minutes' in args) == ('at' in args)):
-        return 'Give exactly one of minutes or at, plus a non-empty note.', '被拒绝', 'reply_later'
-    current = datetime.now().astimezone()
-    try:
-        if 'minutes' in args:
-            if type(args['minutes']) is not int or args['minutes'] < 1:
-                raise ValueError
-            due = current + timedelta(minutes=args['minutes'])
-        else:
-            due = datetime.fromisoformat(args['at'])
-            due = (due.replace(tzinfo=current.tzinfo) if due.tzinfo is None else due).astimezone()
-    except (ValueError, TypeError, OverflowError):
-        return 'The reply_later time is invalid.', '被拒绝', 'reply_later'
-    tcfg = chat.cfg.tools or {}
-    max_hours = int(tcfg.get('reply_later_max_hours', 24))
-    if due <= current or due > current + timedelta(hours=max_hours):
-        return f'reply_later must be in the future and no more than {max_hours} hours away.', '被拒绝', 'reply_later'
-    try:
-        saved = _read_reply_later(chat)
-    except UserError as exc:
-        return str(exc), '出错', 'reply_later'
-    rows = [x for x in saved.get('pending', []) if isinstance(x, dict)]
-    max_pending, max_def = int(tcfg.get('reply_later_max_pending', 3)), int(tcfg.get('reply_later_max_deferrals', 2))
-    if sum(x.get('state') == 'pending' for x in rows) >= max_pending:
-        return f'At most {max_pending} reply_later reminders may be pending at once.', '被拒绝', 'reply_later'
-    batch = chat.turn.reply_later_batch or uuid.uuid4().hex
-    if sum(x.get('batch_id') == batch for x in rows) >= max_def:
-        return f'The same message batch may be postponed at most {max_def} times.', '被拒绝', 'reply_later'
-    rows.append({'id': uuid.uuid4().hex, 'batch_id': batch, 'due': due.isoformat(), 'note': args['note'].strip(),
-                 'created_at': current.isoformat(), 'state': 'pending', 'reply_route': chat.turn.reply_route or [None], 'reply_origin': chat.turn.reply_origin})
-    _save_reply_later(chat, {'pending': rows, 'wake_log': saved.get('wake_log', [])})
-    chat.turn.reply_later_called = True
-    if not chat.turn.autonomy:
-        chat.turn.turn_done = True
-    return f'Reminder saved for {due.isoformat()}.', '成功', 'reply_later'
-
-
-def stay_silent(chat):
-    if chat.turn.autonomy:
-        return ('No reply sent. You can continue your autonomous activity.', '成功', 'stay_silent') if chat.turn.reply_later_batch else ('stay_silent needs an incoming chat message.', '被拒绝', 'stay_silent')
-    if chat.turn.force_reply:
-        return identity_text('{user_name} pressed Request Reply, so this turn needs actual message text.', chat.cfg), '被拒绝', 'stay_silent'
-    chat.turn.silent_chosen = chat.turn.turn_done = True
-    return 'Staying silent. Your turn ends here.', '成功', 'stay_silent'
-
-
-def _pending_reply_later(chat, cancel=False):
-    try:
-        saved = _read_reply_later(chat)
-    except UserError:
-        return None, None
-    if not (pending := [x for x in saved.get('pending', []) if isinstance(x, dict) and x.get('state') == 'pending']):
-        return None, None
-    if cancel:
-        for row in pending:
-            row['state'] = 'cancelled_by_request_reply'
-        _save_reply_later(chat, saved)
-    return 'Pending reply_later choices from earlier turns:\n' + '\n'.join(f"- due {r.get('due')}: {r.get('note')}" for r in pending), pending[-1]
-
-
-def pending_reply_later_context(chat, cancel=False):
-    return _pending_reply_later(chat, cancel)[0]
+def processing_states(chat):
+    return {
+        row['batch_id']: row.get('state')
+        for row in chat.store.read_incremental(f'{chat.cfg.id}/{PROCESSING_LOG}')
+        if isinstance(row, dict) and row.get('batch_id')
+    }
 
 
 def _chat_processing(chat):
-    users = {r['message_id']: r.get('request_id') for r in chat.history_events if r.get('role') == 'user' and not r.get('recalled')}
+    users = {
+        r['message_id']: r.get('request_id')
+        for r in chat.history_events
+        if r.get('role') == 'user' and not r.get('recalled')
+    }
     latest = {}
     for row in chat.store.read_incremental(f'{chat.cfg.id}/{PROCESSING_LOG}'):
-        if (batch := row.get('batch_id')) and not batch.startswith('reply_later:'):
+        batch = row.get('batch_id')
+        if batch and not batch.startswith('reply_later:'):
             latest[batch] = {**latest.get(batch, {}), **row}
     for batch, row in reversed(latest.items()):
-        mid, rid = next((k for k in (row.get('message_ids') or [batch]) if k in users), None), row.get('request_id')
+        mid = next((k for k in (row.get('message_ids') or [batch]) if k in users), None)
+        rid = row.get('request_id')
         if mid or (rid and rid in users.values()):
             yield {**row, 'request_id': users.get(mid) or rid or batch}
 
 
-def _failed_chat_batch(chat, request_id):
-    return next((r for r in _chat_processing(chat) if request_id and r['request_id'] == request_id and r['state'] in ('failed', 'pending')), None)
+def failed_chat_batch(chat, request_id):
+    return next(
+        (r for r in _chat_processing(chat)
+         if request_id and r['request_id'] == request_id and r['state'] in ('failed', 'pending')),
+        None,
+    )
 
 
 def latest_read_message_id(chat):
-    read_id = next((r.get('read_message_id') for r in reversed(chat.store.read_incremental(f'{chat.cfg.id}/{PROCESSING_LOG}')) if r.get('read_message_id')), None)
-    return read_id if read_id and any(r.get('message_id') == read_id for r in chat.history_events) else None
+    rows = chat.store.read_incremental(f'{chat.cfg.id}/{PROCESSING_LOG}')
+    read_id = next((r.get('read_message_id') for r in reversed(rows) if r.get('read_message_id')), None)
+    if read_id and any(r.get('message_id') == read_id for r in chat.history_events):
+        return read_id
+    return None
 
 
 def unresolved_chat_notice(chat):
     latest = next((r for r in reversed(chat.history_events) if r.get('role') == 'user'), None)
-    if not latest or latest.get('recalled') or not (row := _failed_chat_batch(chat, rid := latest.get('request_id') or latest['message_id'])):
+    if not latest or latest.get('recalled'):
+        return None
+    rid = latest.get('request_id') or latest['message_id']
+    row = failed_chat_batch(chat, rid)
+    if not row:
         return None
     if row['state'] == 'failed':
         return rid, row.get('reason') or '上一轮未完成回复。'
     has_reply = any(m.get('role') == 'assistant' and m.get('request_id') == rid for m in chat.history_events)
-    return rid, ('上一轮生成时服务中断，已发出的消息保留。' if has_reply else '上一轮回复在生成中被中断，没有完成。')
-
-
-def reconcile_reply_later(chat):
-    try:
-        saved = _read_reply_later(chat)
-    except UserError:
-        return
-    if not (rows := [r for r in saved.get('pending', []) if isinstance(r, dict) and r.get('state') == 'claimed']):
-        return
-    last = {r['batch_id']: r.get('state') for r in chat.store.read_incremental(f'{chat.cfg.id}/{PROCESSING_LOG}') if isinstance(r, dict) and r.get('batch_id')}
-    stamp = now()
-    for row in rows:
-        batch = f'reply_later:{row.get("id")}'
-        if (state := last.get(batch)) not in ('replied', 'failed', 'silent', 'reply_later'):
-            state = 'failed'
-            record_processing(chat, batch, state, request_id=batch, reason='进程中断，未完成投递')
-        row.update(state=state, finished_at=stamp)
-    _save_reply_later(chat, saved)
-
-
-def resume_receipt(chat, task, output, *, terminal):
-    prefix = '自动续跑失败' if terminal['status'] == 'exhausted' else '自动续跑已停止'
-    reason = str(terminal.get('failure_reason') or terminal.get('cancel_reason') or '').strip()
-    output(ChatOutput(prefix + '，这条消息没有完成。' + (f'原因：{reason}' if reason else ''), request_id=terminal.get('request_id') or None, is_error=True))
-
-
-def claim_due_reply_later(chat):
-    saved, current = _read_reply_later(chat), datetime.now().astimezone()
-    wakes = [s for s in saved.get('wake_log', []) if isinstance(s, str) and _same_local_day(s, current)]
-    daily, ctrl = int((chat.cfg.tools or {}).get('reply_later_daily_wakes', 20)), chat.autonomy_controller
-    for row in saved.get('pending', []):
-        if not isinstance(row, dict) or row.get('state') != 'pending':
-            continue
-        try:
-            due = datetime.fromisoformat(row['due']).astimezone()
-        except (ValueError, TypeError, KeyError):
-            continue
-        if ctrl and ctrl.quiet_enabled() and (bounds := ctrl._quiet_bounds(due)):
-            due, row['due'] = bounds[1], bounds[1].isoformat()
-        if due > current:
-            continue
-        if len(wakes) >= daily:
-            return {'daily_cap': current.date().isoformat()}
-        row['state'], saved['wake_log'] = 'claimed', [*wakes, current.isoformat()][-100:]
-        _save_reply_later(chat, saved)
-        batch_id = f'reply_later:{row.get("id")}'
-        record_processing(chat, batch_id, 'pending', request_id=batch_id)
-        return row
-    return None
-
-
-def _same_local_day(stamp, current):
-    try:
-        return datetime.fromisoformat(stamp).astimezone().date() == current.date()
-    except ValueError:
-        return False
-
-
-def _finish_reply_later(chat, due, state, reason=''):
-    batch_id = f'reply_later:{due.get("id")}'
-    record_processing(chat, batch_id, state, request_id=batch_id, reason=reason)
-    try:
-        saved = _read_reply_later(chat)
-    except UserError:
-        return batch_id
-    for row in saved.get('pending', []):
-        if isinstance(row, dict) and row.get('id') == due.get('id'):
-            row.update(state=state, finished_at=now(), **({'reason': str(reason)[:500]} if reason else {}))
-            _save_reply_later(chat, saved)
-            break
-    return batch_id
+    if has_reply:
+        return rid, '上一轮生成时服务中断，已发出的消息保留。'
+    return rid, '上一轮回复在生成中被中断，没有完成。'
 
 
 def latest_reply_message_id(chat):
-    return next((r.get('message_id') for r in reversed(chat.history_events)
-                 if r.get('role') == 'assistant' and r.get('origin') == 'reply' and not r.get('recalled')), None)
-
-
-def request_reply(chat, queued, output):
-    if 'last_reply' in queued and latest_reply_message_id(chat) != queued['last_reply']:
-        return
-    try:
-        pending_later, deferred = _pending_reply_later(chat)
-        current_req = next((r.get('request_id') for r in reversed(chat.history_events) if r.get('role') == 'user' and not r.get('recalled')), None)
-        failed, cp = _failed_chat_batch(chat, current_req), chat.investigation.read()
-        resume = bool(current_req and cp and cp.get('request_id') == current_req and cp.get('status') in ('active', 'interrupted'))
-        reply = chat.send(
-            identity_text('{user_name} pressed Request Reply.', chat.cfg), persist_user=False, requested_reply=True,
-            reply_route=deferred.get('reply_route', [deferred.get('reply_source')]) if deferred else chat.reply_route_for_request(current_req),
-            reply_origin=deferred.get('reply_origin') if deferred else current_req,
-            retry_of_request_id=failed.get('request_id') if failed else current_req if resume else None,
-            extra_context='\n\n'.join(filter(None, (identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg), pending_later))))
-        emit_reply_bubbles(chat, output)
-        if failed and chat.turn.resolve_outcome(reply, stopped=chat.user_stop.is_set(), require_delivery=True)[0] == 'replied':
-            record_processing(chat, failed['batch_id'], 'replied')
-            chat.paused_tasks.cancel_paused_task('reply_delivered', request_id=failed['request_id'])
-    except (TooLong, RequestFailed, UserError) as exc:
-        output(ChatOutput(getattr(exc, 'chat_message', str(exc)), is_error=True))
-
-
-def interrupted_wake(chat, reply, output, text, event_id):
-    if not (chat.user_stop.is_set() and not str(reply or '').strip() and not chat.turn.reply_row_saved):
-        return False
-    if entry := chat.user_notices.record_timeline(text, kind='interrupted_wake', event_id=event_id):
-        (chat.publish_timeline if callable(getattr(chat, 'publish_timeline', None)) else lambda e: output(ChatOutput(e['content'])))(entry)
-        chat.history, chat.rounds = chat.recent()
-    return True
-
-
-def reply_later_due(chat, due, output):
-    batch_id = due.get('batch_id')
-    try:
-        reply, failure = chat.send(
-            'A reply_later reminder became due.', persist_user=False, reply_later_batch=batch_id,
-            reply_route=due.get('reply_route', [due.get('reply_source')]), reply_origin=due.get('reply_origin'),
-            extra_context=f"Your reply_later reminder is due now. Your note: {due.get('note')}\n" + (pending_reply_later_context(chat) or '')), None
-    except (TooLong, RequestFailed, UserError) as exc:
-        reply, failure = None, exc
-    if interrupted_wake(chat, reply, output, '系统通知：定时回复唤醒被用户打断，未发出回复。', f'interrupted:reply:{batch_id}' if batch_id else None):
-        _finish_reply_later(chat, due, 'failed', reason='用户叫停')
-    elif failure:
-        output(ChatOutput(str(failure), request_id=_finish_reply_later(chat, due, 'failed', reason=str(failure)), is_error=True))
-    else:
-        state, _, reason = chat.turn.resolve_outcome(reply, stopped=chat.user_stop.is_set(), require_delivery=True)
-        rid = _finish_reply_later(chat, due, state, reason)
-        if reason:
-            output(ChatOutput(reason, request_id=rid, is_error=True))
-        elif state == 'replied':
-            emit_reply_bubbles(chat, output)
+    return next(
+        (r.get('message_id') for r in reversed(chat.history_events)
+         if r.get('role') == 'assistant' and r.get('origin') == 'reply' and not r.get('recalled')),
+        None,
+    )

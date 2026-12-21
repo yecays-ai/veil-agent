@@ -180,7 +180,7 @@ class QQBridgeTest(QQFixture):
 
     def test_delayed_reply_keeps_its_qq_destination_after_desktop_turn(self):
         from tests.test_free_reply import _tool_message
-        from veil.chat.delivery import reply_later_due
+        from veil.chat.reply_cadence import reply_later_due
 
         pending = self.store.root / 'test/reply-later.json'
         self.script = lambda messages, tools: _tool_message(
@@ -377,7 +377,7 @@ class QQBridgeTest(QQFixture):
 
     def test_request_now_addresses_the_deferred_qq_conversation(self):
         from tests.test_free_reply import _tool_message
-        from veil.chat.delivery import request_reply
+        from veil.chat.reply_cadence import request_reply
 
         self.script = lambda *_: _tool_message(('r', 'reply_later', {'minutes': 5, 'note': 'defer'}))
         self.endpoint.emit(1200, 115, 'Think about this?')
@@ -433,7 +433,7 @@ class QQBridgeTest(QQFixture):
         eventually(lambda: not list((self.store.root / 'test/qq-pending').glob('*.json')))
 
     def test_manual_retry_of_interrupted_turn_uses_original_qq_route(self):
-        from veil.chat.delivery import request_reply
+        from veil.chat.reply_cadence import request_reply
         from veil.core.agent_types import RequestFailed
 
         def fail(*_):

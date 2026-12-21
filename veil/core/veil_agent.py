@@ -11,7 +11,10 @@ import uuid
 
 from veil import prompts
 from veil.autonomy import long_tasks
-from veil.chat import delivery as chat_delivery, interactions as chat_interactions, tool_schemas as chat_tools
+from veil.chat import (
+    delivery as chat_delivery, interactions as chat_interactions,
+    reply_cadence as chat_cadence, tool_schemas as chat_tools,
+)
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES
 from veil.chat.delivery import TurnState, record_processing, saving
 from veil.chat.history_compaction import conversation_groups
@@ -135,7 +138,8 @@ class Chat:
         for hook in (*_CHANNEL_HOOKS - {'activity_enabled', 'glance_enabled'}, 'publish_timeline', 'interaction_updated'):
             setattr(self, hook, None)
         self.user_stop, self.runtime_monitor = threading.Event(), runtime_monitor
-        if (exp_cfg := (getattr(cfg, 'memory', None) or {}).get('experience')) is not None and self.memory is not None and hasattr(self.memory, 'event_memory'):
+        exp_cfg = (getattr(cfg, 'memory', None) or {}).get('experience')
+        if exp_cfg is not None and self.memory is not None and hasattr(self.memory, 'event_memory'):
             from veil.brain.experience_memory import ExperienceMemory, load_settings
             self.experience = ExperienceMemory(cfg, store, budget, model, self.path, self.memory, load_settings(exp_cfg))
         if store is not None and budget is not None:
@@ -162,7 +166,7 @@ class Chat:
             pass
 
     def claim_due_reply_later(self):
-        return chat_delivery.claim_due_reply_later(self)
+        return chat_cadence.claim_due_reply_later(self)
 
     def background_turn(self, run_id, **kwargs):
         return chat_delivery.background_turn(self, run_id, **kwargs)
@@ -171,21 +175,27 @@ class Chat:
         self.paused_tasks.cancel_paused_task('new_conversation')
         if uncommitted := self.recover_uncommitted_incoming():
             self.cancel_incoming([r['message_id'] for r in uncommitted if r.get('message_id')], reason='new_conversation')
-        atomic_write_bytes(self.session_path, (json.dumps({'start': len(self.store.read_incremental(self.path)), 'started_at': now()}) + '\n').encode('utf-8'))
+        payload = json.dumps({'start': len(self.store.read_incremental(self.path)), 'started_at': now()}) + '\n'
+        atomic_write_bytes(self.session_path, payload.encode('utf-8'))
         self.history, self.rounds = self.recent()
         self.opening_pending, self.opening_refresh_needed, self.last_self, self.trim_note, self.trim_noted = True, True, None, None, False
 
     def _notify_lan_record_changed(self, before, after):
         label = lambda r: ' '.join(p for p in (str(r.get('date') or '')[5:].replace('-', '/'), r.get('time') or '', str(r.get('title') or '')) if p)
         old, new = label(before), label(after)
-        if after.get('repeat') == 'daily' and before.get('state') != after.get('state') and all(before.get(k) == after.get(k) for k in ('title', 'content', 'date', 'time', 'kind', 'repeat')):
+        same_daily = (
+            after.get('repeat') == 'daily' and before.get('state') != after.get('state')
+            and all(before.get(k) == after.get(k) for k in ('title', 'content', 'date', 'time', 'kind', 'repeat'))
+        )
+        if same_daily:
             return
         kind = {'event': '日程', 'note': '待办'}.get(after.get('kind'), '记录')
         change = (new + ('（标成已完成）' if after.get('state') == 'completed' else '（改回未完成）') if before.get('state') != after.get('state') and old == new else
                   old + ' → ' + new if old != new else
                   new + ('（改成每天重复）' if after.get('repeat') == 'daily' else '（改成不重复）' if before.get('repeat') == 'daily' else f'（改成{kind}）')
                   if before.get('repeat') != after.get('repeat') or before.get('kind') != after.get('kind') else new + '（改了内容）')
-        ((self.bg.on_message if self.turn.autonomy and self.bg else None) or self.output)(LifeNotice(identity_text(f'{{character_name}} 改了你的{kind}：{change}', self.cfg), after.get('id')))
+        sink = (self.bg.on_message if self.turn.autonomy and self.bg else None) or self.output
+        sink(LifeNotice(identity_text(f'{{character_name}} 改了你的{kind}：{change}', self.cfg), after.get('id')))
 
     def reload_persona(self):
         if not (path := getattr(self.cfg, 'persona_path', None)):
@@ -479,7 +489,7 @@ class Chat:
                 self._active_capability_schemas, self.turn.captures = None, {}
                 vars(self.model_router.turn).clear()
                 if self.turn.requested_reply and self.turn.delivered:
-                    chat_delivery.pending_reply_later_context(self, cancel=True)
+                    chat_cadence.pending_reply_later_context(self, cancel=True)
                 if self.memory is not None:
                     for name in ('confirm_delivery' if self.turn.delivered else 'rollback_recall', 'save_recall_debug'):
                         if cb := getattr(self.memory, name, None):
@@ -490,10 +500,14 @@ class Chat:
               memory_query=None, transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
               reply_route=None, reply_origin=None, requested_reply=False):
-        dropped = self._begin_send(autonomy, force_reply or requested_reply, reply_later_batch, user_events, regeneration_parent_message_id, reaction_notice=reaction_notice)
+        dropped = self._begin_send(
+            autonomy, force_reply or requested_reply, reply_later_batch, user_events,
+            regeneration_parent_message_id, reaction_notice=reaction_notice,
+        )
         self.turn.requested_reply, self.turn.reply_origin = requested_reply, reply_origin or retry_of_request_id
         self.set_reply_route([None] if autonomy or regeneration_parent_message_id else self.reply_route_for_user(user_events[-1]) if user_events
-                             else reply_route if reply_route is not None else self.reply_route_for_request(retry_of_request_id) if retry_of_request_id else [None])
+                             else reply_route if reply_route is not None
+                             else self.reply_route_for_request(retry_of_request_id) if retry_of_request_id else [None])
         if not persist_user:
             self.reply_channel()
         if paused_task_id and self.paused_tasks.is_paused_task_cancelled(paused_task_id):
@@ -511,11 +525,15 @@ class Chat:
         if not autonomy:
             from veil.life.life_state import MAX_FINISHED, _time, state_brief
             regen_parent = self.turn.regeneration_parent_message_id
-            cids = {i for i in (message_id, regen_parent) if i} | {r.get('message_id') for r in (user_events or []) if isinstance(r, dict) and r.get('message_id')}
+            cids = (
+                {i for i in (message_id, regen_parent) if i}
+                | {r.get('message_id') for r in (user_events or []) if isinstance(r, dict) and r.get('message_id')}
+            )
             incoming_times = {r['message_id']: r['time'] for r in self.history_events if r.get('message_id') in cids and _time(r.get('time'))}
             incoming_times.update({r['message_id']: r['time'] for r in self.store.read_incremental(f'{self.cfg.id}/incoming-submissions.jsonl')
                                    if isinstance(r, dict) and r.get('state') == 'received' and r.get('message_id') in cids and _time(r.get('time'))})
-            if regen_parent and (parent := next((r for r in self.history_events if r.get('message_id') == regen_parent), None)) and _time(parent.get('time')):
+            parent = next((r for r in self.history_events if r.get('message_id') == regen_parent), None) if regen_parent else None
+            if parent and _time(parent.get('time')):
                 stamp = parent['time']
             elif incoming_times:
                 stamp = min(incoming_times.values(), key=_time)
@@ -527,7 +545,11 @@ class Chat:
             changing += '\n' + wake_fact
         if not autonomy and not context.skip_recall:
             try:
-                if life_note := state_brief(self.long_tasks.read(), self.long_tasks.history(MAX_FINISHED), self.life_records.read(), stamp[:10], moods=self.life_records.moods(), reference=stamp, cfg=self.cfg):
+                life_note = state_brief(
+                    self.long_tasks.read(), self.long_tasks.history(MAX_FINISHED), self.life_records.read(),
+                    stamp[:10], moods=self.life_records.moods(), reference=stamp, cfg=self.cfg,
+                )
+                if life_note:
                     changing += '\n' + life_note
             except (OSError, ValueError, UnicodeError, UserError, KeyError, TypeError):
                 pass
@@ -549,7 +571,9 @@ class Chat:
                         reply_later_batch=reply_later_batch, user_events=user_events, transient_images=transient_images,
                         system_event=system_event, event_time=event_time, tool_schema=tool_schema, capability_snapshot=cap_snap,
                         tool_rows=tool_rows, reaction_notice=reaction_notice)
-        self.turn.heart_enabled, self.turn.projected_heart, self.turn.thought_sources = context.heart_enabled, context.projected_heart, context.thought_sources
+        self.turn.heart_enabled = context.heart_enabled
+        self.turn.projected_heart = context.projected_heart
+        self.turn.thought_sources = context.thought_sources
         spend_before, request_id = long_tasks.turn_spend_marker(self), self.model_router.reserve_for_turn(self, context)
         self.turn.reply_origin = self.turn.reply_origin or request_id
         processing_batch = turn = None
@@ -583,7 +607,11 @@ class Chat:
             if not autonomy:
                 reason = ('user_stop' if self.user_stop.is_set() else 'context_limit' if isinstance(exc, TooLong) else
                           'model_unavailable' if getattr(exc, 'all_candidates_unavailable', False) else 'tool_failure')
-                turn.interrupt(reason) if turn is not None else self.investigation.interrupt(reason, request_id, bool(retry_of_request_id) and self.investigation.resumes(retry_of_request_id))
+                if turn is not None:
+                    turn.interrupt(reason)
+                else:
+                    resuming = bool(retry_of_request_id) and self.investigation.resumes(retry_of_request_id)
+                    self.investigation.interrupt(reason, request_id, resuming)
             else:
                 long_tasks.record_paused_task(self, exc, request_id=retry_of_request_id or request_id, text=text, spend_before=spend_before)
             if not self.turn.persisted and context.mids:
@@ -603,7 +631,10 @@ class Chat:
                 self.history, self.rounds = self.recent()
                 if processing_batch:
                     state, read_id, _ = self.turn.resolve_outcome('', message_ids=context.mids, stopped=True, require_delivery=True)
-                    record_processing(self, processing_batch, state, request_id=request_id, read_message_id=read_id, reason='已停止，未发送新回复。' if state == 'failed' else '')
+                    record_processing(
+                        self, processing_batch, state, request_id=request_id, read_message_id=read_id,
+                        reason='已停止，未发送新回复。' if state == 'failed' else '',
+                    )
             return ''
         return chat_delivery._publish_send_reply(self, reply, request_id, autonomy, opening_turn, processing_batch, context.mids)
 
@@ -681,7 +712,9 @@ def background_cfg(cfg):
 
 
 def memory_available(cfg):
-    return not ((getattr(cfg, 'provider', None) or {}).get('missing') or (getattr(cfg, 'background_provider', None) or {}).get('missing')) and bool((getattr(cfg, 'memory', None) or {}).get('enabled'))
+    missing_provider = (getattr(cfg, 'provider', None) or {}).get('missing')
+    missing_bg = (getattr(cfg, 'background_provider', None) or {}).get('missing')
+    return not (missing_provider or missing_bg) and bool((getattr(cfg, 'memory', None) or {}).get('enabled'))
 
 
 def make_voice(root, cfg, store, budget):

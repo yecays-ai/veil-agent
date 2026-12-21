@@ -5,9 +5,8 @@ import json
 import re
 
 from veil.chat import delivery as chat_delivery, interactions as chat_interactions
-from veil.chat.delivery import (
-    latest_read_message_id, latest_reply_message_id, reconcile_reply_later, unresolved_chat_notice,
-)
+from veil.chat.delivery import latest_read_message_id, latest_reply_message_id, unresolved_chat_notice
+from veil.chat.reply_cadence import reconcile_reply_later
 from veil.core.agent_types import ChatOutput, UserError, identity_text, timeline_time
 
 REACTION_REPLY_WINDOW_SECONDS = 300
@@ -90,12 +89,20 @@ def post_message_action(hub, body):
                 raise UserError('这条消息没有可查看的心情。')
             res = {'ok': True, 'note': row.get('heart_note'), 'time': row.get('heart_note_time') or row.get('time'),
                    **({'idea': row['heart_idea']} if row.get('heart_idea') else {})}
-            if isinstance(fu := row.get('heart_followup'), dict) and (later := {k: fu[s] for k, s in (('note', 'heart_note'), ('idea', 'heart_idea')) if isinstance(fu.get(s), str)}):
+            fu = row.get('heart_followup')
+            later = (
+                {k: fu[s] for k, s in (('note', 'heart_note'), ('idea', 'heart_idea')) if isinstance(fu.get(s), str)}
+                if isinstance(fu, dict) else {}
+            )
+            if later:
                 res['followup'] = {**later, 'time': fu.get('time')}
             return 200, res
         except UserError as exc:
             return 409, {'ok': False, 'message': str(exc)}
-    result = message_action(hub, action, mid, message_ids=body.get('message_ids'), content=body.get('content'), favorite=body.get('favorite'), card=body.get('card'))
+    result = message_action(
+        hub, action, mid, message_ids=body.get('message_ids'), content=body.get('content'),
+        favorite=body.get('favorite'), card=body.get('card'),
+    )
     accepted = result in OK_ACTION_RESULTS
     if accepted and action == 'favorite' and hub.chat is not None:
         try:
@@ -151,7 +158,10 @@ def _offer_reaction_reply(hub, payload):
         if not hub.ready or hub.busy or hub.stopping or hub.stopped or hub.is_user_composing():
             return
         last = next((r for r in reversed(hub.events) if r['kind'] in ('user', 'assistant') and r.get('message_id')), None)
-        if last and last['kind'] == 'assistant' and last['message_id'] == payload['message_id'] and 0 <= timeline_time(payload['time']) - timeline_time(last['time']) <= REACTION_REPLY_WINDOW_SECONDS:
+        if (
+            last and last['kind'] == 'assistant' and last['message_id'] == payload['message_id']
+            and 0 <= timeline_time(payload['time']) - timeline_time(last['time']) <= REACTION_REPLY_WINDOW_SECONDS
+        ):
             from veil.core.facts import wrap_untrusted_tool_data
             notice = wrap_untrusted_tool_data('chat_reaction', 'Chat reaction:', f"{payload['text']} [chat:{last['message_id']}]")
             hub.input_coordinator.enqueue(ChatAction('system_notice', (notice, (), (last['message_id'], payload['time'], payload['emoji']))))
@@ -219,7 +229,10 @@ def message_action(hub, action, message_id=None, *, message_ids=None, content=No
         return '当前聊天不可用。' if is_card else '无效的消息操作。'
     if not is_card:
         ids = message_ids if action == 'delete' and message_ids is not None else [message_id]
-        if action not in ('delete', 'recall', 'regenerate', 'edit', 'favorite') or not isinstance(ids, list) or not 1 <= len(ids) <= 100 or not all(_valid_id(i) for i in ids):
+        if (
+            action not in ('delete', 'recall', 'regenerate', 'edit', 'favorite')
+            or not isinstance(ids, list) or not 1 <= len(ids) <= 100 or not all(_valid_id(i) for i in ids)
+        ):
             return '无效的消息操作。'
     with hub.cond:
         if hub.stopping or hub.stopped:
@@ -236,7 +249,10 @@ def message_action(hub, action, message_id=None, *, message_ids=None, content=No
                     if not isinstance(card, dict):
                         raise UserError('卡片内容无效。')
                     fields = {k: card[k] for k in ('amount', 'note', 'icon', 'content') if k in card}
-                    row, created = chat_delivery.create_virtual_card(hub.chat, 'user', CARD_ACTIONS[action], fields, client_action_id=client_action_id(card.get('client_id')))
+                    row, created = chat_delivery.create_virtual_card(
+                        hub.chat, 'user', CARD_ACTIONS[action], fields,
+                        client_action_id=client_action_id(card.get('client_id')),
+                    )
                     if created:
                         hub.push('user', row['content'], message_id=row['message_id'], virtual_card=row['virtual_card'])
                     return '虚拟卡片已发送。'

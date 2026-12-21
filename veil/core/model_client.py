@@ -102,7 +102,10 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
             client = client.with_options(timeout=max(0.001, min(timeout, request_timeout)))
         role = _purpose or purpose or ('background' if provider is not None else 'peter')
         models = getattr(cfg, 'models', None)
-        options = p.get('_request_options') if p.get('_request_options') is not None else (request_options_for(p, models.data, role) if models is not None else {})
+        options = (
+            p.get('_request_options') if p.get('_request_options') is not None
+            else (request_options_for(p, models.data, role) if models is not None else {})
+        )
         extra = {k: options[k] for k in ('temperature', 'top_p', 'reasoning_effort') if k in options}
         for k in ('extra_body', 'extra_headers'):
             if options.get(k):
@@ -113,7 +116,10 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
             body = extra.get('extra_body', {})
             scalar = 'reasoning_effort' in extra or 'reasoning_effort' in body
             toggle = body.get('thinking')
-            thinking = 'disabled' if not scalar and (is_deepseek_official(p) or (isinstance(toggle, dict) and toggle.get('type') in ('enabled', 'disabled'))) else None
+            can_toggle = is_deepseek_official(p) or (
+                isinstance(toggle, dict) and toggle.get('type') in ('enabled', 'disabled')
+            )
+            thinking = 'disabled' if not scalar and can_toggle else None
         disabled = thinking == 'disabled'
         if 'extra_body' in extra:
             if disabled or 'reasoning_effort' in extra:
@@ -150,7 +156,8 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
             prompt = usage.input_tokens + (getattr(usage, 'cache_read_input_tokens', 0) or 0) + (getattr(usage, 'cache_creation_input_tokens', 0) or 0)
             completion = getattr(usage, 'output_tokens', completion)
         choice = response.choices[0]
-        res = (choice.message if tools is not None or message_output else choice.message.content, prompt, completion, parse_cache_usage(usage, prompt, response))
+        body = choice.message if tools is not None or message_output else choice.message.content
+        res = (body, prompt, completion, parse_cache_usage(usage, prompt, response))
         return res + (choice.finish_reason,) if detail else res
 
     call.raw, call.provider_client = _call, client_for

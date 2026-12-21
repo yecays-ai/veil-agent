@@ -1,5 +1,5 @@
 """Run a chat session and dispatch incoming user and background events."""
-from veil.chat import delivery as chat_delivery, tool_schemas as chat_tools
+from veil.chat import delivery as chat_delivery, reply_cadence as chat_cadence, tool_schemas as chat_tools
 from veil.chat.interactions import build_self_description, memory_mode
 from veil.core.agent_types import (
     AUTONOMY_WAKE, GLANCE_WAKE, BudgetExceeded, ChatOutput, EmptyReplyError,
@@ -97,10 +97,10 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
             output(ChatOutput(getattr(exc, 'chat_message', str(exc)), request_id=user.get('message_id'), is_error=True))
 
     actions = {
-        'request_reply': lambda p: chat_delivery.request_reply(chat, p, output),
+        'request_reply': lambda p: chat_cadence.request_reply(chat, p, output),
         'system_notice': lambda p: user_notices.deliver(chat, p, output),
-        'reply_later_due': lambda p: chat_delivery.reply_later_due(chat, p, output),
-        'paused_task_resume': lambda p: chat.paused_tasks.resume(chat, p, output, autonomy, chat_delivery.resume_receipt),
+        'reply_later_due': lambda p: chat_cadence.reply_later_due(chat, p, output),
+        'paused_task_resume': lambda p: chat.paused_tasks.resume(chat, p, output, autonomy, chat_cadence.resume_receipt),
         'calendar_reminder_due': lambda p: user_notices.calendar_due(chat, p, output),
         'calendar_daily_due': lambda p: user_notices.daily_due(chat, p, output),
         'scheduled_notice': output, 'regenerate': handle_regenerate,
@@ -153,9 +153,11 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                     try:
                         if user_events and chat.user_stop.is_set():
                             raise RequestNotSent('本轮已停止，未发送模型请求。')
-                        ctxs = (pending_deletion_context(chat), getattr(raw_text, 'runtime_context', None),
-                                chat_delivery.pending_reply_later_context(chat), getattr(chat, 'pending_calendar_context', None),
-                                chat.life_records.claim_daily_hint())
+                        ctxs = (
+                            pending_deletion_context(chat), getattr(raw_text, 'runtime_context', None),
+                            chat_cadence.pending_reply_later_context(chat),
+                            getattr(chat, 'pending_calendar_context', None), chat.life_records.claim_daily_hint(),
+                        )
                         chat.pending_calendar_context = None
                         reply = chat.send(text, extra_context='\n\n'.join(filter(None, ctxs)), media=media,
                                           message_id=message_id, user_events=user_events, on_input_committed=complete)
