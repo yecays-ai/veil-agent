@@ -73,19 +73,6 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['read_message_id'], 'id-2')
         self.assertEqual(restarted.recover_uncommitted_incoming(), [])
 
-    def test_empty_answer_is_asked_once_more_not_taken_as_silence(self):
-        # Ticket 153: only stay_silent is silence; an empty answer is a provider failure.
-        model = Mock(side_effect=[(SimpleNamespace(content='', tool_calls=[]), 10, 2, 0),
-                                  (SimpleNamespace(content='here I am', tool_calls=[]), 10, 2, 0)])
-        shown = []
-        chat = Chat(self.cfg, self.store, Budget(self.store), model, output=shown.append)
-        self.assertEqual(chat.send('hello'), 'here I am')
-        self.assertEqual(model.call_count, 2)
-        self.assertTrue(any('empty reply' in str(item) for item in shown))
-        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
-        diagnostics = self.store.read('test/memory/_agent/diagnostics.jsonl')
-        self.assertEqual([row['code'] for row in diagnostics], ['empty_reply'])
-
     def test_plain_reply_with_unknown_sticker_is_shown_without_another_request(self):
         from veil.chat.stickers import StickerLibrary
         reply = '[表情包：peter/ghost] hamster eyes'
@@ -97,13 +84,15 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'assistant'],
                          [reply])
 
-    def test_empty_answer_twice_fails_visibly_instead_of_silence(self):
+    def test_empty_answer_fails_visibly_after_one_request(self):
         model = Mock(return_value=(SimpleNamespace(content='', tool_calls=[]), 10, 2, 0))
         chat = Chat(self.cfg, self.store, Budget(self.store), model, output=[].append)
         with self.assertRaises(RequestFailed) as caught:
             chat.send('hello')
-        self.assertIn('不是他选择不回', str(caught.exception))
-        self.assertEqual(model.call_count, 2)
+        self.assertIn('没有自动重试', str(caught.exception))
+        model.assert_called_once()
+        diagnostics = self.store.read('test/memory/_agent/diagnostics.jsonl')
+        self.assertEqual([row['code'] for row in diagnostics], ['empty_reply'])
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
         self.assertEqual([r for r in self.store.read('test/chat.jsonl') if r['role'] == 'assistant'], [])
 
@@ -570,16 +559,41 @@ class WaitWhileLanTypesTests(unittest.TestCase):
             hub2._input_fn()
         self.assertFalse(hub2.is_user_composing())
 
-    def test_request_reply_does_not_wait_for_typing(self):
-        import time
+    def test_manual_reply_still_waits_and_inflight_result_waits_again(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+
         hub = self.hub()
-        hub.set_composing(True)
-        hub.inbox.put(ChatInput('hi', None, None, 'id-1', persisted=False))
-        hub.inbox.put(ChatAction('request_reply', {}))
-        started = time.monotonic()
-        batch = hub._input_fn()
-        self.assertEqual(str(batch), 'hi')
-        self.assertLess(time.monotonic() - started, 1.0)
+        started, finish = threading.Event(), threading.Event()
+
+        def model(*_a, **_kw):
+            started.set()
+            self.assertTrue(finish.wait(4))
+            return SimpleNamespace(content='Now I can answer.', tool_calls=[]), 10, 2, 0
+
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, output=hub.output)
+        self.addCleanup(chat.mcp_services.close)
+        hub.chat = chat
+        chat.wait_for_composer = lambda: hub._wait_for_complete_expression(interruptible=True, batch=False)
+        hub.set_composing(True, 'phone')
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            turn = pool.submit(chat.send, 'Please reply', force_reply=True, persist_user=False)
+            try:
+                self.assertFalse(started.wait(0.15))
+                hub.set_composing(False, 'phone')
+                self.assertTrue(started.wait(4))
+                hub.set_composing(True, 'stickers')
+                finish.set()
+                self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read(chat.path)))
+                with self.assertRaises(TimeoutError):
+                    turn.result(timeout=0.18)
+                self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read(chat.path)))
+                hub.set_composing(False, 'stickers')
+                self.assertEqual(turn.result(timeout=4), 'Now I can answer.')
+            finally:
+                finish.set()
+                hub.set_composing(False, 'phone')
+                hub.set_composing(False, 'stickers')
 
     def test_composing_heartbeat_survives_max_wait_and_detached_window_cannot_clear_main(self):
         import threading
@@ -635,33 +649,20 @@ class WaitWhileLanTypesTests(unittest.TestCase):
             hub.set_composing(True, client_id='phone', seq=4)
             self.assertTrue(hub.is_user_composing())
 
-    def test_total_wait_ceiling_ignores_new_message_resets(self):
-        import threading
-        import time
-        from unittest.mock import patch
+    def test_live_composer_is_not_cleared_while_waiting(self):
+        from concurrent.futures import ThreadPoolExecutor
 
         hub = self.hub()
-        hub.set_composing(True, client_id='main-win')
-        hub.inbox.put(ChatInput('msg-1', None, None, 'id-1', persisted=False))
-        stop_heartbeat = threading.Event()
-
-        def feed_messages_and_heartbeat():
-            time.sleep(0.05)
-            hub.inbox.put(ChatInput('msg-2', None, None, 'id-2', persisted=False))
-            while not stop_heartbeat.is_set():
-                hub.set_composing(True, client_id='main-win')
-                time.sleep(0.03)
-
-        worker = threading.Thread(target=feed_messages_and_heartbeat)
-        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.03),              patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.08),              patch('veil.server.web_agent.TYPING_TOTAL_MAX_WAIT_SECONDS', 0.14):
-            worker.start()
+        hub.set_composing(True, 'phone')
+        hub.inbox.put(ChatInput('before choosing', None, None, 'id-1', persisted=False))
+        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.02), ThreadPoolExecutor(max_workers=1) as pool:
+            waiting = pool.submit(hub._input_fn)
             try:
-                started = time.monotonic()
-                batch = hub._input_fn()
-                elapsed = time.monotonic() - started
+                with self.assertRaises(TimeoutError):
+                    waiting.result(timeout=0.16)
+                self.assertTrue(hub.is_user_composing())
+                hub.inbox.put(ChatInput('[表情包：fictional/pack]', None, None, 'id-2', persisted=False))
             finally:
-                stop_heartbeat.set()
-                worker.join()
-        self.assertEqual([row['content'] for row in batch.user_events], ['msg-1', 'msg-2'])
-        self.assertLess(elapsed, 0.5)
-        self.assertFalse(hub.is_user_composing())
+                hub.set_composing(False, 'phone')
+            batch = waiting.result(timeout=2)
+        self.assertEqual(len(batch.user_events), 2)

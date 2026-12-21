@@ -153,7 +153,7 @@ class Chat:
         self.activity_enabled = lambda: False
         self._active_capability_schemas = None
         # Hooks are bound by serve_chat; CLI leaves them unset.
-        self.claim_steer = self.steer_pending = self.screen_pop_handler = None
+        self.claim_steer = self.steer_pending = self.screen_pop_handler = self.wait_for_composer = None
         self.attachment_reader = self.sticker_library = self.attachment_saver = self.attachment_discarder = None
         self.message_receipt_output = self.virtual_card_changed = self.message_recalled = None
         self.message_removed = self.publish_timeline = self.interaction_updated = None
@@ -518,6 +518,8 @@ class Chat:
         return approval_requests.request(self, args)
 
     def send(self, text, *, autonomy=False, **kwargs):
+        if self.wait_for_composer and not self.wait_for_composer():
+            raise RequestNotSent('本轮已停止，未发送模型请求。')
         models = self.cfg.models
         with ExitStack() as stack:
             if models is not None:
@@ -687,6 +689,8 @@ class Chat:
             self.investigation.confirm_work_injection()
         if autonomy and self.bg and self.bg.should_yield and self.bg.should_yield():
             self.turn.autonomy_interrupted = True
+        if self.wait_for_composer and not self.wait_for_composer():
+            return ''
         return chat_delivery._publish_send_reply(self, reply, request_id, autonomy, opening_turn, processing_batch, context.mids)
 
     def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,

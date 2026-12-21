@@ -41,6 +41,7 @@ class DesktopComposerContract(unittest.TestCase):
         const timers = [];
         const mainCtx = vm.createContext({
           detachedView: null,
+          document: {hidden: false},
           canLoadChatMedia: true,
           crypto: { randomUUID: () => 'win-main' },
           composerPanel: null,
@@ -84,6 +85,19 @@ class DesktopComposerContract(unittest.TestCase):
         mainCtx.composerPanel = null;
         vm.runInContext('pickerOpen = false;', mainCtx);
         mainCtx.syncComposing();
+        vm.runInContext("composerPanel = 'stickers';", mainCtx);
+        mainCtx.syncComposing();
+        assert.equal(mainPosts.at(-1).body.composing, true);
+        vm.runInContext("composerPanel = null; imeActive = true;", mainCtx);
+        mainCtx.syncComposing();
+        assert.equal(mainPosts.at(-1).body.composing, true, 'IME holds while value is empty');
+        vm.runInContext('imeActive = false; draftActive = true;', mainCtx);
+        fakeNow += 26000;
+        mainCtx.syncComposing();
+        assert.equal(mainPosts.at(-1).body.composing, true, 'active draft renews without keystrokes');
+        vm.runInContext('draftActive = false;', mainCtx);
+        mainCtx.syncComposing();
+        assert.equal(mainPosts.at(-1).body.composing, false);
         // Getting permission and starting the recorder are one uninterrupted expression.
         const voiceScript = fs.readFileSync('desktop/chat-voice.js', 'utf8');
         const voice = voiceScript.slice(voiceScript.indexOf('async function startVoice('),

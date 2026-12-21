@@ -19,13 +19,13 @@ const newMessageId=()=>crypto.randomUUID?.()||Array.from(crypto.getRandomValues(
 let selectedImages=[];
 const MAX_IMAGES=6;
 let imageUploading=false,choosingImage=false,pickerOpen=false,composerPanel=null,composerFollowingBottom=true;
-let draftActive=false,draftTimer;
+let draftActive=false,imeActive=false;
 let composingState=null,composingHeartbeat=null,lastComposingAt=0,composingSeq=0;
 const COMPOSING_HEARTBEAT_MS=25000;
 function syncComposing(){
   if(!canSyncComposing)return;
-  reportComposing(draftActive||composerPanel==='stickers'||selectedImages.length>0||imageUploading||choosingImage
-    ||pickerOpen||!!voiceRecorder||voicePermissionPending||voiceSending);
+  reportComposing((!document.hidden&&(draftActive||imeActive||composerPanel==='stickers'))||selectedImages.length>0
+    ||imageUploading||choosingImage||pickerOpen||!!voiceRecorder||voicePermissionPending||voiceSending);
 }
 function reportComposing(value){
   // Best-effort presence signal: keep active composing alive past TTL; never retry failed pushes.
@@ -570,10 +570,8 @@ if(window.veilMobile)window.addEventListener('veil:composer-visibility',()=>setB
 box.addEventListener('input',()=>{
   photoDraftRevision++;
   resizeBox();setBusy(busy);
-  clearTimeout(draftTimer);
   draftActive=!!box.value;
   syncComposing();
-  if(draftActive)draftTimer=setTimeout(()=>{draftActive=false;syncComposing()},4000);
 });
 $('request-reply').onclick=requestReply;
 document.querySelectorAll('[data-cmd]').forEach(b=>b.onclick=()=>{
@@ -732,7 +730,11 @@ function setComposerPanel(panel){
   syncComposing();
   setBusy(busy)
 }
-box.addEventListener('focus',()=>{if(composerPanel)setComposerPanel(null)});
+box.addEventListener('focus',()=>{draftActive=!!box.value;if(composerPanel)setComposerPanel(null);else syncComposing()});
+box.addEventListener('blur',()=>{draftActive=imeActive=false;syncComposing()});
+box.addEventListener('compositionstart',()=>{imeActive=true;syncComposing()});
+box.addEventListener('compositionend',()=>{imeActive=false;draftActive=!!box.value;syncComposing()});
+document.addEventListener('visibilitychange',syncComposing);
 imageFile.addEventListener('cancel',()=>{pickerOpen=false;setComposerPanel(null);syncComposing()});
 window.addEventListener('focus',()=>{if(pickerOpen){pickerOpen=false;syncComposing()}});
 composerMore.onclick=event=>{event.stopPropagation();if(window.veilMobile&&!composerPanel)box.blur();setComposerPanel(composerPanel?null:'plus')};

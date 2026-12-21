@@ -674,6 +674,8 @@ class ModelRouter:
                 if (((not autonomy or paused_id) and chat.user_stop.is_set())
                         or (paused_id and chat.paused_tasks.is_paused_task_cancelled(paused_id))):
                     raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
+                if chat.wait_for_composer and not chat.wait_for_composer():
+                    raise ModelStopped('已停止，未发送下一次模型请求。')
                 if total_attempts and autonomy and chat.bg and chat.bg.should_yield and chat.bg.should_yield():
                     raise ModelStopped('Autonomous activity yielded before retry.')
                 try:

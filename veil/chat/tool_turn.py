@@ -352,6 +352,10 @@ class ToolTurn:
     def _handle_response(self, step, message, prompt, completion, finish):
         from veil.tools.tools_agent import MAX_THOUGHT_CHARS
         chat = self.chat
+        if chat.wait_for_composer and not chat.wait_for_composer():
+            self.interrupt('user_stop')
+            self.final = self.end_turn_here()
+            return False
         if not self.autonomy:
             if chat.user_stop.is_set():
                 self.final = self.end_turn_here()

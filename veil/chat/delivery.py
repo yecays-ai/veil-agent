@@ -710,6 +710,8 @@ def send_message(chat, arguments, request_id, tool_call_id=None, split=True):
 
 def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, print_receipt=None, reply_to=None, card=None, include_heart=True):
     text, autonomy = args.get('text', ''), chat.turn.autonomy
+    if chat.wait_for_composer and not chat.wait_for_composer():
+        return 'This turn was stopped; no message was sent.', '被拒绝', 'send_message'
     bg = chat.bg if autonomy else None
     with (bg.message_lock if bg and bg.message_lock is not None else nullcontext()):
         if not print_receipt and bg and bg.should_yield and bg.should_yield():
