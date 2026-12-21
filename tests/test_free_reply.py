@@ -13,7 +13,7 @@ from veil.core.agent_types import RequestFailed
 from veil.chat import delivery as chat_delivery
 from veil.tools import user_notices
 from veil.server.chat_timeline import restore_chat_timeline
-from veil.server.web_agent import ChatInput, Hub, ChatAction
+from veil.server.web_agent import ChatInput, Hub
 from veil.core.veil_agent import ActivityState
 
 TOML = '''name = "Test"
@@ -487,7 +487,6 @@ class WaitWhileLanTypesTests(unittest.TestCase):
     def test_lines_sent_while_she_keeps_typing_are_read_together(self):
         import threading
         import time
-        from unittest.mock import patch
         hub = self.hub()
         hub.inbox.put(ChatInput('wait', None, None, 'id-1', persisted=False))
         hub.set_composing(True)
@@ -500,9 +499,8 @@ class WaitWhileLanTypesTests(unittest.TestCase):
             hub.set_composing(False)
 
         worker = threading.Thread(target=keep_typing_then_send)
-        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.2):
-            worker.start()
-            batch = hub._input_fn()
+        worker.start()
+        batch = hub._input_fn()
         worker.join()
         self.assertEqual([row['content'] for row in batch.user_events], ['wait', 'listen to me'])
 
@@ -510,7 +508,6 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         # P2-1: while she is choosing a sticker (or attaching a photo), Peter does not answer the old line.
         import threading
         import time
-        from unittest.mock import patch
         hub = self.hub()
         hub.inbox.put(ChatInput('first', None, None, 'id-1', persisted=False))
         hub.set_composing(True)
@@ -521,9 +518,8 @@ class WaitWhileLanTypesTests(unittest.TestCase):
             hub.set_composing(False)
 
         worker = threading.Thread(target=finish_the_expression)
-        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.2):
-            worker.start()
-            batch = hub._input_fn()
+        worker.start()
+        batch = hub._input_fn()
         worker.join()
         self.assertEqual([row['content'] for row in batch.user_events],
                          ['first', '[表情包：fictional/pack]'])
@@ -540,22 +536,20 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         def finish_transcription():
             time.sleep(0.25)
             with hub.cond:
+                hub.inbox.put(ChatInput('after voice', None, None, 'id-2', persisted=False))
                 hub.transcribing_voice = False
                 hub.cond.notify_all()
-            hub.inbox.put(ChatInput('after voice', None, None, 'id-2', persisted=False))
 
         worker = threading.Thread(target=finish_transcription)
-        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.1):
-            worker.start()
-            batch = hub._input_fn()
+        worker.start()
+        batch = hub._input_fn()
         worker.join()
         self.assertEqual([row['content'] for row in batch.user_events], ['first', 'after voice'])
 
         hub2 = self.hub()
         hub2.inbox.put(ChatInput('stuck', None, None, 'id-3', persisted=False))
         hub2.set_composing(True)
-        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.05), \
-             patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.15):
+        with patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.15):
             hub2._input_fn()
         self.assertFalse(hub2.is_user_composing())
 
@@ -574,7 +568,7 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         chat = Chat(self.cfg, self.store, Budget(self.store), model, output=hub.output)
         self.addCleanup(chat.mcp_services.close)
         hub.chat = chat
-        chat.wait_for_composer = lambda: hub._wait_for_complete_expression(interruptible=True, batch=False)
+        chat.wait_for_composer = lambda: hub._wait_for_complete_expression(interruptible=True)
         hub.set_composing(True, 'phone')
         with ThreadPoolExecutor(max_workers=1) as pool:
             turn = pool.submit(chat.send, 'Please reply', force_reply=True, persist_user=False)
@@ -617,7 +611,7 @@ class WaitWhileLanTypesTests(unittest.TestCase):
             hub.set_composing(False, client_id='main-win')
 
         worker = threading.Thread(target=keep_recording)
-        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.04),              patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.12):
+        with patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.12):
             worker.start()
             batch = hub._input_fn()
         worker.join()
@@ -655,7 +649,7 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         hub = self.hub()
         hub.set_composing(True, 'phone')
         hub.inbox.put(ChatInput('before choosing', None, None, 'id-1', persisted=False))
-        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.02), ThreadPoolExecutor(max_workers=1) as pool:
+        with ThreadPoolExecutor(max_workers=1) as pool:
             waiting = pool.submit(hub._input_fn)
             try:
                 with self.assertRaises(TimeoutError):

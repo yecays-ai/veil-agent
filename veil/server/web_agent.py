@@ -37,7 +37,6 @@ MAX_ACTIVE_VOICE_TRANSCRIPTIONS = 4
 MAX_SUBMISSIONS = 1024
 MAX_LIVE_EVENTS = 5000
 EVENT_TRIM_SLACK = 500
-TYPING_GRACE_SECONDS = 2.0
 TYPING_MAX_WAIT_SECONDS = 90.0
 APPROVAL_WAIT_SECONDS = 600
 logger = logging.getLogger(__name__)
@@ -222,25 +221,13 @@ class Hub(ScreenPopMixin):
     def _is_command(item):
         return isinstance(item, str) and item.lstrip().startswith('/')
 
-    def _wait_for_complete_expression(self, *, interruptible=False, batch=True):
-        arrived, queued = time.monotonic(), None
+    def _wait_for_complete_expression(self, *, interruptible=False):
         with self.cond:
             while not (self.stopping or self.stopped):
                 if interruptible and self.chat is not None and self.chat.user_stop.is_set():
                     return False
-                current = time.monotonic()
-                active = self._prune_composing(current) or self.transcribing_voice or self.submission_pending
-                if not batch:
-                    if not active:
-                        return True
-                else:
-                    with self.inbox.mutex:
-                        if len(self.inbox.queue) != queued:
-                            queued, arrived = len(self.inbox.queue), current
-                        head = self.inbox.queue[0] if self.inbox.queue else None
-                    if not active and (isinstance(head, ChatAction) or self._is_command(head)
-                                       or current - arrived >= TYPING_GRACE_SECONDS):
-                        return True
+                if not (self._prune_composing() or self.transcribing_voice or self.submission_pending):
+                    return True
                 self.cond.wait(0.1)
         return False
 
@@ -810,7 +797,7 @@ def serve_chat(chat, hub, acceptance=False):
     hooks = dict(
         message_receipt_output=hub.output, sticker_library=hub.sticker_library, claim_steer=hub.claim_steer,
         steer_pending=hub.steer_pending, screen_pop_handler=hub.request_screen_pop,
-        wait_for_composer=lambda: hub._wait_for_complete_expression(interruptible=True, batch=False),
+        wait_for_composer=lambda: hub._wait_for_complete_expression(interruptible=True),
         virtual_card_changed=hub.publish_virtual_card, message_recalled=hub.publish_recalled,
         message_removed=hub.publish_removed, activity_enabled=hub.activity.enabled,
     )

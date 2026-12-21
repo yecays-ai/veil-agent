@@ -188,10 +188,11 @@ window.veilDesktop = new Proxy({
                 expect(title).to_have_value('Newer title')
                 self.assertEqual(edit_statuses, [409, 200, 409], 'discard does not write over the server')
             editor.fill('Fictional user correction to the charcoal story.')
-            editor.evaluate("node => { node.dataset.beforeSave = 'true'; }")
             page.get_by_role('button', name='保存修改', exact=True).click()
-            page.locator('[data-before-save]').wait_for(state='detached')
-            page.wait_for_function("() => document.querySelector('[aria-label=记忆正文]')?.value === 'Fictional user correction to the charcoal story.'")
+            page.wait_for_function("""async (id) => {
+                const {data} = await window.fixtureRequest('/api/memory/library?q=' + encodeURIComponent(id));
+                return data.items?.some(item => item.body_exact === 'Fictional user correction to the charcoal story.');
+            }""", arg=memory_id)
             page.reload()
             page.wait_for_function('() => !!window.veilWorkspace && !!window.veilBrain')
             page.evaluate('(id) => window.veilWorkspace.openMemory(id)', memory_id)

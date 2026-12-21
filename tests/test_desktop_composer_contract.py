@@ -41,7 +41,7 @@ class DesktopComposerContract(unittest.TestCase):
         const timers = [];
         const mainCtx = vm.createContext({
           detachedView: null,
-          document: {hidden: false},
+          document: {hidden: false}, window: {},
           canLoadChatMedia: true,
           crypto: { randomUUID: () => 'win-main' },
           composerPanel: null,
@@ -60,10 +60,13 @@ class DesktopComposerContract(unittest.TestCase):
           Date: { now: () => fakeNow },
         });
         vm.runInContext(vars, mainCtx);
-        mainCtx.composerPanel = 'plus';
+        vm.runInContext("composerPanel = 'plus';", mainCtx);
         mainCtx.syncComposing();
-        assert.deepEqual(mainPosts.map(post => post.body.composing), [false]);
-        assert.equal(timers.length, 0, 'idle + menu does not renew composing');
+        assert.deepEqual(mainPosts.map(post => post.body.composing), [true]);
+        vm.runInContext('composerPanel = null;', mainCtx);
+        mainCtx.syncComposing();
+        assert.equal(mainPosts.at(-1).body.composing, false);
+        mainPosts.length=0;
 
         vm.runInContext('pickerOpen = true;', mainCtx);
         mainCtx.syncComposing();
@@ -98,6 +101,14 @@ class DesktopComposerContract(unittest.TestCase):
         vm.runInContext('draftActive = false;', mainCtx);
         mainCtx.syncComposing();
         assert.equal(mainPosts.at(-1).body.composing, false);
+        let keyboardOpen = true;
+        mainCtx.window.veilMobile = {isEditingDraft:()=>keyboardOpen};
+        mainCtx.syncComposing();
+        assert.equal(mainPosts.at(-1).body.composing, true, 'open iPhone keyboard holds even with an empty draft');
+        keyboardOpen = false;
+        mainCtx.syncComposing();
+        assert.equal(mainPosts.at(-1).body.composing, false, 'actual iPhone dismissal releases the wait');
+        delete mainCtx.window.veilMobile;
         // Getting permission and starting the recorder are one uninterrupted expression.
         const voiceScript = fs.readFileSync('desktop/chat-voice.js', 'utf8');
         const voice = voiceScript.slice(voiceScript.indexOf('async function startVoice('),
@@ -142,12 +153,46 @@ class DesktopComposerContract(unittest.TestCase):
           assert.equal(mainPosts.at(-1).body.composing, true);
           mainCtx.syncComposing();
           assert.equal(mainPosts.length, count + 1, 'a successful delivery is not sent again');
-          assert.deepEqual(mainPosts.map(p => p.body.seq), mainPosts.map((_, i) => i + 1));
+          assert.deepEqual(mainPosts.map(p => p.body.seq), mainPosts.map((_, i) => mainPosts[0].body.seq + i));
         })().catch(error => { console.error(error); process.exitCode = 1; });
         """
         result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,
                                 text=True, encoding='utf-8', errors='replace', timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
+    def test_sticker_tiles_send_in_order_without_closing_panel(self):
+        js = r"""
+        const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
+        const source = fs.readFileSync('desktop/chat-bubbles.js', 'utf8');
+        const code = source.slice(source.indexOf('  let stickerSend=Promise.resolve()'),
+                                  source.indexOf('  async function openStickerPanel()'));
+        function node(){return {kids:[],append(...x){this.kids.push(...x)},appendChild(x){this.append(x)},
+          replaceChildren(){this.kids=[]},setAttribute(){}}}
+        const pack={id:'p',name:'pack',stickers:[{name:'one'},{name:'two'}]};
+        const calls=[], holds=[], grid=node();
+        let release, missingClose=false;
+        const waitFirst=new Promise(resolve=>{release=resolve});
+        const ctx=vm.createContext({stickerPackId:null,stickerCurrentPack:()=>pack,stickerLib:{packs:[pack]},
+          document:{createElement:node},stickerPacks:node(),stickerGrid:grid,stickerManage:false,
+          window:{veilDesktop:{stickerUrl:async()=>''},veilIcon:()=>''},
+          selectedImages:[],sending:true,stopping:false,stopped:false,voiceSending:false,
+          pendingStickerSends:0,syncComposing:()=>holds.push(ctx.pendingStickerSends),
+          stickerSay(){}, stickerTools:node(), $:node, closeStickerPanel(){missingClose=true},
+          send:async(t,isSticker)=>{assert.equal(isSticker,true);calls.push(t);if(calls.length===1)await waitFirst}});
+        vm.runInContext(code+'renderStickers()',ctx);
+        const [first,second]=grid.kids;
+        first.onclick();second.onclick();
+        (async()=>{await Promise.resolve();assert.equal(calls.length,1);release();
+          await vm.runInContext('stickerSend',ctx);
+          assert.deepEqual(calls,['[表情包：pack/one]','[表情包：pack/two]']);
+          assert.equal(missingClose,false);assert.deepEqual(grid.kids,[first,second]);
+          assert.deepEqual(holds,[1,2,1,0]);
+        })().catch(e=>{console.error(e);process.exitCode=1});
+        """
+        result = subprocess.run(['node','-e',js],cwd=ROOT,capture_output=True,
+                                text=True,encoding='utf-8',errors='replace',timeout=15)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
     def test_busy_allows_voice_and_user_event_flushes_reveal_queue(self):

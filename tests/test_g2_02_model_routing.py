@@ -2,7 +2,6 @@ from tests.file_tool_fixture import file_tool_options
 from veil.chat.delivery import BackgroundContext
 """G2-02 end-to-end tests: real make_model + OpenAI SDK + isolated fake providers (zero network/paid API)."""
 from veil.chat import tool_schemas as chat_tools
-from veil.chat import interactions as chat_interactions
 from veil.server.chat_timeline import message_action
 from contextlib import nullcontext
 from datetime import datetime, timedelta
@@ -17,7 +16,7 @@ from unittest.mock import patch
 import httpx
 from openai import OpenAI
 
-from veil.core.agent_types import BudgetExceeded, RequestFailed, RequestNotSent, TooLong, UserError
+from veil.core.agent_types import BudgetExceeded, RequestFailed, RequestNotSent, UserError
 from veil.core.budget import Budget
 from veil.core.character_config import load_character
 from veil.core.veil_agent import ActivityState, Chat, make_model, run_chat

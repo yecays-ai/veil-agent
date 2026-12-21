@@ -2435,12 +2435,14 @@ output_cny_per_million = "8"
                                               'voice-restart', media=voice), 200)
         reopened = Chat(self.cfg, self.store, Budget(self.store), self.model)
         hub = Hub('Test', self.hub.activity, media_root=self.hub.media.root)
-        with patch('veil.server.web_agent.run_chat'):
+        def process_reopened(*args, **kwargs):
+            self.assertIn('phone-restart', hub.submissions)
+            self.assertTrue(any(e.get('text') == 'still queued' for e in hub.events))
+            batch = hub._chat_batch(hub.inbox.get_nowait())
+            reopened.send(str(batch), user_events=batch.user_events)
+
+        with patch('veil.server.web_agent.run_chat', side_effect=process_reopened):
             serve_chat(reopened, hub, acceptance=True)
-        self.assertIn('phone-restart', hub.submissions)
-        self.assertTrue(any(e.get('text') == 'still queued' for e in hub.events))
-        batch = hub._chat_batch(hub.inbox.get_nowait())
-        reopened.send(str(batch), user_events=batch.user_events)
         sent = str(self.model.call_args.args[0])
         self.assertIn('[from phone] still queued', sent)
         self.assertIn('[from phone] [voice message, 2s] a voice message', sent)

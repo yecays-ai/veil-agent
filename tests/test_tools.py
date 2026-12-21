@@ -17,7 +17,7 @@ from veil.tools.tools_agent import FilesystemTools, checked_path
 from veil.tools.tool_access import LOCAL_TOOL_POLICIES, permitted_tools, tool_policy
 from veil.chat.bubble_split import join_reply_continuation
 from veil.core.facts import stable_hash
-from veil.core.veil_agent import (Budget, Chat, RequestFailed, Store, UserError, request_byte_size,
+from veil.core.veil_agent import (Budget, Chat, RequestFailed, Store, request_byte_size,
                         run_chat)
 
 

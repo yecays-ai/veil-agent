@@ -670,6 +670,7 @@ function bindVeilStickers() {
     stickerLib=d;return d;
   }
   function stickerCurrentPack(){const packs=stickerLib?.packs||[];return packs.find(p=>p.id===stickerPackId)||packs[0]||null}
+  let stickerSend=Promise.resolve();
   function renderStickers(){
     const pack=stickerCurrentPack();stickerPackId=pack?.id||null;
     stickerPacks.replaceChildren();
@@ -731,12 +732,15 @@ function bindVeilStickers() {
             stickerSay('先处理发送区里的图片');
             return
           }
-          if(stopping||stopped||sending||voiceSending){
+          if(stopping||stopped||voiceSending){
             stickerSay('发送或录音中，稍后再点');
             return
           }
-          send(`[表情包：${pack.name}/${s.name}]`);
-          closeStickerPanel()
+          pendingStickerSends++;syncComposing();
+          stickerSend=stickerSend.then(async()=>{
+            try{await send(`[表情包：${pack.name}/${s.name}]`,true)}
+            finally{pendingStickerSends--;syncComposing()}
+          });
         };
       }
       stickerGrid.appendChild(tile);

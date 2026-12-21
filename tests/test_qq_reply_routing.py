@@ -2,7 +2,7 @@
 
 import json
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from tests.qq_fixture import QQFixture, eventually
 from tests.test_free_reply import _tool_message

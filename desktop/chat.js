@@ -19,13 +19,14 @@ const newMessageId=()=>crypto.randomUUID?.()||Array.from(crypto.getRandomValues(
 let selectedImages=[];
 const MAX_IMAGES=6;
 let imageUploading=false,choosingImage=false,pickerOpen=false,composerPanel=null,composerFollowingBottom=true;
-let draftActive=false,imeActive=false;
+let draftActive=false,imeActive=false,pendingStickerSends=0;
 let composingState=null,composingHeartbeat=null,lastComposingAt=0,composingSeq=0;
 const COMPOSING_HEARTBEAT_MS=25000;
 function syncComposing(){
   if(!canSyncComposing)return;
-  reportComposing((!document.hidden&&(draftActive||imeActive||composerPanel==='stickers'))||selectedImages.length>0
-    ||imageUploading||choosingImage||pickerOpen||!!voiceRecorder||voicePermissionPending||voiceSending);
+  const keyboard=window.veilMobile?.isEditingDraft?.()??(draftActive||imeActive);
+  reportComposing((!document.hidden&&(keyboard||composerPanel!==null))||selectedImages.length>0
+    ||pendingStickerSends>0||imageUploading||choosingImage||pickerOpen||!!voiceRecorder||voicePermissionPending||voiceSending);
 }
 function reportComposing(value){
   // Best-effort presence signal: keep active composing alive past TTL; never retry failed pushes.
@@ -493,11 +494,11 @@ voiceHold.addEventListener('click',()=>{if(voiceRecorder)stopVoice(false);else i
 $('voice-record-cancel').addEventListener('click',()=>stopVoice(true));
 window.addEventListener('keydown',e=>{if(e.key==='Escape'&&(voiceRecorder||voicePermissionPending)){e.preventDefault();stopVoice(true)}});
 window.addEventListener('pagehide',()=>{if(voiceRecorder||voicePermissionPending){stopVoice(true);stopVoiceTracks()}});
-async function send(text){
+async function send(text,sticker=false){
   const fromBox=!text;
   text=(text||box.value).trim();
-  const attached=selectedImages.slice();
-  if((!text&&!attached.length)||stopReplyInFlight||stopping||stopped||sending||choosingImage||voiceSending)return;
+  const attached=sticker?[]:selectedImages.slice();
+  if((!text&&!attached.length)||stopReplyInFlight||stopping||stopped||(sending&&!sticker)||choosingImage||voiceSending)return;
   if(attached.length&&text.startsWith('/')){add('error','图片和命令不能一起发');return}
   const draftText=text,quote=fromBox?pendingQuote:null;
   if(quote)text=`> ${quote.who}：\n`+quote.text.split('\n').map(line=>'> '+line).join('\n')+'\n\n'+text;
@@ -517,7 +518,7 @@ async function send(text){
     resizeBox();box.dispatchEvent(new Event("input"));
     return false;
   };
-  sending=true;setBusy(busy);
+  if(!sticker){sending=true;setBusy(busy)}
   try{
     if(preview){
       flushRevealQueue();
@@ -554,7 +555,7 @@ async function send(text){
     if(attached.length)return;
     add('error','结果未确认，输入已保留',null,null,null,null,requestId);
   }
-  finally{sending=false;setBusy(busy)}
+  finally{if(!sticker){sending=false;setBusy(busy)}}
 }
 $('new-chat').onclick=()=>{
   if(busy||sending||stopping||stopped||revealQueue.length)return;
@@ -566,7 +567,7 @@ box.addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(sendBtn.dataset.mode!=='stop')send()}
 });
 window.veilInteractions?.trackDraftInput(box);
-if(window.veilMobile)window.addEventListener('veil:composer-visibility',()=>setBusy(busy));
+if(window.veilMobile)window.addEventListener('veil:composer-visibility',()=>{syncComposing();setBusy(busy)});
 box.addEventListener('input',()=>{
   photoDraftRevision++;
   resizeBox();setBusy(busy);
@@ -720,6 +721,7 @@ const composerMore=$('composer-more'),composerNode=$('composer');
 const composerTray=$('composer-tray'),stickerPanel=$('sticker-panel');
 function setComposerPanel(panel){
   composerPanel=panel;
+  if(panel&&window.veilMobile)box.blur();
   if(panel!=='stickers')stickerManage=false;
   composerNode.classList.toggle('tools-open',panel==='plus');
   composerNode.classList.toggle('stickers-open',panel==='stickers');
@@ -737,7 +739,7 @@ box.addEventListener('compositionend',()=>{imeActive=false;draftActive=!!box.val
 document.addEventListener('visibilitychange',syncComposing);
 imageFile.addEventListener('cancel',()=>{pickerOpen=false;setComposerPanel(null);syncComposing()});
 window.addEventListener('focus',()=>{if(pickerOpen){pickerOpen=false;syncComposing()}});
-composerMore.onclick=event=>{event.stopPropagation();if(window.veilMobile&&!composerPanel)box.blur();setComposerPanel(composerPanel?null:'plus')};
+composerMore.onclick=event=>{event.stopPropagation();setComposerPanel(composerPanel?null:'plus')};
 log.addEventListener('scroll',()=>{composerFollowingBottom=log.scrollHeight-log.scrollTop-log.clientHeight<80});
 new ResizeObserver(()=>{if(composerFollowingBottom)requestAnimationFrame(()=>{log.scrollTop=log.scrollHeight})}).observe($('composer-footer'));
 document.addEventListener('click',event=>{if(!composerNode.contains(event.target))setComposerPanel(null)});
