@@ -14,7 +14,7 @@ function fixture({ enabled=true, onSticker=async()=>{}, mobile=false }={}) {
     blur(){this.events.blur?.()},
   });
   const nodes={}, $=id=>nodes[id]??=node(), posts=[], timers=[];
-  const document={hidden:false,activeElement:null,createElement:node,addEventListener(type,fn){this[type]=fn}};
+  const document={hidden:false,activeElement:null,hasFocus:()=>true,createElement:node,addEventListener(type,fn){this[type]=fn}};
   const window={veilIcon:()=>'',addEventListener(type,fn){this[type]=fn}};
   const pack={id:'p',name:'pack',stickers:[{name:'one'},{name:'two'}]};
   let now=60000, keyboard=false, media=false;
@@ -82,6 +82,32 @@ test('desktop pointer-down into either panel does not release waiting chat befor
     await button.onclick();
     assert.deepEqual(f.signals().map(x=>x.composing),[true]);
   }
+});
+
+test('a Windows caret stays composing after sending until the input is left',()=>{
+  const f=fixture(), signals=()=>f.signals().map(x=>x.composing);
+  f.document.activeElement=f.input;
+  f.input.events.focus();
+  f.input.value='first part';
+  f.input.events.input();
+  f.composer.forgetDraft();
+  f.input.value='';
+  f.composer.sync();
+  assert.deepEqual(signals(),[true],'Enter clears the text but leaves the caret active');
+  let blurred=true;
+  f.$('send').events.mousedown({button:0,preventDefault(){blurred=false}});
+  assert.equal(blurred,false,'clicking Send must not take focus from the draft');
+  f.$('composer-more').onclick();
+  f.document.activeElement=null;
+  f.input.blur();
+  assert.deepEqual(signals(),[true],'leaving the caret for the plus panel still holds the model');
+  f.document.click({composedPath:()=>[]});
+  assert.deepEqual(signals(),[true,false]);
+  f.document.activeElement=f.input;
+  f.input.events.focus();
+  f.document.hasFocus=()=>false;
+  f.window.blur();
+  assert.deepEqual(signals(),[true,false,true,false],'switching away releases the caret');
 });
 
 test('sticker panel stays open and each click is admitted in order after closing',async()=>{

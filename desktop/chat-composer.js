@@ -34,7 +34,7 @@ window.createVeilComposer = ({ $, input, root, api, clientId, enabled, stickers,
   let composing, heartbeat, seq=0;
   const lease=25000;
   function keyboard(){
-    return window.veilMobile?.isEditingDraft?.() ?? (ime || (document.activeElement===input && !!input.value));
+    return window.veilMobile?.isEditingDraft?.() ?? (document.hasFocus() && (ime || document.activeElement===input));
   }
   function sync(){
     if(!enabled)return;
@@ -85,7 +85,9 @@ window.createVeilComposer = ({ $, input, root, api, clientId, enabled, stickers,
   input.addEventListener('compositionend',()=>{ime=false;sync()});
   document.addEventListener('visibilitychange',sync);
   window.addEventListener('veil:composer-visibility',changed);
-  for(const button of [more,stickerButton])button.addEventListener('mousedown',event=>{
+  window.addEventListener('focus',sync);
+  window.addEventListener('blur',sync);
+  for(const button of [more,stickerButton,$('send')])button.addEventListener('mousedown',event=>{
     if(event.button===0&&document.activeElement===input)event.preventDefault();
   });
   more.onclick=()=>setPanel(panel?null:'plus');

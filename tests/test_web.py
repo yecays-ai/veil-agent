@@ -2271,7 +2271,7 @@ output_cny_per_million = "8"
         self.assertEqual([(row['step'], row['blocks']) for row in data['snapshots']], [(1, 0), (2, 1)])
         self.assertTrue(all('raw' not in row for row in data['snapshots']))
 
-    def test_phone_push_suppresses_only_a_message_the_paired_foreground_chat_received(self):
+    def test_phone_push_suppresses_ordinary_chat_on_fresh_foreground_before_render(self):
         from tests.test_mobile_lan import KEY, MobileLanTest, serve
         from tests.test_phone_push import subscription
         from veil.autonomy import phone_push
@@ -2328,7 +2328,6 @@ output_cny_per_million = "8"
                     self.assertFalse(completed.wait(0.2), 'allow the app to confirm delivery')
                     events = poll(port, current, 'chat', binding)['events']
                     current = next(row['id'] for row in events if row.get('message_id') == key)
-                    poll(port, current, 'live' if stale else f'chat:{current}', binding)
                     self.assertTrue(completed.wait(3))
                     send.assert_not_called()
 
