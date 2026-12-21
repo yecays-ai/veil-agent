@@ -99,24 +99,6 @@ test('reaction CSS mirrors lower inner corners between assistant (bottom-right) 
   assert.match(css, /\.msg-reactions\{[^}]*bottom:-11px/);
 });
 
-test('draft cancellation emits an event without passing draft text', async () => {
-  const calls = [];
-  const { api, timers } = loadInteractions(async (url, body) => {
-    calls.push({ url, body });
-    return { ok: true, json: async () => ({ ok: true }) };
-  });
-  const box = makeElement('textarea');
-  api.trackDraftInput(box, (...args)=>calls.push(args));
-  box.value = 'secret unsent draft';
-  box.dispatch('input');
-  box.value = '';
-  box.dispatch('input');
-  assert.equal(timers.length, 1);
-  timers[0]();
-  assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0], []);
-});
-
 test('quick reaction bar offers preset emojis plus expand button', () => {
   const { api } = loadInteractions(async () => ({ ok: true, json: async () => ({ ok: true, reactions: {} }) }));
   const bubble = makeElement('div');

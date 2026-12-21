@@ -1,11 +1,8 @@
-// Unified bidirectional interaction awareness UI: mirrored reactions, character favorites, voice receipts, draft cancel.
+// Unified bidirectional interaction awareness UI: mirrored reactions, character favorites, voice receipts.
 (function () {
   const QUICK_EMOJIS = ['❤️', '😂', '🥺', '😡', '👍', '🫂'];
   const reportedPartial = new Set();
   const reportedTranscript = new Set();
-  let hadDraft = false;
-  let draftSentRecently = false;
-  let cancelTimer = null;
 
   function parseReactions(node) {
     try {
@@ -292,40 +289,6 @@
     }
   }
 
-  function markDraftSent() {
-    draftSentRecently = true;
-    hadDraft = false;
-    if (cancelTimer) {
-      clearTimeout(cancelTimer);
-      cancelTimer = null;
-    }
-    setTimeout(() => { draftSentRecently = false; }, 1500);
-  }
-
-  function trackDraftInput(inputEl, onCancel) {
-    if (!inputEl || inputEl.dataset.cancelTracked) return;
-    inputEl.dataset.cancelTracked = '1';
-    inputEl.addEventListener('input', () => {
-      const hasText = inputEl.value.trim().length > 0;
-      if (hasText) {
-        hadDraft = true;
-        if (cancelTimer) {
-          clearTimeout(cancelTimer);
-          cancelTimer = null;
-        }
-        return;
-      }
-      if (hadDraft && !draftSentRecently) {
-        hadDraft = false;
-        if (cancelTimer) clearTimeout(cancelTimer);
-        cancelTimer = setTimeout(() => {
-          cancelTimer = null;
-          if (!inputEl.value.trim() && !draftSentRecently) onCancel?.();
-        }, 1200);
-      }
-    });
-  }
-
   function applyMessageUpdate(e, helpers) {
     const node = helpers.findMessageBubble(e.message_id);
     if (!node) return;
@@ -405,7 +368,5 @@
     watchMenuPosition,
     sendReaction,
     reportVoiceState,
-    markDraftSent,
-    trackDraftInput,
   };
 })();

@@ -111,7 +111,7 @@ test('catalog sizing preserves manual input and ignores a cancelled endpoint edi
 test('two different requests with the same error text both stay visible, and a repeated event renders once', async () => {
   const vm = require('node:vm');
   const script = await read('chat.js');
-  const start = script.indexOf('function add(kind,text,id,time');
+  const start = script.indexOf('function add(kind,text,');
   const end = script.indexOf('function traceBlock(', start);
   assert.ok(start > 0 && end > start, 'add() slice');
   const makeNode = () => ({ children: [], className: '', dataset: {}, textContent: '',
@@ -135,13 +135,13 @@ test('two different requests with the same error text both stay visible, and a r
   ctx.showEvent({kind:'message_removed',message_id:'request-a'});
   assert.equal(removed, 1, 'the failed send clears only its photo preview without adding a bubble');
   assert.equal(col.children.length, 0);
-  assert.ok(ctx.add('error', '同样的错误', 11, null, null, null, 'request-a'));
+  assert.ok(ctx.add('error', '同样的错误', {id:11,request_id:'request-a'}));
   assert.equal(ctx.pendingTextBubbles.has('unrelated-photo'), true);
-  assert.ok(ctx.add('error', '同样的错误', 12, null, null, null, 'request-b'),
+  assert.ok(ctx.add('error', '同样的错误', {id:12,request_id:'request-b'}),
     'different requests with the same text must both render');
-  assert.equal(ctx.add('error', '同样的错误', 12, null, null, null, 'request-b'), undefined,
+  assert.equal(ctx.add('error', '同样的错误', {id:12,request_id:'request-b'}), undefined,
     'the same event/request must render once');
-  assert.equal(ctx.add('error', '同样的错误', 11, null, null, null, 'request-a'), undefined,
+  assert.equal(ctx.add('error', '同样的错误', {id:11,request_id:'request-a'}), undefined,
     'a repeated delivery of the same request must render once');
 });
 
@@ -251,7 +251,7 @@ test('clearing a sent photo caption preserves a newer identical draft', async ()
   const box = {value:'same'}, quote = {text:'original'};
   let cleared = 0;
   const context = {
-    box, pendingQuote:quote, photoDraftRevision:2, draftActive:true,
+    box, pendingQuote:quote, photoDraftRevision:2, chatComposer:{forgetDraft(){}},
     resizeBox() {}, syncComposing() {}, clearQuote: () => { cleared++; }, window: {},
   };
   vm.runInNewContext(script.slice(script.indexOf('function clearSentPhotoDraft('),
@@ -277,7 +277,7 @@ test('an acknowledged text with a late HTTP error does not restore the draft or 
   const ctx = {
     box, selectedImages: [], sending:false, stopReplyInFlight:false, stopping:false, stopped:false,
     choosingImage:false, voiceSending:false, busy:false, pendingQuote:null, draftRequests:new Map(),
-    pendingTextBubbles, window:{},
+    pendingTextBubbles, window:{}, chatComposer:{forgetDraft(){}},
     newMessageId: () => 'send-'+ ++next,
     rememberBubbleOrigin(){}, setBusy(){}, flushRevealQueue(){}, resizeBox(){}, syncComposing(){}, draftActive:false,
     clearQuote(){}, syncMessageReceipt(){}, scrollIfFollowing: fn => fn(),

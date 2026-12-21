@@ -117,7 +117,7 @@ async function uploadImage(image){
 
 function clearSentPhotoDraft(draftText,quote,fromBox,revision){
   if(fromBox&&photoDraftRevision===revision&&pendingQuote===quote&&box.value===draftText){
-    window.veilInteractions?.markDraftSent();box.value='';resizeBox();syncComposing();
+    chatComposer.forgetDraft();box.value='';resizeBox();syncComposing();
     if(quote)clearQuote();
   }
 }
@@ -130,8 +130,8 @@ async function sendPhotoGroup(images,text,quote,fromBox){
     flushRevealQueue();
     scrollIfFollowing(()=>images.forEach((image,index)=>{
       const id=image.photoRequestId,url=URL.createObjectURL(image.file);
-      const put=()=>add('user',(index===images.length-1&&text)||'[图片]',null,new Date().toISOString(),
-        {id,localUrl:url,name:image.file.name},null,id,false,[],null,null,true);
+      const put=()=>add('user',(index===images.length-1&&text)||'[图片]',{time:new Date().toISOString(),
+        media:{id,localUrl:url,name:image.file.name},request_id:id},true);
       if(!index)rememberBubbleOrigin(id,image.cancel?.previousElementSibling||box);
       const node=index?put():renderBubbleWithMotion({kind:'user',request_id:id},put,true);
       node.releasePhotoPreview=()=>URL.revokeObjectURL(url);

@@ -177,14 +177,15 @@ function setBusy(b){
   if(!b&&!stopReplyInFlight)stopReplyPending=false;
   const waiting=(b||revealQueue.length>0)&&!stopReplyPending;
   const hasDraft=!!box.value.trim()||selectedImages.length>0;
-  const canStop=(waiting||backgroundCount>0)&&!hasDraft&&!transcribingVoice&&!stopping&&!stopped;
+  const stopAvailable=(waiting||backgroundCount>0)&&!transcribingVoice&&!stopping&&!stopped;
+  const canStop=stopAvailable&&!hasDraft;
   const mode=canStop?'stop':'send';
   if(sendBtn.dataset.mode!==mode)sendBtn.dataset.mode=mode;
   const stopLabel=stopReplyInFlight||stopReplyPending?'正在停止回复':b?'停止回复':revealQueue.length?'立即显示剩余消息':'停止后台任务（'+backgroundCount+'）';
   const label=stopReplyInFlight||canStop?stopLabel:'发送';
   sendBtn.setAttribute('aria-label',label);sendBtn.title=label;
   sendBtn.disabled=stopReplyInFlight||(canStop?stopReplyPending:(sending||choosingImage||voiceSending||stopping||stopped||!!voiceRecorder||voicePermissionPending));
-  const replyBtn=$('request-reply'),stopInComposer=(waiting||backgroundCount>0)&&hasDraft&&!transcribingVoice&&!stopping&&!stopped;
+  const replyBtn=$('request-reply'),stopInComposer=stopAvailable&&hasDraft;
   replyBtn.dataset.mode=stopInComposer?'stop':'request';
   replyBtn.title=stopInComposer?stopLabel:'请求回复';
   replyBtn.setAttribute('aria-label',replyBtn.title);
@@ -420,29 +421,30 @@ function showMessageActions(event,node){
     button.disabled=disabled===true||('requiresIdle' in button.dataset&&(busy||sending));
     button.innerHTML=window.veilIcon(iconName,24)+`<small>${label}</small>`;
     button.onclick=()=>{
-      if(action==='delete'){closeMessageActions();showMessageDeleteConfirm(node);return}
+      closeMessageActions();
+      if(action==='delete'){showMessageDeleteConfirm(node);return}
       if(action==='copy'){
-        const content=node.dataset.messageText||'';closeMessageActions();
+        const content=node.dataset.messageText||'';
         (window.veilDesktop?.copyText?window.veilDesktop.copyText(content):navigator.clipboard.writeText(content)).then(()=>notify('消息已复制。')).catch(()=>notify('复制失败','error'));
         return;
       }
       if(action==='transcribe'){
         const text=node.querySelector('.msg-voice .voice-transcript');
         if(text){text.hidden=!text.hidden;if(!text.hidden&&!user)window.veilInteractions?.reportVoiceState(node.dataset.messageId,'transcript_viewed')}
-        closeMessageActions();return;
+        return;
       }
-      if(action==='quote'){closeMessageActions();quoteMessage(node);return}
-      if(action==='memory'||action==='heart'){closeMessageActions();inspection.showMessageMemory(node,action==='heart');return}
-      if(action==='request'){closeMessageActions();inspection.openSnapshotForMessage(node.dataset.messageId);return}
-      if(action==='select'){closeMessageActions();multiSelect=true;selectedMessageIds.add(node.dataset.messageId);updateSelectionBar();refreshMessageSelection();return}
+      if(action==='quote'){quoteMessage(node);return}
+      if(action==='memory'||action==='heart'){inspection.showMessageMemory(node,action==='heart');return}
+      if(action==='request'){inspection.openSnapshotForMessage(node.dataset.messageId);return}
+      if(action==='select'){multiSelect=true;selectedMessageIds.add(node.dataset.messageId);updateSelectionBar();refreshMessageSelection();return}
       if(action==='download'){
-        const filename=node.dataset.mediaFilename;closeMessageActions();
+        const filename=node.dataset.mediaFilename;
         if(filename)window.veilDesktop.mediaUrl(filename).then(url=>{const link=document.createElement('a');link.href=url;link.download=filename;link.click()}).catch(()=>notify('Unable to download this voice message.','error'));
         return;
       }
-      if(action==='edit'){closeMessageActions();showMessageEditDialog(node);return}
-      if(action==='favorite'){closeMessageActions();void runMessageAction('favorite',node.dataset.messageId,{favorite:node.dataset.favorite!=='true'});return}
-      closeMessageActions();void runMessageAction(action,node.dataset.messageId);
+      if(action==='edit'){showMessageEditDialog(node);return}
+      if(action==='favorite'){void runMessageAction('favorite',node.dataset.messageId,{favorite:node.dataset.favorite!=='true'});return}
+      void runMessageAction(action,node.dataset.messageId);
     };
     menu.appendChild(button);
   }
@@ -647,30 +649,21 @@ function stickerBubble(d,text,loadCatalog){
   const holder=document.createElement('div');holder.className='msg-sticker-wrap';
   const label=document.createElement('span');label.className='msg-sticker-label';label.textContent=`表情包：${m[1]}/${m[2]}`;
   holder.appendChild(label);d.appendChild(holder);
-  // a sticker used to turn the whole message into a bare image, so any text after the
-  // marker inherited that transparent styling and lost its bubble. The text now gets its own bubble
-  // (.msg-sticker-caption); old messages re-render this way too, nothing to migrate.
   const caption=m[3]&&m[3].trim();if(caption){const c=document.createElement('div');c.className='msg-sticker-caption';c.innerHTML=render(caption);d.appendChild(c)}
   const file=lib=>lib.history?.[`[表情包：${m[1]}/${m[2]}]`]||findSticker(lib,m[1],m[2])?.file;
-  const show=lib=>{
-    const stickerFile=file(lib);if(!stickerFile)return;
-    window.veilDesktop.stickerUrl(stickerFile).then(url=>{
-      const img=document.createElement('img');
-      img.className='msg-sticker';
-      img.alt=`${m[1]}/${m[2]}`;
-      img.loading='lazy';
-      img.onload=()=>{
-        label.remove()
-      };
-      img.src=url;
-      holder.appendChild(img)
-    }).catch(()=>{
-    });
-  };
-  loadCatalog().then(lib=>{
-    if(file(lib)||missingStickers.has(m[0]))return show(lib);
-    missingStickers.add(m[0]);
-    return loadCatalog(true).then(show);
+  loadCatalog().then(async lib=>{
+    const key=m[1]+'/'+m[2];
+    let stickerFile=file(lib);
+    if(!stickerFile&&!missingStickers.has(key)){
+      missingStickers.add(key);
+      stickerFile=file(await loadCatalog(true));
+    }
+    if(!stickerFile)return;
+    const img=document.createElement('img');
+    img.className='msg-sticker';img.alt=key;img.loading='lazy';
+    img.onload=()=>label.remove();
+    img.src=await window.veilDesktop.stickerUrl(stickerFile);
+    holder.appendChild(img);
   }).catch(()=>{});
   return true;
 }

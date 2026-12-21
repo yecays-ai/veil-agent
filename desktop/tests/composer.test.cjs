@@ -8,13 +8,13 @@ const source = fs.readFileSync(path.join(__dirname, '..', 'chat-composer.js'), '
 
 function fixture({ enabled=true, onSticker=async()=>{}, mobile=false }={}) {
   const node=()=>({
-    kids:[], events:{}, classList:{toggle(){}}, setAttribute(){},
+    kids:[], events:{}, value:'', dataset:{}, classList:{toggle(){}}, setAttribute(){},
     addEventListener(type, fn){this.events[type]=fn}, append(...nodes){this.kids.push(...nodes)},
     appendChild(child){this.append(child)}, replaceChildren(){this.kids=[]}, contains(){return false},
     blur(){this.events.blur?.()},
   });
   const nodes={}, $=id=>nodes[id]??=node(), posts=[], timers=[];
-  const document={hidden:false,activeElement:null,createElement:node,addEventListener(){}};
+  const document={hidden:false,activeElement:null,createElement:node,addEventListener(type,fn){this[type]=fn}};
   const window={veilIcon:()=>'',addEventListener(type,fn){this[type]=fn}};
   const pack={id:'p',name:'pack',stickers:[{name:'one'},{name:'two'}]};
   let now=60000, keyboard=false, media=false;
@@ -56,11 +56,17 @@ test('mobile keyboard, sticker and plus use live visibility, not typing idle tim
   assert.equal(last().composing,true);
   f.media(false);
   assert.equal(last().composing,false);
-  await f.composer.reportDraftCancel();
+  const edit=(f,value)=>{f.input.value=value;f.input.events.input()};
+  edit(f,'sent text');f.composer.forgetDraft();edit(f,'');
+  assert.equal(f.timers.some(t=>t.delay===1200&&!t.cleared),false,'sending a draft is not cancelling it');
+  edit(f,'secret');edit(f,'');
+  edit(f,'replacement');
+  assert.equal(f.timers.some(t=>t.delay===1200&&!t.cleared),false);
+  edit(f,'');f.timers.findLast(t=>t.delay===1200&&!t.cleared).fn();
   assert.deepEqual({...last()},{composing:false,cancelled:true,client_id:'phone'});
   const detached=fixture({enabled:false});
   detached.composer.setPanel('plus');
-  await detached.composer.reportDraftCancel();
+  edit(detached,'secret');edit(detached,'');
   assert.deepEqual(detached.signals(),[]);
 });
 
@@ -76,7 +82,10 @@ test('sticker panel stays open and each click is admitted in order after closing
   await Promise.resolve();
   assert.deepEqual(calls,['[表情包：pack/one]']);
   assert.equal(f.$('sticker-panel').hidden,false);
-  f.composer.setPanel(null);
+  f.document.click({composedPath:()=>[one,f.$('composer')]});
+  assert.equal(f.$('sticker-panel').hidden,false,'rerendering a tapped control does not turn it into an outside click');
+  f.document.click({composedPath:()=>[]});
+  assert.equal(f.$('sticker-panel').hidden,true);
   assert.equal(f.signals().at(-1).composing,true,'already selected stickers are still being sent');
   release();
   await new Promise(resolve=>setImmediate(resolve));
