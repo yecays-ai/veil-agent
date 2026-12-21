@@ -353,14 +353,14 @@ def execute_message_interact(chat, raw_arguments):
             if callable(cb):
                 cb({'kind': 'unreact', 'message_id': mid, 'reactions': reactions})
             return f'Removed your {current} reaction from chat:{mid}.', '成功', 'message_interact'
+        event = (_append_event(chat, {'kind': 'react', 'actor': 'character', 'message_id': mid, 'emoji': emoji})
+                 if current != emoji else None)
         chat.turn.interaction_reply_ids.add(mid)
-        if current != emoji:
-            event = _append_event(chat, {'kind': 'react', 'actor': 'character', 'message_id': mid, 'emoji': emoji})
+        if event is not None and callable(cb):
             reactions['character'] = emoji
-            if callable(cb):
-                cb({'kind': 'react', 'message_id': mid, 'emoji': emoji, 'reactions': reactions,
-                    'activity': interaction_activity(chat, event, row),
-                    'soft_notice': _is_older_message(chat, mid) or chat.turn.autonomy})
+            cb({'kind': 'react', 'message_id': mid, 'emoji': emoji, 'reactions': reactions,
+                'activity': interaction_activity(chat, event, row),
+                'soft_notice': _is_older_message(chat, mid) or chat.turn.autonomy})
         return f'Reacted {emoji} to chat:{mid}.', '成功', 'message_interact'
 
     favorite = args.get('favorite')

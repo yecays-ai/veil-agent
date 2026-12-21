@@ -13,6 +13,7 @@ from veil import prompts
 from veil.autonomy import wake_context
 from veil.autonomy.wake_record import finish_result
 from veil.chat import tool_schemas as chat_tools
+from veil.tools.tool_aliases import canonical_tool_name
 from veil.chat.chat_search import lab_files_changed
 from veil.core.agent_types import (
     BudgetExceeded, EmptyReplyError, RequestFailed, RequestNotSent, TooLong, UserError, identity_text, not_asked, now,
@@ -351,7 +352,7 @@ class AutonomyController:
         tools = [{**i, 'state': '结果未确认' if i['state'] in ('进行中', *UNCONFIRMED_STATES) else i['state']} for i in projected.values()]
         self._append({
             'started_at': wake_id, 'finished_at': now(), 'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
-            'tools': tools, 'lab_files_changed': lab_files_changed(tools, lambda n: chat_tools.canonical_tool_name(self.chat, n)),
+            'tools': tools, 'lab_files_changed': lab_files_changed(tools, lambda n: canonical_tool_name(self.chat.tool_aliases, n)),
             'result': '部分完成' if any(i['state'] in ('成功', '已降级', '部分完成', '结果未确认') for i in tools) else '失败',
             'result_reason': '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。', 'current_focus': '',
             'next_step': '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。',
@@ -535,7 +536,7 @@ class AutonomyController:
             tool_rows = self.chat.store.read_tail(f'{self.chat.cfg.id}/tools.jsonl', 3000)
         except (OSError, UserError, ValueError):
             return ''
-        return wake_context.reads_text(wake_context.unchanged_read_lines(self.rows, tool_rows, workspace, lambda n: chat_tools.canonical_tool_name(self.chat, n)))
+        return wake_context.reads_text(wake_context.unchanged_read_lines(self.rows, tool_rows, workspace, lambda n: canonical_tool_name(self.chat.tool_aliases, n)))
 
     def _capture_approval(self, prompt):
         bg = getattr(self.chat, 'bg', None)
@@ -635,7 +636,7 @@ class AutonomyController:
                 turn = bg.turn if turn is None and bg is not None else turn
                 if not record['tools'] and turn is not None and turn.autonomy:
                     record['tools'] = [dict(i) for i in turn.tool_summaries]
-                record['lab_files_changed'] = lab_files_changed(record['tools'], lambda n: chat_tools.canonical_tool_name(self.chat, n))
+                record['lab_files_changed'] = lab_files_changed(record['tools'], lambda n: canonical_tool_name(self.chat.tool_aliases, n))
                 finish_result(record, turn.tool_stop_reason if turn is not None else '', budget_exhausted)
                 record['finished_at'] = now()
                 cost = self.chat.budget.wake_cost(self.chat.cfg.id, started_at)
@@ -775,26 +776,44 @@ class GlanceController:
         return desktop_item_names()
 
     def _observe(self):
-        tools = getattr(getattr(self.chat.tools, 'files', self.chat.tools), 'windows_tools', None)
+        files = getattr(self.chat.tools, 'files', self.chat.tools)
+        tools = getattr(files, 'windows_tools', None)
         if tools is None:
-            return None, None, '当前未启用桌面观察。'
-        meta, meta_state, _ = tools.invoke('active_window', {}, not_asked)
-        if meta_state != '成功':
-            return None, None, f'无法确认当前窗口：{meta}'
+            return None, None, 'Windows 桌面观察不可用。'
+        foreground, state, _ = tools.invoke('windows_foreground', {})
+        if state not in ('成功', '已降级'):
+            return None, str(foreground), None
+        if state == '已降级':
+            reason, _, details = str(foreground).partition('\n')
+            metadata = json.loads(details) if details else {}
+            if metadata.get('application') != 'desktop':
+                return metadata, reason, None
+            listing = self.desktop_items()
+            if listing is None:
+                items = 'Her desktop items could not be listed.'
+            else:
+                names, more = listing
+                items = ('Items on her desktop, newest first: ' + ', '.join(names) + (', …' if more else '')
+                         if names else 'Her desktop has no items on it.')
+            return metadata, reason + ' ' + items, None
         try:
-            metadata = json.loads(meta)
-        except ValueError:
-            return None, None, '无法解析当前窗口信息。'
-        if metadata.get('state') == 'blocked':
-            return metadata, None, '当前窗口属于隐私保护范围，本次跳过。'
-        if metadata.get('application') == 'desktop':
-            items = self.desktop_items()
-            shown = ('Desktop items: ' + ', '.join(items[:24]) + (f' (+{len(items) - 24} more)' if len(items) > 24 else '')) if items else 'Desktop has no visible items.'
-            return metadata, identity_text(f"{{user_name}} is on the Windows desktop (no active app window).\n{shown}", getattr(self.chat, 'cfg', None)), None
-        observed, obs_state, _ = tools.invoke('read_active_window', {'include_image': True}, not_asked)
-        if obs_state != '成功':
-            return metadata, (identity_text(f"{{user_name}}'s front window is {metadata.get('application')!s:.80} titled "
-                                            f"{metadata.get('title')!s:.200}; its contents could not be read. Reason: {str(observed)[:300]}", getattr(self.chat, 'cfg', None))), None
+            metadata = json.loads(str(foreground).partition('\n')[2])
+            window_id = metadata['window_id']
+            if not isinstance(window_id, str):
+                raise ValueError
+        except (ValueError, TypeError, KeyError):
+            return None, None, '无法安全确认当前前台窗口。'
+        if callable(getattr(tools, 'begin_request', None)):
+            tools.begin_request()
+        observed, state, _ = tools.invoke(
+            'windows_observe', {'window_id': window_id, 'visual_fallback': 'force'},
+            should_stop=self.should_yield)
+        if state != '成功':
+            # Window known but its contents unreadable (games, canvases, or protected):
+            # keep the glance going with the application name and title only, never faking sight.
+            return metadata, (
+                identity_text(f"{{user_name}}'s front window is {metadata.get('application')!s:.80} titled "
+                f"{metadata.get('title')!s:.200}; its contents could not be read. Reason: {str(observed)[:300]}", getattr(getattr(self, 'chat', None), 'cfg', None))), None
         return metadata, observed, None
 
     def should_yield(self):

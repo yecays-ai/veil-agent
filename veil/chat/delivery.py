@@ -758,8 +758,8 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
         if autonomy:
             event.update(autonomy_run_id=run_id, autonomy_tool_call_id=tool_call_id)
             from veil.tools.tool_groups import origin_note
-            from veil.chat.tool_schemas import canonical_tool_name
-            if note := origin_note(chat.turn.tool_summaries, lambda name: canonical_tool_name(chat, name)):
+            from veil.tools.tool_aliases import canonical_tool_name
+            if note := origin_note(chat.turn.tool_summaries, lambda name: canonical_tool_name(chat.tool_aliases, name)):
                 event['autonomy_origin'] = note
         output = (bg.on_message if bg else None) or chat.output
         if print_receipt:

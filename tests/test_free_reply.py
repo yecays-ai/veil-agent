@@ -107,6 +107,21 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
         self.assertEqual([r for r in self.store.read('test/chat.jsonl') if r['role'] == 'assistant'], [])
 
+    def test_failed_reaction_is_not_a_reply_or_read_receipt(self):
+        model, _ = _model_script(
+            _tool_message(('react', 'message_interact',
+                           {'action': 'react', 'message_id': 'input', 'emoji': '✨'})),
+            _text_message(''), _text_message(''),
+        )
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, output=[].append)
+        with patch('veil.chat.interactions._append_event', side_effect=OSError('fixture write failed')):
+            with self.assertRaises(RequestFailed):
+                chat.send('hello', message_id='input')
+        receipts = self.store.read('test/message-processing.jsonl')
+        self.assertEqual(receipts[-1]['state'], 'failed')
+        self.assertFalse(any(row.get('read_message_id') for row in receipts))
+        self.assertFalse(chat.turn.interaction_reply_ids)
+
     def test_explicit_continue_beyond_ten_messages_until_done(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
         for i in range(12):
@@ -604,6 +619,21 @@ class WaitWhileLanTypesTests(unittest.TestCase):
                 hub.set_composing(not first, client_id=client, seq=19)
                 self.assertEqual(hub.is_user_composing(), first)
                 hub.set_composing(False, client_id=client, seq=21)
+
+    def test_composing_order_survives_expiry_and_unsequenced_cancel(self):
+        hub = self.hub()
+        with patch('veil.server.web_agent.time.monotonic', return_value=100):
+            hub.set_composing(True, client_id='desk', seq=2)
+            hub.set_composing(False, client_id='desk')  # The desktop draft-cancel path has no seq.
+            hub.set_composing(True, client_id='desk', seq=1)
+            self.assertFalse(hub.is_user_composing())
+            hub.set_composing(True, client_id='phone', seq=3)
+        with patch('veil.server.web_agent.time.monotonic', return_value=200):
+            self.assertFalse(hub.is_user_composing())
+            hub.set_composing(True, client_id='phone', seq=2)
+            self.assertFalse(hub.is_user_composing())
+            hub.set_composing(True, client_id='phone', seq=4)
+            self.assertTrue(hub.is_user_composing())
 
     def test_total_wait_ceiling_ignores_new_message_resets(self):
         import threading

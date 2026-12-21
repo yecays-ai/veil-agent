@@ -254,10 +254,6 @@ def _resolve_tool_name(chat, name, schemas=None):
     return resolve_tool_name(name, chat.tool_aliases, active, available)
 
 
-def canonical_tool_name(chat, name):
-    return {alias: orig for orig, alias in chat.tool_aliases.items()}.get(name, name)
-
-
 def current_request_tool_schemas(chat):
     return tool_schemas(chat) if chat.tool_mode and (chat.cfg.tools or {}).get('max_steps', 1) != 1 else []
 

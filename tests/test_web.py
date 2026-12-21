@@ -1323,6 +1323,20 @@ output_cny_per_million = "8"
         self.assertEqual(result['media']['transcript'], 'hello after retry')
         self.assertEqual(result['media']['transcription_error'], '')
 
+    def test_voice_wait_timeout_cannot_erase_completed_transcript(self):
+        from veil.server.web_agent import ChatInput
+        media = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional audio', 'voice.webm')
+
+        def completed_after_wait(*_args, **_kwargs):
+            self.hub.media.record_voice_result(media['id'], 'finished just in time', '')
+            return None, 'wait timed out'
+
+        with patch.object(self.hub, 'retry_voice_transcription', side_effect=completed_after_wait):
+            self.assertIsNone(self.hub._chat_input(ChatInput('', media)))
+        self.assertEqual(self.hub.media.info(media['id'])['transcript'], 'finished just in time')
+        self.assertEqual(self.hub.media.info(media['id'])['transcription_error'], '')
+        self.assertEqual(self.hub.events[-1]['media']['transcript'], 'finished just in time')
+
     def test_voice_retry_reuses_an_active_background_transcription(self):
         media = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional voice', 'voice.webm')
         started, release, retry_started = threading.Event(), threading.Event(), threading.Event()

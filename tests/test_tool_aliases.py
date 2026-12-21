@@ -98,7 +98,8 @@ class ToolAliasTests(unittest.TestCase):
             manager = SimpleNamespace(tools=[], description='Fictional tools.', capability_event=None,
                                       enabled=True)
             chat = Chat(cfg, store, Budget(store), Mock(), tools=manager, output=lambda *_: None)
-            self.assertEqual(chat_tools.canonical_tool_name(chat, 'snoop_github'), 'github_read')
+            from veil.tools.tool_aliases import canonical_tool_name
+            self.assertEqual(canonical_tool_name(chat.tool_aliases, 'snoop_github'), 'github_read')
             mcp_schema = {'type': 'function', 'function': {'name': 'mcp__veil_github__github_read',
                 'description': 'Public read-only GitHub access.', 'parameters': {'type': 'object'}}}
             invoke = Mock(return_value=('fictional repository data', '成功', 'github_read'))

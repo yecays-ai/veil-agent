@@ -3,15 +3,17 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call, create_autospec
 
 from veil.autonomy.autonomy import GlanceController
 from veil.core.veil_agent import ActivityState, Budget, Store
 from veil.windows.desktop_access import desktop_item_names
+from veil.windows.windows_observer import WindowsObservationTools
 
 
 def controller(results, root):
-    windows = SimpleNamespace(invoke=Mock(side_effect=results))
+    windows = create_autospec(WindowsObservationTools, instance=True)
+    windows.invoke.side_effect = results
     chat = SimpleNamespace(cfg=SimpleNamespace(id='peter', glance={'enabled': True}),
                            store=SimpleNamespace(root=Path(root)), budget=Budget(Store(Path(root))),
                            tools=SimpleNamespace(files=SimpleNamespace(windows_tools=windows)))
@@ -64,6 +66,10 @@ class GlanceObservationTests(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(metadata['title'], 'Library')
         self.assertIn('Steam', observed)
+        self.assertEqual(glance.chat.tools.files.windows_tools.invoke.call_args_list, [
+            call('windows_foreground', {}),
+            call('windows_observe', {'window_id': 'w1', 'visual_fallback': 'force'}, should_stop=glance.should_yield),
+        ])
 
     def test_glance_runs_even_when_global_activity_is_paused(self):
         with tempfile.TemporaryDirectory() as root:

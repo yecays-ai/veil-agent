@@ -72,7 +72,8 @@ class Hub(ScreenPopMixin):
         self.screen_pop_shell_seen, self.screen_pop_requests = 0.0, OrderedDict()
         self.voice_jobs, self.voice_jobs_lock = {}, threading.Lock()
         self.voice_job_slots = threading.BoundedSemaphore(MAX_ACTIVE_VOICE_TRANSCRIPTIONS)
-        self.submissions, self.emitted_error_requests, self.composing_clients = OrderedDict(), OrderedDict(), {}
+        self.submissions, self.emitted_error_requests = OrderedDict(), OrderedDict()
+        self.composing_clients, self.composing_client_seqs = {}, {}
         self.autonomy_interrupted = threading.Event()
         self.capability_record = lambda: None
         self.current_capabilities = lambda: 'Current capabilities are not available.'
@@ -194,14 +195,15 @@ class Hub(ScreenPopMixin):
             if not transcript:
                 if preview:
                     return None
-                if error:
-                    self.media.record_voice_result(media['id'], '', error)
                 if complete:
                     complete(False)
                 with self.media.lock:
                     if row := self.media.index.get(media.get('id')):
                         row.pop('delivery_error', None)
                         media = dict(row)
+                # The waiter only reports a timeout; the worker owns the durable result.
+                if error and not media.get('transcript') and not media.get('transcription_error'):
+                    media['transcription_error'] = error
                 self.push('voice_status', '', media=media)
                 with self.cond:
                     self.busy = False
@@ -237,8 +239,7 @@ class Hub(ScreenPopMixin):
                 if current - arrived >= TYPING_GRACE_SECONDS and not self._prune_composing(current) and not self.transcribing_voice:
                     return
                 if current - started >= TYPING_TOTAL_MAX_WAIT_SECONDS:
-                    for key, (_, seq, seen_at) in self.composing_clients.items():
-                        self.composing_clients[key] = (False, seq, seen_at)
+                    self.composing_clients.clear()
                     return
                 self.cond.wait(0.1)
 
@@ -670,9 +671,9 @@ class Hub(ScreenPopMixin):
 
     def _prune_composing(self, current=None):
         current = time.monotonic() if current is None else current
-        for cid in [k for k, (_, _, seen_at) in self.composing_clients.items() if current - seen_at >= TYPING_MAX_WAIT_SECONDS]:
+        for cid in [k for k, seen_at in self.composing_clients.items() if current - seen_at >= TYPING_MAX_WAIT_SECONDS]:
             del self.composing_clients[cid]
-        return any(active for active, _, _ in self.composing_clients.values())
+        return bool(self.composing_clients)
 
     def set_composing(self, composing, client_id=None, seq=None):
         """Best-effort presence flag: typing, recording, stickers or media picking holds replies."""
@@ -680,12 +681,17 @@ class Hub(ScreenPopMixin):
             if self.stopping or self.stopped:
                 return False
             key = str(client_id or 'default')
+            if seq is not None:
+                previous = self.composing_client_seqs.get(key)
+                if previous is not None and seq <= previous:
+                    return True
+                self.composing_client_seqs[key] = seq
             now_t = time.monotonic()
+            if composing:
+                self.composing_clients[key] = now_t
+            else:
+                self.composing_clients.pop(key, None)
             self._prune_composing(now_t)
-            previous = self.composing_clients.get(key)
-            if seq is not None and previous and previous[1] is not None and seq <= previous[1]:
-                return True
-            self.composing_clients[key] = (composing, seq, now_t)
             self.cond.notify_all()
             return True
 

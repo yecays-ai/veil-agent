@@ -1,5 +1,5 @@
 """Single, role-local durable long task state for autonomous activities."""
-from veil.chat import tool_schemas as chat_tools
+from veil.tools.tool_aliases import canonical_tool_name
 from datetime import datetime, timedelta
 from decimal import Decimal
 import hashlib
@@ -731,7 +731,7 @@ class PausedTasks:
             with chat.budget.autonomous(chat.cfg.id, wake_id=run_id), chat.budget.granted(grant):
                 chat.send(text, autonomy=True, **send)
             attempts = [row for row in chat.turn.tool_summaries if row.get('path') == 'send_message'
-                        and chat_tools.canonical_tool_name(chat, row.get('tool', '')) == 'send_message']
+                        and canonical_tool_name(chat.tool_aliases, row.get('tool', '')) == 'send_message']
             if attempts and all(row.get('state') in ('被拒绝', '出错') for row in attempts) and not chat.turn.sent_messages:
                 raise UserError('续跑尝试发送消息，但都没有送达。')
 

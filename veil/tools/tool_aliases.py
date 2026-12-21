@@ -127,6 +127,11 @@ def alias_tool_schemas(schemas, aliases, reserved_names=()):
     return AliasSchemas(schemas, active), active
 
 
+def canonical_tool_name(aliases, name):
+    """Read a recorded alias without making an execution or authorization decision."""
+    return {alias: original for original, alias in aliases.items()}.get(name, name)
+
+
 def resolve_tool_name(name, aliases, active_aliases, available_names):
     """Map a model-facing alias only while its underlying schema is offered."""
     reverse = {alias: original for original, alias in active_aliases.items()}
