@@ -374,7 +374,8 @@ class Subagents(JobRecords):
         if side_effect:
             rows = (row for row in store.read_incremental(f'{self.role}/tools.jsonl')
                     if isinstance(row, dict) and row.get('request_id') == sub_id)
-            if replay_receipt(tool_fact_rows(rows), (name,), arguments_hash):
+            # An explicit rerun of a shell command can be intentional (e.g. retest after editing).
+            if replay_receipt(tool_fact_rows(rows), (name,), arguments_hash, recovering=name != 'run_command'):
                 result = 'The earlier side effect completed or is unconfirmed; check its receipt and do not replay.'
                 record('被拒绝', name, result)
                 return result, '被拒绝', name, [], False

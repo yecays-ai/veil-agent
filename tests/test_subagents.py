@@ -375,7 +375,10 @@ class ParallelSubagentTests(unittest.TestCase):
     def test_subagent_can_retry_after_user_verifies_non_execution(self):
         self._try_repeating_child_write(verified_absent=True)
 
-    def _try_repeating_child_write(self, verified_absent):
+    def test_subagent_does_not_append_twice_after_success(self):
+        self._try_repeating_child_write(verified_absent=False, successful=True)
+
+    def _try_repeating_child_write(self, verified_absent, *, successful=False):
         from veil.tools.tool_facts import verify_autonomous_action
 
         cfg, store = _make_role(self.root, host_execution=True)
@@ -396,7 +399,7 @@ class ParallelSubagentTests(unittest.TestCase):
             if not verified_absent or len(write_attempts) > 1:
                 result = dispatch(name, *args, **kwargs)
                 self.assertEqual(result[1], '成功')
-            if len(write_attempts) == 1:
+            if len(write_attempts) == 1 and not successful:
                 raise TimeoutError('The fixture did not receive a write receipt')
             return result
 
@@ -436,7 +439,7 @@ class ParallelSubagentTests(unittest.TestCase):
         else:
             self.assertIn('do not replay', seen[2])
             self.assertEqual(seen[1], seen[3])
-            self.assertEqual(outcomes, ['进行中', '结果未知', '被拒绝'])
+            self.assertEqual(outcomes, ['进行中', '成功' if successful else '结果未知', '被拒绝'])
 
     def test_budget_cap_blocks_subagent_and_request_not_sent_releases_reservation(self):
         cfg, store = _make_role(self.root, host_execution=True)

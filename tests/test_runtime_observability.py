@@ -394,6 +394,22 @@ class RuntimeMonitorTests(unittest.TestCase):
                          ['unrelated'])
         self.assertFalse(verify_autonomous_action(*args, allow_foreground=True))
 
+    def test_orphaned_child_write_is_verifiable_only_after_child_exits(self):
+        from veil.tools.tool_facts import unresolved_foreground_actions, verify_autonomous_action
+
+        receipt = {'request_id': 'sub-example', 'subagent_id': 'sub-example', 'call_id': 'first',
+                   'tool': 'write_file', 'state': '进行中', 'time': now(), 'side_effect': True}
+        for row in (receipt, {**receipt, 'call_id': 'completed'},
+                    {**receipt, 'call_id': 'completed', 'state': '成功'}):
+            self.store.append('fixture/tools.jsonl', row)
+        args = (self.store, 'fixture', 'sub-example', 'first', 'executed', 'The temporary file exists.')
+        active = {'sub-example'}
+        self.assertEqual(list(unresolved_foreground_actions(self.store, 'fixture', active_subagents=active)), [])
+        self.assertFalse(verify_autonomous_action(*args, allow_foreground=True, active_subagents=active))
+        self.assertEqual([r['call_id'] for r in unresolved_foreground_actions(self.store, 'fixture')], ['first'])
+        self.assertTrue(verify_autonomous_action(*args, allow_foreground=True))
+        self.assertEqual(list(unresolved_foreground_actions(self.store, 'fixture')), [])
+
     def test_review_queue_exposes_only_actionable_drafts_and_closes_the_exact_item(self):
         from veil.brain.experience_memory import ExperienceMemory
         from veil.brain.storage.brain_migrate import migrate_role

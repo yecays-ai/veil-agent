@@ -153,10 +153,10 @@ def autonomous_receipt_metadata(name, target, autonomy):
     return {'target_hash': _target_hash(target)} if autonomy and target != name else {}
 
 
-def _pending_receipts(store, character, active_run, *, include_foreground=False):
+def _pending_receipts(store, character, active_run, *, include_foreground=False, active_subagents=()):
     """Only pending, attributable calls are eligible for user verification."""
     if include_foreground:
-        yield from _foreground_receipts(store, character)
+        yield from _foreground_receipts(store, character, active_subagents)
     for row, uncertain in autonomous_action_receipts(store, character):
         if (uncertain and row.get('autonomy_run_id') != active_run
                 and row.get('request_id') and row.get('call_id')):
@@ -181,17 +181,21 @@ def unresolved_autonomous_actions(store, character, active_run=None, *, recent_l
     yield from current if recent_limit is None else deque(current, maxlen=recent_limit)
 
 
-def _foreground_receipts(store, character):
+def _foreground_receipts(store, character, active_subagents):
     rows = (row for row in store.read_incremental(f'{character}/tools.jsonl')
-            if isinstance(row, dict) and row.get('foreground_unknown') is True)
+            if isinstance(row, dict) and row.get('side_effect') is True
+            and (row.get('foreground_unknown') is True or row.get('subagent_id')))
     for row, orphaned in tool_fact_rows(rows):
-        if (not orphaned and row.get('side_effect') is True and row.get('request_id') and row.get('call_id')
-                and row['state'] in ('出错', '结果未确认', '部分完成')):
+        if not row.get('request_id') or not row.get('call_id'):
+            continue
+        pending = (row.get('subagent_id') and row['subagent_id'] not in active_subagents if orphaned
+                   else row.get('foreground_unknown') is True and row['state'] in ('出错', '结果未确认', '部分完成'))
+        if pending:
             yield row
 
 
-def unresolved_foreground_actions(store, character):
-    return map(_verification_view, _foreground_receipts(store, character))
+def unresolved_foreground_actions(store, character, *, active_subagents=()):
+    return map(_verification_view, _foreground_receipts(store, character, active_subagents))
 
 
 def append_tool_receipt(store, character, row):
@@ -201,14 +205,15 @@ def append_tool_receipt(store, character, row):
 
 
 def verify_autonomous_action(store, character, request_id, call_id, outcome, evidence, *,
-                             active_run=None, allow_foreground=False):
+                             active_run=None, allow_foreground=False, active_subagents=()):
     states = {'executed': '已核实执行', 'not_executed': '已核实未执行'}
     evidence = safe_tool_activity_detail(evidence, limit=400).strip() if isinstance(evidence, str) else ''
     if outcome not in states or not evidence:
         raise UserError('请填写目标核实依据，并选择已执行或未执行。')
     with store.mutex:
         pending = (_legacy_pending(store, character) if request_id.startswith('legacy-long-task:') else
-                   _pending_receipts(store, character, active_run, include_foreground=allow_foreground))
+                   _pending_receipts(store, character, active_run, include_foreground=allow_foreground,
+                                     active_subagents=active_subagents))
         for row in pending:
             if (row['request_id'], row['call_id']) == (request_id, call_id):
                 append_tool_receipt(store, character, {**row, 'state': states[outcome], 'time': clock(),

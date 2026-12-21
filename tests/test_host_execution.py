@@ -936,10 +936,12 @@ enabled = true
     @unittest.skipUnless(os.name == 'nt' and os.environ.get('VEIL_LAB_PYTHON_TEST') == '1',
                          'requires the existing Windows Docker Linux image')
     def test_autonomous_artifact_flows_from_offline_lab_to_windows_desktop(self):
+        from contextlib import ExitStack
         from veil.autonomy.autonomy import AutonomyController
         from veil.core.veil_agent import ActivityState
         from veil.server.web_agent import Hub
-
+        from veil.tools.tools_agent import open_tool_services
+        from veil.tools.user_notices import UserNotices
 
         self.cfg.tools['python_sandbox'] = True
         self.cfg.tool_aliases = {'run_lab_python': 'tinker_in_lab'}
@@ -970,7 +972,12 @@ enabled = true
             return _tool_msg([_call(name, args, f'packing-{index}')]), 10, 2, 0
 
         approval = Mock(side_effect=AssertionError('no approval for working in Lab or delivering a new file'))
-        chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(files),
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        notices = UserNotices(self.store.root, self.cfg.id, cfg=self.cfg)
+        notices.bind_background_jobs(files.host_execution_enabled)
+        tools, *_ = open_tool_services(stack, files, None, None, lambda: notices.host_jobs)
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=tools, files=files, notices=notices,
                     approval=approval, output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
         activity = ActivityState(self.store.root / self.cfg.id / 'resident-state.json')
