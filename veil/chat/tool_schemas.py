@@ -14,7 +14,6 @@ from veil.tools import pending_approvals as approval_requests, tool_failures
 from veil.tools.subagents import SUBAGENT_TOOL
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name
 
-_JSON_STR_RE = re.compile(r'"(?:\\.|[^"\\])*"')
 _ESC_MAP = {'\n': '\\n', '\r': '\\r', '\t': '\\t'}
 
 
@@ -159,8 +158,24 @@ def _repair_tool_arguments(raw):
     if not isinstance(raw, str) or not raw.lstrip().startswith(('{', '[')):
         return None
     text = raw.replace('\u201c', '"').replace('\u201d', '"') if '"' not in raw else raw
-    fixed = _JSON_STR_RE.sub(lambda m: ''.join(_ESC_MAP.get(c, c) for c in m.group(0)), text)
-    return re.sub(r',(\s*[}\]])', r'\1', fixed)
+    out, in_str, esc = [], False, False
+    for ch in text:
+        if in_str:
+            if esc or ch not in '\\"\r\n\t':
+                out.append(ch)
+                esc = False
+            elif ch == '\\':
+                out.append(ch)
+                esc = True
+            elif ch == '"':
+                out.append(ch)
+                in_str = False
+            else:
+                out.append(_ESC_MAP[ch])
+        else:
+            in_str = ch == '"'
+            out.append(ch)
+    return re.sub(r',(\s*[}\]])', r'\1', ''.join(out))
 
 
 def tool_arguments(raw):

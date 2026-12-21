@@ -126,13 +126,13 @@ def _phone_saw_message(hub, event_id, binding, *, ordinary_chat=False):
         receipt = getattr(hub, 'phone_view', None)
         seen, mode, rendered, stamp, cursor = receipt or (None, 'other', (), 0, 0)
         if seen == binding and time.monotonic() - stamp < 2:
-            if ordinary_chat:
-                # Use a current page receipt, not whether the new bubble has rendered.
-                return (mode != 'other') if receipt is not before else None
-            if mode == 'other':
-                return False
-            if event_id in rendered or (mode == 'live' and event_id <= cursor):
+            if mode != 'other' and (event_id in rendered or (mode == 'live' and event_id <= cursor)):
                 return True
+            # A receipt without this message only counts if it arrived while waiting.
+            if ordinary_chat and receipt is before:
+                return None
+            if ordinary_chat or mode == 'other':
+                return mode != 'other'
         return None
 
     with hub.cond:

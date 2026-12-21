@@ -159,6 +159,9 @@ class ToolArgumentTests(unittest.TestCase):
         # Ticket 408: models send a passage verbatim, with real newlines instead of \n.
         self.assertEqual(chat_tools.tool_arguments('{"text": "first line\nsecond line"}'),
                          {'text': 'first line\nsecond line'})
+        raw = json.dumps({'text': 'first "quoted" line\nsecond line', 'path': 'C:\\notes.txt'})
+        self.assertEqual(chat_tools.tool_arguments(raw.replace(r'\nsecond', '\nsecond')),
+                         json.loads(raw))
 
 
 class ChatTests(unittest.TestCase):

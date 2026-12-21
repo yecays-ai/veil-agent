@@ -2392,9 +2392,12 @@ output_cny_per_million = "8"
 
         completed = threading.Event()
         original = phone_push._deliver_web
+        allow_delivery = threading.Event()
+        allow_delivery.set()
 
         def deliver(*args):
             try:
+                allow_delivery.wait(4)
                 return original(*args)
             finally:
                 completed.set()
@@ -2419,6 +2422,20 @@ output_cny_per_million = "8"
                     current = next(row['id'] for row in events if row.get('message_id') == key)
                     self.assertTrue(completed.wait(3))
                     send.assert_not_called()
+
+            for view in ('chat', 'live'):
+                completed.clear()
+                allow_delivery.clear()
+                try:
+                    key = f'already-seen-{view}'
+                    self.hub.output(SavedBubble('Test', {'content': key, 'message_id': key}))
+                    events = poll(port, current, 'other', binding)['events']
+                    current = next(row['id'] for row in events if row.get('message_id') == key)
+                    poll(port, current, f'chat:{current}' if view == 'chat' else 'live', binding)
+                finally:
+                    allow_delivery.set()
+                self.assertTrue(completed.wait(3))
+                send.assert_not_called()
 
             for view, token in [(None, binding), ('other', binding), ('chat', 'a' * 64)]:
                 count = send.call_count
