@@ -91,6 +91,8 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
         busy: false, ready: true, stopped: false, stopping: false, pending, models:modelFixture,
         live_context: { voice_style:voiceStyle, turns: [{ time: new Date().toISOString(), kind: 'chat', history_rounds: 20, memory_count: 1, background_count: 2,
           estimated_input_tokens: 9000, tools: [{ tool: 'send_message', state: '成功' }, { tool: 'send_message', state: '成功' }] }] } });
+    } else if (url.pathname === '/api/chat/search' && url.searchParams.get('favorites') === '1') {
+      json(res,{items:[{id:'archived-favorite',sender:'assistant',text:'Previously saved message',character_favorite:true}],more:false});
     } else if (url.pathname === '/api/voice-style') {
       voiceStyle = {...voiceStyle, ...(await readBody(req))};json(res,{voice_style:voiceStyle});
     } else if (url.pathname === '/api/request-snapshots') {
@@ -136,7 +138,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
         }
       }
       if (body.media?.id === 'fictional-image' && imageSendAttempts++ === 0) {
-        events.push({ id: nextId++, kind: 'error', text: 'Fictional budget limit', request_id: body.request_id });
+        events.push({ id: nextId++, kind: 'message_removed', message_id: body.request_id });
         json(res, { ok: true }); return;
       }
       if (body.text === 'fictional hello') {
@@ -782,13 +784,13 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     document.querySelector('#send').click();
     document.querySelector('.msg.user:not([data-message-id]) .msg-image')?.src.startsWith('blob:') === true;
   `);
-  for (const [mode, error] of [['offline',false], ['storage',true]]) {
+  for (const mode of ['offline','storage']) {
     await loadProbePhotos('probe-' + mode);
     assert.equal(await submitProbe('this caption must not remain'), true);
     await wait(() => probePosts.some(row => row.media.id === 'probe-' + mode) &&
       chat.webContents.executeJavaScript('document.querySelector("#image-preview").hidden && !document.querySelector("#box").value && !document.querySelector(".msg.user:not([data-message-id]) .msg-image")'),
       'failed photo must leave the composer');
-    assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#toasts").textContent.includes("图片存储磁盘满了")'), error);
+    assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#toasts").textContent.includes("图片存储磁盘满了")'), false, 'failed photo should disappear silently');
     const count = probePosts.length;
     await chat.webContents.executeJavaScript('document.querySelector("#send").click()');
     assert.equal(probePosts.length, count, 'a rejected photo must not retry automatically');
@@ -905,8 +907,8 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.equal(chatUiDiag.hasImg && chatUiDiag.natW > 0 && chatUiDiag.rectW >= 30 && chatUiDiag.vpPad === '0px', true, 'assistant avatar or voice alignment failed: ' + JSON.stringify(chatUiDiag));
   assert.equal(await chat.webContents.executeJavaScript('[...document.querySelectorAll("#col .msg-assistant-head")].every(head=>head.parentElement.classList.contains("msg"))'),true,'assistant avatar must stay inside its message');
   await chat.webContents.executeJavaScript('document.querySelector("#favorites-filter").click()');
-  assert.equal(await chat.webContents.executeJavaScript('[...document.querySelectorAll("#col .msg-assistant-head")].every(head=>getComputedStyle(head.parentElement).display==="none")'),true,'empty favorites view must not leave avatar rows');
-  await chat.webContents.executeJavaScript('document.querySelector("#favorites-filter").click()');
+  await wait(() => chat.webContents.executeJavaScript('document.querySelector("#chat-search").open && document.querySelector("#chat-search-results").textContent.includes("Previously saved message")'), 'favorites must load persisted archive results');
+  await chat.webContents.executeJavaScript('document.querySelector("#chat-search").close()');
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=activity]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#activity-view").hidden && document.querySelectorAll("#activity-view .settings-group").length===1 && document.querySelectorAll("#activity-view .settings-group [role=switch]").length===3 && document.querySelectorAll("#activity-view .workspace-activity-aside").length===0'), 'activity switches must share one settings group');
 

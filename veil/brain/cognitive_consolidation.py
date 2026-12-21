@@ -695,7 +695,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             response, settled = self.budget.dispatch_reserved_model(
                 request_id, request_cfg, self.model, messages, role='background',
                 accounting=COST_ACCOUNTING, category=COST_CATEGORY, input_bytes=input_bytes,
-                accept_unknown_usage=False, json_output=True, thinking='disabled', detail=True,
+                accept_unknown_usage=False, json_output=True, thinking='prefer_disabled', detail=True,
                 request_timeout=timeout)
             output, prompt_tok, completion_tok, cached_tok, stop_reason = response
         except RequestNotSent:

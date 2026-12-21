@@ -362,12 +362,18 @@ class Hub(ScreenPopMixin):
         self._publish_output(text)
 
     def finish_media_submission(self, committed, text, media, request_id, source=None, received=None):
+        local_photo = isinstance(media, dict) and media.get('kind') != 'voice' and not external_chat_source(source)
+        if local_photo and not committed and self.chat is not None:
+            committed = any(row.get('message_id') == request_id and row.get('role') == 'user'
+                            for row in reversed(self.chat.store.read_incremental(self.chat.path)))
         if not committed:
             self.mark_voice_unsent(media)
             if self.chat is not None and request_id:
                 self.chat.fail_incoming([request_id], reason='submission_uncommitted')
             with self.cond:
                 self.submissions.pop(request_id, None)
+                if local_photo:
+                    self.push('message_removed', '', message_id=request_id)
         elif isinstance(media, dict) and media.get('kind') == 'voice':
             media = self.media.finish_voice(media)
         with self.cond:

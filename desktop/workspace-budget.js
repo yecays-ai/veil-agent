@@ -93,7 +93,6 @@
     moduleSettings.append(create('summary', '', '模块限额与频率'));
     const consCard = create('section');
     consCard.hidden = true;
-    let consLoaded = null;
     let consRevision = null;
     const consHead = create('div', 'veil-card-head');
     const consTitle = create('h3', '', '后台认知巩固 · 当前角色');
@@ -127,7 +126,6 @@
       daily_max_runs: numberField(capForm, '每日最多唤醒次数', '1000', { min: '1', step: '1' }),
       glance: numberField(capForm, '瞄一眼每日费用上限 ¥', '1000'),
     };
-    let loadedCaps = {};
     const autonomyNote = create('p', 'budget-subnote');
     const categorySave = saveControls(capForm, '保存分类上限');
 
@@ -141,6 +139,21 @@
     moduleSettings.append(consCard, capForm, autonomyNote, expForm, capHelp);
     root.append(summaryCard, usage, moduleSettings);
     host.replaceChildren(root);
+
+    const saved = new Map();
+    const fieldValue = field => field.type === 'checkbox' ? field.checked : field.value;
+    const changed = fields => Object.fromEntries(Object.entries(fields).flatMap(([key, field]) =>
+      saved.has(field) && fieldValue(field) !== saved.get(field) ? [[key, fieldValue(field)]] : []));
+    const apply = (field, value) => {
+      if (!saved.has(field) || fieldValue(field) === saved.get(field)) {
+        if (field.type === 'checkbox') field.checked = value;
+        else field.value = value;
+      }
+      saved.set(field, value);
+    };
+    const globalFields = { daily_cny: dailyInput, monthly_cny: monthlyInput };
+    const experienceFields = { daily_budget_cny: expInput };
+    const consolidationFields = { enabled: consEnInput, ...consInputs };
 
     async function load() {
       refresh.disabled = true;
@@ -160,8 +173,8 @@
         // otherwise saving an untouched form folds the raise into the base and inflates the cap.
         const dailyBase = formatCnyValue(data.daily.base_limit_cny ?? data.daily.limit_cny);
         const monthlyBase = formatCnyValue(data.monthly.base_limit_cny ?? data.monthly.limit_cny);
-        if (dailyBase != null) dailyInput.value = dailyBase;
-        if (monthlyBase != null) monthlyInput.value = monthlyBase;
+        apply(dailyInput, dailyBase ?? '');
+        apply(monthlyInput, monthlyBase ?? '');
 
         const dailyCapNote = `上限 ${currency(data.daily.limit_cny)} · 余额 ${currency(data.daily.remaining_cny)}`;
 
@@ -189,21 +202,15 @@
 
         const cons = data.cognitive_consolidation;
         expForm.hidden = !data.experience_memory;
-        if (data.experience_memory) expInput.value = formatCnyValue(data.experience_memory.daily_budget_cny) ?? '1';
+        if (data.experience_memory) apply(expInput, formatCnyValue(data.experience_memory.daily_budget_cny) ?? '1');
         consCard.hidden = !cons;
         if (cons) {
           const capText = formatCnyValue(cons.daily_cap_cny ?? '1') ?? '1';
-          consLoaded = {
-            enabled: Boolean(cons.enabled),
-            daily_budget_cny: Number(capText),
-            interval_hours: Number(cons.interval_hours ?? 24),
-            max_runs_per_day: Number(cons.max_runs_per_day ?? 2),
-          };
           consRevision = typeof cons.settings_revision === 'number' ? cons.settings_revision : null;
-          consEnInput.checked = consLoaded.enabled;
-          for (const [key, input] of Object.entries(consInputs)) {
-            input.value = key === 'daily_budget_cny' ? capText : String(consLoaded[key]);
-          }
+          apply(consEnInput, Boolean(cons.enabled));
+          apply(consInputs.daily_budget_cny, capText);
+          apply(consInputs.interval_hours, String(cons.interval_hours ?? 24));
+          apply(consInputs.max_runs_per_day, String(cons.max_runs_per_day ?? 2));
           consBadge.textContent = cons.enabled ? '已启用' : '已关闭';
           consBadge.className = `veil-pill ${cons.enabled ? 'good' : ''}`;
           consCost.textContent = '今日已用 ' + currency(cons.spent_cny)
@@ -216,16 +223,15 @@
 
         catBody.replaceChildren();
         const activity = data.autonomy_limits || {};
-        capInputs.daily_max_runs.value = activity.daily_max_runs ?? '';
+        apply(capInputs.daily_max_runs, String(activity.daily_max_runs ?? ''));
         const nextWake = activity.wake_active ? '本次结束后更新还可醒来的次数和额度。'
           : `今日还可醒来 ${activity.remaining_runs ?? '—'} 次，下一轮工具预算约 ${currency(activity.next_run_budget_cny)}。`;
         autonomyNote.textContent = nextWake + (activity.max_tool_steps === 0 ? ' 自主按预算运行 · 瞄一眼最多 ' : ' 自主最多 ' + (activity.max_tool_steps ?? '—') + ' 步 · 瞄一眼最多 ') + (activity.glance_max_steps ?? '—') + ' 步。';
         for (const item of data.categories) {
           if (capInputs[item.id] && item.limit_cny != null) {
-            capInputs[item.id].value = formatCnyValue(item.limit_cny) ?? String(item.limit_cny);
+            apply(capInputs[item.id], formatCnyValue(item.limit_cny) ?? String(item.limit_cny));
           }
         }
-        loadedCaps = Object.fromEntries(Object.entries(capInputs).map(([key, input]) => [key, String(input.value)]));
         const grid = create('div', 'layer-list');
         if (data.categories.length) {
           for (const item of data.categories) {
@@ -326,65 +332,48 @@
       }
     }
 
-    async function submitBudget({ button, note }, url, body, success) {
-      button.disabled = true;
-      note.textContent = '正在保存…';
-      try {
-        const response = await request(url, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-        });
-        const payload = await response.json().catch(() => null);
-        const dream = url === '/api/brain/consolidation/settings';
-        if (!response.ok || (dream && !payload?.ok)) {
-          if (dream && response.status === 409) await load();
-          throw new Error((url === '/api/models' && payload?.message) || payload?.error || '保存失败');
+    function bind(form, { button, note }, fields, url, body, success) {
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        const values = changed(fields);
+        if (!Object.keys(values).length) {
+          note.textContent = '没有改动。';
+          return;
         }
-        note.textContent = success;
-        await load();
-      } catch (error) {
-        note.textContent = error.message || '保存失败';
-      } finally {
-        button.disabled = false;
-      }
+        button.disabled = true;
+        note.textContent = '正在保存…';
+        try {
+          const response = await request(url, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body(values)),
+          });
+          const payload = await response.json().catch(() => null);
+          const dream = fields === consolidationFields;
+          if (!response.ok || (dream && !payload?.ok)) {
+            if (dream && response.status === 409) await load();
+            throw new Error(payload?.message || payload?.error || '保存失败');
+          }
+          // Only the values actually posted are now clean; edits made while saving survive the reload.
+          for (const [key, value] of Object.entries(values)) saved.set(fields[key], value);
+          note.textContent = success;
+          await load();
+        } catch (error) {
+          note.textContent = error.message || '保存失败';
+        } finally {
+          button.disabled = false;
+        }
+      });
     }
 
-    editForm.addEventListener('submit', event => {
-      event.preventDefault();
-      return submitBudget(globalSave, '/api/models',
-        { limits: { daily_cny: dailyInput.value, monthly_cny: monthlyInput.value } }, '预算上限已保存，重启后保留');
-    });
-
-    capForm.addEventListener('submit', event => {
-      event.preventDefault();
-      const limits = Object.fromEntries(Object.entries(capInputs)
-        .filter(([key, input]) => input.value !== '' && String(input.value) !== (loadedCaps[key] ?? ''))
-        .map(([key, input]) => [key, input.value]));
-      if (!Object.keys(limits).length) {
-        categorySave.note.textContent = '额度未改动。';
-        return;
-      }
-      return submitBudget(categorySave, '/api/budget/category', { limits }, '分类上限已保存。本次活动的参考额度不重算。');
-    });
-
-    expForm.addEventListener('submit', event => {
-      event.preventDefault();
-      return submitBudget(experienceSave, '/api/experience-memory',
-        { daily_budget_cny: expInput.value }, '经历整理上限已保存，即时生效并持久化。');
-    });
-
-    consForm.addEventListener('submit', event => {
-      event.preventDefault();
-      const values = { enabled: Boolean(consEnInput.checked) };
-      for (const [key, input] of Object.entries(consInputs)) values[key] = Number(input.value);
-      for (const key of Object.keys(values)) if (consLoaded?.[key] === values[key]) delete values[key];
-      if (!Object.keys(values).length) {
-        dreamSave.note.textContent = '配置未改动。';
-        return;
-      }
-      const body = { values };
-      if (consRevision !== null) body.expected_revision = consRevision;
-      return submitBudget(dreamSave, '/api/brain/consolidation/settings', body, '已保存并持久化，下次巩固周期生效，无需重启。');
-    });
+    // /api/models replaces the pair of total caps, unlike the category endpoint's partial update.
+    bind(editForm, globalSave, globalFields, '/api/models',
+      () => ({ limits: { daily_cny: dailyInput.value, monthly_cny: monthlyInput.value } }), '预算上限已保存');
+    bind(capForm, categorySave, capInputs, '/api/budget/category', limits => ({ limits }), '分类上限已保存。本次活动的参考额度不重算。');
+    bind(expForm, experienceSave, experienceFields, '/api/experience-memory', values => values, '经历整理上限已保存');
+    bind(consForm, dreamSave, consolidationFields, '/api/brain/consolidation/settings', values => ({
+      values: Object.fromEntries(Object.entries(values).map(([key, value]) =>
+        [key, key === 'enabled' ? value : Number(value)])),
+      ...(consRevision === null ? {} : { expected_revision: consRevision }),
+    }), '下次巩固周期生效，无需重启。');
 
     refresh.addEventListener('click', load);
     return load();

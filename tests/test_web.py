@@ -327,6 +327,15 @@ output_cny_per_million = "8"
                                                  'message_id': msg_id, 'recalled': msg_id == 'recalled-1',
                                                  'favorite': msg_id in {'lan-1', 'recalled-1'}})
         self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        from veil.chat.interactions import PROCESSING_LOG
+
+        self.store.append(f'test/{PROCESSING_LOG}', {'interaction': {
+            'message_id': 'answer-1', 'kind': 'favorite', 'actor': 'character'}})
+        saved = self.call('/api/chat/search?favorites=1')[1]['items']
+        self.assertEqual([(row['id'], row['favorite'], row['character_favorite']) for row in saved],
+                         [('answer-1', False, True), ('lan-1', True, False)])
+        self.assertEqual([row['id'] for row in self.call('/api/chat/search?favorites=1&offset=1')[1]['items']],
+                         ['lan-1'])
         search = '/api/chat/search?' + urlencode({'q': '邮局'})
         self.assertEqual(self.call(search, token='wrong')[0], 403)
         self.assertEqual([row['id'] for row in self.call(search)[1]['items']], ['lan-1'])
@@ -1548,6 +1557,16 @@ output_cny_per_million = "8"
         hub.busy = False
         self.assertEqual(hub.submit('photo', 'retry', media['id']), 'accepted')
 
+    def test_failed_receipt_does_not_remove_a_photo_already_in_chat(self):
+        request_id = 'durable-photo'
+        media = self.hub.media.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional')
+        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.store.append(self.hub.chat.path, {'role': 'user', 'content': 'saved photo',
+                                               'message_id': request_id, 'media': media})
+        self.hub.finish_media_submission(False, 'saved photo', media, request_id, 'phone')
+        events = [e for e in self.hub.snapshot(0)['events'] if e.get('message_id') == request_id]
+        self.assertEqual([e['kind'] for e in events], ['user'])
+
     def test_submission_deduplication_window_is_bounded(self):
         hub = Hub('Test', ActivityState(self.store.root / 'test' / 'other-state.json'))
         with patch('veil.server.web_agent.MAX_SUBMISSIONS', 2):
@@ -1839,12 +1858,13 @@ output_cny_per_million = "8"
             self.assertEqual(self.call('/api/send', {
                 'text': 'discard this photo and caption', 'request_id': photo_id, 'media': {'id': photo['id']},
             })[0], 200)
-            self.assertTrue(self.wait(lambda: any(e['kind'] == 'error' and e.get('request_id') == photo_id
+            self.assertTrue(self.wait(lambda: any(e['kind'] == 'message_removed' and e.get('message_id') == photo_id
                                                   for e in self.hub.snapshot(0)['events'])))
             self.assertEqual(self.model.call_count, 0)
             incoming = self.store.read('test/incoming-submissions.jsonl')
             self.assertEqual([row['state'] for row in incoming if row.get('message_id') == photo_id][-1], 'failed')
-            self.assertFalse(any(e.get('message_id') == photo_id and e['kind'] == 'user'
+            self.assertFalse(any((e.get('message_id') == photo_id and e['kind'] == 'user') or
+                                 (e.get('request_id') == photo_id and e['kind'] == 'error')
                                  for e in self.hub.snapshot(0)['events']))
             budget.daily = Decimal('10')
             self.assertEqual(self.call('/api/send', {'text': 'A new draft', 'request_id': 'new-text'})[0], 200)

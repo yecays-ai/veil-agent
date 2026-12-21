@@ -4,8 +4,8 @@ import threading
 from pathlib import Path
 
 from veil.core.agent_types import RequestNotSent, UserError
-from veil.core.facts import is_openai_official, parse_cache_usage
-from veil.core.model_settings import output_capacity, read_request_key
+from veil.core.facts import is_deepseek_official, is_openai_official, parse_cache_usage
+from veil.core.model_settings import output_capacity, read_request_key, request_options_for
 
 
 MODEL_TIMEOUT_SECONDS = 180
@@ -35,7 +35,7 @@ def call_model(model, messages, cfg, role, *, stopped=None, **options):
                 if models.blocked:
                     raise RequestNotSent('模型设置保存未完成，请重启恢复。')
                 provider['_settings_revision'] = models.revision
-                provider.setdefault('_request_options', models.data['request_options'].get(role, {}))
+                provider.setdefault('_request_options', request_options_for(provider, models.data, role))
         options.update(_provider=provider, _purpose=role, max_tokens=cfg.max_output_tokens)
         model = raw
     if stopped is None:
@@ -129,13 +129,24 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
         models = getattr(cfg, 'models', None)
         options = p.get('_request_options')
         if options is None:
-            options = models.data['request_options'].get(role, {}) if models is not None else {}
+            options = request_options_for(p, models.data, role) if models is not None else {}
         extra = {key: options[key] for key in ('temperature', 'top_p', 'reasoning_effort') if key in options}
         for key in ('extra_body', 'extra_headers'):
             if options.get(key):
                 extra[key] = dict(options[key])
         official_openai = is_openai_official(p)
-        thinking_disabled = (thinking or p.get('thinking')) == 'disabled'
+        thinking = thinking or p.get('thinking')
+        if thinking == 'prefer_disabled':
+            # A background JSON job prefers no thinking, but relays do not share a
+            # disable dialect. Preserve explicit scalar effort and use the object's
+            # toggle only on a route known or explicitly configured to accept it.
+            body = extra.get('extra_body', {})
+            scalar = 'reasoning_effort' in extra or 'reasoning_effort' in body
+            toggle = body.get('thinking')
+            native_toggle = isinstance(toggle, dict) and toggle.get('type') in ('enabled', 'disabled')
+            thinking = ('disabled' if not scalar and (is_deepseek_official(p) or native_toggle)
+                        else None)
+        thinking_disabled = thinking == 'disabled'
         if 'extra_body' in extra:
             # The SDK overlays extra_body; a dedicated setting or explicit disable wins.
             if thinking_disabled or 'reasoning_effort' in extra:
@@ -146,7 +157,8 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
                 extra.pop('extra_body')
         if thinking_disabled:
             extra.pop('reasoning_effort', None)
-            if not official_openai and (p.get('thinking') or 'thinking' in extra.get('extra_body', {})):
+            if not official_openai and (is_deepseek_official(p) or p.get('thinking')
+                                        or 'thinking' in extra.get('extra_body', {})):
                 extra['extra_body'] = {**extra.get('extra_body', {}), 'thinking': {'type': 'disabled'}}
         if json_output:
             extra['response_format'] = {'type': 'json_object'}

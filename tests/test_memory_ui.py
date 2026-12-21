@@ -428,6 +428,11 @@ window.veilDesktop = new Proxy({
         expect(issue.get_by_text('3.25 秒 · tool_calls', exact=False)).to_be_visible()
         expect(issue.get_by_text('出错 · log-call', exact=False)).to_be_visible()
         expect(issue.get_by_text('预算裁掉 1 条', exact=False)).to_be_visible()
+        with phone.expect_response(lambda res: '/api/diagnostics/report?scope=overview&failures=1' in res.url) as response:
+            phone.get_by_role('button', name='查看报告').click()
+        self.assertIn('Fictional read failure', response.value.json()['text'])
+        self.assertNotIn(target, response.value.json()['text'])
+        phone.keyboard.press('Escape')
         self.assertFalse(issues.evaluate('(el) => el.scrollWidth > el.clientWidth'))
         self.assertFalse(any(method == 'POST' and '/api/diagnostics/' in url for method, url in requests), requests)
 

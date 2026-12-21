@@ -338,7 +338,7 @@ class RecallJudge:
         cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS)
         output, prompt_tokens, completion_tokens, cached_tokens = self.memory.budget.request_model(
             cfg, self.model, messages, role='background', accounting=COST_ACCOUNTING, category=COST_CATEGORY,
-            json_output=True, thinking='disabled', request_timeout=self.settings['timeout_seconds'])
+            json_output=True, thinking='prefer_disabled', request_timeout=self.settings['timeout_seconds'])
         cached_tokens = getattr(cached_tokens, 'tokens', cached_tokens)
         return output, {
             'prompt_tokens': int(prompt_tokens or 0) if type(prompt_tokens) is int else 0,

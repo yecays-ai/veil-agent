@@ -66,7 +66,9 @@ def _capture_model_requests(requests):
         return httpx.Response(200, json={
             'id': 'fixture', 'object': 'chat.completion', 'created': 0, 'model': model,
             'choices': [{'index': 0, 'finish_reason': 'stop',
-                         'message': {'role': 'assistant', 'content': 'Fixture reply.'}}],
+                         'message': {'role': 'assistant', 'content':
+                                     '{"action":"none"}' if 'response_format' in _request_payload(request)
+                                     else 'Fixture reply.'}}],
             'usage': {'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120},
         })
 
@@ -585,6 +587,77 @@ output_cny_per_million = "2"
         self.assertIn('model "[k]fake-sonnet"', body['messages'][1]['content'])
         models = [row['model'] for row in store.read('costs.jsonl') if row['type'] == 'reserve']
         self.assertEqual(models, ['fake-model', '[k]fake-sonnet'])
+
+    def test_switch_and_calendar_send_only_the_actual_route_options(self):
+        cfg, relay = self.add_relay()
+        settings = cfg.models
+        settings.use('peter', relay)
+        vendor = {'extra_body': {'reasoning_effort': 'low', 'relay_mode': 'fixture'},
+                  'extra_headers': {'X-Route': 'fixture'}}
+        desktop = {'reasoning_effort': 'high', 'max_tokens': 42, 'temperature': 0.4, 'top_p': 0.7, **vendor}
+        settings.save({'request_options': {'peter': desktop}, 'authorized_models': ['builtin:fake']})
+        self.assertEqual(settings.authorized_candidates()[1]['provider']['_request_options'], {'max_tokens': 42})
+
+        requests = []
+        store = Store(self.root / 'data')
+        from veil.life.calendar_agreements import CalendarAgreements
+        with _capture_model_requests(requests):
+            clients, model = make_model(self.root, cfg)
+            with clients:
+                chat = Chat(cfg, store, Budget(store), model)
+                chat.send('fixture A')
+                # Run the real background worker synchronously; no sleeps or paid calls.
+                with patch.object(chat.life_records, 'auto_record_enabled', return_value=True):
+                    CalendarAgreements(chat, lambda _: None)._process('fixture A', 'fixture reply', [])
+                settings.use('peter', 'builtin:fake')
+                chat.send('fixture B')
+                settings.save({'request_parameters': {'role': 'peter', 'values': {
+                    'max_tokens': 42, 'reasoning_effort': 'medium'}}})
+                chat.send('fixture C')
+                settings.use('peter', relay)
+                settings.reload()
+                chat.send('fixture D')
+
+        first, calendar, default, configured, restored = map(_request_payload, requests)
+        for request in (first, calendar, restored):
+            self.assertEqual(request['reasoning_effort'], 'high')
+            self.assertNotIn('thinking', request)
+            self.assertEqual(request['relay_mode'], 'fixture')
+            self.assertEqual(request['temperature'], 0.4)
+            self.assertEqual(request['top_p'], 0.7)
+        self.assertEqual(calendar['response_format'], {'type': 'json_object'})
+        self.assertNotIn('reasoning_effort', default)
+        self.assertNotIn('relay_mode', default)
+        self.assertNotIn('temperature', default)
+        self.assertNotIn('top_p', default)
+        self.assertNotIn('X-Route', requests[2].headers)
+        self.assertEqual(configured['reasoning_effort'], 'medium')
+        self.assertEqual(default['max_tokens'], 42)
+        self.assertEqual(settings.public()['request_options']['peter'], desktop)
+        self.assertEqual(store.read('test/calendar-agreements.jsonl'), [])
+
+    def test_legacy_options_stay_on_original_route_when_model_row_is_reused(self):
+        cfg, relay = self.add_relay()
+        settings = cfg.models
+        settings.use('peter', relay)
+        raw = json.loads(settings.path.read_text(encoding='utf8'))
+        raw.pop('route_request_options')
+        raw['request_options'] = {'peter': {'reasoning_effort': 'high', 'temperature': 0.4, 'max_tokens': 42}}
+        settings.path.write_text(json.dumps(raw), encoding='utf8')
+        settings.reload()
+        before = settings.public()
+        original_model = raw['models'][0]['model']
+        raw['models'][0]['model'] = 'new-gemini'
+        payload = {**raw, 'request_options': before['request_options']}
+        with self.assertRaises(SettingsError):
+            settings.save({**payload, 'request_options': {'peter': {'reasoning_effort': 'max'}}})
+        self.assertEqual(settings.save(payload)['request_options']['peter'], {'max_tokens': 42})
+        self.assertEqual(load_character(self.root, 'test').models.public()['request_options']['peter'],
+                         {'max_tokens': 42})
+        payload['models'][0]['model'] = original_model
+        payload['request_options'] = settings.public()['request_options']
+        self.assertEqual(settings.save(payload)['request_options']['peter'],
+                         {'temperature': 0.4, 'reasoning_effort': 'high', 'max_tokens': 42})
 
     def test_limits_only_save_keeps_configuration_and_selection(self):
         # Ticket 456 review: the budget workspace posts only limits; it must not wipe the rest.

@@ -164,7 +164,8 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
   function renderAdvanced(){
     if(!modelsView)return;
     const role=$('model-advanced-purpose').value;
-    const selected=modelsView.use[role]==='follow-chat'?modelsView.use.peter:modelsView.use[role];
+    const choice=modelsView.use[role];
+    const selected=choice==='follow-chat'||(role==='delegate'&&!choice)?modelsView.use.peter:choice;
     const model=modelsView.models.find(item=>item.id===selected);
     $('model-advanced-selected').textContent=model?'当前模型：'+modelName(model):'当前未选择模型';
     $('model-advanced-max-tokens').max=String(modelsView.output_ceiling||1024);
@@ -227,9 +228,11 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
       if(!r.ok){add('error',(data&&data.message)||'切换失败，重试');modelsSignature='';renderModels(modelsView);return}
       modelsSignature='';renderModels(data.models);
       const m=data.models.models.find(x=>x.id===id);
-      if(role==='glance'){add('notice',id==='follow-chat'?'已跟随聊天模型':'瞄一眼改用 '+modelName(m)+'，下一次瞄一眼生效。');return}
-      if(role==='autonomy'){add('notice','自主活动改用 '+modelName(m)+'，下次自主活动起生效');return}
-      if(role==='delegate'){add('notice',id?'子 Agent 改用 '+modelName(m)+'。':'子 Agent 已改回跟随聊天模型');return}
+      if(role==='glance'||role==='autonomy'||role==='delegate'){
+        const label={glance:'瞄一眼',autonomy:'自主活动',delegate:'子 Agent'}[role];
+        add('notice',label+(id==='follow-chat'||!id?'已改为跟随聊天模型。':'改用 '+modelName(m)+'，下次运行生效。'));
+        return;
+      }
       add('notice',role==='peter'?('下一句起，'+characterName()+' 用 ')+modelName(m)+'。':'记忆后台改成 '+modelName(m)+'，重启后生效');
     }catch(e){add('error','切换失败，检查 Agent 连接')}
     finally{modelsSaving=false;$('model-switch').disabled=isStopping();renderFallbacks()}

@@ -475,7 +475,7 @@ class WritingTests(Fixture):
         self.assertEqual(len(self.ombre.items), 1)
         self.assertEqual(self.kwargs[0]['max_tokens'], 8000)
         self.assertNotIn('thinking', self.kwargs[0])           # the first try thinks as the model is set
-        self.assertEqual(self.kwargs[1]['thinking'], 'disabled')
+        self.assertEqual(self.kwargs[1]['thinking'], 'prefer_disabled')
         self.assertTrue(self.kwargs[0]['detail'])
         last = self.store.read('fake/experience-memory.jsonl')[-1]
         self.assertEqual((last['kind'], last['retried_without_thinking']), ('checkpoint', 1))
@@ -528,7 +528,7 @@ class WritingTests(Fixture):
         self.assertIn('思考用完了字数', status['last']['detail'])
         self.assertEqual(status['retry_at'], f'{DAY1}T12:30+08:00')
         rows = self.failure_rows()
-        self.assertEqual([r.get('thinking') for r in rows], [None, 'disabled'])
+        self.assertEqual([r.get('thinking') for r in rows], [None, 'prefer_disabled'])
         self.assertEqual(rows[0]['output'], '{"entries":[{"title":"半')
         # Not asked again every five minutes: 30 minutes, then 2 hours, then the next day. Never skipped.
         self.clock[0] = f'{DAY1}T12:20:00+08:00'
@@ -560,7 +560,7 @@ class WritingTests(Fixture):
         self.replies.append(('', 'length'))
         self.tidy('skipped', [{'title': '照抄', 'text': private}])
         self.assertEqual(len(self.requests), 2)
-        self.assertEqual(self.kwargs[-1]['thinking'], 'disabled')
+        self.assertEqual(self.kwargs[-1]['thinking'], 'prefer_disabled')
         self.assertEqual(self.feature.recovery_items()[0]['draft'], private)
         self.assertNotIn(private, json.dumps(self.requests, ensure_ascii=False))
         self.assertEqual(self.feature.status()['last']['unfixed'], 1)
