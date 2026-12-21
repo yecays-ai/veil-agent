@@ -1,4 +1,7 @@
+from veil.chat.delivery import BackgroundContext
 """G2-02 end-to-end tests: real make_model + OpenAI SDK + isolated fake providers (zero network/paid API)."""
+from veil.chat import tool_schemas as chat_tools
+from veil.chat import interactions as chat_interactions
 from veil.server.chat_timeline import message_action
 from contextlib import nullcontext
 from datetime import datetime, timedelta
@@ -329,7 +332,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         chat.tools = FilesystemTools(self.root, cfg, store)
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             self.assertEqual(chat.send('Check my files.'), bubble)
-        self.assertTrue(chat.tool_stop_reason)
+        self.assertTrue(chat.turn.tool_stop_reason)
         self.assertEqual(len(harness.calls), 8)
         self.assertEqual(sum(row.get('role') == 'assistant' and row.get('content') == bubble
                              for row in store.read('test/chat.jsonl')), 1)
@@ -352,7 +355,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             self.assertEqual(chat.send('Check what can be done.', autonomy=True), 'No files changed.')
         self.assertEqual(len(harness.calls), 2)
         self.assertTrue(harness.calls[0]['tools'])
-        self.assertFalse(chat.tool_stop_reason)
+        self.assertFalse(chat.turn.tool_stop_reason)
         self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_tight_deepseek_wake_can_run_a_tool_before_closing(self):
@@ -415,7 +418,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         harness = FakeProviderHarness({'deepseek-flash': primary})
         _, _, _, chat, _ = self._make_chat(harness, authorized=[])
-        chat.glance_mode = True
+        chat.bg = BackgroundContext(glance_steps=4)
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             chat.send('Take a look.', autonomy=True)
         self.assertEqual(len(harness.calls), 1)
@@ -510,8 +513,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             'fake-primary': lambda _: _fixture_reply('fake-primary', 'No new work.'),
         })
         cfg, store, budget, chat, _ = self._make_chat(harness, authorized=[])
-        chat.autonomy_run_id = 'fixture-wake'
-        chat.autonomy_run_budget = Decimal('0.04')
+        chat.bg = BackgroundContext(run_id='fixture-wake', run_budget=Decimal('0.04'))
         with budget.autonomous(cfg.id, daily=Decimal('0.10')), patch('openai.OpenAI', side_effect=harness.openai_factory):
             self.assertEqual(chat.send('Continue the wake.', autonomy=True), 'No new work.')
         self.assertGreater(harness.calls[0]['max_tokens'], 128)
@@ -740,7 +742,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         self.assertEqual(reply, 'Served by backup.')
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-backup'])
-        self.assertEqual(chat.last_actual_model['model'], 'fake-backup')
+        self.assertEqual(chat.turn.actual_model['model'], 'fake-backup')
 
         # Simulate restart: cooldown persists on disk, no paid probe sent to primary.
         harness.calls.clear()
@@ -814,7 +816,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         # An authorized model need not be manually labelled to receive tools.
         _, state_unk, _ = chat.model_router.invoke_tool(
             chat, {'action': 'select', 'model_id': 'builtin:unknown_caps'},
-            tools=chat.tool_schemas())
+            tools=chat_tools.tool_schemas(chat))
         self.assertEqual(state_unk, '成功')
         chat.model_router.invoke_tool(chat, {'action': 'reset'})
 
@@ -827,7 +829,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         # Revoke backup after selecting it -> pre-dispatch catches revocation immediately.
         _, state_sel, _ = chat.model_router.invoke_tool(
-            chat, {'action': 'select', 'model_id': 'builtin:backup'}, tools=chat.tool_schemas())
+            chat, {'action': 'select', 'model_id': 'builtin:backup'}, tools=chat_tools.tool_schemas(chat))
         self.assertEqual(state_sel, '成功')
         cfg.models.save({'authorized_models': []})  # revoked!
         harness.calls.clear()
@@ -966,7 +968,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertIsNotNone(waiting, controller.rows[-1].get("result_reason"))
         self.assertEqual(waiting['status'], 'waiting')
         self.assertEqual(waiting['autonomy_run_id'], controller.rows[-1]['started_at'])
-        self.assertIsNone(chat.autonomy_run_id)
+        self.assertIsNone(chat.bg)
 
         phase['ready'] = True
         self._advance(3600)
@@ -990,13 +992,13 @@ class G202ModelRoutingTests(unittest.TestCase):
         reopened_hub._flush_autonomy_messages()
         reopened_hub._flush_autonomy_messages()
         task = restarted.paused_tasks.paused_task()
-        self.assertEqual(task['status'], 'completed', str(restarted.last_tool_summaries) or task.get('failure_reason'))
+        self.assertEqual(task['status'], 'completed', str(restarted.turn.tool_summaries) or task.get('failure_reason'))
         found = [row for row in store.read('test/chat.jsonl') if row.get('content') == 'A real resumed bubble.']
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]['autonomy_run_id'], waiting['autonomy_run_id'])
         self.assertTrue(any(event.get('kind') == 'assistant' and event.get('text') == 'A real resumed bubble.' for event in reopened_hub.events))
-        self.assertEqual(restarted.last_actual_model['model'], 'fake-backup')
-        self.assertIsNone(restarted.autonomy_run_id)
+        self.assertEqual(restarted.turn.actual_model['model'], 'fake-backup')
+        self.assertIsNone(restarted.bg)
         self.assertIs(restarted.output, normal_output)
         self.assertIs(restarted.approval, normal_approval)
         phase['ordinary'] = True
@@ -1115,14 +1117,14 @@ class G202ModelRoutingTests(unittest.TestCase):
         with chat.background_turn(wake_id), budget.autonomous(chat.cfg.id, daily=Decimal('0.01'), wake_id=wake_id):
             reserve = budget.reserve_amount(chat.cfg.id, 'fake-primary', Decimal('0.01'), 'test')
             budget.settle_estimate(reserve, 'test')
-            chat.autonomy_run_budget = Decimal('0.05')
+            chat.bg.run_budget = Decimal('0.05')
             with budget.granted(grant):
                 chat.paused_tasks.save_paused_task(
                     chat, role='autonomy', autonomy=True, request_id='original-request',
                     goal='Finish the note', input_text='Finish the note', completed_results=[],
                     failure_reason='retry after cooldown',
                 )
-        chat.autonomy_run_budget = None
+        chat.bg = None
         task = chat.paused_tasks.paused_task()
         self.assertEqual(Decimal(task['autonomy_base_budget']), 0)
         self.assertEqual(task['autonomy_run_id'], wake_id)
@@ -1132,7 +1134,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertTrue(any(row.get('wake_id') == wake_id for row in store.read('costs.jsonl')))
         self.assertGreater(budget.wake_cost(chat.cfg.id, wake_id), Decimal('0.01'))
         self.assertEqual(budget.current_grant(), 0)
-        self.assertIsNone(chat.autonomy_run_budget)
+        self.assertIsNone(chat.bg.run_budget if chat.bg else None)
 
     def test_recalled_message_is_not_resent_when_model_recovers(self):
         from veil.core.veil_agent import ActivityState
@@ -1244,7 +1246,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         chat.start_new_conversation()
         _, _, _, reopened, _ = self._make_chat(harness, authorized=None)
         self.assertFalse(resume_input_is_current(reopened, claimed))
-        self.assertTrue(any(row['content'] == 'old conversation text' for row in reopened._chat_rows()))
+        self.assertTrue(any(row['content'] == 'old conversation text' for row in chat_interactions.chat_rows(reopened)))
 
     def test_two_paused_tasks_survive_restart_and_stop_during_send(self):
         harness = FakeProviderHarness({})
@@ -1307,17 +1309,16 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         harness = FakeProviderHarness({'fake-primary': primary})
         _, _, budget, chat, _ = self._make_chat(harness, authorized=[])
-        chat.glance_mode = role == 'glance'
-        if chat.glance_mode:
-            chat.autonomy_run_id = 'glance:test-image'
-        kwargs = ({'transient_images': [photo], 'autonomy': True} if chat.glance_mode else
+        is_glance = role == 'glance'
+        chat.bg = BackgroundContext(run_id='glance:test-image', glance_steps=4) if is_glance else None
+        kwargs = ({'transient_images': [photo], 'autonomy': True} if is_glance else
                   {'media': {'filename': 'fake.png', 'mime': 'image/png'}})
         before_dispatched = {r['id'] for r in budget.store.read('costs.jsonl') if r['type'] == 'dispatch'}
         with (patch.object(chat, '_photo_content', return_value=[
                     {'type': 'text', 'text': 'photo'},
                     {'type': 'image_url', 'image_url': {'url': photo}}]),
               patch('openai.OpenAI', side_effect=harness.openai_factory),
-              budget.glancing(chat.cfg.id) if chat.glance_mode else nullcontext()):
+              budget.glancing(chat.cfg.id) if is_glance else nullcontext()):
             if refused:
                 with self.assertRaisesRegex(RequestFailed, '当前模型接口不接收这张图'):
                     chat.send('Look at this', **kwargs)
@@ -1455,9 +1456,8 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         harness = FakeProviderHarness({'fake-primary': primary})
         _, store, budget, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
-        chat.glance_mode = True
-        chat.autonomy_run_id = f'glance:test-{done}-{screen_only}'
-        chat.autonomy_message_output = lambda *_: None
+        run_id = f'glance:test-{done}-{screen_only}'
+        chat.bg = BackgroundContext(run_id=run_id, on_message=lambda *_: None, glance_steps=4)
         with patch('openai.OpenAI', side_effect=harness.openai_factory), budget.glancing(chat.cfg.id):
             reply = chat.send('Take a brief look.', autonomy=True)
         self.assertEqual(shown, ['A little wave'])
@@ -1465,17 +1465,17 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(reply, 'Back at the desk' if done is True else 'Glance complete.')
         self.assertIsNone(chat.paused_tasks.paused_task())
         self.assertEqual(budget.totals()[2], Decimal(0))
-        self.assertEqual([row['state'] for row in chat.last_tool_summaries], ['成功'] * (1 if screen_only else 2))
+        self.assertEqual([row['state'] for row in chat.turn.tool_summaries], ['成功'] * (1 if screen_only else 2))
         if screen_only:
             self._advance(3600)
             self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
-            chat.glance_mode = False
+            chat.bg = None
             with patch('openai.OpenAI', side_effect=harness.openai_factory):
                 self.assertEqual(chat.send('Hello'), 'Hello back.')
             self.assertEqual(len(harness.calls), 3)
             self.assertEqual(shown, ['A little wave'])
         else:
-            self.assertEqual(sum(row.get('content') == 'Back at the desk' and row.get('autonomy_run_id') == chat.autonomy_run_id for row in store.read(chat.path)),
+            self.assertEqual(sum(row.get('content') == 'Back at the desk' and row.get('autonomy_run_id') == run_id for row in store.read(chat.path)),
                              1)
 
     def test_new_local_stop_ends_previous_transient_retry(self):

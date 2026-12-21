@@ -6,7 +6,6 @@ import math
 from dataclasses import replace
 import uuid
 import threading
-from decimal import Decimal
 from pathlib import Path
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES
 from veil.chat.chat_search import interrupted_tool_action_context, visible_tool_timeline
@@ -17,8 +16,9 @@ from veil.system.ledger_recovery import Store as Store
 from veil.persona import persona_versions
 from veil import prompts
 from veil.chat.history_compaction import conversation_groups
+from veil.chat import interactions as chat_interactions
 from veil.chat.interactions import (
-    MessageInteractions, memory_mode, private_interaction_notices, self_facts as self_facts,
+    memory_mode, private_interaction_notices, self_facts as self_facts,
 )
 from veil.chat.session import pending_deletion_context as pending_deletion_context, run_chat as run_chat
 from veil.tools import pending_approvals as approval_requests
@@ -31,8 +31,8 @@ from veil.core.agent_types import (
     LifeNotice, RequestFailed, RequestNotSent, TooLong, UserError, external_chat_source,
     identity_text, now, timeline_time,
 )
-from veil.chat.delivery import MessageDelivery, saving
-from veil.chat.tool_schemas import ChatToolsMixin
+from veil.chat.delivery import TurnState, record_processing, saving
+from veil.chat import tool_schemas as chat_tools
 from veil.chat.tool_turn import ToolTurn
 from veil.tools.tool_aliases import validate_tool_aliases
 from veil.core.model_settings import SettingsError
@@ -60,13 +60,14 @@ def history_keep(total, limit):
     return limit - chunk + 1 + (total - limit - 1) % chunk
 
 
-class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
+class Chat:
     def __init__(self, cfg, store, budget, model, memory=None, tools=None, approval=input, output=print,
                  voice=None, runtime_monitor=None, background_model=None):
         prompts.validate()  # a missing or duplicate instruction entry must fail loudly here
         self.cfg, self.store, self.budget, self.model, self.background_model = cfg, store, budget, model, background_model
         self.budget.cfg = cfg
-        self._autonomy_snapshots = {}
+        self.turn = TurnState()
+        self.bg = None
         self.model_router = ModelRouter(store, cfg.id)
         self.path = f'{cfg.id}/chat.jsonl'
         self.session_path = store.root / cfg.id / 'chat-session.json'
@@ -79,10 +80,8 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         self.history, self.rounds = self.recent()
         self.opening_pending = not any(m.get('role') == 'assistant' and not m.get('autonomy_run_id')
                                        for m in self.history_events)
-        self.opening_refresh_needed = False
-        self.last_self = None
-        self.trim_note = None
-        self.trim_noted = False
+        self.opening_refresh_needed = self.trim_noted = False
+        self.last_self = self.trim_note = None
         self.memory, self.tools, self.approval, self.output, self.voice = memory, tools, approval, output, voice
         self.tool_aliases = validate_tool_aliases(getattr(cfg, 'tool_aliases', None))
         self.active_tool_aliases = {}
@@ -148,27 +147,16 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         if getattr(cfg, 'user_persona', None) and getattr(cfg, 'persona_path', None):
             from veil.persona.user_persona import UserPersona
             self.user_persona = UserPersona(Path(cfg.persona_path).parent, cfg.user_persona, cfg=cfg)
-        self._reset_turn()
-        self.autonomy_composing_active = None
-        self.autonomy_mode = False
         self.activity_enabled = lambda: False
         self._active_capability_schemas = None
-        self.autonomy_should_yield = None
-        self.claim_steer = None
-        self.steer_pending = None
-        self.autonomy_run_id = None
-        self.glance_mode = False
-        self.glance_tool_limit = 4
-        self.screen_pop_handler = None
-        self.autonomy_message_output = None
-        self.autonomy_message_lock = None
+        # Hooks are bound by serve_chat; CLI leaves them unset.
+        self.claim_steer = self.steer_pending = self.screen_pop_handler = None
+        self.attachment_reader = self.sticker_library = self.attachment_saver = self.attachment_discarder = None
+        self.message_receipt_output = self.virtual_card_changed = self.message_recalled = None
+        self.message_removed = self.publish_timeline = self.interaction_updated = None
         # Lan's stop button ends a chat turn between model steps.
         self.user_stop = threading.Event()
         self.runtime_monitor = runtime_monitor
-        self.attachment_reader = None
-        self.sticker_library = None  # ticket 222
-        self.attachment_saver = None
-        self.attachment_discarder = None
         # Fallback memory written from the visible chat only; present when [memory.experience] is configured.
         self.experience = None
         experience_config = (getattr(cfg, 'memory', None) or {}).get('experience')
@@ -200,26 +188,26 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
     def refresh_tool_inventory(self):
         """Snapshot the tool list for the desktop page's polling thread; never raises."""
         try:
-            self.tool_inventory_snapshot = self.tool_schemas(inventory=True)
+            self.tool_inventory_snapshot = chat_tools.tool_schemas(self, inventory=True)
         except Exception:
             pass
 
     def claim_due_reply_later(self):
         return chat_delivery.claim_due_reply_later(self)
 
+    def background_turn(self, run_id, **kwargs):
+        return chat_delivery.background_turn(self, run_id, **kwargs)
+
     def start_new_conversation(self):
         self.paused_tasks.cancel_paused_task('new_conversation')
         if uncommitted := self.recover_uncommitted_incoming():
-            self.cancel_incoming([r['message_id'] for r in uncommitted if r.get('message_id')],
-                                 reason='new_conversation')
+            self.cancel_incoming([r['message_id'] for r in uncommitted if r.get('message_id')], reason='new_conversation')
         # Cursor only: old messages stay on disk.
         start = len(self.store.read(self.path))
         atomic_write_bytes(self.session_path, (json.dumps({'start': start, 'started_at': now()}) + '\n').encode('utf-8'))
         self.history, self.rounds = self.recent()
-        self.opening_pending = True
-        self.opening_refresh_needed = True
-        self.last_self = None
-        self.trim_note = None
+        self.opening_pending = self.opening_refresh_needed = True
+        self.last_self = self.trim_note = None
         self.trim_noted = False
 
     def _notify_lan_record_changed(self, before, after):
@@ -242,7 +230,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         else:
             change = new + '（改了内容）'
         # During autonomy the ordinary output is muted; like send_message, the notice uses the channel kept for it.
-        output = self.autonomy_message_output if self.autonomy_mode else None
+        output = self.bg.on_message if self.turn.autonomy and self.bg else None
         (output or self.output)(LifeNotice(identity_text(f'{{character_name}} 改了你的{kind}：{change}', self.cfg), after.get('id')))
 
     def reload_persona(self):
@@ -261,7 +249,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
 
     def _capture_work_checkpoint(self, autonomy=False):
         """Ordinary chat only; autonomous work keeps its own activity record."""
-        if autonomy or self.glance_mode or not (self.cfg.context or {}).get('work_checkpoint', True):
+        if autonomy or (self.bg and self.bg.is_glance) or not (self.cfg.context or {}).get('work_checkpoint', True):
             return
         try:
             self.investigation.capture_work()
@@ -301,7 +289,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
             state.get('started_at') or (events[start - 1].get('time', '') if start else ''))
         self.history_window = {'total_rounds': total_groups, 'kept_rounds': keep,
                                'dropped_rounds': len(dropped), 'dropped_since': oldest, 'cutoff': cutoff}
-        history = [{**m, 'message_id': self._message_id(m), 'origin': m.get('origin', 'reply')}
+        history = [{**m, 'message_id': chat_interactions.message_id_for(m), 'origin': m.get('origin', 'reply')}
                    for group in groups for m in group]
         self.history_events = self.user_notices.with_history(history, after=cutoff)
         self.history_events = sorted([*self.history_events, *self.pending_approvals.timeline(cutoff),
@@ -312,7 +300,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                                            key=lambda row: timeline_time(row.get('time')))
         model_history = model_history_messages(
             self, self.model_history_events, identity_text('[{user_name} sent a photo]', self.cfg),
-            autonomy_facts=autonomy_message_facts(events[start:], id_for=self._message_id))
+            autonomy_facts=autonomy_message_facts(events[start:], id_for=chat_interactions.message_id_for))
         return model_history, sum(any(m['role'] == 'assistant' for m in g) for g in groups)
 
     def _degrade_oldest_history_photo(self, history):
@@ -361,18 +349,18 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
 
     @property
     def reply_source(self):
-        return (getattr(self, 'reply_route', None) or [None])[0]
+        return (self.turn.reply_route or [None])[0]
 
     def set_reply_route(self, route):
-        self.reply_route = route
+        self.turn.reply_route = route
 
     def reply_channel(self):
-        if self.autonomy_mode or not external_chat_source(getattr(self, 'reply_source', None)):
+        if self.turn.autonomy or not external_chat_source(self.reply_source):
             return None
         channel = self.mcp_services.channel(self.reply_source)
         if channel is None:
             raise RequestFailed('原聊天入口未连接，未发送回复。')
-        channel.check_reply(self.reply_route, self.reply_origin)
+        channel.check_reply(self.turn.reply_route, self.turn.reply_origin)
         return channel
 
     def persist_incoming(self, text, message_id, media=None, source=None, *, received=None):
@@ -388,9 +376,8 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
 
     def _write_incoming_state(self, message_ids, state, **detail):
         for mid in dict.fromkeys(mid for mid in message_ids if isinstance(mid, str) and mid):
-            self.store.append(f'{self.cfg.id}/incoming-submissions.jsonl', {
-                'message_id': mid, 'state': state, 'time': now(), **detail,
-            })
+            self.store.append(f'{self.cfg.id}/incoming-submissions.jsonl',
+                              {'message_id': mid, 'state': state, 'time': now(), **detail})
 
     def mark_incoming_processing(self, message_ids):
         self._write_incoming_state(message_ids, 'processing')
@@ -488,7 +475,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         planned = getattr(self.memory, 'last_context_refs', None) if not context.skip_recall else None
         row = {
             'time': now(), 'kind': kind, 'request_id': request_id,
-            'autonomy_run_id': str(self.autonomy_run_id or '') if kind != 'chat' else '',
+            'autonomy_run_id': str((self.bg.run_id if self.bg else None) or '') if kind != 'chat' else '',
             'sent': not self.tool_mode, 'usage_status': 'preflight',
             'model': context.cfg.provider.get('model'),
             'model_input_limit': context.cfg.provider.get('max_input_tokens'),
@@ -534,28 +521,21 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                         self.sync_chat_model(models.chosen('peter'))
                 except SettingsError as exc:
                     raise RequestNotSent(str(exc)) from None
-            if self.glance_mode or (not autonomy and not kwargs.get('system_event')):
+            is_glance = bool(self.bg and self.bg.is_glance)
+            if is_glance or (not autonomy and not kwargs.get('system_event')):
                 stack.enter_context(self.pending_approvals.grant_for_turn(
-                    self.budget, 'glance' if self.glance_mode else 'chat'))
+                    self.budget, 'glance' if is_glance else 'chat'))
             stack.enter_context(self.host_turn.scope(self, text, autonomy, kwargs))
-            self._turn_recall_request_id = ''
             try:
                 return self._send(text, autonomy=autonomy, **kwargs)
             finally:
                 self._active_capability_schemas = None
-                self._turn_captures = {}
+                self.turn.captures = {}
                 vars(self.model_router.turn).clear()
                 if self.memory is not None:
-                    delivered = self.sent_messages or self.reply_row_saved or (autonomy and self.autonomy_reply_delivered)
-                    for name in ('confirm_delivery' if delivered else 'rollback_recall', 'save_recall_debug'):
+                    for name in ('confirm_delivery' if self.turn.delivered else 'rollback_recall', 'save_recall_debug'):
                         if callback := getattr(self.memory, name, None):
-                            callback(self._turn_recall_request_id)
-                if autonomy and (run_id := getattr(self, 'autonomy_run_id', None)):
-                    snaps = self._autonomy_snapshots
-                    snaps[run_id] = {'run_budget_cny': str(getattr(self, 'autonomy_run_budget', Decimal(0))),
-                                     'tools': [dict(item) for item in self.last_tool_summaries]}
-                    while len(snaps) > 8:
-                        snaps.pop(next(iter(snaps)))
+                            callback(self.turn.recall_request_id)
 
     def _send(self, text, *, autonomy=False, extra_context=None, media=None, message_id=None,
               persist_user=True, regeneration_parent_message_id=None, force_reply=False,
@@ -574,13 +554,13 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
             elif retry_of_request_id:
                 route = self.reply_route_for_request(retry_of_request_id)
         self.set_reply_route(route)
-        self.reply_origin = reply_origin or retry_of_request_id
+        self.turn.reply_origin = reply_origin or retry_of_request_id
         if not persist_user:
             self.reply_channel()
         if paused_task_id and self.paused_tasks.is_paused_task_cancelled(paused_task_id):
             raise RequestNotSent('已取消，未恢复暂停任务。')
         self.model_router.turn.paused_task_id = paused_task_id
-        opening_turn = bool(self.opening_pending and not autonomy and not self.glance_mode)
+        opening_turn = bool(self.opening_pending and not autonomy and not (self.bg and self.bg.is_glance))
         if self.memory and opening_turn and self.opening_refresh_needed:
             self.memory.refresh_opening()
             self.opening_refresh_needed = False
@@ -591,7 +571,8 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         stamp = self.budget.clock()
         if not autonomy:
             from veil.life.life_state import MAX_FINISHED, _time, state_brief
-            current_ids = {item for item in (message_id, self.regeneration_parent_message_id) if item}
+            regen_parent = self.turn.regeneration_parent_message_id
+            current_ids = {item for item in (message_id, regen_parent) if item}
             current_ids.update(row.get('message_id') for row in (user_events or [])
                                if isinstance(row, dict) and row.get('message_id'))
             incoming_times = {row['message_id']: row['time'] for row in self.history_events
@@ -601,9 +582,9 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                 self.store.read_incremental(f'{self.cfg.id}/incoming-submissions.jsonl')
                 if isinstance(row, dict) and row.get('state') == 'received'
                 and row.get('message_id') in current_ids and _time(row.get('time'))})
-            if self.regeneration_parent_message_id:
+            if regen_parent:
                 parent = next((row for row in self.history_events
-                               if row.get('message_id') == self.regeneration_parent_message_id), None)
+                               if row.get('message_id') == regen_parent), None)
                 if parent and _time(parent.get('time')):
                     stamp = parent['time']
             elif incoming_times:
@@ -628,20 +609,24 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                 try:
                     block = reader()
                 except UserError as exc:
-                    self.note_context_read_failure(label, exc)
+                    chat_delivery.note_context_read_failure(self, label, exc)
                 else:
-                    self.note_context_read_failure(label, None)
+                    chat_delivery.note_context_read_failure(self, label, None)
                     if block:
                         changing += '\n' + block
+        tool_schema = chat_tools.current_request_tool_schemas(self)
+        capability_snapshot = (chat_tools.current_capability_snapshot(self, tool_schema, include_names=False)
+                               if (tool_schema or self.tools is not None or (isinstance(context.cfg.tools, dict) and context.cfg.tools.get('enabled', True)))
+                               else None)
         context.assemble(text, dropped=dropped, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
                          extra_context=extra_context, media=media, message_id=message_id,
                          persist_user=persist_user, reply_later_batch=reply_later_batch,
                          user_events=user_events, transient_images=transient_images, system_event=system_event,
-                         event_time=event_time)
+                         event_time=event_time, tool_schema=tool_schema, capability_snapshot=capability_snapshot)
         context.fit(autonomy=autonomy, persist_user=persist_user, reaction_notice=reaction_notice)
         spend_before = long_tasks.turn_spend_marker(self)
         request_id = self.model_router.reserve_for_turn(self, context)
-        self.reply_origin = self.reply_origin or request_id
+        self.turn.reply_origin = self.turn.reply_origin or request_id
         processing_batch = turn = None
         try:
             with saving():
@@ -649,16 +634,15 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                     rows = context.rows
                     processing_batch = next((row.get('message_id') for row in rows if row.get('message_id')),
                                             uuid.uuid4().hex)
-                    self._save_incoming_chat_rows(rows, request_id, incoming_times, self.history_events, stamp)
-                    self.store.append(f'{self.cfg.id}/message-processing.jsonl', {
-                        'batch_id': processing_batch, 'message_ids': [row.get('message_id') for row in rows],
-                        'state': 'pending', 'at': now()})
-                    self.last_send_persisted = True
-            self._turn_recall_request_id = context.bind_recall_request(request_id)
-            if self.last_send_persisted and callable(on_input_committed):
+                    chat_delivery._save_incoming_chat_rows(self, rows, request_id, incoming_times, self.history_events, stamp)
+                    record_processing(self, processing_batch, 'pending',
+                                      message_ids=[row.get('message_id') for row in rows])
+                    self.turn.persisted = True
+            self.turn.recall_request_id = context.bind_recall_request(request_id)
+            if self.turn.persisted and callable(on_input_committed):
                 on_input_committed(True)
             if processing_batch and context.mids:
-                self.publish_message_receipt('message_processing', context.mids[-1])
+                chat_delivery.publish_message_receipt(self, 'message_processing', context.mids[-1])
             self.refresh_tool_inventory()
             kind = request_kind(self, autonomy)
             self._log_context(kind, request_id, context)
@@ -685,55 +669,34 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                 long_tasks.record_paused_task(
                     self, exc, request_id=request_id, text=text, autonomy=autonomy,
                     retry_of_request_id=retry_of_request_id, spend_before=spend_before)
-            if not self.last_send_persisted and context.mids:
+            if not self.turn.persisted and context.mids:
                 self.fail_incoming(context.mids, reason=str(exc))
             if processing_batch:
-                self.store.append(f'{self.cfg.id}/message-processing.jsonl', {
-                    'batch_id': processing_batch, 'state': 'failed', 'at': now(),
-                    'request_id': request_id, 'reason': str(exc)})
+                record_processing(self, processing_batch, 'failed', request_id=request_id, reason=str(exc))
             # A failed message may already be persisted; reload so this live session matches a reopened one.
             self.history, self.rounds = self.recent()
             raise
         if not autonomy:
             # The request really went out; only now does this offered block count as seen.
             self.investigation.confirm_work_injection()
-        if autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
-            self.autonomy_interrupted = True
-        return self._publish_send_reply(reply, request_id, autonomy, opening_turn, processing_batch, context.mids)
-
-    def _reset_turn(self, force_reply=False, reply_later_batch=None):
-        self.heart_note = self.heart_note_time = self.delivered_heart = None
-        # Per-call durability fact for UI adapters when failures happen before or after the user row is appended.
-        self.reply_row_saved = self.autonomy_reply_delivered = False
-        self.last_send_persisted, self.last_actual_model = False, None
-        self.last_transient_image_rejected = False
-        self.sent_messages = []
-        self.sent_message_ids = []
-        self.reply_displayed = False
-        self.turn_done = False
-        self.message_turn_done = False
-        self.force_reply = bool(force_reply)
-        self.reply_later_batch = reply_later_batch
-        self.reply_later_called = False
-        self.silent_chosen, self.interaction_reply_ids = False, set()
-        self._turn_captures = {}
-        self.autonomy_interrupted = False
-        self.autonomy_step_limited = False
-        self.autonomy_cost_limited = False
-        self.autonomy_budget_limited = False
-        self.autonomy_budget_reason = ''
-        self.tool_stop_reason = ''
-        self.last_tool_summaries = []
-        self.last_reply_message_id = None
-        self.last_reply_request_id = None
-        self.last_reply_bubbles = []
+        if autonomy and self.bg and self.bg.should_yield and self.bg.should_yield():
+            self.turn.autonomy_interrupted = True
+        return chat_delivery._publish_send_reply(self, reply, request_id, autonomy, opening_turn, processing_batch, context.mids)
 
     def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
                     *, reaction_notice=None):
-        self._reset_turn(force_reply, reply_later_batch)
+        regen_parent = regeneration_parent_message_id if isinstance(regeneration_parent_message_id, str) else None
+        self.turn = TurnState(
+            autonomy=autonomy, force_reply=bool(force_reply), reply_later_batch=reply_later_batch,
+            regeneration_parent_message_id=regen_parent,
+            regeneration_replaced_ids=self.turn.regeneration_replaced_ids if regen_parent else frozenset(),
+            regeneration_release_refs=list(self.turn.regeneration_release_refs) if regen_parent else [],
+        )
+        if autonomy and self.bg is not None:
+            self.bg.turn = self.turn
         persisted_ids = [row.get('message_id') for row in (user_events or []) if row.get('persisted')]
         dropped = None
-        if persisted_ids or not regeneration_parent_message_id:
+        if persisted_ids or not regen_parent:
             dropped = []
             self.history, self.rounds = self.recent(reaction_notice=reaction_notice, dropped_groups=dropped)
         if persisted_ids:
@@ -744,15 +707,10 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
             self.history = [message for _, message in kept]
         if not autonomy:
             self.user_stop.clear()
-        self.autonomy_mode = autonomy
         if self.tools and hasattr(self.tools, 'begin_request'):
             self.tools.begin_request()
         if self.tools and hasattr(self.tools, 'set_autonomy'):
             self.tools.set_autonomy(autonomy)
-        self.regeneration_parent_message_id = (regeneration_parent_message_id
-                                               if isinstance(regeneration_parent_message_id, str) else None)
-        if not self.regeneration_parent_message_id:
-            self.regeneration_replaced_ids = frozenset()
         return dropped
 
 

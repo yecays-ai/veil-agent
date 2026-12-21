@@ -1,3 +1,7 @@
+from veil.chat.delivery import BackgroundContext
+from veil.chat import delivery as chat_delivery
+from veil.chat import tool_schemas as chat_tools
+from veil.chat import interactions as chat_interactions
 import json
 import tempfile
 import unittest
@@ -71,19 +75,19 @@ output_cny_per_million = "8"
         self.assertIn('transfer', properties)
         self.assertIn('gift', properties)
         self.assertEqual(send_message_schema()['function']['parameters']['required'], [])
-        names = [schema['function']['name'] for schema in self.chat.tool_schemas()]
+        names = [schema['function']['name'] for schema in chat_tools.tool_schemas(self.chat)]
         self.assertNotIn('card_action', names)
         enabled = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 2}), self.store, self.budget,
                        self.model, tools=SimpleNamespace(
                            tools=[], description='Tools. ', startup_notice=None,
                            capability_event=None, capability_event_model=None, capability_record=None,
                            consume_capability_event=Mock()))
-        names = [schema['function']['name'] for schema in enabled.tool_schemas()]
+        names = [schema['function']['name'] for schema in chat_tools.tool_schemas(enabled)]
         self.assertIn('send_message', names)
         self.assertIn('card_action', names)
 
     def test_user_and_peter_can_send_and_only_the_recipient_can_act(self):
-        row, created = self.chat.create_virtual_card(
+        row, created = chat_delivery.create_virtual_card(self.chat,
             'user', 'transfer', {'amount': '12.5', 'note': 'tea'}, client_action_id='clientid1')
         self.assertTrue(created)
         card = row['virtual_card']
@@ -95,108 +99,107 @@ output_cny_per_million = "8"
         self.assertIn('Lan', row['content'])
         self.assertIn('Test', row['content'])
         with self.assertRaises(VirtualCardError):
-            self.chat.create_virtual_card(
+            chat_delivery.create_virtual_card(self.chat,
                 'user', 'transfer', {'amount': '99', 'note': 'other'}, client_action_id='clientid1')
-        again, created_again = self.chat.create_virtual_card(
+        again, created_again = chat_delivery.create_virtual_card(self.chat,
             'user', 'transfer', {'amount': '12.50', 'note': 'tea'}, client_action_id='clientid1')
         self.assertFalse(created_again)
         self.assertEqual(again['message_id'], row['message_id'])
         self.assertEqual(len(self.rows()), 1)
 
-        context = self.chat.virtual_card_context()
+        context = chat_delivery.virtual_card_context(self.chat)
         self.assertIn(row['message_id'], context)
         self.assertIn('receive', context)
 
         with self.assertRaises(VirtualCardError):
-            self.chat.act_on_virtual_card('user', row['message_id'], 'receive')
+            chat_delivery.act_on_virtual_card(self.chat, 'user', row['message_id'], 'receive')
         with self.assertRaises(VirtualCardError):
-            self.chat.act_on_virtual_card('assistant', row['message_id'], 'return')
+            chat_delivery.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'return')
         self.assertEqual(self.rows()[0]['virtual_card']['status'], 'pending')
 
         with patch('veil.system.ledger_recovery.os.replace', side_effect=OSError('commit interrupted')):
             with self.assertRaises(OSError):
-                self.chat.act_on_virtual_card('assistant', row['message_id'], 'receive')
+                chat_delivery.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'receive')
         self.assertEqual(len(self.rows()), 1)
         self.assertEqual(self.rows()[0]['virtual_card']['status'], 'pending')
 
-        updated, event, content = self.chat.act_on_virtual_card('assistant', row['message_id'], 'receive')
+        updated, event, content = chat_delivery.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'receive')
         self.assertEqual(updated['status'], 'received')
         self.assertIn('已接收', content)
         self.assertEqual(event['virtual_card_event']['action'], 'receive')
         self.assertEqual(event['virtual_card_event']['actor'], 'character')
         self.assertIn('[VEIL转账结果', event['content'])
-        self.assertIsNone(self.chat.virtual_card_context())
+        self.assertIsNone(chat_delivery.virtual_card_context(self.chat))
 
         with self.assertRaises(VirtualCardError):
-            self.chat.act_on_virtual_card('user', row['message_id'], 'return')
+            chat_delivery.act_on_virtual_card(self.chat, 'user', row['message_id'], 'return')
         with self.assertRaises(VirtualCardError):
-            self.chat.act_on_virtual_card('assistant', row['message_id'], 'return')
-        self.assertIsNone(self.chat.virtual_card_context())
+            chat_delivery.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'return')
+        self.assertIsNone(chat_delivery.virtual_card_context(self.chat))
 
-        result, state, _ = self.chat.card_action(json.dumps({'message_id': row['message_id'], 'action': 'receive'}))
+        result, state, _ = chat_delivery.card_action(self.chat, json.dumps({'message_id': row['message_id'], 'action': 'receive'}))
         self.assertEqual(state, '被拒绝')
         self.assertIn('Nothing was changed', result)
 
     def test_peter_sends_a_card_and_lan_is_the_only_one_who_can_answer(self):
-        rejected, state, _ = self.chat.send_message(json.dumps({
+        rejected, state, _ = chat_delivery.send_message(self.chat, json.dumps({
             'transfer': {'amount': 3, 'note': 'no'}, 'gift': {'content': 'no'},
         }), 'request-both')
         self.assertEqual(state, '被拒绝')
         self.assertEqual(self.rows(), [])
 
-        rejected, state, _ = self.chat.send_message(json.dumps({
+        rejected, state, _ = chat_delivery.send_message(self.chat, json.dumps({
             'gift': {'icon': '🌷', 'content': '一枝'}, 'sticker': 'pack/name',
         }), 'request-sticker')
         self.assertEqual(state, '被拒绝')
         self.assertEqual(self.rows(), [])
 
-        result, state, _ = self.chat.send_message(json.dumps({
+        result, state, _ = chat_delivery.send_message(self.chat, json.dumps({
             'gift': {'icon': '🌷', 'content': '一枝'}, 'text': '给你', 'done': True,
         }), 'request-gift')
         self.assertEqual(state, '成功')
-        self.assertTrue(self.chat.turn_done)
+        self.assertTrue(self.chat.turn.turn_done)
         gift, words = self.rows()
         self.assertEqual(gift['role'], 'assistant')
         self.assertEqual(gift['virtual_card']['sender'], 'character')
         self.assertEqual(gift['virtual_card']['recipient'], 'user')
         self.assertEqual(gift['virtual_card']['icon'], '🌷')
         self.assertEqual(words['content'], '给你')
-        self.assertTrue(self.chat.turn_done)
+        self.assertTrue(self.chat.turn.turn_done)
         self.assertEqual(self.outputs[0].row['virtual_card']['type'], 'gift')
-        self.assertIsNone(self.chat.virtual_card_context())
+        self.assertIsNone(chat_delivery.virtual_card_context(self.chat))
 
         with self.assertRaises(VirtualCardError):
-            self.chat.act_on_virtual_card('assistant', gift['message_id'], 'accept')
-        updated, event, _ = self.chat.act_on_virtual_card('user', gift['message_id'], 'accept')
+            chat_delivery.act_on_virtual_card(self.chat, 'assistant', gift['message_id'], 'accept')
+        updated, event, _ = chat_delivery.act_on_virtual_card(self.chat, 'user', gift['message_id'], 'accept')
         self.assertEqual(updated['status'], 'accepted')
         self.assertEqual(event['role'], 'user')
         self.assertIn('已收下', self.rows()[0]['content'])
 
         with self.assertRaises(UserError) as caught:
-            self.chat.edit_message(gift['message_id'], '改掉这张卡片')
+            chat_interactions.edit_message(self.chat, gift['message_id'], '改掉这张卡片')
         self.assertIn('虚拟卡片不能编辑', str(caught.exception))
         with self.assertRaises(UserError):
-            self.chat.edit_message(event['message_id'], '改掉结果')
+            chat_interactions.edit_message(self.chat, event['message_id'], '改掉结果')
 
     def test_autonomy_holds_text_and_cards_in_one_delivery_order(self):
-        self.chat.autonomy_mode = True
-        self.chat.autonomy_run_id = 'wake-cards'
-        self.chat.autonomy_composing_active = lambda: True
+        self.chat.turn.autonomy = True
+        self.chat.bg = BackgroundContext(run_id='wake-cards', composing_active=lambda: True)
 
         def send(payload, call_id):
-            return self.chat.send_message(json.dumps(payload), 'wake', call_id)[1]
+            return chat_delivery.send_message(self.chat, json.dumps(payload), 'wake', call_id)[1]
 
         self.assertEqual(send({'text': 'first'}, 'first'), '已暂缓')
-        receipt, state, _ = self.chat.send_message(
+        receipt, state, _ = chat_delivery.send_message(self.chat,
             json.dumps({'gift': {'content': 'second'}, 'text': 'third'}), 'wake', 'second')
         self.assertEqual(state, '已暂缓')
         self.assertIn('not saved or delivered yet', receipt)
-        self.chat.autonomy_composing_active = lambda: False
+        self.chat.bg.composing_active = lambda: False
         self.assertEqual(send({'gift': {'content': 'fourth'}}, 'fourth'), '已暂缓')
         self.assertEqual(self.rows(), [])
         self.assertEqual(self.outputs, [])
-        self.chat.flush_autonomy_messages()
-        self.chat.flush_autonomy_messages()
+        chat_delivery.flush_autonomy_messages(self.chat)
+        chat_delivery.flush_autonomy_messages(self.chat)
         rows = self.rows()
         self.assertEqual([r['virtual_card']['content'] if 'virtual_card' in r else r['content']
                           for r in rows], ['first', 'second', 'third', 'fourth'])
@@ -205,28 +208,28 @@ output_cny_per_million = "8"
         self.model.assert_not_called()
 
     def test_card_only_send_can_end_the_turn_and_a_declined_gift_is_final(self):
-        result, state, _ = self.chat.send_message(json.dumps({
+        result, state, _ = chat_delivery.send_message(self.chat, json.dumps({
             'transfer': {'amount': 1, 'note': ''}, 'done': True,
         }), 'request-card-only')
         self.assertEqual(state, '成功')
         self.assertIn('turn ends', result)
-        self.assertTrue(self.chat.turn_done)
+        self.assertTrue(self.chat.turn.turn_done)
         row = self.rows()[0]
         self.assertEqual(row['virtual_card']['note'], '')
         self.assertEqual(len(self.rows()), 1)
 
-        fresh, _ = self.chat.create_virtual_card('user', 'gift', {'content': '先撤回'})
-        self.chat.recall_message(fresh['message_id'])
+        fresh, _ = chat_delivery.create_virtual_card(self.chat, 'user', 'gift', {'content': '先撤回'})
+        chat_interactions.recall_message(self.chat, fresh['message_id'])
         stored = next(item for item in self.rows() if item['message_id'] == fresh['message_id'])
         self.assertIsNone(stored['virtual_card'])
         self.assertEqual(stored['content'], '[Message recalled]')
 
-        gift, _ = self.chat.create_virtual_card('user', 'gift', {'content': '星星'})
-        declined, event, _ = self.chat.act_on_virtual_card('assistant', gift['message_id'], 'decline')
+        gift, _ = chat_delivery.create_virtual_card(self.chat, 'user', 'gift', {'content': '星星'})
+        declined, event, _ = chat_delivery.act_on_virtual_card(self.chat, 'assistant', gift['message_id'], 'decline')
         self.assertEqual(declined['status'], 'declined')
         self.assertEqual(event['virtual_card_event']['type'], 'gift')
         with self.assertRaises(VirtualCardError):
-            self.chat.act_on_virtual_card('assistant', gift['message_id'], 'accept')
+            chat_delivery.act_on_virtual_card(self.chat, 'assistant', gift['message_id'], 'accept')
 
 
 if __name__ == '__main__':

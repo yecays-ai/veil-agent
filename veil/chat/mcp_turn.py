@@ -74,21 +74,22 @@ def invoke_mcp(self, name, args, request_id, tool_call_id, autonomy):
     if not (self.cfg.tools or {}).get('enabled', True) or (self.cfg.tools or {}).get('max_steps', 1) == 1:
         return 'MCP tools are unavailable for this role.', '被拒绝', name
     should_stop = lambda: (self.user_stop.is_set() or bool(
-        autonomy and self.autonomy_should_yield and self.autonomy_should_yield()))
+        autonomy and self.bg and self.bg.should_yield and self.bg.should_yield()))
     if name == 'mcp__printer__preview_image':
         try:
             args = preview_args(args, self.attachment_reader)
         except ValueError as exc:
             return str(exc), '被拒绝', name
     context = getattr(type(self.mcp_services), 'tool_context', None)
-    with context(self.mcp_services, name, request_id, tool_call_id, self.autonomy_run_id if autonomy else None) if callable(context) else nullcontext():
+    with context(self.mcp_services, name, request_id, tool_call_id, self.bg.run_id if autonomy and self.bg else None) if callable(context) else nullcontext():
         result, state, summary = self.mcp_services.invoke(
             name, args, self.approval, should_stop=should_stop,
             host_task=not autonomy and self.host_turn.host_access())
     if name == 'mcp__printer__submit_print' and state == '成功':
         try:
-            notice = self._deliver_message(
-                {'text': '🖨️ 已提交一次打印。'}, request_id, tool_call_id,
+            from veil.chat.delivery import _deliver_message
+            notice = _deliver_message(
+                self, {'text': '🖨️ 已提交一次打印。'}, request_id, tool_call_id,
                 None, print_receipt=args.get('proof'))
             recorded = notice[1] in ('成功', '已存在')
         except (OSError, ValueError, UserError):

@@ -1,4 +1,5 @@
 """Single, role-local durable long task state for autonomous activities."""
+from veil.tools.tool_aliases import canonical_tool_name
 from datetime import datetime, timedelta
 from decimal import Decimal
 import hashlib
@@ -533,10 +534,10 @@ class PausedTasks:
                 'updated_at': now_iso,
                 'role': role,
                 'autonomy': bool(autonomy),
-                'autonomy_run_id': getattr(chat, 'autonomy_run_id', None) if autonomy else None,
+                'autonomy_run_id': (chat.bg.run_id if chat.bg else None) if autonomy else None,
                 'autonomy_base_budget': (
-                    str(max(Decimal(0), chat.autonomy_run_budget - chat.budget.current_grant()))
-                    if autonomy and getattr(chat, 'autonomy_run_budget', None) is not None else None
+                    str(max(Decimal(0), chat.bg.run_budget - chat.budget.current_grant()))
+                    if autonomy and chat.bg and chat.bg.run_budget is not None else None
                 ),
                 'request_id': str(request_id or ''),
                 'reply_route': reply_route, 'reply_origin': reply_origin,
@@ -721,21 +722,17 @@ class PausedTasks:
         run_id = task.get('autonomy_run_id')
         if not run_id:
             raise UserError('这条旧续跑记录没有原自主活动编号，本次没有重放。')
+        pending = getattr(chat, 'pending_approvals', None)
+        grant = pending.autonomy_grant_for_wake(run_id) if pending is not None else Decimal(0)
+        base_cap = task.get('autonomy_base_budget')
+        run_budget = Decimal(base_cap) + grant if base_cap is not None else None
         with chat.background_turn(run_id, on_message=output, hub=runner.hub if runner else None,
-                                  should_yield=runner.should_yield if runner else None):
-            pending = getattr(chat, 'pending_approvals', None)
-            grant = pending.autonomy_grant_for_wake(run_id) if pending is not None else Decimal(0)
-            old_cap = getattr(chat, 'autonomy_run_budget', None)
-            base_cap = task.get('autonomy_base_budget')
-            try:
-                with chat.budget.autonomous(chat.cfg.id, wake_id=run_id), chat.budget.granted(grant):
-                    chat.autonomy_run_budget = Decimal(base_cap) + grant if base_cap is not None else None
-                    chat.send(text, autonomy=True, **send)
-            finally:
-                chat.autonomy_run_budget = old_cap
-            attempts = [row for row in chat.last_tool_summaries if row.get('path') == 'send_message'
-                        and chat.canonical_tool_name(row.get('tool', '')) == 'send_message']
-            if attempts and all(row.get('state') in ('被拒绝', '出错') for row in attempts) and not chat.sent_messages:
+                                  should_yield=runner.should_yield if runner else None, run_budget=run_budget):
+            with chat.budget.autonomous(chat.cfg.id, wake_id=run_id), chat.budget.granted(grant):
+                chat.send(text, autonomy=True, **send)
+            attempts = [row for row in chat.turn.tool_summaries if row.get('path') == 'send_message'
+                        and canonical_tool_name(chat.tool_aliases, row.get('tool', '')) == 'send_message']
+            if attempts and all(row.get('state') in ('被拒绝', '出错') for row in attempts) and not chat.turn.sent_messages:
                 raise UserError('续跑尝试发送消息，但都没有送达。')
 
     def resume_context(self, task):
@@ -765,7 +762,7 @@ def record_paused_task(chat, exc, *, request_id, text, autonomy, retry_of_reques
     if tasks is None or not getattr(exc, 'all_candidates_unavailable', False) or chat.user_stop.is_set():
         return None
     # A glance is about the current moment. A delayed replay is a different action.
-    if chat.glance_mode:
+    if chat.bg and chat.bg.is_glance:
         return None
     role = 'autonomy' if autonomy else 'peter'
     task = chat.long_tasks.read() if autonomy else None
@@ -779,10 +776,10 @@ def record_paused_task(chat, exc, *, request_id, text, autonomy, retry_of_reques
         cost = Decimal(0)
     record = tasks.save_paused_task(
         chat, role=role, autonomy=autonomy, request_id=origin_request, goal=goal,
-        input_text=text, completed_results=list(getattr(chat, 'last_tool_summaries', None) or ()),
+        input_text=text, completed_results=list(chat.turn.tool_summaries or ()),
         failure_reason=str(exc), failed_candidates=getattr(exc, 'failed_candidates', ()),
         cost_cny=format_cny(cost), task_id=task_id,
-        reply_route=getattr(chat, 'reply_route', None), reply_origin=getattr(chat, 'reply_origin', None),
+        reply_route=chat.turn.reply_route, reply_origin=chat.turn.reply_origin,
     )
     if not autonomy:
         chat._capture_work_checkpoint(False)

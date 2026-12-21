@@ -769,7 +769,7 @@ max_result_bytes = 200
         serialized = json.dumps(snapshots[2])
         self.assertNotIn('BROKEN', serialized)
         self.assertIn('kept', serialized)
-        self.assertEqual(chat.tool_stop_reason, '')
+        self.assertEqual(chat.turn.tool_stop_reason, '')
         self.assert_completed_tool_calls(self.store.read('test/tools.jsonl'), 2)
         self.assertEqual(self.budget.totals()[2], 0)
 
@@ -793,7 +793,7 @@ max_result_bytes = 200
         self.assertEqual(chat.send('explain this'), 'A partial answer.')
         self.assertEqual(model.call_count, 2)
         self.assertEqual(model.call_args_list[1].kwargs['max_tokens'], self.cfg.max_output_tokens)
-        self.assertEqual(chat.tool_stop_reason, '')
+        self.assertEqual(chat.turn.tool_stop_reason, '')
         reservations = [row for row in self.store.read('costs.jsonl') if row.get('type') == 'reserve']
         output_only = (self.cfg.max_output_tokens * self.cfg.provider['output_cny_per_million']) / Decimal(1_000_000)
         full_window = (self.cfg.provider['max_input_tokens'] * self.cfg.provider['input_cny_per_million']
@@ -849,7 +849,7 @@ max_result_bytes = 200
                                   if row.get('role') == 'assistant'], [partial])
                 self.assertTrue(any(getattr(item, 'is_error', False) for item in output))
                 if label == 'provider':
-                    self.assertEqual(chat.tool_stop_reason, str(output[-1]))
+                    self.assertEqual(chat.turn.tool_stop_reason, str(output[-1]))
 
     def test_continuation_does_not_swallow_dispatch_ledger_failure(self):
         model = Mock(return_value=(self.message(content='A partial sentence'), 100, 50, 0, 'length'))
@@ -891,7 +891,7 @@ max_result_bytes = 200
 
         self.assertEqual(reply, 'A partial answer. Still incomplete.')
         self.assertEqual(model.call_count, 2)
-        self.assertEqual(chat.tool_stop_reason, '模型回复达到输出上限，结果不完整。')
+        self.assertEqual(chat.turn.tool_stop_reason, '模型回复达到输出上限，结果不完整。')
         self.assertEqual([str(item) for item in output if getattr(item, 'is_error', False)],
                          ['模型回复达到输出上限，结果不完整。'])
 
@@ -1138,7 +1138,7 @@ max_result_bytes = 200
         forwarded = model.call_args_list[1].args[0][-1]['content']
         self.assertIn('中文片段 English data', forwarded)
         self.assertIn('结果已截断', forwarded)
-        self.assertEqual(chat.last_tool_summaries[0]['result_state'], '已截断')
+        self.assertEqual(chat.turn.tool_summaries[0]['result_state'], '已截断')
         activity = self.store.read('test/tools.jsonl')[-1]
         self.assertEqual(activity['result_state'], '已截断')
         self.assertIn('中文片段 English data', activity['detail'])
@@ -1190,7 +1190,7 @@ max_result_bytes = 200
         reply = chat.send('查八个来源')
 
         self.assertEqual(reply, 'I checked eight sources.')
-        self.assertEqual(len(chat.sent_message_ids), 1)
+        self.assertEqual(len(chat.turn.sent_message_ids), 1)
         send_request = requests[8]
         read_results = [m['content'] for m in send_request
                         if m.get('role') == 'tool' and m.get('tool_call_id', '').startswith('read-')]
@@ -1198,7 +1198,7 @@ max_result_bytes = 200
         self.assertTrue(any('这条较早的工具结果已缩短' in result for result in read_results))
         self.assertTrue(read_results[-1].endswith('x' * 5990))
         self.assertTrue(any(item.get('result_state') == '已截断'
-                            for item in chat.last_tool_summaries[:7]))
+                            for item in chat.turn.tool_summaries[:7]))
         rows = self.store.read('test/tools.jsonl')
         latest_read = next(row for row in reversed(rows)
                            if row.get('tool') == 'read_text_file' and row.get('path') == 'source-0')
@@ -1236,7 +1236,7 @@ max_result_bytes = 200
         reply = chat.send('查来源')
 
         self.assertEqual(reply, 'Found one source.')
-        self.assertTrue(chat.reply_displayed)
+        self.assertTrue(chat.turn.reply_displayed)
         self.assertEqual(chat.investigation.read()['status'], 'interrupted')
         tools.invoke.assert_not_called()
 
@@ -1307,7 +1307,7 @@ max_result_bytes = 200
         reply = chat.send('Read the source.')
 
         self.assertEqual(reply, '')
-        self.assertTrue(chat.reply_displayed)
+        self.assertTrue(chat.turn.reply_displayed)
         self.assertEqual([str(item) for item in output if getattr(item, 'is_error', False)],
                          ['本轮上下文达到长度上限，已停止后续步骤。'])
         assistant_rows = [row for row in self.store.read('test/chat.jsonl')
@@ -1350,7 +1350,7 @@ max_result_bytes = 200
         reply = chat.send('查完后告诉我')
 
         self.assertEqual(reply, 'The result is ready.')
-        self.assertEqual(len(chat.sent_message_ids), 1)
+        self.assertEqual(len(chat.turn.sent_message_ids), 1)
         send = next(row for row in chat.investigation.read()['evidence']
                     if row['tool'] == 'send_message')
         self.assertEqual(send['state'], '成功')
@@ -1491,7 +1491,7 @@ class MultiMessageTests(unittest.TestCase):
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
         self.assertEqual(chat.send('hello'), 'go to sleep.')
-        self.assertTrue(chat.reply_displayed)
+        self.assertTrue(chat.turn.reply_displayed)
         self.assertNotIn('Peter: Found it. Go to sleep.', list(map(str, output)))
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl')],
                          ['hello', 'found it.', 'go to sleep.'])
@@ -1505,7 +1505,7 @@ class MultiMessageTests(unittest.TestCase):
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
         self.assertEqual(chat.send('what happened?'), 'it was me, not a bug.')
-        self.assertTrue(chat.reply_displayed)
+        self.assertTrue(chat.turn.reply_displayed)
         self.assertEqual(model.call_count, 2)
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl')],
                          ['what happened?', 'ok. honest answer.', 'it was me, not a bug.'])
@@ -1518,7 +1518,7 @@ class MultiMessageTests(unittest.TestCase):
                 (self.message(content='retrying in words'), 120, 20, 0)])
             chat = Chat(self.cfg, self.store, self.budget, model, output=lambda _: None)
             self.assertEqual(chat.send('hello'), 'retrying in words')
-            self.assertEqual(chat.sent_messages, [])
+            self.assertEqual(chat.turn.sent_messages, [])
             self.assertIn('send_message requires non-empty text', model.call_args.args[0][-1]['content'])
 
     def test_assistant_first_old_history_is_read_without_rewriting(self):

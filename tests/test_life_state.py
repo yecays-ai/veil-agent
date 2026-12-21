@@ -1,8 +1,10 @@
+from veil.chat.delivery import BackgroundContext
 """Ticket 352 fixture: fake clock, fictional chat log, fake model, no paid calls.
 
 Covers gaps of 10 minutes / 3 hours / 2 days, a long task that is active / paused / completed,
 and life records with today's event plus checked and unchecked to-dos. Asserts what is injected
 and that it sits in the per-turn tail, never in the cached prefix."""
+from veil.chat import delivery as chat_delivery
 from functools import partial
 from types import SimpleNamespace
 import json
@@ -367,7 +369,7 @@ class ChatPlacementTests(unittest.TestCase):
                 'decision': decision, 'reason': '', 'tools': [], 'lab_files_changed': [],
                 'result': '完成', 'result_reason': '', 'current_focus': '', 'next_step': ''})
         chat.history, chat.rounds = chat.recent()
-        chat.prepare_regeneration('a2')
+        chat_delivery.prepare_regeneration(chat, 'a2')
         self.clock[0] = '2026-11-13T09:00:00+08:00'
         chat.send('hello', persist_user=False, regeneration_parent_message_id='u2')
         prompt = json.dumps(self.sent[-1], ensure_ascii=False)
@@ -407,7 +409,7 @@ class ChatPlacementTests(unittest.TestCase):
         # During autonomy the ordinary output is muted; the notice must still reach Lan.
         chat = self.chat('2026-11-12T08:55:00+08:00')
         muted, kept = [], []
-        chat.output, chat.autonomy_message_output, chat.autonomy_mode = muted.append, kept.append, True
+        chat.output, chat.bg, chat.turn.autonomy = muted.append, BackgroundContext(on_message=kept.append), True
         hers = chat.life_records.write({'kind': 'event', 'title': '体检', 'date': '2026-11-22'}, 'Lan')
         chat.life_records.invoke({'action': 'update', 'id': hers['id'], 'time': '09:00'})
         self.assertEqual((len(muted), len(kept)), (0, 1))

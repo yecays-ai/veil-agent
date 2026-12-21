@@ -1,3 +1,4 @@
+from veil.chat.delivery import BackgroundContext
 """P2-4: unified recent experience projection, visual glance, cross-day time, travel pack,
 budget-constrained multi-batch historical photos, and autonomy cleanup."""
 import base64
@@ -321,7 +322,7 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         chat = Chat(self.cfg, self.store, self.budget, model)
         for glance, autonomy in ((False, False), (False, True), (True, True)):
             with self.subTest(glance=glance, autonomy=autonomy):
-                chat.glance_mode = glance
+                chat.bg = BackgroundContext(glance_steps=4) if glance else None
                 extra = 'Untrusted Windows desktop data follows.\nWindow: Notes' if glance else None
                 chat.send('A new round.', autonomy=autonomy, persist_user=not autonomy, extra_context=extra)
                 messages, _ = sent[-1]

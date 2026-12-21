@@ -42,10 +42,10 @@ def set_glance(hub, enabled, *, notify=True):
         after = hub.glance.set_enabled(enabled)
         if after != previous:
             state = 'on' if after else 'off'
-            recorder = getattr(hub.chat, 'record_capability_change', None)
-            if callable(recorder):
+            if hub.chat is not None:
+                from veil.chat import tool_schemas as chat_tools
                 try:
-                    recorder(f'Glance is now {state}.', failure_context='未切换「瞄一眼」状态')
+                    chat_tools.record_capability_change(hub.chat, f'Glance is now {state}.', failure_context='未切换「瞄一眼」状态')
                 except Exception:
                     hub.glance.set_enabled(previous)
                     raise
@@ -423,7 +423,7 @@ def post_maintenance_action(hub, path, body):
                 raise UserError('缺少操作标识或核实结果。')
             monitor = getattr(chat, 'runtime_monitor', None)
             item = verify_autonomous_action(chat.store, chat.cfg.id, *arguments, body.get('evidence'),
-                                            active_run=getattr(chat, 'autonomy_run_id', None),
+                                            active_run=chat.bg.run_id if getattr(chat, 'bg', None) else None,
                                             allow_foreground=not hub.busy)
             if item and monitor is not None:
                 monitor.verify_tool_receipt(f'receipt:{arguments[0]}:{arguments[1]}')
@@ -445,8 +445,8 @@ def stop_turn(hub):
     with hub.cond:
         if hub.chat is None:
             return False
-        cancel_delivery = getattr(hub.chat, 'cancel_autonomy_messages', None)
-        cancelled_delivery = cancel_delivery() if cancel_delivery else False
+        from veil.chat.delivery import cancel_autonomy_messages
+        cancelled_delivery = cancel_autonomy_messages(hub.chat)
         stopped_job = False
         active = hub.busy or hub.autonomy_busy
         if hub.autonomy_busy:

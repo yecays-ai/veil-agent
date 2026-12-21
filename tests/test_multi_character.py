@@ -1,4 +1,5 @@
 """Offline role acceptance, with old bytes kept as upgrade inputs."""
+from veil.chat import delivery as chat_delivery
 import json
 import shutil
 import tempfile
@@ -106,9 +107,9 @@ class MultiCharacterTests(unittest.TestCase):
         self.assertTrue(can_apply(card, 'character', 'accept'))
         self.assertFalse(can_apply(card, 'user', 'accept'))
         chat.history, chat.rounds = chat.recent()
-        self.assertIn('old-card', chat.virtual_card_context())
+        self.assertIn('old-card', chat_delivery.virtual_card_context(chat))
         self.assertEqual(path.read_bytes(), old_bytes)
-        row, _ = chat.create_virtual_card('character', 'gift', {'content': 'New gift'})
+        row, _ = chat_delivery.create_virtual_card(chat, 'character', 'gift', {'content': 'New gift'})
         self.assertEqual(row['virtual_card']['sender'], 'character')
         self.assertEqual(row['role'], 'assistant')  # chat protocol role stays unchanged
         self.assertTrue(path.read_bytes().startswith(old_bytes))

@@ -1,4 +1,5 @@
 
+from veil.chat import interactions as chat_interactions
 import json
 import re
 import tempfile
@@ -118,7 +119,7 @@ class LearnedContextChatTests(unittest.TestCase):
         for setting in (agreement, 'Lan is a designer.', 'Lan likes blue.', 'Anger needs repair', 'Lan is angry'):
             self.assertIn(setting, text)
 
-        chat.delete_messages(['source1'])
+        chat_interactions.delete_messages(chat, ['source1'])
         reopened = self.chat()
         self.assertEqual(reopened.profile.relationship_items()[0]['status'], 'uncertain')
         reopened.send('还记得吗？')

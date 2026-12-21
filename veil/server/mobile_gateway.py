@@ -17,7 +17,6 @@ from veil.server.http_routes import MEMORY_EDIT_BODY_LIMIT, http_response
 from veil.server.local_http import HTTPTransport, Listener, query_dict
 from starlette.requests import Request
 from starlette.responses import Response
-from starlette.routing import Route
 from veil.server.chat_translation import MAX_BUBBLE_CHARS
 from veil.server.mobile_assets import MobileAssets
 
@@ -113,21 +112,6 @@ class MobileGateway(MobileAssets, HTTPTransport):
     def _denial(self, supplied):
         if not hmac.compare_digest((supplied or '').encode(), self.server.phone_token.encode()):
             return http_response(403, {'error': 'token'})
-
-    @classmethod
-    def routes(cls, server):
-        dispatch = cls._dispatcher(server)
-        return [Route('/{path:path}', dispatch, methods=['GET', 'POST'])]
-
-    @classmethod
-    def asgi(cls, server):
-        dispatch = cls._dispatcher(server)
-
-        async def app(scope, receive, send):
-            response = await dispatch(Request(scope, receive))
-            await response(scope, receive, send)
-
-        return app
 
     @classmethod
     def _dispatcher(cls, server):

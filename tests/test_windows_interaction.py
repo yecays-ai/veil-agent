@@ -1,3 +1,5 @@
+from veil.chat.delivery import BackgroundContext
+from veil.chat import tool_schemas as chat_tools
 import contextlib
 import json
 import os
@@ -867,9 +869,9 @@ idle_seconds = 3
             self.assertIn('未记录控件文字', completed.get('detail', ''))
             self.assertNotIn(text, str(ledger))
 
-            chat.autonomy_should_yield = lambda: True
+            chat.bg = BackgroundContext(should_yield=lambda: True)
             before_actions = list(backend.actions)
-            paused = chat._execute_tool_call(call, 'autonomy-request', 'autonomy-call', True)
+            paused = chat_tools._execute_tool_call(chat, call, 'autonomy-request', 'autonomy-call', True)
             self.assertEqual(paused.state, '中断')
             self.assertEqual(backend.actions, before_actions)
 

@@ -1,4 +1,5 @@
 """Ticket 139: Peter's own wake rhythm, several alarms with notes, and a natural wake that varies."""
+from veil.chat import tool_schemas as chat_tools
 import json
 import tempfile
 import unittest
@@ -173,12 +174,12 @@ class WakeControlTests(unittest.TestCase):
         self.assertEqual(self.controller._read_alarms()[-1]['missed_reason'], 'night quiet hours')
 
     def test_rhythm_tool_is_offered_as_a_direct_action(self):
-        names = {schema['function']['name'] for schema in self.chat.tool_schemas()}
+        names = {schema['function']['name'] for schema in chat_tools.tool_schemas(self.chat)}
         self.assertIn('set_wake_rhythm', names)
         self.assertEqual(tool_policy('set_wake_rhythm'), 'allow')
         call = SimpleNamespace(function=SimpleNamespace(name='set_wake_rhythm', arguments=json.dumps({
             'mode': 'quieter', 'minutes': 60, 'reason': 'Resting.'})))
-        execution = self.chat._execute_tool_call(call, 'request', 'call', False)
+        execution = chat_tools._execute_tool_call(self.chat, call, 'request', 'call', False)
         self.assertEqual(execution.state, '成功')
         self.assertIn('Scheduled wakes you set still ring', execution.result)
 

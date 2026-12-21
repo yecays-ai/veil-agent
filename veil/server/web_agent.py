@@ -1,121 +1,87 @@
-"""Local browser front end for the same chat loop the terminal uses.
-
-The chat loop itself (run_chat) is unchanged and runs on the main thread; this
-file only supplies its input/output/approval functions and a small HTTP server
-bound to 127.0.0.1.
-"""
+"""Local browser front end for the same chat loop the terminal uses."""
 import argparse
 import bisect
+from collections import OrderedDict
+from decimal import Decimal
 import hashlib
 import logging
+from pathlib import Path
 import queue
 import secrets
 import sys
 import threading
 import time
-from collections import OrderedDict
-from decimal import Decimal
-from pathlib import Path
 
-from veil.chat.attachment_utils import MediaFiles, MEDIA_ID_PATTERN
-from veil.core.model_settings import SettingsError
-from veil.chat import chat_search, voice_output
-from veil.server.chat_timeline import ChatAction, project_timeline_quotes, queue_request_reply, restore_chat_timeline, bubble_fields
-from veil.core.agent_types import SavedBubble, identity_text, identity_names, AUTONOMY_WAKE, GLANCE_WAKE, UserError, now, external_chat_source
-from veil.core.budget import ActivityState
+from veil.autonomy.autonomy import AutonomyController, GlanceController
+from veil.chat import chat_search, tool_schemas as chat_tools, voice_output
+from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles
 from veil.chat.session import run_chat
+from veil.core.agent_types import (
+    AUTONOMY_WAKE, GLANCE_WAKE, SavedBubble, UserError, external_chat_source, identity_names, identity_text, now,
+)
+from veil.core.budget import ActivityState
+from veil.core.model_settings import SettingsError
 from veil.core.veil_agent import load_chat_profile, prepare_chat
 from veil.paths import PROJECT_ROOT as ROOT
-from veil.tools import user_notices
 from veil.server import settings_notices
-from veil.system.ledger_recovery import Store
-from veil.autonomy.autonomy import AutonomyController, GlanceController
-from veil.server.local_http import (
-    Listener, LocalRequestHandler, clear_endpoint, save_endpoint,
+from veil.server.chat_timeline import (
+    ChatAction, bubble_fields, project_timeline_quotes, queue_request_reply, restore_chat_timeline,
 )
 from veil.server.hub_screen_pop import ScreenPopMixin
+from veil.server.local_http import Listener, LocalRequestHandler, clear_endpoint, save_endpoint
+from veil.system.ledger_recovery import Store
+from veil.tools import user_notices
 
 MAX_ACTIVE_VOICE_TRANSCRIPTIONS = 4
 MAX_SUBMISSIONS = 1024
-MAX_LIVE_EVENTS = 5000   # live replay window for page reloads; older chat comes from the durable chat log
+MAX_LIVE_EVENTS = 5000
 EVENT_TRIM_SLACK = 500
 TYPING_GRACE_SECONDS = 2.0
 TYPING_MAX_WAIT_SECONDS = 90.0
 TYPING_TOTAL_MAX_WAIT_SECONDS = 240.0
-logger = logging.getLogger(__name__)
 APPROVAL_WAIT_SECONDS = 600
+logger = logging.getLogger(__name__)
 
 
 class ChatInput(str):
-    def __new__(cls, text, media, complete=None, message_id=None, user_events=None,
-                persisted=False, source=None):
+    def __new__(cls, text, media, complete=None, message_id=None, user_events=None, persisted=False, source=None):
         value = super().__new__(cls, text)
-        value.media = media
-        value.complete = complete or (lambda _committed: None)
-        value.message_id = message_id
-        value.user_events = user_events
-        value.persisted, value.source = persisted, source
+        value.media, value.complete = media, complete or (lambda _committed: None)
+        value.message_id, value.user_events, value.persisted, value.source = message_id, user_events, persisted, source
         return value
 
 
 class Hub(ScreenPopMixin):
     """Message list shared by the chat loop (main thread) and HTTP handlers."""
 
+    sticker_library = None
+
     def __init__(self, name, activity, media_root=None, data_root=None, config_root=None):
-        self.name = name
+        self.name, self.activity = name, activity
         self.data_root = Path(data_root) if data_root else ROOT / 'data'
-        self.started_at = time.time()          # the diagnostics page shows real uptime
-        self.life_path = self.data_root / 'life-records.json'
         self.config_root = Path(config_root) if config_root else ROOT
-        self.acceptance_limits = None
-        self.chat = None
-        self.activity = activity
-        self.memory_tools = None
-        self.events = []          # newest MAX_LIVE_EVENTS or so; ids keep counting, see push()
-        self.last_event_id = 0
-        self.submit_errors = {}
-        self.busy = True          # true until the loop is waiting for input
-        self.stopping = False
-        self.stopped = False
-        self.ready = False        # true once the chat loop first waits for input
-        self.cond = threading.Condition()
-        self.inbox = queue.Queue()
-        self.answers = queue.Queue()
-        self.pending = None       # event id of the approval being asked, else None
-        self.screen_pop_cond = threading.Condition()
-        self.screen_pop_shell_seen = 0.0
-        self.screen_pop_requests = OrderedDict()
-        self.voice_jobs = {}
-        self.voice_jobs_lock = threading.Lock()
+        self.life_path = self.data_root / 'life-records.json'
+        self.started_at, self.last_interaction, self.next_calendar_poll = time.time(), time.monotonic() - 1200, 0.0
+        self.chat = self.memory_tools = self.acceptance_limits = self.pending = self.autonomy = self.glance = None
+        self.last_client_seen = self.models_view = self.background_running = self.deferred_outputs = None
+        self.events, self.last_event_id, self.submit_errors = [], 0, {}
+        self.busy, self.stopping, self.stopped, self.ready = True, False, False, False
+        self.transcribing_voice = self.submission_pending = self.models_reload_pending = self.autonomy_busy = False
+        self.cond, self.screen_pop_cond = threading.Condition(), threading.Condition()
+        self.inbox, self.answers = queue.Queue(), queue.Queue()
+        self.screen_pop_shell_seen, self.screen_pop_requests = 0.0, OrderedDict()
+        self.voice_jobs, self.voice_jobs_lock = {}, threading.Lock()
         self.voice_job_slots = threading.BoundedSemaphore(MAX_ACTIVE_VOICE_TRANSCRIPTIONS)
-        self.transcribing_voice = False
-        self.submissions = OrderedDict()  # recent request ids -> normalized text digest
-        self.submission_pending = False  # admission reserved while media storage runs
-        self.composing_clients = {}
-        self.composing_client_seqs = {}
-        self.composing = False
-        self.composing_at = None
-        self.emitted_error_requests = OrderedDict()
-        self.autonomy = None
-        self.glance = None
-        self.last_client_seen = None
-        self.models_view = None       # what the 模型 settings card shows
-        self.models_reload_pending = False
-        self.background_running = None
-        self.capability_record = lambda: None
-        self.deferred_outputs = None  # Keep replies after the batch's media bubbles.
-        self.current_capabilities = lambda: 'Current capabilities are not available.'
-        self.runtime_status = lambda: {
-            'state': 'healthy', 'classification': 'healthy', 'message': '运行正常。'}
-        self.activity_transition = lambda enabled: self.activity.set(enabled)
-        self.autonomy_busy = False
-        self.last_interaction = time.monotonic() - 1200
-        self.next_calendar_poll = 0.0
+        self.submissions, self.emitted_error_requests = OrderedDict(), OrderedDict()
+        self.composing_clients, self.composing_client_seqs = {}, {}
         self.autonomy_interrupted = threading.Event()
+        self.capability_record = lambda: None
+        self.current_capabilities = lambda: 'Current capabilities are not available.'
+        self.runtime_status = lambda: {'state': 'healthy', 'classification': 'healthy', 'message': '运行正常。'}
+        self.activity_transition = lambda enabled: self.activity.set(enabled)
         self.media = MediaFiles(media_root)
         for row in self.media.index.values():
-            digest = row.get('submission_digest')
-            if digest:
+            if digest := row.get('submission_digest'):
                 self.submissions[row['request_id']] = bytes.fromhex(digest)
                 if len(self.submissions) > MAX_SUBMISSIONS:
                     self.submissions.popitem(last=False)
@@ -135,15 +101,12 @@ class Hub(ScreenPopMixin):
             settings_notices.approval_decided(self, item, ChatAction)
         return item
 
-    sticker_library = None  # ticket 222; set at startup
-
     def transcribe_voice(self, media_id):
         with self.media.lock:
             row = self.media.index.get(media_id)
             if not row or row.get('kind') != 'voice':
                 return None, '录音不存在或已损坏。'
-            path = self.media.root / row['filename']
-            mime, name = row['mime'], row['filename']
+            path, mime, name = self.media.root / row['filename'], row['mime'], row['filename']
         try:
             raw = path.read_bytes()
         except OSError:
@@ -155,101 +118,101 @@ class Hub(ScreenPopMixin):
         return transcript, error
 
     def start_voice_transcription(self, media_id):
-        """Start one background transcription and return its completion event."""
         with self.voice_jobs_lock:
-            current = self.voice_jobs.get(media_id)
-            if current:
+            if current := self.voice_jobs.get(media_id):
                 return current
             media = self.media.info(media_id)
             if media and media.get('transcript'):
-                finished = threading.Event()
-                finished.set()
-                return finished
+                done = threading.Event()
+                done.set()
+                return done
             if not self.voice_job_slots.acquire(blocking=False):
                 self.media.record_voice_result(media_id, '', '语音识别任务较多，录音已保留；可以稍后重试识别。')
                 return None
-            finished = threading.Event()
-            self.voice_jobs[media_id] = finished
+            done = self.voice_jobs[media_id] = threading.Event()
+
         def run():
             try:
                 self.transcribe_voice(media_id)
             finally:
-                finished.set()
+                done.set()
                 with self.voice_jobs_lock:
-                    if self.voice_jobs.get(media_id) is finished:
+                    if self.voice_jobs.get(media_id) is done:
                         self.voice_jobs.pop(media_id, None)
                 self.voice_job_slots.release()
-        threading.Thread(target=run, name='voice-transcription', daemon=True).start()
-        return finished
 
-    def retry_voice_transcription(self, media_id, timeout=50):
-        """Reuse an active job, or start one retry, and return its durable result."""
+        threading.Thread(target=run, name='voice-transcription', daemon=True).start()
+        return done
+
+    def retry_voice_transcription(self, media_id, timeout=50, *, interruptible=False):
         finished = self.start_voice_transcription(media_id)
         if not finished:
             media = self.media.info(media_id)
             return None, (media or {}).get('transcription_error') or '语音识别任务较多，请稍后重试。'
-        if not finished.wait(timeout):
-            return None, '语音识别仍在进行；录音已保留，请稍后再看。'
+        deadline = time.monotonic() + timeout
+        while True:
+            if interruptible and (self.stopping or self.stopped):
+                raise EOFError
+            if interruptible and self.chat is not None and self.chat.user_stop.is_set():
+                return None, None
+            remaining = max(0, deadline - time.monotonic())
+            done = finished.wait(min(remaining, 0.2) if interruptible else remaining)
+            if interruptible and (self.stopping or self.stopped):
+                raise EOFError
+            if interruptible and self.chat is not None and self.chat.user_stop.is_set():
+                return None, None
+            if done:
+                break
+            if not interruptible or time.monotonic() >= deadline:
+                return None, '语音识别仍在进行；录音已保留，请稍后再看。'
         media = self.media.info(media_id)
         if not media:
             return None, '录音不存在或已损坏。'
         transcript = (media.get('transcript') or '').strip()
         return transcript or None, (None if transcript else media.get('transcription_error') or '没有识别出文字，录音已保留；可以重试识别。')
 
-    def _chat_input(self, queued):
+    def _chat_input(self, queued, *, preview=False):
         if not isinstance(queued, ChatInput):
             queued = ChatInput(str(queued), None)
         media, complete = queued.media, queued.complete
         if isinstance(media, dict) and media.get('kind') == 'voice':
             transcript = (media.get('transcript') or '').strip()
+            error = None
             if not transcript:
-                with self.voice_jobs_lock:
-                    finished = self.voice_jobs.get(media.get('id'))
-                if not finished:
-                    finished = self.start_voice_transcription(media.get('id'))
-                if finished:
-                    with self.cond:
-                        self.transcribing_voice = True
-                    deadline = time.monotonic() + 55
-                    while not finished.wait(min(0.2, max(0, deadline - time.monotonic()))):
-                        if self.stopping or self.stopped:
-                            with self.cond:
-                                self.transcribing_voice = False
-                            if callable(complete):
-                                complete(False)
-                            raise EOFError
-                        if time.monotonic() >= deadline:
-                            with self.cond:
-                                self.transcribing_voice = False
-                            media = self.media.info(media.get('id')) or media
-                            media['transcription_error'] = '语音识别耗时较长，录音已保留；可以重试识别。'
-                            self.push('voice_status', '', media=media)
-                            if callable(complete):
-                                complete(False)
-                            with self.cond:
-                                self.busy = False
-                            return None
+                self.transcribing_voice = True
+                try:
+                    transcript, error = self.retry_voice_transcription(media['id'], interruptible=True)
+                except EOFError:
+                    if not preview:
+                        complete(False)
+                    raise
+                finally:
                     with self.cond:
                         self.transcribing_voice = False
                         self.cond.notify_all()
-                media = self.media.info(media.get('id')) or media
-                transcript = (media.get('transcript') or '').strip()
+            with self.media.lock:
+                media = dict(self.media.index.get(media['id']) or media)
             if not transcript:
-                if callable(complete):
+                if preview:
+                    return None
+                if complete:
                     complete(False)
                 with self.media.lock:
-                    row = self.media.index.get(media.get('id'))
-                    if row:
+                    if row := self.media.index.get(media.get('id')):
                         row.pop('delivery_error', None)
                         media = dict(row)
+                # The waiter only reports a timeout; the worker owns the durable result.
+                if error and not media.get('transcript') and not media.get('transcription_error'):
+                    media['transcription_error'] = error
                 self.push('voice_status', '', media=media)
                 with self.cond:
                     self.busy = False
                 return None
             queued = ChatInput('[voice message] ' + transcript, media, complete, queued.message_id,
                                persisted=queued.persisted, source=queued.source)
-            self.push('voice_status', '', media=media)
-        if media:
+            if not preview:
+                self.push('voice_status', '', media=media)
+        if media and not preview:
             with self.cond:
                 if self.deferred_outputs is None:
                     self.deferred_outputs = []
@@ -260,11 +223,7 @@ class Hub(ScreenPopMixin):
         return isinstance(item, str) and item.lstrip().startswith('/')
 
     def _wait_for_complete_expression(self, *, interruptible=False):
-        # Peter starts only once Lan has finished one expression. Typing follows her
-        # keystrokes; a sticker panel, a recording, or attaching and uploading a photo holds him too.
-        # No composing signal means he starts right away, and the ceiling only guards a stuck signal.
-        started = time.monotonic()
-        arrived = started
+        started = arrived = time.monotonic()
         queued = None
         with self.cond:
             while not (self.stopping or self.stopped):
@@ -277,35 +236,35 @@ class Hub(ScreenPopMixin):
                     head = self.inbox.queue[0] if self.inbox.queue else None
                 if isinstance(head, ChatAction) or (head is not None and self._is_command(head)):
                     return
-                composing = self._prune_composing(current)
-                if (current - arrived >= TYPING_GRACE_SECONDS
-                        and not composing and not self.transcribing_voice):
+                if current - arrived >= TYPING_GRACE_SECONDS and not self._prune_composing(current) and not self.transcribing_voice:
                     return
                 if current - started >= TYPING_TOTAL_MAX_WAIT_SECONDS:
                     self.composing_clients.clear()
-                    self.composing = False
-                    self.composing_at = None
                     return
                 self.cond.wait(0.1)
 
-    def _chat_batch(self, first, *, provisional=False):
+    def _chat_batch(self, first):
         if isinstance(first, ChatAction):
             return first
         rows = [first]
         while not self._is_command(first):
             with self.inbox.mutex:
-                if (not self.inbox.queue or isinstance(self.inbox.queue[0], ChatAction)
-                        or self._is_command(self.inbox.queue[0])):
+                if not self.inbox.queue or isinstance(self.inbox.queue[0], ChatAction) or self._is_command(self.inbox.queue[0]):
                     break
                 item = self.inbox.queue.popleft()
                 self.inbox.not_full.notify()
             rows.append(item)
+        return self._assemble_chat_batch(rows)
+
+    def _assemble_chat_batch(self, rows, *, consume=None):
         allowed = []
         for row in rows:
             source = getattr(row, 'source', None)
             if external_chat_source(source):
                 channel = self.chat.mcp_services.channel(source)
                 if not channel or not channel.active():
+                    if consume is not None:
+                        return None
                     self.chat.cancel_incoming([row.message_id], reason=f'{source}_disabled')
                     self.push('error', f'{source.upper()} 已关闭，这条排队消息未处理。', request_id=row.message_id)
                     continue
@@ -314,107 +273,85 @@ class Hub(ScreenPopMixin):
                     self.push('error', f'{source.upper()} 原绑定已变更，这条排队命令未执行。', request_id=row.message_id)
                     continue
             allowed.append(row)
-        rows = allowed
-        converted = [self._chat_input(row) for row in rows]
-        converted = [row for row in converted if row is not None]
+        converted = []
+        for row in allowed:
+            if (item := self._chat_input(row, preview=consume is not None)) is not None:
+                converted.append(item)
+            elif consume is not None:
+                return None
         if not converted:
             return None
-        events = [{'content': str(row), 'message_id': row.message_id, 'media': row.media,
-                   'persisted': row.persisted, 'source': row.source} for row in converted]
+        events = [{'content': str(r), 'message_id': r.message_id, 'media': r.media, 'persisted': r.persisted, 'source': r.source} for r in converted]
+
         def complete(committed):
+            if consume is not None and committed:
+                consume()
             try:
                 for row in converted:
                     row.complete(committed)
             finally:
                 self._flush_outputs()
 
-        last = converted[-1]
-        single = len(converted) == 1
-        result = ChatInput('\n'.join(map(str, converted)), last.media if single else None, complete,
-                           last.message_id, events, persisted=single and last.persisted, source=last.source if single else None)
-        if provisional:
-            def restore():
-                with self.inbox.not_empty:
-                    self.inbox.queue.extendleft(reversed(rows))
-                    self.inbox.not_empty.notify()
-                self._flush_outputs()
-            result.restore = restore
-        return result
+        last, single = converted[-1], len(converted) == 1
+        return ChatInput('\n'.join(map(str, converted)), last.media if single else None, complete,
+                         last.message_id, events, persisted=single and last.persisted, source=last.source if single else None)
 
     def mark_voice_unsent(self, media, error=identity_text('语音没有交给 {character_name}；录音已保留，可以重试识别。', None)):
         if not isinstance(media, dict) or media.get('kind') != 'voice':
             return
         with self.media.lock:
-            row = self.media.index.get(media.get('id'))
-            if not row:
-                return
-            row['request_id'] = 'voice-' + row['id']
-            row.pop('submission_digest', None)
-            row.pop('delivery_pending', None)
-            row['delivery_error'] = error
-            self.submissions.pop(media.get('request_id'), None)
-            self.media.rewrite_index()
+            if row := self.media.index.get(media.get('id')):
+                row['request_id'] = 'voice-' + row['id']
+                for k in ('submission_digest', 'delivery_pending'):
+                    row.pop(k, None)
+                row['delivery_error'] = error
+                self.submissions.pop(media.get('request_id'), None)
+                self.media.rewrite_index()
 
-    def push(self, kind, text, **metadata):
+    def push(self, kind, text, **extra):
         with self.cond:
             self.last_event_id += 1
-            event_id = self.last_event_id
-            self.events.append({'id': event_id, 'kind': kind, 'text': text,
-                                'time': now(), **metadata})
+            eid = self.last_event_id
+            self.events.append({'id': eid, 'kind': kind, 'text': text, 'time': now(), **extra})
             if len(self.events) > MAX_LIVE_EVENTS + EVENT_TRIM_SLACK:
-                # Old chat stays in the durable chat log; only the live replay window is bounded.
                 cut = len(self.events) - MAX_LIVE_EVENTS
-                # A card still waiting for an answer must survive a reload, so it is never trimmed.
-                waiting = [event for event in self.events[:cut]
-                           if event['kind'] == 'approval' and event['id'] == self.pending]
-                self.events[:cut] = waiting
-            return event_id
+                self.events[:cut] = [e for e in self.events[:cut] if e['kind'] == 'approval' and e['id'] == self.pending]
+            return eid
 
     def _publish_output(self, text):
         if isinstance(text, SavedBubble):
             row = text.row
-            source = row.get('source')
             settings_notices.publish_assistant(
                 self, row['content'], is_error=False,
-                **({'source': source} if external_chat_source(source) else {}),
+                **({'source': row['source']} if external_chat_source(row.get('source')) else {}),
                 **({'time': row['time']} if row.get('time') else {}),
-                **({'has_heart': True} if row.get('has_heart') else {}),
-                **bubble_fields(self, row))
+                **({'has_heart': True} if row.get('has_heart') else {}), **bubble_fields(self, row))
             return
-        message_id = getattr(text, 'message_id', None)
-        request_id = getattr(text, 'request_id', None)
-        is_error = getattr(text, 'is_error', False)
-        trace = getattr(text, 'trace', None)
+        mid, rid, trace = getattr(text, 'message_id', None), getattr(text, 'request_id', None), getattr(text, 'trace', None)
+        receipt, is_error, reset = getattr(text, 'receipt', None), getattr(text, 'is_error', False), getattr(text, 'reset', False)
         elapsed = getattr(text, 'elapsed', None)
-        life_id = getattr(text, 'life_id', None)   # a notice about a calendar record
-        calendar_undo_id = getattr(text, 'calendar_undo_id', None)
-        calendar_can_remind = getattr(text, 'calendar_can_remind', False)
-        receipt = getattr(text, 'receipt', None)
-        reset = getattr(text, 'reset', False)
-        text = str(text)
-        if receipt in ('message_processing', 'message_read') and isinstance(message_id, str):
-            self.push(receipt, '', message_id=message_id)
+        life_id, undo_id, can_remind = getattr(text, 'life_id', None), getattr(text, 'calendar_undo_id', None), getattr(text, 'calendar_can_remind', False)
+        body = str(text)
+        if receipt in ('message_processing', 'message_read') and isinstance(mid, str):
+            self.push(receipt, '', message_id=mid)
         elif trace in ('thought', 'tool'):
-            # tool lines and the model's reasoning are folded under the reply they belong to.
-            self.push('trace', text, trace=trace,
-                      **({'request_id': request_id} if isinstance(request_id, str) else {}),
+            self.push('trace', body, trace=trace, **({'request_id': rid} if isinstance(rid, str) else {}),
                       **({'elapsed': elapsed} if isinstance(elapsed, (int, float)) else {}))
         elif reset:
-            self.push('reset', text)
+            self.push('reset', body)
         elif is_error:
             with self.cond:
-                if request_id and request_id in self.emitted_error_requests:
+                if rid and rid in self.emitted_error_requests:
                     return
-                if request_id:
-                    self.emitted_error_requests[request_id] = None
+                if rid:
+                    self.emitted_error_requests[rid] = None
                     if len(self.emitted_error_requests) > MAX_LIVE_EVENTS:
                         self.emitted_error_requests.popitem(last=False)
-            self.push('error', text,
-                      **({'request_id': request_id} if request_id else {}))
-        elif not (text.startswith('接上了 ') and '输入 /cost 查花费' in text):
-            self.push('notice', text, **({'life_id': life_id} if isinstance(life_id, str) else {}),
-                      **({'calendar_undo_id': calendar_undo_id} if isinstance(calendar_undo_id, str) else {}),
-                      **({'calendar_can_remind': True} if calendar_can_remind is True else {}))
+            self.push('error', body, **({'request_id': rid} if rid else {}))
+        elif not (body.startswith('接上了 ') and '输入 /cost 查花费' in body):
+            self.push('notice', body, **({'life_id': life_id} if isinstance(life_id, str) else {}),
+                      **({'calendar_undo_id': undo_id} if isinstance(undo_id, str) else {}),
+                      **({'calendar_can_remind': True} if can_remind is True else {}))
 
     def output(self, text):
         with self.cond:
@@ -434,22 +371,22 @@ class Hub(ScreenPopMixin):
             media = self.media.finish_voice(media)
         with self.cond:
             if committed and media:
-                self.push('user', text, media=media, request_id=request_id, message_id=request_id, source=source, **({'time':received} if received else {}))
+                self.push('user', text, media=media, request_id=request_id, message_id=request_id, source=source, **({'time': received} if received else {}))
 
     def _flush_outputs(self):
         with self.cond:
             buffered, self.deferred_outputs = self.deferred_outputs or (), None
-        for output in buffered:
-            self._publish_output(output)
+        for item in buffered:
+            self._publish_output(item)
 
     def input_fn(self, _prompt=''):
         return self._input_fn()
 
     def _flush_autonomy_messages(self):
-        flush = getattr(self.chat, 'flush_autonomy_messages', None)
         with self.cond:
-            if flush and not (self.stopping or self.stopped or self.is_user_composing()):
-                flush()
+            if self.chat is not None and not (self.stopping or self.stopped or self.is_user_composing()):
+                from veil.chat.delivery import flush_autonomy_messages
+                flush_autonomy_messages(self.chat)
 
     def _take_chat_input(self, text):
         composing = not (isinstance(text, ChatAction) or self._is_command(text))
@@ -458,6 +395,10 @@ class Hub(ScreenPopMixin):
         if composing:
             self._wait_for_complete_expression()
         with self.cond:
+            if self.stopping or self.stopped:
+                raise EOFError
+            if self.chat is not None:
+                self.chat.user_stop.clear()
             self.busy = True
         item = self._chat_batch(text)
         if composing and item is not None:
@@ -470,8 +411,7 @@ class Hub(ScreenPopMixin):
 
     def _input_fn(self):
         with self.cond:
-            self.busy = False
-            self.ready = True
+            self.busy, self.ready = False, True
         text = None
         while True:
             if text is None:
@@ -491,13 +431,11 @@ class Hub(ScreenPopMixin):
                 self.next_calendar_poll = time.monotonic() + 5
                 calendar = user_notices.claim_calendar_work(self.chat, time.monotonic() - self.last_interaction >= 1200)
                 with self.cond:
-                    scheduled = calendar or user_notices.claim_due_scheduled_work(self.chat)
-                    if scheduled is not None:
+                    if (scheduled := calendar or user_notices.claim_due_scheduled_work(self.chat)) is not None:
                         self.busy = True
                         return ChatAction(*scheduled)
             with self.cond:
-                if (self.chat is not None and self.inbox.empty() and not self.submission_pending
-                        and not self.is_user_composing()):
+                if self.chat is not None and self.inbox.empty() and not self.submission_pending and not self.is_user_composing():
                     notices = getattr(self.chat, 'user_notices', None)
                     try:
                         notice, ids = notices.claim_wake() if notices is not None else ('', ())
@@ -506,74 +444,60 @@ class Hub(ScreenPopMixin):
                     if ids:
                         self.busy = True
                         return ChatAction('system_notice', (notice, ids))
-            if self.glance is not None and not self.is_user_composing() and self.glance.due():
+            for ctrl, wake, need_act in ((self.glance, GLANCE_WAKE, False), (self.autonomy, AUTONOMY_WAKE, True)):
+                if ctrl is None:
+                    continue
+                composing = self.is_user_composing()
+                if (not need_act and composing) or not (ctrl.due(allow_periodic=not composing) if need_act else ctrl.due()):
+                    continue
                 with self.cond:
-                    if (not self.stopping and not self.stopped and self.inbox.empty()
-                            and not self.submission_pending and not self.is_user_composing()
-                            and self.glance.claim_due()):
-                        self.autonomy_busy = True
-                        self.busy = True
+                    composing = self.is_user_composing()
+                    if (not self.stopping and not self.stopped and self.inbox.empty() and not self.submission_pending
+                            and (self.activity.enabled() if need_act else not composing)
+                            and (ctrl.claim_due(allow_periodic=not composing) if need_act else ctrl.claim_due())):
+                        self.autonomy_busy = self.busy = True
                         self.autonomy_interrupted.clear()
-                        return GLANCE_WAKE
-            if self.autonomy is not None and self.autonomy.due(allow_periodic=not self.is_user_composing()):
-                with self.cond:
-                    if (not self.stopping and not self.stopped and self.activity.enabled()
-                            and self.inbox.empty() and not self.submission_pending
-                            and self.autonomy.claim_due(allow_periodic=not self.is_user_composing())):
-                        self.autonomy_busy = True
-                        self.busy = True
-                        self.autonomy_interrupted.clear()
-                        return AUTONOMY_WAKE
+                        return wake
             try:
                 text = self.inbox.get(timeout=0.5)
             except queue.Empty:
                 pass
 
     def request_stop(self):
-        """Reject new work and ask the chat loop to finish its current step."""
         with self.cond:
             if self.stopped:
                 return 'stopped'
             if self.stopping:
                 return 'stopping'
-            self.stopping = True
-            self.pending = None
+            self.stopping, self.pending = True, None
             self.autonomy_interrupted.set()
             if self.chat is not None and self.busy and not self.autonomy_busy:
-                # Exit also abandons a model request Peter is still waiting on.
                 self.chat.user_stop.set()
             self.cond.notify_all()
             return 'accepted'
 
     def stop(self):
-        """Publish completed service shutdown after chat resources have closed."""
         with self.cond:
-            self.stopping = True
-            self.stopped = True
+            self.stopping = self.stopped = True
             self.pending = None
             self.autonomy_interrupted.set()
             self.cond.notify_all()
 
-    def set_activity(self, enabled):
-        return settings_notices.set_activity(self, enabled)
-
-    def set_glance(self, enabled):
-        return settings_notices.set_glance(self, enabled)
-
-    def set_quiet_hours(self, enabled):
-        return settings_notices.set_quiet_hours(self, enabled)
+    set_activity = settings_notices.set_activity
+    set_glance = settings_notices.set_glance
+    set_quiet_hours = settings_notices.set_quiet_hours
+    stop_turn = settings_notices.stop_turn
+    request_reply = queue_request_reply
 
     def _sync_chat_model(self):
         models = getattr(getattr(self.chat, 'cfg', None), 'models', None)
         if models is None or models.revision == self.chat.cfg.model_revision:
             return
         with models.env_lock, models.lock:
-            after = models.startup_choice('peter')
-            if after is not None:
+            if (after := models.startup_choice('peter')) is not None:
                 self.chat.sync_chat_model(after)
 
     def refresh_models(self, reload=False):
-        """rebuild the 模型 card's data; called at start and after every change."""
         models = getattr(getattr(self.chat, 'cfg', None), 'models', None)
         if models is None:
             self.models_view = None
@@ -585,45 +509,39 @@ class Hub(ScreenPopMixin):
             budget.bind_model_settings(models, acceptance_limits=self.acceptance_limits)
         self._sync_chat_model()
         view = models.public()
-        background = models.startup_choice('background')
-        self.background_running = background[0] if background else None
-        self.chat.cfg.background_provider = background[2] if background else None
-        view['background_running'] = self.background_running
-        view['background_restart'] = False
+        bg = models.startup_choice('background')
+        self.background_running = bg[0] if bg else None
+        self.chat.cfg.background_provider = bg[2] if bg else None
+        view.update(background_running=self.background_running, background_restart=False)
         self.models_view = view
         return view
 
-    def save_models(self, payload):
+    def _change_models(self, action):
         models = self.chat.cfg.models
         try:
             with models.env_lock, models.lock:
-                output_change, builtin_change = models.runtime_save_changes(payload)
-                if (self.busy or self.autonomy_busy) and (output_change or builtin_change):
-                    raise SettingsError('正在运行模型请求，请结束后再修改输出上限。')
-                models.save(models.fallback_change(payload) if 'fallback' in payload else payload)
+                action(models)
         except SettingsError as exc:
             if '另一个进程' in str(exc):
                 self.refresh_models(reload=True)
             raise
         return self.refresh_models()
+
+    def save_models(self, payload):
+        def apply(models):
+            out_ch, bi_ch = models.runtime_save_changes(payload)
+            if (self.busy or self.autonomy_busy) and (out_ch or bi_ch):
+                raise SettingsError('正在运行模型请求，请结束后再修改输出上限。')
+            models.save(models.fallback_change(payload) if 'fallback' in payload else payload)
+        return self._change_models(apply)
 
     def use_model(self, role, model_id):
-        models = self.chat.cfg.models
-        try:
-            with models.env_lock, models.lock:
-                models.use(role, model_id)
-        except SettingsError as exc:
-            if '另一个进程' in str(exc):
-                self.refresh_models(reload=True)
-            raise
-        return self.refresh_models()
+        return self._change_models(lambda models: models.use(role, model_id))
 
     def _enqueue(self, text, media, request_id, persisted, source, received, digest, mid=None):
-        def complete(committed):
-            self.finish_media_submission(committed, text, media, request_id, source, received)
+        complete = lambda committed: self.finish_media_submission(committed, text, media, request_id, source, received)
         if not media:
-            self.push('user', text, request_id=request_id, message_id=mid or request_id,
-                      source=source, **({'time': received} if received else {}))
+            self.push('user', text, request_id=request_id, message_id=mid or request_id, source=source, **({'time': received} if received else {}))
         self.emitted_error_requests.pop(request_id, None)
         self.submissions[request_id] = digest
         if len(self.submissions) > MAX_SUBMISSIONS:
@@ -631,26 +549,20 @@ class Hub(ScreenPopMixin):
         self.inbox.put(ChatInput(text, media, complete, request_id, persisted=persisted, source=source))
 
     def submit(self, text, request_id, media_id=None, *, allow_while_busy=True, source=None, received=None):
-        ids = media_id if isinstance(media_id, list) else [media_id] if media_id is not None else []
-        if any(not isinstance(mid, str) or not MEDIA_ID_PATTERN.fullmatch(mid) for mid in ids):
+        media_ids = media_id if isinstance(media_id, list) else ([media_id] if media_id is not None else [])
+        if any(not isinstance(m, str) or not MEDIA_ID_PATTERN.fullmatch(m) for m in media_ids):
             return 'media'
-        digest_input = text.encode('utf-8') + b'\0' + ','.join(ids).encode()
-        text_digest = hashlib.sha256(digest_input).digest()
+        text_digest = hashlib.sha256(text.encode('utf-8') + b'\0' + ','.join(media_ids).encode()).digest()
         if media_id is not None and text.lstrip().startswith('/'):
             return 'media_command'
-        # Check busy and register the accepted request atomically for all handlers.
         with self.cond:
             if request_id in self.submissions:
                 return 'duplicate' if self.submissions[request_id] == text_digest else 'conflict'
             if self.stopping or self.stopped:
                 return 'stopped'
-            if self.submission_pending:
-                return 'busy'
-            if not allow_while_busy and (self.busy or self.autonomy_busy or not self.inbox.empty()):
+            if self.submission_pending or (not allow_while_busy and (self.busy or self.autonomy_busy or not self.inbox.empty())):
                 return 'busy'
             self.submission_pending = True
-        # Disk writes must not hold the event/approval condition. The reservation
-        # excludes concurrent submissions and new autonomy work until publication.
         try:
             try:
                 media = self.media.commit_uploads(media_id, request_id, text_digest)
@@ -663,13 +575,11 @@ class Hub(ScreenPopMixin):
             persisted = False
             if self.chat is not None and (external_chat_source(source) or not text.lstrip().startswith('/')):
                 try:
-                    self.chat.persist_incoming(text, request_id, media, source, **({'received':received} if received else {}))
+                    self.chat.persist_incoming(text, request_id, media, source, **({'received': received} if received else {}))
                     persisted = True
                 except (OSError, ValueError, UserError) as exc:
-                    # The real reason (for example a damaged ledger) must reach Lan; it is not a media fault.
                     with self.cond:
-                        self.submit_errors[request_id] = (
-                            str(exc) if isinstance(exc, UserError) else '消息没能写入本机记录。')
+                        self.submit_errors[request_id] = str(exc) if isinstance(exc, UserError) else '消息没能写入本机记录。'
                         while len(self.submit_errors) > 50:
                             self.submit_errors.pop(next(iter(self.submit_errors)))
                     self.mark_voice_unsent(media)
@@ -684,7 +594,6 @@ class Hub(ScreenPopMixin):
                     else:
                         self.busy = True
             if stopped:
-                # A durable external submission is recovered by the next service process.
                 if persisted and self.chat is not None and not external_chat_source(source):
                     try:
                         self.chat.fail_incoming([request_id], reason='stopped')
@@ -698,19 +607,33 @@ class Hub(ScreenPopMixin):
                 self.cond.notify_all()
 
     def _remove_unreferenced_media(self, media):
-        def ids(items):
-            return {item['id'] for item in items if isinstance(item, dict) and isinstance(item.get('id'), str)}
-
-        def album(item):
-            return [item, *(item.get('album') or [])] if isinstance(item, dict) else []
-
+        ids = lambda items: {i['id'] for i in items if isinstance(i, dict) and isinstance(i.get('id'), str)}
+        album = lambda item: [item, *(item.get('album') or [])] if isinstance(item, dict) else []
         candidates = ids(media if isinstance(media, list) else album(media))
         if not candidates:
             return
         for row in self.chat.store.read(self.chat.path):
             candidates.difference_update(ids([*album(row.get('media')), *(row.get('attachments') or [])]))
-        for media_id in candidates:
-            self.media.discard(media_id)
+        for mid in candidates:
+            self.media.discard(mid)
+
+    def _cleanup_row_media(self, row):
+        try:
+            self._remove_unreferenced_media([row.get('media'), *(row.get('attachments') or [])])
+        except (OSError, UserError):
+            pass
+
+    def publish_virtual_card(self, message_id, card, content=''):
+        self.push('message_updated', content or '', message_id=message_id, virtual_card=card)
+
+    def publish_recalled(self, row):
+        self.push('message_recalled', '[Message recalled]', message_id=row['message_id'])
+        self._cleanup_row_media(row)
+
+    def publish_removed(self, rows):
+        for row in rows:
+            self.push('message_removed', '', message_id=row['message_id'])
+            self._cleanup_row_media(row)
 
     def approval(self, prompt):
         with self.cond:
@@ -746,57 +669,38 @@ class Hub(ScreenPopMixin):
             self.answers.put(answer)
             return True
 
-    def stop_turn(self):
-        return settings_notices.stop_turn(self)
-
     def _prune_composing(self, current=None):
-        if current is None:
-            current = time.monotonic()
-        expired = [cid for cid, ts in self.composing_clients.items()
-                   if ts is None or current - ts >= TYPING_MAX_WAIT_SECONDS]
-        for cid in expired:
+        current = time.monotonic() if current is None else current
+        for cid in [k for k, seen_at in self.composing_clients.items() if current - seen_at >= TYPING_MAX_WAIT_SECONDS]:
             del self.composing_clients[cid]
-        if self.composing_clients:
-            self.composing = True
-            self.composing_at = max(self.composing_clients.values())
-        else:
-            self.composing = False
-            self.composing_at = None
-        return self.composing
+        return bool(self.composing_clients)
 
     def set_composing(self, composing, client_id=None, seq=None):
-        """P2-1: sticker panel, recording, photo picker and upload count as composing."""
+        """Best-effort presence flag: typing, recording, stickers or media picking holds replies."""
         with self.cond:
             if self.stopping or self.stopped:
                 return False
             key = str(client_id or 'default')
-            if isinstance(seq, int) and not isinstance(seq, bool):
-                last_seq = self.composing_client_seqs.get(key)
-                if last_seq is not None and seq <= last_seq:
+            if seq is not None:
+                previous = self.composing_client_seqs.get(key)
+                if previous is not None and seq <= previous:
                     return True
                 self.composing_client_seqs[key] = seq
-            now = time.monotonic()
+            now_t = time.monotonic()
             if composing:
-                self.composing_clients[key] = now
+                self.composing_clients[key] = now_t
             else:
                 self.composing_clients.pop(key, None)
-            self._prune_composing(now)
+            self._prune_composing(now_t)
             self.cond.notify_all()
             return True
 
     def is_user_composing(self, *, include_queued=True):
-        """Return True while Lan is typing, recording, transcribing, or composing media/stickers."""
         with self.cond:
-            current = time.monotonic()
-            composing = self._prune_composing(current)
-            return bool(composing or  self.transcribing_voice
+            return bool(self._prune_composing() or self.transcribing_voice
                         or self.submission_pending or (include_queued and not self.inbox.empty()))
 
-    def request_reply(self):
-        return queue_request_reply(self)
-
     def steer_pending(self):
-        # a cheap look, without taking anything, at whether Lan's words are waiting.
         with self.inbox.mutex:
             first = self.inbox.queue[0] if self.inbox.queue else None
         return not self._is_command(first) and self.is_user_composing()
@@ -806,65 +710,77 @@ class Hub(ScreenPopMixin):
             first = self.inbox.queue[0] if self.inbox.queue else None
         if isinstance(first, ChatAction) or self._is_command(first):
             return None
-        if not wait and self.is_user_composing(include_queued=False):
-            return None
-        if wait and self.is_user_composing():
+        if not wait:
+            return self._preview_steer()
+        if self.is_user_composing():
             self._wait_for_complete_expression(interruptible=True)
             if self.chat is not None and self.chat.user_stop.is_set():
                 return None
         with self.inbox.mutex:
-            if not self.inbox.queue:
-                return None
-            if isinstance(self.inbox.queue[0], ChatAction) or self._is_command(self.inbox.queue[0]):
+            if not self.inbox.queue or isinstance(self.inbox.queue[0], ChatAction) or self._is_command(self.inbox.queue[0]):
                 return None
             first = self.inbox.queue.popleft()
             self.inbox.not_full.notify()
-        return self._chat_batch(first, provisional=not wait)
+        return self._chat_batch(first)
+
+    def _preview_steer(self):
+        """Keep the head queued until the model accepts it and chat stores it."""
+        if self.is_user_composing(include_queued=False):
+            return None
+        with self.inbox.mutex:
+            queued = tuple(self.inbox.queue)
+        rows = []
+        for item in queued:
+            if not isinstance(item, ChatInput) or self._is_command(item):
+                break
+            rows.append(item)
+        if not rows:
+            return None
+
+        def consume():
+            with self.inbox.not_full:
+                for _ in rows:
+                    self.inbox.queue.popleft()
+                self.inbox.not_full.notify_all()
+
+        return self._assemble_chat_batch(rows, consume=consume)
 
     def events_after(self, after):
-        """Events with id greater than `after`; a cursor older than the kept window gets the whole window."""
         with self.cond:
-            return self.events[bisect.bisect_right(self.events, after, key=lambda event: event['id']):]
+            return self.events[bisect.bisect_right(self.events, after, key=lambda e: e['id']):]
 
     def snapshot(self, after, *, compact=False, context='full'):
         notices = getattr(self.chat, 'user_notices', None)
-        jobs = getattr(notices, 'host_jobs', None)
-        agents = getattr(notices, 'subagents', None)
-        jobs_count = jobs.active_count() if jobs else 0
-        agents_count = agents.active_count() if agents else 0
+        jobs, agents = getattr(notices, 'host_jobs', None), getattr(notices, 'subagents', None)
+        jobs_count, agents_count = jobs.active_count() if jobs else 0, agents.active_count() if agents else 0
         with self.cond:
-            data = {'events': self.events_after(after), 'busy': self.busy and not self.autonomy_busy,
-                    'transcribing_voice': self.transcribing_voice,
-                    'stopping': self.stopping and not self.stopped, 'stopped': self.stopped,
-                    'started_at': self.started_at, 'pending': self.pending, 'ready': self.ready,
-                    'active_background_jobs': jobs_count, 'active_subagents': agents_count}
+            data = {
+                'events': self.events_after(after), 'busy': self.busy and not self.autonomy_busy,
+                'transcribing_voice': self.transcribing_voice, 'stopping': self.stopping and not self.stopped,
+                'stopped': self.stopped, 'started_at': self.started_at, 'pending': self.pending, 'ready': self.ready,
+                'active_background_jobs': jobs_count, 'active_subagents': agents_count,
+            }
         data['events'] = project_timeline_quotes(self.chat, data['events'])
         if compact:
             return data
         tool_activity = chat_search.tool_activity(self)
-        models = getattr(getattr(self.chat, 'cfg', None), 'models', None)
-        lock = getattr(models, 'lock', None)
+        lock = getattr(getattr(getattr(self.chat, 'cfg', None), 'models', None), 'lock', None)
         if lock is not None and not lock.acquire(blocking=False):
             current_capabilities = getattr(self, '_current_capabilities_cache', None)
         else:
             try:
-                current_capabilities = self.current_capabilities()
-                self._current_capabilities_cache = current_capabilities
+                current_capabilities = self._current_capabilities_cache = self.current_capabilities()
             finally:
                 if lock is not None:
                     lock.release()
-        capability_record = self.capability_record()
-        autonomy = self.autonomy.status() if self.autonomy else {}
-        glance = self.glance.status() if self.glance else {}
-        activity_enabled = self.activity.enabled()
-        status = settings_notices.chat_status(self)
-        data.update(status)
-        data.update(autonomy)
-        data.update(glance)
-        data.update(name=self.name, activity_enabled=activity_enabled,
-                    current_capabilities=current_capabilities, capability_record=capability_record,
-                    tool_activity=tool_activity,
-                    models=self.models_view,
+        data.update(settings_notices.chat_status(self))
+        if self.autonomy:
+            data.update(self.autonomy.status())
+        if self.glance:
+            data.update(self.glance.status())
+        data.update(name=self.name, activity_enabled=self.activity.enabled(),
+                    current_capabilities=current_capabilities, capability_record=self.capability_record(),
+                    tool_activity=tool_activity, models=self.models_view,
                     **identity_names(getattr(self.chat, 'cfg', None)))
         if context == 'full':
             data['live_context'] = chat_search.live_context(self, tool_activity)
@@ -888,100 +804,67 @@ def start_server(hub, token, port):
 
 def serve_chat(chat, hub, acceptance=False):
     hub.chat = chat
-    chat.message_receipt_output = hub.output
     hub.activity.bind(chat)
-    chat.sticker_library = hub.sticker_library
-    chat.claim_steer = hub.claim_steer
-    chat.steer_pending = hub.steer_pending
+    files = (getattr(chat.tools, 'files', None) if chat.tools else None) or chat.tools
+    hooks = dict(
+        message_receipt_output=hub.output, sticker_library=hub.sticker_library, claim_steer=hub.claim_steer,
+        steer_pending=hub.steer_pending, screen_pop_handler=hub.request_screen_pop,
+        virtual_card_changed=hub.publish_virtual_card, message_recalled=hub.publish_recalled,
+        message_removed=hub.publish_removed, activity_enabled=hub.activity.enabled,
+    )
+    if getattr(files, 'host_ready', False) and callable(getattr(files, 'read_lab_attachment', None)):
+        hooks.update(attachment_reader=files.read_lab_attachment, attachment_saver=hub.media.save_attachment,
+                     attachment_discarder=hub._remove_unreferenced_media)
+    for k, v in hooks.items():
+        setattr(chat, k, v)
     if getattr(chat.cfg, 'models', None) is not None:
-        background = chat.cfg.models.startup_choice('background')
-        hub.background_running = background[0] if background else None
+        bg = chat.cfg.models.startup_choice('background')
+        hub.background_running = bg[0] if bg else None
         hub.refresh_models()
-    chat.screen_pop_handler = hub.request_screen_pop
-    files = getattr(chat.tools, 'files', None) if chat.tools else None
-    files = files or chat.tools
-
-    def publish_virtual_card(message_id, card, content=''):
-        hub.push('message_updated', content or '', message_id=message_id, virtual_card=card)
-
-    chat.virtual_card_changed = publish_virtual_card
     if getattr(files, 'lab', None) is not None:
         from veil.life.lab_games import LabGames
         hub.game_manager = LabGames(files.workspace, hub.game_port, files.lab.name)
         files.attach_game_manager(hub.game_manager)
-    if getattr(files, 'host_ready', False) and callable(getattr(files, 'read_lab_attachment', None)):
-        chat.attachment_reader = files.read_lab_attachment
-        chat.attachment_saver = hub.media.save_attachment
-        chat.attachment_discarder = hub._remove_unreferenced_media
     if hasattr(chat, 'refresh_tool_inventory'):
-        chat.refresh_tool_inventory()  # advertise tools after the delivery hooks are bound
-
-    def publish_recalled(row):
-        hub.push('message_recalled', '[Message recalled]', message_id=row['message_id'])
-        try:
-            hub._remove_unreferenced_media([row.get('media'), *(row.get('attachments') or [])])
-        except (OSError, UserError):
-            pass
-    chat.message_recalled = publish_recalled
-    def publish_removed(rows):
-        for row in rows:
-            hub.push('message_removed', '', message_id=row['message_id'])
-            try:
-                hub._remove_unreferenced_media([row.get('media'), *(row.get('attachments') or [])])
-            except (OSError, UserError):
-                pass
-    settings_notices.connect_approval_timeline(hub, chat, publish_removed)
+        chat.refresh_tool_inventory()
+    settings_notices.connect_approval_timeline(hub, chat, hub.publish_removed)
     settings_notices.start_maintenance(hub)
     restore_chat_timeline(hub, chat)
-    # The UI history is a bounded window; replay decisions must use the durable
-    # full chat log or an older successful voice send looks pending on restart.
-    completed_voice_ids = {
-        message.get('media', {}).get('id') for message in chat.store.read(chat.path)
-        if isinstance(message.get('media'), dict) and message['media'].get('kind') == 'voice'
-    }
+    completed_voice_ids = {m['media'].get('id') for m in chat.store.read(chat.path)
+                           if isinstance(m.get('media'), dict) and m['media'].get('kind') == 'voice'}
     hub.media.discard_unsent_voice(completed_voice_ids)
     incoming = chat.recover_uncommitted_incoming() if hasattr(chat, 'recover_uncommitted_incoming') else ()
-    tracked_voice_ids = completed_voice_ids | {row['media']['id'] for row in incoming if row.get('media')}
+    tracked_voice = completed_voice_ids | {r['media']['id'] for r in incoming if r.get('media')}
     for media in hub.media.index.values():
-        if (media.get('kind') == 'voice' and media['id'] not in tracked_voice_ids
-                and media.get('delivery_pending')):
+        if media.get('kind') == 'voice' and media['id'] not in tracked_voice and media.get('delivery_pending'):
             hub.push('user', media.get('transcript') or '', time=now(), history=True, media=dict(media))
     for row in incoming:
-        mid = row.get('message_id')
-        req_id = row.get('request_id') or mid
-        text = row.get('content') or ''
-        media = row.get('media')
-        media_ids = [item['id'] for item in [media, *((media or {}).get('album') or [])]
-                     if isinstance(item, dict) and isinstance(item.get('id'), str)]
-        digest_input = text.encode('utf-8') + b'\0' + ','.join(media_ids).encode()
-        hub._enqueue(text, media, req_id, True, row.get('source'), row.get('time'),
-                     hashlib.sha256(digest_input).digest(), mid)
+        mid, text, media = row.get('message_id'), row.get('content') or '', row.get('media')
+        mids = [i['id'] for i in [media, *((media or {}).get('album') or [])] if isinstance(i, dict) and isinstance(i.get('id'), str)]
+        digest = hashlib.sha256(text.encode('utf-8') + b'\0' + ','.join(mids).encode()).digest()
+        hub._enqueue(text, media, row.get('request_id') or mid, True, row.get('source'), row.get('time'), digest, mid)
         hub.busy = True
     if acceptance:
         hub.autonomy = hub.glance = None
     else:
-        hub.autonomy = AutonomyController(chat, hub)
-        hub.glance = GlanceController(chat, hub)
+        hub.autonomy, hub.glance = AutonomyController(chat, hub), GlanceController(chat, hub)
         hub.autonomy.glance = hub.glance
-    hub.capability_record = lambda: chat.capability_history_record
-    hub.activity_transition = lambda enabled: chat.set_activity_enabled(hub.activity, enabled)
-    chat.activity_enabled = hub.activity.enabled
+    hub.capability_record = lambda: chat_tools.capability_history_record(chat)
+    hub.activity_transition = lambda enabled: chat_tools.set_activity_enabled(chat, hub.activity, enabled)
     chat.glance_enabled = hub.glance.enabled if hub.glance is not None else (lambda: False)
-    hub.current_capabilities = chat.current_capability_snapshot
+    hub.current_capabilities = lambda: chat_tools.current_capability_snapshot(chat)
     if chat.runtime_monitor:
         hub.runtime_status = lambda: chat.runtime_monitor.snapshot(chat.long_tasks, chat.tools)
     from veil.integrations.qq_adapter import bind_qq
     bind_qq(hub, chat)
     try:
         run_chat(chat, input_fn=hub.input_fn, output=hub.output, drop=lambda: False,
-                 activity=hub.activity, autonomy=None if acceptance else hub.autonomy,
-                 start_notes=not acceptance)
+                 activity=hub.activity, autonomy=None if acceptance else hub.autonomy, start_notes=not acceptance)
     finally:
         hub.request_stop()
 
 
 def save_startup_error(path, message):
-    # The detached service has no console; the launcher shows this text instead.
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(message, encoding='utf-8')
@@ -990,14 +873,11 @@ def save_startup_error(path, message):
 
 
 def save_crash_traceback(path, tb_text):
-    """Save a redacted crash traceback alongside web_service_error.txt for diagnostics."""
     try:
         from veil.system import diagnostics
-        safe = diagnostics.redact_text(tb_text or '')[-4000:]
-        if not safe.strip():
-            return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(safe, encoding='utf-8')
+        if safe := diagnostics.redact_text(tb_text or '')[-4000:].strip():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(safe, encoding='utf-8')
     except Exception as exc:
         logger.warning('Could not save redacted service traceback (%s)', type(exc).__name__)
 
@@ -1009,39 +889,30 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='VEIL 本机聊天服务（桌面版后端）')
     parser.add_argument('--character', default='peter')
     parser.add_argument('--port', type=int, default=0)
-    parser.add_argument('--no-browser', action='store_true', help=argparse.SUPPRESS)  # kept for older desktop builds
-    parser.add_argument('--config-root', default='',
-                        help=argparse.SUPPRESS)  # independent test instance: characters, persona and .env
-    parser.add_argument('--data-dir', default='',
-                        help=argparse.SUPPRESS)  # independent test instance: chat, memory, budget, endpoint
-    parser.add_argument('--acceptance', action='store_true',
-                        help=argparse.SUPPRESS)  # no autonomy or memory side effects
+    parser.add_argument('--no-browser', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--config-root', default='', help=argparse.SUPPRESS)
+    parser.add_argument('--data-dir', default='', help=argparse.SUPPRESS)
+    parser.add_argument('--acceptance', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.acceptance and (not args.config_root or not args.data_dir):
         parser.error('--acceptance requires --config-root and --data-dir')
-    hub = None
-    token = None
-    server = None
     config_root = Path(args.config_root).resolve() if args.config_root else ROOT
     data_dir = Path(args.data_dir).resolve() if args.data_dir else ROOT / 'data'
     if args.acceptance and (config_root == ROOT or data_dir == (ROOT / 'data').resolve()):
         parser.error('--acceptance must not use the formal config or data directory')
-    endpoint_path = data_dir / 'web_service.json'
-    error_path = data_dir / 'web_service_error.txt'
+    hub = token = server = None
+    endpoint_path, error_path = data_dir / 'web_service.json', data_dir / 'web_service_error.txt'
     try:
         store = Store(data_dir)
         with store.lock():
             acceptance_limits = (Decimal('2'), Decimal('20')) if args.acceptance else None
-            overrides = dict(memory={}, voice=None, windows_observation=None, windows_interaction=None,
-                             screen_pop=None, glance=None) if args.acceptance else {}
-            cfg, budget = load_chat_profile(config_root, store, args.character,
-                                            acceptance_limits=acceptance_limits, **overrides)
+            overrides = dict(memory={}, voice=None, windows_observation=None, windows_interaction=None, screen_pop=None, glance=None) if args.acceptance else {}
+            cfg, budget = load_chat_profile(config_root, store, args.character, acceptance_limits=acceptance_limits, **overrides)
             connect, use_memory = prepare_chat(config_root, cfg, store, budget)
             activity = ActivityState(store.root / cfg.id / 'resident-state.json')
             from veil.system.runtime_monitor import RuntimeMonitor
             runtime_monitor = RuntimeMonitor(store, cfg.id, activity.enabled)
-            hub = Hub(cfg.name, activity, media_root=store.root / cfg.id / 'media',
-                      data_root=data_dir, config_root=config_root)
+            hub = Hub(cfg.name, activity, media_root=store.root / cfg.id / 'media', data_root=data_dir, config_root=config_root)
             if cfg.memory and cfg.memory.get('enabled') and not use_memory:
                 hub.push('notice', '模型还没有选择，记忆后台暂未启动；请在设置里选择模型后重启。')
             if acceptance_limits is not None:
@@ -1053,12 +924,10 @@ def main(argv=None):
                 server = start_server(hub, token, args.port)
             except OSError:
                 raise UserError('网页服务未能启动；请稍后重试。')
-            port = server.server_address[1]
-            save_endpoint(endpoint_path, port, token, server.gateway_token)
+            save_endpoint(endpoint_path, server.server_address[1], token, server.gateway_token)
             failed = False
             try:
-                with connect(approval=hub.approval, output=hub.output,
-                             runtime_monitor=runtime_monitor) as chat:
+                with connect(approval=hub.approval, output=hub.output, runtime_monitor=runtime_monitor) as chat:
                     hub.memory_tools = getattr(chat.tools, 'native', None)
                     serve_chat(chat, hub, acceptance=args.acceptance)
             except UserError as exc:
@@ -1069,7 +938,7 @@ def main(argv=None):
                 if hub.chat is not None:
                     hub.chat.mcp_services.close()
                 hub.stop()
-                time.sleep(1.5)   # let an open page read the final state
+                time.sleep(1.5)
         return 1 if failed else 0
     except UserError as exc:
         if hub:

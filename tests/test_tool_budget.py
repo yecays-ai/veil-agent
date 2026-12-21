@@ -1,5 +1,6 @@
 """Ticket 357: every tool is registered in one table, rarely used ones are opened on demand, and the text carried
 on every request has a ceiling. Fictional tools and a fake model only."""
+from veil.chat import tool_schemas as chat_tools
 import importlib
 import json
 import tempfile
@@ -159,7 +160,7 @@ tool_groups = [{groups}]
             load_character(root, 'test')
 
     def names(self):
-        return {item['function']['name'] for item in self.chat.tool_schemas()}
+        return {item['function']['name'] for item in chat_tools.tool_schemas(self.chat)}
 
     def test_first_autonomous_request_can_search_and_read_public_pages(self):
         from tests.test_subagents import _call, _text_msg, _tool_msg
@@ -202,9 +203,9 @@ tool_groups = [{groups}]
             chat.send('Look up this fictional example.', autonomy=True)
         self.assertEqual(len(seen), 3)
         self.assertEqual(worker.call.call_args.args[1]['url'], result_url)
-        chat.autonomy_mode = False
+        chat.turn.autonomy = False
         self.assertTrue({'rabbit_hole', 'skim_page'}.isdisjoint(
-            {item['function']['name'] for item in chat.tool_schemas()}))
+            {item['function']['name'] for item in chat_tools.tool_schemas(chat)}))
 
     def test_work_entry_points_are_visible_on_the_first_model_request(self):
         self.chat.tool_groups = tuple(g for g in PETER_GROUPS if g != 'web')
@@ -225,7 +226,7 @@ tool_groups = [{groups}]
         for names in seen:
             self.assertEqual(set(names) & (direct | extra), direct)
             self.assertIn('send_message', names)
-        self.chat.expand_capability(json.dumps({'groups': ['web', 'lab', 'desktop_control']}))
+        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web', 'lab', 'desktop_control']}))
         self.assertLessEqual(extra, self.names())
         self.assertNotIn('append_file', self.names())
 
@@ -235,7 +236,7 @@ tool_groups = [{groups}]
         for hidden in ('read_image', 'trace', 'mcp__galatea_garden__get_thread',
                        'mcp__nowhere__walk', 'mcp__weather__today'):
             self.assertNotIn(hidden, names)
-        expand = next(item for item in self.chat.tool_schemas() if item['function']['name'] == 'expand_capability')
+        expand = next(item for item in chat_tools.tool_schemas(self.chat) if item['function']['name'] == 'expand_capability')
         enum = expand['function']['parameters']['properties']['groups']['items']['enum']
         self.assertLessEqual({'memory_admin', 'garden_forum', 'garden_play', 'nowhere',
                               'mcp_weather'}, set(enum))
@@ -243,7 +244,7 @@ tool_groups = [{groups}]
         self.assertIn('tools from the weather service', expand['function']['description'])
 
     def test_opening_the_forum_does_not_bring_nowhere_along(self):
-        result, state, _ = self.chat.expand_capability(json.dumps({'groups': ['garden_forum']}))
+        result, state, _ = chat_tools.expand_capability(self.chat, json.dumps({'groups': ['garden_forum']}))
         self.assertEqual(state, '成功')
         self.assertIn('mcp__galatea_garden__get_thread', result)
         names = self.names()
@@ -252,13 +253,13 @@ tool_groups = [{groups}]
         self.assertNotIn('mcp__galatea_garden__nostos_status', names)
 
     def test_old_habit_of_opening_social_opens_every_part(self):
-        _, state, _ = self.chat.expand_capability(json.dumps({'groups': ['social']}))
+        _, state, _ = chat_tools.expand_capability(self.chat, json.dumps({'groups': ['social']}))
         self.assertEqual(state, '成功')
         self.assertLessEqual({'mcp__galatea_garden__get_thread', 'mcp__galatea_garden__nostos_status',
                               'mcp__nowhere__walk'}, self.names())
 
     def test_a_new_service_can_be_opened_by_its_own_group(self):
-        _, state, _ = self.chat.expand_capability(json.dumps({'groups': ['mcp_weather']}))
+        _, state, _ = chat_tools.expand_capability(self.chat, json.dumps({'groups': ['mcp_weather']}))
         self.assertEqual(state, '成功')
         self.assertIn('mcp__weather__today', self.names())
 
@@ -271,8 +272,8 @@ tool_groups = [{groups}]
         self.chat.active_tool_aliases = {'read_text_file': 'existing_turn'}
         description = 'A saved host-tool description.'
         with patch('veil.prompts.tool_overrides', return_value={'build_here': description}):
-            schemas = self.chat.tool_schemas(full=True)
-            inventory_rows = self.chat.tool_schemas(inventory=True)['rows']
+            schemas = chat_tools.tool_schemas(self.chat, full=True)
+            inventory_rows = chat_tools.tool_schemas(self.chat, inventory=True)['rows']
             editor_rows = _tool_rows(self.chat)
         definition = next(x for x in schemas if x['function']['name'] == 'build_here')
         self.assertEqual(definition['function']['description'], description)

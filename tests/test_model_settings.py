@@ -1,3 +1,4 @@
+from veil.chat import tool_schemas as chat_tools
 import json
 import tempfile
 import unittest
@@ -164,20 +165,23 @@ class ModelSettingsTests(unittest.TestCase):
         chat = Chat(chat_cfg, store, Budget(store), Mock(), tools=tools)
         chat.host_turn.owner_host_turn = True
         try:
-            chat.expand_capability('{"groups":["lab"]}')
-            names = {schema['function']['name'] for schema in chat.tool_schemas()}
+            chat_tools.expand_capability(chat, '{"groups":["lab"]}')
+            names = {schema['function']['name'] for schema in chat_tools.tool_schemas(chat)}
             self.assertNotIn('delegate', names)
             self.assertIn('subagent', names)
-            _, _, provider, purpose = chat._subagent_model_choice()
-            self.assertEqual((provider['model'], purpose), ('fake-model', 'peter'))
-            main_model = chat_cfg.models.chosen('peter')[0]
-            chat_cfg.models.use('delegate', model_id)
-            _, _, provider, purpose = chat._subagent_model_choice()
-            self.assertEqual((provider['model'], purpose), ('[k]fake-sonnet', 'delegate'))
-            self.assertEqual(chat_cfg.models.chosen('peter')[0], main_model)
-            chat_cfg.models.use('delegate', '')
-            _, _, provider, purpose = chat._subagent_model_choice()
-            self.assertEqual((provider['model'], purpose), ('fake-model', 'peter'))
+            runner = Mock()
+            runner.control.side_effect = lambda args, *, start_fn, **_: start_fn(args)
+            runner.start.side_effect = lambda *_a, deps, **_kw: (deps['step_cfg'].provider['model'], deps['purpose'])
+            def pick():
+                return chat_tools._invoke_subagent_tool(chat, {'task': 'Fictional routing check'}, False)
+            with patch.object(chat.user_notices, 'subagents', runner):
+                self.assertEqual(pick(), ('fake-model', 'peter'))
+                main_model = chat_cfg.models.chosen('peter')[0]
+                chat_cfg.models.use('delegate', model_id)
+                self.assertEqual(pick(), ('[k]fake-sonnet', 'delegate'))
+                self.assertEqual(chat_cfg.models.chosen('peter')[0], main_model)
+                chat_cfg.models.use('delegate', '')
+                self.assertEqual(pick(), ('fake-model', 'peter'))
         finally:
             chat.host_turn.owner_host_turn = False
 

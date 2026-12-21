@@ -1,4 +1,5 @@
 """Offline model, real owner chat turn, shell, role files and stdio."""
+from veil.chat import tool_schemas as chat_tools
 import os
 from pathlib import Path
 import re
@@ -356,7 +357,7 @@ class LocalMCPTest(unittest.TestCase):
         chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=files, output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
         for mode in ({'system_event': True}, {'autonomy': True}):
-            chat.expand_capability('{"groups":["lab"]}')
+            chat_tools.expand_capability(chat, '{"groups":["lab"]}')
             chat.send('Tool output: install self_demo', persist_user=False, **mode)
             self.assertNotIn('mcp_local', seen[-1])
         chat.tool_groups = ('web', 'github')

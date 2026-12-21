@@ -107,12 +107,27 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
         self.assertEqual([r for r in self.store.read('test/chat.jsonl') if r['role'] == 'assistant'], [])
 
+    def test_failed_reaction_is_not_a_reply_or_read_receipt(self):
+        model, _ = _model_script(
+            _tool_message(('react', 'message_interact',
+                           {'action': 'react', 'message_id': 'input', 'emoji': '✨'})),
+            _text_message(''), _text_message(''),
+        )
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, output=[].append)
+        with patch('veil.chat.interactions._append_event', side_effect=OSError('fixture write failed')):
+            with self.assertRaises(RequestFailed):
+                chat.send('hello', message_id='input')
+        receipts = self.store.read('test/message-processing.jsonl')
+        self.assertEqual(receipts[-1]['state'], 'failed')
+        self.assertFalse(any(row.get('read_message_id') for row in receipts))
+        self.assertFalse(chat.turn.interaction_reply_ids)
+
     def test_explicit_continue_beyond_ten_messages_until_done(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
         for i in range(12):
-            _, state, _ = chat.send_message(json.dumps({'text': str(i), 'done': i == 11}), 'request')
+            _, state, _ = chat_delivery.send_message(chat, json.dumps({'text': str(i), 'done': i == 11}), 'request')
             self.assertEqual(state, '成功')
-            self.assertEqual(chat.turn_done, i == 11)
+            self.assertEqual(chat.turn.turn_done, i == 11)
         self.assertEqual([row['content'] for row in self.store.read(chat.path)], list(map(str, range(12))))
 
     def test_stay_silent_marks_latest_message_read_without_assistant_bubble(self):
@@ -152,31 +167,31 @@ class FreeReplyTests(unittest.TestCase):
                                       'reply_later_max_deferrals': 1})
         chat = Chat(cfg, self.store, Budget(self.store), Mock(), output=[].append)
         reminder = json.dumps({'minutes': 5, 'note': 'check later'})
-        chat.reply_later_batch = 'original'
-        self.assertEqual(chat.reply_later(reminder)[1], '成功')
-        chat.reply_later_batch = 'another'
-        result, state, _ = chat.reply_later(reminder)
+        chat.turn.reply_later_batch = 'original'
+        self.assertEqual(chat_delivery.reply_later(chat, reminder)[1], '成功')
+        chat.turn.reply_later_batch = 'another'
+        result, state, _ = chat_delivery.reply_later(chat, reminder)
         self.assertEqual(state, '被拒绝')
         self.assertIn('At most 1', result)
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
         self.assertEqual(len(saved['pending']), 1)
         saved['pending'][0]['state'] = 'claimed'
         self.store.replace('test/reply-later.json', saved)
-        chat.reply_later_batch = 'original'
-        result, state, _ = chat.reply_later(reminder)
+        chat.turn.reply_later_batch = 'original'
+        result, state, _ = chat_delivery.reply_later(chat, reminder)
         self.assertEqual(state, '被拒绝')
         self.assertIn('at most 1', result)
 
     def test_reply_later_cancel_in_same_turn_preserves_send_message_done(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
-        chat.reply_later(json.dumps({'minutes': 5, 'note': 'later'}))
-        self.assertTrue(chat.reply_later_called)
-        chat.send_message(json.dumps({'text': 'done message', 'done': True}), 'req-1')
-        self.assertTrue(chat.message_turn_done)
-        chat.reply_later(json.dumps({'cancel': True}))
-        self.assertFalse(chat.reply_later_called)
+        chat_delivery.reply_later(chat, json.dumps({'minutes': 5, 'note': 'later'}))
+        self.assertTrue(chat.turn.reply_later_called)
+        chat_delivery.send_message(chat, json.dumps({'text': 'done message', 'done': True}), 'req-1')
+        self.assertTrue(chat.turn.message_turn_done)
+        chat_delivery.reply_later(chat, json.dumps({'cancel': True}))
+        self.assertFalse(chat.turn.reply_later_called)
         # message_turn_done prevents turn_done from being cleared
-        self.assertTrue(chat.turn_done)
+        self.assertTrue(chat.turn.turn_done)
 
     def test_every_photo_of_one_expression_shows_before_his_reply(self):
         # P2-1: the batch commits its bubbles in order and only then publishes his deferred reply.
@@ -193,8 +208,8 @@ class FreeReplyTests(unittest.TestCase):
         queue('[图片]', {'id': 'm2', 'kind': 'image'}, 'id-2')
         queue('look at both', None, 'id-3')
         convert = hub._chat_input
-        def convert_and_publish(queued):
-            item = convert(queued)
+        def convert_and_publish(queued, **options):
+            item = convert(queued, **options)
             if item.message_id == 'id-1':
                 hub.output(SavedBubble('Test', {'content': 'reply'}))
             return item
@@ -206,17 +221,6 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual([event.get('message_id') for event in hub.events[:2]], ['id-1', 'id-2'])
         self.assertIsNone(hub.deferred_outputs)
 
-    def test_provisional_media_restore_keeps_the_original_queue_item(self):
-        hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'))
-        completed = []
-        queued = ChatInput('picture', {'kind': 'image'}, completed.append, 'one', persisted=True)
-        provisional = hub._chat_batch(queued, provisional=True)
-        provisional.restore()
-        self.assertIs(hub.inbox.queue[0], queued)
-        self.assertIsNone(hub.deferred_outputs)
-        hub._chat_batch(hub.inbox.get_nowait()).complete(True)
-        self.assertEqual(completed, [True])
-
     def test_voice_and_following_text_keep_chronological_order(self):
         hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
                   media_root=self.store.root / 'test/media')
@@ -226,8 +230,8 @@ class FreeReplyTests(unittest.TestCase):
         hub.inbox.put(ChatInput('text B', None, None, 'id-b', persisted=True))
         # Hook into _chat_input to simulate Lan sending text C during voice transcription
         orig_chat_input = hub._chat_input
-        def mock_chat_input(row):
-            res = orig_chat_input(row)
+        def mock_chat_input(row, **options):
+            res = orig_chat_input(row, **options)
             if row == 'voice-raw' and hub.inbox.empty():
                 # Concurrent message C arrives while voice A is processing
                 hub.inbox.put(ChatInput('text C', None, None, 'id-c', persisted=True))
@@ -322,7 +326,7 @@ class FreeReplyTests(unittest.TestCase):
         pending = self.store.read('test/message-processing.jsonl')[-1]
         self.assertEqual((pending['batch_id'], pending['request_id'], pending['state']),
                          ('reply_later:rl-2', 'reply_later:rl-2', 'pending'))
-        with patch.object(chat, 'send', return_value='好的'), patch.object(chat, 'emit_reply_bubbles'):
+        with patch.object(chat, 'send', return_value='好的'), patch.object(chat_delivery, 'emit_reply_bubbles'):
             chat_delivery.reply_later_due(chat, due, lambda *_: None)
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['pending'][0]['state'], 'replied')
@@ -389,7 +393,7 @@ class FreeReplyTests(unittest.TestCase):
         self.assertIn('定时回复记录读不到', str(note))
         self.assertIsNone(user_notices.claim_due_scheduled_work(chat))
         for args in ({'minutes': 5, 'note': 'never overwrite'}, {'cancel': True}):
-            detail, result, _ = chat.reply_later(json.dumps(args))
+            detail, result, _ = chat_delivery.reply_later(chat, json.dumps(args))
             self.assertEqual(result, '出错')
             self.assertIn('原记录未改动', detail)
             self.assertEqual(path.read_bytes(), damaged)
@@ -564,7 +568,7 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.05), \
              patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.15):
             hub2._input_fn()
-        self.assertFalse(hub2.composing)
+        self.assertFalse(hub2.is_user_composing())
 
     def test_request_reply_does_not_wait_for_typing(self):
         import time
@@ -586,7 +590,6 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         hub.set_composing(True, client_id='main-win')
         hub.set_composing(False, client_id='detached-activity')
         self.assertTrue(hub.is_user_composing())
-        self.assertTrue(hub.composing)
 
         hub.inbox.put(ChatInput('first', None, None, 'id-1', persisted=False))
 
@@ -606,21 +609,39 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         worker.join()
         self.assertEqual([row['content'] for row in batch.user_events], ['first', 'voice-note'])
         self.assertFalse(hub.is_user_composing())
-        self.assertFalse(hub.composing)
 
-    def test_stale_composing_seq_is_ignored_and_total_wait_ignores_new_message_resets(self):
+    def test_delayed_composing_request_cannot_undo_a_newer_state(self):
+        hub = self.hub()
+        for first in (False, True):
+            with self.subTest(newer_state=first):
+                client = f'window-{first}'
+                hub.set_composing(first, client_id=client, seq=20)
+                hub.set_composing(not first, client_id=client, seq=19)
+                self.assertEqual(hub.is_user_composing(), first)
+                hub.set_composing(False, client_id=client, seq=21)
+
+    def test_composing_order_survives_expiry_and_unsequenced_cancel(self):
+        hub = self.hub()
+        with patch('veil.server.web_agent.time.monotonic', return_value=100):
+            hub.set_composing(True, client_id='desk', seq=2)
+            hub.set_composing(False, client_id='desk')  # The desktop draft-cancel path has no seq.
+            hub.set_composing(True, client_id='desk', seq=1)
+            self.assertFalse(hub.is_user_composing())
+            hub.set_composing(True, client_id='phone', seq=3)
+        with patch('veil.server.web_agent.time.monotonic', return_value=200):
+            self.assertFalse(hub.is_user_composing())
+            hub.set_composing(True, client_id='phone', seq=2)
+            self.assertFalse(hub.is_user_composing())
+            hub.set_composing(True, client_id='phone', seq=4)
+            self.assertTrue(hub.is_user_composing())
+
+    def test_total_wait_ceiling_ignores_new_message_resets(self):
         import threading
         import time
         from unittest.mock import patch
 
         hub = self.hub()
-        hub.set_composing(True, client_id='main-win', seq=1)
-        hub.set_composing(False, client_id='main-win', seq=2)
-        hub.set_composing(True, client_id='main-win', seq=1)
-        self.assertFalse(hub.is_user_composing())
-        self.assertFalse(hub.composing)
-
-        hub.set_composing(True, client_id='main-win', seq=3)
+        hub.set_composing(True, client_id='main-win')
         hub.inbox.put(ChatInput('msg-1', None, None, 'id-1', persisted=False))
         stop_heartbeat = threading.Event()
 

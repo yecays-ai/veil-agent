@@ -272,10 +272,10 @@ def register_tool_captures(chat, result):
     payloads = getattr(result, 'capture_payload', None)
     if not payloads:
         return result
-    if not isinstance(getattr(chat, '_turn_captures', None), dict):
-        chat._turn_captures = {}
+    if not isinstance(chat.turn.captures, dict):
+        chat.turn.captures = {}
     notes = []
-    remaining = 8 * MAX_ATTACHMENT_BYTES - sum(len(p.data) for p in chat._turn_captures.values())
+    remaining = 8 * MAX_ATTACHMENT_BYTES - sum(len(p.data) for p in chat.turn.captures.values())
     skipped = 0
     for payload in payloads:
         if len(payload.data) > min(MAX_ATTACHMENT_BYTES, remaining):
@@ -283,7 +283,7 @@ def register_tool_captures(chat, result):
             continue
         remaining -= len(payload.data)
         token = 'cap_' + secrets.token_urlsafe(9)
-        chat._turn_captures[token] = payload
+        chat.turn.captures[token] = payload
         notes.append(
             f'[capture_ref: {token} | source: {payload.source} | summary: {payload.summary} '
             f'- pass capture_ref="{token}" to send_message to share this image; valid only in this turn]'

@@ -1,3 +1,4 @@
+from veil.chat.delivery import BackgroundContext
 """Runtime safety status with fictional events only; no model or paid service."""
 import json
 from pathlib import Path
@@ -283,11 +284,11 @@ class RuntimeMonitorTests(unittest.TestCase):
         with self.assertRaises(HTTPError) as error:
             request('/api/diagnostics/verify-tool', post)
         self.assertEqual(error.exception.code, 400)
-        hub.chat.autonomy_run_id = 'wake-1'
+        hub.chat.bg = BackgroundContext(run_id='wake-1')
         with self.assertRaises(HTTPError) as error:
             request('/api/diagnostics/verify-tool', {**post, 'evidence': 'Operation is still in flight'})
         self.assertEqual(error.exception.code, 409)
-        hub.chat.autonomy_run_id = None
+        hub.chat.bg = None
         self.assertTrue(request('/api/diagnostics/verify-tool', {**post, 'evidence': 'Synthetic executor did not start.'})['ok'])
         self.assertIsNone(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
         with self.assertRaises(HTTPError) as error:

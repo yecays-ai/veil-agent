@@ -1,4 +1,5 @@
 """End-to-end tests for immutable 20-round rolling history chunk compaction."""
+from veil.chat import interactions as chat_interactions
 from dataclasses import replace
 import json
 from datetime import datetime, timedelta, timezone
@@ -280,7 +281,7 @@ class HistoryCompactionTests(unittest.TestCase):
         chat, _ = _make_chat(self.root, bg_model=bg)
         old = {'role': 'user', 'content': 'A tiny paper hat.', 'time': '2026-12-02T09:00:00+00:00'}
         chat.store.append(chat.path, old)
-        wanted = chat._message_id(old)
+        wanted = chat_interactions.message_id_for(old)
         _seed_rounds(chat, 23)
         saved, = compact_pending_chunks(chat, sync=True)
         self.assertIn(f'[chat:{wanted}]', saved['summary'])

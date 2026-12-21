@@ -417,8 +417,8 @@ class PendingApprovals:
 
 def last_wake_slot(chat):
     controller = chat.autonomy_controller
-    return bool(controller and not chat.glance_mode
-                and controller._eligible_count() + int(chat.autonomy_mode) >= controller.daily_max_runs)
+    return bool(controller and not (chat.bg and chat.bg.is_glance)
+                and controller._eligible_count() + int(chat.turn.autonomy) >= controller.daily_max_runs)
 
 
 def wake_quota_fact(chat):
@@ -451,12 +451,12 @@ def request(chat, args):
     reason = ' '.join(str(args.get('reason') or '').split())[:200]
     if kind not in ('budget', 'action', 'extra_wake', 'enable') or not summary or not reason:
         return 'Choose budget, action, extra_wake or enable, with summary and reason.', '被拒绝', 'request_approval'
-    if getattr(chat, 'autonomy_mode', False) and kind != 'extra_wake':
+    if (chat.turn.autonomy if hasattr(chat, 'turn') else False) and kind != 'extra_wake':
         return 'This autonomous slot can only request one extra wake.', '被拒绝', 'request_approval'
     activity = args.get('activity') or 'autonomy'
     if activity not in ('autonomy', 'glance', 'chat'):
         return 'activity must be autonomy, glance or chat.', '被拒绝', 'request_approval'
-    run_id = getattr(chat, 'autonomy_run_id', '') or ''
+    run_id = (chat.bg.run_id if getattr(chat, 'bg', None) else '') or ''
     try:
         if kind == 'budget':
             try:

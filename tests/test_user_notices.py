@@ -1,4 +1,7 @@
+from veil.chat.delivery import BackgroundContext
 """A setting change reaches Peter once, as a system turn with a durable receipt."""
+from veil.chat import delivery as chat_delivery
+from veil.chat import tool_schemas as chat_tools
 import json
 import tempfile
 import unittest
@@ -386,17 +389,17 @@ class UserNoticeTests(NoticeFixture):
 
     def test_last_real_wake_offers_extra_wake_before_first_model_call(self):
         today = self.controller._today()
-        self.chat.autonomy_mode = True
+        self.chat.turn.autonomy = True
         self.chat.tool_groups = {'self'}
         self.controller.rows = [{'started_at': today + 'T09:00:00'}] * 3
-        approval = lambda: [row['function'] for row in self.chat.tool_schemas()
+        approval = lambda: [row['function'] for row in chat_tools.tool_schemas(self.chat)
                             if row['function']['name'] == 'request_approval']
         self.assertEqual(approval(), [])
         self.controller.rows.append({'started_at': today + 'T09:00:00'})
         self.assertEqual(approval()[0]['parameters']['properties']['kind']['enum'], ['extra_wake'])
-        self.chat.glance_mode = True
+        self.chat.bg = BackgroundContext(glance_steps=4)
         self.assertEqual(approval(), [])
-        self.chat.glance_mode = False
+        self.chat.bg = None
         forbidden = {'kind': 'enable', 'summary': 'Open printer', 'reason': 'Test'}
         self.assertEqual(self.chat._request_approval(forbidden)[1], '被拒绝')
         extra = {'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish the note'}
@@ -494,7 +497,7 @@ class UserNoticeTests(NoticeFixture):
 
         def stopped(*args, **kwargs):
             self.chat.user_stop.set()
-            self.chat.reply_row_saved = False
+            self.chat.turn.reply_row_saved = False
             raise ModelStopped('stopped')
 
         with patch.object(self.chat, 'send', side_effect=stopped):
@@ -527,7 +530,7 @@ class UserNoticeTests(NoticeFixture):
                                                   request_id='r1', time='2099-01-01T00:00:00Z'))
         self.chat.history, self.chat.rounds = self.chat.recent()
         self.assertTrue(self.chat.history_events[0]['notice_pending'])
-        self.chat.prepare_regeneration('a1')
+        chat_delivery.prepare_regeneration(self.chat, 'a1')
         self.assertEqual(self.chat.history, [])
 
     def test_newer_receipts_do_not_hide_failed_request(self):
@@ -539,7 +542,7 @@ class UserNoticeTests(NoticeFixture):
         self.chat.history, self.chat.rounds = self.chat.recent()
         self.assertEqual(self.chat.history_events[-1]['role'], 'system')
         commands = iter([ChatAction('request_reply', {}), '/quit'])
-        with patch.object(self.chat, 'send', return_value='') as retry, patch.object(self.chat, 'emit_reply_bubbles'):
+        with patch.object(self.chat, 'send', return_value='') as retry, patch.object(chat_delivery, 'emit_reply_bubbles'):
             run_chat(self.chat, lambda _: next(commands), Mock(), activity=self.activity, start_notes=False)
         self.assertEqual(retry.call_args.kwargs['retry_of_request_id'], 'r1')
         self.assertFalse(retry.call_args.kwargs['persist_user'])

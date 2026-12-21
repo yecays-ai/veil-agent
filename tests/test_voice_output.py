@@ -1,3 +1,5 @@
+from veil.chat import delivery as chat_delivery
+from veil.chat import tool_schemas as chat_tools
 import json
 import tempfile
 import unittest
@@ -106,16 +108,16 @@ class VoiceOutputTests(unittest.TestCase):
 
     def test_voice_schema_identity_and_history_only_change_when_configured(self):
         disabled = Chat(self.cfg, self.store, self.budget, Mock())
-        disabled_schema = next(s for s in disabled.tool_schemas()
+        disabled_schema = next(s for s in chat_tools.tool_schemas(disabled)
                                if s['function']['name'] == 'send_message')
         self.assertNotIn('voice', disabled_schema['function']['parameters']['properties'])
         self.assertNotIn('voice', disabled_schema['function']['description'].lower())
-        self.assertEqual(disabled.send_message('{"text":"hello"}', 'text-request', 'text-call')[0], 'Sent.')
+        self.assertEqual(chat_delivery.send_message(disabled, '{"text":"hello"}', 'text-request', 'text-call')[0], 'Sent.')
         self.assertIn('You have no voice.', self_facts(self.cfg, self.budget)[0])
 
         voice = Mock()
         enabled = Chat(self.cfg, self.store, self.budget, Mock(), voice=voice)
-        schema = next(s for s in enabled.tool_schemas() if s['function']['name'] == 'send_message')
+        schema = next(s for s in chat_tools.tool_schemas(enabled) if s['function']['name'] == 'send_message')
         self.assertTrue(schema['function']['description'].startswith(
             'When you want the user to actually hear your voice, set voice to true.'))
         self.assertEqual(schema['function']['parameters']['properties']['voice']['description'],
@@ -151,7 +153,7 @@ class VoiceOutputTests(unittest.TestCase):
         voice.synthesize.return_value = media
         output = []
         chat = Chat(self.cfg, self.store, self.budget, Mock(), output=output.append, voice=voice)
-        result = chat.send_message('{"text":"hello","voice":true}', 'request-1', 'call-1')
+        result = chat_delivery.send_message(chat, '{"text":"hello","voice":true}', 'request-1', 'call-1')
         self.assertEqual(result[0], 'Sent as a voice message.')
         saved = self.store.read('peter/chat.jsonl')[-1]
         self.assertEqual((saved['content'], saved['media']['path']), ('hello', media['path']))

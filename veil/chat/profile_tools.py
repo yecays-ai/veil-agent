@@ -10,7 +10,8 @@ from veil.tools import approvals
 def execute(chat, call, *, autonomy, request_id, tool_call_id):
     name = call.function.name
     try:
-        args = chat.tool_arguments(call.function.arguments)
+        from veil.chat.tool_schemas import tool_arguments
+        args = tool_arguments(call.function.arguments)
     except ValueError:
         return 'arguments must be an object.', '被拒绝', name
     operation_id = f'{request_id}:{tool_call_id}' if tool_call_id else None

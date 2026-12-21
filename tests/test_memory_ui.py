@@ -55,8 +55,12 @@ window.veilDesktop = new Proxy({
     def serve_brain(self, fixture, memory_id):
         hub = Hub('Example', ActivityState(fixture.store.root / 'fake' / 'resident-state.json'))
         hub.memory_tools = fixture.native
+        path = f'{fixture.cfg.id}/chat.jsonl'
+        message = {'message_id': 'fixture-message', 'role': 'assistant',
+                   'content': 'I remember the charcoal note.', 'memory_refs': [memory_id]}
+        fixture.store.append(path, message)
         hub.chat = SimpleNamespace(cfg=fixture.cfg, store=fixture.store, memory=fixture.memory,
-                                   message_record=lambda _: (0, {'role': 'assistant', 'memory_refs': [memory_id]}))
+                                   path=path, history_events=[message])
         server = create_local_server(hub, 'fixture-token', 0)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -377,7 +381,8 @@ window.veilDesktop = new Proxy({
         hub = Hub('Fixture', ActivityState(root / role / 'resident-state.json'), data_root=root)
         hub.chat = SimpleNamespace(cfg=fixture.cfg, store=fixture.store, memory=fixture.memory, user_notices=notices,
                                    experience=worker,
-                                   pending_approvals=SimpleNamespace(list=lambda: []), _chat_rows=lambda: [])
+                                   pending_approvals=SimpleNamespace(list=lambda: []),
+                                   path=f'{role}/chat.jsonl', history_events=[])
         desk = start_server(hub, 'fixture-token', 0)
         self.addCleanup(desk.server_close)
         self.addCleanup(desk.shutdown)

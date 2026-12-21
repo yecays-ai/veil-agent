@@ -1,3 +1,7 @@
+from veil.chat.delivery import BackgroundContext
+from veil.chat import delivery as chat_delivery
+from veil.chat import tool_schemas as chat_tools
+from veil.chat import interactions as chat_interactions
 import json
 import subprocess
 import sys
@@ -152,7 +156,7 @@ class UsageAndProtocolTests(unittest.TestCase):
 class ToolArgumentTests(unittest.TestCase):
     def test_literal_newlines_inside_a_string_are_repaired(self):
         # Ticket 408: models send a passage verbatim, with real newlines instead of \n.
-        self.assertEqual(Chat.tool_arguments('{"text": "first line\nsecond line"}'),
+        self.assertEqual(chat_tools.tool_arguments('{"text": "first line\nsecond line"}'),
                          {'text': 'first line\nsecond line'})
 
 
@@ -197,7 +201,7 @@ output_cny_per_million = "8"
         self.assertGreater(len(replies), 1)
         self.assertEqual([x['heart_note'] for x in replies if 'heart_note' in x], [note])
         shown = []
-        self.chat.emit_reply_bubbles(shown.append)
+        chat_delivery.emit_reply_bubbles(self.chat, shown.append)
         self.assertEqual([x.row['message_id'] for x in shown if x.row.get('has_heart')], [replies[-1]['message_id']])
         self.assertTrue(all('heart_note' not in x.row for x in shown))
         self.assertEqual(self.chat.thoughts._read(), [])
@@ -261,7 +265,7 @@ output_cny_per_million = "8"
         from veil.server.chat_timeline import post_message_action
         from veil.server.mobile_gateway import valid_message_action
         hub = SimpleNamespace(chat=self.chat)
-        body = {'action': 'heart', 'message_id': self.chat.last_reply_message_id}
+        body = {'action': 'heart', 'message_id': self.chat.turn.reply_message_id}
         self.assertTrue(valid_message_action(body))
         result = post_message_action(hub, body)
         self.assertEqual(result[1]['note'], note)
@@ -324,7 +328,7 @@ output_cny_per_million = "8"
         with patch.object(self.budget, 'clock', return_value=morning):
             for glance, autonomy in ((False, False), (True, True), (False, True)):
                 chat = Chat(self.cfg, self.store, self.budget, self.model)
-                chat.glance_mode = glance
+                chat.bg = BackgroundContext(glance_steps=4) if glance else None
                 chat.send('I made tea.', autonomy=autonomy, persist_user=False)
                 notes = [str(m['content']) for m in self.model.call_args.args[0] if feeling in str(m['content'])]
                 self.assertEqual(len(notes), 1)
@@ -389,11 +393,11 @@ output_cny_per_million = "8"
         result = post_message_action(hub, {'action': 'heart', 'message_id': source['message_id']})
         self.assertEqual(result[0], 409)
         self.assertNotIn('Check how blue ink dries', str(result))
-        self.assertIsNotNone(latest_heart_note(self.store, chat.cfg, chat.private_note_replies()))
+        self.assertIsNotNone(latest_heart_note(self.store, chat.cfg, chat_interactions.private_note_replies(chat)))
         self.assertEqual(chat.thoughts._read(), [])
         self.store.update_record(chat.path, 0, {'recalled': True})
-        self.assertIsNone(latest_heart_note(self.store, chat.cfg, chat.private_note_replies()))
-        self.assertFalse(chat.thoughts.offer('shown_at', chat.private_note_sources()))
+        self.assertIsNone(latest_heart_note(self.store, chat.cfg, chat_interactions.private_note_replies(chat)))
+        self.assertFalse(chat.thoughts.offer('shown_at', chat_interactions.private_note_sources(chat)))
 
     def test_late_note_marks_and_updates_the_exact_saved_bubble(self):
         from veil.server.chat_timeline import post_message_action
@@ -455,11 +459,11 @@ output_cny_per_million = "8"
             owner = rows[-1]
             if expected is None:
                 self.assertIn('virtual_card', owner)
-                self.assertFalse(chat.replaceable_reply(owner))
+                self.assertFalse(chat_interactions.replaceable_reply(owner))
                 index = next(i for i, row in enumerate(self.store.read(chat.path))
                              if row['message_id'] == owner['message_id'])
                 self.store.update_record(chat.path, index, {'heart_idea': 'legacy-card-idea'})
-                self.assertNotIn(owner['request_id'], chat.private_note_sources())
+                self.assertNotIn(owner['request_id'], chat_interactions.private_note_sources(chat))
             else:
                 self.assertEqual(owner['content'], expected)
             self.assertEqual([row['message_id'] for row in rows
@@ -478,16 +482,16 @@ output_cny_per_million = "8"
             note = f'Fictional private thought for append {fail_at}.'
             self.model.return_value = (f'First.\n\nSecond.\n\nThird.<heart>{note}</heart>', 100, 20, 0)
             before = len(self.store.read(chat.path))
-            append = chat.append_reply
+            real_append = chat_delivery.append_reply
             replies = []
 
             def save(event):
                 replies.append(event['message_id'])
                 if len(replies) == fail_at:
                     raise OSError('fictional interrupted append')
-                return append(event)
+                return real_append(chat, event)
 
-            with patch.object(chat, 'append_reply', side_effect=save):
+            with patch.object(chat_delivery, 'append_reply', side_effect=lambda _chat, event: save(event)):
                 with self.assertRaises(OSError):
                     chat.send('Please reply.')
             rows = [r for r in self.store.read(chat.path)[before:] if r['role'] == 'assistant']
@@ -518,7 +522,7 @@ output_cny_per_million = "8"
                                      'message_id': 'kept-receipt', 'request_id': row['request_id'],
                                      'print_receipt': True, 'heart_note': 'A heart on the receipt.'})
         chat.history, chat.rounds = chat.recent()
-        user, removed = chat.prepare_regeneration(row['message_id'])
+        user, removed = chat_delivery.prepare_regeneration(chat, row['message_id'])
         chat.send(user['content'], persist_user=False, regeneration_parent_message_id=user['message_id'])
 
         def assert_prior_heart():
@@ -530,7 +534,7 @@ output_cny_per_million = "8"
             self.assertIn('An earlier thought from an autonomous wake.', request)
 
         assert_prior_heart()
-        chat.finish_regeneration(removed)
+        chat_delivery.finish_regeneration(chat, removed)
         chat.send('and now?')
         assert_prior_heart()
 
@@ -621,7 +625,7 @@ output_cny_per_million = "8"
         self.assertTrue(any(block['label'] == 'tool_result' for block in last['blocks']))
         self.assertTrue(last['tools'])
         reply = next(row for row in self.store.read(chat.path)
-                     if row.get('message_id') == chat.last_reply_message_id)
+                     if row.get('message_id') == chat.turn.reply_message_id)
         self.assertEqual(reply['request_id'], rows[0]['request_id'])
 
     def test_tools_enabled_without_runtime_manager_is_explained(self):
@@ -648,28 +652,28 @@ output_cny_per_million = "8"
         self.assertIn('sticker', send_message_schema(stickers=True)['function']['parameters']['properties'])
         outputs = []
         chat = Chat(self.cfg, self.store, self.budget, self.model, output=outputs.append)
-        rejected, state, _ = chat.send_message(json.dumps({'sticker': '丑猫/打人'}), 'request-sticker-off')
+        rejected, state, _ = chat_delivery.send_message(chat, json.dumps({'sticker': '丑猫/打人'}), 'request-sticker-off')
         self.assertEqual(state, '被拒绝')
         chat.sticker_library = library
-        missing, state, _ = chat.send_message(json.dumps({'sticker': '丑猫/没有'}), 'request-sticker-missing')
+        missing, state, _ = chat_delivery.send_message(chat, json.dumps({'sticker': '丑猫/没有'}), 'request-sticker-missing')
         self.assertEqual(state, '被拒绝')
         self.assertIn('stickers tool', missing)
         self.assertIn('丑猫/打人', missing)
-        missing, state, _ = chat.send_message(json.dumps({'sticker': '丑猫/'}), 'request-sticker-no-name')
+        missing, state, _ = chat_delivery.send_message(chat, json.dumps({'sticker': '丑猫/'}), 'request-sticker-no-name')
         self.assertEqual(state, '被拒绝')
         self.assertIn('丑猫/打人', missing)
-        voice, state, _ = chat.send_message(json.dumps({'sticker': '丑猫/打人', 'voice': True}), 'request-sticker-voice')
+        voice, state, _ = chat_delivery.send_message(chat, json.dumps({'sticker': '丑猫/打人', 'voice': True}), 'request-sticker-voice')
         self.assertEqual(state, '被拒绝')
-        result, state, _ = chat.send_message(json.dumps({'sticker': '丑猫/打人'}), 'request-sticker')
+        result, state, _ = chat_delivery.send_message(chat, json.dumps({'sticker': '丑猫/打人'}), 'request-sticker')
         self.assertEqual((result, state), ('Sent.', '成功'))
-        words, state, _ = chat.send_message(json.dumps({'sticker': '丑猫/打人', 'text': 'take that'}),
+        words, state, _ = chat_delivery.send_message(chat, json.dumps({'sticker': '丑猫/打人', 'text': 'take that'}),
                                             'request-sticker-caption')
         self.assertEqual(state, '成功')
         rows = self.store.read('test/chat.jsonl')
         self.assertEqual([row['content'] for row in rows],
                          ['[表情包：丑猫/打人]', '[表情包：丑猫/打人]', 'take that'])
         before = len(rows)
-        bad, state, _ = chat.send_message(json.dumps({'sticker': '丑猫/打人', 'text': 'x', 'done': 'yes'}), 'request-bad')
+        bad, state, _ = chat_delivery.send_message(chat, json.dumps({'sticker': '丑猫/打人', 'text': 'x', 'done': 'yes'}), 'request-bad')
         self.assertEqual(state, '被拒绝')
         self.assertEqual(len(self.store.read('test/chat.jsonl')), before)  # nothing half-sent
 
@@ -687,13 +691,13 @@ output_cny_per_million = "8"
             (False, {'pack': 'work', 'rename': 'draft', 'name': 'done'}, 'Renamed'),
             (True, {'pack': 'work', 'delete': 'done'}, 'Removed'),
         )):
-            chat.autonomy_mode = autonomy
-            offered = chat.tool_schemas()
+            chat.turn.autonomy = autonomy
+            offered = chat_tools.tool_schemas(chat)
             schema = next(schema for schema in offered if schema['function']['name'] == 'stickers')
             self.assertIn('delete', schema['function']['parameters']['properties'])
             call = SimpleNamespace(function=SimpleNamespace(
                 name=schema['function']['name'], arguments=json.dumps(args)))
-            result = chat._execute_tool_call(call, f'request-{i}', f'call-{i}', autonomy, offered=offered)
+            result = chat_tools._execute_tool_call(chat, call, f'request-{i}', f'call-{i}', autonomy, offered=offered)
             self.assertIn(receipt, result.result)
         library = StickerLibrary(root)
         self.assertEqual(library.names('work'), ('work', []))
@@ -702,7 +706,7 @@ output_cny_per_million = "8"
     def test_send_message_file_is_available_only_with_lab_attachment_hooks(self):
         self.assertNotIn('file', send_message_schema()['function']['parameters']['properties'])
         self.assertIn('file', send_message_schema(files=True)['function']['parameters']['properties'])
-        rejected, state, _ = self.chat.send_message(json.dumps({'text': 'hello', 'file': 'lab/story.md'}),
+        rejected, state, _ = chat_delivery.send_message(self.chat, json.dumps({'text': 'hello', 'file': 'lab/story.md'}),
                                                     'request-no-files')
         self.assertEqual(state, '被拒绝')
         self.assertIn('send_message', rejected)
@@ -716,7 +720,7 @@ output_cny_per_million = "8"
         chat.attachment_reader = Mock(return_value={'name': 'story.md', 'suffix': '.md',
             'mime': 'text/plain', 'view': 'text', 'size': 12, 'data': b'first version'})
         chat.attachment_saver = Mock(return_value=saved)
-        result, state, _ = chat.send_message(json.dumps({'text': 'Here is the poem.',
+        result, state, _ = chat_delivery.send_message(chat, json.dumps({'text': 'Here is the poem.',
                                                          'file': 'lab/story.md'}),
                                              'request-with-file')
 
@@ -733,7 +737,7 @@ output_cny_per_million = "8"
             'mime': 'text/plain', 'view': 'text', 'size': 12, 'data': b'first version'})
         chat.attachment_saver = Mock(return_value=None)
 
-        result, state, _ = chat.send_message(json.dumps({'text': 'Here is the poem.',
+        result, state, _ = chat_delivery.send_message(chat, json.dumps({'text': 'Here is the poem.',
                                                          'file': 'lab/story.md', 'voice': True}),
                                              'request-save-failed')
 
@@ -755,7 +759,7 @@ output_cny_per_million = "8"
         chat.attachment_discarder = Mock()
 
         with self.assertRaisesRegex(RuntimeError, 'fictional local failure'):
-            chat.send_message(json.dumps({'text': 'Here is the poem.',
+            chat_delivery.send_message(chat, json.dumps({'text': 'Here is the poem.',
                                           'file': 'lab/story.md', 'voice': True}),
                               'request-voice-failed')
 
@@ -917,7 +921,7 @@ output_cny_per_million = "8"
         from veil.core.agent_types import BudgetExceeded
         outputs = []
         self.chat.send = Mock(side_effect=[BudgetExceeded('本次费用上限会超过 ¥10/天，未发送。'), 'ok again'])
-        self.chat.reply_displayed = True
+        self.chat.turn.reply_displayed = True
         run_chat(self.chat, Mock(side_effect=['first request', 'second request', '/quit']), outputs.append)
         self.assertEqual(self.chat.send.call_count, 2)
         self.assertTrue(any('未发送' in str(item) for item in outputs))
@@ -942,8 +946,8 @@ output_cny_per_million = "8"
             consume_capability_event=Mock(), description='Fictional tools.')
         chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 2}),
                     self.store, self.budget, self.model, tools=tools)
-        offered = chat.tool_schemas()
-        snapshot = chat.current_capability_snapshot(offered)
+        offered = chat_tools.tool_schemas(chat)
+        snapshot = chat_tools.current_capability_snapshot(chat, offered)
         self.assertIn(f'{len(offered)} callable tools', snapshot)
         self.assertNotIn('move_file', snapshot)
         self.assertNotIn('future_private_tool', snapshot)
@@ -962,7 +966,7 @@ output_cny_per_million = "8"
             self.assertEqual(f'{len(offered_names)} callable tools' in live,
                              bool(offered_names))
             sent_messages.append([dict(item) for item in messages])
-            calls.append((chat.current_capability_snapshot(), kwargs.get('tools')))
+            calls.append((chat_tools.current_capability_snapshot(chat), kwargs.get('tools')))
             return (first if len(calls) == 1 else final), 100, 20, 0
         chat.model.side_effect = fake_model
 
@@ -1045,7 +1049,7 @@ output_cny_per_million = "8"
         chat = Chat(cfg, self.store, self.budget, Mock(return_value=(
             SimpleNamespace(content='ok', tool_calls=[], model_dump=lambda **kw: {'role': 'assistant', 'content': 'ok'}),
             100, 20, 0)), tools=tools, output=lambda _: None)
-        chat.expand_capability('{"groups":["lab"]}')
+        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
         chat.send('Check tools.')
         offered = {item['function']['name'] for item in chat.model.call_args_list[0].kwargs['tools']}
         self.assertIn('subagent', offered)
@@ -1078,7 +1082,7 @@ output_cny_per_million = "8"
         self.cfg.provider['max_input_tokens'] = 1
         with self.assertRaises(TooLong):
             self.chat.send('too large before append')
-        self.assertFalse(self.chat.last_send_persisted)
+        self.assertFalse(self.chat.turn.persisted)
         self.assertEqual(self.store.read('test/chat.jsonl'), [])
 
         self.cfg.provider['max_input_tokens'] = 6000
@@ -1086,7 +1090,7 @@ output_cny_per_million = "8"
         with patch('veil.chat.tool_turn.ToolTurn._request_step', side_effect=TooLong('tool result too large')):
             with self.assertRaises(TooLong):
                 self.chat.send('saved before tool overflow')
-        self.assertTrue(self.chat.last_send_persisted)
+        self.assertTrue(self.chat.turn.persisted)
         self.assertEqual(self.budget.totals()[2], 0)
         self.assertEqual(self.store.read('test/chat.jsonl')[-1]['content'],
                          'saved before tool overflow')
@@ -1560,7 +1564,7 @@ output_cny_per_million = "8"
         self.model.assert_called_once()
         # send_message, recall_message, card_action, stay_silent, reply_later, capability_history,
         # autonomy_history, search_chat_history, thought and the two long-task tools sit beside the authorized ones.
-        offered = {item['function']['name'] for item in chat.tool_schemas()}
+        offered = {item['function']['name'] for item in chat_tools.tool_schemas(chat)}
         self.assertTrue(set(names) <= offered)
         self.assertIn('message_interact', offered)
         rows, costs = self.store.read('test/chat.jsonl'), self.store.read('costs.jsonl')
@@ -1570,6 +1574,51 @@ output_cny_per_million = "8"
         self.model.assert_not_called()
         self.assertEqual(self.store.read('test/chat.jsonl'), rows)
         self.assertEqual(self.store.read('costs.jsonl'), costs)
+
+
+    def test_chat_has_no_mixin_bases_and_delivery_runs_without_chat(self):
+        self.assertEqual(Chat.__bases__, (object,))
+        self.assertFalse(hasattr(Chat, '_reset_turn'))
+        turn = chat_delivery.TurnState()
+        turn.silent_chosen = True
+        self.assertEqual(turn.resolve_outcome('', message_ids=('m1',), stopped=False), ('silent', 'm1', ''))
+        self.assertEqual(turn.resolve_outcome('', message_ids=('m1',), stopped=True), ('silent', None, ''))
+        receipts = []
+        minimal = SimpleNamespace(
+            cfg=SimpleNamespace(id='standalone'), store=self.store,
+            message_receipt_output=receipts.append,
+        )
+        chat_delivery.record_processing(minimal, 'b1', 'pending', message_ids=['m1'], receipt_message_id='m1')
+        chat_delivery.record_processing(minimal, 'b1', 'replied', read_message_id='m1')
+        log = self.store.read('standalone/message-processing.jsonl')
+        self.assertEqual([row['state'] for row in log], ['pending', 'replied'])
+        self.assertEqual([r.receipt for r in receipts], ['message_processing', 'message_read'])
+
+    def test_three_turns_normal_error_normal_keep_turn_state_isolated(self):
+        chat = Chat(self.cfg, self.store, self.budget, self.model)
+        self.model.return_value = ('First reply.<heart>private note one</heart>', 100, 20, 0)
+        chat.send('turn 1')
+        turn1 = chat.turn
+        self.assertEqual(turn1.heart_note, 'private note one')
+        self.assertTrue(turn1.reply_row_saved)
+
+        self.model.side_effect = RequestFailed('simulated failure')
+        with self.assertRaises(RequestFailed):
+            chat.send('turn 2')
+        turn2 = chat.turn
+        self.assertIsNot(turn2, turn1)
+        self.assertIsNone(turn2.heart_note)
+        self.assertFalse(turn2.reply_row_saved)
+
+        self.model.side_effect = None
+        self.model.return_value = ('Third reply.', 100, 20, 0)
+        chat.send('turn 3')
+        turn3 = chat.turn
+        self.assertIsNot(turn3, turn2)
+        self.assertIsNone(turn3.heart_note)
+        self.assertEqual(turn3.tool_stop_reason, '')
+        turn1.tool_stop_reason = 'stale_stop'
+        self.assertEqual(chat.turn.tool_stop_reason, '')
 
 
 if __name__ == '__main__':

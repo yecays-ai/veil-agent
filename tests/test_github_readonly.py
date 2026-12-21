@@ -1,3 +1,4 @@
+from veil.chat import tool_schemas as chat_tools
 import base64
 import copy
 import json
@@ -287,8 +288,8 @@ class GitHubWakeIntegrationTests(unittest.TestCase):
             self.assertEqual(get.call_count, 6)
             self.assertEqual(chat.mcp_services.permission_for('mcp__github__github_read'), 'allow')
             self.assertIn('mcp__github__github_read',
-                          {row['function']['name'] for row in chat.tool_schemas()})
-            self.assertIn('callable tools', chat.current_capability_snapshot())
+                          {row['function']['name'] for row in chat_tools.tool_schemas(chat)})
+            self.assertIn('callable tools', chat_tools.current_capability_snapshot(chat))
             self.assertEqual(tool_policy('write_file'), 'allow')
             self.assertEqual(tool_policy('desktop_create_file'), 'deny')
             disabled = replace(cfg, tools={**cfg.tools, 'enabled': False})
@@ -297,7 +298,7 @@ class GitHubWakeIntegrationTests(unittest.TestCase):
             self.assertEqual(closed.invoke('github_read', requests[0][1])[1], '被拒绝')
             closed_store = Store(root / 'closed-data')
             closed_chat = Chat(disabled, closed_store, Budget(closed_store), model, tools=closed)
-            self.assertNotIn('mcp__github__github_read', closed_chat.current_capability_snapshot())
+            self.assertNotIn('mcp__github__github_read', chat_tools.current_capability_snapshot(closed_chat))
 
 
 

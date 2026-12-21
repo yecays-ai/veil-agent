@@ -20,7 +20,7 @@ let selectedImages=[];
 const MAX_IMAGES=6;
 let imageUploading=false,choosingImage=false,pickerOpen=false,composerPanel=null,composerFollowingBottom=true;
 let draftActive=false,draftTimer;
-let composingState=null,composingRetry=null,composingHeartbeat=null,composingFailures=0,lastComposingAt=0,composingSeq=0;
+let composingState=null,composingHeartbeat=null,lastComposingAt=0,composingSeq=0;
 const COMPOSING_HEARTBEAT_MS=25000;
 function syncComposing(){
   if(!canSyncComposing)return;
@@ -28,53 +28,24 @@ function syncComposing(){
     ||pickerOpen||!!voiceRecorder||voicePermissionPending||voiceSending);
 }
 function reportComposing(value){
-  // P2-1: the box, a recording, a sticker panel and photo picking/uploading are one composing state.
-  // A failed sync is never remembered as delivered; the next change or one bounded retry sends it again.
+  // Best-effort presence signal: keep active composing alive past TTL; never retry failed pushes.
   if(typeof canSyncComposing==='boolean'&&!canSyncComposing)return;
   const now=Date.now();
-  if(value===composingState){
-    if(!value||now-lastComposingAt<COMPOSING_HEARTBEAT_MS)return;
-    lastComposingAt=now;
-    pushComposing(true);
-    scheduleComposingHeartbeat();
-    return;
-  }
+  if(value===composingState&&(!value||now-lastComposingAt<COMPOSING_HEARTBEAT_MS))return;
   composingState=value;
-  if(composingRetry&&typeof clearTimeout==='function'){clearTimeout(composingRetry);composingRetry=null}
-  if(!value&&composingHeartbeat&&typeof clearTimeout==='function'){clearTimeout(composingHeartbeat);composingHeartbeat=null}
   lastComposingAt=now;
-  pushComposing(value);
+  if(composingHeartbeat&&typeof clearTimeout==='function'){clearTimeout(composingHeartbeat);composingHeartbeat=null}
+  const seq=++composingSeq,payload={composing:value,seq};
+  if(typeof composingClientId==='string'&&composingClientId)payload.client_id=composingClientId;
+  const failed=()=>{if(composingSeq===seq)composingState=null};
+  api('/api/composing',payload).then(r=>{if(!r.ok)failed()}).catch(failed);
   if(value)scheduleComposingHeartbeat();
 }
 function scheduleComposingHeartbeat(){
   if(composingHeartbeat&&typeof clearTimeout==='function'){clearTimeout(composingHeartbeat);composingHeartbeat=null}
   if(composingState!==true)return;
-  composingHeartbeat=setTimeout(()=>{
-    composingHeartbeat=null;
-    lastComposingAt=0;
-    syncComposing();
-  },COMPOSING_HEARTBEAT_MS);
+  composingHeartbeat=setTimeout(()=>{composingHeartbeat=null;lastComposingAt=0;syncComposing()},COMPOSING_HEARTBEAT_MS);
   if(composingHeartbeat&&typeof composingHeartbeat.unref==='function')composingHeartbeat.unref();
-}
-function pushComposing(value){
-  const seq=++composingSeq;
-  const failed=()=>{
-    if(composingState!==value||seq!==composingSeq)return;      // a newer state already replaced this one
-    composingState=null;
-    composingFailures+=1;
-    if(composingFailures>=(value?2:5)||composingRetry)return;
-    composingRetry=setTimeout(()=>{composingRetry=null;syncComposing()},1000);
-  };
-  const payload={composing:value,seq};
-  if(typeof composingClientId==='string'&&composingClientId)payload.client_id=composingClientId;
-  api('/api/composing',payload).then(result=>{
-    if(result.ok){
-      if(seq===composingSeq)composingFailures=0;
-      if(value&&composingState===true&&seq===composingSeq)scheduleComposingHeartbeat();
-      return;
-    }
-    failed();
-  }).catch(failed);
 }
 let voiceRecorder=null,voiceStream=null,voiceChunks=[],voiceStarted=0,voiceTimer=null,voiceCancelled=false,voiceSending=false,voicePermissionPending=false;
 const unsentVoiceBlobs=new Map();
@@ -543,6 +514,7 @@ async function send(text){
   const requestId=!attached.length&&fromBox?(draftRequests.get(payloadKey)||newMessageId()):newMessageId();
   if(!attached.length&&fromBox){if(!draftRequests.has(payloadKey))draftRequests.set(payloadKey,requestId);if(!text.startsWith('/'))rememberBubbleOrigin(requestId)}
   const preview=fromBox&&!attached.length&&!text.startsWith('/');
+  const clearDraft=()=>{window.veilInteractions?.markDraftSent();box.value='';resizeBox();draftActive=false;syncComposing();if(quote&&pendingQuote===quote)clearQuote()};
   const restore=()=>{
     if(!preview)return false;
     if(findMessageBubble(requestId)){draftRequests.delete(payloadKey);return true}
@@ -562,8 +534,7 @@ async function send(text){
       renderBubbleWithMotion(event,()=>scrollIfFollowing(()=>{
         const node=add('user',text,null,new Date().toISOString(),null,null,requestId,false,[],null,null,true);
         pendingTextBubbles.set(requestId,node);
-        window.veilInteractions?.markDraftSent();box.value='';resizeBox();draftActive=false;syncComposing();
-        if(pendingQuote===quote)clearQuote();
+        clearDraft();
         return node;
       }),true);
     }
@@ -572,18 +543,14 @@ async function send(text){
     let result={};try{result=await r.json()}catch(e){}
     if(!r.ok){
       if(restore())return;
-      const errMsg = r.status===409&&result.error==='busy'
-        ?'正在处理上一条消息，没发送'
-        :((result.error==='storage')&&result.message
-          ?'消息没存上，输入已保留'+result.message
-          :'请求没成功，输入已保留');
+      const errMsg=r.status===409&&result.error==='busy'?'正在处理上一条消息，没发送'
+        :(result.error==='storage'&&result.message?'消息没存上，输入已保留'+result.message:'请求没成功，输入已保留');
       add('error',errMsg,null,null,null,null,requestId);
       return;
     }
     if(fromBox){
       if(!preview&&box.value.trim()===draftText){
-        window.veilInteractions?.markDraftSent();box.value='';resizeBox();draftActive=false;syncComposing();
-        if(pendingQuote===quote)clearQuote();
+        clearDraft();
       }
       draftRequests.delete(payloadKey);
     }

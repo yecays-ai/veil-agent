@@ -70,7 +70,7 @@ class HostTurn(threading.local):
     def scope(self, chat, text, autonomy, kwargs):
         system_event = kwargs.get('system_event')
         work = current_host_work() if system_event else None
-        eligible = not (autonomy or chat.glance_mode or kwargs.get('reaction_notice'))
+        eligible = not (autonomy or (chat.bg and chat.bg.is_glance) or kwargs.get('reaction_notice'))
         self.owner_host_turn = bool(eligible and (
             (work and work.valid(chat.cfg.id)) if system_event else kwargs.get('persist_user', True)))
         self.host_work_followup = bool(system_event and self.owner_host_turn)

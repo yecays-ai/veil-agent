@@ -283,7 +283,8 @@ def request_autonomy_budget_shortfall(controller):
         budget = controller.activity.wake_budget(controller.chat.cfg, controller.chat.budget)
         activity_left = Decimal(str(budget['remaining_cny']))
         day_left, month_left = controller.chat.budget.headroom()
-        needed = max(Decimal(str(getattr(controller.chat, 'autonomy_run_budget', 0) or 0)), Decimal('0.01'))
+        bg = getattr(controller.chat, 'bg', None)
+        needed = max(Decimal(str((bg.run_budget if bg else 0) or 0)), Decimal('0.01'))
         available = min(activity_left, day_left, month_left)
         gap = min(max(needed - available, Decimal('0.01')).quantize(Decimal('0.01')), MAX_RUN_BUDGET_REQUEST)
         amount = str(gap)
@@ -292,7 +293,7 @@ def request_autonomy_budget_shortfall(controller):
                   f'同意给下一次自主活动一次性 ¥{amount} 的额度吗？')
         limits = controller.chat.budget
         policy = '/'.join(str(getattr(limits, key, '')) for key in ('autonomy_daily', 'daily', 'monthly'))
-        approvals.add(prompt, controller.chat.autonomy_run_id, kind='budget',
+        approvals.add(prompt, bg.run_id if bg else None, kind='budget',
                       amount_cny=amount, target={'activity': 'autonomy'},
                       dedupe_key=f'autonomy-budget-{policy}:{amount}')
     except (UserError, ArithmeticError, ValueError):

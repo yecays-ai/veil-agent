@@ -1,3 +1,4 @@
+from veil.chat.delivery import BackgroundContext
 import tempfile
 import unittest
 from pathlib import Path
@@ -165,12 +166,12 @@ class InjectionTests(unittest.TestCase):
         memory.last_context_refs = ['m1']
         memory.context.return_value = [{'role': 'system', 'content': 'RECALLED_MEMORY'}]
         chat = Chat(self.cfg, self.store, self.budget, self.model, memory)
-        chat.glance_mode = True
+        chat.bg = BackgroundContext(glance_steps=4)
         chat.send('Take a brief look at what Lan is doing now.', autonomy=True)
         memory.context.assert_not_called()
         self.assertNotIn('RECALLED_MEMORY', self.contents(self.sent[-1]))
         self.assertEqual(self.store.read('fake/context-log.jsonl')[-1]['memory_ids'], [])
-        chat.glance_mode = False
+        chat.bg = None
         chat.send('hello')
         self.assertIn('RECALLED_MEMORY', self.contents(self.sent[-1]))
 

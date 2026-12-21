@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class DesktopComposerContract(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
-    def test_composing_tracks_media_and_retries_once_when_delivery_fails(self):
+    def test_composing_tracks_media_without_retry_timers(self):
         js = r"""
         const fs = require('node:fs');
         const vm = require('node:vm');
@@ -69,11 +69,10 @@ class DesktopComposerContract(unittest.TestCase):
         assert.equal(mainPosts.at(-1).body.composing, true);
         assert.equal(mainPosts.at(-1).body.client_id, 'win-main');
 
-        // Heartbeat fires after 25s and renews composing: true with monotonic seq.
+        // Heartbeat fires after 25s and renews composing: true.
         fakeNow += 26000;
         mainCtx.syncComposing();
         assert.equal(mainPosts.filter(p => p.body.composing === true).length, 2);
-        assert.ok(mainPosts[2].body.seq > mainPosts[1].body.seq, 'seq increases monotonically');
 
         // Even if composingState was cleared to null after failed syncs, active heartbeat timer re-syncs from UI state.
         const activeHeartbeat = timers.findLast(t => !t.cleared && t.delay === 25000);
@@ -121,15 +120,15 @@ class DesktopComposerContract(unittest.TestCase):
           mainCtx.syncComposing();
           await Promise.resolve();
           assert.equal(vm.runInContext('composingState', mainCtx), null, 'failed state was not delivered');
-          const retries = timers.filter(timer => !timer.cleared && timer.delay === 1000);
-          assert.equal(retries.length, 1, 'failed delivery schedules exactly one retry');
+          assert.equal(timers.filter(timer => !timer.cleared && timer.delay === 1000).length, 0, 'best-effort presence does not schedule retry timers');
           const count = mainPosts.length;
-          retries[0].fn();
+          mainCtx.syncComposing();
           await Promise.resolve();
           assert.equal(mainPosts.length, count + 1);
           assert.equal(mainPosts.at(-1).body.composing, true);
           mainCtx.syncComposing();
           assert.equal(mainPosts.length, count + 1, 'a successful delivery is not sent again');
+          assert.deepEqual(mainPosts.map(p => p.body.seq), mainPosts.map((_, i) => i + 1));
         })().catch(error => { console.error(error); process.exitCode = 1; });
         """
         result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,
