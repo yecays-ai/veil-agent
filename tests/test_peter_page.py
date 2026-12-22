@@ -131,3 +131,13 @@ class PeterPageTests(unittest.TestCase):
                 saved = json.loads(body)['identity_reference']
                 self.assertTrue(saved['has_image'])
                 self.assertEqual(saved['description'], 'short dark hair, warm eyes')
+
+    def test_profile_text_saves_keep_the_old_json_bound(self):
+        request = phone_test.MobileLanTest().request
+        with phone_test.serve(create_local_server(self.hub, phone_test.LOCAL_KEY, 0)) as desktop:
+            status, _, body = request(desktop, '/api/peter-page', {
+                'action': 'save_persona', 'text': 'x' * 210_000,
+            }, key=phone_test.LOCAL_KEY)
+            self.assertEqual(status, 400)
+            self.assertIn('过大', json.loads(body)['error'])
+        self.assertEqual(self.hub.chat.cfg.persona, 'Old persona')

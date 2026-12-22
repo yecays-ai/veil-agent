@@ -871,6 +871,10 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
             return http_response(500, {'error': identity_text(f'读取 {{character_name}} 页失败：{exc}', getattr(self.hub.chat, 'cfg', None))})
 
     def _post_peter_page(self, body):
+        # The page body is only allowed past the normal JSON bound for the optional identity image.
+        if not (isinstance(body, dict) and body.get('action') == 'save_identity_reference'):
+            if len(json.dumps(body, ensure_ascii=False).encode('utf-8')) > MAX_BODY:
+                return http_response(400, {'error': '保存内容过大；请缩短后再试。'})
         try:
             with profile_page_write_lock:
                 data = persona_versions.save_peter_page(self.hub.chat, body)
