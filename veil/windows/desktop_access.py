@@ -96,6 +96,7 @@ def enumerate_top_level_windows():
     """Visible top-level windows in z-order (front to back), from Win32 only."""
     import ctypes
     from ctypes import wintypes
+    import win32con
     import win32gui
 
     try:
@@ -118,8 +119,12 @@ def enumerate_top_level_windows():
                 value = ctypes.c_int(0)
                 if dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(value), ctypes.sizeof(value)) == 0:
                     cloaked = int(value.value)
+            titleless_main = (not title.strip() and not win32gui.GetWindow(hwnd, win32con.GW_OWNER)
+                              and not win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+                              & (win32con.WS_EX_TOOLWINDOW | win32con.WS_EX_NOACTIVATE))
             rows.append({
                 'handle': int(hwnd), 'pid': pid, 'title': title, 'class_name': class_name,
+                'titleless_main': titleless_main,
                 'minimized': bool(win32gui.IsIconic(hwnd)),
                 'width': max(0, right - left), 'height': max(0, bottom - top), 'cloaked': cloaked,
             })

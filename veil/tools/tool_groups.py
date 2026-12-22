@@ -9,6 +9,9 @@ becomes its own group, so nothing new is carried on every request by accident. `
 a tool the program defines is missing here or the text carried on every request outgrows BUDGET.
 """
 
+import json
+
+
 ALWAYS_ON = frozenset({
     # Everyday conversation and tangible gestures: keep these reachable before expanding.
     'send_message', 'recall_message', 'message_interact', 'stay_silent', 'reply_later', 'stickers', 'screen_pop',
@@ -73,11 +76,11 @@ GROUP_SUMMARIES = {
     'other': 'newer abilities that are not sorted into a group yet',
     'lab': 'Lab files and delegated work',
     'self': 'wake rhythm, virtual cards and ability history',
+    'social': 'the Galatea garden forum and drift bottle, Nowhere travel',
 }
-# Ticket 216's single `social` group, kept so a role can go back to it by listing "social" instead of its parts.
+# A role may still choose the combined social group instead of its parts.
 SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere')
-LEGACY_SUMMARIES = {'social': 'the Galatea garden forum and drift bottle, Nowhere travel'}
-TOOL_GROUPS = tuple(GROUP_SUMMARIES) + tuple(LEGACY_SUMMARIES)
+TOOL_GROUPS = tuple(GROUP_SUMMARIES)
 # A group stays open for the request that opened it and this many later chat requests; an
 # autonomous wake keeps it until that wake ends.
 CHAT_WARM_REQUESTS = 3
@@ -159,18 +162,27 @@ def groups_named(requested, configured):
     return opened
 
 
-def summary_of(group):
-    if group in GROUP_SUMMARIES:
-        return GROUP_SUMMARIES[group]
-    if group in LEGACY_SUMMARIES:
-        return LEGACY_SUMMARIES[group]
-    return f'tools from the {group[len(SERVICE_GROUP_PREFIX):]} service'
+def schema_bytes(schema):
+    return len(json.dumps(schema, ensure_ascii=False).encode())
 
 
-def expand_schema(hidden, *, local_mcp=False):
+def grouped_schemas(schemas, configured, services, *, autonomy=False, originals=None):
+    """A service directory keeps all native tools discoverable without sending every definition."""
+    groups = {}
+    for schema in schemas:
+        name = schema['function']['name']
+        group = effective_group((originals or {}).get(name, name), configured, services=services, autonomy=autonomy)
+        groups.setdefault(group, {})[name] = schema
+    directories = {g for g, entries in groups.items() if g in GITHUB_GROUPS or
+                   g and g.startswith(SERVICE_GROUP_PREFIX) and sum(map(schema_bytes, entries.values())) > BUDGET['group']}
+    return groups, directories
+
+
+def expand_schema(hidden, *, local_mcp, directories):
     def label(group):
         suffix = ', local MCP setup' if group == 'lab' and local_mcp else ''
-        return f'{group} ({summary_of(group)}{suffix})'
+        summary = GROUP_SUMMARIES.get(group) or f'tools from the {group.removeprefix(SERVICE_GROUP_PREFIX)} service'
+        return f'{group} ({summary}{suffix})'
     listing = '; '.join(map(label, hidden))
     return {'type': 'function', 'function': {
         'name': EXPAND_TOOL_NAME,
@@ -178,27 +190,26 @@ def expand_schema(hidden, *, local_mcp=False):
         'parameters': {'type': 'object', 'properties': {
             'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(hidden)}, 'minItems': 1},
             **({'tools': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 3,
-                          'description': 'GitHub: omit to list names; choose up to 3 exact names to use this turn.'}}
-               if GITHUB_GROUPS.intersection(hidden) else {}),
+                          'description': 'Directories: omit to list names; choose up to 3 exact names for this turn.'}}
+               if directories.intersection(hidden) else {}),
             'reason': {'type': 'string'},
         }, 'required': ['groups'], 'additionalProperties': False}}}
 
 
 def inventory(schemas, configured, aliases=None, *, services=None, selected=()):
     """Every tool definition with its size and where it sits, for the context page and the budget check."""
-    import json
     originals = {alias: name for name, alias in (aliases or {}).items()}
     rows, always_on, group_bytes = [], 0, {}
-    for schema in schemas:
-        exposed_name = schema['function']['name']
-        name = originals.get(exposed_name, exposed_name)
-        size = len(json.dumps(schema, ensure_ascii=False).encode('utf-8'))
-        group = effective_group(name, configured, services=services)
-        rows.append({'name': exposed_name, 'tool': name, 'bytes': size, 'group': group})
-        if group is None:
-            always_on += size
-        elif group not in GITHUB_GROUPS or 'github:' + name in selected:
-            group_bytes[group] = group_bytes.get(group, 0) + size
+    groups, directories = grouped_schemas(schemas, configured, services, originals=originals)
+    for group, entries in groups.items():
+        for name, schema in entries.items():
+            tool = originals.get(name, name)
+            size = schema_bytes(schema)
+            rows.append({'name': name, 'tool': tool, 'bytes': size, 'group': group})
+            if group is None:
+                always_on += size
+            elif group not in directories or tool in selected:
+                group_bytes[group] = group_bytes.get(group, 0) + size
     over = []
     if always_on > BUDGET['always_on']:
         over.append({'kind': 'always_on', 'bytes': always_on, 'limit': BUDGET['always_on']})

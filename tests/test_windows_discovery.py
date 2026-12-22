@@ -126,6 +126,7 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
                 'WARNING:veil.windows.windows_discovery:Windows Start Menu shortcut scan failed (com_error)',
             ])
 
+    @unittest.skipUnless(os.name == 'nt', 'requires pywin32')
     def test_shortcut_batch_reuses_com_and_skips_only_failing_file(self):
         import pythoncom
         from types import SimpleNamespace
@@ -143,9 +144,17 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
 
     def test_shortcut_batch_import_failure_keeps_discovery_available(self):
         import sys
+        from types import SimpleNamespace
 
-        with patch.dict(sys.modules, {'pythoncom': None}), self.assertLogs('veil.windows.windows_discovery', 'WARNING'):
-            self.assertEqual(WindowsAppDiscoveryBackend().read_shortcuts([('test', 'test.lnk')]), [])
+        paths = [('test', 'test.lnk')]
+        reader = WindowsAppDiscoveryBackend()
+        with patch.dict(sys.modules, {'pythoncom': None}):
+            with patch('veil.windows.windows_discovery.os', SimpleNamespace(name='nt')), \
+                    self.assertLogs('veil.windows.windows_discovery', 'WARNING'):
+                self.assertEqual(reader.read_shortcuts(paths), [])
+            with patch('veil.windows.windows_discovery.os', SimpleNamespace(name='posix')), \
+                    self.assertNoLogs('veil.windows.windows_discovery', 'WARNING'):
+                self.assertEqual(reader.read_shortcuts(paths), [])
 
     def test_alias_scan_reports_access_failure_and_still_lists_system_apps(self):
         with (

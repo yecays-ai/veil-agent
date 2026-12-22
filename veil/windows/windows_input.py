@@ -17,7 +17,7 @@ from veil.windows.desktop_access import (
 from veil.windows.windows_discovery import safe_window_capture, sensitive_control_label
 from veil.windows.windows_observer import (
     MAX_SCAN_CONTROLS, MAX_TREE_DEPTH, ObservationError, ObservationPaused, ProtectedWindow,
-    WindowsDesktopBackend, WindowsToolResult, _control_identity, _control_patterns, _text,
+    WindowsDesktopBackend, WindowsToolResult, _control_identity, _control_patterns, _safe_attr, _text,
 )
 
 _IDLE_TICK_MARGIN_MS = 35
@@ -134,18 +134,19 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         root = self._uia().ControlFromHandle(current['handle'])
         if not root:
             raise ObservationError('The selected window no longer has a UI Automation root.')
-        matches, pending, count = [], [(root, (), None, ())], 0
+        match, pending, count = None, [(root, (), None, ())], 0
         while pending and count < MAX_SCAN_CONTROLS:
             self._cancelled(stopped)
             control, path, parent_type, ancestors = pending.pop()
             count += 1
             try:
                 kind = str(control.ControlTypeName or '')
-                name = _text(control.Name, 240)
-                auto_id = _text(control.AutomationId, 160)
                 if kind in ('EditControl', 'DocumentControl'):
                     self._check_password(control, 'The input field could not be checked safely.')
-                if _control_identity(current['id'], control, path, auto_id, kind, name) == control_id:
+                if match is None:
+                    name = _text(control.Name, 240)
+                    auto_id = _text(control.AutomationId, 160)
+                if match is None and _control_identity(current['id'], control, path, auto_id, kind, name) == control_id:
                     if kind in ('EditControl', 'DocumentControl') and sensitive_control_label(control, name, auto_id, *ancestors):
                         raise ProtectedWindow('A protected security or credential input was detected.')
                     meta = {
@@ -157,13 +158,13 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                     if kind in ('EditControl', 'DocumentControl'):
                         vp = control.GetValuePattern()
                         meta['read_only'] = bool(vp.IsReadOnly) if vp else bool(getattr(control, 'IsReadOnly', True))
-                    matches.append((control, meta))
+                    match = control, meta
                 if len(path) < MAX_TREE_DEPTH:
                     try:
                         children = control.GetChildren()
                     except Exception:
                         children = []
-                    labels = ancestors + ((name,) if name else ())
+                    labels = ancestors + ((name,) if match is None and name else ())
                     room = MAX_SCAN_CONTROLS - count - len(pending)
                     for idx in range(min(len(children), room) - 1, -1, -1):
                         pending.append((children[idx], path + (idx,), kind, labels))
@@ -171,9 +172,9 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 raise
             except Exception:
                 continue
-        if len(matches) != 1:
+        if match is None:
             raise ObservationError('That control_id is stale or ambiguous. Observe the current window again; no fallback target was used.')
-        control, meta = matches[0]
+        control, meta = match
         if meta['offscreen'] or not meta['enabled']:
             raise ObservationError('The selected control is not currently visible and enabled.')
         return control, meta
@@ -405,8 +406,15 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 parent = parent.GetParentControl()
             if kind in ('EditControl', 'DocumentControl') and sensitive_control_label(element, name, auto_id, help_text, *labels):
                 raise ProtectedWindow('A protected security or credential input was detected.')
+            rect = None
+            if not auto_id and kind in ('ButtonControl', 'TabItemControl', 'TreeItemControl', 'HyperlinkControl',
+                                        'ListItemControl', 'RadioButtonControl', 'DataItemControl', 'CheckBoxControl'):
+                bounds = _safe_attr(lambda: element.BoundingRectangle)
+                if bounds and bounds.left < bounds.right and bounds.top < bounds.bottom:
+                    rect = (bounds.left, bounds.top, bounds.right, bounds.bottom)
             return {'name': name, 'help_text': help_text, 'automation_id': auto_id, 'type': kind, 'parent_type': parent_type,
-                    'ancestor_labels': tuple(labels), 'runtime_id': tuple(element.GetRuntimeId() or ())}
+                    'ancestor_labels': tuple(labels), 'control_rect': rect,
+                    'runtime_id': _safe_attr(lambda: tuple(element.GetRuntimeId() or ()), ())}
 
     def _check_visual_hit(self, selected, geometry, point, stopped):
         import win32gui

@@ -5,6 +5,7 @@ import subprocess
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE
+from veil.paths import PROJECT_ROOT
 
 GITHUB_SERVICE = 'github'
 CHROME_NOT_CONNECTED = (
@@ -46,7 +47,6 @@ _ELEMENT_JS = r"""
         (!form && searchName.test([control.id, control.name, control.getAttribute('aria-label'), control.placeholder].join(' '))))) ||
         ((searchForm || el.closest('[role=search]')) && /^(search|\u641c\u7d22|\u67e5\u627e)$/i.test(label));
     const actionLabels = labels.map(s => s.replace(/(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g, '').replace(/\s+/g, ' '));
-    const navigation = actionLabels.some(s => /^(?:play|pause|next|previous|back|forward|open menu|close menu|播放|暂停|上一页|下一页|返回|前进|展开菜单|关闭菜单)$/i.test(s));
     const cart = actionLabels.some(s => /^(add to (cart|basket|bag)|(?:\u52a0\u5165|\u52a0\u5165\u5230|\u6dfb\u52a0\u81f3|\u653e\u5165|\u52a0)(?:\u8d2d\u7269\u8f66|\u8d2d\u7269\u888b)|\u52a0\u8d2d)$/i.test(s));
     const optionLabel = /^(size|colour|color|quantity|variant|style|\u989c\u8272(?:\u5206\u7c7b)?|\u5c3a\u7801|\u5c3a\u5bf8|\u89c4\u683c|\u6b3e\u5f0f|\u6570\u91cf)[:\uff1a]?$/i;
     let variant = false;
@@ -55,7 +55,9 @@ _ELEMENT_JS = r"""
     const nativeSubmit = !!(form && ['submit', 'image'].includes(control.type));
     if (cart && (nativeSubmit || link?.href)) {
         const destination = new URL(nativeSubmit ? (control.hasAttribute('formaction') ? control.formAction : form.action) : link.href);
-        if (destination.origin === location.origin) submission.cartTarget = destination.href;
+        const item = nativeSubmit && control.name === 'add-to-cart' ? control.value : destination.searchParams.get('add-to-cart');
+        const cartPath = /\/(?:cart|basket|bag)\/(?:add|add-item|items)\/?$|\/add-to-(?:cart|basket|bag)\/?$/i.test(decodeURIComponent(destination.pathname));
+        if (destination.origin === location.origin && (cartPath || /^[1-9]\d*$/.test(item))) submission.cartTarget = destination.href;
     }
     if (target.activate && !search && !cart && control.matches('button,input[type=submit],input[type=image],[role=button]')) {
         const composer = form || control.closest('dialog,[role=dialog],[role=form]');
@@ -89,7 +91,7 @@ _ELEMENT_JS = r"""
     }
     return {url: location.href, title: document.title, document: performance.timeOrigin, epoch: window.__cbref?.epoch || null, tag, role,
         label: target.ref || Number.isFinite(target.x) ? label : null,
-        href: link?.getAttribute("href"), navigation,
+        href: link?.getAttribute("href"), nativeMedia: control.matches("video[controls],audio[controls]"),
         summary: !!el.closest("summary"), expanded: control.hasAttribute("aria-expanded"),
         submit: nativeSubmit,
         field, sensitive, search: !!search, cart, variant, commit: commit || !!submission.draft, ...submission};
@@ -143,11 +145,7 @@ def action_decision(tool, args, info):
             href = str(info.get('href') or '').strip().lower()
             if not info.get('submit') and href in ('', '#', 'javascript:void(0)', 'javascript:void(0);', 'javascript:;'):
                 return 'allow'
-            destination = str(info.get('cartTarget') or '')
-            if not _web_url(destination):
-                return 'ask'
-            path = unquote(urlsplit(destination).path).rstrip('/')
-            return 'allow' if re.search(r'/(?:cart|basket|bag)/(?:add|add-item|items)$|/add-to-(?:cart|basket|bag)$', path, re.I) else 'ask'
+            return 'allow' if _web_url(info.get('cartTarget') or '') else 'ask'
         if info.get('search'):
             return 'allow'
         if info.get('submit'):
@@ -158,7 +156,7 @@ def action_decision(tool, args, info):
         if href and href != '#':
             safe = _web_url(href, relative=True)
         else:
-            safe = (info.get('navigation') or info.get('summary') or info.get('expanded')
+            safe = (info.get('nativeMedia') or info.get('summary') or info.get('expanded')
                     or info.get('role') in ('tab', 'treeitem'))
     elif tool == 'browser_type':
         safe = info.get('field') and (info.get('search') or info.get('variant') and not args.get('submit'))
@@ -168,7 +166,8 @@ def action_decision(tool, args, info):
         key, modifiers = args.get('key'), args.get('modifiers') or []
         safe = (key == 'Tab' and modifiers in ([], ['Shift'])) or (not modifiers and (
             key in ('Escape', 'PageDown', 'PageUp', 'Home', 'End', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight')
-            or (key in ('Enter', 'Space', ' ') and (info.get('search') or tag in ('body', 'html')))))
+            or (key in ('Enter', 'Space', ' ') and (info.get('search') or tag in ('body', 'html')))
+            or (key in ('Space', ' ') and info.get('nativeMedia'))))
     else:
         safe = False
     return 'allow' if safe else 'ask'
@@ -176,7 +175,7 @@ def action_decision(tool, args, info):
 
 def github_work_scope(cfg):
     role, root = getattr(cfg, 'id', ''), getattr(cfg, 'root', None)
-    if not root or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', role or ''):
+    if root != PROJECT_ROOT or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', role or ''):
         return None
 
     def git(*args):

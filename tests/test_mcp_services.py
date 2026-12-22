@@ -66,7 +66,7 @@ class MCPServicesTest(unittest.TestCase):
 
     def config(self, enabled=True, service_enabled=True, command=None, permission='ask'):
         return {'enabled': enabled, 'services': [{
-            'id': 'echo', 'command': command or sys.executable, 'args': [str(FIXTURE)],
+            'id': 'echo', 'command': command or sys.executable, 'args': [str(FIXTURE), '--started', str(Path(self.tmp.name) / 'started')],
             'cwd': None, 'enabled': service_enabled, 'permission': permission}]}
 
     def await_status(self, expected, service=None):
@@ -80,14 +80,11 @@ class MCPServicesTest(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f'MCP service did not reach {expected}: {self.manager.view()}')
 
-    def await_active_reply(self, worker):
+    def await_active_reply(self):
         deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            with worker.pending_lock:
-                if any(reply.running() for reply in worker.pending):
-                    return
+        while not (Path(self.tmp.name) / 'started').exists():
+            self.assertLess(time.monotonic(), deadline, 'server did not receive the call')
             time.sleep(0.01)
-        self.fail('stdio call never reached the worker')
 
     @contextmanager
     def inflight_echo(self, config, *, should_stop=None):
@@ -99,7 +96,7 @@ class MCPServicesTest(unittest.TestCase):
             self.manager.invoke('mcp__echo__slow', {}, lambda _: 'y', should_stop=should_stop)))
         thread.start()
         self.addCleanup(thread.join, 4)
-        self.await_active_reply(worker)
+        self.await_active_reply()
         yield worker, results
         thread.join(timeout=4)
         self.assertFalse(thread.is_alive(), 'stdio caller was not released')
@@ -113,8 +110,8 @@ from mcp.types import ListToolsRequest, ListToolsResult, TextContent, Tool
 server = Server('paged')
 @server.list_tools()
 async def listing(request: ListToolsRequest):
-    page = range(40, 42) if request.params and request.params.cursor == 'page-two' else range(40)
-    return ListToolsResult(tools=[Tool(name=f'item_{i}', inputSchema={'type':'object'}) for i in page],
+    page = range(40, 64) if request.params and request.params.cursor == 'page-two' else range(40)
+    return ListToolsResult(tools=[Tool(name=f'item_{i}', description='Fictional inventory entry. ' * 8, inputSchema={'type':'object'}) for i in page],
                            nextCursor=None if page.start else 'page-two')
 @server.call_tool()
 async def call(name, arguments):
@@ -124,12 +121,33 @@ async def run():
         await server.run(read, write, server.create_initialization_options())
 asyncio.run(run())
 ''', encoding='utf-8')
-        config = self.config()
+        config = self.config(permission='direct')
         config['services'][0]['args'] = [str(launcher)]
         self.manager.save(config)
         self.await_status('connected')
-        self.assertEqual(len(self.manager.schemas()), 42)
-        self.assertEqual(self.manager.invoke('mcp__echo__item_41', {}, lambda _: 'y')[:2], ('item_41', '成功'))
+        from tests.test_wake_control import write_wake_character
+        from veil.chat.tool_dispatch import invoke_mcp
+        from veil.chat.tool_schemas import expand_capability, tool_schemas
+        from veil.core.veil_agent import Budget, Chat, Store
+        from veil.tools.subagents import _build_subagent_tools
+
+        root = Path(self.tmp.name)
+        cfg = write_wake_character(root, config='[tools]\nenabled=true\nmax_steps=5\ntool_groups=["other"]')
+        store = Store(root / 'data')
+        chat = Chat(cfg, store, Budget(store), Mock(), output=lambda *_: None)
+        chat.mcp_services = self.manager
+        def plugin_tools():
+            return [s['function']['name'] for s in tool_schemas(chat) if s['function']['name'].startswith('mcp__echo__')]
+        group = {'groups': ['mcp_echo']}
+        directory, state, _ = expand_capability(chat, json.dumps(group))
+        self.assertEqual((state, len(self.manager.schemas()), plugin_tools()), ('成功', 64, []))
+        self.assertIn('item_63', directory)
+        self.assertEqual(expand_capability(chat, json.dumps({**group, 'tools': ['item_63']}))[1], '成功')
+        chosen, = plugin_tools()
+        self.assertEqual(invoke_mcp(chat, chosen, {}, 'fixture-request', 'call-last-item', False)[:2], ('item_63', '成功'))
+        children = _build_subagent_tools(None, self.manager, mode='full', host_access=True, has_host_jobs=False,
+                                         mcp_visibility=(chat.tool_groups, chat.expanded_groups))
+        self.assertEqual([s['function']['name'] for s in children], [chosen])
 
     def test_discovery_call_and_switches(self):
         self.manager.save(self.config())
@@ -475,7 +493,7 @@ asyncio.run(run())
 
             slow = threading.Thread(target=call, args=('slow', {}))
             slow.start()
-            self.await_active_reply(self.manager._link('echo').worker)
+            self.await_active_reply()
             queued = threading.Thread(target=call, args=('echo', {'text': 'queued'}))
             queued.start()
             slow.join(timeout=3)
@@ -928,18 +946,26 @@ class NativeMCPPolicyTests(unittest.TestCase):
     def test_autonomous_github_own_branch_commit_and_pr_do_not_wait_for_approval(self):
         from veil.chat.tool_dispatch import invoke_mcp
 
-        with tempfile.TemporaryDirectory() as tmp, patch.object(mcp_services.mcp_policy.subprocess, 'check_output',
-                side_effect=['https://github.com/owner/project.git', 'refs/remotes/origin/main']):
-            manager = MCPServices(Path(tmp) / 'mcp.json', initial_services=[self.managed()],
-                                  cfg=SimpleNamespace(id='fixture', root=tmp))
+        import os
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GIT_CONFIG_COUNT='1',
+                GIT_CONFIG_KEY_0='safe.directory', GIT_CONFIG_VALUE_0=Path(tmp).as_posix()):
+            for argv in (('init', '--quiet'), ('remote', 'add', 'origin', 'https://github.com/owner/project.git'),
+                         ('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')):
+                subprocess.run(['git', *argv], cwd=tmp, check=True)
+            cfg = SimpleNamespace(id='fixture', root=Path(tmp))
+            self.assertIsNone(mcp_services.mcp_policy.github_work_scope(cfg), 'a separate config checkout is not authorized')
+            with patch.object(mcp_services.mcp_policy, 'PROJECT_ROOT', cfg.root):
+                manager = MCPServices(Path(tmp) / 'mcp.json', initial_services=[self.managed()], cfg=cfg)
             self.addCleanup(manager.close)
             self.assertEqual(manager.github_work, ('owner/project', 'veil/fixture/', 'main'))
             branch = 'veil/fixture/tool-idea'
             target = {'owner': 'owner', 'repo': 'project'}
             scope_tools = mcp_services.mcp_policy.GITHUB_WORK_TOOLS
-            names = {*scope_tools, 'merge_pull_request'}
+            names = {*scope_tools, 'merge_pull_request', 'list_issues'}
             worker = SimpleNamespace(
-                tools=[SimpleNamespace(name=n, description=n, inputSchema={}) for n in names],
+                tools=[SimpleNamespace(name=n, description=n, inputSchema={'type': 'object', 'properties': {
+                    'owner': {'type': 'string'}, 'repo': {'type': 'string'}}}) for n in names],
                 call=Mock(return_value='{"url":"https://github.com/owner/project/pull/1"}'),
             )
             link = manager._link('github')
@@ -959,6 +985,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
             with patch.object(manager, '_worker_status', return_value='connected'), \
                  patch('veil.chat.tool_dispatch._stop_check', return_value=lambda: False):
                 entries = manager._catalog(manager._service('github'), worker)
+                self.assertIn('Local checkout: owner/project', entries['mcp__github__list_issues'][0])
                 self.assertIn('owner/project on your veil/fixture/<short-slug>',
                               entries['mcp__github__push_files'][0])
                 self.assertTrue(manager.needs_checkpoint('mcp__github__push_files',

@@ -555,12 +555,12 @@ class ParallelSubagentTests(unittest.TestCase):
                 chat.host_turn.owner_host_turn = True
                 with patch.object(chat.user_notices.subagents, 'start') as start:
                     for groups, selected, expect_read in ((('lab',), (), True), (('github_write',), (), True),
-                            (('github',), (), False), (('github',), ('github:' + known_id,), True)):
+                            (('github',), (), False), (('github',), (known_id,), True)):
                         chat.tool_groups, chat.expanded_groups = groups, dict.fromkeys(selected, 1)
                         chat_dispatch._invoke_subagent_tool(chat, {'action': 'start', 'task': 'Read'}, autonomy=False)
-                        selection = start.call_args.kwargs['deps']['github_selected']
+                        selection = start.call_args.kwargs['deps']['mcp_visibility']
                         offered = _build_subagent_tools(None, mcp, mode='readonly', host_access=True,
-                                                        has_host_jobs=False, github_selected=selection)
+                                                        has_host_jobs=False, mcp_visibility=selection)
                         self.assertEqual([s['function']['name'] for s in offered],
                                          [safe, known_id, unknown] if expect_read else [safe, unknown])
 

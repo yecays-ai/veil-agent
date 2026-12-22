@@ -41,7 +41,7 @@ APP_WINDOW_WAIT_SECONDS = 7
 APPROVAL_IDLE_SECONDS, APPROVAL_IDLE_WAIT_SECONDS = 1, 4
 _WINDOW_ID, _CONTROL_ID = re.compile(r'^w-[0-9a-f]{24}$'), re.compile(r'^c-[0-9a-f]{24}$')
 _BLOCKED_CONTROL = re.compile(
-    r'(?<![a-z0-9])(?:delete|remove|uninstall|install|purchase|buy|pay|checkout|subscribe|administrator|run as admin|elevate|uac|删除|卸载|安装|购买|付款|支付|结账|管理员|权限提升)(?![a-z0-9])',
+    r'(?<![a-z0-9])(?:delete|remove|uninstall|install|purchase|buy|pay|checkout|(?:confirm|place|submit) (?:the )?order|确认订单|提交订单|支付订单|确认下单|subscribe|administrator|run as admin|elevate|uac|删除|卸载|安装|购买|付款|支付|结账|管理员|权限提升)(?![a-z0-9])',
     re.IGNORECASE)
 _RISKY_CONTROL = re.compile(r'(?<![a-z0-9])(?:save|send|submit|post|publish|overwrite|sign in|log in|place order|transfer|share|upload|e-mail|email|保存|另存为|发送|提交|发布|发表|覆盖|登录|下单|转账|分享|上传)(?![a-z0-9])', re.IGNORECASE)
 _RISKY_SCOPE = re.compile(r'(?<![a-z0-9])(?:confirm save as|already exists|overwrite|replace it|确认另存为|已存在|覆盖)(?![a-z0-9])', re.IGNORECASE)
@@ -473,10 +473,11 @@ class WindowsInteractionTools:
         if not isinstance(args, dict):
             return WindowsToolResult('A JSON object of arguments is required.', activity_detail=f'{summary} 参数无效：参数必须是一个 JSON 对象。',
                                      fix='Call it again with one JSON object of arguments.', received=args), '被拒绝', summary
-        work = self._owner_work() if owner_task else None
-        task_access = bool(work or (autonomous and not current_subagent_id()
-                           and (getattr(self.cfg, 'tools', None) or {}).get('host_execution') is True))
-        if work is not None:
+        work = current_host_work()
+        local_actor = not current_subagent_id()
+        task_access = (local_actor and (work is None or work.valid(self.character_id))
+                       and (autonomous or bool(owner_task and current_execution_task())))
+        if work is not None and local_actor:
             caller_stop = should_stop
             should_stop = lambda: not work.valid(self.character_id) or bool(caller_stop and caller_stop())
         handlers = {
@@ -484,7 +485,7 @@ class WindowsInteractionTools:
             'desktop_icons_read': lambda: self._desktop_icons_read(args, should_stop, summary),
             'desktop_icons_arrange': lambda: self._desktop_icons_arrange(args, should_stop, summary),
             'desktop_icons_restore': lambda: self._desktop_icons_restore(args, should_stop, summary),
-            'windows_launch': lambda: self._launch(args, should_stop, summary, task_access=task_access),
+            'windows_launch': lambda: self._launch(args, should_stop, summary),
             'windows_manage': lambda: self._manage(args, approval, should_stop, summary, task_access=task_access),
             'windows_control_action': lambda: self._control_action(args, approval, should_stop, summary, task_access=task_access),
             'windows_canvas_action': lambda: canvas_action(self, args, should_stop, summary),
@@ -576,14 +577,12 @@ class WindowsInteractionTools:
             msg, state = f'图标恢复结果未验证，已移动 {cnt} 个。', '结果未确认'
         return self._success(res, f'{msg}（目标快照: {res["snapshot_id"]}）', msg), state
 
-    def _launch(self, args, should_stop, summary, *, task_access):
+    def _launch(self, args, should_stop, summary):
         if set(args) != {'app_id'} or not isinstance(args.get('app_id'), str):
             return WindowsToolResult('Use the exact app_id of an allowlisted or discovered launchable app.', activity_detail='参数无效。'), '被拒绝'
         app = self.get_app(args['app_id'])
         if app is None:
             return WindowsToolResult('That app_id is not allowlisted or discovered; no executable was started.', activity_detail=f'{summary} 未找到该应用。'), '被拒绝'
-        if app.get('discovered') and app.get('can_launch') and not app.get('can_interact') and not task_access:
-            return WindowsToolResult('Opening a launch-only app requires an authorized desktop task.'), '被拒绝'
         if app.get('discovered') and not app.get('can_launch'):
             return WindowsToolResult('This discovered application cannot be safely launched automatically; launch was refused.', activity_detail=f'{summary} 安全规则拒绝启动。'), '被拒绝'
 
@@ -622,12 +621,6 @@ class WindowsInteractionTools:
             raise InteractionUncertain('The app process was started but its allowlisted window did not appear before timeout; do not launch it again automatically.')
 
         return self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=True)
-
-    def _owner_work(self):
-        work = current_host_work()
-        if current_execution_task() and not current_subagent_id() and work and work.valid(self.character_id):
-            return work
-        return None
 
     def _action_window(self, app_id, window_id, action, stopped, *, task_app=False):
         if task_app:
@@ -714,7 +707,8 @@ class WindowsInteractionTools:
                                 (not meta.get('automation_id') or name == app.get('label'))))))
             risky_context = _RISKY_CONTROL.search(' '.join(meta.get('ancestor_labels', ())))
             meaningful_help = help_text if _ORDINARY_CLICK.fullmatch(help_text) else ''
-            return (kind, name, meaningful_help), bool(
+            automation_id = meta.get('automation_id')
+            return (kind, name, meaningful_help, automation_id, None if automation_id else meta.get('control_rect')), bool(
                 ordinary and not risky_context and not _RISKY_CONTROL.search(help_text) and not _needs_approval('invoke', meta))
 
         def action_window(stop):

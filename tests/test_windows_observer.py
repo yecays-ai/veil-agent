@@ -324,9 +324,12 @@ class WindowsObserverTests(unittest.TestCase):
         backend = FakeBackend(windows=[
             window('1', 'Veil', 'veil.exe', 'VEIL · Peter', 'visible, foreground'), hidden, behind])
         tools = self.make_tools(backend)
+        tools.candidate_for_window = lambda _: {'app_id': 'fixture'}
         result, state, _ = tools.invoke('windows_foreground', {})
         self.assertEqual(state, '成功')
         self.assertEqual(payload(result)['window_id'], behind['id'])
+        self.assertEqual(payload(result)['app_id'], 'fixture')
+        self.assertNotIn('needs_lan_approval', payload(result))
         self.assertIn('VEIL itself is in front', payload(result)['note'])
 
         backend.windows.remove(behind)
@@ -527,15 +530,21 @@ class Win32WindowDiscoveryTests(unittest.TestCase):
             row(5, 2, 'Credential UI'),
             row(6, 1, 'Tiny tip', width=100, height=80),
             row(7, 404, 'Gone'),
+            row(8, 1, '', 'OwnedHelper'),
+            row(9, 1, '', 'InactiveHelper'),
+            row(10, 1, '', 'TinyHelper', width=100, height=80),
         ]
-        rows = [row(0x1001, 1, 'notes.txt - Notepad'), row(0x1002, 3, 'ChatGPT'), *hidden]
+        rows = [row(0x1001, 1, 'notes.txt - Notepad'), row(0x1002, 3, 'ChatGPT'),
+                row(0x1003, 1, '', 'HwndWrapper', width=360, height=600, titleless_main=True), *hidden]
         got = backend._windows_from_rows(rows, 0x1002, lambda: False)
-        self.assertEqual([item['title'] for item in got], ['notes.txt - Notepad', 'ChatGPT'])
+        self.assertEqual(backend._windows_from_rows(hidden, 3, lambda: False), [])
+        self.assertEqual([item['title'] for item in got], ['notes.txt - Notepad', 'ChatGPT', ''])
         self.assertEqual(got[0]['id'], backend._window_id(1, 0x1001, notepad, 100))
         self.assertEqual(got[0]['process'], 'notepad.exe')
         self.assertTrue(got[1]['foreground'])
         self.assertEqual(got[1]['state'], 'visible, foreground')
-        self.assertEqual(backend._windows_from_rows(hidden, 3, lambda: False), [])
+        self.assertFalse(got[2]['foreground'])
+        self.assertEqual(got[2]['id'], backend._window_id(1, 0x1003, notepad, 100))
 
 
 class StuckWindowReadTests(unittest.TestCase):

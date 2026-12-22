@@ -96,7 +96,7 @@ class BudgetTests(unittest.TestCase):
         big = 'x' * (BUDGET['group'] + 1)
         schemas, aliases = alias_tool_schemas(
             [schema('hold'), schema('trace'), schema('mcp__weather__today', big)], {'hold': 'keep_this'})
-        report = inventory(schemas, PETER_GROUPS, aliases)
+        report = inventory(schemas, PETER_GROUPS, aliases, selected=['mcp__weather__today'])
         by_tool = {row['tool']: row for row in report['rows']}
         self.assertEqual(by_tool['hold']['name'], 'keep_this')
         self.assertIsNone(by_tool['hold']['group'])
@@ -265,7 +265,10 @@ tool_groups = [{groups}]
         self.assertTrue({custom, official, write}.isdisjoint(self.names()))
         def choose(group, **kwargs):
             return chat_tools.expand_capability(self.chat, json.dumps({'groups': [group], **kwargs}))[:2]
-        self.assertIn('get_me', choose('github')[0])
+        self.chat.mcp_services.github_work = ('sample/real-project', 'veil/fixture/', 'trunk')
+        directory, _ = choose('github')
+        self.assertIn('get_me', directory)
+        self.assertIn('Local checkout: sample/real-project', directory)
         self.assertNotIn('create_issue', choose('github')[0])
         self.assertNotIn('github', chat_tools.tool_schemas(self.chat, inventory=True)['group_bytes'])
         self.assertTrue({custom, official, write}.isdisjoint(self.names()))

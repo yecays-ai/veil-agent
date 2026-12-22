@@ -242,20 +242,14 @@ def tool_schemas(chat, inventory=False, full=False):
               and (chat.tool_groups or chat.cfg.models.data.get('authorized_models') or configurable)) else []),
     ]
     if chat.tool_groups and not configurable:
-        from veil.tools.tool_groups import GITHUB_GROUPS, effective_group, expand_schema
-        kept, hidden, hidden_local = [], [], False
-        for s in schemas:
-            name = s['function']['name']
-            grp = effective_group(name, chat.tool_groups, autonomy=chat.turn.autonomy,
-                                  services=chat.mcp_services)
-            key = ('github:' + name) if grp in GITHUB_GROUPS else grp
-            if key is not None and key not in chat.expanded_groups:
-                if grp not in hidden:
-                    hidden.append(grp)
-                hidden_local |= name == 'mcp_local'
-            else:
-                kept.append(s)
-        schemas = kept + ([expand_schema(hidden, local_mcp=hidden_local)] if hidden else [])
+        from veil.tools.tool_groups import expand_schema, grouped_schemas
+        groups, directories = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
+        hidden = {g: names for g, entries in groups.items() if g and (g in directories or g not in chat.expanded_groups)
+                  and (names := entries.keys() - chat.expanded_groups.keys())}
+        omitted = {n for names in hidden.values() for n in names}
+        schemas = [s for s in schemas if s['function']['name'] not in omitted]
+        if hidden:
+            schemas.append(expand_schema(hidden, local_mcp='mcp_local' in omitted, directories=directories))
     reserved = LOCAL_TOOL_POLICIES.keys() | {
         'send_message', 'recall_message', 'message_interact', 'card_action', 'stay_silent', 'reply_later', 'screen_pop',
         'capability_history', 'autonomy_history', 'search_chat_history', 'profile_manifest', 'profile_edit', 'ongoing_update',
@@ -283,40 +277,36 @@ def expand_capability(chat, arguments):
     groups = args.get('groups') if isinstance(args, dict) else None
     if not isinstance(groups, list) or not groups or not set(args) <= {'groups', 'reason', 'tools'} or any(not isinstance(i, str) for i in groups):
         return 'expand_capability needs a list of group names.', '被拒绝', 'expand_capability'
-    from veil.tools.tool_groups import BUDGET, CHAT_WARM_REQUESTS, GITHUB_GROUPS, effective_group, groups_named
+    from veil.tools.tool_groups import BUDGET, CHAT_WARM_REQUESTS, GITHUB_GROUPS, grouped_schemas, groups_named, schema_bytes
     if not (opened := groups_named(groups, chat.tool_groups)):
         return "None of those groups can be opened. Choose from the groups in this tool's description.", '被拒绝', 'expand_capability'
-    selected, choices = args.get('tools', []), {}
-    catalogs = GITHUB_GROUPS.intersection(opened)
-    if catalogs:
-        for s in chat.mcp_services.schemas(host_task=chat.host_turn.host_access()):
-            name = s['function']['name']
-            if effective_group(name, chat.tool_groups, services=chat.mcp_services) in catalogs:
-                choices[name.rsplit('__', 1)[-1]] = s
+    entries, catalogs = grouped_schemas(chat.mcp_services.schemas(host_task=chat.host_turn.host_access()),
+                                        chat.tool_groups, chat.mcp_services)
+    catalogs.intersection_update(opened)
+    choices = {(name if len(catalogs) > 1 else name.split('__', 2)[2]): s
+               for g in opened if g in catalogs for name, s in entries[g].items()}
+    selected = args.get('tools', [])
     if 'tools' in args and (not isinstance(selected, list) or not 1 <= len(selected) <= 3
                             or any(not isinstance(t, str) or t not in choices for t in selected)):
-        return 'Choose up to 3 exact names from the selected GitHub directory.', '被拒绝', 'expand_capability'
-    if len(selected) > 1 and sum(len(json.dumps(choices[t], ensure_ascii=False).encode()) for t in selected) > BUDGET['group']:
+        return 'Choose up to 3 exact names shown in the selected directory.', '被拒绝', 'expand_capability'
+    if len(selected) > 1 and sum(schema_bytes(choices[t]) for t in selected) > BUDGET['group']:
         return 'These definitions exceed the group budget. Choose fewer exact names.', '被拒绝', 'expand_capability'
     if selected:
-        # Keep only the current selection and only for this request, not the next conversation.
-        chat.expanded_groups = {g: ttl for g, ttl in chat.expanded_groups.items() if not g.startswith('github:')}
-        chat.expanded_groups.update(('github:' + choices[t]['function']['name'], 1) for t in selected)
+        chat.expanded_groups = {g: ttl for g, ttl in chat.expanded_groups.items() if not g.startswith('mcp__')}
+        chat.expanded_groups.update((choices[t]['function']['name'], 1) for t in selected)
     for g in opened:
         if g not in catalogs:
             chat.expanded_groups[g] = 1 if chat.turn.autonomy else CHAT_WARM_REQUESTS + 1
-    directory = ('GitHub directory (choose exact names with tools): ' + ', '.join(choices)
-                 if catalogs and not selected else '')
+    directory = 'Tool directory (choose exact names with tools): ' + ', '.join(choices) if choices and not selected else ''
+    if directory and catalogs & GITHUB_GROUPS and (work := chat.mcp_services.github_work):
+        directory += f'\nLocal checkout: {work[0]}.'
     if directory and all(g in catalogs for g in opened):
         return directory, '成功', 'expand_capability'
     schemas = tool_schemas(chat)
-    names = [
-        s['function']['name'] for s in schemas
-        if effective_group(
-            _resolve_tool_name(chat, s['function']['name'], schemas), chat.tool_groups, autonomy=chat.turn.autonomy,
-            services=chat.mcp_services,
-        ) in opened
-    ]
+    originals = {alias: name for name, alias in chat.active_tool_aliases.items()}
+    available, _ = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy,
+                                   originals=originals)
+    names = [name for g in opened for name in available.get(g, ())]
     return f'Available next step: {", ".join(names) or "none"}. {directory}'.rstrip(), '成功', 'expand_capability'
 
 
