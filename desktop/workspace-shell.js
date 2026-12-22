@@ -431,7 +431,7 @@
         const summary=document.createElement('summary');summary.textContent='详情';summary.dataset.mcpFocus=`details:${service.id}`;
         if(focusKey===summary.dataset.mcpFocus)restoreFocus=summary;
         const info=document.createElement('p');
-        info.textContent=travel?`${tools.length} 个工具 · ${service.direct_grant?'已授权直接调用（停用即撤销）':'直接调用授权已撤销'}`:service.builtin?`${tools.length} 个工具 · VEIL 内置集成`:`${tools.length} 个工具 · ${service.permission==='ask'?'每次询问':'直接调用'}`;
+        info.textContent=travel?`${tools.length} 个工具 · ${service.direct_grant?'已授权直接调用（停用即撤销）':'直接调用授权已撤销'}`:service.builtin?`${tools.length} 个工具 · VEIL 内置集成`:`${tools.length} 个工具 · ${service.managed?'按具体操作确认':service.permission==='ask'?'每次询问':'直接调用'}`;
         details.append(summary,info);
         if(travel){
           const project=document.createElement('p');

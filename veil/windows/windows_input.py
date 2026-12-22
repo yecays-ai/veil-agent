@@ -11,12 +11,11 @@ import time
 
 from veil.core.agent_types import identity_text
 from veil.paths import atomic_write_bytes, is_reparse_or_link
-from veil.windows import guest_profiles
 from veil.windows.desktop_access import (
     _windows_input_clock, program_input_made, register_input_tracker,
     tick_delta as _tick_delta, tick_is_after as _tick_is_after,
 )
-from veil.windows.windows_discovery import sensitive_control_label
+from veil.windows.windows_discovery import safe_window_capture, sensitive_control_label
 from veil.windows.windows_observer import (
     MAX_CONTROLS, MAX_TREE_DEPTH, ObservationError, ObservationPaused, ProtectedWindow,
     WindowsDesktopBackend, WindowsToolResult, _control_identity, _control_patterns, _text,
@@ -336,7 +335,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             deadline = time.monotonic() + 1.0
             while time.monotonic() < deadline:
                 self._cancelled(stopped)
-                if self._foreground_window() == hwnd:
+                if self._foreground_window() == hwnd and not api.IsIconic(hwnd):
                     self._revalidate(current, stopped)
                     return {'confirmed': True, 'verification': 'foreground_window'}
                 time.sleep(0.025)
@@ -364,6 +363,122 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 return {'confirmed': True, 'verification': 'window_restored_without_activation'}
             raise InteractionUncertain('The window did not leave the minimized state.')
         raise ObservationError('Unsupported window action.')
+
+    def visual_click_target(self, selected, frame_id, point, stopped):
+        current = self._revalidate(selected, stopped)
+        self._check_default_desktop()
+        geometry = self._visual_geometry(current)
+        if self._visual_frame_id(current, geometry) != frame_id:
+            raise ObservationError('The observed window moved, resized, or changed scale; observe it again.')
+        if not safe_window_capture(self.read_controls(current, stopped)):
+            raise ObservationError('The selected window now has protected or incomplete controls.')
+        (left, top, right, bottom), (cl, ct, cr, cb), _ = geometry
+        px, py = left + point[0], top + point[1]
+        if not (left <= px < right and top <= py < bottom and cl <= px < cr and ct <= py < cb):
+            raise ObservationError('The point is outside the visible client area.')
+        hit = (px, py)
+        self._check_visual_hit(current, geometry, hit, stopped)
+        return geometry, hit, self.inspect_visual_point(hit, stopped)
+
+    def inspect_visual_point(self, point, stopped):
+        self._cancelled(stopped)
+        auto = self._uia()
+        with self._uia_search(auto), self._physical_desktop_coordinates():
+            # A native point lookup can expose a sensitive label even when no
+            # actionable control appeared in the observation tree.
+            try:
+                element = auto.ControlFromPoint(*point)
+            except Exception as exc:
+                if getattr(exc, 'hresult', None) != -2147024891 and exc.args[:1] != (-2147024891,):
+                    raise
+                # An opaque desktop app can deny UIA metadata while its checked window remains visible.
+                return {}
+            if not element:
+                return {}
+            kind = str(element.ControlTypeName or '')
+            if kind in ('EditControl', 'DocumentControl'):
+                self._check_password(element, 'Could not verify visual input target.')
+            name, auto_id = _text(element.Name, 240), _text(element.AutomationId, 160)
+            parent, labels, parent_type = element.GetParentControl(), [], ''
+            if parent:
+                parent_type = str(parent.ControlTypeName or '')
+            for _ in range(MAX_TREE_DEPTH):
+                if not parent:
+                    break
+                labels.append(_text(parent.Name, 240))
+                parent = parent.GetParentControl()
+            if kind in ('EditControl', 'DocumentControl') and sensitive_control_label(element, name, auto_id, *labels):
+                raise ProtectedWindow('A protected security or credential input was detected.')
+            return {'name': name, 'automation_id': auto_id, 'type': kind, 'parent_type': parent_type,
+                    'ancestor_labels': tuple(labels), 'runtime_id': tuple(element.GetRuntimeId() or ())}
+
+    def _check_visual_hit(self, selected, geometry, point, stopped):
+        import win32gui
+        import win32process
+
+        current = self._revalidate(selected, stopped)
+        self._check_default_desktop()
+        if self._visual_geometry(current) != geometry or self._foreground_window() != current['handle']:
+            raise ObservationError('The selected window moved or lost the foreground.')
+        with self._physical_desktop_coordinates():
+            hit = win32gui.WindowFromPoint(point)
+            if (not hit or win32gui.GetAncestor(hit, 2) != current['handle']
+                    or win32gui.GetClassName(hit) == '#32770'
+                    or win32process.GetWindowThreadProcessId(hit)[1] != current['pid']):
+                raise ObservationError('Another window owns the selected point.')
+
+    @staticmethod
+    def _send_visual_input(steps):
+        import ctypes
+        import ctypes.wintypes as wt
+
+        class MouseInput(ctypes.Structure):
+            _fields_ = [('dx', wt.LONG), ('dy', wt.LONG), ('data', wt.DWORD), ('flags', wt.DWORD),
+                        ('time', wt.DWORD), ('extra', ctypes.c_size_t)]
+
+        class Input(ctypes.Structure):
+            _fields_ = [('type', wt.DWORD), ('mouse', MouseInput)]
+
+        send = ctypes.windll.user32.SendInput
+        send.argtypes, send.restype = (wt.UINT, ctypes.POINTER(Input), ctypes.c_int), wt.UINT
+        if steps:
+            event = Input(mouse=MouseInput(flags=0x0800, data=(120 * steps) & 0xffffffff))
+            if send(1, ctypes.byref(event), ctypes.sizeof(Input)) != 1:
+                raise ObservationError('Windows did not accept the scroll input.')
+            return
+        down, up = (Input(mouse=MouseInput(flags=flag)) for flag in (0x0002, 0x0004))
+        sent = send(2, (Input * 2)(down, up), ctypes.sizeof(Input))
+        if sent == 1:
+            send(1, ctypes.byref(up), ctypes.sizeof(Input))
+            raise InteractionUncertain('The mouse input was only partially accepted. Do not repeat automatically.')
+        if sent != 2:
+            raise ObservationError('Windows did not accept the click input.')
+
+    def apply_visual_input(self, selected, geometry, point, stopped, input_monitor, snapshot, steps, *, expected_control):
+        import win32api
+        import pywintypes
+
+        with self._physical_desktop_coordinates():
+            self._check_visual_hit(selected, geometry, point, stopped)
+            self._require_unchanged_input(input_monitor, snapshot)
+            self._cancelled(stopped)
+            with input_monitor.own_input():
+                try:
+                    win32api.SetCursorPos(point)
+                except pywintypes.error as exc:
+                    raise ObservationError('Windows did not allow moving the cursor in this desktop session; nothing was clicked.') from exc
+            self._check_visual_hit(selected, geometry, point, stopped)
+            self._require_unchanged_input(input_monitor, snapshot)
+            self._cancelled(stopped)
+            if self.inspect_visual_point(point, stopped) != expected_control:
+                raise ObservationError('The control at the selected point changed; observe the window again.')
+            self._check_visual_hit(selected, geometry, point, stopped)
+            self._require_unchanged_input(input_monitor, snapshot)
+            self._cancelled(stopped)
+            if win32api.GetCursorPos() != point:
+                raise ObservationError('The mouse is not at the marked position; nothing was clicked.')
+            with input_monitor.own_input():
+                self._send_visual_input(steps)
 
     def apply_canvas_action(self, selected, action, params, stopped, input_monitor, snapshot):
         current = self._revalidate(selected, stopped)
@@ -444,43 +559,27 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                         'points_count': sum(len(p) for p in strokes)}
         raise ObservationError(f'Unsupported canvas action: {action}')
 
-    def start_application(self, app, stopped, input_monitor, snapshot, *, url=None):
+    def start_application(self, app, stopped, input_monitor, snapshot):
         launch_path = app['launch_path']
         if launch_path is None:
             raise ObservationError(identity_text(f'{app["label"]} cannot be started by {{character_name}}; ask {{user_name}} to open it, then try again.', None))
         if os.name != 'nt' or not os.path.isfile(launch_path):
-            msg = (f'{app["label"]} is not installed at the configured path or its executable is unavailable.'
-                   if app.get('public_web') is True else 'The configured Windows application path does not exist on this computer.')
-            raise ObservationError(msg)
+            raise ObservationError('The configured Windows application path does not exist on this computer.')
         self._check_default_desktop()
         self._cancelled(stopped)
         self._require_unchanged_input(input_monitor, snapshot)
-        profile_dir = None
         try:
+            if app.get('discovered') and (activation_id := app.get('activation_id')):
+                return os.startfile('shell:AppsFolder\\' + activation_id)
             args = [launch_path]
-            if app.get('launch_args') and url is None:
+            if app.get('launch_args'):
                 with contextlib.suppress(Exception):
                     args.extend(shlex.split(app['launch_args'], posix=False))
-            if url is not None:
-                if app.get('public_web') is not True:
-                    raise ObservationError('This application is not authorized to open public webpages.')
-                active = [d for _, d in list(guest_profiles.WATCHER.watched)]
-                guest_profiles.sweep_stale(skip=active)
-                guest_profiles.sweep_legacy(skip=active)
-                self._cancelled(stopped)
-                self._require_unchanged_input(input_monitor, snapshot)
-                profile_dir = str(guest_profiles.create_profile())
-                args.extend(['--guest', '--incognito', '--new-window', f'--user-data-dir={profile_dir}',
-                             '--no-first-run', '--no-default-browser-check', url])
             proc = subprocess.Popen(args, shell=False, cwd=ntpath.dirname(launch_path),
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, close_fds=True)
         except (OSError, ValueError) as exc:
-            if profile_dir:
-                guest_profiles.remove_profile(profile_dir)
             raise ObservationError(f'Windows could not start {app["label"]}. Check that the app can be launched.') from exc
-        if profile_dir:
-            guest_profiles.WATCHER.watch(proc, profile_dir)
         return proc
 
 

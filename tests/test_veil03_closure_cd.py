@@ -104,11 +104,11 @@ class TestItemCMcpSideEffectAndAuthorization(unittest.TestCase):
         (self.root / 'data' / self.cfg.id).mkdir(parents=True, exist_ok=True)
         self.mcp = MCPServices(
             self.root / 'data' / self.cfg.id / 'mcp-services.json',
-            {'qq': True},
             cfg=self.cfg,
             host_execution_allowed=lambda: True,
         )
-        self.mcp.config['enabled'] = True
+        self.mcp.save({'enabled': True, 'services': [
+            {'id': 'qq', 'adapter': 'qq', 'builtin': True, 'enabled': True}]})
         self.qq = _StubQQAdapter()
         self.mcp.register_adapter('qq', self.qq)
         self.addCleanup(self.mcp.close)

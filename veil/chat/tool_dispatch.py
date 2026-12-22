@@ -16,6 +16,7 @@ from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
 from veil.core.model_settings import request_options_for
 from veil.integrations.mcp_local import change_local
 from veil.tools import approvals, pending_approvals as approval_requests, tool_failures
+from veil.tools.tool_activity import private_browser_tool
 
 _UNSET_TOOL_SCHEMAS = object()
 
@@ -67,10 +68,26 @@ def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy):
             args = preview_args(args, chat.attachment_reader)
         except ValueError as exc:
             return str(exc), '被拒绝', name
+    approval, should_stop = chat_delivery.turn_approval(chat, autonomy), _stop_check(chat, autonomy)
+    bg = chat.bg if autonomy else None
+    if (bg and (runner := getattr(chat, 'autonomy_controller', None)) and not bg.is_glance
+            and chat.mcp_services.managed_provider(name) in ('github', 'chrome_bridge')):
+        wake_stop = should_stop
+        def should_stop():
+            return chat.bg is not bg or wake_stop()
+        def stop_waiting():
+            if should_stop():
+                return True
+            if runner.hub.is_user_composing():
+                runner.hub.background_state.request_interrupt()
+                return True
+            return False
+        def approval(prompt):
+            return runner.hub.approval(prompt, should_stop=stop_waiting)
     ctx = getattr(type(chat.mcp_services), 'tool_context', None)
-    with (ctx(chat.mcp_services, name, request_id, tool_call_id, chat.bg.run_id if autonomy and chat.bg else None) if callable(ctx) else nullcontext()):
+    with (ctx(chat.mcp_services, name, request_id, tool_call_id, bg.run_id if bg else None) if callable(ctx) else nullcontext()):
         result, state, summary = chat.mcp_services.invoke(
-            name, args, chat_delivery.turn_approval(chat, autonomy), should_stop=_stop_check(chat, autonomy),
+            name, args, approval, should_stop=should_stop,
             host_task=not autonomy and chat.host_turn.host_access())
     if name == 'mcp__printer__submit_print' and state == '成功':
         try:
@@ -161,6 +178,7 @@ def _invoke_subagent_tool(chat, args, autonomy):
         deps = {'model': chat.model, 'step_cfg': step_cfg, 'purpose': purpose, 'context_window': window, 'router': chat.model_router,
                 'route': route, 'budget': chat.budget, 'store': chat.store, 'tools': chat.tools,
                 'mcp_services': chat.mcp_services if (chat.cfg.tools or {}).get('enabled') else None,
+                'github_selected': frozenset(chat.expanded_groups) if 'github' in chat.tool_groups else None,
                 'workspace': getattr(chat.files, 'workspace', Path(chat.store.root) / chat.cfg.id / 'workspace'),
                 'host_access': bool(host_access and getattr(chat.files, 'host_execution_enabled', False) is True),
                 'max_steps': (chat.cfg.tools or {}).get('max_steps', 0), 'parse_args': chat_tools.tool_arguments}
@@ -248,6 +266,7 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
         return _ToolExecution('That tool is not offered on this step. Use a listed tool or open an available group.', '被拒绝', model_name)
     call = SimpleNamespace(id=getattr(call, 'id', None), function=SimpleNamespace(name=canonical, arguments=call.function.arguments))
     activity_detail = failure_detail = None
+    private_browser = private_browser_tool(getattr(chat, 'mcp_services', None), canonical)
     try:
         if (dispatched := _dispatch_builtin(chat, canonical, call, request_id, tool_call_id, autonomy, offered, messages)) is not None:
             result, state, summary = dispatched
@@ -257,15 +276,18 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
                 raise ValueError('arguments must be an object')
             if canonical.startswith('mcp__'):
                 result, state, summary = invoke_mcp(chat, canonical, args, request_id, tool_call_id, autonomy)
+                if private_browser and isinstance(result, tool_failures.Refusal):
+                    activity_detail = result.detail
             elif chat.long_tasks.handles(canonical):
                 result, state, summary = chat.long_tasks.invoke(
                     canonical, args, chat_delivery.turn_approval(chat, autonomy),
                     jobs=chat.user_notices, owner=not autonomy and chat.host_turn.owner_job_controls(),
                 )
             elif chat.tools:
-                visual = canonical in WINDOWS_DESKTOP_TOOL_NAMES or canonical in ('browser', 'preview_lab_page', 'run_lab_python')
+                visual = canonical in WINDOWS_DESKTOP_TOOL_NAMES or canonical == 'preview_lab_page'
                 kw = {'should_stop': _stop_check(chat, autonomy)}
-                if not visual and getattr(chat.files, 'host_execution_enabled', False) is True:
+                if ((not visual or canonical in ('windows_control_action', 'windows_manage', 'windows_launch'))
+                        and getattr(chat.files, 'host_execution_enabled', False) is True):
                     kw['owner_host_turn'] = not autonomy and chat.host_turn.host_access()
                 result, state, summary = chat.tools.invoke(canonical, args, chat_delivery.turn_approval(chat, autonomy), **kw)
                 if visual:
@@ -281,6 +303,8 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
         raise
     except Exception as exc:
         result, activity_detail, eid = tool_failures.internal_failure(canonical, exc)
+        if private_browser:
+            activity_detail = activity_detail.split('；', 1)[0] + '。'
         state, summary, failure_detail = '出错', canonical, activity_detail
         _record_internal_failure(chat, canonical, eid, exc, getattr(call.function, 'arguments', None))
     text, ledger = tool_failures.finalize(result, state, activity_detail)
@@ -294,10 +318,11 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
 def _record_internal_failure(chat, tool, error_id, exc, arguments):
     import traceback
     try:
+        private_browser = private_browser_tool(getattr(chat, 'mcp_services', None), tool)
         chat.store.append(f'{chat.cfg.id}/tool-errors.jsonl', {
             'time': now(), 'error_id': error_id, 'tool': tool, 'type': type(exc).__name__,
-            'arguments': tool_failures.redact(arguments) if arguments else None,
-            'traceback': tool_failures.redact(traceback.format_exc(), limit=8000),
+            'arguments': tool_failures.redact(arguments) if arguments and not private_browser else None,
+            'traceback': None if private_browser else tool_failures.redact(traceback.format_exc(), limit=8000),
         })
     except Exception:
         pass

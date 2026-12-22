@@ -529,26 +529,40 @@ class ParallelSubagentTests(unittest.TestCase):
             subs.stop_all()
             _wait(lambda: not subs.active)
 
-    def test_readonly_requires_actual_builtin_adapter_not_a_service_hint(self):
+    def test_readonly_requires_actual_managed_service_not_a_service_hint(self):
         from veil.integrations.mcp_services import MCPServices
         from unittest.mock import patch
 
-        safe = 'mcp__role_xiaohongshu__xiaohongshu'
-        known_id = 'mcp__github__github_read'
+        safe = 'mcp__chrome_bridge__browser_snapshot'
+        known_id = 'mcp__github__get_me'
         unknown = 'mcp__third_party__unknown'
-        mcp = MCPServices(self.root / 'readonly-mcp.json')
+        mcp = MCPServices(self.root / 'readonly-mcp.json', initial_services=[
+            {'id': 'chrome_bridge', 'managed': 'chrome_bridge', 'command': 'node', 'args': [], 'enabled': True}])
         self.addCleanup(mcp.close)
         mcp.save({'enabled': True, 'services': [
-            {'id': 'role_xiaohongshu', 'builtin': True, 'adapter': 'xiaohongshu', 'enabled': True},
             {'id': 'github', 'command': 'example', 'args': [], 'permission': 'direct'},
             {'id': 'third_party', 'command': 'example', 'args': [], 'permission': 'direct'},
         ]})
-        mcp.register_adapter('xiaohongshu', Mock())
         with patch.object(mcp, 'schemas', return_value=[{'function': {'name': name}}
                                                        for name in (safe, known_id, unknown)]):
             for mode, expected in (('full', [safe, known_id, unknown]), ('readonly', [safe])):
                 offered = _build_subagent_tools(None, mcp, mode=mode, host_access=True, has_host_jobs=False)
                 self.assertEqual([item['function']['name'] for item in offered], expected)
+            with patch.object(mcp, 'managed_provider', side_effect=lambda n: 'github' if n == known_id else None), patch.object(mcp, 'subagent_readable', return_value=True):
+                cfg, store = _make_role(self.root)
+                chat = Chat(cfg, store, Budget(store), Mock(), files=FilesystemTools(self.root, cfg, store),
+                            output=lambda *_: None)
+                chat.host_turn.owner_host_turn = True
+                with patch.object(chat.user_notices.subagents, 'start') as start:
+                    for groups, selected, expect_read in ((('lab',), (), True), (('github_write',), (), True),
+                            (('github',), (), False), (('github',), ('github:' + known_id,), True)):
+                        chat.tool_groups, chat.expanded_groups = groups, dict.fromkeys(selected, 1)
+                        chat_dispatch._invoke_subagent_tool(chat, {'action': 'start', 'task': 'Read'}, autonomy=False)
+                        selection = start.call_args.kwargs['deps']['github_selected']
+                        offered = _build_subagent_tools(None, mcp, mode='readonly', host_access=True,
+                                                        has_host_jobs=False, github_selected=selection)
+                        self.assertEqual([s['function']['name'] for s in offered],
+                                         [safe, known_id, unknown] if expect_read else [safe, unknown])
 
     def test_subagent_receives_real_image_bytes_after_read(self):
         import base64

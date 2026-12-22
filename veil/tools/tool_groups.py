@@ -31,13 +31,12 @@ ALWAYS_ON = frozenset({
 })
 
 GROUP_TOOL_NAMES = {
-    'web': frozenset({'web_search', 'web_fetch', 'web_research', 'browser'}),
+    'web': frozenset({'web_search', 'web_fetch', 'web_research'}),
     'desktop_control': frozenset({'read_image', 'windows_launch', 'windows_manage', 'windows_control_action',
                                   'windows_canvas_action', 'windows_discover_apps'}),
     'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline'}),
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
-    'lab': frozenset({'move_lab_file',
-                      'subagent', 'mcp_local', 'run_lab_python'}),
+    'lab': frozenset({'move_lab_file', 'subagent', 'mcp_local'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
     'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
@@ -50,15 +49,20 @@ GROUP_TOOL_NAMES = {
 }
 # Built-in adapters and MCP services reach the model as mcp__<service>__<tool>. The longest prefix wins.
 GROUP_TOOL_PREFIXES = {
+    'web': ('mcp__chrome_bridge__',),
     'github': ('mcp__github__',),
     'garden_play': ('mcp__galatea_garden__nostos_',),
     'garden_more': ('mcp__galatea_',),
     'nowhere': ('mcp__nowhere__',),
-    'xiaohongshu': ('mcp__xiaohongshu__',),
 }
+GITHUB_GROUPS = frozenset({'github', 'github_write'})
+BROWSER_ADVANCED = frozenset(('browser_hover', 'browser_upload', 'browser_wait_for', 'browser_evaluate',
+                              'browser_console', 'browser_cdp', 'browser_handle_dialog', 'browser_close_tab'))
 GROUP_SUMMARIES = {
-    'web': 'available public web tools',
-    'github': 'reading the GitHub project',
+    'web': 'signed-in Chrome and public web; if closed, use desktop_control to discover and launch Chrome',
+    'web_advanced': 'browser scripts, upload, hover, wait, dialogs, console, debug and close tab',
+    'github': 'GitHub read-only: repositories, issues, PRs, commits, and CI',
+    'github_write': 'GitHub actions requiring approval: create or modify issues, PRs, files, branches, and workflows',
     'desktop_control': 'window actions and image tools',
     'memory_admin': 'editing or deleting one memory, catalog, history and reflection',
     'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
@@ -66,14 +70,13 @@ GROUP_SUMMARIES = {
     'garden_games': 'board games and game chat in the Galatea garden',
     'garden_more': 'the rest of the garden: drift bottles, likes/follows, profile and avatar',
     'nowhere': 'Nowhere travel',
-    'xiaohongshu': 'Xiaohongshu',
     'other': 'newer abilities that are not sorted into a group yet',
-    'lab': 'Lab files, Python and delegated work',
+    'lab': 'Lab files and delegated work',
     'self': 'wake rhythm, virtual cards and ability history',
 }
 # Ticket 216's single `social` group, kept so a role can go back to it by listing "social" instead of its parts.
-SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'xiaohongshu')
-LEGACY_SUMMARIES = {'social': 'Xiaohongshu, the Galatea garden forum and drift bottle, Nowhere travel'}
+SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere')
+LEGACY_SUMMARIES = {'social': 'the Galatea garden forum and drift bottle, Nowhere travel'}
 TOOL_GROUPS = tuple(GROUP_SUMMARIES) + tuple(LEGACY_SUMMARIES)
 # A group stays open for the request that opened it and this many later chat requests; an
 # autonomous wake keeps it until that wake ends.
@@ -111,17 +114,27 @@ def group_of(name):
     return _service_group(name) or 'other'
 
 
-def effective_group(name, configured, *, autonomy=False):
+def effective_group(name, configured, *, autonomy=False, services=None):
     """The group that hides a tool for this role and request kind, or None if directly offered."""
-    if autonomy and name in ('web_search', 'web_fetch', 'run_lab_python'):
+    if autonomy and name in ('web_search', 'web_fetch'):
         return None  # Restore public lookup without making the heavier web tools standing tools.
     group = group_of(name)
+    if services is not None and isinstance(name, str) and name.startswith('mcp__'):
+        provider = services.managed_provider(name)
+        if provider == 'chrome_bridge':
+            group = 'web_advanced' if name.rsplit('__', 1)[-1] in BROWSER_ADVANCED else 'web'
+        elif provider == 'github':
+            group = 'github' if services.subagent_readable(name) is True else 'github_write'
+        elif group in ('web', 'github'):
+            group = _service_group(name)
     if group is None or not configured:
         return None
     if group in configured:
         return group
-    if group == 'web' and 'other' in configured:
-        return 'web'
+    if group == 'github_write' and 'github' in configured:
+        return group
+    if group in ('web', 'web_advanced') and ('other' in configured or 'web' in configured):
+        return group
     if group in SOCIAL_PARTS and 'social' in configured:
         return 'social'
     # A role that lists `other` also keeps services this table has never heard of out of every request.
@@ -138,7 +151,9 @@ def groups_named(requested, configured):
         if item == 'social' and 'social' not in configured:
             parts = [part for part in SOCIAL_PARTS if part in configured]
         for part in parts:
-            if ((part in configured or (part == 'web' or part.startswith(SERVICE_GROUP_PREFIX)) and 'other' in configured)
+            if ((part in configured or part == 'github_write' and 'github' in configured
+                 or part == 'web_advanced' and 'web' in configured
+                 or (part in ('web', 'web_advanced') or part.startswith(SERVICE_GROUP_PREFIX)) and 'other' in configured)
                     and part not in opened):
                 opened.append(part)
     return opened
@@ -162,11 +177,14 @@ def expand_schema(hidden, *, local_mcp=False):
         'description': 'Open tools for the next step: ' + listing + '. Use listed tools directly. Permissions unchanged.',
         'parameters': {'type': 'object', 'properties': {
             'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(hidden)}, 'minItems': 1},
+            **({'tools': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 3,
+                          'description': 'GitHub: omit to list names; choose up to 3 exact names to use this turn.'}}
+               if GITHUB_GROUPS.intersection(hidden) else {}),
             'reason': {'type': 'string'},
         }, 'required': ['groups'], 'additionalProperties': False}}}
 
 
-def inventory(schemas, configured, aliases=None):
+def inventory(schemas, configured, aliases=None, *, services=None, selected=()):
     """Every tool definition with its size and where it sits, for the context page and the budget check."""
     import json
     originals = {alias: name for name, alias in (aliases or {}).items()}
@@ -175,11 +193,11 @@ def inventory(schemas, configured, aliases=None):
         exposed_name = schema['function']['name']
         name = originals.get(exposed_name, exposed_name)
         size = len(json.dumps(schema, ensure_ascii=False).encode('utf-8'))
-        group = effective_group(name, configured)
+        group = effective_group(name, configured, services=services)
         rows.append({'name': exposed_name, 'tool': name, 'bytes': size, 'group': group})
         if group is None:
             always_on += size
-        else:
+        elif group not in GITHUB_GROUPS or 'github:' + name in selected:
             group_bytes[group] = group_bytes.get(group, 0) + size
     over = []
     if always_on > BUDGET['always_on']:
@@ -196,7 +214,7 @@ def inventory(schemas, configured, aliases=None):
 # visited, never what he read or wrote there; autonomy_history has the rest.
 ORIGIN_LABELS = (
     ('garden_forum', 'the garden forum'), ('garden_play', 'the garden island game'),
-    ('garden_games', 'garden board games'), ('garden_more', 'the garden'), ('nowhere', 'a Nowhere trip'), ('xiaohongshu', 'Xiaohongshu'),
+    ('garden_games', 'garden board games'), ('garden_more', 'the garden'), ('nowhere', 'a Nowhere trip'),
     ('web', 'browsing the web'), ('github', 'reading GitHub'), ('desktop_control', 'using desktop apps'))
 
 

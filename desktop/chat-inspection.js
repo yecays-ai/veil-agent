@@ -456,7 +456,7 @@ function contextRow(parts){
   for(const [cls,text] of parts.lines){if(!text)continue;const el=document.createElement('div');el.className=cls;el.textContent=text;row.appendChild(el)}
   return row;
 }
-const TOOL_GROUP_LABELS={web:'上网',github:'GitHub',desktop_control:'动电脑',memory_admin:'整理记忆',build:'干活',garden_forum:'花园论坛',garden_play:'花园游戏',garden_more:'花园其他',nowhere:'乌有乡',xiaohongshu:'小红书',social:'社交',other:'未分组的新工具'};
+const TOOL_GROUP_LABELS={web:'上网',github:'GitHub',desktop_control:'动电脑',memory_admin:'整理记忆',build:'干活',garden_forum:'花园论坛',garden_play:'花园游戏',garden_more:'花园其他',nowhere:'乌有乡',social:'社交',other:'未分组的新工具'};
 function kb(bytes){return (bytes/1024).toFixed(1)+'KB'}
 function toolGroupLabel(group){return group?(TOOL_GROUP_LABELS[group]||group.replace(/^mcp_/,'服务 ')):'一直带着'}
 function renderToolInventory(inv){

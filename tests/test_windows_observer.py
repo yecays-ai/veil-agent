@@ -277,6 +277,36 @@ class WindowsObserverTests(unittest.TestCase):
                 backend.capture_window(selected, lambda: False)
             backend._capture_window_png.assert_called_once_with(42)
 
+    def test_capture_boundary_reads_large_tree_once_and_rejects_new_password(self):
+        selected = {**window('1'), 'handle': 42}
+        backend = WindowsDesktopBackend()
+        leaf = SimpleNamespace(ControlTypeName='ButtonControl', Name='An ordinary playback control', IsOffscreen=False,
+                               IsEnabled=True, GetChildren=lambda: [])
+        tree = [leaf] * 1581
+        for _ in range(23):
+            tree = [SimpleNamespace(ControlTypeName='PaneControl', Name='', IsOffscreen=False, IsEnabled=True,
+                                    GetChildren=lambda children=tree: children)]
+        auto = SimpleNamespace(UIAutomationInitializerInThread=nullcontext, ControlFromHandle=Mock(return_value=tree[0]))
+        with patch.multiple(backend, list_windows=Mock(return_value=[selected]), _uia=Mock(return_value=auto),
+                            _check_default_desktop=Mock(), _visual_geometry=Mock(), _capture_window_png=Mock(return_value=PNG_DATA_URI)):
+            result, _, _ = self.make_tools(backend).invoke('windows_observe', {'window_id': selected['id']})
+            self.assertTrue(payload(result)['controls_truncated'])
+            self.assertLessEqual(len(payload(result)['controls']), 120)
+            self.assertIsNotNone(observation_image_message(result))
+            auto.ControlFromHandle.assert_called_once()
+            backend._capture_window_png.assert_called_once_with(42)
+            # Same window ID and title, but an input appears between discovery and acquisition.
+            password = SimpleNamespace(ControlTypeName='EditControl', IsPassword=True)
+            backend.list_windows.reset_mock()
+            def current_windows(_stop):
+                if backend.list_windows.call_count == 3:
+                    auto.ControlFromHandle.return_value = password
+                return [selected]
+            backend.list_windows.side_effect = current_windows
+            result, _, _ = self.make_tools(backend).invoke('windows_observe', {'window_id': selected['id'], 'visual_fallback': 'force'})
+            self.assertIsNone(observation_image_message(result))
+            backend._capture_window_png.assert_called_once()
+
     def test_foreground_behind_veil_is_the_visible_window_not_a_minimized_one(self):
         hidden = window('2', title='minimized.txt', state='minimized')
         behind = window('3')

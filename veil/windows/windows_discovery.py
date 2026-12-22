@@ -2,7 +2,9 @@
 import logging
 import ntpath
 import os
+from pathlib import Path
 import re
+from xml.etree import ElementTree
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 _LOG = logging.getLogger(__name__)
@@ -113,13 +115,10 @@ def validate_applications(applications):
             raise ValueError(f'{app_id} needs one or more process_paths identity patterns.')
         if not isinstance(actions, list) or any(not isinstance(a, str) or a not in ALLOWED_ACTIONS for a in actions):
             raise ValueError(f'{app_id} needs an explicit list of supported interaction actions.')
-        public_web = item.get('public_web', False)
-        if type(public_web) is not bool:
-            raise ValueError(f'{app_id} public_web must be boolean.')
         result[app_id] = {
             'app_id': app_id, 'label': label.strip(), 'launch_path': launch,
             'process_paths': tuple(_expand_windows_path(p, allow_wildcards=True) for p in process_paths),
-            'actions': frozenset(actions), 'public_web': public_web,
+            'actions': frozenset(actions),
         }
     return result
 
@@ -172,8 +171,27 @@ def _slugify(text: str, fallback_exe: str = '') -> str:
     return (slug if slug and slug[0].isalpha() and slug not in ('app', 'app_') else 'app_custom')[:30].rstrip('_')
 
 
+def _registered_package_app(name, activation_id, install_path):
+    # Only the app selected by Shell's registered AUMID may supply an executable.
+    if not install_path or not re.fullmatch(r'[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+', activation_id):
+        return None
+    app_id = activation_id.rpartition('!')[2]
+    try:
+        root = Path(install_path).resolve(strict=True)
+        manifest = ElementTree.parse(root / 'AppxManifest.xml')
+        app = next((row for row in manifest.findall('./{*}Applications/{*}Application') if row.get('Id') == app_id), None)
+        if app is None or not (path := app.get('Executable', '')):
+            return None
+        target = (root / path).resolve(strict=True)
+        if not target.is_relative_to(root) or not target.is_file() or target.suffix.casefold() != '.exe':
+            return None
+    except (OSError, ValueError, ElementTree.ParseError):
+        return None
+    return {'name': name, 'target': str(target), 'args': '', 'source': 'apps_folder', 'activation_id': activation_id}
+
+
 class WindowsAppDiscoveryBackend:
-    """System discovery backend using Start Menu, App Paths, and WindowsApps aliases."""
+    """System discovery backend using registered apps, Start Menu, and App Paths."""
 
     def get_start_menu_dirs(self) -> List[str]:
         if os.name != 'nt':
@@ -222,6 +240,44 @@ class WindowsAppDiscoveryBackend:
             if initialized:
                 pythoncom.CoUninitialize()
 
+    def read_packaged_apps(self) -> List[Dict[str, Any]]:
+        if os.name != 'nt':
+            return []
+        try:
+            import pythoncom
+            import win32com.client
+        except ImportError:
+            return []
+
+        items = shell = folder = item = None
+        initialized = False
+        found = []
+        try:
+            pythoncom.CoInitialize()
+            initialized = True
+            shell = win32com.client.Dispatch('Shell.Application')
+            folder = shell.NameSpace('shell:AppsFolder')
+            if folder is None:
+                return []
+            items = folder.Items()
+            for item in items:
+                try:
+                    package = item.ExtendedProperty('System.AppUserModel.PackageInstallPath')
+                    if not package:
+                        continue
+                    activation_id = str(item.ExtendedProperty('System.AppUserModel.ID') or '')
+                    if candidate := _registered_package_app(str(item.Name or ''), activation_id, str(package)):
+                        found.append(candidate)
+                except pythoncom.com_error:
+                    continue
+        except pythoncom.com_error as exc:
+            _LOG.warning('Windows packaged application scan failed (%s)', type(exc).__name__)
+        finally:
+            items = shell = folder = item = None
+            if initialized:
+                pythoncom.CoUninitialize()
+        return found
+
     def read_registry_app_paths(self) -> Dict[str, str]:
         if os.name != 'nt':
             return {}
@@ -248,12 +304,16 @@ class WindowsAppDiscoveryBackend:
     def file_exists(self, path: str) -> bool:
         return bool(path and os.path.isfile(path))
 
+    def resolve_executable(self, path: str) -> str:
+        return os.path.realpath(path) if os.name == 'nt' else path
+
 
 class WindowsAppDiscovery:
     """Scans and validates Windows desktop applications into safe, tiered capability records."""
 
-    def __init__(self, backend: Optional[WindowsAppDiscoveryBackend] = None):
+    def __init__(self, backend: Optional[WindowsAppDiscoveryBackend] = None, *, allow_browsers=False):
         self.backend = backend or WindowsAppDiscoveryBackend()
+        self.allow_browsers = allow_browsers is True
 
     def _com_shortcuts(self, paths: List[Tuple[str, str]]) -> List[Dict[str, Any]]:
         if os.name != 'nt' or not paths:
@@ -289,7 +349,7 @@ class WindowsAppDiscovery:
         return found
 
     def discover_raw_candidates(self) -> List[Dict[str, Any]]:
-        candidates: List[Dict[str, Any]] = []
+        candidates = list(self.backend.read_packaged_apps())
         lnk_paths: List[Tuple[str, str]] = []
         walk_failure = None
 
@@ -337,11 +397,12 @@ class WindowsAppDiscovery:
         if not self.backend.file_exists(target):
             return False, 'Executable does not exist on disk.', denied
         base_exe, norm_target = ntpath.basename(target).lower(), _norm(target)
+        browser = base_exe in BROWSER_PROCESSES
         checks = (
             (base_exe in PROTECTED_PROCESSES, 'Target is a protected credential or security process.'),
             (base_exe in DISALLOWED_EXECUTABLES or bool(VERSIONED_SHELL_PATTERN.match(base_exe)),
              f'Target executable {base_exe} is a restricted system binary, interpreter, or shell.'),
-            (base_exe in BROWSER_PROCESSES, f'Browser executable {base_exe} requires dedicated Guest isolation.'),
+            (browser and not self.allow_browsers, 'Browser launch is disabled for this role.'),
             (bool(DISALLOWED_NAME_PATTERNS.search(name) or DISALLOWED_NAME_PATTERNS.search(base_exe)),
              f'Application name or executable indicates an uninstaller or installer: {name}'),
             (bool(_INSTALLER_PATH_RE.search(norm_target)), 'Target path belongs to an installer or uninstaller.'),
@@ -351,7 +412,7 @@ class WindowsAppDiscovery:
         for failed, reason in checks:
             if failed:
                 return False, reason, denied
-        return True, None, {'can_launch': True, 'can_observe': True, 'can_interact': True}
+        return True, None, {'can_launch': True, 'can_observe': not browser, 'can_interact': not browser}
 
     def discover_applications(self, existing_apps: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         seen_targets: Set[str] = set()
@@ -378,19 +439,31 @@ class WindowsAppDiscovery:
             seen_ids.add(app_id)
             base_name = ntpath.basename(target).lower()
             process_paths = [norm_target]
-            if 'windowsapps' in norm_target:
-                process_paths.append(f'{prog_files}\\windowsapps\\*\\{base_name}')
-                if 'mspaint' in base_name or 'pbrush' in base_name:
-                    process_paths.append(f'{prog_files}\\windowsapps\\*\\paintapp.exe')
-            elif alias := _STORE_ALIASES.get(base_name):
-                process_paths.append(f'{prog_files}\\windowsapps\\*\\{alias}')
+            resolved = self.backend.resolve_executable(target)
+            if _norm(resolved) != norm_target:
+                safe, _, resolved_caps = self.validate_candidate({**cand, 'target': resolved})
+                if not safe:
+                    continue
+                caps = {k: caps[k] and resolved_caps[k] for k in caps}
+                process_paths.append(_norm(resolved))
+            activation_id = cand.get('activation_id')
+            if caps['can_interact'] and not activation_id:
+                if 'windowsapps' in norm_target:
+                    process_paths.append(f'{prog_files}\\windowsapps\\*\\{base_name}')
+                    if 'mspaint' in base_name or 'pbrush' in base_name:
+                        process_paths.append(f'{prog_files}\\windowsapps\\*\\paintapp.exe')
+                elif alias := _STORE_ALIASES.get(base_name):
+                    process_paths.append(f'{prog_files}\\windowsapps\\*\\{alias}')
+                if base_name != 'calc.exe' and (vendor := _vendor_dir_pattern(target)):
+                    process_paths.append(vendor)
             process_paths = [_norm(p) for p in process_paths]
-            if base_name != 'calc.exe' and (vendor := _vendor_dir_pattern(target)):
-                process_paths.append(vendor)
             results.append({
                 'app_id': app_id, 'label': clean_name, 'launch_path': target,
-                'launch_args': cand.get('args') or None, 'process_paths': tuple(process_paths),
-                'actions': ALLOWED_ACTIONS, 'discovered': True, **caps, 'public_web': False,
+                # Let the OS start the browser, but keep web actions on the Chrome Bridge.
+                'launch_args': (cand.get('args') or None) if caps['can_interact'] else None,
+                'process_paths': tuple(process_paths), 'actions': ALLOWED_ACTIONS if caps['can_interact'] else frozenset(),
+                **({'activation_id': activation_id} if activation_id else {}),
+                'discovered': True, **caps,
             })
         return results
 

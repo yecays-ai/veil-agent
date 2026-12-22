@@ -543,7 +543,7 @@ max_result_bytes = 500
                         'type': 'object', 'properties': {'thread_id': {'type': 'integer'}}},
                 }}],
                 permission_for=lambda _: 'allow', has_stateful_services=lambda **_: False,
-                needs_checkpoint=lambda *_: False, problem_note=lambda: None,
+                managed_provider=lambda _: None, needs_checkpoint=lambda *_: False, problem_note=lambda: None,
                 invoke=Mock(return_value=(captured_result, '成功', tool)),
             )
         return chat, hub, media_dir

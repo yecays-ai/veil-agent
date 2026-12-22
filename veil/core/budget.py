@@ -290,6 +290,10 @@ class Budget:
     def autonomous(self, character, daily=None, *, wake_id=None):
         return self._activity('autonomy', character, daily, wake_id)
 
+    def in_autonomous_wake(self, character):
+        category, role, wake_id = self._activity_context()
+        return category == 'autonomy' and role == character and bool(wake_id)
+
     def glancing(self, character, daily=None):
         return self._activity('glance', character, daily, None)
 

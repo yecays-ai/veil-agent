@@ -1,6 +1,11 @@
 """Local self-written stdio service lifecycle on the existing MCP connection layer."""
 from pathlib import Path
+import os
 import re
+import shutil
+import sys
+
+from veil.paths import PROJECT_ROOT as ROOT
 
 
 NAME = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
@@ -10,7 +15,59 @@ class MCPConfigError(ValueError):
     pass
 
 
-BUILTIN_ADAPTERS = {'github', 'xiaohongshu', 'qq'}
+BUILTIN_ADAPTERS = {'qq'}
+CHROME_BRIDGE_SERVICE = 'chrome_bridge'
+CHROME_BRIDGE_PORT = 18787
+MANAGED_SERVICES = ('nowhere', CHROME_BRIDGE_SERVICE, 'github')
+GITHUB_MCP_VERSION = 'v1.14.0'
+
+
+def _github_command():
+    exe = 'github-mcp-server.exe' if os.name == 'nt' else 'github-mcp-server'
+    candidates = (shutil.which('github-mcp-server'), ROOT / '.deps' / 'github-mcp-server' / exe,
+                  Path.home() / 'go' / 'bin' / exe)
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return str(candidate), ['stdio', '--toolsets=all']
+    go = shutil.which('go')
+    if go:
+        return go, ['run', f'github.com/github/github-mcp-server/cmd/github-mcp-server@{GITHUB_MCP_VERSION}',
+                    'stdio', '--toolsets=all']
+    return None, []
+
+
+def default_services(cfg=None):
+    """Offer installed native integrations using only this instance's pairing or GitHub identity."""
+    from dotenv import dotenv_values
+    from veil.core.runtime_env import env_file
+    try:
+        values = dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig')
+    except OSError:
+        values = {}
+    enabled = (getattr(cfg, 'web', None) or {}).get('enabled') is True
+    services, environments = [], {}
+    desktop = getattr(cfg, 'windows_interaction', None) or {}
+    if sys.platform == 'win32' and desktop.get('enabled') is True:
+        local = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
+        entry = local.resolve() / 'VEIL' / 'chrome-bridge' / 'dist' / 'index.js'
+        extension_id = (values.get('CHROME_BRIDGE_EXTENSION_ID') or '').strip()
+        token = (values.get('CHROME_BRIDGE_TOKEN') or '').strip()
+        if (re.fullmatch(r'[a-p]{32}', extension_id) and token and entry.is_file()
+                and (node := shutil.which('node.exe'))):
+            services.append({
+                'id': CHROME_BRIDGE_SERVICE, 'managed': CHROME_BRIDGE_SERVICE, 'command': str(Path(node).resolve()),
+                'args': [str(entry), '--port', str(CHROME_BRIDGE_PORT)], 'cwd': None, 'enabled': enabled, 'permission': 'ask',
+            })
+            environments[CHROME_BRIDGE_SERVICE] = {'CHROME_BRIDGE_EXTENSION_ID': extension_id, 'CHROME_BRIDGE_TOKEN': token}
+    for key in ('GITHUB_PERSONAL_ACCESS_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'):
+        if token := (values.get(key) or '').strip():
+            command, args = _github_command()
+            if command:
+                services.append({'id': 'github', 'managed': 'github', 'command': command, 'args': args,
+                                 'cwd': None, 'enabled': enabled, 'permission': 'ask'})
+                environments['github'] = {'GITHUB_PERSONAL_ACCESS_TOKEN': token}
+            break
+    return services, environments
 
 
 def validate_service(raw):
@@ -27,7 +84,7 @@ def validate_service(raw):
     if not isinstance(raw, dict) or not NAME.fullmatch(str(raw.get('id', ''))) or '__' in raw.get('id', '') or raw['id'].endswith('_'):
         raise MCPConfigError('服务 ID 只能使用小写字母、数字和下划线，并以字母开头。')
     managed = raw.get('managed')
-    if managed not in (None, 'nowhere'):
+    if managed not in (None, *MANAGED_SERVICES):
         raise MCPConfigError('内置服务标记无效。')
     command = raw.get('command')
     args = raw.get('args', [])
@@ -43,9 +100,9 @@ def validate_service(raw):
     if permission not in ('ask', 'direct'):
         raise MCPConfigError('服务权限无效。')
     direct_grant = raw.get('direct_grant', False)
-    if managed and type(direct_grant) is not bool:
+    if managed == 'nowhere' and type(direct_grant) is not bool:
         raise MCPConfigError('乌有乡直接调用授权状态无效。')
-    if managed and raw.get('enabled', True) and not direct_grant:
+    if managed == 'nowhere' and raw.get('enabled', True) and not direct_grant:
         raise MCPConfigError('启用乌有乡直接调用前，必须由用户明确授权。')
     if not isinstance(raw.get('enabled', True), bool):
         raise MCPConfigError('服务开关无效。')

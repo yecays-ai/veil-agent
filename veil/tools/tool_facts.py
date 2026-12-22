@@ -2,9 +2,8 @@
 from collections import deque
 import json
 import re
-from urllib.parse import urlsplit, urlunsplit
 
-from veil.brain.content_safety import safe_tool_activity_detail
+from veil.brain.content_safety import resource_location, safe_tool_activity_detail
 from veil.core.agent_types import UserError, now as clock, timeline_time
 from veil.autonomy.long_tasks import LongTaskStore
 from veil.chat.stickers import sticker_write_requested
@@ -21,7 +20,6 @@ LOOP_DEDUP_TOOLS = frozenset({
     'directory_tree', 'search_files', 'get_file_info', 'lab_file_digest', 'stickers',
     'memory_read', 'memory_catalog', 'memory_history', 'autonomy_history', 'capability_history',
     'long_task_status', 'check_the_quest', 'read_the_notes', 'search_chat_history',
-    'github_read',
 })
 
 
@@ -403,15 +401,7 @@ _HTTP_LINK = re.compile(r"""https?://[^\s<>"']+""", re.IGNORECASE)
 
 
 def strip_link_credentials(text):
-    """Keep the useful location, not URL credentials, in tool metadata."""
-    def clean(match):
-        try:
-            link = urlsplit(match[0])
-        except ValueError:
-            return '[link omitted]'
-        return urlunsplit((link.scheme, link.netloc.rsplit('@', 1)[-1], link.path, '', ''))
-
-    return _HTTP_LINK.sub(clean, text)
+    return _HTTP_LINK.sub(lambda m: resource_location(m[0]), text)
 
 
 def record_tool_activity(store, character, request_id, name, path, state, *, canonical_name,

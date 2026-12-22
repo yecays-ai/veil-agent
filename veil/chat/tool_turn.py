@@ -31,7 +31,9 @@ from veil.system.request_snapshots import TurnSnapshots, record_relationship_sel
 from veil.tools.host_turn import current_execution_task, execution_task
 from veil.tools.job_control import is_live_job_poll
 from veil.tools.tool_access import WINDOWS_WRITES, replay_has_side_effect
-from veil.tools.tool_activity import mcp_tool_fact_metadata, tool_activity_metadata, visible_tool_timeline
+from veil.tools.tool_activity import (
+    PRIVATE_BROWSER_RESULT, mcp_tool_fact_metadata, private_browser_tool, tool_activity_metadata, visible_tool_timeline,
+)
 from veil.tools.tool_aliases import alias_system_messages
 from veil.tools.tool_facts import LOOP_DEDUP_TOOLS, autonomous_receipt_metadata, record_tool_activity
 
@@ -661,6 +663,9 @@ class ToolTurn:
         refused = bool(refusal or (overflow and canonical_name != 'send_message'))
         call_id = f'{self.request_id}:{step}:{getattr(call, "id", None) or ("budget" if refusal else call_index)}'
         args, summary, cp_name, classified = self._preview_call(call, canonical_name)
+        private_browser = private_browser_tool(self.mcp_services, cp_name)
+        if private_browser:
+            summary = cp_name
         if refusal:
             self._trace(display_call(self.cfg, call.function.name, summary, '被拒绝', refusal), 'tool')
             self.log_tool(call.function.name, summary, '被拒绝', call_id=call_id, detail=refusal)
@@ -689,7 +694,7 @@ class ToolTurn:
                 call.function.name, summary, '进行中', call_id=call_id, arguments_hash=args_hash,
                 side_effect=side_effect, task_id=self.replay_task_id,
                 **autonomous_receipt_metadata(cp_name, target, self.autonomy),
-                **mcp_tool_fact_metadata(canonical_name, call.function.name, {} if private_print else args, None, ''),
+                **mcp_tool_fact_metadata(canonical_name, call.function.name, {} if private_print or private_browser else args, None, ''),
             )
             if record_inv:
                 self._record_checkpoint(
@@ -703,7 +708,8 @@ class ToolTurn:
                     messages=self.messages, canonical_name=canonical_name,
                 )
             except BaseException as exc:
-                note = 'Private printer tool.' if private_print else self._internal_note(call.function.name, exc, args)
+                note = ('Private printer tool.' if private_print else PRIVATE_BROWSER_RESULT if private_browser
+                        else self._internal_note(call.function.name, exc, args))
                 self.log_tool(call.function.name, summary, '结果未知' if side_effect else '出错', call_id=call_id, detail=note, side_effect=side_effect)
                 if record_inv:
                     self._record_checkpoint(call.function.name, args, '结果未知', summary, note, replay_se, cp_name, call_id)
@@ -713,12 +719,17 @@ class ToolTurn:
         )
         if side_effect and execution.state == '出错' and unknown_side_effect:
             execution = replace(execution, state='结果未确认')
+        if private_browser:
+            execution = replace(execution, summary=cp_name)
+        private_detail = (execution.activity_detail or PRIVATE_BROWSER_RESULT) if private_browser else None
         if record_inv and (not replay_block or refused):
-            self._record_checkpoint(call.function.name, args, execution.state, execution.summary, execution.result, replay_se, cp_name, call_id)
+            evidence = private_detail if private_browser else execution.result
+            self._record_checkpoint(call.function.name, args, execution.state, execution.summary, evidence, replay_se, cp_name, call_id)
         result_hash = stable_hash(execution.result)
         advances = tool_result_advances(
             self.loop_progress_seen, (canonical_name or call.function.name, args_hash), result_hash,
             execution, canonical_name, args, replay_se, bounded=self.max_steps != float('inf'),
+            github_read=(classified is False and cp_name.startswith('mcp__') and self.mcp_services.managed_provider(cp_name) == 'github'),
         )
         state, raw_result = execution.state, execution.result
         if canonical_name == 'send_message' and state == '成功' and self.turn.sent_messages:
@@ -736,16 +747,18 @@ class ToolTurn:
             display_detail, result_state = execution.result, execution.state
         else:
             display_detail, result_state = self.context.append_tool_result(
-                call, execution, canonical_name or call.function.name, next_offered, reply_note=reply_note,
+                call, execution, canonical_name or call.function.name, next_offered, reply_note=reply_note, private_browser=private_browser,
             )
             self._remember_trim(self.context.trim_note)
-        if private_print or bg_job:
+        if private_browser:
+            log_detail = display_detail = private_detail
+        elif private_print or bg_job:
             log_detail = display_detail = 'Private printer tool.' if private_print else execution.summary
         elif private_thought and state == '成功':
             log_detail = display_detail = 'Private thought updated or read.'
         else:
-            desktop = canonical_name in WINDOWS_DESKTOP_TOOL_NAMES or canonical_name == 'browser'
-            fallback = 'Isolated public browser step.' if canonical_name == 'browser' else 'Windows desktop action completed.'
+            desktop = canonical_name in WINDOWS_DESKTOP_TOOL_NAMES
+            fallback = 'Windows desktop action completed.'
             log_detail = (execution.activity_detail or fallback) if desktop else execution.result
             if result_state == '结果过长':
                 log_detail = display_detail
@@ -753,7 +766,7 @@ class ToolTurn:
                 log_detail = f'{log_detail} {rt}'
             if state != '成功' and execution.failure_detail:
                 log_detail = execution.failure_detail
-        meta = tool_activity_metadata(cp_name, call.function.name, args, raw_result, state, private=private_print or private_thought or bg_job)
+        meta = tool_activity_metadata(cp_name, call.function.name, args, raw_result, state, private=private_print or private_thought or private_browser or bg_job)
         self._record_tool_result(
             call, execution, result_state, display_detail, self.summaries,
             lambda n, p, st, **m: self.log_tool(
@@ -873,10 +886,10 @@ class ToolTurn:
         return True
 
 
-def tool_result_advances(seen, key, result_hash, execution, name, args, side_effect, *, bounded):
+def tool_result_advances(seen, key, result_hash, execution, name, args, side_effect, *, bounded, github_read=False):
     fingerprint = (key, result_hash, execution.state)
     fresh = fingerprint not in seen
     seen.add(fingerprint)
     return (fresh or (execution.state == '成功' and name in LOOP_MESSAGE_TOOLS)
-            or (bounded and name not in LOOP_DEDUP_TOOLS) or (execution.state == '成功' and side_effect)
+            or (bounded and name not in LOOP_DEDUP_TOOLS and not github_read) or (execution.state == '成功' and side_effect)
             or is_live_job_poll(name, args, execution.result))

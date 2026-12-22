@@ -8,7 +8,7 @@ import unittest
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from veil.integrations import mcp_services
 from veil.integrations.mcp_schema import normalize_schema
@@ -673,15 +673,21 @@ class GardenCaptureTests(unittest.TestCase):
             self.assertNotIn('secret fixture', row['error'])
             self.assertEqual(manager.schemas(), [])
 
-    def test_migrating_active_web_integration_preserves_global_off(self):
+    def test_migrating_old_web_integration_replaces_builtin_and_preserves_global_off(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'mcp-services.json'
-            path.write_text(json.dumps({'enabled': False, 'services': []}), encoding='utf-8')
-            manager = MCPServices(path, initial_integrations={'github': True, 'xiaohongshu': False})
+            path.write_text(json.dumps({'enabled': False, 'services': [
+                {'id': 'github', 'adapter': 'github', 'builtin': True, 'enabled': True,
+                 'permission': 'direct', 'command': '', 'args': [], 'cwd': None}]}), encoding='utf-8')
+            manager = MCPServices(path, initial_services=[{
+                'id': 'github', 'managed': 'github', 'command': sys.executable, 'args': ['-c', 'pass'],
+                'enabled': False, 'permission': 'ask'}], cfg=SimpleNamespace(id='peter'))
+            self.addCleanup(manager.close)
             self.assertFalse(manager.config['enabled'])
             self.assertEqual(manager.schemas(), [])
             gh = next(s for s in manager.config['services'] if s['id'] == 'github')
-            self.assertTrue(gh['enabled'])
+            self.assertEqual(gh['managed'], 'github')
+            self.assertNotIn('builtin', gh)
 
     def test_normalize_nested_schemas_but_never_rewrite_default_values(self):
         optional = {'anyOf': [{'type': 'string'}, {'type': 'null'}]}
@@ -856,6 +862,395 @@ class GardenCaptureTests(unittest.TestCase):
             self.assertIsNone(manager._worker(row))
             self.assertTrue(old.retired)
             self.assertEqual(stopped, [True])
+
+
+class NativeMCPPolicyTests(unittest.TestCase):
+    @staticmethod
+    def managed(service='github', *, enabled=True):
+        return {'id': service, 'managed': service, 'command': sys.executable,
+                'args': [str(FIXTURE)], 'enabled': enabled, 'permission': 'ask'}
+
+    def test_only_managed_github_uses_explicit_official_read_hints_even_on_id_collision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'mcp-services.json'
+            custom = {'id': 'github', 'command': sys.executable, 'args': [str(FIXTURE)], 'permission': 'ask'}
+            path.write_text(json.dumps({'enabled': True, 'services': [custom]}), encoding='utf-8')
+            manager = MCPServices(path, initial_services=[self.managed()], cfg=SimpleNamespace(id='fixture'),
+                                  host_execution_allowed=lambda: True)
+            self.addCleanup(manager.close)
+            official = next(row['id'] for row in manager.config['services'] if row.get('managed') == 'github')
+            self.assertNotEqual(official, 'github')
+            tools = [
+                SimpleNamespace(name='get_me', annotations=SimpleNamespace(readOnlyHint=True)),
+                SimpleNamespace(name='issue_write', annotations=SimpleNamespace(readOnlyHint=False)),
+                SimpleNamespace(name='unclassified', annotations=None),
+                SimpleNamespace(name='not_a_boolean', annotations=SimpleNamespace(readOnlyHint='true')),
+            ]
+            for sid in (official, 'github'):
+                manager._link(sid).worker = SimpleNamespace(tools=tools)
+                self.addCleanup(setattr, manager._link(sid), 'worker', None)
+            with patch.object(manager, '_worker_status', return_value='connected'):
+                official_read = f'mcp__{official}__get_me'
+                self.assertEqual(manager.permission_for(official_read), 'allow')
+                self.assertFalse(manager.needs_checkpoint(official_read))
+                self.assertTrue(manager.subagent_readable(official_read))
+                for name in [f'mcp__{official}__{t.name}' for t in tools[1:]] + ['mcp__github__get_me']:
+                    with self.subTest(name=name):
+                        self.assertEqual(manager.permission_for(name), 'ask')
+                        self.assertTrue(manager.needs_checkpoint(name))
+                        self.assertFalse(manager.subagent_readable(name))
+
+    def test_managed_launch_definition_is_not_editable_through_service_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            github = self.managed()
+            manager = MCPServices(Path(tmp) / 'mcp.json', initial_services=[github])
+            self.addCleanup(manager.close)
+            manager.save({'enabled': False, 'services': [
+                {**github, 'enabled': False, 'command': 'ignored', 'args': [], 'permission': 'direct'},
+            ]})
+            installed = manager.config['services'][0]
+            self.assertFalse(installed['enabled'])
+            for key in ('command', 'args', 'permission'):
+                self.assertEqual(installed[key], github[key])
+            with self.assertRaises(MCPConfigError):
+                manager.save({'enabled': False, 'services': [
+                    {**self.managed('chrome_bridge'), 'id': 'unregistered'},
+                ]})
+
+    def test_native_services_seed_only_installed_and_authorized_instance(self):
+        from veil.integrations.mcp_local import default_services
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ', {
+            'LOCALAPPDATA': tmp, 'GH_TOKEN': 'another-instance', 'CHROME_BRIDGE_TOKEN': 'another-instance',
+            'CHROME_BRIDGE_EXTENSION_ID': 'a' * 32,
+        }):
+            root = Path(tmp)
+            cfg = SimpleNamespace(root=tmp, web={'enabled': True}, windows_interaction={'enabled': True})
+            node, entry, dot = root / 'node.exe', root / 'VEIL/chrome-bridge/dist/index.js', root / '.env'
+            node.touch()
+            with patch('veil.integrations.mcp_local.shutil.which', return_value=str(node)), \
+                 patch('veil.integrations.mcp_local._github_command', return_value=('fixture', ['stdio'])), \
+                 patch('veil.integrations.mcp_local.sys.platform', 'win32'):
+                self.assertEqual(default_services(cfg), ([], {}))
+                dot.write_text(f'GH_TOKEN=local-test\nCHROME_BRIDGE_EXTENSION_ID={"b" * 32}\nCHROME_BRIDGE_TOKEN=paired\n', encoding='utf-8')
+                rows, env = default_services(cfg)
+                self.assertEqual([r['id'] for r in rows], ['github'])
+                self.assertEqual(env, {'github': {'GITHUB_PERSONAL_ACCESS_TOKEN': 'local-test'}})
+                entry.parent.mkdir(parents=True)
+                entry.touch()
+                (bridge, github), env = default_services(cfg)
+                self.assertEqual(bridge['command'], str(node.resolve()))
+                self.assertEqual(bridge['args'], [str(entry.resolve()), '--port', '18787'])
+                self.assertEqual(env['chrome_bridge'], {'CHROME_BRIDGE_EXTENSION_ID': 'b' * 32, 'CHROME_BRIDGE_TOKEN': 'paired'})
+                dot.write_text('CHROME_BRIDGE_EXTENSION_ID=invalid\nCHROME_BRIDGE_TOKEN=paired\n', encoding='utf-8')
+                self.assertEqual(default_services(cfg), ([], {}))
+                path = root / 'mcp.json'
+                manager = MCPServices(path, initial_services=[{**github, 'enabled': False}])
+                manager.close()
+                unpaired = MCPServices(path, initial_services=[])
+                self.addCleanup(unpaired.close)
+                self.assertFalse(unpaired.config['services'][0]['enabled'])
+                with self.assertRaisesRegex(MCPConfigError, 'token'):
+                    unpaired._start_worker(github)
+                self.assertFalse(MCPServices(path, initial_services=[github]).config['services'][0]['enabled'])
+
+    def test_chrome_bridge_does_not_start_without_pairing_or_on_an_occupied_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = MCPServices(Path(tmp) / 'mcp.json')
+            self.addCleanup(manager.close)
+            bridge = self.managed('chrome_bridge')
+            with patch.object(mcp_services, '_Worker') as worker, patch.object(mcp_services.socket, 'socket') as socket:
+                with self.assertRaises(MCPConfigError):
+                    manager._start_worker(bridge)
+                socket.assert_not_called()
+                worker.assert_not_called()
+                manager.managed_env['chrome_bridge'] = {
+                    'CHROME_BRIDGE_TOKEN': 'fake-unique', 'CHROME_BRIDGE_EXTENSION_ID': 'b' * 32,
+                }
+                probe = socket.return_value.__enter__.return_value
+                probe.bind.side_effect = OSError('occupied fixture')
+                with self.assertRaisesRegex(MCPConfigError, '18787'):
+                    manager._start_worker(bridge)
+                worker.assert_not_called()
+                probe.bind.side_effect = None
+                manager._start_worker(bridge)
+                self.assertEqual(worker.call_args.kwargs['environment'], manager.managed_env['chrome_bridge'])
+                manager._start_worker({'id': 'chrome_bridge', 'permission': 'ask'})
+                self.assertIsNone(worker.call_args.kwargs['environment'])
+
+    def test_legacy_github_off_survives_and_managed_services_do_not_use_local_quota(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'mcp-services.json'
+            local = [{'id': f'local_{i}', 'command': sys.executable, 'args': [str(FIXTURE)],
+                      'permission': 'ask', 'enabled': False} for i in range(20)]
+            path.write_text(json.dumps({'enabled': True, 'services': [
+                *local, {'id': 'github', 'builtin': True, 'enabled': False},
+                {'id': 'xiaohongshu', 'builtin': True, 'adapter': 'xiaohongshu', 'enabled': True},
+                {'id': 'playwright', 'managed': 'playwright', 'enabled': False}]}), encoding='utf-8')
+            manager = MCPServices(path, initial_services=[self.managed(), self.managed('chrome_bridge')],
+                                  host_execution_allowed=lambda: True)
+            self.addCleanup(manager.close)
+            self.assertIsNone(manager.config_error)
+            rows = manager.config['services']
+            self.assertEqual(len(rows), 22)
+            self.assertEqual([row['id'] for row in rows if not row.get('managed')], [row['id'] for row in local])
+            self.assertFalse(next(row for row in rows if row['id'] == 'github')['enabled'])
+            self.assertFalse(next(row for row in rows if row['id'] == 'chrome_bridge')['enabled'])
+            self.assertFalse({'playwright', 'xiaohongshu'} & {row['id'] for row in rows})
+
+    def test_retired_rows_are_removed_from_disk_once_even_without_replacements(self):
+        from veil.server.http_routes import ApiRoutes
+
+        retired = [{'id': 'github', 'builtin': True, 'enabled': False},
+                   {'id': 'github_read', 'builtin': True, 'enabled': True},
+                   {'id': 'xiaohongshu', 'builtin': True, 'enabled': True},
+                   {'id': 'chrome_bridge', 'managed': 'playwright', 'enabled': False}]
+        qq = {'id': 'qq', 'builtin': True, 'adapter': 'qq', 'enabled': False}
+        custom = {'id': 'self_xiaohongshu', 'command': 'python', 'args': [], 'enabled': False}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'mcp-services.json'
+            for keep in ([], [qq, custom]):
+                path.write_text(json.dumps({'enabled': False, 'services': [*retired, *keep]}), encoding='utf-8')
+                MCPServices(path).close()
+                disk = json.loads(path.read_text(encoding='utf-8'))
+                self.assertFalse(disk['enabled'])
+                self.assertEqual([r['id'] for r in disk['services']], [r['id'] for r in keep])
+                with patch.object(MCPServices, '_write_config') as write:
+                    MCPServices(path).close()
+                    write.assert_not_called()
+
+            manager = MCPServices(path, initial_services=[self.managed(), self.managed('chrome_bridge')])
+            self.addCleanup(manager.close)
+            self.assertFalse(manager.config['enabled'])
+            self.assertTrue(all(row['enabled'] for row in manager.config['services'] if row.get('managed')))
+            routes = ApiRoutes()
+            routes.hub = SimpleNamespace(chat=SimpleNamespace(mcp_services=manager), stopping=False, stopped=False)
+            saved = path.read_bytes()
+            for row in retired:
+                body = {'enabled': True, 'services': [row], 'revision': manager.revision}
+                self.assertEqual(routes._post_mcp(body).status_code, 400)
+                self.assertEqual(routes._post_mcp({**body, 'revision': manager.revision - 1}).status_code, 409)
+            self.assertEqual(path.read_bytes(), saved)
+
+    def test_managed_web_off_blocks_start_without_overwriting_saved_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'mcp-services.json'
+            initial = [self.managed(), self.managed('chrome_bridge')]
+            manager = MCPServices(path, initial_services=initial, cfg=SimpleNamespace(web={'enabled': True}),
+                                  host_execution_allowed=lambda: True)
+            manager.close()
+            reopened = MCPServices(path, initial_services=[{**row, 'enabled': False} for row in initial],
+                                   cfg=SimpleNamespace(web={'enabled': False}), host_execution_allowed=lambda: True)
+            self.addCleanup(reopened.close)
+            self.assertTrue(all(row['enabled'] for row in reopened.config['services']))
+            with patch.object(reopened, '_start_worker') as start:
+                reopened.heal_due(start=True)
+                self.assertEqual(reopened.schemas(), [])
+                start.assert_not_called()
+
+    def test_browser_diagnostics_keep_program_reason_not_external_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = MCPServices(Path(tmp) / 'mcp.json', initial_services=[self.managed('chrome_bridge')],
+                                  cfg=SimpleNamespace(web={'enabled': True}), host_execution_allowed=lambda: True)
+            self.addCleanup(manager.close)
+            name = 'mcp__chrome_bridge__browser_snapshot'
+            with patch.object(manager, '_worker_status', return_value='error'):
+                manager._link('chrome_bridge').report('private fixture connect message')
+                result, state, _ = manager.invoke(name, {}, None)
+                self.assertIn('未连接', result.detail)
+                self.assertNotIn('private fixture', result.detail)
+            worker = SimpleNamespace(call=Mock(), retired=False)
+            manager._link('chrome_bridge').worker = worker
+            self.addCleanup(setattr, manager._link('chrome_bridge'), 'worker', None)
+            cases = [
+                (mcp_services.MCPCallUncertain('MCP 工具调用超时，执行结果未知。'), '超时', '结果未知'),
+                (mcp_services.MCPCallUncertain('MCP 调用已停止，执行结果未知。'), '已停止', '结果未知'),
+                (RuntimeError('MCP 工具返回错误：Error: Chrome extension is not connected. private fixture'),
+                 'windows_launch', '出错'),
+                (RuntimeError('private fixture browser error'), 'RuntimeError', '出错'),
+            ]
+            with patch.object(manager, '_worker_status', return_value='connected'), \
+                 patch.object(manager, '_catalog', return_value={name}):
+                for error, wanted, expected in cases:
+                    with self.subTest(error=error):
+                        worker.call.side_effect = error
+                        result, state, _ = manager.invoke(name, {}, None)
+                        self.assertEqual(state, expected)
+                        self.assertIn(wanted, result.detail)
+                        self.assertNotIn('private fixture', result.detail)
+                        self.assertNotIn('private fixture', manager._link('chrome_bridge').error)
+
+    def test_github_write_prompt_shows_repository_and_content(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = MCPServices(Path(tmp) / 'mcp.json')
+            self.addCleanup(manager.close)
+            prompt = manager._approval_prompt('github', 'issue_write', {
+                'owner': 'example', 'repo': 'fixture', 'title': 'New issue', 'body': 'details here'}, {}, None)
+            self.assertIn('github.com', prompt)
+            self.assertIn('example/fixture', prompt)
+            self.assertIn('New issue', prompt)
+            self.assertIn('details here', prompt)
+
+    def test_browser_decisions_follow_action_consequence(self):
+        from veil.integrations import mcp_policy
+        cases = [
+            ('browser_tabs', {}, 'allow'),
+            ('browser_attach', {'tabId': 3}, 'allow'),
+            ('browser_new_tab', {'url': 'https://example.test'}, 'allow'),
+            ('browser_new_tab', {'url': 'file:///example'}, 'ask'),
+            ('browser_new_tab', {'url': 'https://example.test/logout'}, 'ask'),
+            ('browser_navigate', {'url': 'https://example.test/search?q=delete'}, 'allow'),
+            ('browser_navigate', {'action': 'back'}, 'allow'),
+            ('browser_navigate', {'url': 'https://example.test'}, 'allow'),
+            ('browser_scroll', {'deltaY': 200}, 'allow'),
+            ('browser_screenshot', {}, 'allow'),
+            ('browser_press_key', {'key': 'PageDown'}, 'allow'),
+            ('browser_press_key', {'key': 'Enter', 'modifiers': ['Control']}, 'ask'),
+            ('browser_click', {'x': 10, 'y': 15}, 'ask'),
+            ('browser_type', {'ref': 'k3f9a1-e1', 'text': 'message', 'submit': True}, 'ask'),
+            ('browser_type', {'ref': 'k3f9a1-e1', 'text': 'message'}, 'ask'),
+            ('browser_upload', {'ref': 'k3f9a1-e1', 'files': ['/example.txt']}, 'ask'),
+            ('browser_wait_for', {'text': 'Ready'}, 'allow'),
+            ('browser_wait_for', {'expression': 'customExpression()'}, 'ask'),
+            ('browser_evaluate', {'expression': 'document.querySelector("video")?.paused'}, 'allow'),
+            ('browser_evaluate', {'expression': 'customExpression()'}, 'ask'),
+            ('browser_cdp', {'method': 'Network.getAllCookies'}, 'ask'),
+            ('browser_close_tab', {'tabId': 3}, 'ask'),
+            ('future_browser_tool', {}, 'ask'),
+        ]
+        for tool, args, expected in cases:
+            with self.subTest(tool=tool, args=args):
+                self.assertEqual(mcp_policy.tool_policy('chrome_bridge', tool, args)[0], expected)
+                self.assertEqual(mcp_policy.needs_checkpoint('chrome_bridge', tool, args), expected == 'ask')
+
+        for info, expected in (({'tag': 'a', 'href': '/notes/1'}, 'allow'),
+                               ({'tag': 'a', 'href': '/account?op=unsubscribe'}, 'ask'),
+                               ({'tag': 'a', 'href': '/notes/delete/1'}, 'ask'),
+                               ({'tag': 'a', 'href': '/search?q=delete'}, 'allow'),
+                               ({'tag': 'summary', 'summary': True}, 'allow'),
+                               ({'tag': 'button', 'submit': True, 'expanded': True}, 'ask'),
+                               ({'tag': 'button'}, 'ask'), ({}, 'ask')):
+            with self.subTest(element=info):
+                calls = []
+                def call(name, args):
+                    calls.append((name, args))
+                    return json.dumps(info) + '\n[Browser notifications]\nexample'
+                decision, _ = mcp_policy.tool_policy(
+                    'chrome_bridge', 'browser_click', {'ref': 'k3f9a1-e12'}, worker=SimpleNamespace(call=call))
+                self.assertEqual(decision, expected)
+                (name, args), = calls
+                self.assertEqual(name, 'browser_evaluate')
+                self.assertEqual(set(args), {'expression'})
+                self.assertIn('window.__cbref', args['expression'])
+                self.assertIn('"k3f9a1-e12"', args['expression'])
+
+    def test_browser_shopping_only_asks_for_external_commit(self):
+        from veil.integrations import mcp_policy
+        cases = (
+            ('browser_type', {'ref': 'k-e1', 'text': 'tea', 'submit': True},
+             {'tag': 'input', 'field': True, 'search': True}, 'allow'),
+            ('browser_type', {'text': 'public post', 'submit': True},
+             {'tag': 'textarea'}, 'ask'),
+            ('browser_click', {'ref': 'k-e2'}, {'tag': 'button', 'search': True, 'submit': True}, 'allow'),
+            ('browser_click', {'x': 20, 'y': 40}, {'tag': 'div', 'variant': True, 'onclick': True}, 'allow'),
+            ('browser_click', {'ref': 'k-e10'}, {'tag': 'button', 'label': '确定', 'variant': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e11'}, {'tag': 'button', 'label': 'Confirm', 'variant': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e3'}, {'tag': 'button', 'cart': True, 'onclick': True}, 'allow'),
+            ('browser_select_option', {'ref': 'k-e4', 'values': ['blue']},
+             {'tag': 'select', 'variant': True}, 'allow'),
+            ('browser_type', {'ref': 'k-e5', 'text': '2', 'submit': True},
+             {'tag': 'input', 'field': True, 'variant': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e6'}, {'tag': 'button', 'submit': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e7'}, {'tag': 'button', 'onclick': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e8'}, {'tag': 'a', 'href': '/payment', 'commit': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e9'}, {'tag': 'button', 'search': True, 'commit': True}, 'ask'),
+        )
+        for name, args, info, expected in cases:
+            with self.subTest(name=name, args=args):
+                worker = SimpleNamespace(call=lambda *_: json.dumps(info))
+                self.assertEqual(mcp_policy.tool_policy('chrome_bridge', name, args, worker=worker)[0], expected)
+
+    def test_browser_dialog_and_close_bind_native_tab_when_page_script_is_blocked(self):
+        from veil.integrations import mcp_policy
+        worker = SimpleNamespace(call=lambda name, args: {
+            'browser_tabs': 'Open Chrome tabs:\n* [12] (active) Shop\n      https://example.test/cart\n  [13] Other\n      https://example.test/other',
+            'browser_snapshot': 'A confirm dialog is open and blocking the page: "Submit order?".',
+        }[name])
+        for tool, args, tab in (('browser_handle_dialog', {'accept': True}, 12), ('browser_close_tab', {'tabId': 13}, 13)):
+            decision, info = mcp_policy.tool_policy('chrome_bridge', tool, args, worker=worker)
+            self.assertEqual((decision, info['tab']), ('ask', tab))
+            self.assertIn('example.test', info['url'])
+        self.assertIn('Submit order', mcp_policy.approval_prompt('chrome_bridge', 'browser_handle_dialog', {'accept': True},
+                    mcp_policy.tool_policy('chrome_bridge', 'browser_handle_dialog', {}, worker=worker)[1], who='Peter'))
+
+    def test_browser_prompt_shows_site_and_content_without_silent_truncation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = MCPServices(Path(tmp) / 'mcp.json')
+            manager.cfg = SimpleNamespace(id='peter', name='Peter', user_name='Lan')
+            prompt = manager._approval_prompt('chrome_bridge', 'browser_type', {'ref': 'k3f9a1-e1', 'text': 'x' * 400},
+                                              {'url': 'https://example.test/page', 'title': 'Fixture'}, None)
+            self.assertIn('example.test/page', prompt)
+            self.assertIn('Fixture', prompt)
+            self.assertIn('k3f9a1-e1', prompt)
+            self.assertIn('x' * 400, prompt)
+            secret_prompt = manager._approval_prompt('chrome_bridge', 'browser_type',
+                {'ref': 'k3f9a1-e1', 'text': 'fixture-private-password'},
+                {'url': 'https://example.test/login', 'sensitive': True}, None)
+            self.assertNotIn('fixture-private-password', secret_prompt)
+            self.assertIn('k3f9a1-e1', secret_prompt)
+
+    def test_browser_approval_is_bound_to_the_observed_target_and_lost_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = MCPServices(Path(tmp) / 'mcp.json', initial_services=[self.managed('chrome_bridge')],
+                                  cfg=SimpleNamespace(web={'enabled': True}), host_execution_allowed=lambda: True)
+            self.addCleanup(manager.close)
+            name = 'mcp__chrome_bridge__browser_click'
+            worker = SimpleNamespace(call=Mock(), retired=False)
+            manager._link('chrome_bridge').worker = worker
+            self.addCleanup(setattr, manager._link('chrome_bridge'), 'worker', None)
+            info = {'url': 'https://example.test/post', 'document': 12, 'epoch': 'e', 'tag': 'button', 'label': 'publish', 'commit': True}
+            with patch.object(manager, '_worker_status', return_value='connected'), patch.object(manager, '_catalog', return_value={name}):
+                for changed, error, state in ((True, False, '被拒绝'), (False, False, '成功'), (False, True, '结果未知'),
+                                              (False, 'explicit', '结果未知')):
+                    worker.call.reset_mock()
+                    worker.call.side_effect = [json.dumps(info), json.dumps({**info, 'document': 13} if changed else info)]
+                    if not changed:
+                        err = (RuntimeError('MCP 工具返回错误：Error: Chrome extension is not connected.') if error == 'explicit'
+                               else RuntimeError('receipt lost'))
+                        worker.call.side_effect = [json.dumps(info), json.dumps(info), err if error else 'sent']
+                    result = manager.invoke(name, {'ref': 'e-e1'}, lambda _: 'y')
+                    self.assertEqual(result[1], state)
+                    self.assertEqual(sum(c.args[0] == 'browser_click' for c in worker.call.call_args_list), 0 if changed else 1)
+
+    def test_resource_bodies_and_images_survive_mcp_result_conversion(self):
+        from veil.integrations.mcp_services import _mcp_content_text, _mcp_result_value
+        text = _mcp_content_text([SimpleNamespace(type='resource', resource=SimpleNamespace(
+            uri='repo://x/file.py', text='def answer(): return 42'))])
+        self.assertIn('def answer', text)
+        private = 'repo://user:secret@private/file?credential=redacted#token'
+        links = _mcp_content_text([SimpleNamespace(type='resource_link', uri=private),
+                                   SimpleNamespace(type='resource', resource=SimpleNamespace(uri=private, blob='aaaa'))])
+        self.assertEqual(links.count('repo://private/file'), 2)
+        self.assertTrue(all(secret not in links for secret in ('secret', 'credential', 'token')))
+        self.assertIn('binary resource', links)
+
+        result = _mcp_result_value('shot', [SimpleNamespace(type='image', mimeType='image/png', data='AAAA')])
+        self.assertEqual(result.image_data_uris, ['data:image/png;base64,AAAA'])
+
+    def test_only_bridge_screenshots_are_shareable_captures(self):
+        from veil.chat.attachment_utils import printer_image_result, register_tool_captures
+        from veil.integrations.mcp_services import _mcp_result_value
+        png = ('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/'
+               'ScLttAAAAABJRU5ErkJggg==')
+        blocks = [SimpleNamespace(type='image', mimeType='image/png', data=png)]
+        chat = SimpleNamespace(turn=SimpleNamespace(captures={}))
+        screenshot = _mcp_result_value('shot', blocks, browser_capture=True)
+        result = register_tool_captures(chat, screenshot)
+        self.assertIn('send_message', result)
+        self.assertEqual([p.data for p in chat.turn.captures.values()], [base64.b64decode(png)])
+        self.assertEqual(_mcp_result_value('generic image', blocks).capture_payload, ())
+        self.assertEqual(printer_image_result('private proof', blocks).capture_payload, ())
+
 
 
 if __name__ == '__main__':

@@ -643,6 +643,21 @@ max_result_bytes = 200
         self.assertTrue(any('No new information in the last two tool batches' in (message.get('content') or '')
                             for message in fourth if message.get('role') == 'system'))
 
+    def test_bounded_chat_detects_repeated_native_github_read_after_service_renaming(self):
+        name = 'mcp__fixture_github__get_me'
+        call = self.tool_call(name, '{}', 'read')
+        chat, _ = self._tool_loop([self.message([call]) for _ in range(3)] + [self.message(content='Done.')],
+                                  ('unchanged', '成功', name))
+        schema = {'type': 'function', 'function': {'name': name, 'description': 'Read', 'parameters': {'type': 'object'}}}
+        with patch.object(chat.mcp_services, 'schemas', return_value=[schema]), \
+             patch.object(chat.mcp_services, 'managed_provider', side_effect=lambda n: 'github' if n == name else None), \
+             patch.object(chat.mcp_services, 'needs_checkpoint', return_value=False), \
+             patch.object(chat.mcp_services, 'invoke', return_value=('unchanged', '成功', name)) as invoke:
+            self.assertEqual(chat.send('check again'), 'Done.')
+        self.assertEqual(invoke.call_count, 3)
+        self.assertTrue(any('No new information in the last two tool batches' in (m.get('content') or '')
+                            for m in chat.model.call_args.args[0] if m['role'] == 'system'))
+
     def test_first_self_preview_shows_tools_and_capability_notice(self):
         tools = SimpleNamespace(
             tools=[SimpleNamespace(name='read_text_file', description='Read', inputSchema={})],

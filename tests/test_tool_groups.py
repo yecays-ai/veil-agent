@@ -37,18 +37,26 @@ tool_groups = ["web", "github"]
         self.addCleanup(self.chat.mcp_services.close)
         schemas = patch.object(self.chat.mcp_services, 'schemas', return_value=[{
             'type': 'function',
-            'function': {'name': 'mcp__github__github_read', 'description': 'Read fixture GitHub',
+            'function': {'name': 'mcp__github__get_me', 'description': 'Read fixture GitHub',
                          'parameters': {'type': 'object', 'properties': {}}},
         }])
         schemas.start()
         self.addCleanup(schemas.stop)
+        # A schema alone has no official server annotation. Model the bound read-only tool.
+        provider = patch.object(self.chat.mcp_services, 'managed_provider',
+                                side_effect=lambda name: 'github' if name == 'mcp__github__get_me' else None)
+        readable = patch.object(self.chat.mcp_services, 'subagent_readable',
+                                side_effect=lambda name: name == 'mcp__github__get_me')
+        provider.start()
+        readable.start()
+        self.addCleanup(provider.stop)
+        self.addCleanup(readable.stop)
 
     def names(self):
         return {schema['function']['name'] for schema in chat_tools.tool_schemas(self.chat)}
 
     def test_external_mcp_groups_match_their_product_surfaces(self):
         for name, group in {
-            'mcp__xiaohongshu__xiaohongshu': 'xiaohongshu',
             'mcp__galatea_garden__get_thread': 'garden_forum',
             'mcp__galatea_garden__nostos_status': 'garden_play',
             'mcp__galatea_garden__join_game': 'garden_games',
@@ -104,7 +112,7 @@ tool_groups = ["web", "github"]
 
         self.assertIn('read_text_file', self.names())
         self.assertNotIn('web_search', self.names())
-        self.assertNotIn('mcp__github__github_read', self.names())
+        self.assertNotIn('mcp__github__get_me', self.names())
         self.assertEqual(groups(), ['web', 'github'])
         self.assertIn('web (', group_schema()['description'])
 
@@ -115,13 +123,15 @@ tool_groups = ["web", "github"]
 
         self.assertEqual(dispatch('expand_capability', {'groups': ['web']}, 0).state, '成功')
         self.assertIn('web_search', self.names())
-        self.assertNotIn('mcp__github__github_read', self.names())
-        self.assertEqual(dispatch('mcp__github__github_read', {}, 1).state, '被拒绝')
+        self.assertNotIn('mcp__github__get_me', self.names())
+        self.assertEqual(dispatch('mcp__github__get_me', {}, 1).state, '被拒绝')
         self.tools.invoke.assert_not_called()
         self.assertEqual(groups(), ['github'])
         self.assertEqual(dispatch('expand_capability', {'groups': ['github']}, 2).state, '成功')
+        self.assertNotIn('mcp__github__get_me', self.names())
+        self.assertEqual(dispatch('expand_capability', {'groups': ['github'], 'tools': ['get_me']}, 3).state, '成功')
         self.assertNotIn('expand_capability', self.names())
-        self.assertIn('mcp__github__github_read', self.names())
+        self.assertIn('mcp__github__get_me', self.names())
         self.assertNotIn('github_read', self.names())
 
     def test_bad_expand_requests_are_rejected(self):

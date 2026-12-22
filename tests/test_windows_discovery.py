@@ -1,4 +1,6 @@
 import os
+from pathlib import Path
+import tempfile
 import unittest
 from typing import Dict, List, Optional, Tuple
 from unittest.mock import patch
@@ -33,11 +35,17 @@ class FakeAppDiscoveryBackend(WindowsAppDiscoveryBackend):
     def read_shortcut(self, lnk_path: str) -> Tuple[str, str, str]:
         return self.shortcuts.get(lnk_path, ('', '', ''))
 
+    def read_packaged_apps(self):
+        return []
+
     def read_registry_app_paths(self) -> Dict[str, str]:
         return dict(self.reg_apps)
 
     def file_exists(self, path: str) -> bool:
         return path in self.existing_files
+
+    def resolve_executable(self, path: str) -> str:
+        return path
 
 
 class WindowsAppDiscoveryTests(unittest.TestCase):
@@ -196,7 +204,71 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
             self.assertTrue(app['can_observe'])
             self.assertTrue(app['can_interact'])
             self.assertTrue(app['discovered'])
-            self.assertFalse(app['public_web'])
+
+    def test_browser_launch_uses_regular_discovery_without_shortcut_arguments_or_uia(self):
+        from veil.windows.windows_discovery import is_blocked_window_exe
+
+        chrome = r'C:\Program Files\Google\Chrome\Application\chrome.exe'
+        firefox = r'C:\Program Files\Mozilla Firefox\firefox.exe'
+        edge = r'C:\Program Files\Microsoft\Edge\Application\msedge.exe'
+        protected = r'C:\Program Files\Bitwarden\Bitwarden.exe'
+        unsafe = r'C:\Downloads\opera.exe'
+        self.backend.existing_files.update((chrome, firefox, edge, protected, unsafe))
+        discovery = WindowsAppDiscovery(self.backend, allow_browsers=True)
+        discovery.discover_raw_candidates = lambda: [
+            {'name': 'Google Chrome', 'target': chrome, 'args': '--profile-directory=Profile1', 'source': 'start_menu'},
+            {'name': 'Firefox', 'target': firefox, 'args': '', 'source': 'registry_app_paths'},
+            {'name': 'Edge', 'target': edge, 'args': '--script=run.bat', 'source': 'start_menu'},
+            {'name': 'Bitwarden', 'target': protected, 'args': '', 'source': 'start_menu'},
+            {'name': 'Opera', 'target': unsafe, 'args': '', 'source': 'start_menu'},
+        ]
+        apps = discovery.discover_applications()
+        self.assertEqual([row['app_id'] for row in apps], ['google_chrome', 'firefox'])
+        for row in apps:
+            self.assertTrue(row['can_launch'])
+            self.assertFalse(row['can_observe'])
+            self.assertFalse(row['can_interact'])
+            self.assertFalse(row['actions'])
+            self.assertIsNone(row['launch_args'])
+            self.assertEqual(row['process_paths'], (row['launch_path'].lower(),))
+            self.assertTrue(is_blocked_window_exe(row['launch_path']))
+        moved = r'D:\Program Files\Moved Chrome\chrome.exe'
+        rejected = r'C:\Downloads\firefox.exe'
+        self.backend.existing_files.update((moved, rejected))
+        with patch.object(self.backend, 'resolve_executable', side_effect=lambda path: {chrome: moved, firefox: rejected}.get(path, path)):
+            relocated, = discovery.discover_applications()
+        self.assertIn(moved.lower(), relocated['process_paths'])
+        self.assertFalse(relocated['can_interact'])
+
+    def test_registered_package_uses_manifest_entry_matching_aumid_and_exact_executable(self):
+        from veil.windows.windows_discovery import _registered_package_app
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / 'WindowsApps' / 'FixturePackage'
+            package.mkdir(parents=True)
+            exe = package / 'player.exe'
+            exe.touch()
+            (root / 'WindowsApps' / 'outside.exe').touch()
+            (package / 'AppxManifest.xml').write_text(
+                '<Package xmlns="urn:fixture"><Applications>'
+                '<Application Id="Unrelated" Executable="../outside.exe" />'
+                '<Application Id="MAIN" Executable="player.exe" />'
+                '</Applications></Package>', encoding='utf-8')
+            candidate = _registered_package_app('Music Player', 'FixturePackage_publisher!MAIN', str(package))
+            self.assertIsNone(_registered_package_app('Outside', 'FixturePackage_publisher!Unrelated', str(package)))
+            self.assertIsNone(_registered_package_app('Missing', 'FixturePackage_publisher!Missing', str(package)))
+            self.assertEqual(candidate['target'], str(exe.resolve()))
+
+        # Classify the same installed record at a normal Windows install location.
+        target = r'C:\Program Files\WindowsApps\FixturePackage\player.exe'
+        self.backend.existing_files.add(target)
+        self.discovery.discover_raw_candidates = lambda: [{**candidate, 'target': target}]
+        app, = self.discovery.discover_applications()
+        self.assertEqual(app['activation_id'], 'FixturePackage_publisher!MAIN')
+        self.assertEqual(app['process_paths'], (target.lower(),))
+        self.assertIsNone(app['launch_args'])
+        self.assertTrue(app['can_interact'])
 
     def test_filters_non_existent_target(self):
         cand = {'name': 'Ghost App', 'target': 'C:\\Missing\\app.exe', 'args': ''}
@@ -254,7 +326,6 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
             self.assertTrue(app['app_id'][0].isalpha())
             self.assertTrue(app['can_launch'])
             self.assertTrue(app['can_observe'])
-            self.assertFalse(app['public_web'])
             self.assertTrue(os.path.isfile(app['launch_path']))
             self.assertNotIn(os.path.basename(app['launch_path']).lower(), ['cmd.exe', 'powershell.exe', 'uninstall.exe'])
 

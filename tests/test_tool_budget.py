@@ -16,13 +16,12 @@ from veil.tools.tool_aliases import alias_tool_schemas
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 
 PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'lab', 'self',
-                'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'xiaohongshu', 'other')
+                'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'other')
 # Modules whose tool definitions are plain values in the repository (MCP services define theirs at run time).
-SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents', 'veil.integrations.browser_tools', 'veil.life.life_records',
-                  'veil.tools.host_files', 'veil.integrations.xiaohongshu_tools', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
+SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents', 'veil.life.life_records',
+                  'veil.tools.host_files', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
                   'veil.chat.chat_search', 'veil.chat.interactions', 'veil.integrations.mcp_services', 'veil.life.virtual_cards',
-                  'veil.integrations.web_tools', 'veil.integrations.github_readonly', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview', 'veil.life.lab_python',
-                  )
+                  'veil.integrations.web_tools', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview', )
 
 
 def tool(name, text=''):
@@ -59,8 +58,7 @@ class RegistryTests(unittest.TestCase):
     def test_every_tool_the_program_defines_is_registered(self):
         from veil.tools.tool_access import LOCAL_TOOL_POLICIES
         known = LOCAL_TOOL_POLICIES.keys() | repository_schemas().keys()
-        adapter_inputs = {'xiaohongshu'}  # Only mcp__xiaohongshu__xiaohongshu reaches the model.
-        unregistered = sorted(name for name in known - adapter_inputs if group_of(name) == 'other')
+        unregistered = sorted(name for name in known if group_of(name) == 'other')
         self.assertEqual(unregistered, [], 'add these tools to ALWAYS_ON or a group in tool_groups.py')
 
     def test_a_tool_sits_in_one_place_only(self):
@@ -138,6 +136,11 @@ tool_groups = [{groups}]
         old = file.read_text(encoding='utf-8').replace('tool_groups = [', 'tool_groups = ["desktop_files", "build", ')
         file.write_text(old, encoding='utf-8')
         self.assertEqual(load_character(root, 'test').tools['tool_groups'], PETER_GROUPS)
+        for legacy in ('"xiaohongshu"', '"xiaohongshu", "web"'):
+            with self.subTest(legacy=legacy):
+                migrated = old.replace('"web"', legacy)
+                file.write_text(migrated, encoding='utf-8')
+                self.assertEqual(load_character(root, 'test').tools['tool_groups'], PETER_GROUPS)
 
         file.write_text(old.replace('desktop_files', 'unknown_group'), encoding='utf-8')
         with self.assertRaises(UserError):
@@ -172,7 +175,7 @@ tool_groups = [{groups}]
             seen.append(names)
             if len(seen) == 1:
                 self.assertTrue({'rabbit_hole', 'skim_page', 'expand_capability'} <= names)
-                self.assertTrue({'web_research', 'browser', 'run_command'}.isdisjoint(names))
+                self.assertTrue({'web_research', 'run_command'}.isdisjoint(names))
                 reply = _tool_msg([_call('rabbit_hole', {'query': 'fictional example'}, 'search')])
             elif len(seen) == 2:
                 self.assertTrue(any(result_url in str(row['content']) for row in messages if row['role'] == 'tool'))
@@ -201,7 +204,7 @@ tool_groups = [{groups}]
                   'windows_observe', 'peek_screen', 'snooping_around', 'desktop_icons_read',
                   'desktop_icons_arrange', 'desktop_icons_restore', 'preview_lab_page', 'open_lab_game',
                   'lab_file_digest', 'ambush_your_screen'}
-        extra = {'browser', 'web_search', 'web_fetch', 'web_research', 'read_image', 'windows_control_action'}
+        extra = {'web_search', 'web_fetch', 'web_research', 'read_image', 'windows_control_action'}
         self.chat.tool_aliases = {'windows_foreground': 'peek_screen', 'windows_list': 'snooping_around',
                                   'screen_pop': 'ambush_your_screen'}
         aliases = {name: original for original, name in self.chat.tool_aliases.items()}
@@ -251,6 +254,60 @@ tool_groups = [{groups}]
         self.assertEqual(state, '成功')
         self.assertLessEqual({'mcp__galatea_garden__get_thread', 'mcp__galatea_garden__nostos_status',
                               'mcp__nowhere__walk'}, self.names())
+
+    def test_managed_github_is_grouped_by_provider_not_service_alias(self):
+        custom = 'mcp__github__get_me'
+        official = 'mcp__peter_github__get_me'
+        write = 'mcp__peter_github__create_issue'
+        self.chat.mcp_services.schemas.return_value = [schema(custom), schema(official), schema(write)]
+        self.chat.mcp_services.managed_provider.side_effect = lambda name: 'github' if name in (official, write) else None
+        self.chat.mcp_services.subagent_readable.side_effect = lambda name: name == official
+        self.assertTrue({custom, official, write}.isdisjoint(self.names()))
+        def choose(group, **kwargs):
+            return chat_tools.expand_capability(self.chat, json.dumps({'groups': [group], **kwargs}))[:2]
+        self.assertIn('get_me', choose('github')[0])
+        self.assertNotIn('create_issue', choose('github')[0])
+        self.assertNotIn('github', chat_tools.tool_schemas(self.chat, inventory=True)['group_bytes'])
+        self.assertTrue({custom, official, write}.isdisjoint(self.names()))
+        self.assertEqual(choose('github', tools=['get_me'])[1], '成功')
+        self.assertIn(official, self.names())
+        self.assertGreater(chat_tools.tool_schemas(self.chat, inventory=True)['group_bytes']['github'], 0)
+        for wrong in ([custom], ['create_issue'], ['invented'], ['get_me'] * 4):
+            self.assertEqual(choose('github', tools=wrong)[1], '被拒绝')
+        self.assertTrue({custom, write}.isdisjoint(self.names()))
+        self.assertEqual(choose('github_write', tools=['create_issue'])[1], '成功')
+        self.assertIn(write, self.names())
+        self.assertNotIn(official, self.names())
+        chat_tools._tick_expanded_groups(self.chat, False)
+        self.assertNotIn(write, self.names())
+        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['mcp_github']}))
+        self.assertIn(custom, self.names())
+
+    def test_github_direct_reads_require_reviewed_name_and_official_hint(self):
+        from veil.integrations.mcp_policy import GITHUB_READ_TOOLS, readable, tool_policy
+        self.assertEqual(len(GITHUB_READ_TOOLS), 57)
+        for tool, hint in [('get_me', True), ('get_me', False), ('get_a_new_feature', True), ('issue_write', True)]:
+            expected = tool == 'get_me' and hint
+            self.assertEqual(readable('github', tool, hint), expected)
+            self.assertEqual(tool_policy('github', tool, read_hint=hint)[0], 'allow' if expected else 'ask')
+
+    def test_managed_chrome_bridge_uses_web_group_even_after_an_id_collision(self):
+        official = [f'mcp__peter_chrome_bridge__tool_{i}' for i in range(21)]
+        custom = 'mcp__chrome_bridge__tool_0'
+        self.chat.mcp_services.schemas.return_value = [schema(name) for name in [custom, *official]]
+        self.chat.mcp_services.managed_provider.side_effect = lambda name: 'chrome_bridge' if name in official else None
+        self.assertTrue(set(official).isdisjoint(self.names()))
+        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web']}))
+        self.assertLessEqual(set(official), self.names())
+        advanced = 'mcp__peter_chrome_bridge__browser_evaluate'
+        self.chat.mcp_services.schemas.return_value.append(schema(advanced))
+        self.chat.mcp_services.managed_provider.side_effect = lambda name: 'chrome_bridge' if name in [*official, advanced] else None
+        self.assertNotIn(advanced, self.names())
+        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web_advanced']}))
+        self.assertIn(advanced, self.names())
+        self.assertNotIn(custom, self.names())
+        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['mcp_chrome_bridge']}))
+        self.assertIn(custom, self.names())
 
     def test_a_new_service_can_be_opened_by_its_own_group(self):
         _, state, _ = chat_tools.expand_capability(self.chat, json.dumps({'groups': ['mcp_weather']}))

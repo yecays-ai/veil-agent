@@ -13,7 +13,7 @@ from typing import Protocol
 # offered by chat itself; external MCP services use their own explicit configuration.
 LOCAL_TOOL_POLICIES = {
     **dict.fromkeys(('run_command', 'list_directory', 'read_text_file', 'write_file', 'read_image',
-                     'web_search', 'web_fetch', 'web_research', 'browser', 'screen_pop',
+                     'web_search', 'web_fetch', 'web_research', 'screen_pop',
                      'hold', 'trace', 'breath_search', 'memory_read', 'memory_catalog',
                      'memory_history', 'memory_timeline'), 'allow'),
     **dict.fromkeys(('windows_list', 'windows_foreground', 'windows_observe',
@@ -21,7 +21,7 @@ LOCAL_TOOL_POLICIES = {
     **dict.fromkeys(('windows_launch', 'windows_manage', 'windows_control_action',
                      'windows_canvas_action', 'desktop_icons_arrange', 'desktop_icons_restore'), 'desktop_control'),
     **dict.fromkeys(('move_lab_file', 'lab_file_digest'), 'workspace'),
-    **dict.fromkeys(('preview_lab_page', 'open_lab_game', 'run_lab_python'), 'lab'),
+    **dict.fromkeys(('preview_lab_page', 'open_lab_game'), 'lab'),
 }
 
 
@@ -55,7 +55,7 @@ WINDOWS_WRITES = frozenset(name for name, policy in LOCAL_TOOL_POLICIES.items() 
 TOOL_ACCESS = {
     **dict.fromkeys(WINDOWS_WRITES, 'w'),
     **dict.fromkeys(('append_file', 'create_directory', 'delete_file', 'edit_file', 'hold',
-                     'run_lab_python', 'trace'), 'w'),
+                     'trace'), 'w'),
     **dict.fromkeys(('move_lab_file', 'run_command', 'write_file'), 'wf'),
     **dict.fromkeys(('directory_tree', 'get_file_info', 'list_directory',
                      'list_directory_with_sizes', 'read_image', 'read_multiple_files', 'read_text_file', 'search_files',
@@ -63,8 +63,7 @@ TOOL_ACCESS = {
                      'mcp__galatea_garden__get_machine', 'mcp__galatea_garden__get_my_status',
                      'mcp__galatea_garden__get_self', 'mcp__galatea_garden__get_thread',
                      'mcp__galatea_garden__get_tool_schema', 'mcp__galatea_garden__list_activity',
-                     'mcp__galatea_garden__list_games', 'mcp__galatea_garden__list_threads',
-                     'mcp__github__github_read', 'mcp__xiaohongshu__xiaohongshu'), 'rd'),
+                     'mcp__galatea_garden__list_games', 'mcp__galatea_garden__list_threads'), 'rd'),
     **dict.fromkeys(('breath_search', 'memory_catalog', 'memory_history', 'memory_read', 'windows_discover_apps', 'mcp__galatea_garden__nostos_status',
                      'mcp__nowhere__atlas', 'mcp__nowhere__journal', 'mcp__nowhere__journeys_list',
                      'mcp__nowhere__listen', 'mcp__nowhere__look', 'mcp__nowhere__look_around',
@@ -73,7 +72,6 @@ TOOL_ACCESS = {
                      'mcp__printer__preview_image', 'mcp__printer__preview_note', 'mcp__printer__read_print'), 'r'),
     'lab_file_digest': 'rd',
     'mcp__galatea_garden__list_notifications': 'o',
-    'browser': 'dp',
     'search_chat_history': 'p',
     **dict.fromkeys(('web_fetch', 'web_research', 'web_search'), 'fp'),
     **dict.fromkeys(('autonomy_history', 'desktop_icons_read', 'expand_capability',

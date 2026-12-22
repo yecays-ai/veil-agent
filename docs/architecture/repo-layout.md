@@ -9,12 +9,11 @@
 
 ```text
 veil-agent/
-├─ .agents/  .github/  characters/  desktop/  docker/  docs/
+├─ .agents/  .github/  characters/  desktop/  docs/
 ├─ experiments/  persona/  prompts/  recall-lab/  scripts/  tests/  tools/
 ├─ agent_types.py  autonomy.py  brain_*.py  memory_*.py  ... (104 个 .py)
 ├─ setup.bat  setup-desktop.bat  start*.bat  start-desktop.vbs
 ├─ update.bat  update-main.cmd  update-main-collisions.ps1
-├─ xiaohongshu-login.cmd
 ├─ restore-persona.cmd/.ps1  undo-voice-rules.cmd/.ps1  打开-VEIL隔离预览.cmd
 ├─ life-calendar-preview.png
 ├─ requirements*.txt (4)  .env.example  .gitignore  .gitattributes  .coderabbit.yaml
@@ -40,7 +39,7 @@ veil-agent/
 │  ├─ life/                   生活状态、记录、日历约定、转账礼物、Lab、Nowhere
 │  ├─ chat/                   气泡拆分、聊天检索、附件校验、表情包、语音输出
 │  ├─ tools/                  工具注册与权限、分组、别名、审批、桌面文件、工作台
-│  ├─ integrations/           网页、浏览器、MCP、GitHub、小红书
+│  ├─ integrations/           网页、Chrome Bridge、MCP、GitHub、QQ
 │  ├─ windows/                Windows 进程、窗口发现、界面交互、观察、桌面图标、弹屏
 │  └─ system/                 维护、诊断、冷备份恢复、数据修复、账本恢复、请求快照
 ├─ desktop/                   Electron 桌面壳与前端测试
@@ -51,7 +50,6 @@ veil-agent/
 ├─ research/                  研究与实验代码（不参与运行）
 │  ├─ experiments/            历史对比实验脚本
 │  └─ recall-lab/             召回离线实验框架
-├─ docker/                    工作台容器镜像定义
 ├─ docs/                      项目文档、工单、报告、资产（docs/assets/）
 ├─ characters/  persona/      角色配置与本机人设（位置不变）
 ├─ .agents/  .github/         项目 Skill 与 CI 工作流
@@ -104,12 +102,12 @@ VEIL-03 将记忆底层共享基础原语下沉至无内聚依赖的 `veil/brain
 | `veil/life/`（7） | `life_state`, `life_records`, `calendar_agreements`, `virtual_cards`, `lab_games`, `lab_preview`, `nowhere_integration` |
 | `veil/chat/`（5） | `bubble_split`, `chat_search`, `attachment_utils`, `stickers`, `voice_output` |
 | `veil/tools/`（15） | `approval_requests`, `approvals`, `host_execution`, `host_files`, `host_jobs`, `host_output`, `learned_tools`, `pending_approvals`, `subagents`, `tool_access`, `tool_aliases`, `tool_failures`, `tool_groups`, `tools_agent`, `user_notices` |
-| `veil/integrations/`（8） | `web_tools`, `browser_tools`, `mcp_services`, `mcp_hidden_stdio`, `github_readonly`, `xiaohongshu_tools`, `xiaohongshu_setup`, `setup_fetch` |
-| `veil/windows/`（8） | `windows_process`, `windows_discovery`, `windows_interaction`, `windows_observer`, `desktop_access`, `desktop_icons`, `guest_profiles`, `screen_pop` |
+| `veil/integrations/`（11） | `web_tools`, `mcp_services`, `mcp_local`, `mcp_policy`, `mcp_schema`, `mcp_hidden_stdio`, `qq_adapter`, `qq_history`, `qq_protocol`, `qq_social`, `setup_fetch` |
+| `veil/windows/`（8） | `windows_process`, `windows_discovery`, `windows_interaction`, `windows_input`, `windows_observer`, `desktop_access`, `desktop_icons`, `screen_pop` |
 | `veil/system/`（6） | `diagnostics`, `backup_restore`, `data_repair`, `ledger_recovery`, `request_snapshots`, `runtime_monitor` |
 
 其他整理项：
-- `xiaohongshu-login.cmd`、`restore-persona.*`、`undo-voice-rules.*`、`打开-VEIL隔离预览.cmd` → `scripts/windows/`
+- `restore-persona.*`、`undo-voice-rules.*`、`打开-VEIL隔离预览.cmd` → `scripts/windows/`
 - 已结案的实验、召回实验工具和结果保存在[研究档案](https://github.com/yecays-ai/veil-agent/tree/399d8805d35d84128f95dbccc627654c92b916c8/research)，不再随主线发布。
 - `life-calendar-preview.png` → `docs/assets/life-calendar-preview.png`
 

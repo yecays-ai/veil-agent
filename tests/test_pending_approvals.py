@@ -58,6 +58,15 @@ class PendingApprovalsTests(unittest.TestCase):
         with self.assertRaises(UserError):
             self.pending.decide(item['id'], 'approved')
 
+    def test_action_retains_complete_review_text_without_expanding_wake_context(self):
+        for kind in ('', 'action'):
+            prompt = f'Publish ({kind}):\n' + ' a' * 400 + '\nEND OF CONTENT'
+            item = self.pending.add(prompt, 'wake-1', kind=kind)
+            self.assertEqual(item['kind'], 'action')
+            self.assertEqual(next(row['prompt'] for row in self.pending.list()['items'] if row['id'] == item['id']), prompt)
+            self.assertIn('END OF CONTENT', self.pending.timeline_row(item)['content'])
+            self.assertNotIn('END OF CONTENT', self.pending.wake_offer()[0])
+
     def test_denied_budget_gap_is_not_requested_after_restart_or_midnight(self):
         params = {'kind': 'budget', 'amount_cny': '0.20', 'target': {'activity': 'autonomy'}}
         key = 'autonomy-budget-1/3/10:0.20'

@@ -271,20 +271,20 @@ def assistant_retry_turn(message, content, reasoning_field='reasoning_content'):
     return turn
 
 
-def model_tool_result(name, result, state):
+def model_tool_result(name, result, state, *, private_browser=False):
     if not isinstance(result, str):
         return result
     if name == 'subagent' or isinstance(result, SubagentResult):
         return wrap_untrusted_tool_data('subagent', prompts.text('safety.untrusted_subagent'), result)
-    if name in ('run_command', 'long_task_status', 'run_lab_python'):
+    if name in ('run_command', 'long_task_status'):
         return wrap_untrusted_tool_data('host_output', prompts.text('safety.untrusted_host_output'), result)
+    if private_browser:
+        return wrap_untrusted_tool_data('browser', prompts.text('safety.untrusted_browser'), result)
     if state != '成功':
         return result
     from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
     for kind, key, match in (
-            ('xiaohongshu', 'safety.untrusted_xiaohongshu', name.startswith('mcp__xiaohongshu__')),
             ('mcp', 'safety.untrusted_mcp', name.startswith('mcp__')),
-            ('browser', 'safety.untrusted_browser', name == 'browser'),
             ('windows_desktop', 'safety.untrusted_windows', name in WINDOWS_DESKTOP_TOOL_NAMES)):
         if match:
             return wrap_untrusted_tool_data(kind, prompts.text(key), result)
@@ -588,15 +588,15 @@ class TurnContext:
     def _without_tool_image(self, raw, name):
         if name in PRIVATE_PRINT_TOOLS:
             return PRINT_PROOF_OMITTED
-        warn = 'The note pictures were not sent to the model' if name == 'xiaohongshu' else 'Screenshot was not sent to the model'
+        warn = 'Screenshot was not sent to the model'
         return identity_text(warn + ' (the current request input limit was reached); {character_name} has not seen it.\n', self.cfg) + raw
 
-    def truncate_tool_result(self, message, execution, name, offered, screenshot_omitted=False):
+    def truncate_tool_result(self, message, execution, name, offered, screenshot_omitted=False, *, private_browser=False):
         if not isinstance(raw := execution.result, str) or (screenshot_omitted and name == 'read_image'):
             return None
         raw = self._without_tool_image(raw, name) if screenshot_omitted else raw
         marker, kind = '\n[结果已截断，完整内容未提供。]', SubagentResult if isinstance(execution.result, SubagentResult) else str
-        render = lambda lim: model_tool_result(name, kind(_clip_tool_text(raw, lim, marker)), execution.state)
+        render = lambda lim: model_tool_result(name, kind(_clip_tool_text(raw, lim, marker)), execution.state, private_browser=private_browser)
         low, high = 0, len(raw)
         while low <= high:
             mid = (low + high) // 2
@@ -607,9 +607,9 @@ class TurnContext:
         message['content'] = render(low - 1)
         return _clip_tool_text(raw, low - 1, marker)
 
-    def append_tool_result(self, call, execution, name, next_offered, *, reply_note=''):
+    def append_tool_result(self, call, execution, name, next_offered, *, reply_note='', private_browser=False):
         from veil.windows.windows_observer import observation_image_message
-        display, state = model_tool_result(name, execution.result, execution.state), execution.state
+        display, state = model_tool_result(name, execution.result, execution.state, private_browser=private_browser), execution.state
         msg = {'role': 'tool', 'tool_call_id': call.id, 'content': display + reply_note if isinstance(display, str) else display}
         self.messages.append(msg)
         if image := observation_image_message(execution.result, identity_names(self.cfg)):
@@ -624,8 +624,8 @@ class TurnContext:
             if name == 'read_image':
                 msg['content'] = omitted_content
                 return omitted_display
-            msg['content'] = model_tool_result(name, self._without_tool_image(str(execution.result), name), state)
-            return '帖子文字已读取；图片因输入长度上限未发送。' if name == 'xiaohongshu' else '界面文字已读取；截图因输入长度上限未发送。'
+            msg['content'] = model_tool_result(name, self._without_tool_image(str(execution.result), name), state, private_browser=private_browser)
+            return '界面文字已读取；截图因输入长度上限未发送。'
 
         if self.fit_old_tool_results(next_offered, protected=msg) is not None:
             return display, state
@@ -638,7 +638,7 @@ class TurnContext:
             display, state = omit_image(), '结果过长'
         if self.request_size(next_offered) <= self.limit:
             return display, state
-        if (clipped := self.truncate_tool_result(msg, execution, name, next_offered, screenshot_omitted=bool(image))) is not None:
+        if (clipped := self.truncate_tool_result(msg, execution, name, next_offered, bool(image), private_browser=private_browser)) is not None:
             return '工具结果已截断，以下为部分内容：\n' + clipped, '已截断'
         if state == '成功' and omitted_display == OMITTED_DISPLAY:
             omitted_content, omitted_display = 'The tool succeeded, but its result was omitted. ' + omitted_content, '工具已执行成功；' + omitted_display

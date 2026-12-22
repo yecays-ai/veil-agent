@@ -1,4 +1,5 @@
 """Local browser front end for the same chat loop the terminal uses."""
+from concurrent.futures import Future
 import argparse
 import bisect
 from collections import OrderedDict
@@ -42,7 +43,7 @@ from veil.windows.screen_pop import ScreenPop
 
 MAX_ACTIVE_VOICE_TRANSCRIPTIONS = 4
 MAX_LIVE_EVENTS, EVENT_TRIM_SLACK, APPROVAL_WAIT_SECONDS = 5000, 500, 600
-_NO_ANSWER, logger = object(), logging.getLogger(__name__)
+logger = logging.getLogger(__name__)
 
 
 def _submission_digest(text, media_ids):
@@ -75,7 +76,7 @@ class Hub:
         )
         self.cond = self.input_coordinator.cond
         self.background_state = BackgroundRunState(on_change=self.input_coordinator.notify_all)
-        self._approval_answer = _NO_ANSWER
+        self._approval_answer = None
         self.screen_pop = ScreenPop(lambda: self.stopping or self.stopped)
         self.voice_jobs, self.voice_jobs_lock = {}, threading.Lock()
         self.emitted_error_requests = OrderedDict()
@@ -508,22 +509,29 @@ class Hub:
             except (OSError, UserError):
                 pass
 
-    def approval(self, prompt):
+    def approval(self, prompt, *, should_stop=None):
         with self.cond:
-            self._approval_answer, self.pending = _NO_ANSWER, self.push('approval', prompt)
-        settings_notices.publish_approval_request(self)
+            if self.stopping or self.stopped or (should_stop and (should_stop() or self.pending is not None)):
+                return 'cancel'
+            result = self._approval_answer = Future()
+            event_id = self.pending = self.push('approval', prompt)
+            self.cond.notify_all()
+        settings_notices.publish_approval_request(self, live_id=event_id)
         deadline = time.monotonic() + APPROVAL_WAIT_SECONDS
         with self.cond:
-            while self._approval_answer is _NO_ANSWER:
-                if self.stopping or self.stopped:
+            while not result.done():
+                if self.pending != event_id:
+                    return 'cancel'  # superseded; never consume another card's answer
+                if self.stopping or self.stopped or (should_stop and should_stop()):
                     self.pending = None
+                    self.push('notice', '已取消。')
                     return 'cancel'
                 if (rem := deadline - time.monotonic()) <= 0:
                     self.pending = None
                     self.push('notice', '审批等待超时，操作没有执行。')
                     return 'timeout'
                 self.cond.wait(min(0.5, rem))
-            answer, self._approval_answer, self.pending = self._approval_answer, _NO_ANSWER, None
+            answer = 'cancel' if should_stop and should_stop() else result.result()
             self.push('notice', '已同意。' if answer == 'y' else '已取消。' if answer == 'cancel' else '已拒绝。')
             return answer
 
@@ -531,7 +539,8 @@ class Hub:
         with self.cond:
             if self.stopping or self.stopped or approval_id is None or approval_id != self.pending:
                 return False
-            self.pending, self._approval_answer = None, answer
+            self.pending = None
+            self._approval_answer.set_result(answer)
             self.cond.notify_all()
             return True
 
