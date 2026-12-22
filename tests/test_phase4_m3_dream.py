@@ -107,6 +107,20 @@ class Phase4M3DreamTests(unittest.TestCase):
         cons.update_settings({'enabled': True, 'min_new_items': 1})
         autonomy = memory.store.root / memory.cfg.id / 'autonomy.jsonl'
         autonomy.write_text('PRIVATE BROKEN RECORD', encoding='utf-8')
+        stopped = False
+        read_autonomy = cons._read_autonomy_experiences
+
+        def stop_during_read():
+            nonlocal stopped
+            stopped = True
+            return read_autonomy()
+
+        with patch.object(cons, '_read_autonomy_experiences', side_effect=stop_during_read):
+            result = cons.tick(stopped=lambda: stopped)
+        self.assertEqual((result['status'], result['reason']), ('skipped', 'stopped'))
+        self.assertEqual(cons.status()['recent_runs'], [])
+        self.assertEqual(cons.status()['effective']['consecutive_failures'], 0)
+
         result = cons.tick()
         self.assertEqual((result['status'], result['reason']), ('failed', 'inputs_unavailable:UserError'))
         status = cons.status()

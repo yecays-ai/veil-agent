@@ -587,6 +587,8 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             try:
                 batch = self.select_batch(state, values, min_items=minimum)
             except (OSError, sqlite3.Error, UserError) as exc:
+                if stopped():
+                    return dict(ok=False, status='skipped', reason='stopped')
                 stamp, run_id = self._now(), 'cons-' + uuid.uuid4().hex[:10]
                 reason = f'inputs_unavailable:{type(exc).__name__}'
                 with self.mutex:
