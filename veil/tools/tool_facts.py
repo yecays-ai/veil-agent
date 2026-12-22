@@ -401,16 +401,19 @@ def verified_not_executed(store, character, checkpoint_request_id, item, argumen
 _HTTP_LINK = re.compile(r"""https?://[^\s<>"']+""", re.IGNORECASE)
 
 
-def strip_link_credentials(text):
-    """Keep the useful location, not URL credentials, in tool metadata."""
-    def clean(match):
-        try:
-            link = urlsplit(match[0])
-        except ValueError:
-            return '[link omitted]'
-        return urlunsplit((link.scheme, link.netloc.rsplit('@', 1)[-1], link.path, '', ''))
+def resource_location(uri):
+    """Keep hierarchical resource locations, not URI credentials or opaque payloads."""
+    try:
+        link = urlsplit(str(uri or ''))
+        if link.hostname or (link.scheme == 'file' and link.path.startswith('/')):
+            return urlunsplit((link.scheme, link.netloc.rsplit('@', 1)[-1], link.path, '', ''))
+    except ValueError:
+        pass
+    return '[link omitted]'
 
-    return _HTTP_LINK.sub(clean, text)
+
+def strip_link_credentials(text):
+    return _HTTP_LINK.sub(lambda m: resource_location(m[0]), text)
 
 
 def record_tool_activity(store, character, request_id, name, path, state, *, canonical_name,

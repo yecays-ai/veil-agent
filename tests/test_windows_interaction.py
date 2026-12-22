@@ -1269,9 +1269,12 @@ class ApprovedAppCardTests(unittest.TestCase):
                 meta['name'] = 'Send'
                 self.assertEqual(call(visual_purpose='playback')[1], '被拒绝')
                 meta.clear()
+                self.assertEqual(call(visual_purpose='playback')[1], '被拒绝')
+                self.assertEqual(backend.apply_visual_input.call_count, 2)
+                meta.update(type='DocumentControl', name='Fixture music player')
                 self.assertEqual(call(visual_purpose='playback')[1], '成功')
                 self.assertEqual(backend.apply_visual_input.call_count, 3)
-                self.assertEqual(denied.call_count, 3)
+                self.assertEqual(denied.call_count, 4)
                 self.assertEqual(tools.invoke('windows_control_action', args | {'visual_purpose': 'playback'}, denied)[1], '被拒绝')
             tools.cfg = SimpleNamespace(tools={'host_execution': True})
             meta.update(type='ButtonControl', name='Play', automation_id='', ancestor_labels=())

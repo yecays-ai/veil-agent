@@ -304,6 +304,9 @@ class WindowsAppDiscoveryBackend:
     def file_exists(self, path: str) -> bool:
         return bool(path and os.path.isfile(path))
 
+    def resolve_executable(self, path: str) -> str:
+        return os.path.realpath(path) if os.name == 'nt' else path
+
 
 class WindowsAppDiscovery:
     """Scans and validates Windows desktop applications into safe, tiered capability records."""
@@ -436,6 +439,13 @@ class WindowsAppDiscovery:
             seen_ids.add(app_id)
             base_name = ntpath.basename(target).lower()
             process_paths = [norm_target]
+            resolved = self.backend.resolve_executable(target)
+            if _norm(resolved) != norm_target:
+                safe, _, resolved_caps = self.validate_candidate({**cand, 'target': resolved})
+                if not safe:
+                    continue
+                caps = {k: caps[k] and resolved_caps[k] for k in caps}
+                process_paths.append(_norm(resolved))
             activation_id = cand.get('activation_id')
             if caps['can_interact'] and not activation_id:
                 if 'windowsapps' in norm_target:

@@ -715,8 +715,8 @@ class WindowsInteractionTools:
         ordinary = (kind not in ('ComboBoxControl', 'SpinnerControl', 'SliderControl', 'EditControl') if scrolling else
                     kind in ('TabItemControl', 'TreeItemControl', 'HyperlinkControl')
                     or bool(_ORDINARY_CLICK.fullmatch((meta.get('name') or '').strip()))
-                    or bool(purpose and (not meta or kind in ('WindowControl', 'PaneControl', 'CustomControl')
-                                        and not meta.get('automation_id'))))
+                    or bool(purpose and kind in ('WindowControl', 'PaneControl', 'CustomControl', 'TextControl', 'DocumentControl')
+                            and (not meta.get('automation_id') or meta.get('name') == app.get('label'))))
         grant = None
         scope = {'op': 'windows_visual_input', **args}
         verb = '滚动' if scrolling else '点击'

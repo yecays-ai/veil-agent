@@ -37,62 +37,37 @@ def _github_command():
 
 
 def default_services(cfg=None):
-    """Seed the two native MCP services; any role with its web setting on gets them enabled."""
-    web = getattr(cfg, 'web', None) or {}
-    enabled = web.get('enabled') is True
-    services = []
-    desktop = getattr(cfg, 'windows_interaction', None) or {}
-    if sys.platform == 'win32' and desktop.get('enabled') is True:
-        local_app_data = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
-        entry = local_app_data.resolve() / 'VEIL' / 'chrome-bridge' / 'dist' / 'index.js'
-        node = shutil.which('node.exe')
-        services.append({
-            'id': CHROME_BRIDGE_SERVICE, 'managed': CHROME_BRIDGE_SERVICE,
-            'command': str(Path(node).resolve()) if node else 'node.exe',
-            'args': [str(entry), '--port', str(CHROME_BRIDGE_PORT)],
-            'cwd': None, 'enabled': enabled, 'permission': 'ask',
-        })
-    command, args = _github_command()
-    if command:
-        services.append({
-            'id': 'github', 'managed': 'github', 'command': command, 'args': args,
-            'cwd': None, 'enabled': enabled, 'permission': 'ask',
-        })
-    return services
-
-
-def _instance_env(cfg):
+    """Offer installed native integrations using only this instance's pairing or GitHub identity."""
     from dotenv import dotenv_values
     from veil.core.runtime_env import env_file
     try:
-        return dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig')
+        values = dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig')
     except OSError:
-        return {}
-
-
-def _env_value(cfg, names):
-    values = _instance_env(cfg)
-    for name in names:
-        value = values.get(name) or os.environ.get(name)
-        if value and str(value).strip():
-            return str(value).strip()
-    return ''
-
-
-def github_environment(cfg=None):
-    """Standard GitHub MCP secret from the instance .env; never written to mcp-services.json."""
-    token = _env_value(cfg, ('GITHUB_PERSONAL_ACCESS_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'))
-    return {'GITHUB_PERSONAL_ACCESS_TOKEN': token} if token else {}
-
-
-def chrome_bridge_environment(cfg=None):
-    """A dedicated local pairing, never inherited from another MCP client's environment."""
-    values = _instance_env(cfg)
-    extension_id = (values.get('CHROME_BRIDGE_EXTENSION_ID') or '').strip()
-    token = (values.get('CHROME_BRIDGE_TOKEN') or '').strip()
-    if not (re.fullmatch(r'[a-p]{32}', extension_id) and token):
-        return {}
-    return {'CHROME_BRIDGE_EXTENSION_ID': extension_id, 'CHROME_BRIDGE_TOKEN': token}
+        values = {}
+    enabled = (getattr(cfg, 'web', None) or {}).get('enabled') is True
+    services, environments = [], {}
+    desktop = getattr(cfg, 'windows_interaction', None) or {}
+    if sys.platform == 'win32' and desktop.get('enabled') is True:
+        local = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
+        entry = local.resolve() / 'VEIL' / 'chrome-bridge' / 'dist' / 'index.js'
+        extension_id = (values.get('CHROME_BRIDGE_EXTENSION_ID') or '').strip()
+        token = (values.get('CHROME_BRIDGE_TOKEN') or '').strip()
+        if (re.fullmatch(r'[a-p]{32}', extension_id) and token and entry.is_file()
+                and (node := shutil.which('node.exe'))):
+            services.append({
+                'id': CHROME_BRIDGE_SERVICE, 'managed': CHROME_BRIDGE_SERVICE, 'command': str(Path(node).resolve()),
+                'args': [str(entry), '--port', str(CHROME_BRIDGE_PORT)], 'cwd': None, 'enabled': enabled, 'permission': 'ask',
+            })
+            environments[CHROME_BRIDGE_SERVICE] = {'CHROME_BRIDGE_EXTENSION_ID': extension_id, 'CHROME_BRIDGE_TOKEN': token}
+    for key in ('GITHUB_PERSONAL_ACCESS_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'):
+        if token := (values.get(key) or '').strip():
+            command, args = _github_command()
+            if command:
+                services.append({'id': 'github', 'managed': 'github', 'command': command, 'args': args,
+                                 'cwd': None, 'enabled': enabled, 'permission': 'ask'})
+                environments['github'] = {'GITHUB_PERSONAL_ACCESS_TOKEN': token}
+            break
+    return services, environments
 
 
 def validate_service(raw):

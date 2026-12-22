@@ -729,6 +729,7 @@ class ToolTurn:
         advances = tool_result_advances(
             self.loop_progress_seen, (canonical_name or call.function.name, args_hash), result_hash,
             execution, canonical_name, args, replay_se, bounded=self.max_steps != float('inf'),
+            github_read=(classified is False and cp_name.startswith('mcp__') and self.mcp_services.managed_provider(cp_name) == 'github'),
         )
         state, raw_result = execution.state, execution.result
         if canonical_name == 'send_message' and state == '成功' and self.turn.sent_messages:
@@ -885,10 +886,10 @@ class ToolTurn:
         return True
 
 
-def tool_result_advances(seen, key, result_hash, execution, name, args, side_effect, *, bounded):
+def tool_result_advances(seen, key, result_hash, execution, name, args, side_effect, *, bounded, github_read=False):
     fingerprint = (key, result_hash, execution.state)
     fresh = fingerprint not in seen
     seen.add(fingerprint)
     return (fresh or (execution.state == '成功' and name in LOOP_MESSAGE_TOOLS)
-            or (bounded and name not in LOOP_DEDUP_TOOLS) or (execution.state == '成功' and side_effect)
+            or (bounded and name not in LOOP_DEDUP_TOOLS and not github_read) or (execution.state == '成功' and side_effect)
             or is_live_job_poll(name, args, execution.result))

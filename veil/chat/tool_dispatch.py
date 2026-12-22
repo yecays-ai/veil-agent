@@ -162,6 +162,7 @@ def _invoke_subagent_tool(chat, args, autonomy):
         deps = {'model': chat.model, 'step_cfg': step_cfg, 'purpose': purpose, 'context_window': window, 'router': chat.model_router,
                 'route': route, 'budget': chat.budget, 'store': chat.store, 'tools': chat.tools,
                 'mcp_services': chat.mcp_services if (chat.cfg.tools or {}).get('enabled') else None,
+                'github_selected': frozenset(chat.expanded_groups) if chat.tool_groups else None,
                 'workspace': getattr(chat.files, 'workspace', Path(chat.store.root) / chat.cfg.id / 'workspace'),
                 'host_access': bool(host_access and getattr(chat.files, 'host_execution_enabled', False) is True),
                 'max_steps': (chat.cfg.tools or {}).get('max_steps', 0), 'parse_args': chat_tools.tool_arguments}

@@ -548,6 +548,10 @@ class ParallelSubagentTests(unittest.TestCase):
             for mode, expected in (('full', [safe, known_id, unknown]), ('readonly', [safe])):
                 offered = _build_subagent_tools(None, mcp, mode=mode, host_access=True, has_host_jobs=False)
                 self.assertEqual([item['function']['name'] for item in offered], expected)
+            with patch.object(mcp, 'managed_provider', side_effect=lambda n: 'github' if n == known_id else None), patch.object(mcp, 'subagent_readable', return_value=True):
+                for selected, expected in (((), [safe, unknown]), (('github:' + known_id,), [safe, known_id, unknown])):
+                    offered = _build_subagent_tools(None, mcp, mode='readonly', host_access=True, has_host_jobs=False, github_selected=selected)
+                    self.assertEqual([item['function']['name'] for item in offered], expected)
 
     def test_subagent_receives_real_image_bytes_after_read(self):
         import base64

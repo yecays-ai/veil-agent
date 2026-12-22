@@ -94,12 +94,8 @@ class Chat:
         self.last_self = self.trim_note = None
         self.memory, self.tools, self.approval, self.output, self.voice = memory, tools, approval, output, voice
         self.tool_aliases, self.active_tool_aliases = validate_tool_aliases(getattr(cfg, 'tool_aliases', None)), {}
-        from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE, chrome_bridge_environment, default_services, github_environment
-        initial_services, managed_env = default_services(cfg), {}
-        if any(service['id'] == 'github' for service in initial_services):
-            managed_env['github'] = github_environment(cfg)
-        if any(service.get('managed') == CHROME_BRIDGE_SERVICE for service in initial_services):
-            managed_env[CHROME_BRIDGE_SERVICE] = chrome_bridge_environment(cfg)
+        from veil.integrations.mcp_local import default_services
+        initial_services, managed_env = default_services(cfg)
         if cfg.id == 'peter':
             from veil.life.nowhere_integration import service_config, service_environment
             initial_services.append(service_config())

@@ -104,7 +104,7 @@ VEIL-03 将记忆底层共享基础原语下沉至无内聚依赖的 `veil/brain
 | `veil/chat/`（5） | `bubble_split`, `chat_search`, `attachment_utils`, `stickers`, `voice_output` |
 | `veil/tools/`（15） | `approval_requests`, `approvals`, `host_execution`, `host_files`, `host_jobs`, `host_output`, `learned_tools`, `pending_approvals`, `subagents`, `tool_access`, `tool_aliases`, `tool_failures`, `tool_groups`, `tools_agent`, `user_notices` |
 | `veil/integrations/`（11） | `web_tools`, `mcp_services`, `mcp_local`, `mcp_policy`, `mcp_schema`, `mcp_hidden_stdio`, `qq_adapter`, `qq_history`, `qq_protocol`, `qq_social`, `setup_fetch` |
-| `veil/windows/`（7） | `windows_process`, `windows_discovery`, `windows_interaction`, `windows_observer`, `desktop_access`, `desktop_icons`, `screen_pop` |
+| `veil/windows/`（8） | `windows_process`, `windows_discovery`, `windows_interaction`, `windows_input`, `windows_observer`, `desktop_access`, `desktop_icons`, `screen_pop` |
 | `veil/system/`（6） | `diagnostics`, `backup_restore`, `data_repair`, `ledger_recovery`, `request_snapshots`, `runtime_monitor` |
 
 其他整理项：

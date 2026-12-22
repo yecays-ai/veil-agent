@@ -55,8 +55,12 @@ GROUP_TOOL_PREFIXES = {
     'garden_more': ('mcp__galatea_',),
     'nowhere': ('mcp__nowhere__',),
 }
+GITHUB_GROUPS = frozenset({'github', 'github_write'})
+BROWSER_ADVANCED = frozenset(('browser_hover', 'browser_upload', 'browser_wait_for', 'browser_evaluate',
+                              'browser_console', 'browser_cdp', 'browser_handle_dialog', 'browser_close_tab'))
 GROUP_SUMMARIES = {
-    'web': 'your signed-in Chrome and public web tools; if Chrome is closed, open desktop_control, discover it, then use windows_launch',
+    'web': 'signed-in Chrome and public web; if closed, use desktop_control to discover and launch Chrome',
+    'web_advanced': 'browser scripts, upload, hover, wait, dialogs, console, debug and close tab',
     'github': 'GitHub read-only: repositories, issues, PRs, commits, and CI',
     'github_write': 'GitHub actions requiring approval: create or modify issues, PRs, files, branches, and workflows',
     'desktop_control': 'window actions and image tools',
@@ -118,7 +122,7 @@ def effective_group(name, configured, *, autonomy=False, services=None):
     if services is not None and isinstance(name, str) and name.startswith('mcp__'):
         provider = services.managed_provider(name)
         if provider == 'chrome_bridge':
-            group = 'web'
+            group = 'web_advanced' if name.rsplit('__', 1)[-1] in BROWSER_ADVANCED else 'web'
         elif provider == 'github':
             group = 'github' if services.subagent_readable(name) is True else 'github_write'
         elif group in ('web', 'github'):
@@ -129,8 +133,8 @@ def effective_group(name, configured, *, autonomy=False, services=None):
         return group
     if group == 'github_write' and 'github' in configured:
         return group
-    if group == 'web' and 'other' in configured:
-        return 'web'
+    if group in ('web', 'web_advanced') and ('other' in configured or 'web' in configured):
+        return group
     if group in SOCIAL_PARTS and 'social' in configured:
         return 'social'
     # A role that lists `other` also keeps services this table has never heard of out of every request.
@@ -148,7 +152,8 @@ def groups_named(requested, configured):
             parts = [part for part in SOCIAL_PARTS if part in configured]
         for part in parts:
             if ((part in configured or part == 'github_write' and 'github' in configured
-                 or (part == 'web' or part.startswith(SERVICE_GROUP_PREFIX)) and 'other' in configured)
+                 or part == 'web_advanced' and 'web' in configured
+                 or (part in ('web', 'web_advanced') or part.startswith(SERVICE_GROUP_PREFIX)) and 'other' in configured)
                     and part not in opened):
                 opened.append(part)
     return opened
@@ -172,11 +177,14 @@ def expand_schema(hidden, *, local_mcp=False):
         'description': 'Open tools for the next step: ' + listing + '. Use listed tools directly. Permissions unchanged.',
         'parameters': {'type': 'object', 'properties': {
             'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(hidden)}, 'minItems': 1},
+            **({'tools': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 3,
+                          'description': 'GitHub: omit to list names; choose up to 3 exact names to use this turn.'}}
+               if GITHUB_GROUPS.intersection(hidden) else {}),
             'reason': {'type': 'string'},
         }, 'required': ['groups'], 'additionalProperties': False}}}
 
 
-def inventory(schemas, configured, aliases=None, *, services=None):
+def inventory(schemas, configured, aliases=None, *, services=None, selected=()):
     """Every tool definition with its size and where it sits, for the context page and the budget check."""
     import json
     originals = {alias: name for name, alias in (aliases or {}).items()}
@@ -189,7 +197,7 @@ def inventory(schemas, configured, aliases=None, *, services=None):
         rows.append({'name': exposed_name, 'tool': name, 'bytes': size, 'group': group})
         if group is None:
             always_on += size
-        else:
+        elif group not in GITHUB_GROUPS or 'github:' + name in selected:
             group_bytes[group] = group_bytes.get(group, 0) + size
     over = []
     if always_on > BUDGET['always_on']:

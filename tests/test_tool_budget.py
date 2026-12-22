@@ -263,13 +263,33 @@ tool_groups = [{groups}]
         self.chat.mcp_services.managed_provider.side_effect = lambda name: 'github' if name in (official, write) else None
         self.chat.mcp_services.subagent_readable.side_effect = lambda name: name == official
         self.assertTrue({custom, official, write}.isdisjoint(self.names()))
-        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['github']}))
+        def choose(group, **kwargs):
+            return chat_tools.expand_capability(self.chat, json.dumps({'groups': [group], **kwargs}))[:2]
+        self.assertIn('get_me', choose('github')[0])
+        self.assertNotIn('create_issue', choose('github')[0])
+        self.assertNotIn('github', chat_tools.tool_schemas(self.chat, inventory=True)['group_bytes'])
+        self.assertTrue({custom, official, write}.isdisjoint(self.names()))
+        self.assertEqual(choose('github', tools=['get_me'])[1], '成功')
         self.assertIn(official, self.names())
+        self.assertGreater(chat_tools.tool_schemas(self.chat, inventory=True)['group_bytes']['github'], 0)
+        for wrong in ([custom], ['create_issue'], ['invented'], ['get_me'] * 4):
+            self.assertEqual(choose('github', tools=wrong)[1], '被拒绝')
         self.assertTrue({custom, write}.isdisjoint(self.names()))
-        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['github_write']}))
+        self.assertEqual(choose('github_write', tools=['create_issue'])[1], '成功')
         self.assertIn(write, self.names())
+        self.assertNotIn(official, self.names())
+        chat_tools._tick_expanded_groups(self.chat, False)
+        self.assertNotIn(write, self.names())
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['mcp_github']}))
         self.assertIn(custom, self.names())
+
+    def test_github_direct_reads_require_reviewed_name_and_official_hint(self):
+        from veil.integrations.mcp_policy import GITHUB_READ_TOOLS, readable, tool_policy
+        self.assertEqual(len(GITHUB_READ_TOOLS), 57)
+        for tool, hint in [('get_me', True), ('get_me', False), ('get_a_new_feature', True), ('issue_write', True)]:
+            expected = tool == 'get_me' and hint
+            self.assertEqual(readable('github', tool, hint), expected)
+            self.assertEqual(tool_policy('github', tool, read_hint=hint)[0], 'allow' if expected else 'ask')
 
     def test_managed_chrome_bridge_uses_web_group_even_after_an_id_collision(self):
         official = [f'mcp__peter_chrome_bridge__tool_{i}' for i in range(21)]
@@ -279,6 +299,12 @@ tool_groups = [{groups}]
         self.assertTrue(set(official).isdisjoint(self.names()))
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web']}))
         self.assertLessEqual(set(official), self.names())
+        advanced = 'mcp__peter_chrome_bridge__browser_evaluate'
+        self.chat.mcp_services.schemas.return_value.append(schema(advanced))
+        self.chat.mcp_services.managed_provider.side_effect = lambda name: 'chrome_bridge' if name in [*official, advanced] else None
+        self.assertNotIn(advanced, self.names())
+        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web_advanced']}))
+        self.assertIn(advanced, self.names())
         self.assertNotIn(custom, self.names())
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['mcp_chrome_bridge']}))
         self.assertIn(custom, self.names())

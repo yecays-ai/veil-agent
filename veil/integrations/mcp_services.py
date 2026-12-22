@@ -53,6 +53,7 @@ class MCPCallUncertain(RuntimeError):
 
 def _mcp_content_text(blocks):
     """Keep resource bodies (private file reads, job logs) that older text-only joining dropped."""
+    from veil.tools.tool_facts import resource_location
     parts = []
     for block in blocks:
         text = getattr(block, 'text', None)
@@ -67,10 +68,10 @@ def _mcp_content_text(blocks):
                 continue
             blob = getattr(resource, 'blob', None)
             if isinstance(blob, str) and blob:
-                parts.append(f'[binary resource {getattr(resource, "uri", "")}: {len(blob)} base64 characters]')
+                parts.append(f'[binary resource {resource_location(getattr(resource, "uri", None))}: {len(blob)} base64 characters]')
                 continue
         if getattr(block, 'type', None) == 'resource_link':
-            parts.append(f'[resource link: {getattr(block, "uri", "")}]')
+            parts.append(f'[resource link: {resource_location(getattr(block, "uri", None))}]')
     return '\n'.join(parts)
 
 
@@ -415,7 +416,7 @@ class MCPServices:
             sid: False for sid, fname in ROLE_ADAPTER_CONFIGS.items() if (self.path.parent / fname).is_file()}
         installed = {s.get('managed') for s in initial_services or ()}
         rows = [s for s in self.config['services']
-                if s.get('managed') not in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE) or s['managed'] in installed]
+                if not s['enabled'] or s.get('managed') not in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE) or s['managed'] in installed]
         ids, adapters = {r['id'] for r in rows}, {r['adapter'] for r in rows if r.get('builtin')}
         additions = [{'id': sid, 'adapter': sid, 'builtin': True, 'enabled': bool(on)}
                      for sid, on in integrations.items() if sid in BUILTIN_ADAPTERS and sid not in adapters]
@@ -669,6 +670,8 @@ class MCPServices:
             root = self.path.parent.resolve()
             service = {**service, 'command': sys.executable, 'args': ['-u', str(local_source(root, service))], 'cwd': str(root)}
         env = self.managed_env.get(service.get('managed'))
+        if service.get('managed') == GITHUB_SERVICE and not (env or {}).get('GITHUB_PERSONAL_ACCESS_TOKEN'):
+            raise MCPConfigError('GitHub MCP needs a token in this instance’s .env.')
         if service.get('managed') == CHROME_BRIDGE_SERVICE:
             node = Path(service['command'])
             if not node.is_absolute() or not node.is_file():
@@ -1060,9 +1063,11 @@ class MCPServices:
                 worker = link.worker
                 if name not in self._catalog(svc, worker):
                     return failure('MCP 工具不可用。')
+        if should_stop and should_stop():
+            return failure('MCP 调用未发出。')
         if not adapter:
-            policy = mcp_policy.tool_policy(provider, tool_name, args if isinstance(args, dict) else {}, worker=worker,
-                                           read_hint=self._read_hint(svc, tool_name))
+            read_hint = self._read_hint(svc, tool_name)
+            policy = mcp_policy.tool_policy(provider, tool_name, args if isinstance(args, dict) else {}, worker=worker, read_hint=read_hint)
             permission, policy_info = (svc['permission'], {}) if policy is None else policy
             policy_ask = permission == 'ask'
         if adapter:
@@ -1076,7 +1081,12 @@ class MCPServices:
             return result
         if policy_ask:
             from veil.tools import approvals
+            page_bound = provider == CHROME_BRIDGE_SERVICE and tool_name != 'browser_new_tab'
+            if page_bound and not (policy_info.get('document') or policy_info.get('tab')):
+                return failure('无法识别实际浏览器页面；请重新观察，没有执行操作。')
             scope = {'op': 'mcp_call', 'service': sid, 'tool': tool_name, 'args': args if isinstance(args, dict) else {}}
+            if provider == CHROME_BRIDGE_SERVICE:
+                scope['target'] = policy_info
             prompt = (self._approval_prompt(provider, tool_name, args if isinstance(args, dict) else {}, policy_info, worker)
                       if provider in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE) else
                       identity_text(f'{{character_name}} 想调用 MCP 服务 {sid} 的 {tool_name}。同意吗？y/N ', self.cfg))
@@ -1092,6 +1102,12 @@ class MCPServices:
             if self.links.get(sid) is not link or link.worker is not worker or self._worker_status(svc, link) != 'connected':
                 return failure('MCP 工具不可用。')
         if policy_ask:
+            if page_bound:
+                if should_stop and should_stop():
+                    return failure('MCP 调用未发出。')
+                fresh = mcp_policy.tool_policy(provider, tool_name, scope['args'], worker=worker)[1]
+                if fresh != policy_info:
+                    return failure('浏览器页面或目标已改变，请重新观察；没有执行操作。')
             from veil.tools import approvals
             try:
                 approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=should_stop)
@@ -1119,8 +1135,10 @@ class MCPServices:
             stopped = callable(should_stop) and should_stop()
             return failure('MCP 调用未发出。', detail='已停止，未发出浏览器调用。' if stopped else None)
         except Exception as exc:
-            uncertain, is_local = isinstance(exc, MCPCallUncertain), local_script(svc) is not None
             detail = str(exc)[:300]
+            is_local = local_script(svc) is not None
+            uncertain = isinstance(exc, MCPCallUncertain) or (provider in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE)
+                and not mcp_policy.readable(provider, tool_name, read_hint=read_hint))
             if is_local and not uncertain:
                 tail = worker.stderr_tail.text(close=False) if worker.stderr_tail else ''
                 detail = local_failure(sid, f'{exc}\n{tail}')
@@ -1128,6 +1146,7 @@ class MCPServices:
             if provider == CHROME_BRIDGE_SERVICE:
                 if uncertain:
                     safe_detail = ('浏览器操作已停止，执行结果待确认。' if '已停止' in detail else
+                                   '浏览器未返回可靠回执，执行结果未知。请检查实际页面结果，不要重复执行。' if '超时' not in detail else
                                    '浏览器响应超时，执行结果待确认。请检查 Chrome 是否打开、Chrome Bridge 扩展是否显示已连接。')
                 elif detail.startswith('MCP 工具返回错误：Error: Chrome extension is not connected.'):
                     # The pinned bridge reports a disconnected extension as a tool-side error.

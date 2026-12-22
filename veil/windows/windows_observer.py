@@ -24,7 +24,7 @@ from veil.windows.windows_discovery import (
 )
 
 WINDOWS_OBSERVATION_TOOL_NAMES = frozenset({'windows_list', 'windows_foreground', 'windows_observe'})
-MAX_WINDOWS, MAX_CONTROLS, MAX_TREE_DEPTH = 40, 120, 8
+MAX_WINDOWS, MAX_CONTROLS, MAX_TREE_DEPTH, MAX_SCAN_CONTROLS = 40, 120, 32, 2500
 MAX_WINDOW_TITLE, MAX_CONTROL_TEXT, MAX_RESULT_BYTES, MAX_TEXT_CHARS = 180, 1200, 8192, 4000
 MAX_SCREENSHOT_BYTES, MAX_CAPTURE_PIXELS = 5 * 1024 * 1024, 8_000_000
 OBSERVATION_TIMEOUT_SECONDS, DISCOVERY_TIMEOUT_SECONDS, OBSERVATION_READ_SECONDS = 8, 2, 6
@@ -442,7 +442,7 @@ class WindowsObservationTools:
                 if not allow_browser_visual and selected.get('process') in BROWSER_PROCESSES:
                     raise ObservationError('Browser screenshots are disabled for this request.')
                 cap = self.backend.capture_window
-                image = (cap(selected, stopped, allow_browser=allow_browser_visual, visual_geometry=True)
+                image = (cap(selected, stopped, allow_browser=allow_browser_visual, visual_geometry=True, checked_controls=res)
                          if isinstance(self.backend, WindowsDesktopBackend) else cap(selected, stopped))
                 visual_note = 'screenshot attached to this request only'
             except (ProtectedWindow, ObservationPaused):
@@ -638,7 +638,7 @@ class WindowsDesktopBackend:
             if not root:
                 raise ObservationError('The selected window no longer has a readable UI Automation root.')
             pending, incomplete = [(root, (), None, False)], False
-            for count in range(1, MAX_CONTROLS + 1):
+            for count in range(1, MAX_SCAN_CONTROLS + 1):
                 if not pending:
                     break
                 self._cancelled(stopped)
@@ -651,7 +651,7 @@ class WindowsDesktopBackend:
                     auto_id = _safe_attr(lambda c=control: _text(c.AutomationId, 160), '')
                     sensitive = sensitive_control_label(control, name, auto_id)
                     sens_input = kind in ('EditControl', 'DocumentControl') and (sensitive or sens_parent)
-                    if not bool(control.IsOffscreen):
+                    if (len(controls) < MAX_CONTROLS or sensitive or sens_input) and not bool(control.IsOffscreen):
                         item = {'control_id': _control_identity(current['id'], control, path), 'type': kind[:80],
                                 'name': name, 'automation_id': auto_id, 'parent_type': parent_type,
                                 'enabled': bool(control.IsEnabled), 'offscreen': False}
@@ -673,7 +673,7 @@ class WindowsDesktopBackend:
                         if item['name'] or item.get('value') or kind in keep_types:
                             controls.append(item)
                     children = control.GetChildren()
-                    room = MAX_CONTROLS - count - len(pending)
+                    room = MAX_SCAN_CONTROLS - count - len(pending)
                     if len(path) >= MAX_TREE_DEPTH or len(children) > room:
                         incomplete |= bool(children)
                     if len(path) < MAX_TREE_DEPTH:
@@ -736,7 +736,7 @@ class WindowsDesktopBackend:
         # This token identifies the coordinate space, never the window's pixel contents.
         return hashlib.sha256(repr((selected['id'], geometry)).encode('ascii')).hexdigest()[:24]
 
-    def capture_window(self, selected, stopped, *, allow_browser=False, visual_geometry=False):
+    def capture_window(self, selected, stopped, *, allow_browser=False, visual_geometry=False, checked_controls=None):
         current = self._revalidate(selected, stopped)
         if not allow_browser and current.get('process') in BROWSER_PROCESSES:
             raise ObservationError('A browser window is not captured as a visual fallback.')
@@ -746,7 +746,7 @@ class WindowsDesktopBackend:
             raise ObservationError('The selected window is too large for a bounded screenshot.')
         self._check_default_desktop()
         self._cancelled(stopped)
-        if not safe_window_capture(self.read_controls(current, stopped)):
+        if current['title'] != selected['title'] or not safe_window_capture(checked_controls if checked_controls is not None else self.read_controls(current, stopped)):
             raise ObservationError('Protected or incomplete window controls; no screenshot was taken.')
         # An unverifiable transform still allows read-only observation, never a visual click.
         geometry = _safe_attr(lambda: self._visual_geometry(current)) if visual_geometry and os.name == 'nt' else None

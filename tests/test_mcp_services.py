@@ -917,49 +917,42 @@ class NativeMCPPolicyTests(unittest.TestCase):
                     {**self.managed('chrome_bridge'), 'id': 'unregistered'},
                 ]})
 
-    def test_chrome_bridge_requires_installed_binary_and_explicit_role_pairing(self):
-        from veil.integrations.mcp_local import chrome_bridge_environment, default_services
+    def test_native_services_seed_only_installed_and_authorized_instance(self):
+        from veil.integrations.mcp_local import default_services
 
         with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ', {
-            'LOCALAPPDATA': tmp, 'CHROME_BRIDGE_TOKEN': 'unrelated-environment',
+            'LOCALAPPDATA': tmp, 'GH_TOKEN': 'another-instance', 'CHROME_BRIDGE_TOKEN': 'another-instance',
             'CHROME_BRIDGE_EXTENSION_ID': 'a' * 32,
         }):
             root = Path(tmp)
-            fake_node = root / 'node.exe'
-            fake_node.touch()
             cfg = SimpleNamespace(root=tmp, web={'enabled': True}, windows_interaction={'enabled': True})
-            with patch('veil.integrations.mcp_local.shutil.which',
-                       side_effect=lambda name: str(fake_node) if name == 'node.exe' else None), \
-                 patch('veil.integrations.mcp_local._github_command', return_value=(None, [])), \
+            node, entry, dot = root / 'node.exe', root / 'VEIL/chrome-bridge/dist/index.js', root / '.env'
+            node.touch()
+            with patch('veil.integrations.mcp_local.shutil.which', return_value=str(node)), \
+                 patch('veil.integrations.mcp_local._github_command', return_value=('fixture', ['stdio'])), \
                  patch('veil.integrations.mcp_local.sys.platform', 'win32'):
-                with patch('veil.integrations.mcp_local.sys.platform', 'linux'):
-                    self.assertEqual(default_services(cfg), [])
-                self.assertEqual(default_services(SimpleNamespace(root=tmp, web=cfg.web)), [])
-                bridge, = default_services(cfg)
-                entry = root / 'VEIL' / 'chrome-bridge' / 'dist' / 'index.js'
-                self.assertEqual(bridge['command'], str(fake_node.resolve()))
-                self.assertEqual(bridge['args'], [str(entry.resolve()), '--port', '18787'])
-                manager = MCPServices(root / 'mcp.json', initial_services=[bridge], cfg=cfg)
-                self.addCleanup(manager.close)
-                with patch.object(mcp_services, '_Worker') as worker:
-                    manager.heal_due(start=True)
-                    row, = manager.view()['services']
-                    self.assertEqual(row['status'], 'error')
-                    self.assertIn('dist\\index.js', row['error'])
-                    with self.assertRaisesRegex(MCPConfigError, 'Node.js'):
-                        manager._start_worker({**bridge, 'command': 'node.exe'})
-                    worker.assert_not_called()
+                self.assertEqual(default_services(cfg), ([], {}))
+                dot.write_text(f'GH_TOKEN=local-test\nCHROME_BRIDGE_EXTENSION_ID={"b" * 32}\nCHROME_BRIDGE_TOKEN=paired\n', encoding='utf-8')
+                rows, env = default_services(cfg)
+                self.assertEqual([r['id'] for r in rows], ['github'])
+                self.assertEqual(env, {'github': {'GITHUB_PERSONAL_ACCESS_TOKEN': 'local-test'}})
                 entry.parent.mkdir(parents=True)
                 entry.touch()
-                self.assertEqual(chrome_bridge_environment(cfg), {})
-                dot = root / '.env'
-                dot.write_text('CHROME_BRIDGE_EXTENSION_ID=invalid\nCHROME_BRIDGE_TOKEN=fixture-only\n', encoding='utf-8')
-                self.assertEqual(chrome_bridge_environment(cfg), {})
-                dot.write_text(f'CHROME_BRIDGE_EXTENSION_ID={"b" * 32}\nCHROME_BRIDGE_TOKEN=fixture-only\n',
-                               encoding='utf-8')
-                self.assertEqual(chrome_bridge_environment(cfg), {
-                    'CHROME_BRIDGE_EXTENSION_ID': 'b' * 32, 'CHROME_BRIDGE_TOKEN': 'fixture-only',
-                })
+                (bridge, github), env = default_services(cfg)
+                self.assertEqual(bridge['command'], str(node.resolve()))
+                self.assertEqual(bridge['args'], [str(entry.resolve()), '--port', '18787'])
+                self.assertEqual(env['chrome_bridge'], {'CHROME_BRIDGE_EXTENSION_ID': 'b' * 32, 'CHROME_BRIDGE_TOKEN': 'paired'})
+                dot.write_text('CHROME_BRIDGE_EXTENSION_ID=invalid\nCHROME_BRIDGE_TOKEN=paired\n', encoding='utf-8')
+                self.assertEqual(default_services(cfg), ([], {}))
+                path = root / 'mcp.json'
+                manager = MCPServices(path, initial_services=[{**github, 'enabled': False}])
+                manager.close()
+                unpaired = MCPServices(path, initial_services=[])
+                self.addCleanup(unpaired.close)
+                self.assertFalse(unpaired.config['services'][0]['enabled'])
+                with self.assertRaisesRegex(MCPConfigError, 'token'):
+                    unpaired._start_worker(github)
+                self.assertFalse(MCPServices(path, initial_services=[github]).config['services'][0]['enabled'])
 
     def test_chrome_bridge_does_not_start_without_pairing_or_on_an_occupied_port(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1071,6 +1064,8 @@ class NativeMCPPolicyTests(unittest.TestCase):
             ('browser_attach', {'tabId': 3}, 'allow'),
             ('browser_new_tab', {'url': 'https://example.test'}, 'allow'),
             ('browser_new_tab', {'url': 'file:///example'}, 'ask'),
+            ('browser_new_tab', {'url': 'https://example.test/logout'}, 'ask'),
+            ('browser_navigate', {'url': 'https://example.test/search?q=delete'}, 'allow'),
             ('browser_navigate', {'action': 'back'}, 'allow'),
             ('browser_navigate', {'url': 'https://example.test'}, 'allow'),
             ('browser_scroll', {'deltaY': 200}, 'allow'),
@@ -1095,6 +1090,9 @@ class NativeMCPPolicyTests(unittest.TestCase):
                 self.assertEqual(mcp_policy.needs_checkpoint('chrome_bridge', tool, args), expected == 'ask')
 
         for info, expected in (({'tag': 'a', 'href': '/notes/1'}, 'allow'),
+                               ({'tag': 'a', 'href': '/account?op=unsubscribe'}, 'ask'),
+                               ({'tag': 'a', 'href': '/notes/delete/1'}, 'ask'),
+                               ({'tag': 'a', 'href': '/search?q=delete'}, 'allow'),
                                ({'tag': 'summary', 'summary': True}, 'allow'),
                                ({'tag': 'button', 'submit': True, 'expanded': True}, 'ask'),
                                ({'tag': 'button'}, 'ask'), ({}, 'ask')):
@@ -1129,11 +1127,25 @@ class NativeMCPPolicyTests(unittest.TestCase):
             ('browser_click', {'ref': 'k-e6'}, {'tag': 'button', 'submit': True}, 'ask'),
             ('browser_click', {'ref': 'k-e7'}, {'tag': 'button', 'onclick': True}, 'ask'),
             ('browser_click', {'ref': 'k-e8'}, {'tag': 'a', 'href': '/payment', 'commit': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e9'}, {'tag': 'button', 'search': True, 'commit': True}, 'ask'),
         )
         for name, args, info, expected in cases:
             with self.subTest(name=name, args=args):
                 worker = SimpleNamespace(call=lambda *_: json.dumps(info))
                 self.assertEqual(mcp_policy.tool_policy('chrome_bridge', name, args, worker=worker)[0], expected)
+
+    def test_browser_dialog_and_close_bind_native_tab_when_page_script_is_blocked(self):
+        from veil.integrations import mcp_policy
+        worker = SimpleNamespace(call=lambda name, args: {
+            'browser_tabs': 'Open Chrome tabs:\n* [12] (active) Shop\n      https://example.test/cart\n  [13] Other\n      https://example.test/other',
+            'browser_snapshot': 'A confirm dialog is open and blocking the page: "Submit order?".',
+        }[name])
+        for tool, args, tab in (('browser_handle_dialog', {'accept': True}, 12), ('browser_close_tab', {'tabId': 13}, 13)):
+            decision, info = mcp_policy.tool_policy('chrome_bridge', tool, args, worker=worker)
+            self.assertEqual((decision, info['tab']), ('ask', tab))
+            self.assertIn('example.test', info['url'])
+        self.assertIn('Submit order', mcp_policy.approval_prompt('chrome_bridge', 'browser_handle_dialog', {'accept': True},
+                    mcp_policy.tool_policy('chrome_bridge', 'browser_handle_dialog', {}, worker=worker)[1], who='Peter'))
 
     def test_browser_prompt_shows_site_and_content_without_silent_truncation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1144,13 +1156,45 @@ class NativeMCPPolicyTests(unittest.TestCase):
             self.assertIn('example.test/page', prompt)
             self.assertIn('Fixture', prompt)
             self.assertIn('k3f9a1-e1', prompt)
-            self.assertIn('共 400 字符', prompt)
+            self.assertIn('x' * 400, prompt)
+            secret_prompt = manager._approval_prompt('chrome_bridge', 'browser_type',
+                {'ref': 'k3f9a1-e1', 'text': 'fixture-private-password'},
+                {'url': 'https://example.test/login', 'sensitive': True}, None)
+            self.assertNotIn('fixture-private-password', secret_prompt)
+            self.assertIn('k3f9a1-e1', secret_prompt)
+
+    def test_browser_approval_is_bound_to_the_observed_target_and_lost_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = MCPServices(Path(tmp) / 'mcp.json', initial_services=[self.managed('chrome_bridge')],
+                                  cfg=SimpleNamespace(web={'enabled': True}), host_execution_allowed=lambda: True)
+            self.addCleanup(manager.close)
+            name = 'mcp__chrome_bridge__browser_click'
+            worker = SimpleNamespace(call=Mock(), retired=False)
+            manager._link('chrome_bridge').worker = worker
+            self.addCleanup(setattr, manager._link('chrome_bridge'), 'worker', None)
+            info = {'url': 'https://example.test/post', 'document': 12, 'epoch': 'e', 'tag': 'button', 'label': 'publish', 'commit': True}
+            with patch.object(manager, '_worker_status', return_value='connected'), patch.object(manager, '_catalog', return_value={name}):
+                for changed, error, state in ((True, False, '被拒绝'), (False, False, '成功'), (False, True, '结果未知')):
+                    worker.call.reset_mock()
+                    worker.call.side_effect = [json.dumps(info), json.dumps({**info, 'document': 13} if changed else info)]
+                    if not changed:
+                        worker.call.side_effect = [json.dumps(info), json.dumps(info), RuntimeError('receipt lost') if error else 'sent']
+                    result = manager.invoke(name, {'ref': 'e-e1'}, lambda _: 'y')
+                    self.assertEqual(result[1], state)
+                    self.assertEqual(sum(c.args[0] == 'browser_click' for c in worker.call.call_args_list), 0 if changed else 1)
 
     def test_resource_bodies_and_images_survive_mcp_result_conversion(self):
         from veil.integrations.mcp_services import _mcp_content_text, _mcp_result_value
         text = _mcp_content_text([SimpleNamespace(type='resource', resource=SimpleNamespace(
             uri='repo://x/file.py', text='def answer(): return 42'))])
         self.assertIn('def answer', text)
+        private = 'repo://user:secret@private/file?credential=redacted#token'
+        links = _mcp_content_text([SimpleNamespace(type='resource_link', uri=private),
+                                   SimpleNamespace(type='resource', resource=SimpleNamespace(uri=private, blob='aaaa'))])
+        self.assertEqual(links.count('repo://private/file'), 2)
+        self.assertTrue(all(secret not in links for secret in ('secret', 'credential', 'token')))
+        self.assertIn('binary resource', links)
+
         result = _mcp_result_value('shot', [SimpleNamespace(type='image', mimeType='image/png', data='AAAA')])
         self.assertEqual(result.image_data_uris, ['data:image/png;base64,AAAA'])
 

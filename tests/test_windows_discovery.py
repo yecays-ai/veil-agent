@@ -44,6 +44,9 @@ class FakeAppDiscoveryBackend(WindowsAppDiscoveryBackend):
     def file_exists(self, path: str) -> bool:
         return path in self.existing_files
 
+    def resolve_executable(self, path: str) -> str:
+        return path
+
 
 class WindowsAppDiscoveryTests(unittest.TestCase):
     def setUp(self):
@@ -229,6 +232,13 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
             self.assertIsNone(row['launch_args'])
             self.assertEqual(row['process_paths'], (row['launch_path'].lower(),))
             self.assertTrue(is_blocked_window_exe(row['launch_path']))
+        moved = r'D:\Program Files\Moved Chrome\chrome.exe'
+        rejected = r'C:\Downloads\firefox.exe'
+        self.backend.existing_files.update((moved, rejected))
+        with patch.object(self.backend, 'resolve_executable', side_effect=lambda path: {chrome: moved, firefox: rejected}.get(path, path)):
+            relocated, = discovery.discover_applications()
+        self.assertIn(moved.lower(), relocated['process_paths'])
+        self.assertFalse(relocated['can_interact'])
 
     def test_registered_package_uses_manifest_entry_matching_aumid_and_exact_executable(self):
         from veil.windows.windows_discovery import _registered_package_app
