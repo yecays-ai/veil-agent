@@ -122,6 +122,8 @@ function clearSentPhotoDraft(draftText,quote,fromBox,revision){
   }
 }
 
+function mediaKindFor(mime){return mime==='application/pdf'?'file':mime&&mime.startsWith('video/')?'video':undefined}
+function mediaLabelFor(mime){return mime==='application/pdf'?'[PDF]':mime&&mime.startsWith('video/')?'[视频]':'[图片]'}
 async function sendPhotoGroup(images,text,quote,fromBox){
   const draftValue=box.value,revision=photoDraftRevision;
   const group=photosSendGroup(images),accepted=new Set();
@@ -130,8 +132,8 @@ async function sendPhotoGroup(images,text,quote,fromBox){
     flushRevealQueue();
     scrollIfFollowing(()=>images.forEach((image,index)=>{
       const id=image.photoRequestId,url=URL.createObjectURL(image.file);
-      const put=()=>add('user',(index===images.length-1&&text)||'[图片]',{time:new Date().toISOString(),
-        media:{id,localUrl:url,name:image.file.name},request_id:id},true);
+      const put=()=>add('user',(index===images.length-1&&text)||mediaLabelFor(image.mime),{time:new Date().toISOString(),
+        media:{id,localUrl:url,name:image.file.name,mime:image.mime,kind:mediaKindFor(image.mime)},request_id:id},true);
       if(!index)rememberBubbleOrigin(id,image.cancel?.previousElementSibling||box);
       const node=index?put():renderBubbleWithMotion({kind:'user',request_id:id},put,true);
       node.releasePhotoPreview=()=>URL.revokeObjectURL(url);
@@ -142,7 +144,7 @@ async function sendPhotoGroup(images,text,quote,fromBox){
       const last=images.filter(item=>selectedImages.includes(item)).at(-1)===image;
       if(image.cancel)image.cancel.disabled=true;
       const {id}=await uploadImage(image);
-      const sent=await api('/api/send',{text:(last&&text)||'[图片]',request_id:image.photoRequestId,media:{id}});
+      const sent=await api('/api/send',{text:(last&&text)||mediaLabelFor(image.mime),request_id:image.photoRequestId,media:{id}});
       if(!sent.ok)break;
       accepted.add(image);
       removeImage(image);
@@ -158,7 +160,7 @@ async function sendPhotoGroup(images,text,quote,fromBox){
 }
 function photosSendGroup(images){
   const group=images.map(image=>photoRequestGroup(image.photoRequestId)).find(Boolean)||newMessageId();
-  for(const image of images)image.photoRequestId||='photo-'+group+'_'+newMessageId();
+  for(const image of images)image.photoRequestId||=mediaKindFor(image.mime)?newMessageId():'photo-'+group+'_'+newMessageId();
   return group;
 }
 
@@ -212,7 +214,8 @@ function renderImagePreviews(){
   imagePreview.replaceChildren();
   selectedImages.forEach((image,index)=>{
     const slot=document.createElement('span');slot.className='image-slot';
-    const img=document.createElement('img');img.src=image.url;img.alt='待发送图片 '+(index+1);slot.appendChild(img);
+    if(mediaKindFor(image.mime)){const name=document.createElement('span');name.textContent=(image.mime.startsWith('video/')?'🎬 ':'📄 ')+image.file.name;slot.append(name)}
+    else{const img=document.createElement('img');img.src=image.url;img.alt='待发送图片 '+(index+1);slot.appendChild(img)}
     const cancel=document.createElement('button');
     cancel.type='button';
     cancel.textContent='×';
@@ -227,6 +230,10 @@ function renderImagePreviews(){
 }
 async function detectImageType(file){
   if(IMAGE_TYPES.has(file.type))return file.type;
+  const low=(file.name||'').toLowerCase();
+  if(file.type==='application/pdf'||(!file.type&&low.endsWith('.pdf')))return 'application/pdf';
+  if(['video/mp4','video/webm','video/quicktime'].includes(file.type))return file.type;
+  if(!file.type){if(low.endsWith('.mp4'))return 'video/mp4';if(low.endsWith('.webm'))return 'video/webm';if(low.endsWith('.mov'))return 'video/quicktime'}
   if(file.type)return null;
   const bytes=new Uint8Array(await file.slice(0,12).arrayBuffer());
   if(bytes.length>=8&&[137,80,78,71,13,10,26,10].every((v,i)=>bytes[i]===v))return'image/png';
@@ -273,9 +280,11 @@ async function chooseImages(files){
   try{
     for(const file of list.slice(0,room)){
       const mime=await detectImageType(file);
-      if(!mime){problem='只支持 PNG、JPEG、GIF、WebP';continue}
+      if(!mime){problem='只支持图片、PDF 或 MP4/WebM/MOV 视频';continue}
       let prepared;
-      try{prepared=await prepareImage(file,mime)}catch(e){problem=e.message==='source too large'?'原图超过 25 MB':'图片读不了，换一张';continue}
+      if(mime==='application/pdf'&&file.size>5*1024*1024){problem='PDF 最大 5 MB';continue}
+      if(mime.startsWith('video/')&&file.size>20*1024*1024){problem='视频最大 20 MB';continue}
+      try{prepared=mediaKindFor(mime)?new File([file],file.name,{type:mime}):await prepareImage(file,mime)}catch(e){problem=e.message==='source too large'?'原图超过 25 MB':'图片读不了，换一张';continue}
       if(choice!==imageChoice)return;
       selectedImages.push({file:prepared,url:URL.createObjectURL(prepared),mime:prepared.type,key:newMessageId()});
       renderImagePreviews();

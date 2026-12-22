@@ -19,7 +19,7 @@ UNCONFIRMED_STATES = ('结果未确认', '结果未知', '结果不确定')
 MIN_TOKEN_CALIBRATION_BYTES = 16_384
 MIN_PLAUSIBLE_USAGE_RATIO = 0.05
 MAX_PLAUSIBLE_USAGE_RATIO = 1.0
-_MEDIA_PART_TYPES = frozenset({'image_url', 'input_audio', 'file', 'video', 'video_url', 'media'})
+_MEDIA_PART_TYPES = frozenset({'image_url', 'input_audio', 'file', 'video', 'video_url', 'media', 'media_reference'})
 
 
 def conservative_token_ratio(observed_ratio):
@@ -189,7 +189,7 @@ def image_tokens_for_provider(provider):
 def estimate_message_tokens(messages, calibration, image_tokens=DEFAULT_IMAGE_TOKENS):
     ratio = max(0.15, min(1.0, calibration))
     per_image = image_tokens if type(image_tokens) is int and image_tokens > 0 else DEFAULT_IMAGE_TOKENS
-    image_count = media_count = 0
+    image_count = media_count = explicit_media_tokens = 0
     for message in messages:
         content = message.get('content') if isinstance(message, dict) else None
         if isinstance(content, list):
@@ -199,11 +199,15 @@ def estimate_message_tokens(messages, calibration, image_tokens=DEFAULT_IMAGE_TO
                 kind = part.get('type')
                 if kind == 'image_url':
                     image_count += 1
+                elif kind == 'media_reference' and type(part.get('tokens')) is int:
+                    explicit_media_tokens += max(0, part['tokens'])
+                    media_count += 1
                 elif kind in _MEDIA_PART_TYPES:
+                    explicit_media_tokens += DEFAULT_MEDIA_TOKENS
                     media_count += 1
     message_bytes = sum(message_request_bytes(m) for m in messages)
     text_bytes = max(0, message_bytes - (image_count + media_count) * 8192)
-    return math.ceil(text_bytes * ratio + image_count * per_image + media_count * DEFAULT_MEDIA_TOKENS)
+    return math.ceil(text_bytes * ratio + image_count * per_image + explicit_media_tokens)
 
 
 def estimate_request_tokens(messages, tools=None, calibration=0.4, image_tokens=DEFAULT_IMAGE_TOKENS):

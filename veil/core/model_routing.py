@@ -146,6 +146,14 @@ def required_modalities(messages):
                 mods.add('pdf')
             elif kind in ('video', 'video_url', 'media'):
                 mods.add('video')
+            elif kind == 'media_reference':
+                mime = str(p.get('mime') or '')
+                if mime.startswith('audio/'):
+                    mods.add('audio')
+                elif mime == 'application/pdf':
+                    mods.add('pdf')
+                elif mime.startswith('video/'):
+                    mods.add('video')
     return mods
 
 
@@ -409,7 +417,9 @@ class ModelRouter:
         return replace(cfg, max_output_tokens=tokens)
 
     def _prepare_candidate(self, base_cfg, budget, model, candidate, role, messages, tools, *, autonomy=False, budget_preflight=False,
-                           select_only=False, switched_tool_route=False, precomputed_tokens=None, transform_messages=None, ignore_cooldown=False):
+                           select_only=False, switched_tool_route=False, precomputed_tokens=None, transform_messages=None, ignore_cooldown=False,
+                           media_dir=None, transcribe=None):
+        from veil.chat.attachment_utils import project_media
         cfg, mid = self._candidate_cfg(base_cfg, candidate, role, tools, autonomy=autonomy), candidate['id']
         budget._require_verified()
         if cfg.models is not None:
@@ -422,20 +432,34 @@ class ModelRouter:
         history = messages if select_only else self._candidate_messages(base_cfg, candidate, messages, role=role, cand_cfg=cfg)
         if switched_tool_route:
             history = _without_reasoning(history)
-        needed = required_modalities(history)
-        if 'video' in needed and cfg.provider.get('protocol', 'openai') != 'gemini_native':
-            return 'video_unsupported', None
+        proto = cfg.provider.get('protocol', 'openai')
         mod = cfg.provider.get('input_modalities')
-        if isinstance(mod, list) and mod and not candidate.get('is_default'):
+        has_mod = isinstance(mod, list) and bool(mod)
+        allow_audio = (not has_mod) or ('audio' in mod)
+        allow_pdf = (not has_mod) or ('pdf' in mod)
+        allow_video = proto == 'gemini_native' and ((not has_mod) or ('video' in mod))
+        needed = required_modalities(history)
+        if 'video' in needed and not allow_video:
+            return 'video_unsupported', None
+        if has_mod and not candidate.get('is_default'):
             for m in ('image', 'video', 'audio', 'pdf'):
                 if m in needed and m not in mod:
                     return f'{m}_unsupported', None
+        projected = project_media(history, protocol=proto, audio=allow_audio, files=allow_pdf, video=allow_video)
+        if projected is None:
+            return 'pdf_unsupported' if 'pdf' in needed else 'video_unsupported', None
+        history = projected
         tokens = precomputed_tokens if history is messages else None
         if tokens is None and history is not None:
             tokens = budget.input_tokens(cfg, history, tools)
         if tokens is not None and tokens > cfg.provider['max_input_tokens']:
             return 'context_too_long', None
         outbound = transform_messages(history) if transform_messages else history
+        if media_dir is not None and not select_only:
+            outbound = project_media(outbound, protocol=proto, audio=allow_audio, files=allow_pdf, video=allow_video,
+                                     media_dir=media_dir, transcribe=transcribe)
+            if outbound is None:
+                return 'pdf_unsupported' if 'pdf' in needed else 'video_unsupported', None
         if outbound != history:
             tokens += budget.input_tokens(cfg, outbound, tools) - budget.input_tokens(cfg, history, tools)
             if tokens > cfg.provider['max_input_tokens']:
@@ -509,7 +533,8 @@ class ModelRouter:
                 same = cid == prev_id if prev_id else cand.get('is_default')
                 reason, prep = self._prepare_candidate(chat.cfg, chat.budget, chat.model, cand, role, messages, tools, autonomy=chat.turn.autonomy,
                                                        switched_tool_route=tool_turn and not same, precomputed_tokens=precomputed_tokens if same else None,
-                                                       transform_messages=transform_messages, ignore_cooldown=not autonomy and cand is ordered[0])
+                                                       transform_messages=transform_messages, ignore_cooldown=not autonomy and cand is ordered[0],
+                                                       media_dir=self.store.root / chat.cfg.id / 'media', transcribe=getattr(chat, 'voice_info', None))
                 if reason:
                     failed.append((cid, reason))
                     continue

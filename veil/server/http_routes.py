@@ -491,14 +491,13 @@ class ApiRoutes:
         media_id = body.get('media_id')
         if not isinstance(media_id, str) or not MEDIA_ID_PATTERN.fullmatch(media_id):
             return http_response(400, {'error': 'invalid voice'})
-        else:
-            transcript, error = self.hub.retry_voice_transcription(media_id)
-            media = self.hub.media.info(media_id)
-            if not media:
-                return http_response(404, {'error': 'invalid voice'})
-            else:
-                return http_response(200, {'ok': True, 'media': media, 'transcript': transcript,
-                                 'transcription_error': error})
+        if (self.hub.media.info(media_id) or {}).get('kind') != 'voice':
+            return http_response(404, {'error': 'invalid voice'})
+        transcript, error = self.hub.retry_voice_transcription(media_id)
+        if not (media := self.hub.media.info(media_id)):
+            return http_response(404, {'error': 'invalid voice'})
+        self.hub.push('voice_status', '', media=media)
+        return http_response(200, {'ok': True, 'media': media, 'transcript': transcript, 'transcription_error': error})
 
     def _post_approve(self, body):
         answer = body.get('answer')

@@ -5,6 +5,7 @@ import json
 import re
 
 from veil.chat import delivery as chat_delivery, interactions as chat_interactions
+from veil.chat.attachment_utils import MEDIA_ID_PATTERN
 from veil.chat.delivery import latest_read_message_id, latest_reply_message_id, unresolved_chat_notice
 from veil.chat.reply_cadence import reconcile_reply_later
 from veil.core.agent_types import ChatOutput, UserError, identity_text, timeline_time
@@ -40,6 +41,8 @@ def valid_message_action(body):
         return (set(body) == {'action', 'card'} and isinstance(card, dict) and set(card) == fields | {'client_id'}
                 and all(isinstance(card[f], str) for f in fields) and isinstance(card['client_id'], str)
                 and bool(re.fullmatch(r'[A-Za-z0-9_-]{8,64}', card['client_id'])))
+    if action == 'delete' and 'media_id' in body:
+        return set(body) == {'action', 'media_id'} and isinstance(mid := body['media_id'], str) and bool(MEDIA_ID_PATTERN.fullmatch(mid))
     if action == 'read' or (action == 'delete' and 'message_ids' in body):
         ids = body.get('message_ids')
         return set(body) == {'action', 'message_ids'} and isinstance(ids, list) and 1 <= len(ids) <= 100 and all(_valid_id(i) for i in ids)
@@ -60,6 +63,17 @@ def post_message_action(hub, body):
     if not valid_message_action(body):
         return 400, {'ok': False, 'message': '无效的消息操作。'}
     action, mid = body.get('action'), body.get('message_id')
+    if action == 'delete' and (media_id := body.get('media_id')):
+        try:
+            with hub.media.lock:
+                row = hub.media.info(media_id)
+                if not row or row.get('kind') != 'voice' or row.get('request_id') != 'voice-' + media_id or row.get('delivery_pending'):
+                    return 409, {'ok': False, 'message': '录音不是可删除的未发送草稿。'}
+                hub.media.discard(media_id)
+        except OSError:
+            return 503, {'ok': False, 'message': '录音没有删除，请稍后重试。'}
+        hub.push('message_removed', '', media_id=media_id)
+        return 200, {'ok': True, 'message': '录音已删除。', 'action': action}
     if action in ('read', 'react', 'voice_state'):
         if hub.chat is None:
             return 409, {'ok': False}
@@ -142,6 +156,9 @@ def bubble_fields(hub, row):
         fields['attachments'] = attachments
     media = (row.get('media') or hub.media.media_for_request(row.get('request_id'))) if row.get('role') == 'user' else (
         hub.media.register_voice_media(row.get('media')) if isinstance(row.get('media'), dict) else row.get('media'))
+    if row.get('role') == 'user' and isinstance(media, dict) and media.get('kind') == 'voice':
+        if updated := hub.media.info(media.get('id')):
+            media = {**media, **{k: updated[k] for k in ('transcript', 'transcription_error') if k in updated}}
     return {**fields, 'media': media} if media else fields
 
 

@@ -19,7 +19,9 @@ import os
 import re
 import threading
 
-from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, MAX_PHOTO_BYTES, MAX_VOICE_UPLOAD_BYTES, MEDIA_ID_PATTERN, VOICE_MIME
+from veil.chat.attachment_utils import (
+    MAX_ATTACHMENT_BYTES, MAX_VIDEO_UPLOAD_BYTES, MAX_VOICE_UPLOAD_BYTES, MEDIA_ID_PATTERN, VOICE_MIME,
+)
 from veil.core.agent_types import identity_text, UserError
 from veil.server.http_routes import (
     ApiRoutes, MAX_BODY, MEMORY_CHANGE_PATHS, MEMORY_EDIT_BODY_LIMIT, SECURITY_HEADERS, http_response,
@@ -30,7 +32,7 @@ REQUEST_TIMEOUT = 15
 
 profile_page_write_lock = threading.Lock()
 
-MAX_MEDIA_BYTES = MAX_PHOTO_BYTES
+MAX_MEDIA_BYTES = MAX_VIDEO_UPLOAD_BYTES
 
 MAX_GENERATED_VOICE_BYTES = 25 * 1024 * 1024
 

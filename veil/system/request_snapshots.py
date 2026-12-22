@@ -83,6 +83,14 @@ def _text(content):
                 parts.append(str(part.get('text') or ''))
             elif isinstance(part, dict) and part.get('type') in ('image_url', 'input_image'):
                 parts.append('[图片]')
+            elif isinstance(part, dict) and (part.get('type') == 'input_audio' or (part.get('type') == 'media_reference' and part.get('mime') == 'audio/wav')):
+                parts.append('[录音]')
+            elif isinstance(part, dict) and (part.get('type') in ('video', 'video_url') or (part.get('type') == 'media_reference' and str(part.get('mime') or '').startswith('video/'))):
+                name = part.get('name') or part.get('file_uri') or 'video'
+                parts.append('[视频: ' + ' '.join(str(name).splitlines())[:120] + ']')
+            elif isinstance(part, dict) and part.get('type') in ('media_reference', 'file'):
+                name = part.get('name') or (part.get('file') or {}).get('filename') or 'document.pdf'
+                parts.append('[PDF: ' + ' '.join(str(name).splitlines())[:120] + ']')
         return '\n'.join(parts)
     return str(content or '')
 

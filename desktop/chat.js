@@ -236,7 +236,7 @@ function add(kind,text,event={},pending=null,liveMessage=false){
   const end=preview||liveMessage?typing:timelineEnd();
   if(kind==='user'||kind==='assistant'){
     const stamp=Date.parse(time)||Date.now();
-    const photoGroup=kind==='user'&&media?.id&&media.kind!=='voice'&&photoRequestGroup(messageId||requestId);
+    const photoGroup=kind==='user'&&media?.id&&(!media.kind||media.kind==='image')&&photoRequestGroup(messageId||requestId);
     if(!preview&&(!photoGroup||!photoBubbles(photoGroup).some(node=>node!==d&&node.dataset.messageId))&&(!previousMessage||stamp-previousMessage.time>=GROUP_GAP)){
       const label=document.createElement('div');label.className='timestamp';
       label.textContent=new Date(stamp).toLocaleString();
@@ -266,6 +266,19 @@ function add(kind,text,event={},pending=null,liveMessage=false){
       d.appendChild(createVoiceBubble(kind,text,media));
     }else if(media&&media.id&&media.mime?.startsWith('audio/')){
       d.appendChild(createVoiceBubble(kind,text,media));
+    }else if(media?.kind==='video'){
+      d.innerHTML=text==='[视频]'?'':render(text);
+      const vid=document.createElement('video');vid.controls=true;vid.playsInline=true;vid.preload='metadata';
+      vid.style.cssText='max-width:280px;max-height:240px;border-radius:10px;display:block;margin-top:4px';
+      if(media.localUrl)vid.src=media.localUrl;
+      else if(canLoadChatMedia&&media.filename)window.veilDesktop.mediaUrl(media.filename).then(url=>{vid.src=url}).catch(()=>{});
+      d.appendChild(vid);
+    }else if(media?.kind==='file'){
+      d.innerHTML=text==='[PDF]'?'':render(text);
+      const link=document.createElement('a');link.textContent='📄 '+(media.name||'document.pdf');link.download=media.name||'document.pdf';
+      if(media.localUrl)link.href=media.localUrl;
+      else if(canLoadChatMedia&&media.filename)window.veilDesktop.mediaUrl(media.filename).then(url=>{link.href=url}).catch(()=>{});
+      d.appendChild(link);
     }else if(media&&media.id){
       renderChatAlbum(d,media,text,photoGroup);
     }else if(virtualCard)renderVirtualCard(d,virtualCard);

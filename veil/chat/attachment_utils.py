@@ -2,6 +2,7 @@
 import base64
 from collections import OrderedDict
 from dataclasses import dataclass
+from io import BytesIO
 import hmac
 import html
 import json
@@ -14,14 +15,21 @@ import secrets
 import stat
 import threading
 import time
+import wave
 
-from veil.core.agent_types import UserError, identity_text
+from veil.core.agent_types import RequestNotSent, UserError, identity_text
+from veil.core.facts import DEFAULT_IMAGE_TOKENS
 from veil.paths import atomic_write_bytes, file_identity, is_reparse_or_link
 
 MAX_ATTACHMENT_BYTES = MAX_PHOTO_BYTES = 5 * 1024 * 1024
+MAX_DOCUMENT_TEXT = 500_000
 MAX_VOICE_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_VIDEO_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_PENDING_MEDIA, PENDING_MEDIA_TTL = 32, 3600
 logger = logging.getLogger(__name__)
+YOUTUBE_URL_RE = re.compile(
+    r'https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?[^\s<>]*v=|shorts/)|youtu\.be/)[A-Za-z0-9_-]{6,}[A-Za-z0-9_=&?%-]*'
+)
 
 _TEXT_EXTS = (
     '.txt', '.md', '.markdown', '.json', '.csv', '.tsv', '.log', '.xml', '.yaml', '.yml',
@@ -40,6 +48,8 @@ VOICE_TYPES = {'audio/webm': '.webm', 'audio/ogg': '.ogg', 'audio/mp4': '.m4a', 
 MEDIA_TYPES = {
     'image/png': ('.png', 'png'), 'image/jpeg': ('.jpg', 'jpg'),
     'image/gif': ('.gif', 'gif'), 'image/webp': ('.webp', 'webp'),
+    'application/pdf': ('.pdf', 'file'),
+    'video/mp4': ('.mp4', 'video'), 'video/webm': ('.webm', 'video'), 'video/quicktime': ('.mov', 'video'),
 }
 _DATA_IMAGE_RE = re.compile(r'^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$', re.I)
 
@@ -75,6 +85,133 @@ def _valid_voice_magic(mime, raw):
         or (mime == 'audio/mp4' and len(raw) >= 12 and raw[4:8] == b'ftyp')
         or (mime == 'audio/wav' and raw.startswith(b'RIFF') and raw[8:12] == b'WAVE')
     )
+
+
+def _valid_video_magic(mime, raw):
+    return (
+        (mime in ('video/mp4', 'video/quicktime') and len(raw) >= 12 and raw[4:8] == b'ftyp')
+        or (mime == 'video/webm' and raw.startswith(b'\x1a\x45\xdf\xa3'))
+    )
+
+
+def voice_recording(media_dir, media):
+    mid = media.get('id')
+    if not isinstance(mid, str) or not MEDIA_ID_PATTERN.fullmatch(mid) or media.get('filename') != mid + '.wav':
+        raise UserError('录音记录无效。')
+    path = media_dir / media['filename']
+    try:
+        if not 0 < path.stat().st_size <= MAX_VOICE_UPLOAD_BYTES:
+            raise UserError('录音为空或过大。')
+        with wave.open(str(path), 'rb') as rec:
+            seconds = rec.getnframes() / rec.getframerate()
+    except (OSError, EOFError, wave.Error, ZeroDivisionError) as exc:
+        raise UserError('无法读取 WAV 录音。') from exc
+    return {'type': 'media_reference', 'id': mid, 'mime': 'audio/wav', 'tokens': max(1, math.ceil(50 * seconds))}
+
+
+def extract_pdf(raw, *, max_pages=None):
+    from pypdf import PdfReader
+    from pypdf.errors import PyPdfError
+    chars = 0
+
+    def count_text(fragment, *_):
+        nonlocal chars
+        chars += len(fragment)
+        if chars > MAX_DOCUMENT_TEXT:
+            raise ValueError('PDF text exceeds the extraction limit.')
+
+    try:
+        reader = PdfReader(BytesIO(raw), strict=True)
+        if reader.is_encrypted or (max_pages is not None and len(reader.pages) > max_pages):
+            raise ValueError(f'Encrypted PDF or more than {max_pages} pages.' if max_pages is not None else 'Encrypted PDF.')
+        pages = len(reader.pages)
+        text = '\n'.join(page.extract_text(visitor_text=count_text) or '' for page in reader.pages)
+    except (PyPdfError, KeyError) as exc:
+        raise ValueError('PDF has invalid document structure.') from exc
+    if len(text) > MAX_DOCUMENT_TEXT:
+        raise ValueError('PDF text exceeds the extraction limit.')
+    return pages, text
+
+
+def project_media(messages, *, protocol='openai', audio=True, files=True, video=False, media_dir=None, transcribe=None):
+    """Project local media_reference parts (audio/PDF/video) and YouTube links once at dispatch."""
+    changed = []
+    for message in messages or ():
+        parts = message.get('content')
+        if isinstance(parts, str):
+            if protocol == 'gemini_native' and video and message.get('role') == 'user':
+                urls = list(dict.fromkeys(YOUTUBE_URL_RE.findall(parts)))
+                if urls:
+                    changed.append({**message, 'content': [{'type': 'text', 'text': parts},
+                                                           *({'type': 'video', 'file_uri': u} for u in urls[:3])]})
+                    continue
+            changed.append(message)
+            continue
+        if not isinstance(parts, list):
+            changed.append(message)
+            continue
+        content, strip_voice, seen_urls = [], False, set()
+        for part in parts:
+            if not isinstance(part, dict) or part.get('type') != 'media_reference':
+                content.append(part)
+                if protocol == 'gemini_native' and video and message.get('role') == 'user' and isinstance(part, dict) and part.get('type') == 'text':
+                    for u in YOUTUBE_URL_RE.findall(str(part.get('text') or '')):
+                        if u not in seen_urls and len(seen_urls) < 3:
+                            seen_urls.add(u)
+                            content.append({'type': 'video', 'file_uri': u})
+                continue
+            mime = part.get('mime', '')
+            is_voice, is_video = mime == 'audio/wav', mime.startswith('video/')
+            if is_voice and not audio:
+                strip_voice = True
+                if part.get('transcribed'):
+                    continue
+                if part.get('historical'):
+                    content.append({'type': 'text', 'text': '[Recording not included on this route; no transcript available.]'})
+                elif transcribe is None:
+                    content.append({**part, 'tokens': 0})
+                else:
+                    transcript = transcribe(part['id'], transcribe=True).get('transcript')
+                    if not transcript:
+                        raise RequestNotSent('当前模型需要这条录音的文字；请先转写，未发送。')
+                    content.append({'type': 'text', 'text': transcript})
+                continue
+            if is_video and (protocol != 'gemini_native' or not video):
+                if not part.get('historical'):
+                    return None
+                content.append({'type': 'text', 'text': '[Video omitted on this route]'})
+                continue
+            if not is_voice and not is_video and not files:
+                if not part.get('historical'):
+                    return None
+                content.append({'type': 'text', 'text': '[PDF omitted on this route]'})
+                continue
+            if media_dir is not None:
+                suffix = '.wav' if is_voice else MEDIA_TYPES.get(mime, ('.pdf', ''))[0]
+                limit = MAX_VOICE_UPLOAD_BYTES if is_voice else MAX_VIDEO_UPLOAD_BYTES if is_video else MAX_ATTACHMENT_BYTES
+                try:
+                    if not MEDIA_ID_PATTERN.fullmatch(part['id']):
+                        raise ValueError('invalid media id')
+                    with (media_dir / (part['id'] + suffix)).open('rb') as f:
+                        raw = f.read(limit + 1)
+                    if not 0 < len(raw) <= limit or (mime == 'application/pdf' and not raw.startswith(b'%PDF-')):
+                        raise ValueError('invalid media content')
+                except (OSError, ValueError) as exc:
+                    if part.get('historical'):
+                        continue
+                    raise RequestNotSent('附件无法读取；未发送。') from exc
+                data = base64.b64encode(raw).decode('ascii')
+                if is_voice:
+                    part = {'type': 'input_audio', 'input_audio': {'data': data, 'format': 'wav'}}
+                elif is_video:
+                    part = {'type': 'video', 'inline_data': {'mime_type': mime, 'data': data}}
+                else:
+                    part = {'type': 'file', 'file': {'filename': part.get('name') or 'document.pdf', 'file_data': 'data:application/pdf;base64,' + data}}
+            content.append(part)
+        if strip_voice and all(isinstance(p, dict) and p.get('type') == 'text' for p in content):
+            content = '\n'.join(p['text'] for p in content)
+        changed.append(message if content == parts else {**message, 'content': content})
+    return messages if changed == messages else changed
 
 
 def attachment_name(value):
@@ -259,6 +396,7 @@ def valid_media_row(row):
     return (isinstance(mid, str) and bool(MEDIA_ID_PATTERN.fullmatch(mid))
             and isinstance(mime, str) and suffix is not None and row.get('filename') == mid + suffix
             and isinstance(row.get('name'), str) and isinstance(row.get('request_id'), str)
+            and (mime != 'application/pdf' or (row.get('kind') == 'file' and type(row.get('tokens')) is int and row['tokens'] > 0))
             and (digest is None or (isinstance(digest, str) and bool(re.fullmatch(r'[0-9a-f]{64}', digest)))))
 
 
@@ -283,7 +421,7 @@ def recover_media(root, media_index):
             continue
         if (m := re.fullmatch(r'([0-9a-f]{32})(\.[a-z0-9]{1,12})', cand.name)) and m[2] in ATTACHMENT_EXTENSIONS:
             cand.unlink(missing_ok=True)
-        elif m := re.fullmatch(r'([0-9a-f]{32})\.(png|jpg|gif|webp|webm|ogg|m4a|wav)', cand.name):
+        elif m := re.fullmatch(r'([0-9a-f]{32})\.(png|jpg|gif|webp|pdf|mp4|mov|webm|ogg|m4a|wav)', cand.name):
             mime, marker = voice_mimes.get('.' + m[2]), root / ('.' + m[1] + '.voice-pending')
             if mime and marker.is_file() and not marker.is_symlink() and not cand.is_symlink():
                 media_index[m[1]] = {'id': m[1], 'filename': cand.name, 'mime': mime, 'kind': 'voice', 'name': 'voice',
@@ -432,14 +570,30 @@ class MediaFiles:
             return next((dict(r) for r in reversed(list(self.index.values())) if r.get('request_id') == request_id), None)
 
     def save_media(self, mime, raw, original_name='image', upload_id=None):
-        if self.root is None or mime not in MEDIA_TYPES or not isinstance(original_name, str) or not 1 <= len(raw) <= MAX_PHOTO_BYTES:
+        if self.root is None or mime not in MEDIA_TYPES or not isinstance(original_name, str) or not raw:
             return None
         suffix, kind = MEDIA_TYPES[mime]
-        if sniff_image(raw) != kind:
+        limit = MAX_VIDEO_UPLOAD_BYTES if kind == 'video' else MAX_PHOTO_BYTES
+        if len(raw) > limit:
+            return None
+        valid = (raw.startswith(b'%PDF-') if kind == 'file' else
+                 _valid_video_magic(mime, raw) if kind == 'video' else sniff_image(raw) == kind)
+        if not valid:
             return None
         mid = hmac.digest(json.dumps([upload_id, mime, original_name]).encode(), raw, 'sha256').hex()[:32] if upload_id else secrets.token_hex(16)
         filename = mid + suffix
-        row = {'id': mid, 'filename': filename, 'mime': mime, 'name': Path(original_name).name[:120] or 'image'}
+        row = {'id': mid, 'filename': filename, 'mime': mime, 'name': Path(original_name).name[:120] or kind}
+        if kind == 'file':
+            try:
+                pages, text = extract_pdf(raw)
+                tokens = pages * DEFAULT_IMAGE_TOKENS + len(text.encode('utf-8'))
+            except ValueError:
+                return None
+            if not tokens:
+                return None
+            row.update(kind='file', tokens=tokens)
+        elif kind == 'video':
+            row.update(kind='video', tokens=max(DEFAULT_IMAGE_TOKENS, min(65536, math.ceil(len(raw) / 512))))
         with self.lock:
             cutoff = time.monotonic() - PENDING_MEDIA_TTL
             for exp in [k for k, ts in self.pending_media_times.items() if ts <= cutoff]:

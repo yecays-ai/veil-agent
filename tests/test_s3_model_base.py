@@ -253,6 +253,27 @@ class S3ModelBaseTests(unittest.TestCase):
         self.assertFalse(read_identity_reference(self.store.root, 'test')['has_image'])
         self.assertIn('identity_reference', peter_page(chat))
 
+    def test_unified_mime_media_pipeline_audio_pdf_video_and_youtube(self):
+        from veil.chat.attachment_utils import MediaFiles, project_media
+        media_dir = self.store.root / 'test' / 'media'
+        mf = MediaFiles(media_dir)
+        # 1. MP4 video upload + Gemini native inlineData projection vs OpenAI rejection
+        fake_mp4 = b'\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom'
+        vrow = mf.save_media('video/mp4', fake_mp4, 'clip.mp4')
+        self.assertIsNotNone(vrow)
+        self.assertEqual(vrow['kind'], 'video')
+        (media_dir / vrow['filename']).write_bytes(fake_mp4)
+        msgs = [{'role': 'user', 'content': [{'type': 'text', 'text': '看这个'}, {'type': 'media_reference', 'id': vrow['id'], 'mime': 'video/mp4', 'name': 'clip.mp4', 'tokens': 4096}]}]
+        self.assertIsNone(project_media(msgs, protocol='openai', video=False, media_dir=media_dir))
+        proj = project_media(msgs, protocol='gemini_native', video=True, media_dir=media_dir)
+        self.assertEqual(proj[0]['content'][1]['type'], 'video')
+        self.assertEqual(proj[0]['content'][1]['inline_data']['mime_type'], 'video/mp4')
+        # 2. YouTube link auto-projected to file_uri on gemini_native, untouched on openai
+        yt_msgs = [{'role': 'user', 'content': '帮我看 https://youtu.be/dQw4w9WgXcQ 这段'}]
+        self.assertEqual(project_media(yt_msgs, protocol='openai', video=False), yt_msgs)
+        yt_proj = project_media(yt_msgs, protocol='gemini_native', video=True)
+        self.assertEqual(yt_proj[0]['content'][1], {'type': 'video', 'file_uri': 'https://youtu.be/dQw4w9WgXcQ'})
+
 
 if __name__ == '__main__':
     unittest.main()
