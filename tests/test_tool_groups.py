@@ -42,6 +42,15 @@ tool_groups = ["web", "github"]
         }])
         schemas.start()
         self.addCleanup(schemas.stop)
+        # A schema alone has no official server annotation. Model the bound read-only tool.
+        provider = patch.object(self.chat.mcp_services, 'managed_provider',
+                                side_effect=lambda name: 'github' if name == 'mcp__github__github_read' else None)
+        readable = patch.object(self.chat.mcp_services, 'subagent_readable',
+                                side_effect=lambda name: name == 'mcp__github__github_read')
+        provider.start()
+        readable.start()
+        self.addCleanup(provider.stop)
+        self.addCleanup(readable.stop)
 
     def names(self):
         return {schema['function']['name'] for schema in chat_tools.tool_schemas(self.chat)}
