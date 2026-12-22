@@ -214,31 +214,38 @@ class WindowsAppDiscoveryBackend:
         items = (('Calculator', 'calc.exe'), ('Paint', 'mspaint.exe'), ('WordPad', 'write.exe'), ('Character Map', 'charmap.exe'))
         return [(label, p) for label, exe in items if os.path.isfile(p := os.path.join(sys32, exe))]
 
-    def read_shortcut(self, lnk_path: str) -> Tuple[str, str, str]:
-        if os.name != 'nt':
-            return '', '', ''
+    def read_shortcuts(self, paths: List[Tuple[str, str]]) -> List[Dict[str, Any]]:
+        if os.name != 'nt' or not paths:
+            return []
         try:
             import pythoncom
             import win32com.client
         except ImportError as exc:
-            _LOG.warning('Windows shortcut reader unavailable (%s)', type(exc).__name__)
-            return '', '', ''
+            _LOG.warning('Windows Start Menu shortcut scan unavailable (%s)', type(exc).__name__)
+            return []
         initialized = False
-        shell = None
+        found: List[Dict[str, Any]] = []
         try:
             pythoncom.CoInitialize()
             initialized = True
             shell = win32com.client.Dispatch('WScript.Shell')
-            sc = shell.CreateShortcut(lnk_path)
-            return str(sc.TargetPath or '').strip(), str(sc.Arguments or '').strip(), str(sc.WorkingDirectory or '').strip()
+            for name, lnk_path in paths:
+                try:
+                    sc = shell.CreateShortcut(lnk_path)
+                    target = str(sc.TargetPath or '').strip()
+                    if target:
+                        found.append({'name': name, 'target': target,
+                                      'args': str(sc.Arguments or '').strip(), 'source': 'start_menu',
+                                      'shortcut_path': lnk_path, 'cwd': str(sc.WorkingDirectory or '').strip()})
+                except pythoncom.com_error:
+                    continue
         except pythoncom.com_error as exc:
-            if shell is None:
-                _LOG.warning('Windows shortcut reader failed (%s)', type(exc).__name__)
-            return '', '', ''
+            _LOG.warning('Windows Start Menu shortcut scan failed (%s)', type(exc).__name__)
         finally:
             sc = shell = None
             if initialized:
                 pythoncom.CoUninitialize()
+        return found
 
     def read_packaged_apps(self) -> List[Dict[str, Any]]:
         if os.name != 'nt':
@@ -315,39 +322,6 @@ class WindowsAppDiscovery:
         self.backend = backend or WindowsAppDiscoveryBackend()
         self.allow_browsers = allow_browsers is True
 
-    def _com_shortcuts(self, paths: List[Tuple[str, str]]) -> List[Dict[str, Any]]:
-        if os.name != 'nt' or not paths:
-            return []
-        try:
-            import pythoncom
-            import win32com.client
-        except ImportError as exc:
-            _LOG.warning('Windows Start Menu shortcut scan unavailable (%s)', type(exc).__name__)
-            return []
-        initialized = False
-        found: List[Dict[str, Any]] = []
-        try:
-            pythoncom.CoInitialize()
-            initialized = True
-            shell = win32com.client.Dispatch('WScript.Shell')
-            for name, lnk_path in paths:
-                try:
-                    sc = shell.CreateShortcut(lnk_path)
-                    target = str(sc.TargetPath or '').strip()
-                    if target:
-                        found.append({'name': name, 'target': target,
-                                      'args': str(sc.Arguments or '').strip(), 'source': 'start_menu',
-                                      'shortcut_path': lnk_path, 'cwd': str(sc.WorkingDirectory or '').strip()})
-                except pythoncom.com_error:
-                    continue
-        except pythoncom.com_error as exc:
-            _LOG.warning('Windows Start Menu shortcut scan failed (%s)', type(exc).__name__)
-        finally:
-            sc = shell = None
-            if initialized:
-                pythoncom.CoUninitialize()
-        return found
-
     def discover_raw_candidates(self) -> List[Dict[str, Any]]:
         candidates = list(self.backend.read_packaged_apps())
         lnk_paths: List[Tuple[str, str]] = []
@@ -365,14 +339,7 @@ class WindowsAppDiscovery:
                         lnk_paths.append((os.path.splitext(file)[0].strip(), os.path.join(root, file)))
         if walk_failure:
             _LOG.warning('Windows Start Menu directory scan failed (%s)', walk_failure)
-        if 'read_shortcut' not in vars(self.backend) and type(self.backend).read_shortcut is WindowsAppDiscoveryBackend.read_shortcut:
-            candidates.extend(self._com_shortcuts(lnk_paths))
-        else:
-            for name, lnk_path in lnk_paths:
-                target, args, cwd = self.backend.read_shortcut(lnk_path)
-                if target:
-                    candidates.append({'name': name, 'target': target, 'args': args,
-                                       'source': 'start_menu', 'shortcut_path': lnk_path, 'cwd': cwd})
+        candidates.extend(self.backend.read_shortcuts(lnk_paths))
         win_apps_dir = self.backend.get_windows_apps_dir()
         if win_apps_dir and os.path.isdir(win_apps_dir):
             try:

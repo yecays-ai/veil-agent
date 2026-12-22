@@ -19,11 +19,33 @@ class BrowserSubmissionTest(unittest.TestCase):
                 self.skipTest('fixture Chromium is not installed')
             browser = pw.chromium.launch(executable_path=pw.chromium.executable_path)
             page = browser.new_page()
+            page.route('https://fixture.invalid/**', lambda route: route.fulfill(body='fixture'))
+            page.goto('https://fixture.invalid/')
             page.set_content('''<form><input name="subject" value="Fixture title">
                 <textarea name="body">Draft A</textarea><input name="to" value="Fixture friend">
                 <textarea aria-label="token" name="message">PRIVATE1</textarea>
                 <input type="password" name="body" value="PRIVATE2"><input hidden name="body" value="PRIVATE3">
                 <input name="other" value="PRIVATE4"><button type="button" id="post">Publish</button></form>
+                <a id="split" role="button" href="#">加入 <span id="cartchild">购 物 车</span></a>
+                <div aria-label="加入购物车" tabindex="0"><span id="customcart">袋</span></div>
+                <form method="post" action="/api/cart/add" onsubmit="event.preventDefault()">
+                    <button id="native-cart">加入购物车</button>
+                    <button id="native-pay" formaction="/pay">加入购物车</button>
+                    <button id="native-external" formaction="https://other.invalid/cart/add">加入购物车</button>
+                </form>
+                <a id="void-cart" href="javascript:void(0)">加入购物车</a>
+                <a id="noop-cart" href="javascript:;">加入购物车</a>
+                <a id="script-cart" href="javascript:window.sent.push('bad')">加入购物车</a>
+                <iframe id="embedded" srcdoc="<button>加入购物车</button>"></iframe>
+                <button aria-label="加入购物车" id="buy-alternate">立即购买</button>
+                <a aria-label="加入购物车" id="cart-checkout" href="/checkout">加购</a>
+                <a aria-label="加入购物车" id="cart-order" href="/place-order">加购</a>
+                <a aria-label="加入购物车" id="cart-cross-origin" href="https://other.invalid/cart/add">加购</a>
+                <a id="cart-link" href="/cart/add" onclick="event.preventDefault()">加入购物车</a>
+                <a role="button" id="cart-anchor" aria-label="加入购物车">购物袋</a>
+                <a id="product-link" href="/product/details" onclick="event.preventDefault()">商品详情</a>
+                <button role="tab" id="nav-tab" onclick="void(0)"><span>Details</span></button>
+                <button id="play-button" onclick="void(0)">Pause</button>
                 <textarea name="message">PRIVATE5</textarea><button id="cart">加购物车</button>
                 <form id="mail"><button id="ok">OK</button></form><textarea form="mail" name="body">External draft</textarea>
                 <input id="token" name="token"><button type="button" id="unbound">Publish</button>
@@ -85,7 +107,11 @@ class BrowserSubmissionTest(unittest.TestCase):
                     self.assertEqual(calls, ['browser_evaluate'] * 2)
                     self.assertEqual(manager.invoke(typing, {'ref': 'token', 'text': 'PRIVATE6'}, no)[1], '被拒绝')
                     self.assertNotIn('PRIVATE6', no.call_args.args[0])
-                    for ref in ('cart', 'size'):
+                    approvals_before = no.call_count
+                    for ref in ('buy-alternate', 'cart-checkout', 'cart-order', 'cart-cross-origin', 'embedded', 'native-pay', 'native-external', 'script-cart'):
+                        manager.invoke(name, {'ref': ref}, no)
+                    self.assertEqual(no.call_count, approvals_before + 8)
+                    for ref in ('cart', 'cartchild', 'customcart', 'native-cart', 'cart-link', 'cart-anchor', 'void-cart', 'noop-cart', 'size', 'product-link', 'nav-tab', 'play-button'):
                         calls.clear()
                         self.assertEqual(manager.invoke(name, {'ref': ref}, None)[1], '成功')
                         self.assertEqual(calls, ['browser_evaluate', 'browser_click'])

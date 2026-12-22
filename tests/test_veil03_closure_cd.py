@@ -256,7 +256,6 @@ class TestItemCMcpSideEffectAndAuthorization(unittest.TestCase):
                 self.calls = []
                 self.stderr_tail = None
                 self.observer_url = None
-                self.tool_limit_hit = False
 
             def call(self, tool_name, forward, should_stop=None):
                 self.calls.append((tool_name, forward))

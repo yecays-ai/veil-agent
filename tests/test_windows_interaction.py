@@ -117,9 +117,10 @@ class FakeInteractionBackend:
         return dict(self.control)
 
     def apply_control_action(self, _selected, control_id, action, text, _stopped,
-                             _monitor, _input_snapshot):
-        if control_id != CONTROL_ID:
-            raise ObservationError('stale control')
+                             _monitor, _input_snapshot, *, validate_control=None):
+        meta = self.inspect_control(_selected, control_id, _stopped)
+        if validate_control:
+            validate_control(_selected, meta, _stopped)
         self.actions.append((action, text))
         if self.on_action:
             self.on_action()
@@ -127,6 +128,8 @@ class FakeInteractionBackend:
             raise self.raise_on_action
         if action == 'set_text':
             self.value = text
+        if action == 'invoke' and self.confirm_action:
+            return {'dispatch_confirmed': True, 'outcome_verified': False}
         return {'confirmed': self.confirm_action, 'verification': 'fake_readback'}
 
     def manage_window(self, _selected, action, _stopped, _monitor, _input_snapshot):
@@ -255,7 +258,7 @@ class WindowsInteractionTests(unittest.TestCase):
         selected = {'id': WINDOW_ID, 'handle': 100}
         backend._revalidate = lambda *_: selected
         backend._uia = lambda: SimpleNamespace(ControlFromHandle=lambda _: control)
-        token = _control_identity(WINDOW_ID, control, ())
+        token = _control_identity(WINDOW_ID, control, (), control.AutomationId, control.ControlTypeName, control.Name)
         _, metadata = backend._find_control(selected, token, lambda: False)
         self.assertFalse(metadata['read_only'])
         pattern.IsReadOnly = True
@@ -439,7 +442,7 @@ class WindowsInteractionTests(unittest.TestCase):
         }, approval=lambda _prompt: 'y')
 
         self.assertEqual(state, '出错')
-        self.assertIn('control changed after approval', result)
+        self.assertIn('control changed', result)
         self.assertEqual(backend.actions, [])
 
     def test_save_control_requires_explicit_approval(self):
@@ -598,6 +601,82 @@ class WindowsInteractionTests(unittest.TestCase):
                                      monitor, monitor.snapshot())
 
         self.assertEqual(control.sent_keys, 0)
+
+    def test_native_invoke_receipt_does_not_compare_unrelated_control_trees(self):
+        backend, monitor = WindowsInteractionBackend(), FakeInputMonitor()
+        selected = {'id': WINDOW_ID, 'handle': 100}
+        invoke = Mock(return_value=True)
+        control = SimpleNamespace(GetInvokePattern=lambda: SimpleNamespace(Invoke=invoke))
+        backend._revalidate = lambda window, _stop: window
+        backend._check_default_desktop = Mock()
+        backend._uia = Mock()
+        backend._uia_search = lambda *_: contextlib.nullcontext()
+        backend._find_control = Mock(return_value=(control, {'type': 'ButtonControl'}))
+        backend.read_controls = Mock(side_effect=AssertionError('unrelated tree scan'))
+        result = backend.apply_control_action(selected, CONTROL_ID, 'invoke', None, lambda: False, monitor, monitor.snapshot(), validate_control=lambda *_: None)
+        self.assertEqual(result, {'dispatch_confirmed': True, 'outcome_verified': False})
+        invoke.assert_called_once_with(waitTime=0)
+
+    def test_native_uia_large_tree_uses_two_lookups_and_live_selection(self):
+        from veil.windows.windows_observer import _control_identity
+        for action, index, change in (('invoke', 0, ''), ('select', 160, ''), ('select', 160, 'unselected'),
+                                      ('invoke', 0, 'payment'), ('invoke', 0, 'changed'), ('invoke', 0, 'stop')):
+            with self.subTest(action=action, index=index, change=change):
+                backend = WindowsInteractionBackend()
+                selected = FakeInteractionBackend().windows[0]
+                backend.list_windows = Mock(return_value=[selected])
+                backend._revalidate = lambda window, stop: window
+                backend._check_default_desktop = Mock()
+                backend._uia_search = lambda *_: contextlib.nullcontext()
+                backend.read_controls = Mock(side_effect=AssertionError('extra full-tree read'))
+                stopped = False
+                dispatched = Mock(return_value=True)
+                selection = SimpleNamespace(IsSelected=False)
+
+                def select(**kwargs):
+                    dispatched(**kwargs)
+                    selection.IsSelected = change != 'unselected'
+                    return True
+
+                selection.Select = select
+                children = [SimpleNamespace(ControlTypeName='PaneControl', Name='', AutomationId=str(i),
+                                            GetRuntimeId=lambda i=i: [i], GetChildren=list) for i in range(200)]
+                target = children[index]
+                target.ControlTypeName = 'ButtonControl' if action == 'invoke' else 'ListItemControl'
+                target.Name, target.IsEnabled, target.IsOffscreen = 'Play', True, False
+                target.GetInvokePattern = lambda: SimpleNamespace(Invoke=dispatched) if action == 'invoke' else None
+                target.GetSelectionItemPattern = lambda: selection if action == 'select' else None
+                root = SimpleNamespace(ControlTypeName='WindowControl', Name='Fixture', AutomationId='', GetChildren=lambda: children)
+                api = SimpleNamespace(ControlFromHandle=Mock(return_value=root))
+                backend._uia = lambda: api
+                original = backend._find_control
+                lookups = 0
+
+                def find(*args):
+                    nonlocal lookups, stopped
+                    lookups += 1
+                    if lookups == 2 and change == 'payment':
+                        root.Name = 'Purchase'
+                    elif lookups == 2 and change == 'changed':
+                        target.Name = 'Other'
+                    control, meta = original(*args)
+                    if lookups == 2 and change == 'stop':
+                        stopped = True
+                    return control, meta
+
+                backend._find_control = find
+                tools, _ = self.make_tools(backend=backend, monitor=FakeInputMonitor())
+                result, state, _ = tools.invoke('windows_control_action', dict(app_id='notepad', window_id=WINDOW_ID,
+                    action=action, control_id=_control_identity(WINDOW_ID, target, (index,), target.AutomationId, target.ControlTypeName, target.Name)),
+                    should_stop=lambda: stopped)
+                self.assertEqual(api.ControlFromHandle.call_count, 2)
+                self.assertEqual(dispatched.call_count, int(change in ('', 'unselected')))
+                if change in ('payment', 'changed', 'stop', 'unselected'):
+                    self.assertNotEqual(state, '成功', result)
+                else:
+                    self.assertEqual(state, '成功', result)
+                    receipt = json.loads(str(result).splitlines()[-1])
+                    self.assertTrue(receipt['confirmed' if action == 'select' else 'dispatch_confirmed'])
 
     def test_human_input_during_uia_target_check_stops_before_valuepattern(self):
         monitor = FakeInputMonitor()
@@ -1266,8 +1345,9 @@ class ApprovedAppCardTests(unittest.TestCase):
                 self.assertEqual(call(effect='ordinary')[1], '被拒绝')
                 self.assertEqual(denied.call_count, 2)
                 self.assertEqual(backend.apply_visual_input.call_count, 2)
-                meta['name'] = 'Send'
-                self.assertEqual(call(visual_purpose='playback')[1], '被拒绝')
+                for label in ('Send', 'Transfer', 'Place order', 'Share', 'Upload'):
+                    meta['name'] = label
+                    self.assertEqual(call(visual_purpose='playback')[1], '被拒绝')
                 meta.clear()
                 self.assertEqual(call(visual_purpose='playback')[1], '被拒绝')
                 self.assertEqual(backend.apply_visual_input.call_count, 2)
@@ -1277,18 +1357,72 @@ class ApprovedAppCardTests(unittest.TestCase):
                 meta.update(type='TextControl', name='Fixture track')
                 for intent in ('select', 'search', 'navigate'):
                     self.assertEqual(call(visual_purpose=intent)[1], '成功')
+                for kind in ('ButtonControl', 'ListItemControl', 'RadioButtonControl'):
+                    meta.update(type=kind, name='Favorites')
+                    self.assertEqual(call(visual_purpose='navigate')[1], '成功')
                 meta['ancestor_labels'] = ('Send',)
                 self.assertEqual(call(visual_purpose='select')[1], '被拒绝')
-                self.assertEqual(backend.apply_visual_input.call_count, 6)
-                self.assertEqual(denied.call_count, 6)
+                self.assertEqual(backend.apply_visual_input.call_count, 9)
+                self.assertEqual(denied.call_count, 10)
                 self.assertEqual(tools.invoke('windows_control_action', args, denied)[1], '被拒绝')
             tools.cfg = SimpleNamespace(tools={'host_execution': True})
             meta.update(type='ButtonControl', name='Play', automation_id='', ancestor_labels=())
             self.assertEqual(tools.invoke('windows_control_action', args, autonomous=True)[1], '成功')
             meta['name'] = 'Send'
             self.assertEqual(tools.invoke('windows_control_action', args, autonomous=True)[1], '被拒绝')
-            self.assertEqual(backend.apply_visual_input.call_count, 7)
+            self.assertEqual(backend.apply_visual_input.call_count, 10)
             self.assertFalse((Path(directory) / 'approved.json').exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses simulated Win32 calls')
+    def test_visual_pause_rechecks_live_point_without_rescanning_window(self):
+        from veil.tools.host_turn import HostWork, execution_task, host_work_scope
+        geometry = ((0, 0, 100, 100), (0, 0, 100, 100), 96)
+        for change in ('inert', 'send', 'payment', 'unknown', 'geometry', 'owner', 'pid'):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                tools, fake, _, _ = self.make(directory, [])
+                selected = dict(fake.windows[1], foreground=True)
+                backend = WindowsInteractionBackend()
+                backend.list_windows = Mock(return_value=[selected])
+                backend._revalidate = lambda window, stop: selected
+                backend._check_default_desktop = Mock()
+                backend._physical_desktop_coordinates = contextlib.nullcontext
+                backend._visual_geometry = Mock(return_value=geometry)
+                backend._foreground_window = Mock(return_value=selected['handle'])
+                backend.read_controls = Mock(return_value=[])
+                names = {'send': 'Send', 'payment': 'Purchase', 'unknown': ''}
+                count = 0
+                hovered = False
+
+                def inspect(*unused):
+                    nonlocal count
+                    count += 1
+                    return dict(type='ButtonControl', name=names.get(change, 'Pause') if hovered else 'Pause',
+                                runtime_id=(4, count), ancestor_labels=(f'Track timer {count}',))
+
+                def move(*unused):
+                    nonlocal hovered
+                    hovered = True
+                    if change == 'geometry':
+                        backend._visual_geometry.return_value = (geometry[0], geometry[1], 144)
+
+                backend.inspect_visual_point = inspect
+                backend._send_visual_input = Mock()
+                tools.backend = backend
+                frame = backend._visual_frame_id(selected, geometry)
+                args = dict(app_id='fastorange', window_id=self.WID, action='visual_click', frame_id=frame, x=8, y=12)
+                approval = Mock(return_value='n')
+                with patch('veil.windows.windows_input.safe_window_capture', return_value=True), \
+                        patch('win32api.SetCursorPos', side_effect=move), patch('win32api.GetCursorPos', return_value=(8, 12)), \
+                        patch('win32gui.WindowFromPoint', return_value=701), \
+                        patch('win32gui.GetAncestor', side_effect=lambda *_: 999 if hovered and change == 'owner' else selected['handle']), \
+                        patch('win32gui.GetClassName', return_value='Fixture'), \
+                        patch('win32process.GetWindowThreadProcessId', side_effect=lambda *_: (1, 999 if hovered and change == 'pid' else selected['pid'])), \
+                        execution_task('fixture-pause'), host_work_scope(HostWork(tools.character_id, 'pause a song')):
+                    result, state, _ = tools.invoke('windows_control_action', args, approval, owner_task=True)
+                self.assertEqual(state == '成功', change == 'inert', result)
+                self.assertEqual(backend._send_visual_input.call_count, int(change == 'inert'))
+                backend.read_controls.assert_called_once()
+                approval.assert_not_called()
 
     def test_unlisted_open_app_asks_once_then_is_remembered_across_restarts(self):
         with tempfile.TemporaryDirectory() as directory:

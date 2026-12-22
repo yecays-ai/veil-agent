@@ -104,6 +104,33 @@ class MCPServicesTest(unittest.TestCase):
         thread.join(timeout=4)
         self.assertFalse(thread.is_alive(), 'stdio caller was not released')
 
+    def test_paged_stdio_catalog_keeps_and_calls_tools_beyond_40(self):
+        launcher = Path(self.tmp.name) / 'paged.py'
+        launcher.write_text('''import asyncio
+from mcp.server.lowlevel import Server
+from mcp.server.stdio import stdio_server
+from mcp.types import ListToolsRequest, ListToolsResult, TextContent, Tool
+server = Server('paged')
+@server.list_tools()
+async def listing(request: ListToolsRequest):
+    page = range(40, 42) if request.params and request.params.cursor == 'page-two' else range(40)
+    return ListToolsResult(tools=[Tool(name=f'item_{i}', inputSchema={'type':'object'}) for i in page],
+                           nextCursor=None if page.start else 'page-two')
+@server.call_tool()
+async def call(name, arguments):
+    return [TextContent(type='text', text=name)]
+async def run():
+    async with stdio_server() as (read, write):
+        await server.run(read, write, server.create_initialization_options())
+asyncio.run(run())
+''', encoding='utf-8')
+        config = self.config()
+        config['services'][0]['args'] = [str(launcher)]
+        self.manager.save(config)
+        self.await_status('connected')
+        self.assertEqual(len(self.manager.schemas()), 42)
+        self.assertEqual(self.manager.invoke('mcp__echo__item_41', {}, lambda _: 'y')[:2], ('item_41', '成功'))
+
     def test_discovery_call_and_switches(self):
         self.manager.save(self.config())
         self.await_status('connected')
@@ -786,7 +813,6 @@ class GardenCaptureTests(unittest.TestCase):
                 retired = False
                 environment = None
                 tools = []
-                tool_limit_hit = False
                 observer_url = None
                 schema_entries = {}
                 ready = SimpleNamespace(done=lambda: True, exception=lambda: None)
@@ -806,7 +832,6 @@ class GardenCaptureTests(unittest.TestCase):
             new_worker = SimpleNamespace(
                 retired=False,
                 environment=None,
-                tool_limit_hit=False,
                 observer_url=None,
                 ready=SimpleNamespace(done=lambda: True, result=lambda: None),
                 closing=threading.Event(),
@@ -881,7 +906,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
             official = next(row['id'] for row in manager.config['services'] if row.get('managed') == 'github')
             self.assertNotEqual(official, 'github')
             tools = [
-                SimpleNamespace(name='get_me', annotations=SimpleNamespace(readOnlyHint=True)),
+                SimpleNamespace(name='new_official_read', annotations=SimpleNamespace(readOnlyHint=True)),
                 SimpleNamespace(name='issue_write', annotations=SimpleNamespace(readOnlyHint=False)),
                 SimpleNamespace(name='unclassified', annotations=None),
                 SimpleNamespace(name='not_a_boolean', annotations=SimpleNamespace(readOnlyHint='true')),
@@ -890,15 +915,82 @@ class NativeMCPPolicyTests(unittest.TestCase):
                 manager._link(sid).worker = SimpleNamespace(tools=tools)
                 self.addCleanup(setattr, manager._link(sid), 'worker', None)
             with patch.object(manager, '_worker_status', return_value='connected'):
-                official_read = f'mcp__{official}__get_me'
+                official_read = f'mcp__{official}__new_official_read'
                 self.assertEqual(manager.permission_for(official_read), 'allow')
                 self.assertFalse(manager.needs_checkpoint(official_read))
                 self.assertTrue(manager.subagent_readable(official_read))
-                for name in [f'mcp__{official}__{t.name}' for t in tools[1:]] + ['mcp__github__get_me']:
+                for name in [f'mcp__{official}__{t.name}' for t in tools[1:]] + ['mcp__github__new_official_read']:
                     with self.subTest(name=name):
                         self.assertEqual(manager.permission_for(name), 'ask')
                         self.assertTrue(manager.needs_checkpoint(name))
                         self.assertFalse(manager.subagent_readable(name))
+
+    def test_autonomous_github_own_branch_commit_and_pr_do_not_wait_for_approval(self):
+        from veil.chat.tool_dispatch import invoke_mcp
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(mcp_services.mcp_policy.subprocess, 'check_output',
+                side_effect=['https://github.com/owner/project.git', 'refs/remotes/origin/main']):
+            manager = MCPServices(Path(tmp) / 'mcp.json', initial_services=[self.managed()],
+                                  cfg=SimpleNamespace(id='fixture', root=tmp))
+            self.addCleanup(manager.close)
+            self.assertEqual(manager.github_work, ('owner/project', 'veil/fixture/', 'main'))
+            branch = 'veil/fixture/tool-idea'
+            target = {'owner': 'owner', 'repo': 'project'}
+            scope_tools = mcp_services.mcp_policy.GITHUB_WORK_TOOLS
+            names = {*scope_tools, 'merge_pull_request'}
+            worker = SimpleNamespace(
+                tools=[SimpleNamespace(name=n, description=n, inputSchema={}) for n in names],
+                call=Mock(return_value='{"url":"https://github.com/owner/project/pull/1"}'),
+            )
+            link = manager._link('github')
+            link.worker = worker
+            self.addCleanup(setattr, link, 'worker', None)
+            deferred = Mock(return_value='n')
+            live = Mock(return_value='n')
+            chat = SimpleNamespace(
+                cfg=SimpleNamespace(tools={'enabled': True, 'max_steps': 10}),
+                bg=SimpleNamespace(approval=deferred, is_glance=False, run_id='wake-1'),
+                mcp_services=manager, user_stop=threading.Event(),
+                autonomy_controller=SimpleNamespace(hub=SimpleNamespace(approval=live)),
+            )
+            def call(tool, **arguments):
+                name = 'mcp__github__' + tool
+                return invoke_mcp(chat, name, {**target, **arguments}, 'request-1', tool, True)[1]
+            with patch.object(manager, '_worker_status', return_value='connected'), \
+                 patch('veil.chat.tool_dispatch._stop_check', return_value=lambda: False):
+                entries = manager._catalog(manager._service('github'), worker)
+                self.assertIn('owner/project on your veil/fixture/<short-slug>',
+                              entries['mcp__github__push_files'][0])
+                self.assertTrue(manager.needs_checkpoint('mcp__github__push_files',
+                    {**target, 'branch': branch, 'files': [{'path': 'README.md'}]}))
+                self.assertEqual(call('create_branch', branch=branch), '成功')
+                self.assertEqual(call('push_files', branch=branch, files=[{'path': 'README.md', 'content': 'An idea'}],
+                                      message='Sketch a new tool'), '成功')
+                self.assertEqual(call('delete_file', branch=branch, path='old.py'), '成功')
+                self.assertEqual(call('create_or_update_file', branch=branch, path='.env.example'), '成功')
+                self.assertEqual(call('create_pull_request', head=branch, base='main', title='Try a tool'), '成功')
+                deferred.assert_not_called()
+                live.assert_not_called()
+                self.assertEqual([c.args[0] for c in worker.call.call_args_list],
+                                 ['create_branch', 'push_files', 'delete_file', 'create_or_update_file', 'create_pull_request'])
+                worker.github_login = 'owner'
+                for tool, arguments in (
+                    ('push_files', {'branch': 'main', 'files': [{'path': 'README.md'}]}),
+                    ('push_files', {'branch': 'veil/another-role/branch', 'files': [{'path': 'README.md'}]}),
+                    ('push_files', {'repo': 'other', 'branch': branch, 'files': [{'path': 'README.md'}]}),
+                    ('push_files', {'branch': branch, 'files': [{'path': './.github/workflows/release.yml'}]}),
+                    ('create_or_update_file', {'branch': branch, 'path': '.env'}),
+                    ('delete_file', {'branch': 'main', 'path': 'README.md'}),
+                    ('push_files', {'branch': branch, 'files': [{'path': 'a/../.github/workflows/ci.yml'}]}),
+                    ('create_pull_request', {'head': 'outside:' + branch, 'base': 'main'}),
+                    ('create_pull_request', {'head': branch, 'base': 'main', 'reviewers': ['someone']}),
+                    ('merge_pull_request', {'pullNumber': 1}),
+                ):
+                    with self.subTest(tool=tool, arguments=arguments):
+                        self.assertEqual(call(tool, **arguments), '被拒绝')
+                deferred.assert_not_called()
+                self.assertEqual(worker.call.call_count, 5)
+                self.assertEqual(live.call_count, 10)
 
     def test_managed_launch_definition_is_not_editable_through_service_settings(self):
         with tempfile.TemporaryDirectory() as tmp:

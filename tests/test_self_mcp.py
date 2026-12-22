@@ -284,7 +284,7 @@ class LocalMCPTest(unittest.TestCase):
             self.assertEqual(manager.permission_for(name), 'deny')
             self.assertEqual(manager.invoke(name, args, None)[1], '被拒绝')
             self.assertEqual(manager.status_tool('{"retry":"self_demo"}')[1], '被拒绝')
-            self.assertEqual(manager.heal_due(force='self_demo'), [])
+            self.assertEqual(manager.heal_due(start=True), [])
             self.assertNotEqual(manager.view()['services'][0]['status'], 'connected')
 
         check_blocked()

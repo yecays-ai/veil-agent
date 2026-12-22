@@ -62,7 +62,7 @@ GROUP_SUMMARIES = {
     'web': 'signed-in Chrome and public web; if closed, use desktop_control to discover and launch Chrome',
     'web_advanced': 'browser scripts, upload, hover, wait, dialogs, console, debug and close tab',
     'github': 'GitHub read-only: repositories, issues, PRs, commits, and CI',
-    'github_write': 'GitHub actions requiring approval: create or modify issues, PRs, files, branches, and workflows',
+    'github_write': 'GitHub writes: commit and open a PR on your own branch; other changes may require approval',
     'desktop_control': 'window actions and image tools',
     'memory_admin': 'editing or deleting one memory, catalog, history and reflection',
     'garden_forum': 'the Galatea garden forum: threads, replies, notifications',

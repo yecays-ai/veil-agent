@@ -85,32 +85,6 @@ def _windows_input_clock():
             lambda: int(win32api.GetTickCount()) & 0xFFFFFFFF)
 
 
-def pid_alive(pid):
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    if os.name == 'nt':
-        import pywintypes
-        import win32api
-        import win32process
-        try:
-            handle = win32api.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        except pywintypes.error:
-            return False
-        try:
-            return win32process.GetExitCodeProcess(handle) == 259  # STILL_ACTIVE
-        except pywintypes.error:
-            return False
-        finally:
-            win32api.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def _window_identity(hwnd):
     import win32gui
     import win32process

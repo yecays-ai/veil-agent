@@ -283,11 +283,10 @@ tool_groups = [{groups}]
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['mcp_github']}))
         self.assertIn(custom, self.names())
 
-    def test_github_direct_reads_require_reviewed_name_and_official_hint(self):
-        from veil.integrations.mcp_policy import GITHUB_READ_TOOLS, readable, tool_policy
-        self.assertEqual(len(GITHUB_READ_TOOLS), 57)
-        for tool, hint in [('get_me', True), ('get_me', False), ('get_a_new_feature', True), ('issue_write', True)]:
-            expected = tool == 'get_me' and hint
+    def test_managed_github_direct_reads_require_official_boolean_hint(self):
+        from veil.integrations.mcp_policy import readable, tool_policy
+        for tool, hint in [('get_me', True), ('get_me', False), ('get_a_new_feature', True), ('issue_write', None), ('issue_write', 'true')]:
+            expected = hint is True
             self.assertEqual(readable('github', tool, hint), expected)
             self.assertEqual(tool_policy('github', tool, read_hint=hint)[0], 'allow' if expected else 'ask')
 

@@ -1,6 +1,5 @@
 """Native Windows input monitoring, UI Automation execution, and canvas drawing."""
 import contextlib
-import json
 import ntpath
 import os
 from pathlib import Path
@@ -17,7 +16,7 @@ from veil.windows.desktop_access import (
 )
 from veil.windows.windows_discovery import safe_window_capture, sensitive_control_label
 from veil.windows.windows_observer import (
-    MAX_CONTROLS, MAX_TREE_DEPTH, ObservationError, ObservationPaused, ProtectedWindow,
+    MAX_SCAN_CONTROLS, MAX_TREE_DEPTH, ObservationError, ObservationPaused, ProtectedWindow,
     WindowsDesktopBackend, WindowsToolResult, _control_identity, _control_patterns, _text,
 )
 
@@ -130,14 +129,13 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         if input_monitor.changed_since(snapshot):
             raise HumanTookOver('Human input arrived during target verification. No desktop action was sent.')
 
-    def _find_control(self, selected, control_id, stopped):
+    def _find_control(self, current, control_id, stopped):
         self._cancelled(stopped)
-        current = self._revalidate(selected, stopped)
         root = self._uia().ControlFromHandle(current['handle'])
         if not root:
             raise ObservationError('The selected window no longer has a UI Automation root.')
         matches, pending, count = [], [(root, (), None, ())], 0
-        while pending and count < MAX_CONTROLS:
+        while pending and count < MAX_SCAN_CONTROLS:
             self._cancelled(stopped)
             control, path, parent_type, ancestors = pending.pop()
             count += 1
@@ -147,7 +145,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 auto_id = _text(control.AutomationId, 160)
                 if kind in ('EditControl', 'DocumentControl'):
                     self._check_password(control, 'The input field could not be checked safely.')
-                if _control_identity(current['id'], control, path) == control_id:
+                if _control_identity(current['id'], control, path, auto_id, kind, name) == control_id:
                     if kind in ('EditControl', 'DocumentControl') and sensitive_control_label(control, name, auto_id, *ancestors):
                         raise ProtectedWindow('A protected security or credential input was detected.')
                     meta = {
@@ -159,12 +157,6 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                     if kind in ('EditControl', 'DocumentControl'):
                         vp = control.GetValuePattern()
                         meta['read_only'] = bool(vp.IsReadOnly) if vp else bool(getattr(control, 'IsReadOnly', True))
-                    if kind in ('ListItemControl', 'TabItemControl', 'RadioButtonControl'):
-                        meta['selected'] = bool(control.IsSelected)
-                    if 'toggle' in meta['patterns']:
-                        meta['toggle_state'] = int(control.GetTogglePattern().ToggleState)
-                    if 'expand-collapse' in meta['patterns']:
-                        meta['expand_state'] = int(control.GetExpandCollapsePattern().ExpandCollapseState)
                     matches.append((control, meta))
                 if len(path) < MAX_TREE_DEPTH:
                     try:
@@ -172,8 +164,8 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                     except Exception:
                         children = []
                     labels = ancestors + ((name,) if name else ())
-                    start = max(0, len(children) - (MAX_CONTROLS - count - len(pending)))
-                    for idx in range(len(children) - 1, start - 1, -1):
+                    room = MAX_SCAN_CONTROLS - count - len(pending)
+                    for idx in range(min(len(children), room) - 1, -1, -1):
                         pending.append((children[idx], path + (idx,), kind, labels))
             except (ProtectedWindow, ObservationPaused, ObservationError):
                 raise
@@ -206,7 +198,12 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             ok = pat.Invoke(waitTime=0) if action == 'invoke' else pat.Select(waitTime=0)
             if ok is False:
                 raise InteractionUncertain(f"{'InvokePattern' if action == 'invoke' else 'SelectionItemPattern'} did not confirm the action; do not repeat it automatically.")
-            return {'confirmed': None, 'verification': 'read_after_action' if action == 'invoke' else 'selected'}
+            if action == 'invoke':
+                return {'dispatch_confirmed': True, 'outcome_verified': False}
+            try:
+                return {'confirmed': bool(pat.IsSelected), 'verification': 'selected'}
+            except Exception as exc:
+                raise InteractionUncertain('Selection was dispatched but readback failed; do not retry automatically.') from exc
         if action == 'toggle':
             pat = control.GetTogglePattern()
             if not pat:
@@ -264,21 +261,19 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             return {'confirmed': self._control_value(control, kind) == text, 'verification': 'keyboard_readback'}
         raise ObservationError('Unsupported UI Automation action.')
 
-    def apply_control_action(self, selected, control_id, action, text, stopped, input_monitor, snapshot):
+    def apply_control_action(self, selected, control_id, action, text, stopped, input_monitor, snapshot, *, validate_control):
         current = self._revalidate(selected, stopped)
         self._check_default_desktop()
-        before = json.dumps(list(self.read_controls(current, stopped)), ensure_ascii=False, sort_keys=True, separators=(',', ':')) if action == 'invoke' else None
         with self._uia_search(self._uia()):
             control, meta = self._find_control(current, control_id, stopped)
+            self._require_unchanged_input(input_monitor, snapshot)
+            self._cancelled(stopped)
+            validate_control(current, meta, stopped)
             meta['window_handle'] = current['handle']
             result = self._run_pattern(control, current, meta, action, text, stopped, input_monitor, snapshot)
         self._cancelled(stopped)
-        after = self._revalidate(current, stopped)
-        if action == 'invoke':
-            snap = json.dumps(list(self.read_controls(after, stopped)), ensure_ascii=False, sort_keys=True, separators=(',', ':'))
-            result.update(confirmed=before != snap, verification='uia_tree_changed')
-        elif action == 'select':
-            result['confirmed'] = bool(self.inspect_control(after, control_id, stopped).get('selected', False))
+        if action != 'invoke':
+            self._revalidate(current, stopped)
         return result
 
     def _window_api(self):
@@ -399,6 +394,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             if kind in ('EditControl', 'DocumentControl'):
                 self._check_password(element, 'Could not verify visual input target.')
             name, auto_id = _text(element.Name, 240), _text(element.AutomationId, 160)
+            help_text = _text(getattr(element, 'HelpText', ''), 240)
             parent, labels, parent_type = element.GetParentControl(), [], ''
             if parent:
                 parent_type = str(parent.ControlTypeName or '')
@@ -407,9 +403,9 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                     break
                 labels.append(_text(parent.Name, 240))
                 parent = parent.GetParentControl()
-            if kind in ('EditControl', 'DocumentControl') and sensitive_control_label(element, name, auto_id, *labels):
+            if kind in ('EditControl', 'DocumentControl') and sensitive_control_label(element, name, auto_id, help_text, *labels):
                 raise ProtectedWindow('A protected security or credential input was detected.')
-            return {'name': name, 'automation_id': auto_id, 'type': kind, 'parent_type': parent_type,
+            return {'name': name, 'help_text': help_text, 'automation_id': auto_id, 'type': kind, 'parent_type': parent_type,
                     'ancestor_labels': tuple(labels), 'runtime_id': tuple(element.GetRuntimeId() or ())}
 
     def _check_visual_hit(self, selected, geometry, point, stopped):
@@ -426,6 +422,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                     or win32gui.GetClassName(hit) == '#32770'
                     or win32process.GetWindowThreadProcessId(hit)[1] != current['pid']):
                 raise ObservationError('Another window owns the selected point.')
+        return current
 
     @staticmethod
     def _send_visual_input(steps):
@@ -454,7 +451,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         if sent != 2:
             raise ObservationError('Windows did not accept the click input.')
 
-    def apply_visual_input(self, selected, geometry, point, stopped, input_monitor, snapshot, steps, *, expected_control):
+    def apply_visual_input(self, selected, geometry, point, stopped, input_monitor, snapshot, steps, *, validate_control):
         import win32api
         import pywintypes
 
@@ -470,9 +467,9 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             self._check_visual_hit(selected, geometry, point, stopped)
             self._require_unchanged_input(input_monitor, snapshot)
             self._cancelled(stopped)
-            if self.inspect_visual_point(point, stopped) != expected_control:
-                raise ObservationError('The control at the selected point changed; observe the window again.')
-            self._check_visual_hit(selected, geometry, point, stopped)
+            meta = self.inspect_visual_point(point, stopped)
+            current = self._check_visual_hit(selected, geometry, point, stopped)
+            validate_control(current, meta)
             self._require_unchanged_input(input_monitor, snapshot)
             self._cancelled(stopped)
             if win32api.GetCursorPos() != point:

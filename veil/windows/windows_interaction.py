@@ -43,11 +43,11 @@ _WINDOW_ID, _CONTROL_ID = re.compile(r'^w-[0-9a-f]{24}$'), re.compile(r'^c-[0-9a
 _BLOCKED_CONTROL = re.compile(
     r'(?<![a-z0-9])(?:delete|remove|uninstall|install|purchase|buy|pay|checkout|subscribe|administrator|run as admin|elevate|uac|删除|卸载|安装|购买|付款|支付|结账|管理员|权限提升)(?![a-z0-9])',
     re.IGNORECASE)
-_RISKY_CONTROL = re.compile(r'(?<![a-z0-9])(?:save|send|submit|post|publish|overwrite|sign in|log in|保存|另存为|发送|提交|发布|发表|覆盖|登录)(?![a-z0-9])', re.IGNORECASE)
+_RISKY_CONTROL = re.compile(r'(?<![a-z0-9])(?:save|send|submit|post|publish|overwrite|sign in|log in|place order|transfer|share|upload|e-mail|email|保存|另存为|发送|提交|发布|发表|覆盖|登录|下单|转账|分享|上传)(?![a-z0-9])', re.IGNORECASE)
 _RISKY_SCOPE = re.compile(r'(?<![a-z0-9])(?:confirm save as|already exists|overwrite|replace it|确认另存为|已存在|覆盖)(?![a-z0-9])', re.IGNORECASE)
 _RISKY_ACTIONS = frozenset({'invoke', 'toggle', 'select'})
 _ORDINARY_CLICK = re.compile(
-    r'play|pause|previous track|next track|search|back|forward|previous page|next page|'
+    r'(?:play|pause)(?: (?:song|music|track|video|playback))?|previous track|next track|search|back|forward|previous page|next page|'
     r'播放|暂停|上一首|下一首|搜索|返回|后退|前进|上一页|下一页', re.IGNORECASE)
 _APPROVED_APPS_LOCK = threading.RLock()
 
@@ -68,18 +68,18 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
             {'app_id': {'type': 'string', 'description': 'Exact app_id from application discovery or the role allowlist.'}},
             ('app_id',)),
     _schema('windows_manage',
-            'Activate, minimize, or restore an eligible current window. An authorized desktop task can use an open normal app without saving permission for it.',
+            'Activate (also restores a minimized window), minimize, or restore an eligible current window. An authorized desktop task can use an open normal app without saving permission for it.',
             {'app_id': {'type': 'string'}, 'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
              'action': {'type': 'string', 'enum': ['activate', 'minimize', 'restore']}},
             ('app_id', 'window_id', 'action')),
     _schema('windows_control_action',
-            'Use fresh windows_observe IDs: control_id for UIA; frame_id and original image pixels x,y for visual_click/scroll when UIA is unusable and a desktop task is authorized. Unknown/external writes need approval; OS/security, payment, deletion and installation are blocked. Stop or human input wins.',
+            'Use a fresh windows_observe control_id for UIA. If UIA is unusable, activate the window once, observe with visual_fallback=force, then use the returned frame_id and original image pixels x,y. Observe again to verify. Unknown/external writes need approval; OS/security, payment, deletion and installation are blocked. Stop or human input wins.',
             {'app_id': {'type': 'string'}, 'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
              'control_id': {'type': 'string', 'description': 'Exact control_id from a fresh windows_observe result.'},
              'action': {'type': 'string', 'enum': ['invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text', 'visual_click', 'visual_scroll']},
              'text': {'type': 'string', 'description': 'Required for set_text; replaces the entire value.'},
              'frame_id': {'type': 'string', 'description': 'Screenshot frame_id for visual actions only.'},
-             'visual_purpose': {'type': 'string', 'enum': ['playback', 'search', 'navigate', 'select'], 'description': 'Visual click on a visible ordinary local target only.'},
+             'visual_purpose': {'type': 'string', 'enum': ['playback', 'search', 'navigate', 'select'], 'description': 'Provide the purpose for a visible ordinary local click; never use it to bypass approval.'},
              'x': {'type': 'integer'}, 'y': {'type': 'integer'},
              'steps': {'type': 'integer', 'description': 'For visual_scroll only: -3 to 3 wheel steps, positive goes up.'}},
             ('app_id', 'window_id', 'action')),
@@ -691,38 +691,63 @@ class WindowsInteractionTools:
                 or not isinstance(frame_id, str) or not re.fullmatch('[0-9a-f]{24}', frame_id)
                 or any(type(v) is not int or v < 0 for v in (x, y))
                 or type(steps) is not int or (scrolling and (not steps or abs(steps) > 3))):
-            return WindowsToolResult('Use the current app_id, window_id and frame_id with original image pixels x,y.'), '被拒绝'
+            return WindowsToolResult('For visual input use app_id, window_id, action, fresh frame_id and original image pixels x,y. Use steps only for visual_scroll and visual_purpose only for visual_click; do not send control_id or text.'), '被拒绝'
         if not task_access:
             return WindowsToolResult('Visual input requires an active authorized desktop task.'), '被拒绝'
         task_app = not self.get_app(app_id)
 
-        def target(stop):
-            selected, app = self._action_window(app_id, window_id, 'invoke', stop, task_app=task_app)
-            if not task_app and app.get('discovered') and not app.get('can_interact'):
-                raise ObservationError('This discovered application is observation-only.')
-            geometry, point, meta = self.backend.visual_click_target(selected, frame_id, (x, y), stop)
+        def classify(selected, app, meta):
             if is_file_dialog_control(meta, selected) or _BLOCKED_CONTROL.search(selected.get('title') or ''):
+                raise ValueError('A protected or high-risk target cannot receive visual input.')
+            help_text = (meta.get('help_text') or '').strip()
+            if _BLOCKED_CONTROL.search(help_text):
                 raise ValueError('A protected or high-risk target cannot receive visual input.')
             if refusal := self._control_refusal(app, selected, meta, 'invoke'):
                 raise ValueError(refusal[0])
-            return selected, app, geometry, point, meta
+            kind, name = meta.get('type'), (meta.get('name') or '').strip()
+            ordinary = (kind not in ('ComboBoxControl', 'SpinnerControl', 'SliderControl', 'EditControl') if scrolling else
+                        kind in ('TabItemControl', 'TreeItemControl', 'HyperlinkControl')
+                        or bool(_ORDINARY_CLICK.fullmatch(name) or _ORDINARY_CLICK.fullmatch(help_text))
+                        or (purpose and name and (
+                            kind in ('ButtonControl', 'ListItemControl', 'RadioButtonControl', 'DataItemControl', 'CheckBoxControl')
+                            or (kind in ('TextControl', 'DocumentControl') and
+                                (not meta.get('automation_id') or name == app.get('label'))))))
+            risky_context = _RISKY_CONTROL.search(' '.join(meta.get('ancestor_labels', ())))
+            meaningful_help = help_text if _ORDINARY_CLICK.fullmatch(help_text) else ''
+            return (kind, name, meaningful_help), bool(
+                ordinary and not risky_context and not _RISKY_CONTROL.search(help_text) and not _needs_approval('invoke', meta))
+
+        def action_window(stop):
+            if not self.enabled:
+                raise ObservationError('Windows interaction is no longer enabled.')
+            selected, app = self._action_window(app_id, window_id, 'invoke', stop, task_app=task_app)
+            if not task_app and app.get('discovered') and not app.get('can_interact'):
+                raise ObservationError('This discovered application is observation-only.')
+            return selected, app
+
+        def target(stop):
+            selected, app = action_window(stop)
+            geometry, point, meta = self.backend.visual_click_target(selected, frame_id, (x, y), stop)
+            return selected, app, geometry, point, meta, classify(selected, app, meta)
 
         prepared, error = self._run(target, summary, should_stop, timeout=self.timeout_seconds, side_effect=False)
         if error:
             return prepared, error
-        _, app, _, _, meta = prepared
-        kind = meta.get('type')
-        ordinary = (kind not in ('ComboBoxControl', 'SpinnerControl', 'SliderControl', 'EditControl') if scrolling else
-                    kind in ('TabItemControl', 'TreeItemControl', 'HyperlinkControl')
-                    or bool(_ORDINARY_CLICK.fullmatch((meta.get('name') or '').strip()))
-                    or (purpose and kind in ('TextControl', 'DocumentControl') and (meta.get('name') or '').strip()
-                        and (not meta.get('automation_id') or meta['name'] == app.get('label'))
-                        and not _RISKY_CONTROL.search(' '.join(meta.get('ancestor_labels', ())))))
+        selected, app, geometry, point, original, (identity, direct) = prepared
+
+        def validate_control(current, current_app, meta):
+            fresh_identity, fresh_direct = classify(current, current_app, meta)
+            if fresh_identity != identity or (not fresh_direct if direct else (meta, current.get("title")) != (original, selected.get("title"))):
+                raise ObservationError('The target changed. Observe it again; no action was performed.')
+
         grant = None
         scope = {'op': 'windows_visual_input', **args}
         verb = '滚动' if scrolling else '点击'
-        if not ordinary or _needs_approval('invoke', meta):
-            label = (meta.get('name') or '').strip() or f'画面坐标 ({x}, {y})，控件用途不明'
+        if not direct:
+            label = (identity[1] if identity[1] != app['label'] else '') or (original.get('help_text') or '').strip() or '控件用途不明'
+            label += f'，截图坐标 ({x}, {y})'
+            if purpose:
+                label += f'，申报意图：{purpose}'
             grant = approvals.ask_now(
                 approval, kind='action', summary=label, scope=scope, should_stop=should_stop,
                 prompt=f'{app["label"]}：{verb}「{label}」。同意这一次吗？y/N ')
@@ -732,13 +757,16 @@ class WindowsInteractionTools:
 
         def op(stop):
             def dispatch(stopped, snapshot):
-                selected, _, geometry, point, fresh = target(stopped)
-                if fresh != meta:
-                    raise ObservationError('The target changed. Observe it again; no action was performed.')
-                if grant is not None:
+                current_geometry, current_point = geometry, point
+                if grant is None:
+                    current, current_app = action_window(stopped)
+                else:
+                    current, current_app, current_geometry, current_point, fresh, _ = target(stopped)
+                    validate_control(current, current_app, fresh)
                     approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=stopped)
-                self.backend.apply_visual_input(selected, geometry, point, stopped, self.input_monitor, snapshot,
-                                                steps, expected_control=fresh)
+                self.backend.apply_visual_input(
+                    current, current_geometry, current_point, stopped, self.input_monitor, snapshot, steps,
+                    validate_control=lambda latest, meta: validate_control(latest, current_app, meta))
             self._run_action_with_input_guard(dispatch, stop, approved=grant is not None)
             return self._success({'app_id': app_id, 'window_id': window_id, 'action': action,
                                   'dispatch_confirmed': True, 'outcome_verified': False},
@@ -811,21 +839,32 @@ class WindowsInteractionTools:
                                          f'{summary} {{user_name}} 未批准 UIA 动作；未操作。')
 
         def op(stop):
-            cur, current_app, fresh = inspect(stop)
-            if any(fresh.get(k) != meta.get(k) for k in ('type', 'automation_id', 'name', 'parent_type', 'ancestor_labels')):
-                raise ObservationError('The selected control changed after approval. Observe it again; no action was performed.')
-            if refusal := self._control_refusal(current_app, cur, fresh, action):
-                raise ObservationError(refusal[0])
-            if grant is not None:
-                approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=stop)
+            cur, current_app = self._action_window(app_id, window_id, action, stop, task_app=task_app)
+            if not self.enabled or (not task_app and current_app.get('discovered') and not current_app.get('can_interact')):
+                raise ObservationError('This app or UIA action is no longer authorized.')
+
+            def validate_control(current, fresh, stopped):
+                if any(fresh.get(k) != meta.get(k) for k in ('type', 'automation_id', 'name', 'parent_type', 'ancestor_labels')):
+                    raise ObservationError('The selected control changed. Observe it again; no action was performed.')
+                if refusal := self._control_refusal(current_app, current, fresh, action):
+                    raise ObservationError(refusal[0])
+                if grant is not None:
+                    if current.get('title') != selected.get('title'):
+                        raise ObservationError('The window changed after approval; no action was performed.')
+                    approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=stopped)
+
             text_val = args.get('text') if action == 'set_text' else None
             res, _ = self._run_action_with_input_guard(
-                lambda s, sn: self.backend.apply_control_action(cur, args['control_id'], action, text_val, s, self.input_monitor, sn),
+                lambda s, sn: self.backend.apply_control_action(
+                    cur, control_id, action, text_val, s, self.input_monitor, sn, validate_control=validate_control),
                 stop, approved=needs)
+            payload = {'app_id': app['app_id'], 'window_id': window_id, 'control_id': control_id, 'action': action}
+            if action == 'invoke' and res.get('dispatch_confirmed') is True:
+                return self._success({**payload, **res}, '已发出控件动作，请观察相关界面结果，不要直接重复。',
+                                     f'{app["label"]} 已发出 UIA invoke，未核验应用结果。')
             if res.get('confirmed') is not True:
                 raise InteractionUncertain('The action was attempted but its resulting UIA state could not be confirmed; do not repeat it automatically.')
-            payload = {'app_id': app['app_id'], 'window_id': cur['id'], 'control_id': args['control_id'],
-                       'action': action, 'confirmed': True, 'verification': res.get('verification')}
+            payload.update(confirmed=True, verification=res.get('verification'))
             if action == 'set_text':
                 payload.update(text_matches=True, text_characters=len(text_val))
             return self._success(payload, '控件动作已执行并重新读取 UIA 状态确认。', f'{app["label"]} UIA {action} 已核验；未记录控件文字。')

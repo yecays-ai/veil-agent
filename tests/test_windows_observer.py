@@ -26,7 +26,7 @@ from veil.windows.windows_observer import (
     capture_looks_blank,
     WindowsDesktopBackend,
     WindowsObservationTools,
-    observation_image_message,
+    observation_image_message, WindowsToolResult,
 )
 
 
@@ -149,6 +149,17 @@ class WindowsObserverTests(unittest.TestCase):
         self.assertIn('UI Automation content was sufficient', result)
         self.assertIsNone(observation_image_message(result))
         self.assertEqual(backend.capture_calls, 0)
+
+    def test_background_observation_identifies_app_but_never_invents_a_clickable_frame(self):
+        image = WindowsToolResult(PNG_DATA_URI)
+        image.screenshot_frame = {'width': 80, 'height': 60}
+        tools = self.make_tools(FakeBackend(windows=[window('1')], image=image))
+        tools.application_id_for = lambda selected: 'editor'
+        result, state, _ = tools.invoke('windows_observe', {'window_id': 'w-' + '1' * 24, 'visual_fallback': 'force'})
+        data = payload(result)
+        self.assertEqual((state, data['app_id']), ('成功', 'editor'))
+        self.assertNotIn('frame_id', data['screenshot_frame'])
+        self.assertIn('activate', data['visual_fallback'])
 
     def test_pause_after_uia_prevents_starting_screenshot(self):
         backend = FakeBackend(controls=[control()])

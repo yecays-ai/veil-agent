@@ -1,6 +1,7 @@
 """One approval policy for managed GitHub and Chrome Bridge MCP tools."""
 import json
 import re
+import subprocess
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE
@@ -15,19 +16,8 @@ _CONFIRM_LABEL = re.compile(
     r'^(?:(?:confirm|ok|apply|continue|done|next)\b|\u786e\u5b9a|\u786e\u8ba4|\u5e94\u7528|\u7ee7\u7eed|\u5b8c\u6210)',
     re.IGNORECASE,
 )
-# Reviewed native reads in github-mcp-server v1.14.0. New or unannotated tools ask.
-GITHUB_READ_TOOLS = frozenset('''
-actions_get actions_list custom_properties_read get_code_quality_finding get_code_scanning_alert get_commit
-get_dependabot_alert get_discussion get_discussion_comments get_file_contents get_gist get_global_security_advisory
-get_job_logs get_label get_latest_release get_me get_notification_details get_release_by_tag get_repository_tree
-get_secret_scanning_alert get_tag get_team_members get_teams issue_read list_branches list_code_scanning_alerts
-list_commits list_dependabot_alerts list_discussion_categories list_discussions list_gists list_global_security_advisories
-list_issue_fields list_issue_types list_issues list_label list_notifications list_org_repository_security_advisories
-list_pull_requests list_releases list_repository_collaborators list_repository_security_advisories
-list_secret_scanning_alerts list_starred_repositories list_tags projects_get projects_list pull_request_read
-repository_ruleset_read search_code search_commits search_issues search_orgs search_pull_requests search_repositories
-search_users ui_get
-'''.split())
+GITHUB_WORK_TOOLS = frozenset(('create_branch', 'push_files', 'create_or_update_file', 'delete_file', 'create_pull_request'))
+_PRIVATE_REPO_PATH = re.compile(r'(?:^|/)(?:\.env(?!\.example$)[^/]*|\.git(?:/|$))|^(?:data|persona|\.github/workflows)/', re.I)
 BROWSER_READ_TOOLS = frozenset(('browser_tabs', 'browser_snapshot', 'browser_text',
                                'browser_screenshot', 'browser_console'))
 BROWSER_DIRECT_TOOLS = BROWSER_READ_TOOLS | {'browser_attach', 'browser_detach', 'browser_hover', 'browser_scroll'}
@@ -38,11 +28,13 @@ _ELEMENT_JS = r"""
         Number.isFinite(target.x) && Number.isFinite(target.y) ? document.elementFromPoint(target.x, target.y) :
         document.activeElement;
     if (!el?.isConnected) return {url: location.href, title: document.title, document: performance.timeOrigin, epoch: window.__cbref?.epoch || null};
-    const tag = el.localName;
-    const role = el.getAttribute("role");
     const link = el.closest("a");
-    const control = el.closest('button,input,select,[role=button],[role=radio],[role=option]') || el;
-    const label = (control.getAttribute("aria-label") || control.innerText || control.title || "").trim().slice(0, 100);
+    const control = el.closest('button,input,select,a,[role=button],[role=link],[role=tab],[role=treeitem],[role=radio],[role=option],[aria-label][tabindex]') || el;
+    const tag = control.localName, role = control.getAttribute("role");
+    const labels = [control.getAttribute("aria-label"), control.innerText, control.title,
+        control.matches('input[type=button],input[type=submit]') ? control.value : null]
+        .filter(Boolean).map(s => s.trim()).filter(Boolean);
+    const label = (labels[0] || "").slice(0, 100);
     const form = control.form || control.closest("form");
     const fieldKeys = e => [e.name, e.id, e.getAttribute('aria-label'), e.placeholder, ...Array.from(e.labels || [], l => l.innerText)].filter(Boolean);
     const protectedField = (e, keys) => e.type === 'password' || /passw|secret|token|cookie|auth|api.?key|credential|user.?name|verification|one.time|card|cc-|otp|\bpin\b|密码|密钥|验证码|卡号/i.test([...keys, e.autocomplete].join(' '));
@@ -53,11 +45,18 @@ _ELEMENT_JS = r"""
     const search = (field && (!form || form.method === 'get') && (control.type === 'search' || role === 'searchbox' || searchForm ||
         (!form && searchName.test([control.id, control.name, control.getAttribute('aria-label'), control.placeholder].join(' '))))) ||
         ((searchForm || el.closest('[role=search]')) && /^(search|\u641c\u7d22|\u67e5\u627e)$/i.test(label));
-    const cart = /^(add to (cart|basket|bag)|\u52a0\u5165\u8d2d\u7269\u8f66|\u52a0\u8d2d\u7269\u8f66|\u52a0\u8d2d|\u52a0\u5165\u8d2d\u7269\u888b)$/i.test(label);
+    const actionLabels = labels.map(s => s.replace(/(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g, '').replace(/\s+/g, ' '));
+    const navigation = actionLabels.some(s => /^(?:play|pause|next|previous|back|forward|open menu|close menu|播放|暂停|上一页|下一页|返回|前进|展开菜单|关闭菜单)$/i.test(s));
+    const cart = actionLabels.some(s => /^(add to (cart|basket|bag)|(?:\u52a0\u5165|\u52a0\u5165\u5230|\u6dfb\u52a0\u81f3|\u653e\u5165|\u52a0)(?:\u8d2d\u7269\u8f66|\u8d2d\u7269\u888b)|\u52a0\u8d2d)$/i.test(s));
     const optionLabel = /^(size|colour|color|quantity|variant|style|\u989c\u8272(?:\u5206\u7c7b)?|\u5c3a\u7801|\u5c3a\u5bf8|\u89c4\u683c|\u6b3e\u5f0f|\u6570\u91cf)[:\uff1a]?$/i;
     let variant = false;
-    const commit = /buy now|checkout|\bpurchase\b|place order|pay|submit|publish|send|sign out|log out|delete|unsubscribe|\u8d2d\u4e70|\u4e0b\u5355|\u4ed8\u6b3e|\u652f\u4ed8|\u63d0\u4ea4|\u53d1\u5e03|\u53d1\u9001/i.test(label);
+    const commit = actionLabels.some(s => /buy now|check ?out|\bpurchase\b|place order|pay|submit|publish|send|sign out|log out|delete|unsubscribe|\u8d2d\u4e70|\u4e0b\u5355|\u4ed8\u6b3e|\u652f\u4ed8|\u7ed3\u8d26|\u63d0\u4ea4|\u53d1\u5e03|\u53d1\u9001/i.test(s));
     const submission = {};
+    const nativeSubmit = !!(form && ['submit', 'image'].includes(control.type));
+    if (cart && (nativeSubmit || link?.href)) {
+        const destination = new URL(nativeSubmit ? (control.hasAttribute('formaction') ? control.formAction : form.action) : link.href);
+        if (destination.origin === location.origin) submission.cartTarget = destination.href;
+    }
     if (target.activate && !search && !cart && control.matches('button,input[type=submit],input[type=image],[role=button]')) {
         const composer = form || control.closest('dialog,[role=dialog],[role=form]');
         const payment = /buy now|checkout|\bpurchase\b|place order|pay|购买|付款|支付|结账|下单/i.test(label);
@@ -90,9 +89,9 @@ _ELEMENT_JS = r"""
     }
     return {url: location.href, title: document.title, document: performance.timeOrigin, epoch: window.__cbref?.epoch || null, tag, role,
         label: target.ref || Number.isFinite(target.x) ? label : null,
-        href: link?.getAttribute("href"), onclick: el.hasAttribute("onclick") || link?.hasAttribute("onclick"),
-        summary: !!el.closest("summary"), expanded: el.hasAttribute("aria-expanded"),
-        submit: !!(form && ['submit', 'image'].includes(control.type)),
+        href: link?.getAttribute("href"), navigation,
+        summary: !!el.closest("summary"), expanded: control.hasAttribute("aria-expanded"),
+        submit: nativeSubmit,
         field, sensitive, search: !!search, cart, variant, commit: commit || !!submission.draft, ...submission};
 }
 """
@@ -128,7 +127,7 @@ def _web_url(url, *, relative=False):
         actions = [value for key, value in parse_qsl(link.query) if key.lower() in ('action', 'op', 'do', 'cmd')]
         target = '/'.join([unquote(link.path), *actions])
         return (link.scheme.lower() in (('http', 'https', '') if relative else ('http', 'https'))
-                and not re.search(r'(?:^|[/_-])(?:log[-_]?out|sign[-_]?out|delete|unsubscribe|revoke|checkout|pay|payment|publish)(?:$|[/_.-])', target, re.I))
+                and not re.search(r'(?:^|[/_-])(?:log[-_]?out|sign[-_]?out|delete|unsubscribe|revoke|checkout|pay|payment|purchase|place[-_]?order|publish)(?:$|[/_.-])', target, re.I))
     except ValueError:
         return False
 
@@ -140,19 +139,27 @@ def action_decision(tool, args, info):
             return 'ask'
         if info.get('commit'):
             return 'ask'
-        if info.get('cart') or info.get('search'):
+        if info.get('cart'):
+            href = str(info.get('href') or '').strip().lower()
+            if not info.get('submit') and href in ('', '#', 'javascript:void(0)', 'javascript:void(0);', 'javascript:;'):
+                return 'allow'
+            destination = str(info.get('cartTarget') or '')
+            if not _web_url(destination):
+                return 'ask'
+            path = unquote(urlsplit(destination).path).rstrip('/')
+            return 'allow' if re.search(r'/(?:cart|basket|bag)/(?:add|add-item|items)$|/add-to-(?:cart|basket|bag)$', path, re.I) else 'ask'
+        if info.get('search'):
             return 'allow'
         if info.get('submit'):
             return 'ask'
         if info.get('variant') and not info.get('href'):
             return 'ask' if _CONFIRM_LABEL.match(str(info.get('label') or '').strip()) else 'allow'
-        if info.get('onclick'):
-            return 'ask'
         href = str(info.get('href') or '').strip()
         if href and href != '#':
             safe = _web_url(href, relative=True)
         else:
-            safe = info.get('summary') or info.get('expanded') or info.get('role') in ('tab', 'treeitem')
+            safe = (info.get('navigation') or info.get('summary') or info.get('expanded')
+                    or info.get('role') in ('tab', 'treeitem'))
     elif tool == 'browser_type':
         safe = info.get('field') and (info.get('search') or info.get('variant') and not args.get('submit'))
     elif tool == 'browser_select_option':
@@ -167,10 +174,57 @@ def action_decision(tool, args, info):
     return 'allow' if safe else 'ask'
 
 
-def tool_policy(sid, tool, args=None, *, worker=None, read_hint=False):
+def github_work_scope(cfg):
+    role, root = getattr(cfg, 'id', ''), getattr(cfg, 'root', None)
+    if not root or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', role or ''):
+        return None
+
+    def git(*args):
+        return subprocess.check_output(
+            ['git', *args], cwd=root, text=True, encoding='utf-8', errors='replace',
+            stderr=subprocess.DEVNULL, timeout=2, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        ).strip()
+
+    try:
+        origin = git('config', '--local', '--get', 'remote.origin.url')
+        remote = re.fullmatch(
+            r'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?',
+            origin, re.ASCII | re.I,
+        )
+        if remote:
+            default = git('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD').removeprefix('refs/remotes/origin/')
+            return remote[1].casefold(), f'veil/{role}/', default
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def github_work_allowed(tool, args, scope):
+    if scope is None or not isinstance(args, dict) or tool not in GITHUB_WORK_TOOLS:
+        return False
+    repository, prefix, default = scope
+    if f'{args.get("owner")}/{args.get("repo")}'.casefold() != repository:
+        return False
+    branch = args.get('head' if tool == 'create_pull_request' else 'branch')
+    if (not isinstance(branch, str) or branch == default or not branch.startswith(prefix)
+            or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', branch[len(prefix):])):
+        return False
+    if tool == 'create_pull_request':
+        return args.get('base') == default and not args.get('reviewers') and 'head_repo' not in args
+    if tool == 'create_branch':
+        return args.get('from_branch', default) in ('', default)
+    files = args.get('files') if tool == 'push_files' else [args]
+    return bool(isinstance(files, list) and files and not args.get('allow_symlink_write') and all(
+        isinstance(row, dict) and isinstance(path := row.get('path'), str) and path
+        and not set(path.split('/')) & {'', '.', '..'}
+        and '\\' not in path and not _PRIVATE_REPO_PATH.search(path) for row in files
+    ))
+
+
+def tool_policy(sid, tool, args=None, *, worker=None, read_hint=False, github_work=None):
     """Return (decision, page_info) for managed services, or None for others."""
     if sid == GITHUB_SERVICE:
-        return ('allow' if readable(sid, tool, read_hint) else 'ask'), {}
+        return ('allow' if readable(sid, tool, read_hint) or github_work_allowed(tool, args, github_work) else 'ask'), {}
     if sid != CHROME_BRIDGE_SERVICE:
         return None
     if tool in BROWSER_DIRECT_TOOLS:
@@ -212,7 +266,7 @@ def tool_policy(sid, tool, args=None, *, worker=None, read_hint=False):
 
 
 def readable(sid, tool, read_hint=False):
-    return (read_hint and tool in GITHUB_READ_TOOLS if sid == GITHUB_SERVICE
+    return (read_hint is True if sid == GITHUB_SERVICE
             else sid == CHROME_BRIDGE_SERVICE and tool in BROWSER_READ_TOOLS)
 
 
