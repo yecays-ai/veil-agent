@@ -6,6 +6,15 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE
 
 GITHUB_SERVICE = 'github'
+CHROME_NOT_CONNECTED = (
+    'Chrome Bridge 未连接。若已配对且 Chrome 已关闭，打开 desktop_control，'
+    '用应用发现找到 Chrome，将返回的 app_id 交给 windows_launch，'
+    '然后重试 browser_new_tab；首次需加载并配对扩展。'
+)
+_CONFIRM_LABEL = re.compile(
+    r'^(?:confirm|ok|apply|continue|done|next|\u786e\u5b9a|\u786e\u8ba4|\u5e94\u7528|\u7ee7\u7eed|\u5b8c\u6210)$',
+    re.IGNORECASE,
+)
 # Reviewed native reads in github-mcp-server v1.14.0. New or unannotated tools ask.
 GITHUB_READ_TOOLS = frozenset('''
 actions_get actions_list custom_properties_read get_code_quality_finding get_code_scanning_alert get_commit
@@ -108,7 +117,7 @@ def action_decision(tool, args, info):
         if info.get('submit'):
             return 'ask'
         if info.get('variant') and not info.get('href'):
-            return 'allow'
+            return 'ask' if _CONFIRM_LABEL.fullmatch(str(info.get('label') or '').strip()) else 'allow'
         if info.get('onclick'):
             return 'ask'
         href = str(info.get('href') or '').strip()
@@ -228,3 +237,17 @@ def approval_prompt(sid, tool, args, info, *, who, login=''):
                  f'站点/页面：{url}' + (f'（{title}）' if title else ''),
                  f'动作：{browser_action_text(tool, args, info)}']
     return '\n'.join([*lines, '只批准这一次实际操作；取消或 Stop 不会发出。同意吗？y/N '])
+
+
+def chrome_error_detail(exc, detail, *, uncertain):
+    """Return (detail, safe_detail) for Chrome Bridge failures without leaking page text."""
+    if uncertain:
+        if '已停止' in detail:
+            return detail, '浏览器操作已停止，执行结果待确认。'
+        if '超时' in detail:
+            return detail, '浏览器响应超时，执行结果待确认。请检查 Chrome 是否打开、Chrome Bridge 扩展是否显示已连接。'
+        return detail, '浏览器未返回可靠回执，执行结果未知。请检查实际页面结果，不要重复执行。'
+    if detail.startswith('MCP 工具返回错误：Error: Chrome extension is not connected.'):
+        # The pinned bridge reports a disconnected extension as a tool-side error.
+        return CHROME_NOT_CONNECTED, CHROME_NOT_CONNECTED
+    return detail, f'浏览器调用失败（{type(exc).__name__}）。'

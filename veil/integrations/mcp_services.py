@@ -1028,13 +1028,26 @@ class MCPServices:
                 })
             return {'enabled': self.config['enabled'], 'services': rows, 'revision': self.revision, 'error': self.config_error}
 
+    @staticmethod
+    def _garden_capture_args(args):
+        forward, floor = args, None
+        if 'capture' in args and type(args['capture']) is not bool:
+            return None, False, None, 'capture 必须是布尔值。'
+        if 'capture_floor' in args:
+            if type(args['capture_floor']) is not int or args['capture_floor'] < 1:
+                return None, False, None, 'capture_floor 必须是大于等于 1 的整数。'
+            if args.get('capture') is False:
+                return None, False, None, '指定 capture_floor 时不能同时将 capture 设为 false。'
+            floor = args['capture_floor']
+        capture = bool(args.get('capture')) or floor is not None
+        if 'capture' in args or 'capture_floor' in args:
+            forward = {k: v for k, v in args.items() if k not in {'capture', 'capture_floor'}}
+        return forward, capture, floor, None
+
     def invoke(self, name, args, approval, should_stop=None, *, host_task=True):
         if not (match := _MCP_NAME_RE.fullmatch(name)):
             return 'MCP 工具名称无效。', '被拒绝', name
         sid, tool_name = match.groups()
-        chrome_not_connected = ('Chrome Bridge 未连接。若已配对且 Chrome 已关闭，打开 desktop_control，'
-                                '用应用发现找到 Chrome，将返回的 app_id 交给 windows_launch，'
-                                '然后重试 browser_new_tab；首次需加载并配对扩展。')
 
         def failure(text, state='被拒绝', *, detail=None):
             if provider == CHROME_BRIDGE_SERVICE:
@@ -1055,9 +1068,9 @@ class MCPServices:
             else:
                 adapter = None
                 if self._worker_status(svc, link) != 'connected':
-                    reason = link.error
                     if provider == CHROME_BRIDGE_SERVICE:
-                        return failure(chrome_not_connected)
+                        return failure(mcp_policy.CHROME_NOT_CONNECTED)
+                    reason = link.error
                     return failure(f'MCP 工具不可用：服务 {sid} 当前没有连上' + (f'（{reason}）' if reason else '')
                                    + '。程序会自动重试；可调用 mcp_status 查看或立即重连。')
                 worker = link.worker
@@ -1065,11 +1078,6 @@ class MCPServices:
                     return failure('MCP 工具不可用。')
         if should_stop and should_stop():
             return failure('MCP 调用未发出。')
-        if not adapter:
-            read_hint = self._read_hint(svc, tool_name)
-            policy = mcp_policy.tool_policy(provider, tool_name, args if isinstance(args, dict) else {}, worker=worker, read_hint=read_hint)
-            permission, policy_info = (svc['permission'], {}) if policy is None else policy
-            policy_ask = permission == 'ask'
         if adapter:
             result = adapter.invoke(tool_name, args, approval, should_stop=should_stop)
             with self.lock:
@@ -1079,19 +1087,23 @@ class MCPServices:
                     elif result[1] == '成功':
                         link.report()
             return result
+        read_hint = self._read_hint(svc, tool_name)
+        call_args = args if isinstance(args, dict) else {}
+        policy = mcp_policy.tool_policy(provider, tool_name, call_args, worker=worker, read_hint=read_hint)
+        permission, policy_info = (svc['permission'], {}) if policy is None else policy
+        policy_ask = permission == 'ask'
+        page_bound = provider == CHROME_BRIDGE_SERVICE and tool_name != 'browser_new_tab'
         if policy_ask:
             from veil.tools import approvals
-            page_bound = provider == CHROME_BRIDGE_SERVICE and tool_name != 'browser_new_tab'
             if page_bound and not (policy_info.get('document') or policy_info.get('tab')):
                 return failure('无法识别实际浏览器页面；请重新观察，没有执行操作。')
-            scope = {'op': 'mcp_call', 'service': sid, 'tool': tool_name, 'args': args if isinstance(args, dict) else {}}
+            scope = {'op': 'mcp_call', 'service': sid, 'tool': tool_name, 'args': call_args}
             if provider == CHROME_BRIDGE_SERVICE:
                 scope['target'] = policy_info
-            prompt = (self._approval_prompt(provider, tool_name, args if isinstance(args, dict) else {}, policy_info, worker)
+            prompt = (self._approval_prompt(provider, tool_name, call_args, policy_info, worker)
                       if provider in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE) else
                       identity_text(f'{{character_name}} 想调用 MCP 服务 {sid} 的 {tool_name}。同意吗？y/N ', self.cfg))
-            grant = approvals.ask_now(approval, kind='action', summary=name, scope=scope, should_stop=should_stop,
-                                      prompt=prompt)
+            grant = approvals.ask_now(approval, kind='action', summary=name, scope=scope, should_stop=should_stop, prompt=prompt)
             if grant.status != approvals.STATUS_APPROVED:
                 stopped = callable(should_stop) and should_stop()
                 return failure(identity_text('{user_name} 没有批准这次 MCP 调用。', self.cfg),
@@ -1105,8 +1117,7 @@ class MCPServices:
             if page_bound:
                 if should_stop and should_stop():
                     return failure('MCP 调用未发出。')
-                fresh = mcp_policy.tool_policy(provider, tool_name, scope['args'], worker=worker)[1]
-                if fresh != policy_info:
+                if mcp_policy.tool_policy(provider, tool_name, scope['args'], worker=worker)[1] != policy_info:
                     return failure('浏览器页面或目标已改变，请重新观察；没有执行操作。')
             from veil.tools import approvals
             try:
@@ -1117,17 +1128,9 @@ class MCPServices:
                                detail='已停止，未发出浏览器调用。' if stopped else '浏览器操作未获一次性批准，未发出。')
         forward, capture, floor = args, False, None
         if sid == 'galatea_garden' and tool_name == 'get_thread' and isinstance(args, dict):
-            if 'capture' in args and type(args['capture']) is not bool:
-                return 'capture 必须是布尔值。', '被拒绝', name
-            if 'capture_floor' in args:
-                if type(args['capture_floor']) is not int or args['capture_floor'] < 1:
-                    return 'capture_floor 必须是大于等于 1 的整数。', '被拒绝', name
-                if args.get('capture') is False:
-                    return '指定 capture_floor 时不能同时将 capture 设为 false。', '被拒绝', name
-                floor = args['capture_floor']
-            capture = bool(args.get('capture')) or floor is not None
-            if 'capture' in args or 'capture_floor' in args:
-                forward = {k: v for k, v in args.items() if k not in {'capture', 'capture_floor'}}
+            forward, capture, floor, err = self._garden_capture_args(args)
+            if err:
+                return err, '被拒绝', name
         try:
             result = worker.call(tool_name, forward, should_stop=should_stop)
             return self._attach_garden_capture(result, name, floor) if capture else (result, '成功', name)
@@ -1137,22 +1140,16 @@ class MCPServices:
         except Exception as exc:
             detail = str(exc)[:300]
             is_local = local_script(svc) is not None
-            uncertain = isinstance(exc, MCPCallUncertain) or (provider in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE)
+            uncertain = isinstance(exc, MCPCallUncertain) or (
+                provider in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE)
+                and not detail.startswith('MCP 工具返回错误：')
                 and not mcp_policy.readable(provider, tool_name, read_hint=read_hint))
             if is_local and not uncertain:
                 tail = worker.stderr_tail.text(close=False) if worker.stderr_tail else ''
                 detail = local_failure(sid, f'{exc}\n{tail}')
             safe_detail = None
             if provider == CHROME_BRIDGE_SERVICE:
-                if uncertain:
-                    safe_detail = ('浏览器操作已停止，执行结果待确认。' if '已停止' in detail else
-                                   '浏览器未返回可靠回执，执行结果未知。请检查实际页面结果，不要重复执行。' if '超时' not in detail else
-                                   '浏览器响应超时，执行结果待确认。请检查 Chrome 是否打开、Chrome Bridge 扩展是否显示已连接。')
-                elif detail.startswith('MCP 工具返回错误：Error: Chrome extension is not connected.'):
-                    # The pinned bridge reports a disconnected extension as a tool-side error.
-                    detail = safe_detail = chrome_not_connected
-                else:
-                    safe_detail = f'浏览器调用失败（{type(exc).__name__}）。'
+                detail, safe_detail = mcp_policy.chrome_error_detail(exc, detail, uncertain=uncertain)
             with self.lock:
                 if self.links.get(sid) is link and link.worker is worker and not worker.retired:
                     link.report(safe_detail or detail)

@@ -9,7 +9,7 @@
 
 ```text
 veil-agent/
-├─ .agents/  .github/  characters/  desktop/  docker/  docs/
+├─ .agents/  .github/  characters/  desktop/  docs/
 ├─ experiments/  persona/  prompts/  recall-lab/  scripts/  tests/  tools/
 ├─ agent_types.py  autonomy.py  brain_*.py  memory_*.py  ... (104 个 .py)
 ├─ setup.bat  setup-desktop.bat  start*.bat  start-desktop.vbs
@@ -50,7 +50,6 @@ veil-agent/
 ├─ research/                  研究与实验代码（不参与运行）
 │  ├─ experiments/            历史对比实验脚本
 │  └─ recall-lab/             召回离线实验框架
-├─ docker/                    工作台容器镜像定义
 ├─ docs/                      项目文档、工单、报告、资产（docs/assets/）
 ├─ characters/  persona/      角色配置与本机人设（位置不变）
 ├─ .agents/  .github/         项目 Skill 与 CI 工作流

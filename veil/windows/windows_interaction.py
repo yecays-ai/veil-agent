@@ -73,13 +73,12 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
              'action': {'type': 'string', 'enum': ['activate', 'minimize', 'restore']}},
             ('app_id', 'window_id', 'action')),
     _schema('windows_control_action',
-            'Use fresh windows_observe IDs: control_id for UIA; frame_id and original image pixels x,y for visual_click/scroll when UIA is unusable and a desktop task is authorized. Identify ordinary local clicks via visual_purpose. Unknown/external writes need approval; OS/security, payment, deletion and installation are blocked. Stop or human input wins.',
+            'Use fresh windows_observe IDs: control_id for UIA; frame_id and original image pixels x,y for visual_click/scroll when UIA is unusable and a desktop task is authorized. Unknown/external writes need approval; OS/security, payment, deletion and installation are blocked. Stop or human input wins.',
             {'app_id': {'type': 'string'}, 'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
              'control_id': {'type': 'string', 'description': 'Exact control_id from a fresh windows_observe result.'},
              'action': {'type': 'string', 'enum': ['invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text', 'visual_click', 'visual_scroll']},
              'text': {'type': 'string', 'description': 'Required for set_text; replaces the entire value.'},
              'frame_id': {'type': 'string', 'description': 'Screenshot frame_id for visual actions only.'},
-             'visual_purpose': {'type': 'string', 'enum': ['playback', 'search', 'navigate', 'select'], 'description': 'Visual click only: visible ordinary local action; omit if unknown or external.'},
              'x': {'type': 'integer'}, 'y': {'type': 'integer'},
              'steps': {'type': 'integer', 'description': 'For visual_scroll only: -3 to 3 wheel steps, positive goes up.'}},
             ('app_id', 'window_id', 'action')),
@@ -684,9 +683,7 @@ class WindowsInteractionTools:
         scrolling = action == 'visual_scroll'
         steps = args.get('steps') if scrolling else 0
         required = {'app_id', 'window_id', 'action', 'frame_id', 'x', 'y'} | ({'steps'} if scrolling else set())
-        purpose = args.get('visual_purpose')
-        if (not required <= args.keys() <= required | ({'visual_purpose'} if not scrolling else set())
-                or ('visual_purpose' in args and purpose not in ('playback', 'search', 'navigate', 'select'))
+        if (args.keys() != required
                 or not isinstance(app_id, str) or not self._valid_window_id(window_id)
                 or not isinstance(frame_id, str) or not re.fullmatch('[0-9a-f]{24}', frame_id)
                 or any(type(v) is not int or v < 0 for v in (x, y))
@@ -714,9 +711,7 @@ class WindowsInteractionTools:
         kind = meta.get('type')
         ordinary = (kind not in ('ComboBoxControl', 'SpinnerControl', 'SliderControl', 'EditControl') if scrolling else
                     kind in ('TabItemControl', 'TreeItemControl', 'HyperlinkControl')
-                    or bool(_ORDINARY_CLICK.fullmatch((meta.get('name') or '').strip()))
-                    or bool(purpose and kind in ('WindowControl', 'PaneControl', 'CustomControl', 'TextControl', 'DocumentControl')
-                            and (not meta.get('automation_id') or meta.get('name') == app.get('label'))))
+                    or bool(_ORDINARY_CLICK.fullmatch((meta.get('name') or '').strip())))
         grant = None
         scope = {'op': 'windows_visual_input', **args}
         verb = '滚动' if scrolling else '点击'

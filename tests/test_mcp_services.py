@@ -1119,6 +1119,8 @@ class NativeMCPPolicyTests(unittest.TestCase):
              {'tag': 'textarea'}, 'ask'),
             ('browser_click', {'ref': 'k-e2'}, {'tag': 'button', 'search': True, 'submit': True}, 'allow'),
             ('browser_click', {'x': 20, 'y': 40}, {'tag': 'div', 'variant': True, 'onclick': True}, 'allow'),
+            ('browser_click', {'ref': 'k-e10'}, {'tag': 'button', 'label': '确定', 'variant': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e11'}, {'tag': 'button', 'label': 'Confirm', 'variant': True}, 'ask'),
             ('browser_click', {'ref': 'k-e3'}, {'tag': 'button', 'cart': True, 'onclick': True}, 'allow'),
             ('browser_select_option', {'ref': 'k-e4', 'values': ['blue']},
              {'tag': 'select', 'variant': True}, 'allow'),
@@ -1174,11 +1176,14 @@ class NativeMCPPolicyTests(unittest.TestCase):
             self.addCleanup(setattr, manager._link('chrome_bridge'), 'worker', None)
             info = {'url': 'https://example.test/post', 'document': 12, 'epoch': 'e', 'tag': 'button', 'label': 'publish', 'commit': True}
             with patch.object(manager, '_worker_status', return_value='connected'), patch.object(manager, '_catalog', return_value={name}):
-                for changed, error, state in ((True, False, '被拒绝'), (False, False, '成功'), (False, True, '结果未知')):
+                for changed, error, state in ((True, False, '被拒绝'), (False, False, '成功'), (False, True, '结果未知'),
+                                              (False, 'explicit', '出错')):
                     worker.call.reset_mock()
                     worker.call.side_effect = [json.dumps(info), json.dumps({**info, 'document': 13} if changed else info)]
                     if not changed:
-                        worker.call.side_effect = [json.dumps(info), json.dumps(info), RuntimeError('receipt lost') if error else 'sent']
+                        err = (RuntimeError('MCP 工具返回错误：Validation failed') if error == 'explicit'
+                               else RuntimeError('receipt lost'))
+                        worker.call.side_effect = [json.dumps(info), json.dumps(info), err if error else 'sent']
                     result = manager.invoke(name, {'ref': 'e-e1'}, lambda _: 'y')
                     self.assertEqual(result[1], state)
                     self.assertEqual(sum(c.args[0] == 'browser_click' for c in worker.call.call_args_list), 0 if changed else 1)
