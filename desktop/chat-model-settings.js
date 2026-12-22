@@ -135,7 +135,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
       cached_input_cny_per_million:$('builtin-model-cached-price').value,output_cny_per_million:$('builtin-model-output-price').value,
       reasoning_field:$('builtin-model-reasoning-field').value,protocol:$('builtin-model-protocol')?.value||'openai',...readProtocolOptions('builtin-model')};
     const prev=modelsView.builtin_overrides[editingBuiltin.endpoint_name];
-    if(prev?.input_modalities&&next.model===editingBuiltin.model&&next.base_url===editingBuiltin.base_url)next.input_modalities=prev.input_modalities;
+    if(prev?.input_modalities&&next.model===editingBuiltin.model&&next.base_url===editingBuiltin.base_url&&next.protocol===(editingBuiltin.protocol||'openai'))next.input_modalities=prev.input_modalities;
     if($('builtin-model-max-output').value)next.max_output_tokens=Number($('builtin-model-max-output').value);
     const changes={builtin_overrides:{...modelsView.builtin_overrides,[editingBuiltin.endpoint_name]:next}};
     if($('builtin-model-key').value)changes.builtin_keys={[editingBuiltin.endpoint_name]:$('builtin-model-key').value};

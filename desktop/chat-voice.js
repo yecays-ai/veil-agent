@@ -124,6 +124,7 @@ function stopVoiceTracks(){if(voiceStream){voiceStream.getTracks().forEach(track
 function hideVoiceRecorder(){
   clearInterval(voiceTimer);
   composer.classList.remove('recording');
+  if(voiceHold?.dataset)delete voiceHold.dataset.recording;
   $('voice-record-status').hidden=true;
 }
 async function startVoice(){
@@ -143,12 +144,13 @@ async function startVoice(){
     const clock=$('voice-record-clock');
     clock.textContent='0:00';$('voice-record-label').textContent='录音中';
     composer.classList.add('recording');
+    if(voiceHold?.dataset)voiceHold.dataset.recording='true';
     $('voice-record-status').hidden=false;
     syncComposing();setBusy(busy);
     if(fromMic)sendBtn.focus({preventScroll:true});
     voiceTimer=setInterval(()=>{
       const seconds=Math.floor((Date.now()-voiceStarted)/1000);
-      if(seconds>=120){clock.textContent='2:00';clearInterval(voiceTimer);voiceRecorder.stop();return}
+      if(seconds>=120){clock.textContent='2:00';stopVoice(false);return}
       clock.textContent=seconds?formatVoiceTime(seconds):'0:00';
     },250);
   }catch(e){voicePermissionPending=false;stopVoiceTracks();voiceRecorder=null;syncComposing();hideVoiceRecorder();setBusy(busy);if(!voiceCancelled)add('error','无法使用麦克风，请在设置里允许');voiceCancelled=false}

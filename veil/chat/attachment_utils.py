@@ -421,7 +421,7 @@ def recover_media(root, media_index):
             continue
         if (m := re.fullmatch(r'([0-9a-f]{32})(\.[a-z0-9]{1,12})', cand.name)) and m[2] in ATTACHMENT_EXTENSIONS:
             cand.unlink(missing_ok=True)
-        elif m := re.fullmatch(r'([0-9a-f]{32})\.(png|jpg|gif|webp|pdf|mp4|mov|webm|ogg|m4a|wav)', cand.name):
+        elif m := re.fullmatch(r'([0-9a-f]{32})\.(png|jpg|gif|webp|webm|ogg|m4a|wav)', cand.name):
             mime, marker = voice_mimes.get('.' + m[2]), root / ('.' + m[1] + '.voice-pending')
             if mime and marker.is_file() and not marker.is_symlink() and not cand.is_symlink():
                 media_index[m[1]] = {'id': m[1], 'filename': cand.name, 'mime': mime, 'kind': 'voice', 'name': 'voice',

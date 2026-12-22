@@ -251,7 +251,9 @@ def tool_schemas(chat, inventory=False, full=False):
           if (chat.tool_mode and not is_glance and getattr(chat.cfg, 'models', None) is not None
               and (chat.tool_groups or chat.cfg.models.data.get('authorized_models') or configurable)) else []),
         *([GENERATE_IMAGE]
-          if (chat.tool_mode and not is_glance and getattr(chat.cfg, 'models', None) is not None
+          if (chat.tool_mode and tools_on and not is_glance
+              and getattr(chat, 'attachment_saver', None) is not None
+              and getattr(chat.cfg, 'models', None) is not None
               and chat.cfg.models.startup_choice('image_gen') is not None) else []),
     ]
     if chat.tool_groups and not configurable:

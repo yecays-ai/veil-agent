@@ -203,7 +203,15 @@ def estimate_message_tokens(messages, calibration, image_tokens=DEFAULT_IMAGE_TO
                     explicit_media_tokens += max(0, part['tokens'])
                     media_count += 1
                 elif kind in _MEDIA_PART_TYPES:
-                    explicit_media_tokens += DEFAULT_MEDIA_TOKENS
+                    dur = part.get('duration')
+                    sz = part.get('size')
+                    mime = str(part.get('mime') or '')
+                    est = DEFAULT_MEDIA_TOKENS
+                    if isinstance(dur, (int, float)) and dur > 0:
+                        est = max(est, math.ceil(dur * (300 if mime.startswith('video/') else 32)))
+                    elif isinstance(sz, int) and sz > 0:
+                        est = max(est, sz // 512)
+                    explicit_media_tokens += est
                     media_count += 1
     message_bytes = sum(message_request_bytes(m) for m in messages)
     text_bytes = max(0, message_bytes - (image_count + media_count) * 8192)

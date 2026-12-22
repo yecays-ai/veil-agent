@@ -542,9 +542,10 @@ class Budget:
     def settle_interrupted(self, request_id):
         return self.settle_upper_bound(request_id) if request_id in self._read_cost_totals().dispatches else self.release_not_sent(request_id)
 
-    def _recover(self, run, matches, legacy_charge, accounting):
+    def _recover(self, matches, legacy_charge, accounting):
         if ledger_recovery.is_unverified(self.store.root):
             return 0
+        run = self._read_cost_totals()
         count = 0
         for key, row in run.reserves.items():
             if key in run.settles or not matches(row):
@@ -555,7 +556,7 @@ class Budget:
 
     @synchronized
     def recover_interrupted(self):
-        return self._recover(self._read_cost_totals(), lambda _: True,
+        return self._recover(lambda _: True,
                              lambda r: r.get('accounting') in ESTIMATE_ACCOUNTINGS and not r.get('dispatch_tracked'),
                              lambda r: f"{r.get('accounting') or 'chat'}-recovered")
 
@@ -563,7 +564,7 @@ class Budget:
     def reconcile_unsettled(self, accountings, *, character=None, request_ids=None):
         ids = set(request_ids) if request_ids is not None else None
         matches = lambda r: r.get('accounting') in accountings and (character is None or r.get('character') == character) and (ids is None or r['id'] in ids)
-        return self._recover(self._read_cost_totals(), matches, lambda r: not r.get('dispatch_tracked'), lambda r: f"{r['accounting']}-recovered")
+        return self._recover(matches, lambda r: not r.get('dispatch_tracked'), lambda r: f"{r['accounting']}-recovered")
 
     @synchronized
     def input_token_ratio(self, cfg):

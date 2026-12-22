@@ -147,11 +147,10 @@ def save_identity_reference(store_root, character_id, *, description=None, image
         if not isinstance(description, str) or len(description.strip()) > 500:
             raise UserError('固定外观描述需为不超过 500 字的文字。')
         meta['description'] = description.strip()
-    old_files = list(base.glob('identity-reference.*'))
+    old_files = [p for p in base.glob('identity-reference.*') if p.suffix.lower() != '.json']
+    written_name = None
     if remove_image:
-        for p in old_files:
-            if p.suffix.lower() != '.json':
-                p.unlink(missing_ok=True)
+        pass
     elif image_data_uri:
         decoded = decode_image_data_uri(image_data_uri)
         if decoded is None:
@@ -160,6 +159,8 @@ def save_identity_reference(store_root, character_id, *, description=None, image
         try:
             from PIL import Image
             with Image.open(BytesIO(raw)) as img:
+                if img.width * img.height > 25_000_000:
+                    raise UserError('脸部参考图分辨率过高（超过 2500 万像素），请缩小后再上传。')
                 img.thumbnail((1024, 1024))
                 buf = BytesIO()
                 fmt = 'JPEG' if suffix in ('.jpg', '.jpeg') else 'PNG'
@@ -168,14 +169,13 @@ def save_identity_reference(store_root, character_id, *, description=None, image
                 img.save(buf, format=fmt, quality=90)
                 raw = buf.getvalue()
                 suffix, mime = ('.jpg', 'image/jpeg') if fmt == 'JPEG' else ('.png', 'image/png')
+        except UserError:
+            raise
         except Exception:
             mime = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'webp': 'image/webp'}.get(suffix.lstrip('.'), 'image/png')
-        for p in old_files:
-            if p.suffix.lower() != '.json':
-                p.unlink(missing_ok=True)
-        fname = f'identity-reference{suffix}'
-        atomic_write_bytes(base / fname, raw, sync_parent=False)
-        meta['filename'], meta['mime'] = fname, mime
+        written_name = f'identity-reference{suffix}'
+        atomic_write_bytes(base / written_name, raw, sync_parent=False)
+        meta['filename'], meta['mime'] = written_name, mime
     elif current['has_image']:
         try:
             prev = json.loads(meta_path.read_text(encoding='utf-8'))
@@ -184,6 +184,10 @@ def save_identity_reference(store_root, character_id, *, description=None, image
         except (OSError, ValueError):
             pass
     atomic_write_bytes(meta_path, (json.dumps(meta, ensure_ascii=False, indent=2) + '\n').encode('utf-8'), sync_parent=False)
+    if remove_image or written_name:
+        for p in old_files:
+            if p.name != written_name:
+                p.unlink(missing_ok=True)
     return read_identity_reference(store_root, character_id, with_data_uri=True)
 
 

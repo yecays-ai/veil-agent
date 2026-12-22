@@ -176,15 +176,8 @@ class Hub:
 
     def _native_audio_input(self):
         cfg = getattr(self.chat, 'cfg', None)
-        if cfg is None:
-            return False
-        def supports(p):
-            mod = p.get('input_modalities')
-            return isinstance(mod, list) and 'audio' in mod
-        if supports(cfg.provider):
-            return True
-        models = getattr(cfg, 'models', None)
-        return bool(models and any(c.get('key_set') and supports(c['provider']) for c in models.authorized_candidates('peter')))
+        mod = cfg.provider.get('input_modalities') if cfg is not None else None
+        return isinstance(mod, list) and 'audio' in mod
 
     def _chat_input(self, queued, *, preview=False):
         queued = queued if isinstance(queued, ChatInput) else ChatInput(str(queued), None)
@@ -818,7 +811,7 @@ def main(argv=None):
             try:
                 server = start_server(hub, token, args.port)
             except OSError:
-                raise UserError('网页服务未能启动；请稍后重试。')
+                raise UserError('网页服务未能启动；请稍后重试。') from None
             save_endpoint(endpoint_path, server.server_address[1], token, server.gateway_token)
             failed = False
             try:

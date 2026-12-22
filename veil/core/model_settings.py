@@ -277,7 +277,10 @@ class ModelSettings:
     def _recover(self):
         if not self.journal.exists():
             self.blocked = False
-            self.env_stage.unlink(missing_ok=True)
+            try:
+                self.env_stage.unlink(missing_ok=True)
+            except OSError:
+                pass
             return
         try:
             rec = json.loads(self.journal.read_text(encoding='utf-8'))

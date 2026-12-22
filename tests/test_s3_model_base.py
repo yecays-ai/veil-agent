@@ -208,6 +208,9 @@ class S3ModelBaseTests(unittest.TestCase):
         })
         img_id = next(m['id'] for m in view['models'] if not m['builtin'])
         cfg.models.use('image_gen', img_id)
+        # Without attachment_saver, generate_image stays hidden; once attachment_saver is wired, it is exposed
+        self.assertNotIn('generate_image', {s['function']['name'] for s in tool_schemas(chat, full=True)})
+        chat.attachment_saver = lambda *a, **k: {'id': 'att1', 'filename': 'att1.png', 'mime': 'image/png'}
         names = {s['function']['name'] for s in tool_schemas(chat, full=True)}
         self.assertIn('generate_image', names)
         # Save character face reference via peter_page API

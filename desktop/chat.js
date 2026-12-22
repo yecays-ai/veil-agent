@@ -478,7 +478,7 @@ if(document.addEventListener)document.addEventListener('paste',e=>{
   const file=[...(e.clipboardData?.items||[])].map(item=>item.kind==='file'?item.getAsFile():null).find(Boolean);
   if(file){e.preventDefault();chooseImages([file])}
 });
-voiceHold.addEventListener('click',startVoice);
+voiceHold.addEventListener('click',()=>voiceRecorder?stopVoice(false):startVoice());
 $('voice-record-cancel').addEventListener('click',()=>stopVoice(true));
 window.addEventListener('keydown',e=>{if(e.key==='Escape'&&(voiceRecorder||voicePermissionPending)){e.preventDefault();stopVoice(true)}});
 window.addEventListener('pagehide',()=>{if(voiceRecorder||voicePermissionPending){stopVoice(true);stopVoiceTracks()}});

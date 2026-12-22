@@ -418,8 +418,9 @@
         var reader = new FileReader();
         reader.onload = async function () {
           try {
-            var data = await request({ action: 'save_identity_reference', description: $p('peter-ref-desc').value, image_data_uri: String(reader.result || '') });
-            dirty.delete('identity_reference'); unmark('identity_reference');
+            var sentDesc = $p('peter-ref-desc').value;
+            var data = await request({ action: 'save_identity_reference', description: sentDesc, image_data_uri: String(reader.result || '') });
+            if ($p('peter-ref-desc').value === sentDesc) { dirty.delete('identity_reference'); unmark('identity_reference'); }
             render(data);
             $p('peter-status').textContent = '参考图已保存 · ' + new Date().toLocaleTimeString();
           } catch (error) { showError(error.message); }
@@ -431,8 +432,9 @@
     if ($p('peter-ref-remove')) {
       $p('peter-ref-remove').onclick = async function () {
         try {
-          var data = await request({ action: 'save_identity_reference', description: $p('peter-ref-desc').value, remove_image: true });
-          dirty.delete('identity_reference'); unmark('identity_reference');
+          var sentDesc = $p('peter-ref-desc').value;
+          var data = await request({ action: 'save_identity_reference', description: sentDesc, remove_image: true });
+          if ($p('peter-ref-desc').value === sentDesc) { dirty.delete('identity_reference'); unmark('identity_reference'); }
           render(data);
           $p('peter-status').textContent = '参考图已移除 · ' + new Date().toLocaleTimeString();
         } catch (error) { showError(error.message); }

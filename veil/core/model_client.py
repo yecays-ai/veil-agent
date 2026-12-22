@@ -428,6 +428,8 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
         raise RequestNotSent('生图模型缺少 API Key，请在模型设置中填写。')
     if stopped and stopped():
         raise RequestNotSent('已停止，未发送生图请求。')
+    if provider.get('protocol') != 'gemini_native' and reference_image:
+        raise RequestNotSent('当前 OpenAI 兼容生图协议不支持传入角色参考图，请改用 Gemini 原生协议或关闭 include_self_reference。')
     est_tokens = 2048 + (4096 if reference_image else 0)
     res_id, _ = budget.reserve(replace(img_cfg, max_output_tokens=2048), estimated_input_tokens=est_tokens,
                                category='image_gen', accounting='image-gen')
@@ -480,6 +482,10 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
             return raw_bytes, meta['suffix'], meta['mime'], '\n'.join(note_parts)
         # OpenAI-compatible /images/generations
         body = {'model': provider['model'], 'prompt': prompt, 'n': 1, 'response_format': 'b64_json'}
+        if aspect_ratio:
+            size = {'1:1': '1024x1024', '3:4': '1024x1536', '4:3': '1536x1024', '9:16': '1024x1792', '16:9': '1792x1024'}.get(aspect_ratio)
+            if size:
+                body['size'] = size
         resp = client.post(f"{provider['base_url'].rstrip('/')}/images/generations", json=body,
                            headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'})
         if resp.status_code >= 400:

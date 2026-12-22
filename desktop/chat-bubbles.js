@@ -194,7 +194,7 @@ function setBusy(b){
   const showIndicator=waiting&&!stopped&&!transcribingVoice&&replyDotsReady();
   if(showIndicator&&!typing){
     scrollIfFollowing(()=>{
-      typing=document.createElement('div');typing.id='typing';typing.className='msg assistant';typing.setAttribute('role','status');
+      typing=document.createElement('div');typing.id='typing';typing.className='msg assistant';typing.dataset.kind='reply';typing.setAttribute('role','status');
       const avatar=document.createElement('img');avatar.className='typing-avatar';avatar.alt='';
       avatar.src=$('avatar-change')?.querySelector('img.peter-avatar')?.getAttribute('src')||'assets/pep.png';
       const indicator=document.createElement('span');indicator.className='typing-indicator';indicator.setAttribute('aria-hidden','true');

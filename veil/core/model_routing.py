@@ -524,17 +524,22 @@ class ModelRouter:
         has_real, paused_id = self._should_check_key(chat.cfg, chat.model), getattr(self.turn, 'paused_task_id', None)
         run_id = str((chat.bg.run_id if chat.bg else '') or '') if autonomy else ''
         source = 'glance' if run_id.startswith('glance:') else 'autonomy' if run_id else 'chat'
-        attempts, budget_err, prov_fail, failed, hold = 0, None, None, [], reservation
+        attempts, budget_err, prov_fail, not_sent_err, failed, hold = 0, None, None, None, [], reservation
         try:
             for cand in ordered:
                 if attempts >= MAX_TOTAL_ATTEMPTS:
                     break
                 cid = cand['id']
                 same = cid == prev_id if prev_id else cand.get('is_default')
-                reason, prep = self._prepare_candidate(chat.cfg, chat.budget, chat.model, cand, role, messages, tools, autonomy=chat.turn.autonomy,
-                                                       switched_tool_route=tool_turn and not same, precomputed_tokens=precomputed_tokens if same else None,
-                                                       transform_messages=transform_messages, ignore_cooldown=not autonomy and cand is ordered[0],
-                                                       media_dir=self.store.root / chat.cfg.id / 'media', transcribe=getattr(chat, 'voice_info', None))
+                try:
+                    reason, prep = self._prepare_candidate(chat.cfg, chat.budget, chat.model, cand, role, messages, tools, autonomy=chat.turn.autonomy,
+                                                           switched_tool_route=tool_turn and not same, precomputed_tokens=precomputed_tokens if same else None,
+                                                           transform_messages=transform_messages, ignore_cooldown=not autonomy and cand is ordered[0],
+                                                           media_dir=self.store.root / chat.cfg.id / 'media', transcribe=getattr(chat, 'voice_info', None))
+                except RequestNotSent as exc:
+                    not_sent_err = exc
+                    failed.append((cid, 'not_sent'))
+                    continue
                 if reason:
                     failed.append((cid, reason))
                     continue
@@ -598,6 +603,8 @@ class ModelRouter:
         failed_reasons, reasons = [{'id': c, 'reason': r} for c, r in failed], {r for _, r in failed}
         if budget_err and reasons == {'budget_insufficient'}:
             raise budget_err
+        if not_sent_err and reasons == {'not_sent'}:
+            raise not_sent_err
         if prov_fail and prov_fail[0] == 'image_unsupported':
             if role == 'glance':
                 chat.turn.transient_image_rejected = True

@@ -496,8 +496,9 @@ class ApiRoutes:
         transcript, error = self.hub.retry_voice_transcription(media_id)
         if not (media := self.hub.media.info(media_id)):
             return http_response(404, {'error': 'invalid voice'})
-        self.hub.push('voice_status', '', media=media)
-        return http_response(200, {'ok': True, 'media': media, 'transcript': transcript, 'transcription_error': error})
+        status_media = {**media, 'transcription_error': error} if error and not media.get('transcription_error') else media
+        self.hub.push('voice_status', '', media=status_media)
+        return http_response(200, {'ok': True, 'media': status_media, 'transcript': transcript, 'transcription_error': error})
 
     def _post_approve(self, body):
         answer = body.get('answer')

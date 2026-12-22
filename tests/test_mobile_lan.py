@@ -277,7 +277,9 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, '/api/models', backups, key=None)[0], 403)
             # Phone can also manage endpoints, models, and fetch model lists from relay endpoints
             self.assertEqual(self.request(port, '/api/models', {'endpoints': []})[0], 200)
+            self.assertEqual(calls[-1], ('POST', '/api/models', {'endpoints': []}))
             self.assertEqual(self.request(port, '/api/models/fetch', {'endpoint_id': 'e1'})[0], 200)
+            self.assertEqual(calls[-1], ('POST', '/api/models/fetch', {'endpoint_id': 'e1'}))
             path = '/api/peter-page'
             self.assertEqual(self.request(port, path, key=None)[0], 403)
             self.assertEqual(json.loads(self.request(port, path)[2])['persona']['text'],
