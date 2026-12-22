@@ -2,9 +2,8 @@
 from collections import deque
 import json
 import re
-from urllib.parse import urlsplit, urlunsplit
 
-from veil.brain.content_safety import safe_tool_activity_detail
+from veil.brain.content_safety import resource_location, safe_tool_activity_detail
 from veil.core.agent_types import UserError, now as clock, timeline_time
 from veil.autonomy.long_tasks import LongTaskStore
 from veil.chat.stickers import sticker_write_requested
@@ -399,17 +398,6 @@ def verified_not_executed(store, character, checkpoint_request_id, item, argumen
 
 
 _HTTP_LINK = re.compile(r"""https?://[^\s<>"']+""", re.IGNORECASE)
-
-
-def resource_location(uri):
-    """Keep hierarchical resource locations, not URI credentials or opaque payloads."""
-    try:
-        link = urlsplit(str(uri or ''))
-        if link.hostname or (link.scheme == 'file' and link.path.startswith('/')):
-            return urlunsplit((link.scheme, link.netloc.rsplit('@', 1)[-1], link.path, '', ''))
-    except ValueError:
-        pass
-    return '[link omitted]'
 
 
 def strip_link_credentials(text):

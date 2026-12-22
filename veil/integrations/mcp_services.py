@@ -16,6 +16,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from veil.brain.content_safety import resource_location
 from veil.chat.attachment_utils import printer_image_result
 from veil.core.agent_types import RequestNotSent, identity_text
 from veil.integrations.mcp_local import (
@@ -53,7 +54,6 @@ class MCPCallUncertain(RuntimeError):
 
 def _mcp_content_text(blocks):
     """Keep resource bodies (private file reads, job logs) that older text-only joining dropped."""
-    from veil.tools.tool_facts import resource_location
     parts = []
     for block in blocks:
         text = getattr(block, 'text', None)

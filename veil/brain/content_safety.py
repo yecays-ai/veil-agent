@@ -1,6 +1,7 @@
 """Shared credential detection and redaction for logs and memory."""
 import json
 import re
+from urllib.parse import urlsplit, urlunsplit
 
 
 SECRET = re.compile(r'\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|Bearer\s+\S+|'
@@ -102,6 +103,17 @@ URL_CREDENTIAL = re.compile(r'(https?://)[^/\s:@]+:[^/\s@]+@')
 QUERY_CREDENTIAL = re.compile(
     r'(?i)([?&](?:api[_-]?key|access[_-]?token|key|token|secret|auth|password|passwd)=)'
     r'(?!\[已隐藏\](?=$|[&\s"\']))([^&\s"\']+)')
+
+def resource_location(uri):
+    """Keep hierarchical resource locations, not URI credentials or opaque payloads."""
+    try:
+        link = urlsplit(str(uri or ''))
+        if link.hostname or (link.scheme == 'file' and link.path.startswith('/')):
+            return urlunsplit((link.scheme, link.netloc.rsplit('@', 1)[-1], link.path, '', ''))
+    except ValueError:
+        pass
+    return '[link omitted]'
+
 
 def redact_text(value, *, with_count=False):
     '''Hide obvious secrets and optionally count actual replacements.'''
