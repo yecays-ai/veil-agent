@@ -13,7 +13,7 @@
 
 - **Chrome / Chrome Bridge MCP**：复用 [ShalomObongo/chrome-bridge-mcp](https://github.com/ShalomObongo/chrome-bridge-mcp/tree/4a19963) 固定提交 `4a19963`，不再运行 Playwright MCP。用 Node.js 20+ 在固定安装目录 `%LOCALAPPDATA%\VEIL\chrome-bridge` 执行 `npm ci --ignore-scripts`，再执行 `node ./node_modules/typescript/bin/tsc -p tsconfig.json`；VEIL 只启动该处的 `dist/index.js`，不运行上游会改其他客户端设置的向导。首次在日常 Chrome 的扩展页开启开发者模式，加载同目录下 `extension`，将该安装实际显示的扩展 ID 写入实例 `.env` 的 `CHROME_BRIDGE_EXTENSION_ID`。在扩展面板将端口设为 `18787`，将同一个独立非空 token 填进扩展和实例 `.env` 的 `CHROME_BRIDGE_TOKEN` 后保存重连；不要发聊天或入仓。后续使用现有 Chrome 登录态，无需逐次选签；若 Chrome 已关闭，Peter 可用现有 `run_command` 执行 `Start-Process chrome`，再用 `browser_new_tab`；无需 Lan 预开浏览器。可后台新开标签，但点击、输入等交互可能主动聚焦；Stop 不撤销已发出的动作。
 - **GitHub 官方 MCP**：使用本机 v1.14.0 stdio，91 项按官方标记在既有入口展开：`github` 57 项只读，`github_write` 34 项写入/未标只读；不把整个目录塞进普通聊天。可执行文件放入 PATH、`.deps/github-mcp-server/` 或 Go bin，否则需安装 Go。实例 `.env` 支持 `GITHUB_PERSONAL_ACCESS_TOKEN`、`GH_TOKEN`、`GITHUB_TOKEN`，不读取旧 `VEIL_GITHUB_READONLY_TOKEN`。只向程序登记的官方启动定义注入凭据，自建同名服务仍用自己的权限。升级保留 MCP 总开关和原有关闭的 GitHub 服务；角色关闭 web 不启动这两项受管服务。
-- **小红书**：本轮未删除旧专用实现（`xiaohongshu_tools.py` / `xiaohongshu_setup.py` / 独立账号与侧车配置），因为 通用浏览尚未以真实已登录状态覆盖完整场景；继续按原方式使用，不写双轨。若后续验证通用底座能覆盖信息流、搜索、正文、评论、图片/截图与登录失效人工接续，再整体清退侧车、脚本与测试。
+- **小红书**：在同一个 Chrome Bridge 中使用 Lan 已登录的小红书，支持查看账号入口、信息流、搜索、笔记正文、评论和图片。本轮清退旧专用适配、构建和登录脚本，不清理原账户数据。截图通过已有 `capture_ref` 发给 Lan；原图可从页面已显示的公开图片地址保存到 Lab，再用 `send_message(file=...)` 分享。登录过期由 Lan 在 Chrome 正常续登，外部发帖、评论等操作沿用已有审批。
 - **Lab Python**：`python_sandbox` / `run_lab_python` / `tinker_in_lab` 已移除；脚本走宿主 `run_command`，Lab 预览/小游戏保留。旧角色配置残留键会被忽略，不会重新注册入口。
 
 ## QQ 小号联调与验收

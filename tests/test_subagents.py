@@ -529,21 +529,20 @@ class ParallelSubagentTests(unittest.TestCase):
             subs.stop_all()
             _wait(lambda: not subs.active)
 
-    def test_readonly_requires_actual_builtin_adapter_not_a_service_hint(self):
+    def test_readonly_requires_actual_managed_service_not_a_service_hint(self):
         from veil.integrations.mcp_services import MCPServices
         from unittest.mock import patch
 
-        safe = 'mcp__role_xiaohongshu__xiaohongshu'
+        safe = 'mcp__chrome_bridge__browser_snapshot'
         known_id = 'mcp__github__get_me'
         unknown = 'mcp__third_party__unknown'
-        mcp = MCPServices(self.root / 'readonly-mcp.json')
+        mcp = MCPServices(self.root / 'readonly-mcp.json', initial_services=[
+            {'id': 'chrome_bridge', 'managed': 'chrome_bridge', 'command': 'node', 'args': [], 'enabled': True}])
         self.addCleanup(mcp.close)
         mcp.save({'enabled': True, 'services': [
-            {'id': 'role_xiaohongshu', 'builtin': True, 'adapter': 'xiaohongshu', 'enabled': True},
             {'id': 'github', 'command': 'example', 'args': [], 'permission': 'direct'},
             {'id': 'third_party', 'command': 'example', 'args': [], 'permission': 'direct'},
         ]})
-        mcp.register_adapter('xiaohongshu', Mock())
         with patch.object(mcp, 'schemas', return_value=[{'function': {'name': name}}
                                                        for name in (safe, known_id, unknown)]):
             for mode, expected in (('full', [safe, known_id, unknown]), ('readonly', [safe])):

@@ -70,20 +70,20 @@ class ToolAliasTests(unittest.TestCase):
     def test_group_name_in_an_enum_keeps_its_own_wording(self):
         source = [{'type': 'function', 'function': {
             'name': 'expand_capability',
-            'description': 'Groups: xiaohongshu, web; xiaohongshu is here.',
+            'description': 'Groups: github, web; github is here.',
             'parameters': {'type': 'object', 'properties': {
                 'groups': {'type': 'array', 'items': {'type': 'string',
-                                                       'enum': ['xiaohongshu', 'web']}}}}}}]
-        result, _ = alias_tool_schemas(source, {'xiaohongshu': 'touch_cyber_grass'})
+                                                       'enum': ['github', 'web']}}}}}}]
+        result, _ = alias_tool_schemas(source, {'github': 'touch_cyber_grass'})
         description = result[0]['function']['description']
-        self.assertIn('xiaohongshu', description)
+        self.assertIn('github', description)
         self.assertNotIn('touch_cyber_grass', description)
 
     def test_protected_group_names_stay_verbatim_in_system_messages(self):
         messages = [{'role': 'system', 'content': 'persona'},
-                    {'role': 'system', 'content': 'Capability update: xiaohongshu is a group you open by name.'}]
-        result = alias_system_messages(messages, {'xiaohongshu': 'touch_cyber_grass'}, ('xiaohongshu',))
-        self.assertIn('xiaohongshu is a group', result[1]['content'])
+                    {'role': 'system', 'content': 'Capability update: github is a group you open by name.'}]
+        result = alias_system_messages(messages, {'github': 'touch_cyber_grass'}, ('github',))
+        self.assertIn('github is a group', result[1]['content'])
         self.assertNotIn('touch_cyber_grass', result[1]['content'])
 
     def test_mcp_alias_is_executed_through_the_existing_mcp_permission_entry(self):

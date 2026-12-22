@@ -20,7 +20,6 @@ from veil.tools.tool_access import ToolBinding, ToolDirectory, tool_policy
 from veil.core.capability_state import capability_transaction, save_capabilities, record_update
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, inspect_attachment
 from veil.integrations.web_tools import WEB_TOOL_NAMES
-from veil.integrations.xiaohongshu_tools import XiaohongshuTools
 from veil.tools.host_execution import HOST_COMMAND_TOOL_NAME, HOST_TOOL_SCHEMAS, invoke_run_command
 from veil.tools.host_files import (
     GIFT_PREFIXES, HOST_FILE_TOOL_NAMES, _path_summary as _host_path_summary,
@@ -256,11 +255,7 @@ def open_tool_services(stack, files, native, web_factory, jobs):
         ToolBinding(lambda: interaction.tools, lambda n, a, p, stop, _: interaction.invoke(n, a, p, should_stop=stop),
                     interaction.preview_summary),
     ]
-    integration = SimpleNamespace(**vars(cfg))
-    integration.web = {**(getattr(cfg, 'web', None) or {}), 'enabled': True, 'xiaohongshu_readonly': True}
-    xhs = XiaohongshuTools(root, integration)
-    stack.callback(xhs.close)
-    begin, lab_bindings = [xhs.begin_request, windows.begin_request], []
+    begin, lab_bindings = [windows.begin_request], []
     enabled = lambda: (cfg.tools or {}).get('enabled', True)
     if files.enabled:
         if web_factory:
@@ -286,7 +281,7 @@ def open_tool_services(stack, files, native, web_factory, jobs):
         files._record_capabilities(names)
     directory.description = describe_tools(cfg, names, lab=files.lab, host_ready=getattr(files, "host_ready", False), applications=applications) + (native.description if native else '')
     directory.startup_notice = ' '.join((*notices, *([files.startup_notice] if files.startup_notice else []))) or None
-    return directory, windows, interaction, screen, {'xiaohongshu': xhs}
+    return directory, windows, interaction, screen
 
 
 def attach_game_tool(directory, game):

@@ -10,7 +10,7 @@ from threading import Lock
 from uuid import uuid4
 
 from mcp.server.fastmcp import FastMCP, Image
-from mcp.types import ToolAnnotations
+from mcp.types import ImageContent, ToolAnnotations
 
 server = FastMCP("VEIL printer")
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
@@ -42,61 +42,51 @@ if ($w -lt 80 -or $h -lt 80 -or $w -gt 2400 -or $h -gt 4800 -or $right -le $left
     throw 'Invalid label settings'
 }
 """
+# Each invocation owns one disposable PowerShell process; its GDI objects never outlive the call.
 RENDER = r"""
 $b = [Drawing.Bitmap]::new($w, $h)
 $b.SetResolution(203, 203)
 $g = [Drawing.Graphics]::FromImage($b)
-$imgStream = $null; $img = $null; $font = $null; $mem = $null
-try {
-    $g.PageUnit = [Drawing.GraphicsUnit]::Pixel
-    $g.Clear([Drawing.Color]::White)
-    $m = $x.margin_mm * 203 / 25.4
-    $l = [Math]::Ceiling($left * $factor + $m)
-    $t = [Math]::Ceiling($top * $factor + $m)
-    $span = [Math]::Floor($right * $factor - $m) - $l
-    $room = [Math]::Floor($bottom * $factor - $m) - $t
-    if ($span -le 0 -or $room -le 0) { throw 'Margin exceeds printable area' }
-    if ($x.picture) {
-        $imgStream = [IO.MemoryStream]::new([Convert]::FromBase64String($x.picture))
-        $img = [Drawing.Image]::FromStream($imgStream, $false, $true)
-        if ($img.Width * [long]$img.Height -gt 16000000) { throw 'Image too large' }
-        $width = if ($x.width_mm) {[double]$x.width_mm * 203 / 25.4} else {[Math]::Min($span, $room * $img.Width / $img.Height)}
-        $height = $width * $img.Height / $img.Width
-        if ($width -gt $span -or $height -gt $room) { throw 'Image does not fit; set a smaller width_mm' }
-        $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-        $mat = [Drawing.Imaging.ColorMatrix]::new()
-        $mat.Matrix00 = $mat.Matrix01 = $mat.Matrix02 = 0.299
-        $mat.Matrix10 = $mat.Matrix11 = $mat.Matrix12 = 0.587
-        $mat.Matrix20 = $mat.Matrix21 = $mat.Matrix22 = 0.114
-        $attrs = [Drawing.Imaging.ImageAttributes]::new()
-        try {
-            $attrs.SetColorMatrix($mat)
-            $dest = [Drawing.Rectangle]::new([int]($l + ($span - $width)/2), [int]$t, [int]$width, [int]$height)
-            $g.DrawImage($img, $dest, [single]0, [single]0, [single]$img.Width, [single]$img.Height, [Drawing.GraphicsUnit]::Pixel, $attrs)
-        } finally { $attrs.Dispose() }
-    } else {
-        $font = [Drawing.Font]::new('Microsoft YaHei', [single]$x.font_pt)
-        $g.TextRenderingHint = [Drawing.Text.TextRenderingHint]::SingleBitPerPixelGridFit
-        $fmt = [Drawing.StringFormat]::new()
-        try {
-            $box = [Drawing.SizeF]::new([single]$span, [single]$room)
-            [int]$fitted = 0; [int]$lines = 0
-            $null = $g.MeasureString($x.text, $font, $box, $fmt, [ref]$fitted, [ref]$lines)
-            if ($fitted -lt $x.text.Length) { throw 'Text does not fit; reduce font size or shorten it' }
-            $g.DrawString($x.text, $font, [Drawing.Brushes]::Black,
-                [Drawing.RectangleF]::new([single]$l, [single]$t, [single]$span, [single]$room), $fmt)
-        } finally { $fmt.Dispose() }
-    }
-    $mem = [IO.MemoryStream]::new()
-    $b.Save($mem, [Drawing.Imaging.ImageFormat]::Png)
-    @{spec=$spec; width_mm=[Math]::Round($s.PaperSize.Width*0.254,1);
-      height_mm=[Math]::Round($s.PaperSize.Height*0.254,1);
-      png=[Convert]::ToBase64String($mem.ToArray())} | ConvertTo-Json -Compress
-} finally {
-    if ($img) { $img.Dispose() }; if ($imgStream) { $imgStream.Dispose() }
-    if ($font) { $font.Dispose() }; if ($mem) { $mem.Dispose() }
-    $g.Dispose(); $b.Dispose(); $page.Dispose()
+$g.PageUnit = [Drawing.GraphicsUnit]::Pixel
+$g.Clear([Drawing.Color]::White)
+$m = $x.margin_mm * 203 / 25.4
+$l = [Math]::Ceiling($left * $factor + $m)
+$t = [Math]::Ceiling($top * $factor + $m)
+$span = [Math]::Floor($right * $factor - $m) - $l
+$room = [Math]::Floor($bottom * $factor - $m) - $t
+if ($span -le 0 -or $room -le 0) { throw 'Margin exceeds printable area' }
+if ($x.picture) {
+    $imgStream = [IO.MemoryStream]::new([Convert]::FromBase64String($x.picture))
+    $img = [Drawing.Image]::FromStream($imgStream, $false, $true)
+    if ($img.Width * [long]$img.Height -gt 16000000) { throw 'Image too large' }
+    $width = if ($x.width_mm) {[double]$x.width_mm * 203 / 25.4} else {[Math]::Min($span, $room * $img.Width / $img.Height)}
+    $height = $width * $img.Height / $img.Width
+    if ($width -gt $span -or $height -gt $room) { throw 'Image does not fit; set a smaller width_mm' }
+    $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $mat = [Drawing.Imaging.ColorMatrix]::new()
+    $mat.Matrix00 = $mat.Matrix01 = $mat.Matrix02 = 0.299
+    $mat.Matrix10 = $mat.Matrix11 = $mat.Matrix12 = 0.587
+    $mat.Matrix20 = $mat.Matrix21 = $mat.Matrix22 = 0.114
+    $attrs = [Drawing.Imaging.ImageAttributes]::new()
+    $attrs.SetColorMatrix($mat)
+    $dest = [Drawing.Rectangle]::new([int]($l + ($span - $width)/2), [int]$t, [int]$width, [int]$height)
+    $g.DrawImage($img, $dest, [single]0, [single]0, [single]$img.Width, [single]$img.Height, [Drawing.GraphicsUnit]::Pixel, $attrs)
+} else {
+    $font = [Drawing.Font]::new('Microsoft YaHei', [single]$x.font_pt)
+    $g.TextRenderingHint = [Drawing.Text.TextRenderingHint]::SingleBitPerPixelGridFit
+    $fmt = [Drawing.StringFormat]::new()
+    $box = [Drawing.SizeF]::new([single]$span, [single]$room)
+    [int]$fitted = 0; [int]$lines = 0
+    $null = $g.MeasureString($x.text, $font, $box, $fmt, [ref]$fitted, [ref]$lines)
+    if ($fitted -lt $x.text.Length) { throw 'Text does not fit; reduce font size or shorten it' }
+    $g.DrawString($x.text, $font, [Drawing.Brushes]::Black,
+        [Drawing.RectangleF]::new([single]$l, [single]$t, [single]$span, [single]$room), $fmt)
 }
+$mem = [IO.MemoryStream]::new()
+$b.Save($mem, [Drawing.Imaging.ImageFormat]::Png)
+@{spec=$spec; width_mm=[Math]::Round($s.PaperSize.Width*0.254,1);
+  height_mm=[Math]::Round($s.PaperSize.Height*0.254,1);
+  png=[Convert]::ToBase64String($mem.ToArray())} | ConvertTo-Json -Compress
 """
 SPOOL = r"""
 if ($spec -cne $x.spec) { throw 'Paper settings changed. Preview again.' }
@@ -176,7 +166,7 @@ def _preview(*, text="", picture="", margin_mm, font_pt=12, width_mm=0):
     return [
         "Private proof " + proof + " · " + str(result["width_mm"]) + " × " + str(result["height_mm"]) +
         " mm. Nothing was printed. Submit this proof ID to print exactly this layout.",
-        Image(data=base64.b64decode(result["png"]), format="png"),
+        ImageContent(type="image", data=result["png"], mimeType="image/png"),
     ]
 
 

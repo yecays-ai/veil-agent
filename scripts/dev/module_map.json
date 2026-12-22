@@ -26,8 +26,6 @@
         "mcp_services",
         "mcp_policy",
         "mcp_hidden_stdio",
-        "xiaohongshu_tools",
-        "xiaohongshu_setup",
         "setup_fetch"
       ]
     },

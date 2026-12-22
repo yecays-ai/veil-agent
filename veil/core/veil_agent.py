@@ -65,7 +65,7 @@ def history_keep(total, limit):
 class Chat:
     def __init__(self, cfg, store, budget, model, memory=None, tools=None, approval=input, output=print,
                  voice=None, runtime_monitor=None, background_model=None, *, files=None, memory_tools=None,
-                 windows=None, windows_interaction=None, display_tool=None, notices=None, tool_adapters=None):
+                 windows=None, windows_interaction=None, display_tool=None, notices=None):
         from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
         from veil.autonomy.long_tasks import LongTaskStore, PausedTasks
         from veil.autonomy.thoughts import ThoughtIndex
@@ -94,9 +94,6 @@ class Chat:
         self.last_self = self.trim_note = None
         self.memory, self.tools, self.approval, self.output, self.voice = memory, tools, approval, output, voice
         self.tool_aliases, self.active_tool_aliases = validate_tool_aliases(getattr(cfg, 'tool_aliases', None)), {}
-        legacy_web, files_on = getattr(cfg, 'web', None) or {}, bool(files and getattr(files, 'enabled', False))
-        integrations = {'xiaohongshu': files_on and legacy_web.get('enabled') is True
-                        and legacy_web.get('xiaohongshu_readonly') is True}
         from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE, chrome_bridge_environment, default_services, github_environment
         initial_services, managed_env = default_services(cfg), {}
         if any(service['id'] == 'github' for service in initial_services):
@@ -107,13 +104,11 @@ class Chat:
             from veil.life.nowhere_integration import service_config, service_environment
             initial_services.append(service_config())
             managed_env['nowhere'] = service_environment(store.root / cfg.id / 'nowhere')
-        self.mcp_services = MCPServices(store.root / cfg.id / 'mcp-services.json', integrations,
+        self.mcp_services = MCPServices(store.root / cfg.id / 'mcp-services.json',
                                         initial_services=initial_services, managed_env=managed_env, cfg=cfg,
                                         host_execution_allowed=lambda: getattr(files, 'host_execution_enabled', False) is True)
         if (cfg.tools or {}).get('enabled', True):
             self.mcp_services.start_healing()
-        for name, adapter in (tool_adapters or {}).items():
-            self.mcp_services.register_adapter(name, adapter)
         self.host_turn, self.paused_tasks = HostTurn(cfg.id), PausedTasks(self.model_router, store, cfg.id)
         self.long_tasks = LongTaskStore(store, cfg.id, host_jobs=hasattr(self.user_notices, 'host_jobs'))
         self.investigation = InvestigationCheckpoint(store, cfg.id, self.long_tasks)
@@ -700,11 +695,11 @@ def prepare_chat(root, cfg, store, budget):
                 memory = stack.enter_context(Memory(cfg, store, budget, model, runtime_monitor=options.get('runtime_monitor')))
                 memory.attach_recall_judge(background_cfg(cfg), bg_model or model, warm=True)
                 native = NativeMemoryTools(memory, cfg.tools['max_result_bytes'], model=model)
-            tools, windows, interaction, display, adapters = open_tool_services(
+            tools, windows, interaction, display = open_tool_services(
                 stack, files, native, lambda path, config: WebTools(path, config, budget=budget), lambda: getattr(notices, 'host_jobs', None))
             yield (chat := Chat(cfg, store, budget, model, memory, tools, voice=voice, background_model=bg_model,
                                 files=files, memory_tools=native, windows=windows, windows_interaction=interaction,
-                                display_tool=display, notices=notices, tool_adapters=adapters, **options))
+                                display_tool=display, notices=notices, **options))
             if memory is not None:
                 for notice in memory.notices():
                     chat.output(notice)

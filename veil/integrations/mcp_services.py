@@ -74,13 +74,17 @@ def _mcp_content_text(blocks):
     return '\n'.join(parts)
 
 
-def _mcp_result_value(text, blocks):
+def _mcp_result_value(text, blocks, *, browser_capture=False):
     images = [f'data:{getattr(block, "mimeType", None) or "image/png"};base64,{block.data}'
               for block in blocks
               if getattr(block, 'type', None) == 'image' and isinstance(getattr(block, 'data', None), str)]
     if images:
-        from veil.chat.attachment_utils import CaptureToolResult
-        return CaptureToolResult(text, image_data_uris=images)
+        from veil.chat.attachment_utils import CapturePayload, CaptureToolResult, decode_image_data_uri
+        payloads = ()
+        if browser_capture and (decoded := decode_image_data_uri(images[0])):
+            suffix, raw = decoded
+            payloads = (CapturePayload(f'browser-screenshot{suffix}', raw, 'browser', 'Browser screenshot'),)
+        return CaptureToolResult(text, image_data_uris=images, capture_payload=payloads)
     return text
 
 
@@ -253,7 +257,9 @@ class _Worker:
                             text = json.dumps(resp.structuredContent, ensure_ascii=False)
                         text = text[:self.result_limit]
                         self._finish(reply, value=printer_image_result(text, resp.content) if private
-                                     else _mcp_result_value(text, resp.content))
+                                     else _mcp_result_value(text, resp.content, browser_capture=(
+                                         self.service.get('managed') == CHROME_BRIDGE_SERVICE
+                                         and name == 'browser_screenshot')))
                     except TimeoutError:
                         self._finish(reply, error=MCPCallUncertain('MCP 工具调用超时，执行结果未知。'))
                         if not self.survive_timeout:
@@ -372,7 +378,7 @@ class _Link:
 
 
 class MCPServices:
-    def __init__(self, path, initial_integrations=None, initial_services=None, managed_env=None, cfg=None,
+    def __init__(self, path, initial_services=None, managed_env=None, cfg=None,
                  *, host_execution_allowed=None):
         self.cfg, self.path = cfg, Path(path)
         self.host_execution_allowed = host_execution_allowed or (lambda: False)
@@ -402,11 +408,11 @@ class MCPServices:
         except (OSError, ValueError, TypeError) as exc:
             self.config_error = str(exc)
             return
-        self._seed_defaults(existed, initial_integrations, initial_services)
+        self._seed_defaults(existed, initial_services)
 
-    def _seed_defaults(self, existed, initial_integrations, initial_services):
-        integrations = {**(initial_integrations or {}), **{
-            sid: False for sid, fname in ROLE_ADAPTER_CONFIGS.items() if (self.path.parent / fname).is_file()}}
+    def _seed_defaults(self, existed, initial_services):
+        integrations = {
+            sid: False for sid, fname in ROLE_ADAPTER_CONFIGS.items() if (self.path.parent / fname).is_file()}
         installed = {s.get('managed') for s in initial_services or ()}
         rows = [s for s in self.config['services']
                 if s.get('managed') not in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE) or s['managed'] in installed]
@@ -822,7 +828,7 @@ class MCPServices:
         if svc and svc.get('managed') in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE):
             return mcp_policy.readable(svc['managed'], tool, read_hint=self._read_hint(svc, tool))
         from veil.tools.tool_access import READ_ONLY_TOOLS
-        return name in READ_ONLY_TOOLS and sid not in {'github', 'xiaohongshu'}
+        return name in READ_ONLY_TOOLS and sid != 'github'
 
     def subagent_readable(self, name):
         sid = name.removeprefix(TOOL_PREFIX).split('__', 1)[0]

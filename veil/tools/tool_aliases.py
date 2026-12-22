@@ -63,7 +63,7 @@ def _enum_strings(node):
     """Every string an enum in this schema allows: those values are the model's vocabulary, never a tool reference.
 
     `expand_capability` lists group names both in its description and in its parameter enum. A group name can be
-    the same word as an aliased tool (Xiaohongshu), so rewriting the description without this guard would tell the
+    the same word as an aliased tool, so rewriting the description without this guard would tell the
     model a group name the parameter rejects.
     """
     found = set()

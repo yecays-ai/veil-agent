@@ -57,7 +57,6 @@ tool_groups = ["web", "github"]
 
     def test_external_mcp_groups_match_their_product_surfaces(self):
         for name, group in {
-            'mcp__xiaohongshu__xiaohongshu': 'xiaohongshu',
             'mcp__galatea_garden__get_thread': 'garden_forum',
             'mcp__galatea_garden__nostos_status': 'garden_play',
             'mcp__galatea_garden__join_game': 'garden_games',

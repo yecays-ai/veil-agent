@@ -84,7 +84,7 @@ test('phone tool details open the known service page without handing over the ph
     assert.equal(link.target, '_blank');
     assert.equal(link.rel, 'noopener noreferrer');
   }
-  for (const id of ['printer', 'github', 'xiaohongshu']) {
+  for (const id of ['printer', 'github', 'chrome_bridge']) {
     const { list } = render({ mobile: true, service: { id } });
     assert.equal(list.all('a').length, 0);
   }

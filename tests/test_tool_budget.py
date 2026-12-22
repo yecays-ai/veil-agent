@@ -16,10 +16,10 @@ from veil.tools.tool_aliases import alias_tool_schemas
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 
 PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'lab', 'self',
-                'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'xiaohongshu', 'other')
+                'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'other')
 # Modules whose tool definitions are plain values in the repository (MCP services define theirs at run time).
 SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents', 'veil.life.life_records',
-                  'veil.tools.host_files', 'veil.integrations.xiaohongshu_tools', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
+                  'veil.tools.host_files', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
                   'veil.chat.chat_search', 'veil.chat.interactions', 'veil.integrations.mcp_services', 'veil.life.virtual_cards',
                   'veil.integrations.web_tools', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview', )
 
@@ -58,8 +58,7 @@ class RegistryTests(unittest.TestCase):
     def test_every_tool_the_program_defines_is_registered(self):
         from veil.tools.tool_access import LOCAL_TOOL_POLICIES
         known = LOCAL_TOOL_POLICIES.keys() | repository_schemas().keys()
-        adapter_inputs = {'xiaohongshu'}  # Only mcp__xiaohongshu__xiaohongshu reaches the model.
-        unregistered = sorted(name for name in known - adapter_inputs if group_of(name) == 'other')
+        unregistered = sorted(name for name in known if group_of(name) == 'other')
         self.assertEqual(unregistered, [], 'add these tools to ALWAYS_ON or a group in tool_groups.py')
 
     def test_a_tool_sits_in_one_place_only(self):
@@ -137,6 +136,11 @@ tool_groups = [{groups}]
         old = file.read_text(encoding='utf-8').replace('tool_groups = [', 'tool_groups = ["desktop_files", "build", ')
         file.write_text(old, encoding='utf-8')
         self.assertEqual(load_character(root, 'test').tools['tool_groups'], PETER_GROUPS)
+        for legacy in ('"xiaohongshu"', '"xiaohongshu", "web"'):
+            with self.subTest(legacy=legacy):
+                migrated = old.replace('"web"', legacy)
+                file.write_text(migrated, encoding='utf-8')
+                self.assertEqual(load_character(root, 'test').tools['tool_groups'], PETER_GROUPS)
 
         file.write_text(old.replace('desktop_files', 'unknown_group'), encoding='utf-8')
         with self.assertRaises(UserError):

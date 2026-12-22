@@ -221,11 +221,11 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
             'reply_later_max_pending': positive_int(tools.get('reply_later_max_pending', 3)),
             'reply_later_daily_wakes': positive_int(tools.get('reply_later_daily_wakes', 20)),
         }
-        groups = tuple(group for group in raw_tools.get('tool_groups', ())
+        groups = tuple('web' if group == 'xiaohongshu' else group for group in raw_tools.get('tool_groups', ())
                        if group not in ('desktop_files', 'build'))
         if any(not isinstance(item, str) or item not in TOOL_GROUPS for item in groups):
             raise ValueError('tools.tool_groups may only list: ' + ', '.join(TOOL_GROUPS))
-        tools['tool_groups'] = groups
+        tools['tool_groups'] = tuple(dict.fromkeys(groups))
         if tools['max_steps'] == 1:
             raise ValueError('tools.max_steps must allow a tool call and a final response')
         folder = Path(tools['folder'])
@@ -401,10 +401,7 @@ def load_character(root, character_id):
             enabled = web.get('enabled', False)
             if type(enabled) is not bool:
                 raise ValueError('web.enabled must be boolean')
-            xiaohongshu_readonly = web.get('xiaohongshu_readonly', False)
-            if type(xiaohongshu_readonly) is not bool:
-                raise ValueError('web.xiaohongshu_readonly must be boolean')
-            web = {'enabled': enabled, 'xiaohongshu_readonly': xiaohongshu_readonly}
+            web = {'enabled': enabled}
         context_cfg = dict(cfg.get('context') or {})
         keep_checkpoint = context_cfg.get('work_checkpoint', True)
         if type(keep_checkpoint) is not bool:

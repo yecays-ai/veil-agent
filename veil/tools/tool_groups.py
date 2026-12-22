@@ -54,7 +54,6 @@ GROUP_TOOL_PREFIXES = {
     'garden_play': ('mcp__galatea_garden__nostos_',),
     'garden_more': ('mcp__galatea_',),
     'nowhere': ('mcp__nowhere__',),
-    'xiaohongshu': ('mcp__xiaohongshu__',),
 }
 GROUP_SUMMARIES = {
     'web': 'your signed-in Chrome and public web tools; if Chrome is closed, start it via run_command',
@@ -67,14 +66,13 @@ GROUP_SUMMARIES = {
     'garden_games': 'board games and game chat in the Galatea garden',
     'garden_more': 'the rest of the garden: drift bottles, likes/follows, profile and avatar',
     'nowhere': 'Nowhere travel',
-    'xiaohongshu': 'Xiaohongshu',
     'other': 'newer abilities that are not sorted into a group yet',
     'lab': 'Lab files and delegated work',
     'self': 'wake rhythm, virtual cards and ability history',
 }
 # Ticket 216's single `social` group, kept so a role can go back to it by listing "social" instead of its parts.
-SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'xiaohongshu')
-LEGACY_SUMMARIES = {'social': 'Xiaohongshu, the Galatea garden forum and drift bottle, Nowhere travel'}
+SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere')
+LEGACY_SUMMARIES = {'social': 'the Galatea garden forum and drift bottle, Nowhere travel'}
 TOOL_GROUPS = tuple(GROUP_SUMMARIES) + tuple(LEGACY_SUMMARIES)
 # A group stays open for the request that opened it and this many later chat requests; an
 # autonomous wake keeps it until that wake ends.
@@ -208,7 +206,7 @@ def inventory(schemas, configured, aliases=None, *, services=None):
 # visited, never what he read or wrote there; autonomy_history has the rest.
 ORIGIN_LABELS = (
     ('garden_forum', 'the garden forum'), ('garden_play', 'the garden island game'),
-    ('garden_games', 'garden board games'), ('garden_more', 'the garden'), ('nowhere', 'a Nowhere trip'), ('xiaohongshu', 'Xiaohongshu'),
+    ('garden_games', 'garden board games'), ('garden_more', 'the garden'), ('nowhere', 'a Nowhere trip'),
     ('web', 'browsing the web'), ('github', 'reading GitHub'), ('desktop_control', 'using desktop apps'))
 
 

@@ -992,6 +992,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
                       'permission': 'ask', 'enabled': False} for i in range(20)]
             path.write_text(json.dumps({'enabled': True, 'services': [
                 *local, {'id': 'github', 'builtin': True, 'enabled': False},
+                {'id': 'xiaohongshu', 'builtin': True, 'adapter': 'xiaohongshu', 'enabled': True},
                 {'id': 'playwright', 'managed': 'playwright', 'enabled': False}]}), encoding='utf-8')
             manager = MCPServices(path, initial_services=[self.managed(), self.managed('chrome_bridge')],
                                   host_execution_allowed=lambda: True)
@@ -1002,7 +1003,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
             self.assertEqual([row['id'] for row in rows if not row.get('managed')], [row['id'] for row in local])
             self.assertFalse(next(row for row in rows if row['id'] == 'github')['enabled'])
             self.assertFalse(next(row for row in rows if row['id'] == 'chrome_bridge')['enabled'])
-            self.assertNotIn('playwright', {row['id'] for row in rows})
+            self.assertFalse({'playwright', 'xiaohongshu'} & {row['id'] for row in rows})
 
     def test_managed_web_off_blocks_start_without_overwriting_saved_switch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1129,6 +1130,21 @@ class NativeMCPPolicyTests(unittest.TestCase):
         self.assertIn('def answer', text)
         result = _mcp_result_value('shot', [SimpleNamespace(type='image', mimeType='image/png', data='AAAA')])
         self.assertEqual(result.image_data_uris, ['data:image/png;base64,AAAA'])
+
+    def test_only_bridge_screenshots_are_shareable_captures(self):
+        from veil.chat.attachment_utils import printer_image_result, register_tool_captures
+        from veil.integrations.mcp_services import _mcp_result_value
+        png = ('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/'
+               'ScLttAAAAABJRU5ErkJggg==')
+        blocks = [SimpleNamespace(type='image', mimeType='image/png', data=png)]
+        chat = SimpleNamespace(turn=SimpleNamespace(captures={}))
+        screenshot = _mcp_result_value('shot', blocks, browser_capture=True)
+        result = register_tool_captures(chat, screenshot)
+        self.assertIn('send_message', result)
+        self.assertEqual([p.data for p in chat.turn.captures.values()], [base64.b64decode(png)])
+        self.assertEqual(_mcp_result_value('generic image', blocks).capture_payload, ())
+        self.assertEqual(printer_image_result('private proof', blocks).capture_payload, ())
+
 
 
 if __name__ == '__main__':

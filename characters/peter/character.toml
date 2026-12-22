@@ -106,7 +106,7 @@ max_steps = 0 # Auto: finish by progress, budget, or stop.
 # are always offered. To go back to the grouping before ticket 357, use the next line instead:
 # tool_groups = ["web", "github", "social", "desktop_control"]
 # Public web tools open together through the web group.
-tool_groups = ["github", "desktop_control", "memory_admin", "lab", "self", "garden_forum", "garden_play", "garden_games", "garden_more", "nowhere", "xiaohongshu", "other"]
+tool_groups = ["github", "desktop_control", "memory_admin", "lab", "self", "garden_forum", "garden_play", "garden_games", "garden_more", "nowhere", "other"]
 max_result_bytes = 8192
 
 [context]
@@ -165,8 +165,7 @@ file = "lan.md"
 max_bytes = 4000
 
 [web]
-# Dedicated human login required. Only reads; external actions have no executable entry point.
-xiaohongshu_readonly = true
+# Browser uses Lan's signed-in Chrome; external actions use the existing approval gate.
 # Ticket 099: direct-use, read-only public web search and fetch tools.
 enabled = true
 
@@ -218,4 +217,3 @@ profile_edit = "jot_about_lan"
 web_search = "rabbit_hole"
 web_fetch = "skim_page"
 web_research = "dig_deep"
-xiaohongshu = "touch_cyber_grass"

@@ -284,7 +284,6 @@ def model_tool_result(name, result, state, *, private_browser=False):
         return result
     from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
     for kind, key, match in (
-            ('xiaohongshu', 'safety.untrusted_xiaohongshu', name.startswith('mcp__xiaohongshu__')),
             ('mcp', 'safety.untrusted_mcp', name.startswith('mcp__')),
             ('windows_desktop', 'safety.untrusted_windows', name in WINDOWS_DESKTOP_TOOL_NAMES)):
         if match:
@@ -589,7 +588,7 @@ class TurnContext:
     def _without_tool_image(self, raw, name):
         if name in PRIVATE_PRINT_TOOLS:
             return PRINT_PROOF_OMITTED
-        warn = 'The note pictures were not sent to the model' if name == 'xiaohongshu' else 'Screenshot was not sent to the model'
+        warn = 'Screenshot was not sent to the model'
         return identity_text(warn + ' (the current request input limit was reached); {character_name} has not seen it.\n', self.cfg) + raw
 
     def truncate_tool_result(self, message, execution, name, offered, screenshot_omitted=False, *, private_browser=False):
@@ -626,7 +625,7 @@ class TurnContext:
                 msg['content'] = omitted_content
                 return omitted_display
             msg['content'] = model_tool_result(name, self._without_tool_image(str(execution.result), name), state, private_browser=private_browser)
-            return '帖子文字已读取；图片因输入长度上限未发送。' if name == 'xiaohongshu' else '界面文字已读取；截图因输入长度上限未发送。'
+            return '界面文字已读取；截图因输入长度上限未发送。'
 
         if self.fit_old_tool_results(next_offered, protected=msg) is not None:
             return display, state

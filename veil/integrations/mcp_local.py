@@ -15,7 +15,7 @@ class MCPConfigError(ValueError):
     pass
 
 
-BUILTIN_ADAPTERS = {'xiaohongshu', 'qq'}
+BUILTIN_ADAPTERS = {'qq'}
 CHROME_BRIDGE_SERVICE = 'chrome_bridge'
 CHROME_BRIDGE_PORT = 18787
 MANAGED_SERVICES = ('nowhere', CHROME_BRIDGE_SERVICE, 'github')
