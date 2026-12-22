@@ -153,6 +153,35 @@ class FakeInteractionBackend:
 
 
 class WindowsInteractionTests(unittest.TestCase):
+    def test_registered_store_app_activates_once_without_raw_command(self):
+        backend, monitor = WindowsInteractionBackend(), FakeInputMonitor()
+        app = {'label': 'Fixture Player', 'launch_path': NOTEPAD_PATH, 'discovered': True,
+               'activation_id': 'Fixture.App_aabb!Player'}
+        with (patch.object(os, 'name', 'nt'), patch('os.path.isfile', return_value=True),
+              patch.object(backend, '_check_default_desktop'), patch('os.startfile', create=True) as activate,
+              patch('subprocess.Popen') as raw):
+            backend.start_application(app, lambda: False, monitor, monitor.snapshot())
+        activate.assert_called_once_with(r'shell:AppsFolder\Fixture.App_aabb!Player')
+        raw.assert_not_called()
+
+    def test_animated_pixels_do_not_invalidate_coordinates_but_window_geometry_does(self):
+        backend = WindowsInteractionBackend()
+        selected = {'id': WINDOW_ID}
+        geometry = ((-200, 0, 100, 200), (-190, 10, 90, 195), 120)
+        backend._revalidate = lambda selected, stop: selected
+        backend._check_default_desktop = Mock()
+        backend._visual_geometry = Mock(return_value=geometry)
+        backend.read_controls = Mock(return_value=[])
+        backend._check_visual_hit = Mock()
+        backend.inspect_visual_point = Mock(return_value={'name': 'Play'})
+        backend.capture_window = Mock(side_effect=AssertionError('animation is not a change of coordinate space'))
+        frame = backend._visual_frame_id(selected, geometry)
+        self.assertEqual(backend.visual_click_target(selected, frame, (30, 40), lambda: False)[1], (-170, 40))
+        backend._visual_geometry.return_value = (geometry[0], geometry[1], 144)
+        with self.assertRaises(ObservationError):
+            backend.visual_click_target(selected, frame, (30, 40), lambda: False)
+        backend.capture_window.assert_not_called()
+
     def test_activation_never_attaches_input_queues_and_skips_foreground_noop(self):
         for foreground, denied in ((100, False), (200, False), (200, True)):
             with self.subTest(foreground=foreground, denied=denied):
@@ -761,6 +790,27 @@ idle_seconds = 3
             self.assertEqual(paused.state, '中断')
             self.assertEqual(backend.actions, before_actions)
 
+    def test_autonomous_cold_launch_uses_discovered_exe_without_browser_input_access(self):
+        backend = FakeInteractionBackend()
+        cfg = SimpleNamespace(web={'enabled': True}, tools={'host_execution': True})
+        tools = WindowsInteractionTools(True, {}, backend=backend, platform_enabled=True, input_monitor=FakeInputMonitor(), cfg=cfg)
+        path = r'C:\Program Files\Example Browser\chrome.exe'
+        raw = {'name': 'Fixture Chrome', 'target': path, 'args': '', 'source': 'registry_app_paths'}
+        with patch.object(tools.discovery, 'discover_raw_candidates', return_value=[raw]), patch.object(tools.discovery.backend, 'file_exists', return_value=True):
+            self.assertEqual(tools.invoke('windows_discover_apps', {'query': 'Fixture Chrome'})[1], '成功')
+        row, = tools.discovered_applications.values()
+        self.assertTrue(row['can_launch'])
+        self.assertFalse(row['can_interact'])
+        args = {'app_id': row['app_id']}
+        self.assertEqual(tools.invoke('windows_launch', args)[1], '被拒绝')
+        def start(app, *_):
+            self.assertEqual((app['launch_path'], app['launch_args']), (path, None))
+            backend.windows.append(dict(backend.windows[0], process_path=path, id='w-'+'3'*24, foreground=False))
+        backend.start_application = Mock(side_effect=start)
+        result, state, _ = tools.invoke('windows_launch', args, autonomous=True)
+        self.assertEqual(state, '成功', result)
+        backend.start_application.assert_called_once()
+
     def test_windows_discover_apps_lists_and_filters_applications(self):
         backend = FakeInteractionBackend()
         tools = WindowsInteractionTools(True, {'notepad': {
@@ -848,6 +898,15 @@ idle_seconds = 3
         result, state, summary = tools.invoke('windows_launch', {'app_id': 'app_paint'})
         self.assertEqual(state, '成功')
         self.assertIn('已复用现有窗口', result.activity_detail)
+        self.assertEqual(backend.actions, [('activate', None)])
+
+        # Minimized packaged apps must use native registration to restore, not phantom foreground confirmation.
+        tools.discovered_applications['app_paint']['activation_id'] = 'Fixture.App_aabb!Paint'
+        backend.windows[0]['state'] = 'minimized'
+        backend.start_application = Mock(side_effect=lambda *_: backend.windows[0].update(state='visible'))
+        result, state, _ = tools.invoke('windows_launch', {'app_id': 'app_paint'})
+        self.assertEqual(state, '成功')
+        backend.start_application.assert_called_once()
         self.assertEqual(backend.actions, [('activate', None)])
 
     def test_windows_launch_refuses_disallowed_or_unlaunchable_discovered_app(self):
@@ -1164,6 +1223,63 @@ class ApprovedAppCardTests(unittest.TestCase):
             asked.append(prompt)
             return answers.pop(0)
         return tools, backend, approval, asked
+
+    def test_owner_can_use_an_ordinary_unlisted_music_window_without_saving_an_app_grant(self):
+        from veil.tools.host_turn import HostWork, execution_task, host_work_scope
+        with tempfile.TemporaryDirectory() as directory:
+            tools, backend, _, _ = self.make(directory, [])
+            app_args = {'app_id': 'fastorange', 'window_id': self.WID}
+            work = HostWork(tools.character_id, 'play a song in the fixture')
+            approval = Mock(side_effect=AssertionError('ordinary playback should not ask'))
+            with execution_task('fixture-play'), host_work_scope(work):
+                for name, rest in [('windows_manage', {'action': 'restore'}),
+                                   ('windows_control_action', {'control_id': CONTROL_ID, 'action': 'set_text', 'text': 'sample'}),
+                                   ('windows_control_action', {'control_id': CONTROL_ID, 'action': 'invoke'})]:
+                    if rest['action'] == 'invoke':
+                        backend.control.update(type='ButtonControl', name='Play', patterns=['invoke'])
+                    result, state, _ = tools.invoke(name, app_args | rest, approval, owner_task=True)
+                    self.assertEqual(state, '成功', result)
+            self.assertFalse((Path(directory) / 'approved.json').exists())
+            self.assertEqual(backend.actions, [('restore', None), ('set_text', 'sample'), ('invoke', None)])
+
+    def test_visual_click_uses_observed_control_not_model_safety_claim(self):
+        from veil.tools.host_turn import HostWork, execution_task, host_work_scope
+        with tempfile.TemporaryDirectory() as directory:
+            tools, backend, _, _ = self.make(directory, [])
+            args = dict(app_id='fastorange', window_id=self.WID, action='visual_click', frame_id='0'*24, x=8, y=12)
+            meta = {'type': 'ButtonControl', 'name': 'Play', 'automation_id': '', 'ancestor_labels': ()}
+            backend.visual_click_target = lambda *a: ((), (8, 12), dict(meta))
+            backend.apply_visual_input = Mock()
+            denied = Mock(return_value='n')
+            with execution_task('fixture-play'), host_work_scope(HostWork(tools.character_id, 'fixture owner')):
+                def call(**overrides):
+                    return tools.invoke('windows_control_action', args | overrides, denied, owner_task=True)
+                self.assertEqual(call()[1], '成功')
+                self.assertEqual(call(action='visual_scroll', steps=-1)[1], '成功')
+                self.assertEqual(backend.apply_visual_input.call_count, 2)
+                self.assertEqual(denied.call_count, 0)
+                for label in ('', 'Send'):
+                    meta['name'] = label
+                    self.assertEqual(call()[1], '被拒绝')
+                meta['name'] = 'Purchase'
+                self.assertEqual(call()[1], '被拒绝')
+                self.assertEqual(call(effect='ordinary')[1], '被拒绝')
+                self.assertEqual(denied.call_count, 2)
+                self.assertEqual(backend.apply_visual_input.call_count, 2)
+                meta['name'] = 'Send'
+                self.assertEqual(call(visual_purpose='playback')[1], '被拒绝')
+                meta.clear()
+                self.assertEqual(call(visual_purpose='playback')[1], '成功')
+                self.assertEqual(backend.apply_visual_input.call_count, 3)
+                self.assertEqual(denied.call_count, 3)
+                self.assertEqual(tools.invoke('windows_control_action', args | {'visual_purpose': 'playback'}, denied)[1], '被拒绝')
+            tools.cfg = SimpleNamespace(tools={'host_execution': True})
+            meta.update(type='ButtonControl', name='Play', automation_id='', ancestor_labels=())
+            self.assertEqual(tools.invoke('windows_control_action', args, autonomous=True)[1], '成功')
+            meta['name'] = 'Send'
+            self.assertEqual(tools.invoke('windows_control_action', args, autonomous=True)[1], '被拒绝')
+            self.assertEqual(backend.apply_visual_input.call_count, 4)
+            self.assertFalse((Path(directory) / 'approved.json').exists())
 
     def test_unlisted_open_app_asks_once_then_is_remembered_across_restarts(self):
         with tempfile.TemporaryDirectory() as directory:

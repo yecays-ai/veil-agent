@@ -696,7 +696,8 @@ def prepare_chat(root, cfg, store, budget):
                 memory.attach_recall_judge(background_cfg(cfg), bg_model or model, warm=True)
                 native = NativeMemoryTools(memory, cfg.tools['max_result_bytes'], model=model)
             tools, windows, interaction, display = open_tool_services(
-                stack, files, native, lambda path, config: WebTools(path, config, budget=budget), lambda: getattr(notices, 'host_jobs', None))
+                stack, files, native, lambda path, config: WebTools(path, config, budget=budget),
+                lambda: getattr(notices, 'host_jobs', None), budget=budget)
             yield (chat := Chat(cfg, store, budget, model, memory, tools, voice=voice, background_model=bg_model,
                                 files=files, memory_tools=native, windows=windows, windows_interaction=interaction,
                                 display_tool=display, notices=notices, **options))

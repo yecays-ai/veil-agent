@@ -1029,8 +1029,9 @@ class MCPServices:
         if not (match := _MCP_NAME_RE.fullmatch(name)):
             return 'MCP 工具名称无效。', '被拒绝', name
         sid, tool_name = match.groups()
-        chrome_not_connected = ('Chrome Bridge 未连接。若已配对，可用 run_command 执行 Start-Process chrome '
-                                '打开 Chrome 后重试；首次需加载并配对扩展。')
+        chrome_not_connected = ('Chrome Bridge 未连接。若已配对且 Chrome 已关闭，打开 desktop_control，'
+                                '用应用发现找到 Chrome，将返回的 app_id 交给 windows_launch，'
+                                '然后重试 browser_new_tab；首次需加载并配对扩展。')
 
         def failure(text, state='被拒绝', *, detail=None):
             if provider == CHROME_BRIDGE_SERVICE:

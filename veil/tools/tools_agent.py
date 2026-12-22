@@ -21,6 +21,7 @@ from veil.core.capability_state import capability_transaction, save_capabilities
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, inspect_attachment
 from veil.integrations.web_tools import WEB_TOOL_NAMES
 from veil.tools.host_execution import HOST_COMMAND_TOOL_NAME, HOST_TOOL_SCHEMAS, invoke_run_command
+from veil.tools.host_turn import current_subagent_id
 from veil.tools.host_files import (
     GIFT_PREFIXES, HOST_FILE_TOOL_NAMES, _path_summary as _host_path_summary,
     file_tool_for_role, host_file_operation, invoke_host_file_tool, keep_previous_version, resolve_host_path,
@@ -224,7 +225,7 @@ def mount_tools(files, native=None, *, bindings=(), lab_bindings=(), begin=(), j
     return ToolDirectory(ordered, description=description, begin=start, startup_notice=getattr(files, 'startup_notice', None))
 
 
-def open_tool_services(stack, files, native, web_factory, jobs):
+def open_tool_services(stack, files, native, web_factory, jobs, *, budget=None):
     """Assemble services once; execution bindings only close over their own service."""
     cfg, store, root = files.cfg, files.store, files.root
     settings = cfg.tools or {}
@@ -249,11 +250,17 @@ def open_tool_services(stack, files, native, web_factory, jobs):
     windows.application_id_for, windows.candidate_for_window = interaction.application_id_for, interaction.candidate_for_window
     screen_enabled = lambda: (getattr(cfg, 'screen_pop', None) or {}).get('enabled') is True
     screen = partial(invoke_screen_pop, cfg)
+    def desktop_action(name, args, approval, stop, owner):
+        local_actor = not current_subagent_id()
+        autonomous = (local_actor and files.host_execution_enabled is True
+                      and budget is not None and budget.in_autonomous_wake(cfg.id))
+        return interaction.invoke(name, args, approval, should_stop=stop,
+                                  owner_task=bool(owner and local_actor), autonomous=autonomous)
+
     bindings = [
         ToolBinding(lambda: (SCREEN_POP_TOOL,) if screen_enabled() else (), lambda n, a, p, stop, _: screen(a), _screen_pop_summary),
         ToolBinding(lambda: windows.tools, lambda n, a, p, stop, _: windows.invoke(n, a, should_stop=stop), windows.preview_summary),
-        ToolBinding(lambda: interaction.tools, lambda n, a, p, stop, _: interaction.invoke(n, a, p, should_stop=stop),
-                    interaction.preview_summary),
+        ToolBinding(lambda: interaction.tools, desktop_action, interaction.preview_summary),
     ]
     begin, lab_bindings = [windows.begin_request], []
     enabled = lambda: (cfg.tools or {}).get('enabled', True)

@@ -56,7 +56,7 @@ GROUP_TOOL_PREFIXES = {
     'nowhere': ('mcp__nowhere__',),
 }
 GROUP_SUMMARIES = {
-    'web': 'your signed-in Chrome and public web tools; if Chrome is closed, start it via run_command',
+    'web': 'your signed-in Chrome and public web tools; if Chrome is closed, open desktop_control, discover it, then use windows_launch',
     'github': 'GitHub read-only: repositories, issues, PRs, commits, and CI',
     'github_write': 'GitHub actions requiring approval: create or modify issues, PRs, files, branches, and workflows',
     'desktop_control': 'window actions and image tools',

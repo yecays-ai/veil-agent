@@ -1039,7 +1039,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
                 (mcp_services.MCPCallUncertain('MCP 工具调用超时，执行结果未知。'), '超时', '结果未知'),
                 (mcp_services.MCPCallUncertain('MCP 调用已停止，执行结果未知。'), '已停止', '结果未知'),
                 (RuntimeError('MCP 工具返回错误：Error: Chrome extension is not connected. private fixture'),
-                 'Start-Process chrome', '出错'),
+                 'windows_launch', '出错'),
                 (RuntimeError('private fixture browser error'), 'RuntimeError', '出错'),
             ]
             with patch.object(manager, '_worker_status', return_value='connected'), \
@@ -1111,6 +1111,29 @@ class NativeMCPPolicyTests(unittest.TestCase):
                 self.assertEqual(set(args), {'expression'})
                 self.assertIn('window.__cbref', args['expression'])
                 self.assertIn('"k3f9a1-e12"', args['expression'])
+
+    def test_browser_shopping_only_asks_for_external_commit(self):
+        from veil.integrations import mcp_policy
+        cases = (
+            ('browser_type', {'ref': 'k-e1', 'text': 'tea', 'submit': True},
+             {'tag': 'input', 'field': True, 'search': True}, 'allow'),
+            ('browser_type', {'text': 'public post', 'submit': True},
+             {'tag': 'textarea'}, 'ask'),
+            ('browser_click', {'ref': 'k-e2'}, {'tag': 'button', 'search': True, 'submit': True}, 'allow'),
+            ('browser_click', {'x': 20, 'y': 40}, {'tag': 'div', 'variant': True, 'onclick': True}, 'allow'),
+            ('browser_click', {'ref': 'k-e3'}, {'tag': 'button', 'cart': True, 'onclick': True}, 'allow'),
+            ('browser_select_option', {'ref': 'k-e4', 'values': ['blue']},
+             {'tag': 'select', 'variant': True}, 'allow'),
+            ('browser_type', {'ref': 'k-e5', 'text': '2', 'submit': True},
+             {'tag': 'input', 'field': True, 'variant': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e6'}, {'tag': 'button', 'submit': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e7'}, {'tag': 'button', 'onclick': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e8'}, {'tag': 'a', 'href': '/payment', 'commit': True}, 'ask'),
+        )
+        for name, args, info, expected in cases:
+            with self.subTest(name=name, args=args):
+                worker = SimpleNamespace(call=lambda *_: json.dumps(info))
+                self.assertEqual(mcp_policy.tool_policy('chrome_bridge', name, args, worker=worker)[0], expected)
 
     def test_browser_prompt_shows_site_and_content_without_silent_truncation(self):
         with tempfile.TemporaryDirectory() as tmp:

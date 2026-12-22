@@ -715,6 +715,58 @@ output_cny_per_million = "8"
         self.assertEqual(state, '被拒绝')
         self.assertEqual(len(self.store.read('test/chat.jsonl')), before)  # nothing half-sent
 
+    def test_windows_action_receives_only_the_chat_owner_fact_through_the_tool_directory(self):
+        from contextlib import ExitStack
+        from veil.tools.host_turn import HostWork, host_work_scope, subagent_scope
+        from veil.tools.tools_agent import FilesystemTools, open_tool_services
+
+        names = ('windows_control_action', 'windows_manage', 'windows_launch')
+        schemas = [SimpleNamespace(name=name, description='Fixture Windows action', inputSchema={'type': 'object'})
+                   for name in names]
+        interaction = Mock(tools=schemas)
+        interaction.invoke.return_value = ('Fixture receipt.', '成功', 'desktop action')
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2, 'host_execution': True})
+        files = FilesystemTools(self.root, cfg, self.store)
+        with ExitStack() as stack, patch('veil.tools.tools_agent.WindowsInteractionTools', return_value=interaction):
+            tools, *_ = open_tool_services(stack, files, None, None, None, budget=self.budget)
+            chat = Chat(cfg, self.store, self.budget, self.model, tools=tools, files=files, output=lambda *_: None)
+            stack.callback(chat.mcp_services.close)
+            offered = chat_tools.tool_schemas(chat)
+            for name in names:
+                schema = next(row['function'] for row in offered if row['function']['name'] == name)
+                self.assertNotIn('owner_task', schema['parameters'].get('properties', {}))
+                call = SimpleNamespace(function=SimpleNamespace(name=name, arguments='{"owner_task":true,"autonomous":true}'))
+                for origin, autonomous, settings, expected in (
+                    ('owner', False, {}, True), ('autonomy', True, {}, False),
+                    ('guest', False, {'persist_user': False}, False),
+                    ('unverified followup', False, {'system_event': True}, False),
+                ):
+                    with self.subTest(tool=name, origin=origin), chat.host_turn.scope(chat, origin, autonomous, settings):
+                        result = chat_dispatch._execute_tool_call(chat, call, 'request', origin, autonomous, offered)
+                        self.assertEqual(result.state, '成功')
+                        self.assertIs(interaction.invoke.call_args.kwargs['owner_task'], expected)
+                        self.assertFalse(interaction.invoke.call_args.kwargs['autonomous'])
+                with (host_work_scope(HostWork(cfg.id, 'Fictional owner task')),
+                      chat.host_turn.scope(chat, 'followup', False, {'system_event': True})):
+                    result = chat_dispatch._execute_tool_call(chat, call, 'request', 'followup', False, offered)
+                    self.assertEqual(result.state, '成功')
+                    self.assertTrue(interaction.invoke.call_args.kwargs['owner_task'])
+                for activity, active in (
+                    (self.budget.autonomous(cfg.id, wake_id='synthetic-wake'), True),
+                    (self.budget.autonomous(cfg.id), False),
+                    (self.budget.autonomous('other-role', wake_id='synthetic-wake'), False),
+                    (self.budget.glancing(cfg.id), False),
+                ):
+                    with activity, chat.host_turn.scope(chat, 'automatic', True, {}):
+                        result = chat_dispatch._execute_tool_call(chat, call, 'request', 'wake', True, offered)
+                        self.assertEqual(result.state, '成功')
+                        self.assertFalse(interaction.invoke.call_args.kwargs['owner_task'])
+                        self.assertIs(interaction.invoke.call_args.kwargs['autonomous'], active)
+                with self.budget.autonomous(cfg.id, wake_id='synthetic-wake'), subagent_scope('synthetic-child'):
+                    tools.invoke(name, {}, owner_host_turn=True)
+                    self.assertFalse(interaction.invoke.call_args.kwargs['owner_task'])
+                    self.assertFalse(interaction.invoke.call_args.kwargs['autonomous'])
+
     def test_sticker_edit_round_trip_uses_the_offered_tool_in_chat_and_autonomy(self):
         from veil.chat.stickers import StickerLibrary
         chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 2}), self.store, self.budget,

@@ -9,21 +9,39 @@ BROWSER_READ_TOOLS = frozenset(('browser_tabs', 'browser_snapshot', 'browser_tex
                                'browser_screenshot', 'browser_console'))
 BROWSER_DIRECT_TOOLS = BROWSER_READ_TOOLS | {'browser_attach', 'browser_detach', 'browser_hover', 'browser_scroll'}
 _PAGE_JS = '({url: location.href, title: document.title})'
-_ELEMENT_JS = """
-(ref) => {
-    const el = ref === null ? document.activeElement : window.__cbref?.map?.get(ref);
+_ELEMENT_JS = r"""
+(target) => {
+    const el = target.ref ? window.__cbref?.map?.get(target.ref) :
+        Number.isFinite(target.x) && Number.isFinite(target.y) ? document.elementFromPoint(target.x, target.y) :
+        document.activeElement;
     if (!el?.isConnected) return {url: location.href, title: document.title};
     const tag = el.localName;
     const role = el.getAttribute("role");
     const link = el.closest("a");
-    const control = el.closest("button,input");
+    const control = el.closest('button,input,select,[role=button],[role=radio],[role=option]') || el;
+    const label = (control.getAttribute("aria-label") || control.innerText || control.title || "").trim().slice(0, 100);
+    const form = control.form || control.closest("form");
+    const field = ['text', 'search'].includes(control.type) && control.localName === 'input';
+    const searchName = /search|\u641c\u7d22|\u67e5\u627e/i;
+    const searchForm = form?.method === 'get' && searchName.test(new URL(form.action).pathname);
+    const search = (field && (!form || form.method === 'get') && (control.type === 'search' || role === 'searchbox' || searchForm ||
+        (!form && searchName.test([control.id, control.name, control.getAttribute('aria-label'), control.placeholder].join(' '))))) ||
+        ((searchForm || el.closest('[role=search]')) && /^(search|\u641c\u7d22|\u67e5\u627e)$/i.test(label));
+    const cart = /^(add to (cart|basket|bag)|\u52a0\u5165\u8d2d\u7269\u8f66|\u52a0\u8d2d\u7269\u8f66|\u52a0\u8d2d|\u52a0\u5165\u8d2d\u7269\u888b)$/i.test(label);
+    const optionLabel = /^(size|colour|color|quantity|variant|style|\u989c\u8272(?:\u5206\u7c7b)?|\u5c3a\u7801|\u5c3a\u5bf8|\u89c4\u683c|\u6b3e\u5f0f|\u6570\u91cf)[:\uff1a]?$/i;
+    let variant = false;
+    const commit = /buy now|checkout|place order|pay|submit|publish|send|\u8d2d\u4e70|\u4e0b\u5355|\u4ed8\u6b3e|\u652f\u4ed8|\u63d0\u4ea4|\u53d1\u5e03|\u53d1\u9001/i.test(label);
+    for (let group = control, depth = 0; !commit && group && depth < 7; group = group.parentElement, depth++) {
+        if (optionLabel.test((group.getAttribute('aria-label') || group.firstElementChild?.innerText || '').trim().split('\n', 1)[0])) {
+            variant = true; break;
+        }
+    }
     return {url: location.href, title: document.title, tag, role,
-        label: ref === null ? null : (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 100),
-        href: link?.getAttribute("href"),
-        onclick: el.hasAttribute("onclick") || link?.hasAttribute("onclick"),
+        label: target.ref || Number.isFinite(target.x) ? label : null,
+        href: link?.getAttribute("href"), onclick: el.hasAttribute("onclick") || link?.hasAttribute("onclick"),
         summary: !!el.closest("summary"), expanded: el.hasAttribute("aria-expanded"),
-        submit: !!(control?.form && ["submit", "image"].includes(control.type)),
-        search: el.type === "search" || role === "searchbox" || !!el.closest("[role=search]")};
+        submit: !!(form && ['submit', 'image'].includes(control.type)),
+        field, search: !!search, cart, variant, commit};
 }
 """
 VIDEO_STATUS_EXPRESSIONS = frozenset(
@@ -67,15 +85,25 @@ def _web_url(url, *, relative=False):
 def action_decision(tool, args, info):
     tag = info.get('tag')
     if tool == 'browser_click' and tag:
-        if info.get('submit') or info.get('onclick') or args.get('doubleClick') or args.get('button', 'left') != 'left':
+        if args.get('doubleClick') or args.get('button', 'left') != 'left':
+            return 'ask'
+        if info.get('cart') or info.get('search'):
+            return 'allow'
+        if info.get('commit') or info.get('submit'):
+            return 'ask'
+        if info.get('variant') and not info.get('href'):
+            return 'allow'
+        if info.get('onclick'):
             return 'ask'
         href = str(info.get('href') or '').strip()
         if href and href != '#':
             safe = _web_url(href, relative=True)
         else:
             safe = info.get('summary') or info.get('expanded') or info.get('role') in ('tab', 'treeitem')
+    elif tool == 'browser_type':
+        safe = info.get('field') and (info.get('search') or info.get('variant') and not args.get('submit'))
     elif tool == 'browser_select_option':
-        safe = tag == 'select' and info.get('search')
+        safe = tag == 'select' and (info.get('search') or info.get('variant'))
     elif tool == 'browser_press_key':
         key, modifiers = args.get('key'), args.get('modifiers') or []
         safe = (key == 'Tab' and modifiers in ([], ['Shift'])) or (not modifiers and (
@@ -106,11 +134,11 @@ def tool_policy(sid, tool, args=None, *, worker=None, read_hint=False):
         return 'allow', {}
     if tool in ('browser_evaluate', 'browser_wait_for') and str(args.get('expression') or '') in VIDEO_STATUS_EXPRESSIONS:
         return 'allow', {}
-    if tool in ('browser_click', 'browser_select_option', 'browser_press_key'):
-        ref = args.get('ref') if tool != 'browser_press_key' else None
-        if isinstance(ref, str) or tool == 'browser_press_key':
-            info = _evaluate(worker, f'({_ELEMENT_JS})({json.dumps(ref)})')
-            return action_decision(tool, args, info), info
+    if tool in ('browser_click', 'browser_type', 'browser_select_option', 'browser_press_key'):
+        target = ({key: args[key] for key in ('ref', 'x', 'y') if key in args}
+                  if tool != 'browser_press_key' else {})
+        info = _evaluate(worker, f'({_ELEMENT_JS})({json.dumps(target)})')
+        return action_decision(tool, args, info), info
     return 'ask', _evaluate(worker, _PAGE_JS)
 
 
