@@ -872,6 +872,8 @@ class NativeMCPPolicyTests(unittest.TestCase):
             manager.save({'enabled': True, 'services': [
                 {'id': 'github', 'command': sys.executable, 'args': [str(FIXTURE)], 'permission': 'ask'}]})
             self.assertEqual(manager.permission_for('mcp__github__get_me'), 'allow')
+            self.assertEqual(manager.permission_for('mcp__github__list_releases'), 'allow')
+            self.assertEqual(manager.permission_for('mcp__github__merge_pull_request'), 'ask')
             self.assertEqual(manager.permission_for('mcp__github__issue_write'), 'ask')
             self.assertTrue(manager.needs_checkpoint('mcp__github__issue_write'))
             self.assertFalse(manager.needs_checkpoint('mcp__github__get_me'))
@@ -897,8 +899,8 @@ class NativeMCPPolicyTests(unittest.TestCase):
         self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'a', 'href': '#'}]}), 'ask')
         self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'a', 'href': '/send', 'onclick': True}]}), 'ask')
         self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'button', 'ariaExpanded': False}]}), 'ask')
-        self.assertEqual(decide('browser_type', {}, {'fields': [{'search': True}]}), 'allow')
-        self.assertEqual(decide('browser_type', {}, {'fields': [{'inForm': True, 'formSubmit': True}]}), 'allow')
+        self.assertEqual(decide('browser_type', {}, {'fields': [{'search': True}]}), 'ask')
+        self.assertEqual(decide('browser_type', {}, {'fields': [{'inForm': True, 'formSubmit': True}]}), 'ask')
         self.assertEqual(decide('browser_type', {}, {'fields': [{'inForm': True, 'formSubmit': True, 'liveEdit': True}]}), 'ask')
         self.assertEqual(decide('browser_type', {}, {'fields': [{'inForm': True, 'formSubmit': False}]}), 'ask')
         self.assertEqual(decide('browser_type', {}, {'fields': [{'tag': 'textarea'}]}), 'ask')
@@ -906,6 +908,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
         self.assertEqual(decide('browser_press_key', {'key': 'Enter'}, {'fields': [{'tag': 'button'}]}), 'ask')
         self.assertEqual(decide('browser_press_key', {'key': 'Control+Enter'}, {'fields': [{'tag': 'body'}]}), 'ask')
         self.assertEqual(decide('browser_press_key', {'key': 'PageDown'}, {'fields': [{'tag': 'body'}]}), 'allow')
+        self.assertEqual(decide('browser_press_key', {'key': 'a'}, {'fields': [{'tag': 'input'}]}), 'ask')
         self.assertEqual(decide('browser_click', {}, {'error': True}), 'ask')
 
     def test_browser_prompt_shows_site_and_content_without_silent_truncation(self):

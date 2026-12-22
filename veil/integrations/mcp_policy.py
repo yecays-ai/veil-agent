@@ -10,10 +10,22 @@ import re
 from urllib.parse import urlsplit
 
 PLAYWRIGHT_SERVICE, GITHUB_SERVICE = 'playwright', 'github'
+# Known reads in the official v1.14.0 catalog; this gates auto-approval, not visibility.
 GITHUB_READ_TOOLS = frozenset((
-    'get_me', 'search_repositories', 'search_code', 'get_file_contents', 'list_branches', 'list_commits',
-    'get_commit', 'search_commits', 'list_issues', 'issue_read', 'search_issues', 'list_pull_requests',
-    'pull_request_read', 'search_pull_requests', 'actions_list', 'actions_get', 'get_job_logs',
+    'actions_get', 'actions_list', 'custom_properties_read', 'get_code_quality_finding',
+    'get_code_scanning_alert', 'get_commit', 'get_dependabot_alert', 'get_discussion',
+    'get_discussion_comments', 'get_file_contents', 'get_gist', 'get_global_security_advisory',
+    'get_job_logs', 'get_label', 'get_latest_release', 'get_me', 'get_notification_details',
+    'get_release_by_tag', 'get_repository_tree', 'get_secret_scanning_alert', 'get_tag',
+    'get_team_members', 'get_teams', 'issue_read', 'list_branches', 'list_code_scanning_alerts',
+    'list_commits', 'list_dependabot_alerts', 'list_discussion_categories', 'list_discussions',
+    'list_gists', 'list_global_security_advisories', 'list_issue_fields', 'list_issue_types',
+    'list_issues', 'list_label', 'list_notifications', 'list_org_repository_security_advisories',
+    'list_pull_requests', 'list_releases', 'list_repository_collaborators',
+    'list_repository_security_advisories', 'list_secret_scanning_alerts', 'list_starred_repositories',
+    'list_tags', 'projects_get', 'projects_list', 'pull_request_read', 'repository_ruleset_read',
+    'search_code', 'search_commits', 'search_issues', 'search_orgs', 'search_pull_requests',
+    'search_repositories', 'search_users', 'ui_get',
 ))
 BROWSER_READ_TOOLS = frozenset((
     'browser_snapshot', 'browser_find', 'browser_console_messages', 'browser_network_requests',
@@ -37,7 +49,6 @@ _BROWSER_ELEMENT_JS = (
     'const href = link ? link.getAttribute("href") : null;'
     'const submit = !!(form && form.querySelector("button:not([type]),button[type=submit],input[type=submit],input[type=image]"));'
     'const method = form ? (form.getAttribute("method") || "get").toLowerCase() : "";'
-    'const live = ["oninput","onchange","onkeyup"].some(a => element.hasAttribute(a) || (form && form.hasAttribute(a)));'
     'const values = form ? Array.from(form.querySelectorAll("input,textarea,select"))'
     ' .filter(x => !["password","hidden","submit","button","image","file"].includes((x.getAttribute("type") || "").toLowerCase()))'
     ' .slice(0, 8).map(x => ({name: x.name || x.getAttribute("aria-label") || x.id || x.tagName.toLowerCase(),'
@@ -47,8 +58,8 @@ _BROWSER_ELEMENT_JS = (
     ' onclick: !!(element.hasAttribute("onclick") || (link && link.hasAttribute("onclick"))),'
     ' summary: !!element.closest("summary"),'
     ' ariaExpanded: element.hasAttribute("aria-expanded"),'
-    ' ariaControls: element.hasAttribute("aria-controls"), inForm: !!form, formSubmit: submit, formMethod: method,'
-    ' liveEdit: live, formValues: values,'
+    ' ariaControls: element.hasAttribute("aria-controls"), formSubmit: submit,'
+    ' formValues: values,'
     ' search: type === "search" || role === "searchbox" || !!element.closest("[role=search]")'
     '  || (!!form && method === "get" && (tag === "input" || tag === "textarea")),'
     ' contentEditable: !!element.isContentEditable, disabled: !!element.disabled};'
@@ -57,13 +68,11 @@ _BROWSER_ELEMENT_JS = (
 _BROWSER_PAGE_JS = '() => ({url: location.href, title: document.title})'
 _BROWSER_ACTIVE_JS = (
     '() => {const e = document.activeElement;'
-    'const form = e && (e.form || e.closest("form"));'
     'const type = e ? (e.getAttribute("type") || "").toLowerCase() : "";'
     'const role = e ? (e.getAttribute("role") || "").toLowerCase() : "";'
     'return {url: location.href, title: document.title, tag: e ? e.tagName.toLowerCase() : "", type, role,'
     ' search: type === "search" || role === "searchbox" || !!(e && e.closest("[role=search]")),'
-    ' summary: !!(e && e.closest("summary")),'
-    ' inForm: !!form, formMethod: form ? (form.getAttribute("method") || "get").toLowerCase() : ""};}'
+    ' summary: !!(e && e.closest("summary"))};}'
 )
 
 
@@ -147,11 +156,10 @@ def action_decision(tool, args, info):
                 or field.get('ariaControls') or field.get('role') in ('tab', 'treeitem', 'link')):
             return 'allow'
         return 'ask'
-    if tool in ('browser_type', 'browser_fill_form', 'browser_select_option'):
-        if not fields:
-            return 'ask'
-        return 'allow' if all(f.get('search') or (f.get('inForm') and f.get('formSubmit') and not f.get('liveEdit'))
-                              for f in fields) else 'ask'
+    if tool in ('browser_type', 'browser_fill_form'):
+        return 'ask'
+    if tool == 'browser_select_option':
+        return 'allow' if all(f.get('search') for f in fields) else 'ask'
     if tool == 'browser_press_key':
         key = str(args.get('key') or '')
         if key.split('+')[-1] in ('Enter', 'Return', 'Space', ' '):
@@ -159,7 +167,8 @@ def action_decision(tool, args, info):
             if field.get('search') or (field.get('tag') in ('body', 'html', '') and '+' not in key):
                 return 'allow'
             return 'ask'
-        return 'allow'
+        return 'allow' if key in ('Tab', 'Shift+Tab', 'Escape', 'PageDown', 'PageUp', 'Home', 'End',
+                                  'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight') else 'ask'
     return 'ask'
 
 
@@ -194,12 +203,7 @@ def tool_policy(sid, tool, args=None, *, worker=None):
         if args is None:
             return 'ask', {}
         info = inspect(worker, tool, args) if worker is not None else {}
-        decision = action_decision(tool, args, info)
-        if tool == 'browser_type' and args.get('submit') is True:
-            field = (info.get('fields') or [{}])[0]
-            if not field.get('search') and field.get('formMethod') != 'get':
-                decision = 'ask'
-        return decision, info
+        return action_decision(tool, args, info), info
     return 'ask', {}
 
 

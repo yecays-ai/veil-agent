@@ -16,13 +16,6 @@ class MCPConfigError(ValueError):
 
 BUILTIN_ADAPTERS = {'xiaohongshu', 'qq'}
 MANAGED_SERVICES = ('nowhere', 'playwright', 'github')
-GITHUB_TOOLS = (
-    'get_me', 'search_repositories', 'search_code', 'get_file_contents', 'list_branches', 'list_commits',
-    'get_commit', 'search_commits', 'list_issues', 'issue_read', 'search_issues', 'issue_write',
-    'add_issue_comment', 'update_issue_comment', 'list_pull_requests', 'pull_request_read',
-    'search_pull_requests', 'create_pull_request', 'update_pull_request', 'create_branch',
-    'create_or_update_file', 'push_files', 'actions_list', 'actions_get', 'get_job_logs', 'actions_run_trigger',
-)
 BROWSER_PACKAGE = '@playwright/mcp@0.0.88'
 GITHUB_MCP_VERSION = 'v1.14.0'
 
@@ -33,11 +26,11 @@ def _github_command():
                   Path.home() / 'go' / 'bin' / exe)
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
-            return str(candidate), ['stdio', '--tools=' + ','.join(GITHUB_TOOLS)]
+            return str(candidate), ['stdio', '--toolsets=all']
     go = shutil.which('go')
     if go:
         return go, ['run', f'github.com/github/github-mcp-server/cmd/github-mcp-server@{GITHUB_MCP_VERSION}',
-                    'stdio', '--tools=' + ','.join(GITHUB_TOOLS)]
+                    'stdio', '--toolsets=all']
     return None, []
 
 

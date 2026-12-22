@@ -216,7 +216,11 @@ class _Worker:
                     self.observer_url = _local_observer_url(
                         getattr(init, 'instructions', None) if self.service.get('managed') == 'nowhere' else None)
                     discovered = (await session.list_tools()).tools
-                    self.tool_limit_hit, self.tools = len(discovered) > 40, discovered[:40]
+                    # The managed official GitHub catalog is explicit and on demand.
+                    if self.service.get('managed') == GITHUB_SERVICE:
+                        self.tools = discovered
+                    else:
+                        self.tool_limit_hit, self.tools = len(discovered) > 40, discovered[:40]
                 self.ready.set_result(True)
                 if self.closing.is_set():
                     return
@@ -988,13 +992,10 @@ class MCPServices:
                 worker = link.worker
                 if name not in self._catalog(svc, worker):
                     return 'MCP 工具不可用。', '被拒绝', name
-                policy = mcp_policy.tool_policy(sid, tool_name, args if isinstance(args, dict) else {}, worker=worker)
-                if policy is None:
-                    permission, policy_info, policy_ask = svc['permission'], {}, svc['permission'] == 'ask'
-                else:
-                    permission = policy[0]
-                    policy_info = policy[1]
-                    policy_ask = permission == 'ask'
+        if not adapter:
+            policy = mcp_policy.tool_policy(sid, tool_name, args if isinstance(args, dict) else {}, worker=worker)
+            permission, policy_info = (svc['permission'], {}) if policy is None else policy
+            policy_ask = permission == 'ask'
         if adapter:
             result = adapter.invoke(tool_name, args, approval, should_stop=should_stop)
             with self.lock:
