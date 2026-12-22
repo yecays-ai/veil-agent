@@ -618,7 +618,8 @@ class ParallelSubagentTests(unittest.TestCase):
         with execution_task('child-bad-usage'):
             sub_id = self.start_workspace_budget_case(
                 subs, cfg, store, budget, files, Mock(return_value=(_text_msg('done'), None, None, None)))
-            _wait(lambda: subs._record(sub_id)['status'] == 'failed')
+            _wait(lambda: not subs.active_count())
+            self.assertEqual(subs._record(sub_id)['status'], 'failed')
         costs = store.read('costs.jsonl')
         child = [r['id'] for r in costs if r['type'] == 'reserve' and r['id'] != parent]
         self.assertEqual(len(child), 1)
