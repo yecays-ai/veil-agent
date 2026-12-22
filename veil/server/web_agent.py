@@ -20,7 +20,7 @@ from veil.chat.delivery import (
     flush_autonomy_messages, settle_submission,
 )
 from veil.chat.session import run_chat
-from veil.core.agent_types import SavedBubble, UserError, external_chat_source, identity_names, now
+from veil.core.agent_types import RequestNotSent, SavedBubble, UserError, external_chat_source, identity_names, now
 from veil.core.budget import ActivityState
 from veil.core.model_settings import SettingsConflict
 from veil.core.veil_agent import load_chat_profile, prepare_chat
@@ -165,43 +165,69 @@ class Hub:
         transcript = (media.get('transcript') or '').strip()
         return transcript or None, (None if transcript else media.get('transcription_error') or '没有识别出文字，录音已保留；可以重试识别。')
 
+    def _wait_voice_input(self, media, *, preview=False):
+        if not preview:
+            self.push('voice_status', '', media={**media, 'transcription_pending': True})
+        self.input_coordinator.set_transcribing(True)
+        try:
+            return self.retry_voice_transcription(media['id'], interruptible=True)
+        finally:
+            self.input_coordinator.set_transcribing(False)
+
+    def _native_audio_input(self):
+        cfg = getattr(self.chat, 'cfg', None)
+        mod = cfg.provider.get('input_modalities') if cfg is not None else None
+        return isinstance(mod, list) and 'audio' in mod
+
     def _chat_input(self, queued, *, preview=False):
         queued = queued if isinstance(queued, ChatInput) else ChatInput(str(queued), None)
         media, complete = queued.media, queued.complete
         if isinstance(media, dict) and media.get('kind') == 'voice':
-            transcript, err = (media.get('transcript') or '').strip(), None
-            if not transcript:
-                self.input_coordinator.set_transcribing(True)
+            media = self.media.info(media.get('id')) or media
+            transcript, err = (media.get('transcript') or '').strip(), media.get('transcription_error')
+            native = media.get('mime') == 'audio/wav' and self._native_audio_input()
+            if not native and not transcript and not err:
                 try:
-                    transcript, err = self.retry_voice_transcription(media['id'], interruptible=True)
+                    transcript, err = self._wait_voice_input(media, preview=preview)
                 except EOFError:
                     if not preview:
                         complete(False)
                     raise
-                finally:
-                    self.input_coordinator.set_transcribing(False)
-            if not transcript:
+            if not native and not transcript:
                 if preview:
                     return None
                 complete(False)
                 with self.media.lock:
                     if row := self.media.index.get(media.get('id')):
-                        row.pop('delivery_error', None)
+                        if err or row.get('transcript'):
+                            row.pop('delivery_error', None)
                         media = dict(row)
                 if err and not media.get('transcript') and not media.get('transcription_error'):
                     media['transcription_error'] = err
-                self.push('voice_status', '', media=media)
+                self.push('voice_status', '', media={**media, 'transcription_pending': False})
                 with self.cond:
                     self.busy = False
                 return None
             media = self.media.info(media['id']) or dict(media)
-            queued = ChatInput('[voice message] ' + transcript, media, complete, queued.message_id, persisted=queued.persisted, source=queued.source)
+            queued = ChatInput(('[voice message] ' + transcript).rstrip(), media, complete, queued.message_id, persisted=queued.persisted, source=queued.source)
             if not preview:
-                self.push('voice_status', '', media=media)
+                self.push('voice_status', '', media={**media, 'transcription_pending': False})
         if media and not preview:
             with self.cond:
                 self.deferred_outputs = [] if self.deferred_outputs is None else self.deferred_outputs
         return queued
+
+    def voice_info(self, media_id, *, transcribe=False):
+        media = self.media.info(media_id) or {}
+        if transcribe and not media.get('transcript'):
+            if not media:
+                raise RequestNotSent('找不到原录音；未发送给模型。')
+            transcript, err = self._wait_voice_input(media)
+            media = self.media.info(media_id) or {}
+            self.push('voice_status', '', media={**media, 'transcription_pending': False})
+            if not transcript:
+                raise RequestNotSent(err or '录音未转成文字；未发送给模型。')
+        return media
 
     def _interrupt_input_wait(self):
         bg_yield = bool(self.chat and self.chat.bg and self.chat.bg.should_yield and self.chat.bg.should_yield())
@@ -673,7 +699,7 @@ def serve_chat(chat, hub, acceptance=False):
         wait_for_composer=lambda: hub.input_coordinator.wait_for_complete_expression(interruptible=True), screen_pop_handler=hub.request_screen_pop,
         virtual_card_changed=hub.publish_virtual_card, message_recalled=hub.publish_recalled, message_removed=hub.publish_removed,
         activity_enabled=hub.activity.enabled, glance_enabled=lambda: hub.glance is not None and hub.glance.enabled(),
-        attachment_reader=files.read_lab_attachment if has_lab else None,
+        voice_info=hub.voice_info, attachment_reader=files.read_lab_attachment if has_lab else None,
         attachment_saver=hub.media.save_attachment if has_lab else None, attachment_discarder=hub._remove_unreferenced_media if has_lab else None,
     )
     if getattr(chat.cfg, 'models', None) is not None:
@@ -785,7 +811,7 @@ def main(argv=None):
             try:
                 server = start_server(hub, token, args.port)
             except OSError:
-                raise UserError('网页服务未能启动；请稍后重试。')
+                raise UserError('网页服务未能启动；请稍后重试。') from None
             save_endpoint(endpoint_path, server.server_address[1], token, server.gateway_token)
             failed = False
             try:

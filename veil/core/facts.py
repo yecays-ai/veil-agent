@@ -1,28 +1,25 @@
-"""Leaf helpers shared by brain, chat, tools and autonomy: request size, stable hashes, recorded activity.
-
-Only the standard library and veil.core.agent_types are imported here.
-"""
+"""Leaf helpers shared by brain, chat, tools and autonomy: request size, usage parsing, stable hashes, activity summaries."""
+from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 import json
 import math
 import re
-from dataclasses import dataclass
-from datetime import datetime
 from urllib.parse import urlsplit
 
 from veil.core.agent_types import UserError
 
-
 MESSAGE_FRAMING_BYTES = 16
 DEFAULT_IMAGE_TOKENS = 4096
 DEEPSEEK_IMAGE_TOKENS = 1024
+DEFAULT_MEDIA_TOKENS = 4096
 AUTONOMY_HISTORY_LIMIT = 10
 UNCONFIRMED_STATES = ('结果未确认', '结果未知', '结果不确定')
-
 
 MIN_TOKEN_CALIBRATION_BYTES = 16_384
 MIN_PLAUSIBLE_USAGE_RATIO = 0.05
 MAX_PLAUSIBLE_USAGE_RATIO = 1.0
+_MEDIA_PART_TYPES = frozenset({'image_url', 'input_audio', 'file', 'video', 'video_url', 'media', 'media_reference'})
 
 
 def conservative_token_ratio(observed_ratio):
@@ -32,18 +29,11 @@ def conservative_token_ratio(observed_ratio):
 
 
 def usage_status_for(prompt_tokens, sent_bytes, *, previous_tokens=None, previous_bytes=None):
-    """Whether provider usage can calibrate the local input budget.
-
-    A relay may report only uncached/new prompt tokens (seen as a continuation claiming ~2k prompt
-    tokens for a 158KB request). Trusting that would make the context guard think a huge request is
-    small, so impossible ratios and sudden halving at a stable size are marked unreliable.
-    """
+    """Whether provider usage can calibrate the local input budget."""
     if type(prompt_tokens) is not int or prompt_tokens <= 0:
         return 'missing'
     if type(sent_bytes) is not int or sent_bytes <= 0:
         return 'unreliable_ratio'
-    # A small request cannot put the context guard near its limit; its usage is not used
-    # for calibration (that already requires a much larger sample), so do not reject it.
     if sent_bytes < MIN_TOKEN_CALIBRATION_BYTES:
         return 'reported'
     ratio = prompt_tokens / sent_bytes
@@ -71,6 +61,7 @@ class CacheUsage:
     field: str | None = None
     reasoning_tokens: int | None = None
     creation_tokens: int | None = None
+    modality_tokens: dict | None = None
 
 
 def _usage_path(value, path):
@@ -101,8 +92,9 @@ def parse_cache_usage(usage, prompt_tokens, response=None):
             invalid.append(field)
         else:
             found.append((field, raw))
-    # OpenAI reasoning and cache details are subsets of the billed totals.
     reasoning = _usage_path(usage, 'completion_tokens_details.reasoning_tokens')
+    if reasoning is None:
+        reasoning = _usage_path(usage, 'thoughtsTokenCount') or _usage_path(response, 'usageMetadata.thoughtsTokenCount')
     creation = _usage_path(usage, 'cache_creation_input_tokens')
     details = (reasoning if type(reasoning) is int and reasoning >= 0 else None,
                creation if type(creation) is int and creation >= 0 else None)
@@ -116,16 +108,20 @@ def parse_cache_usage(usage, prompt_tokens, response=None):
     return CacheUsage(tokens, 'reported', field, *details)
 
 
+def _strip_media_payload(part):
+    if not isinstance(part, dict) or part.get('type') not in _MEDIA_PART_TYPES:
+        return part
+    kind = part['type']
+    if kind == 'image_url':
+        return {**part, 'image_url': {'url': 'x' * 8192}}
+    return {'type': kind, 'placeholder': 'x' * 8192}
+
+
 def message_request_bytes(message):
-    # Do not count base64 as text; estimate_request_tokens reserves 4096 tokens per image.
     sized = message
     content = message.get('content') if isinstance(message, dict) else None
     if isinstance(content, list):
-        sized = {**message, 'content': [
-            ({**part, 'image_url': {'url': 'x' * 8192}}
-             if isinstance(part, dict) and part.get('type') == 'image_url' else part)
-            for part in content
-        ]}
+        sized = {**message, 'content': [_strip_media_payload(p) for p in content]}
     return len(json.dumps(sized, ensure_ascii=False).encode('utf-8')) + MESSAGE_FRAMING_BYTES
 
 
@@ -134,10 +130,7 @@ def request_schema_bytes(tools):
 
 
 def request_byte_size(messages, tools=None):
-    """Approximate the bytes the provider tokenizes, including per-item framing."""
-    message_bytes = sum(message_request_bytes(message) for message in messages)
-    schema_bytes = request_schema_bytes(tools)
-    return message_bytes + schema_bytes
+    return sum(message_request_bytes(m) for m in messages) + request_schema_bytes(tools)
 
 
 def is_deepseek_v4(provider):
@@ -149,40 +142,27 @@ def is_openai_official(provider):
 
 
 def is_deepseek_official(provider):
-    """True only for the official DeepSeek HTTPS endpoint without a custom port or extra path."""
     parsed = urlsplit(provider.get('base_url') or '')
-    return (parsed.scheme == 'https'
-            and parsed.hostname == 'api.deepseek.com'
-            and parsed.port in (None, 443)
-            and (parsed.path or '').rstrip('/') in ('', '/v1'))
+    return (parsed.scheme == 'https' and parsed.hostname == 'api.deepseek.com'
+            and parsed.port in (None, 443) and (parsed.path or '').rstrip('/') in ('', '/v1'))
 
 
 def thinking_enabled(provider):
-    """Candidate thinking capability: explicit `thinking` field wins; model-name fallback only when unset."""
     if not isinstance(provider, dict):
         return False
     explicit = provider.get('thinking')
-    if explicit == 'enabled':
-        return True
-    if explicit == 'disabled':
-        return False
+    if explicit in ('enabled', 'disabled'):
+        return explicit == 'enabled'
     return is_deepseek_v4(provider) or provider.get('model') == 'deepseek-reasoner'
 
 
 def requires_user_wake_after_system(provider):
-    """Whether a system notice after an assistant turn needs a trailing user wake boundary.
-
-    Explicit `requires_user_wake` wins; otherwise any thinking-enabled candidate or the official
-    DeepSeek endpoint requires the boundary, while an explicitly non-thinking relay/ported endpoint
-    does not.
-    """
     if isinstance(provider, dict) and isinstance(provider.get('requires_user_wake'), bool):
         return provider['requires_user_wake']
     return thinking_enabled(provider) or is_deepseek_official(provider)
 
 
 def disable_thinking_for_story(provider):
-    """Whether event-story synthesis should request thinking=disabled for this candidate."""
     if not isinstance(provider, dict) or provider.get('thinking') == 'disabled':
         return False
     if provider.get('story_thinking') in ('enabled', 'disabled'):
@@ -197,7 +177,6 @@ def native_token_limits(provider):
 
 
 def image_tokens_for_provider(provider):
-    """Preflight token reserve per image for a provider (distinct from actual settled tokens and byte size)."""
     if isinstance(provider, dict):
         configured = provider.get('image_tokens')
         if type(configured) is int and configured > 0:
@@ -210,26 +189,41 @@ def image_tokens_for_provider(provider):
 def estimate_message_tokens(messages, calibration, image_tokens=DEFAULT_IMAGE_TOKENS):
     ratio = max(0.15, min(1.0, calibration))
     per_image = image_tokens if type(image_tokens) is int and image_tokens > 0 else DEFAULT_IMAGE_TOKENS
-    image_count = 0
+    image_count = media_count = explicit_media_tokens = 0
     for message in messages:
         content = message.get('content') if isinstance(message, dict) else None
         if isinstance(content, list):
-            image_count += sum(1 for part in content
-                               if isinstance(part, dict) and part.get('type') == 'image_url')
-    message_bytes = sum(message_request_bytes(message) for message in messages)
-    text_bytes = max(0, message_bytes - image_count * 8192)
-    return math.ceil(text_bytes * ratio + image_count * per_image)
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                kind = part.get('type')
+                if kind == 'image_url':
+                    image_count += 1
+                elif kind == 'media_reference' and type(part.get('tokens')) is int:
+                    explicit_media_tokens += max(0, part['tokens'])
+                    media_count += 1
+                elif kind in _MEDIA_PART_TYPES:
+                    dur = part.get('duration')
+                    sz = part.get('size')
+                    mime = str(part.get('mime') or '')
+                    est = DEFAULT_MEDIA_TOKENS
+                    if isinstance(dur, (int, float)) and dur > 0:
+                        est = max(est, math.ceil(dur * (300 if mime.startswith('video/') else 32)))
+                    elif isinstance(sz, int) and sz > 0:
+                        est = max(est, sz // 512)
+                    explicit_media_tokens += est
+                    media_count += 1
+    message_bytes = sum(message_request_bytes(m) for m in messages)
+    text_bytes = max(0, message_bytes - (image_count + media_count) * 8192)
+    return math.ceil(text_bytes * ratio + image_count * per_image + explicit_media_tokens)
 
 
 def estimate_request_tokens(messages, tools=None, calibration=0.4, image_tokens=DEFAULT_IMAGE_TOKENS):
-    """Preflight estimate using a safety ratio and a model-aware per-image token reserve."""
     ratio = max(0.15, min(1.0, calibration))
-    schema_bytes = request_schema_bytes(tools)
-    return estimate_message_tokens(messages, ratio, image_tokens=image_tokens) + math.ceil(schema_bytes * ratio)
+    return estimate_message_tokens(messages, ratio, image_tokens=image_tokens) + math.ceil(request_schema_bytes(tools) * ratio)
 
 
 def stable_hash(value):
-    """Stable hash for duplicate detection. Never store the raw value for this purpose."""
     try:
         text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), default=str)
     except (TypeError, ValueError):
@@ -242,7 +236,6 @@ def decode_tool_arguments(arguments):
 
 
 def tool_arguments_hash(arguments):
-    """Hash parsed tool arguments; fall back to the raw text when the model sent invalid JSON."""
     try:
         return stable_hash(decode_tool_arguments(arguments))
     except (TypeError, ValueError):
@@ -250,20 +243,17 @@ def tool_arguments_hash(arguments):
 
 
 def wrap_untrusted_tool_data(label, header, result):
-    tag = f'untrusted_{label}'
-    suffix = 0
+    tag, suffix = f'untrusted_{label}', 0
     while f'<{tag}>' in result or f'</{tag}>' in result:
         suffix += 1
         tag = f'untrusted_{label}_{suffix}'
-    return header + f'\n<{tag}>\n' + result + f'\n</{tag}>'
+    return f'{header}\n<{tag}>\n{result}\n</{tag}>'
 
 
-_AUTONOMY_ID_FIELD = re.compile(
-    r'(?:thread_id|reply_id|bottle_id|post_id|note_id|id|floor|capture_floor|reply_to)=[0-9]{1,20}')
+_AUTONOMY_ID_FIELD = re.compile(r'(?:thread_id|reply_id|bottle_id|post_id|note_id|id|floor|capture_floor|reply_to)=[0-9]{1,20}')
 
 
 def autonomy_tool_refs(row):
-    """Keep leading numeric locators only; stop before any free text in the ledger."""
     refs = {}
     canonical = row.get('canonical_tool')
     if isinstance(canonical, str) and re.fullmatch(r'mcp__[a-zA-Z0-9_-]{1,110}', canonical):
@@ -282,9 +272,7 @@ def autonomy_tool_refs(row):
 def short_activity_text(value, limit=180):
     text = ' '.join(str(value or '').split())
     raw = text.encode('utf-8')
-    if len(raw) <= limit:
-        return text
-    return raw[:limit - 3].decode('utf-8', 'ignore') + '…'
+    return text if len(raw) <= limit else raw[:limit - 3].decode('utf-8', 'ignore') + '…'
 
 
 def tool_failed(item):
@@ -296,14 +284,12 @@ def tool_state(item):
 
 
 def activity_view(row):
-    """Present older misleading success rows accurately without rewriting evidence."""
     row = dict(row)
     tools = row.get('tools', [])
     failed = [item for item in tools if tool_failed(item)]
     if row.get('result') == '完成' and failed:
         row['result'] = '部分完成' if any(item.get('state') == '成功' for item in tools) else '失败'
-        row['result_reason'] = '存在未成功的工具操作：' + '、'.join(
-            item['tool'] + '（' + tool_state(item) + '）' for item in failed)
+        row['result_reason'] = '存在未成功的工具操作：' + '、'.join(f"{i['tool']}（{tool_state(i)}）" for i in failed)
         if str(row.get('decision', '')).startswith(('工具调用记录超过', '模型达到输出上限')):
             row['result_reason'] += '；' + row['decision']
     if row.get('result') == '完成' and any(item.get('state') == '已降级' for item in tools):
@@ -316,32 +302,24 @@ def activity_view(row):
 
 
 def _activity_summary(row):
-    """Validate one autonomy.jsonl row and shorten it for the model."""
     required = ('started_at', 'decision', 'reason', 'tools', 'lab_files_changed',
                 'result', 'result_reason', 'current_focus', 'next_step')
-    if (not isinstance(row, dict) or any(key not in row for key in required)
+    if (not isinstance(row, dict) or any(k not in row for k in required)
             or row['result'] not in ('完成', '部分完成', '搁置', '失败', '被打断')
-            or not isinstance(row['tools'], list)
-            or not isinstance(row['lab_files_changed'], list)
-            or not all(isinstance(row[key], str) for key in
-                       ('started_at', 'decision', 'reason', 'result_reason',
-                        'current_focus', 'next_step'))):
+            or not isinstance(row['tools'], list) or not isinstance(row['lab_files_changed'], list)
+            or not all(isinstance(row[k], str) for k in ('started_at', 'decision', 'reason', 'result_reason', 'current_focus', 'next_step'))):
         raise UserError('自主活动记录不完整，已停止；请保留 data 文件夹。')
     try:
         datetime.fromisoformat(row['started_at'])
     except (TypeError, ValueError) as exc:
         raise UserError('自主活动记录时间损坏，已停止；请保留 data 文件夹。') from exc
     row = activity_view(row)
-
-    actions = []
     status_labels = {'成功': 'succeeded', '被拒绝': 'rejected', '出错': 'failed', '待选择': 'waiting for your choice',
                      '已存在': 'already exists', '结果过长': 'result too long', '已降级': 'skipped (degraded)'}
-    actions_to_show = list(row['tools'][:2])
-    actions_to_show.extend([item for item in row['tools'][2:]
-                            if isinstance(item, dict) and item.get('state') in UNCONFIRMED_STATES][:6])
-    for item in actions_to_show:
-        if not isinstance(item, dict) or not all(isinstance(item.get(key), str)
-                                                 for key in ('tool', 'path', 'state')):
+    shown = list(row['tools'][:2]) + [i for i in row['tools'][2:] if isinstance(i, dict) and i.get('state') in UNCONFIRMED_STATES][:6]
+    actions = []
+    for item in shown:
+        if not isinstance(item, dict) or not all(isinstance(item.get(k), str) for k in ('tool', 'path', 'state')):
             raise UserError('自主活动工具记录不完整，已停止；请保留 data 文件夹。')
         refs = autonomy_tool_refs(item)
         path = item['tool'] if refs or item['tool'].startswith('mcp__') else item['path']
@@ -349,6 +327,7 @@ def _activity_summary(row):
                         'state': short_activity_text(status_labels.get(item['state'], item['state']), 60), **refs})
     if not all(isinstance(item, str) for item in row['lab_files_changed']):
         raise UserError('自主活动文件记录不完整，已停止；请保留 data 文件夹。')
+    result_map = {'完成': 'Complete', '部分完成': 'Partially complete', '搁置': 'Paused', '失败': 'Failed', '被打断': 'Interrupted'}
     summary = {
         'started_at': short_activity_text(row['started_at'], 60),
         'finished_at': short_activity_text(row.get('finished_at', ''), 60),
@@ -356,10 +335,7 @@ def _activity_summary(row):
         'reason': short_activity_text(row['reason'], 120),
         'tool_actions': actions,
         'lab_outputs': [short_activity_text(item, 60) for item in row['lab_files_changed'][:2]],
-        'result': short_activity_text({
-            '完成': 'Complete', '部分完成': 'Partially complete', '搁置': 'Paused',
-            '失败': 'Failed', '被打断': 'Interrupted'}.get(row['result'], row['result'])
-            + ': ' + row['result_reason'], 120),
+        'result': short_activity_text(result_map.get(row['result'], row['result']) + ': ' + row['result_reason'], 120),
         'current_focus': short_activity_text(row['current_focus'], 90),
         'next_step': short_activity_text(row['next_step'], 90),
     }
@@ -369,7 +345,6 @@ def _activity_summary(row):
 
 
 def activity_history(store, cfg, count=3):
-    """Read-only lookup of recent autonomous activity records, newest first."""
     rows = store.read(f'{cfg.id}/autonomy.jsonl')
     if not rows:
         return 'No autonomous activity is recorded yet.'

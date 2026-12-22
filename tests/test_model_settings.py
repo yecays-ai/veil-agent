@@ -90,24 +90,6 @@ class ModelSettingsTests(unittest.TestCase):
         (self.root / 'characters' / 'test' / 'character.toml').write_text(TOML, encoding='utf-8')
         (self.root / '.env').write_text('FAKE_KEY=fake\n', encoding='utf-8')
 
-    def test_old_backup_choices_migrate_once_without_accepting_unrelated_corruption(self):
-        cfg = load_character(self.root, 'test')
-        file = cfg.models.path
-        original = {'use': {'peter': 'builtin:claude_agent', 'background': 'builtin:claude_agent_opus',
-                            'glance': 'builtin:other'}}
-        file.write_text(json.dumps(original), encoding='utf-8')
-        cfg.models.reload()
-        self.assertEqual(cfg.models.data['use'], {'peter': 'builtin:fake', 'background': 'builtin:fake',
-                                                  'glance': 'builtin:other'})
-        backup = file.with_name(file.name + '.cc-removal-backup')
-        self.assertEqual(json.loads(backup.read_text(encoding='utf-8')), original)
-        self.assertEqual(load_character(self.root, 'test').models.selected('peter'), 'builtin:fake')
-        original['use']['glance'] = 'unknown-model'
-        file.write_text(json.dumps(original), encoding='utf-8')
-        with self.assertRaises(SettingsError):
-            cfg.models.reload()
-        self.assertEqual(json.loads(file.read_text(encoding='utf-8')), original)
-
     def add_relay(self, per_call=True):
         cfg = load_character(self.root, 'test')
         view = cfg.models.save(RELAY)
@@ -951,7 +933,6 @@ output_cny_per_million = "2"
         saved = models.path.read_bytes()
         self.assertIn(b'requires_user_wake', saved)
         self.assertIn(b'story_thinking', saved)
-        self.assertFalse(models.protocol_path.exists())
         with patch.object(models, '_write', side_effect=OSError('fixture write failed')):
             with self.assertRaises(OSError):
                 models.save({'builtin_overrides': {}})
@@ -961,19 +942,6 @@ output_cny_per_million = "2"
         self.assertEqual(models._provider(models.data, 'builtin:other')['story_thinking'], 'disabled')
         self.assertIs(models._provider(models.data, custom['id'])['requires_user_wake'], True)
         models.save({'builtin_overrides': {}})
-        self.assertNotIn('story_thinking', load_character(self.root, 'test').models.data['builtin_overrides'].get('other', {}))
-
-    def test_legacy_protocol_import_stops_after_single_file_save(self):
-        models = self.add_relay()[0].models
-        data = json.loads(models.path.read_bytes())
-        del data['model_schema']
-        models.path.write_text(json.dumps(data), encoding='utf-8')
-        legacy = {'builtin:other': {'story_thinking': 'disabled', 'requires_user_wake': False}}
-        models.protocol_path.write_text(json.dumps(legacy), encoding='utf-8')
-        models = load_character(self.root, 'test').models
-        self.assertEqual(models._provider(models.data, 'builtin:other')['story_thinking'], 'disabled')
-        models.save({'builtin_overrides': {}})
-        self.assertEqual(json.loads(models.protocol_path.read_bytes()), legacy)
         self.assertNotIn('story_thinking', load_character(self.root, 'test').models.data['builtin_overrides'].get('other', {}))
 
     def test_separate_autonomy_model_uses_its_own_output_limit(self):
@@ -1050,21 +1018,3 @@ class ProviderErrorTests(unittest.TestCase):
         self.assertEqual(rows[0]['status'], 401)
         self.assertIn('sk-***', rows[0]['detail'])
         self.assertNotIn('abcdef123456', rows[0]['detail'])
-
-
-    def test_schema_v2_ignores_removed_legacy_protocol_file_in_conflict_check(self):
-        import tempfile
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        (root / 'characters' / 'test').mkdir(parents=True)
-        (root / 'persona').mkdir()
-        (root / 'persona' / 'test.md').write_text('Fictional', encoding='utf-8')
-        (root / 'characters' / 'test' / 'character.toml').write_text(TOML, encoding='utf-8')
-        models = load_character(root, 'test').models
-        models.use('peter', models.default)
-        models.protocol_path.write_text('{"old": true}', encoding='utf-8')
-        self.assertEqual(models._current_bytes(), models._source_bytes)
-        models.reload()
-        models.protocol_path.unlink()
-        self.assertEqual(models._current_bytes(), models._source_bytes)

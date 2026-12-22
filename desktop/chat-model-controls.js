@@ -89,28 +89,23 @@
   };
   const parameters = ['temperature','top-p'].map(id => {
     const field = byId('model-advanced-' + id);
-    const track = byId('model-slider-' + id);
+    const slider = byId('model-slider-' + id);
     const reset = byId('model-default-' + id);
+    if (!field || !slider) return () => {};
     const max = Number(field.max);
-    const slider = window.noUiSlider.create(track, {
-      range:{min:0,max}, start:max/2, step:0.01, connect:'lower',
-      handleAttributes:[{'aria-label':field.getAttribute('aria-label')}],
-    });
     const sync = () => {
       const blank = field.value === '';
-      slider.set(blank ? max/2 : Number(field.value));
-      track.classList.toggle('uses-default',blank);
-      reset.disabled = blank;
+      slider.value = String(blank ? max / 2 : Number(field.value));
+      slider.classList.toggle('uses-default', blank);
+      if (reset) reset.disabled = blank;
     };
-    const setFromSlider = (_, index, values) => {
-      field.value = String(Math.round(values[index] * 100) / 100);
-      track.classList.remove('uses-default');
-      reset.disabled = false;
-    };
-    slider.on('slide',setFromSlider);
-    slider.on('change',setFromSlider);
-    field.addEventListener('input',sync);
-    reset.onclick = () => { field.value = ''; sync(); };
+    slider.addEventListener('input', () => {
+      field.value = String(Math.round(Number(slider.value) * 100) / 100);
+      slider.classList.remove('uses-default');
+      if (reset) reset.disabled = false;
+    });
+    field.addEventListener('input', sync);
+    if (reset) reset.onclick = () => { field.value = ''; sync(); };
     return sync;
   });
   window.syncVeilModelParameters = () => parameters.forEach(sync => sync());

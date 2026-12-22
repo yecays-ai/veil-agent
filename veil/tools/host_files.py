@@ -14,6 +14,7 @@ import stat
 from types import SimpleNamespace
 from zipfile import BadZipFile, ZipFile
 
+from veil.chat.attachment_utils import MAX_DOCUMENT_TEXT, extract_pdf
 from veil.paths import atomic_write_bytes, check_unchanged, file_identity, is_reparse_or_link
 from veil.tools.tool_failures import ArgumentError
 
@@ -25,7 +26,6 @@ GIFT_SUFFIXES = {'.txt', '.md', '.html', '.htm', '.svg', '.csv', '.json', '.css'
                  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.pdf'}
 _DOCUMENT_SUFFIXES = {'.docx', '.pdf'}
 MAX_DOCUMENT_BYTES = MAX_IMAGE_BYTES = 5 * 1024 * 1024
-MAX_DOCUMENT_TEXT = 500_000
 MAX_IMAGE_PIXELS = 25_000_000
 _IMAGE_MIMES = {'JPEG': 'image/jpeg', 'PNG': 'image/png', 'WEBP': 'image/webp', 'GIF': 'image/gif'}
 BROWSE_OPERATIONS = {'list': 'list_directory', 'sizes': 'list_directory_with_sizes',
@@ -226,23 +226,7 @@ def _extract_document_text(raw, suffix):
             return '\n'.join(lines)
         except (BadZipFile, PackageNotFoundError, XMLSyntaxError, KeyError) as exc:
             raise ValueError('DOCX has invalid document structure.') from exc
-    from pypdf import PdfReader
-    from pypdf.errors import PyPdfError
-    chars = 0
-
-    def count_text(fragment, *_):
-        nonlocal chars
-        chars += len(fragment)
-        if chars > MAX_DOCUMENT_TEXT:
-            raise ValueError('PDF text exceeds the extraction limit.')
-
-    try:
-        reader = PdfReader(BytesIO(raw), strict=True)
-        if reader.is_encrypted or len(reader.pages) > 100:
-            raise ValueError('Encrypted PDF or more than 100 pages.')
-        text = '\n'.join(page.extract_text(visitor_text=count_text) or '' for page in reader.pages)
-    except PyPdfError as exc:
-        raise ValueError('PDF has invalid document structure.') from exc
+    _, text = extract_pdf(raw, max_pages=100)
     if not text.strip():
         raise ValueError('This PDF has no readable text; OCR is unavailable.')
     return text

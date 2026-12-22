@@ -19,10 +19,12 @@ import os
 import re
 import threading
 
-from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, MAX_PHOTO_BYTES, MAX_VOICE_UPLOAD_BYTES, MEDIA_ID_PATTERN, VOICE_MIME
+from veil.chat.attachment_utils import (
+    MAX_ATTACHMENT_BYTES, MAX_VIDEO_UPLOAD_BYTES, MAX_VOICE_UPLOAD_BYTES, MEDIA_ID_PATTERN, VOICE_MIME,
+)
 from veil.core.agent_types import identity_text, UserError
 from veil.server.http_routes import (
-    ApiRoutes, MAX_BODY, MEMORY_CHANGE_PATHS, MEMORY_EDIT_BODY_LIMIT, SECURITY_HEADERS, http_response,
+    ApiRoutes, MAX_BODY, MEMORY_CHANGE_PATHS, MEMORY_EDIT_BODY_LIMIT, PETER_PAGE_BODY_LIMIT, SECURITY_HEADERS, http_response,
 )
 
 REQUEST_TIMEOUT = 15
@@ -30,7 +32,7 @@ REQUEST_TIMEOUT = 15
 
 profile_page_write_lock = threading.Lock()
 
-MAX_MEDIA_BYTES = MAX_PHOTO_BYTES
+MAX_MEDIA_BYTES = MAX_VIDEO_UPLOAD_BYTES
 
 MAX_GENERATED_VOICE_BYTES = 25 * 1024 * 1024
 
@@ -335,7 +337,7 @@ def _raw_routes_post():
         '/api/voice-style': (lambda h, u, b: h._post_voice_style(b), 'json'),
         '/api/instructions': (lambda h, u, b: h._post_instructions(b), 'json'),
         '/api/windows-apps': (lambda h, u, b: h._post_windows_apps(b), 'json'),
-        '/api/peter-page': (lambda h, u, b: h._post_peter_page(b), 'json'),
+        '/api/peter-page': (lambda h, u, b: h._post_peter_page(b), 'json_peter'),
         '/api/exit': (lambda h, u, b: h._post_exit(b), 'json'),
     }
     for path in MEMORY_CHANGE_PATHS:
@@ -348,6 +350,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
     POST_ROUTES = _raw_routes_post()
     BODY_RULES = {
         'json': (MAX_BODY, 'bad request'),
+        'json_peter': (PETER_PAGE_BODY_LIMIT, 'bad request'),
         'raw_memory': (64 * 1024, '无效请求。'),
         'raw_screen_pop': (2048, 'invalid screen-pop request'),
         'raw_life': (20_000, 'invalid life record'),
@@ -868,6 +871,10 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
             return http_response(500, {'error': identity_text(f'读取 {{character_name}} 页失败：{exc}', getattr(self.hub.chat, 'cfg', None))})
 
     def _post_peter_page(self, body):
+        # The page body is only allowed past the normal JSON bound for the optional identity image.
+        if not (isinstance(body, dict) and body.get('action') == 'save_identity_reference'):
+            if len(json.dumps(body, ensure_ascii=False).encode('utf-8')) > MAX_BODY:
+                return http_response(400, {'error': '保存内容过大；请缩短后再试。'})
         try:
             with profile_page_write_lock:
                 data = persona_versions.save_peter_page(self.hub.chat, body)

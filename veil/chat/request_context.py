@@ -160,9 +160,11 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
                     content = (content + '\n' if content.strip() else '') + '[Shared captured image: ' + parts + ']'
             elif role == 'user' and isinstance(msg.get('media'), dict):
                 try:
-                    content = chat._photo_content(content, msg['media'])
+                    content = chat._photo_content(content, msg['media'], historical=True)
                 except UserError:
-                    content = photo_placeholder + ('\n' + content if content != '[图片]' else '')
+                    kind = msg['media'].get('kind')
+                    placeholder = '[Voice recording unavailable]' if kind == 'voice' else '[Video unavailable]' if kind == 'video' else photo_placeholder
+                    content = placeholder + ('\n' + content if content not in ('[图片]', '[视频]', '[PDF]') else '')
             if note := autonomy_message_note(msg, autonomy_facts):
                 content += note
             if role == 'user':

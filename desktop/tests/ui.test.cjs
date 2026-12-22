@@ -179,24 +179,25 @@ test('windows app refresh preserves old state and discards a stale failure', asy
   assert.equal(nodes['windows-apps-error'], undefined);
 });
 
-test('a saved voice deleted on restart gets a re-record prompt instead of a false retry', async () => {
+test('a deleted voice has no retry, and manual transcription never resends canonical audio', async () => {
   const vm = require('node:vm');
-  const js = await read('chat.js');
-  const button = {remove() {this.removed = true;}};
-  const nodes = {
-    '.voice-status': {textContent:'', classList:{toggle() {}}},
-    '.voice-retry': button,
-    '.voice-transcript': {},
-  };
-  const wrap = {querySelector: key => nodes[key] || null, closest: () => msg};
-  const msg = {querySelector: () => wrap};
-  const media = {id:'fictional-voice', transcription_error:'try again'};
-  const ctx = {unsentVoiceBlobs: new Map(), api: async () => ({status: 404, ok: false, json: async () => ({error:'invalid voice'})})};
-  vm.createContext(ctx);
-  vm.runInContext(await read('chat-voice.js'), ctx);
-  await ctx.retryVoice(media, button, wrap);
-  assert.equal(nodes['.voice-status'].textContent, '录音已不存在，请重新录制');
-  assert.equal(button.removed, true);
+  const node = () => ({dataset:{},children:[],classList:{toggle() {}},setAttribute(){},
+    replaceChildren(){this.children=[]},append(button){this.children.push(button)},querySelectorAll(){return this.children}});
+  const parts = Object.fromEntries(['clock','status','actions','transcript'].map(id=>['.voice-'+id,node()]));
+  const sent=[], msg={dataset:{messageId:'canonical'}};
+  const wrap={querySelector:key=>parts[key],closest:()=>msg};
+  const ctx={veilElement:(_tag,_class,text)=>({...node(),textContent:text}),api:async path=>{
+    sent.push(path);return {status:404,ok:false,json:async()=>({})};
+  }};
+  vm.runInNewContext(await read('chat-voice.js'),ctx);
+  await ctx.retryVoice({id:'fixture',transcription_error:'failed'},wrap);
+  assert.equal(parts['.voice-status'].textContent,'录音已不存在');
+  assert.deepEqual(parts['.voice-actions'].children.map(button=>button.textContent),['删除']);
+  assert.deepEqual(sent,['/api/voice/retry']);
+  ctx.api=async path=>{sent.push(path);return {ok:true,json:async()=>({transcript:'native recording'})}};
+  await ctx.retryVoice({id:'native'},wrap,true);
+  assert.equal(parts['.voice-transcript'].textContent,'native recording');
+  assert.deepEqual(sent,['/api/voice/retry','/api/voice/retry']);
 });
 
 test('message edits keep the draft on rejection and close only on save', async () => {
@@ -276,7 +277,7 @@ test('an acknowledged text with a late HTTP error does not restore the draft or 
   let acknowledge = true;
   const ctx = {
     box, selectedImages: [], sending:false, stopReplyInFlight:false, stopping:false, stopped:false,
-    choosingImage:false, voiceSending:false, busy:false, pendingQuote:null, draftRequests:new Map(),
+    choosingImage:false, voiceRecorder:null, voicePermissionPending:false, voiceSending:false, busy:false, pendingQuote:null, draftRequests:new Map(),
     pendingTextBubbles, window:{}, chatComposer:{forgetDraft(){}},
     newMessageId: () => 'send-'+ ++next,
     rememberBubbleOrigin(){}, setBusy(){}, flushRevealQueue(){}, resizeBox(){}, syncComposing(){}, draftActive:false,

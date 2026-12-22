@@ -1,104 +1,187 @@
-"""Ticket 134: Lan's own model list, kept on her computer.
-
-Endpoints (name, address, key) and models (name, price, thinking) live in
-data/<character>/models.json; keys go only into the project .env. Roles pick models
-for chat, delegated work, autonomous activity, glance, and background work. The providers written in
-character.toml stay available as built-in models and are the defaults.
-"""
+"""Per-character model catalog, protocol/capability declarations, role routing, and .env key storage."""
+import base64
+from dataclasses import replace
+from decimal import Decimal, InvalidOperation
 import json
 import math
 import os
+from pathlib import Path
 import re
 import secrets
-import base64
 import shutil
 import stat
 import threading
-from decimal import Decimal, InvalidOperation
-from pathlib import Path
-from dataclasses import replace
-from veil.core.runtime_env import env_file
+
 from veil.core.agent_types import RequestNotSent, format_cny
 from veil.core.facts import native_token_limits
-from veil.core.runtime_env import exclusive_file_lock
+from veil.core.runtime_env import env_file, exclusive_file_lock
 from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
 
 BUILTIN_PREFIX = 'builtin:'
-ROLES = ('peter', 'autonomy', 'background', 'glance', 'delegate')
+ROLES = ('peter', 'autonomy', 'background', 'glance', 'delegate', 'image_gen')
 GLANCE_DEFAULT_MODEL = 'grok-4.6'
+PROTOCOLS = ('openai', 'gemini_native')
+INPUT_MODALITIES = ('text', 'image', 'audio', 'pdf', 'video')
 PROTOCOL_FIELDS = ('requires_user_wake', 'story_thinking')
-MODEL_CAPABILITIES = ('provider_output_tokens', 'reasoning_field', 'input_modalities', *PROTOCOL_FIELDS)
-FOLLOW_CHAT = 'follow-chat'  # glance only: use whatever Peter's chat model is
+MODEL_CAPABILITIES = ('provider_output_tokens', 'reasoning_field', 'input_modalities', 'protocol', *PROTOCOL_FIELDS)
+FOLLOW_CHAT = 'follow-chat'
 ROLE_LABELS = {'peter': '聊天', 'autonomy': '自主活动', 'background': '记忆后台',
-               'glance': '瞄一眼', 'delegate': '委派任务'}
-
-DEFAULT_DAILY = Decimal('10')
-DEFAULT_MONTHLY = Decimal('300')
-MAX_DAILY_CAP = Decimal(1000)
-DEFAULT_MAX_INPUT = 32768
-MAX_OUTPUT_TOKENS = 2_000_000
+               'glance': '瞄一眼', 'delegate': '委派任务', 'image_gen': '生图模型'}
+DEFAULT_DAILY, DEFAULT_MONTHLY, MAX_DAILY_CAP = Decimal('10'), Decimal('300'), Decimal(1000)
+DEFAULT_MAX_INPUT, MAX_OUTPUT_TOKENS = 32768, 2_000_000
 BASIC_REQUEST_FIELDS = frozenset({'temperature', 'top_p', 'max_tokens', 'reasoning_effort'})
 ROUTE_REQUEST_FIELDS = (BASIC_REQUEST_FIELDS - {'max_tokens'}) | {'extra_body', 'extra_headers'}
 REQUEST_FIELDS = BASIC_REQUEST_FIELDS | ROUTE_REQUEST_FIELDS
 PROTECTED_BODY = frozenset({'model', 'messages', 'tools', 'tool_choice', 'stream', 'max_tokens',
                             'response_format', 'api_key', 'authorization', 'n'})
-MAX_ENDPOINTS = 20
-MAX_MODELS = 60
-TOKEN_PRICES = {
-    'input_cny_per_million': '输入价格',
-    'cached_input_cny_per_million': '缓存输入价格',
-    'output_cny_per_million': '输出价格',
-}
+MAX_ENDPOINTS, MAX_MODELS = 20, 60
+TOKEN_PRICES = {'input_cny_per_million': '输入价格', 'cached_input_cny_per_million': '缓存输入价格', 'output_cny_per_million': '输出价格'}
 ID_PATTERN = re.compile(r'[em][0-9a-f]{6}')
 _ENV_LOCK = threading.RLock()
 
 
 class SettingsError(ValueError):
-    """A change Lan made on the settings page that cannot be saved; the text is shown to her."""
+    """Validation or persistence error shown directly on the settings page."""
 
 
 class SettingsConflict(SettingsError):
-    """The model settings changed on disk before this edit could be saved."""
+    """Settings changed on disk before this edit could be saved."""
+
+
+def _decimal(value, label, *, allow_zero=False, maximum=None):
+    try:
+        res = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        raise SettingsError(f'{label}要填数字。') from None
+    if not res.is_finite() or res < 0 or (res == 0 and not allow_zero):
+        raise SettingsError(f'{label}要大于 0。')
+    if maximum is not None and res > maximum:
+        raise SettingsError(f'{label}不能超过 {maximum}。')
+    return res
+
+
+def _token_prices(row, *, builtin=False):
+    ik, ck, ok = TOKEN_PRICES
+    labels = {k: k for k in TOKEN_PRICES} if builtin else TOKEN_PRICES
+    entered = _decimal(row.get(ik), labels[ik], allow_zero=builtin, maximum=Decimal(10000))
+    output = _decimal(row.get(ok), labels[ok], allow_zero=builtin, maximum=Decimal(10000))
+    craw = row.get(ck)
+    cached = entered if not builtin and craw in (None, '') else _decimal(craw, labels[ck], allow_zero=True, maximum=Decimal(10000) if builtin else None)
+    if cached > entered:
+        raise SettingsError('缓存输入价格不能比输入价格高。')
+    return {ik: entered, ok: output, ck: cached}
+
+
+def _text(value, label, limit):
+    if not isinstance(value, str) or not (value := value.strip()) or len(value) > limit or any(ord(c) < 32 for c in value):
+        raise SettingsError(f'{label}不能为空、过长或含有特殊字符。')
+    return value
+
+
+def _base_url(value):
+    value = _text(value, '接口地址', 300).rstrip('/')
+    if not re.fullmatch(r'https://[A-Za-z0-9.-]+(:\d{1,5})?(/[A-Za-z0-9._~/-]*)?', value):
+        raise SettingsError('接口地址要以 https:// 开头，例如 https://api.example.com/v1')
+    return value
+
+
+def _key(value):
+    value = value.strip()
+    if not value or len(value) > 500 or any(c.isspace() or ord(c) < 33 for c in value) or "'" in value:
+        raise SettingsError('API Key 看起来不对：不能有空格或引号。')
+    return value
 
 
 def _validate_extra(body, *, nested=False):
     if isinstance(body, list):
-        for value in body:
-            _validate_extra(value, nested=True)
+        for v in body:
+            _validate_extra(v, nested=True)
     elif isinstance(body, dict):
-        for key, value in body.items():
-            if key in ('budget_tokens', 'thinking_budget_tokens', 'max_completion_tokens'):
-                if type(value) is not int or value <= 0:
+        for k, v in body.items():
+            if k in ('budget_tokens', 'thinking_budget_tokens', 'max_completion_tokens'):
+                if type(v) is not int or v <= 0:
                     raise SettingsError('Token 参数必须为正整数。')
-            elif (not isinstance(key, str) or (not nested and key.casefold() in PROTECTED_BODY)
-                  or re.search(r'key|token|secret|password|authorization|cookie', key, re.I)):
+            elif (not isinstance(k, str) or (not nested and k.casefold() in PROTECTED_BODY)
+                  or re.search(r'key|token|secret|password|authorization|cookie', k, re.I)):
                 raise SettingsError('自定义请求体包含保留字段或凭据字段。')
-            _validate_extra(value, nested=True)
+            _validate_extra(v, nested=True)
 
 
-def _route_key(provider):
-    if provider:
-        return json.dumps([provider.get('api_key_env'), (provider.get('base_url') or '').rstrip('/'),
-                           provider.get('model')], ensure_ascii=False, separators=(',', ':'))
-    return None
+def _validate_options(value):
+    if not isinstance(value, dict) or set(value) - REQUEST_FIELDS:
+        raise SettingsError('高级参数包含不支持的字段。')
+    for k, hi in (('temperature', 2), ('top_p', 1)):
+        if k in value and (type(value[k]) not in (int, float) or not math.isfinite(value[k]) or not 0 <= value[k] <= hi):
+            raise SettingsError(f'{k} 超出范围。')
+    if 'max_tokens' in value and (type(value['max_tokens']) is not int or not 1 <= value['max_tokens'] <= MAX_OUTPUT_TOKENS):
+        raise SettingsError('输出长度必须在 1 到 2000000 tokens 之间。')
+    if 'reasoning_effort' in value and value['reasoning_effort'] not in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
+        raise SettingsError('推理强度只能是 none、minimal、low、medium、high、xhigh 或 max。')
+    body = value.get('extra_body', {})
+    if not isinstance(body, dict):
+        raise SettingsError('自定义请求体必须是有效 JSON。')
+    _validate_extra(body)
+    try:
+        if len(json.dumps(body, ensure_ascii=False, allow_nan=False)) > 4096:
+            raise SettingsError('自定义请求体过长。')
+    except (TypeError, ValueError):
+        raise SettingsError('自定义请求体必须是有效 JSON。') from None
+    headers = value.get('extra_headers', {})
+    if not isinstance(headers, dict) or len(headers) > 12:
+        raise SettingsError('自定义请求头格式无效或数量过多。')
+    for name, content in headers.items():
+        if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9-]{1,60}', name)
+                or re.search(r'authorization|cookie|key|token|secret|password|host|content-length', name, re.I)
+                or not isinstance(content, str) or not content or len(content) > 256
+                or not content.isprintable() or re.search(r'(?i)(sk-|gh[pousr]_|bearer\s)', content)):
+            raise SettingsError('自定义请求头不能包含凭据或受保护字段。')
+    return {k: v for k, v in value.items() if k in BASIC_REQUEST_FIELDS or v}
+
+
+def _protocol_overrides(raw):
+    values = {k: raw[k] for k in PROTOCOL_FIELDS if k in raw}
+    if 'requires_user_wake' in values and type(values['requires_user_wake']) is not bool:
+        raise SettingsError('系统唤醒边界必须是布尔值。')
+    if 'story_thinking' in values and values['story_thinking'] not in ('enabled', 'disabled'):
+        raise SettingsError('事件故事推理仅可开启或关闭。')
+    return values
+
+
+def _check_modalities(modalities, *, unique=False):
+    if (not isinstance(modalities, list) or 'text' not in modalities
+            or any(item not in INPUT_MODALITIES for item in modalities)
+            or (unique and len(set(modalities)) != len(modalities))):
+        raise SettingsError('输入能力只能包含 text、image、audio、pdf、video，且必须包含 text。')
+    return list(dict.fromkeys(modalities))
+
+
+def _route_key(provider, *, legacy=False):
+    if not provider:
+        return None
+    parts = [provider.get('api_key_env'), (provider.get('base_url') or '').rstrip('/'), provider.get('model')]
+    if not legacy:
+        parts.append(provider.get('protocol', 'openai'))
+    return json.dumps(parts, ensure_ascii=False, separators=(',', ':'))
 
 
 def request_options_for(provider, data, role):
     generic = data.get('request_options', {}).get(role, {})
-    scoped = data.get('route_request_options', {}).get(role, {}).get(_route_key(provider), {})
-    return {**generic, **scoped}
+    by_route = data.get('route_request_options', {}).get(role, {})
+    scoped = by_route.get(_route_key(provider))
+    if scoped is None and provider:
+        scoped = by_route.get(_route_key(provider, legacy=True), {})
+    return {**generic, **(scoped or {})}
 
 
 def output_capacity(provider, data, role, tool_turn):
-    key = 'tools' if tool_turn else 'chat'
     options = provider.get('_request_options')
     if options is None:
         options = request_options_for(provider, data, role)
-    native_output, native_window = native_token_limits(provider)
-    caps = (data.get('output_limits', {}).get(key), provider.get('max_output_tokens'),
+    native_out, native_win = native_token_limits(provider)
+    caps = (data.get('output_limits', {}).get('tools' if tool_turn else 'chat'), provider.get('max_output_tokens'),
             provider.get('provider_output_tokens'), options.get('max_tokens'),
-            options.get('extra_body', {}).get('max_completion_tokens'), native_output)
-    return min(filter(None, caps), default=None), native_window
+            options.get('extra_body', {}).get('max_completion_tokens'), native_out)
+    return min(filter(None, caps), default=None), native_win
 
 
 def _provider_name(model_id, provider):
@@ -106,42 +189,33 @@ def _provider_name(model_id, provider):
 
 
 def request_config(cfg, role, default, *, ceiling=False):
-    # ModelSettings replaces data on save. Read one generation without blocking a recall worker.
     models = getattr(cfg, 'models', None)
     if models is None:
-        provider = dict(cfg.provider)
-        limit, _ = output_capacity(provider, {}, role, False)
-        return replace(cfg, provider=provider, max_output_tokens=min(default, limit) if limit else default)
+        p = dict(cfg.provider)
+        lim, _ = output_capacity(p, {}, role, False)
+        return replace(cfg, provider=p, max_output_tokens=min(default, lim) if lim else default)
     if models.blocked:
         raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
-    revision = models.revision
-    data = models.data
-    model_id = models._effective_id(data, role)
-    provider = models._provider(data, model_id)
-    if not provider:
+    rev, data = models.revision, models.data
+    mid = models._effective_id(data, role)
+    if not (p := models._provider(data, mid)):
         raise SettingsError('请先在模型设置里选择可用的模型。')
-    provider['_request_options'] = request_options_for(provider, data, role)
-    provider['_settings_revision'] = revision
-    limit, _ = output_capacity(provider, data, role, False)
-    if models.blocked or models.revision != revision or models.data is not data:
+    p['_request_options'], p['_settings_revision'] = request_options_for(p, data, role), rev
+    lim, _ = output_capacity(p, data, role, False)
+    if models.blocked or models.revision != rev or models.data is not data:
         raise SettingsError('准备模型请求时设置已变更，本次未发送。')
-    return replace(cfg, provider=provider, provider_name=_provider_name(model_id, provider),
-                   max_output_tokens=(min(default, limit) if ceiling else limit) if limit else default)
+    out = (min(default, lim) if ceiling else lim) if lim else default
+    return replace(cfg, provider=p, provider_name=_provider_name(mid, p), max_output_tokens=out)
 
 
 def read_request_key(root, models, provider):
-    """Read a key only while its provider snapshot still matches published settings."""
     from dotenv import dotenv_values
-
-    revision = provider.get('_settings_revision')
-    def current():
-        return revision is None or (models is not None and not models.blocked
-                                    and models.revision == revision and not models.journal.exists())
-
-    if not current():
+    rev = provider.get('_settings_revision')
+    ok = lambda: rev is None or (models is not None and not models.blocked and models.revision == rev and not models.journal.exists())
+    if not ok():
         raise RequestNotSent('模型接口设置正在更新，本次未发送。')
     values = dotenv_values(env_file(root), interpolate=False, encoding='utf-8-sig')
-    if not current():
+    if not ok():
         raise RequestNotSent('模型接口设置正在更新，本次未发送。')
     return (values.get(provider['api_key_env']) or '').strip()
 
@@ -155,134 +229,24 @@ def basic_request_update(payload):
     return item['role'], item['values']
 
 
-def _validate_options(value):
-    if not isinstance(value, dict) or set(value) - REQUEST_FIELDS:
-        raise SettingsError('高级参数包含不支持的字段。')
-    for key in ('temperature', 'top_p'):
-        if key in value:
-            number = value[key]
-            if type(number) not in (int, float) or not math.isfinite(number) or not 0 <= number <= (2 if key == 'temperature' else 1):
-                raise SettingsError(f'{key} 超出范围。')
-    if 'max_tokens' in value:
-        number = value['max_tokens']
-        if type(number) is not int or not 1 <= number <= MAX_OUTPUT_TOKENS:
-            raise SettingsError('输出长度必须在 1 到 2000000 tokens 之间。')
-    if 'reasoning_effort' in value and value['reasoning_effort'] not in (
-            'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
-        raise SettingsError('推理强度只能是 none、minimal、low、medium、high、xhigh 或 max。')
-    body = value.get('extra_body', {})
-    if not isinstance(body, dict):
-        raise SettingsError('自定义请求体必须是有效 JSON。')
-    _validate_extra(body)
-    try:
-        body_size = len(json.dumps(body, ensure_ascii=False, allow_nan=False))
-    except (TypeError, ValueError):
-        raise SettingsError('自定义请求体必须是有效 JSON。') from None
-    if body_size > 4096:
-        raise SettingsError('自定义请求体过长。')
-    headers = value.get('extra_headers', {})
-    if not isinstance(headers, dict) or len(headers) > 12:
-        raise SettingsError('自定义请求头格式无效或数量过多。')
-    for name, content in headers.items():
-        if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9-]{1,60}', name)
-                or re.search(r'authorization|cookie|key|token|secret|password|host|content-length', name, re.I)
-                or not isinstance(content, str) or not content or len(content) > 256
-                or not content.isprintable() or re.search(r'(?i)(sk-|gh[pousr]_|bearer\s)', content)):
-            raise SettingsError('自定义请求头不能包含凭据或受保护字段。')
-    return {key: item for key, item in value.items() if key in BASIC_REQUEST_FIELDS or item}
-
-
-def _decimal(value, label, *, allow_zero=False, maximum=None):
-    try:
-        result = Decimal(str(value).strip())
-    except (InvalidOperation, ValueError):
-        raise SettingsError(f'{label}要填数字。') from None
-    if not result.is_finite() or result < 0 or (result == 0 and not allow_zero):
-        raise SettingsError(f'{label}要大于 0。')
-    if maximum is not None and result > maximum:
-        raise SettingsError(f'{label}不能超过 {maximum}。')
-    return result
-
-
-def _token_prices(row, *, builtin=False):
-    input_key, cache_key, output_key = TOKEN_PRICES
-    labels = {key: key for key in TOKEN_PRICES} if builtin else TOKEN_PRICES
-    maximum = Decimal(10000)
-    entered = _decimal(row.get(input_key), labels[input_key], allow_zero=builtin, maximum=maximum)
-    output = _decimal(row.get(output_key), labels[output_key], allow_zero=builtin, maximum=maximum)
-    cached_raw = row.get(cache_key)
-    cached = (entered if not builtin and cached_raw in (None, '') else
-              _decimal(cached_raw, labels[cache_key], allow_zero=True, maximum=maximum if builtin else None))
-    if cached > entered:
-        raise SettingsError('缓存输入价格不能比输入价格高。')
-    return {input_key: entered, output_key: output, cache_key: cached}
-
-
-def _max_input(value):
-    if type(value) is not int or not 4096 <= value <= MAX_OUTPUT_TOKENS:
-        raise SettingsError('最长输入要在 4096 到 2000000 tokens 之间。')
-    return value
-
-
-def _reasoning_field(value):
-    if value not in ('', 'reasoning_content', 'reasoning'):
-        raise SettingsError('推理字段只能是 reasoning_content 或 reasoning。')
-    return value
-
-
-def _modalities(modalities, *, unique=False):
-    if (not isinstance(modalities, list) or 'text' not in modalities
-            or any(item not in ('text', 'image') for item in modalities)
-            or (unique and len(set(modalities)) != len(modalities))):
-        raise SettingsError('输入能力只能是 text 或 image，且必须包含 text。')
-    return modalities
-
-
-def _text(value, label, limit):
-    if not isinstance(value, str) or not value.strip():
-        raise SettingsError(f'{label}不能为空。')
-    value = value.strip()
-    if len(value) > limit or any(ord(ch) < 32 for ch in value):
-        raise SettingsError(f'{label}太长或含有特殊字符。')
-    return value
-
-
-def _base_url(value):
-    value = _text(value, '接口地址', 300).rstrip('/')
-    if not re.fullmatch(r'https://[A-Za-z0-9.-]+(:\d{1,5})?(/[A-Za-z0-9._~/-]*)?', value):
-        raise SettingsError('接口地址要以 https:// 开头，例如 https://api.example.com/v1')
-    return value
-
-
-def _key(value):
-    value = value.strip()
-    if not value or len(value) > 500 or any(ch.isspace() or ord(ch) < 33 for ch in value) or "'" in value:
-        raise SettingsError('API Key 看起来不对：不能有空格或引号。')
-    return value
-
-
 class ModelSettings:
     def __init__(self, root, character_id, builtins, default_name):
-        self.root = Path(root)
-        self.env_path = env_file(self.root)
+        self.root, self.env_path = Path(root), env_file(Path(root))
         self.path = self.root / 'data' / character_id / 'models.json'
-        self.protocol_path = self.path.with_name('model-protocol.json')
         self.journal = self.root / f'.env.models-{character_id}.pending'
         self.env_stage = self.root / f'.env.models-{character_id}.stage'
-        self.builtins = dict(builtins)
-        self.default = BUILTIN_PREFIX + default_name
-        self.lock = threading.RLock()
-        self.env_lock = _ENV_LOCK
-        self.lock_path = self.path.with_name('models.json.lock')
-        self.blocked = False
-        self.revision = 0
-        self._source_bytes = None
+        self.builtins, self.default = dict(builtins), BUILTIN_PREFIX + default_name
+        self.lock, self.env_lock, self.lock_path = threading.RLock(), _ENV_LOCK, self.path.with_name('models.json.lock')
+        self.blocked, self.revision, self._source_bytes = False, 0, None
         with _ENV_LOCK, self.lock, exclusive_file_lock(self.lock_path):
             self._recover()
             self._load()
 
+    def _current_bytes(self):
+        return self.path.read_bytes() if self.path.exists() else None
+
     def _load(self):
-        self.data = self._clean(self._read_protocol(self._upgrade_retired_choices(self._read())))
+        self.data = self._clean(self._read())
         self._source_bytes = self._current_bytes()
 
     def _check_source(self):
@@ -290,27 +254,9 @@ class ModelSettings:
             raise SettingsConflict('模型配置已被另一个进程修改；请核对最新设置后重试。')
 
     def _publish(self, data):
-        self.data = data
-        self._source_bytes = self._current_bytes()
-        self.revision += 1
-
-    def _current_bytes(self):
-        def read(path):
-            try:
-                return path.read_bytes()
-            except FileNotFoundError:
-                return None
-        current = read(self.path)
-        if current is not None:
-            try:
-                if json.loads(current).get('model_schema') == 2:
-                    return current, None
-            except (ValueError, UnicodeError, AttributeError):
-                pass
-        return current, read(self.protocol_path)
+        self.data, self._source_bytes, self.revision = data, self._current_bytes(), self.revision + 1
 
     def reload(self):
-        """Re-read models.json so an instance that lost a race can edit again after a refresh."""
         with _ENV_LOCK, self.lock, exclusive_file_lock(self.lock_path):
             if self.blocked or self.journal.exists():
                 self._recover()
@@ -318,11 +264,16 @@ class ModelSettings:
             self.revision += 1
         return self.public()
 
-    def _key_available(self, provider, env=None):
-        env = self._env_values() if env is None else env
-        return bool((env.get(provider.get('api_key_env') or '') or '').strip())
+    def _env_values(self):
+        try:
+            from dotenv import dotenv_values
+            return dotenv_values(self.env_path, interpolate=False, encoding='utf-8-sig')
+        except (OSError, UnicodeError):
+            return {}
 
-    # ---- reading -------------------------------------------------------
+    def _key_available(self, provider, env=None):
+        return bool(((self._env_values() if env is None else env).get(provider.get('api_key_env') or '') or '').strip())
+
     def _recover(self):
         if not self.journal.exists():
             self.blocked = False
@@ -332,21 +283,18 @@ class ModelSettings:
                 pass
             return
         try:
-            record = json.loads(self.journal.read_text(encoding='utf-8'))
-            if record['state'] == 'prepared':
-                files = ((self.env_path, 'env'), (self.path, 'models'), (self.protocol_path, 'protocol'))
-                for path, key in files:
-                    if key not in record:  # Recovery journal written by the old two-file transaction.
+            rec = json.loads(self.journal.read_text(encoding='utf-8'))
+            if rec['state'] == 'prepared':
+                for path, key in ((self.env_path, 'env'), (self.path, 'models')):
+                    if key not in rec:
                         continue
-                    original = record[key]
-                    if original is None:
+                    if rec[key] is None:
                         path.unlink(missing_ok=True)
                         if path.parent.exists():
                             sync_directory(path.parent)
                     else:
-                        mode = record.get('env_mode', 0o600) if key == 'env' else 0o600
-                        atomic_write_bytes(path, base64.b64decode(original, validate=True), mode)
-            elif record['state'] != 'committed':
+                        atomic_write_bytes(path, base64.b64decode(rec[key], validate=True), rec.get('env_mode', 0o600) if key == 'env' else 0o600)
+            elif rec['state'] != 'committed':
                 raise ValueError('bad transaction state')
             self.journal.unlink()
             sync_directory(self.journal.parent)
@@ -356,85 +304,18 @@ class ModelSettings:
             self.blocked = True
             raise SettingsError('模型设置上次保存未完成且无法自动恢复；已停止模型请求，请检查磁盘权限并保留配置文件。') from None
 
-    def _upgrade_retired_choices(self, raw):
-        # Old cold backups can still contain these confirmed retired built-in IDs.
-        use = raw.get('use')
-        if not isinstance(use, dict):
-            return raw
-        retired = {'claude_agent', 'claude_agent_haiku', 'claude_agent_opus', 'claude'}
-        roles = [role for role, value in use.items() if role in ROLES and isinstance(value, str)
-                 and value.removeprefix(BUILTIN_PREFIX) in retired
-                 and value.removeprefix(BUILTIN_PREFIX) not in self.builtins]
-        if not roles:
-            return raw
-        probe = self._clean({**raw, 'use': {}})
-        roles = [role for role in roles if not self._choice_ok(probe, role, use[role])]
-        if not roles:
-            return raw
-        candidates = [self.default, *(BUILTIN_PREFIX + name for name in self.builtins),
-                      *(model['id'] for model in probe['models'])]
-        available = [(model_id, self._provider(probe, model_id)) for model_id in candidates]
-        available = [(model_id, provider) for model_id, provider in available if provider]
-        env = self._env_values()
-        fallback = next((mid for mid, provider in available if self._key_available(provider, env)),
-                        available[0][0] if available else None)
-        updated = dict(use)
-        for role in roles:
-            updated.pop(role)
-            if role in ('peter', 'background') and fallback:
-                updated[role] = fallback
-        migrated = {**raw, 'use': updated}
-        self._clean(migrated)  # An unrelated invalid choice must not be hidden by the migration.
-        backup = self.path.with_name(self.path.name + '.cc-removal-backup')
-        if not backup.exists():
-            atomic_write_bytes(backup, self.path.read_bytes())
-        atomic_write_bytes(self.path, (json.dumps(migrated, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
-        return migrated
-
     def _read(self):
         try:
-            value = json.loads(self.path.read_text(encoding='utf-8'))
+            val = json.loads(self.path.read_text(encoding='utf-8'))
         except FileNotFoundError:
             return {}
         except (OSError, ValueError, UnicodeError):
             raise SettingsError('模型配置 models.json 无法读取或解析；原文件已保留，请修复后重启。') from None
-        if not isinstance(value, dict):
+        if not isinstance(val, dict):
             raise SettingsError('模型配置 models.json 顶层必须是对象；原文件已保留。')
-        return value
-
-    def _read_protocol(self, value):
-        # The old sidecar is an import source, never current once settings are saved.
-        if value.get('model_schema') == 2:
-            return value
-        try:
-            raw = json.loads(self.protocol_path.read_text(encoding='utf-8'))
-        except FileNotFoundError:
-            return value
-        except (OSError, ValueError, UnicodeError):
-            raise SettingsError('模型协议配置无法读取；原文件已保留。') from None
-        if not isinstance(raw, dict) or any(not isinstance(item, dict) for item in raw.values()):
-            raise SettingsError('模型协议配置格式错误；原文件已保留。')
-        # A builtin can have only protocol options, so its old-compatible row can be absent.
-        value.setdefault('builtin_overrides', {})
-        if isinstance(value.get('builtin_overrides'), dict):
-            for name in self.builtins:
-                opts = self._protocol_overrides(raw.get('builtin:' + name, {}))
-                if opts:
-                    row = value['builtin_overrides'].setdefault(name, {})
-                    if isinstance(row, dict):
-                        row.update(opts)
-        for row in value.get('models', []) if isinstance(value.get('models'), list) else ():
-            if isinstance(row, dict):
-                row.update(self._protocol_overrides(raw.get(self._protocol_model_key(row), {})))
-        return value
-
-    @staticmethod
-    def _protocol_model_key(row):
-        # Do not attach options to a different model reusing an ID in an older version.
-        return json.dumps([row.get(key) for key in ('id', 'endpoint', 'model')], ensure_ascii=False)
+        return val
 
     def _clean(self, raw):
-        """Keep only entries that would pass the settings page's own checks."""
         for field, kind in (('endpoints', list), ('models', list), ('use', dict), ('limits', dict)):
             if field in raw and not isinstance(raw[field], kind):
                 raise SettingsError(f'模型配置 models.json 的 {field} 格式错误；原文件已保留。')
@@ -443,34 +324,26 @@ class ModelSettings:
         except (SettingsError, TypeError, AttributeError) as exc:
             raise SettingsError(f'模型配置 models.json 的接口或模型无效：{exc}；原文件已保留。') from None
         data = {'endpoints': endpoints, 'models': models, 'use': {}}
-        use = raw.get('use') if isinstance(raw.get('use'), dict) else {}
-        for role in ROLES:
-            if role in use:
-                if role == 'autonomy' and use[role] == FOLLOW_CHAT:
-                    continue  # follow-chat is the absence of an explicit autonomy choice
-                if not self._choice_ok(data, role, use[role]):
-                    raise SettingsError(f'模型配置 models.json 中 {role} 选中的模型不存在或无效；原文件已保留。')
-                data['use'][role] = use[role]
-        limits = raw.get('limits') if isinstance(raw.get('limits'), dict) else {}
+        for role, val in (raw.get('use') or {}).items():
+            if role not in ROLES or (role == 'autonomy' and val == FOLLOW_CHAT) or (role in ('delegate', 'image_gen') and val in (None, '')):
+                continue
+            if not self._choice_ok(data, role, val):
+                raise SettingsError(f'模型配置 models.json 中 {role} 选中的模型不存在或无效；原文件已保留。')
+            data['use'][role] = val
         try:
-            data['limits'] = self._limits(limits) if limits else {}
+            data['limits'] = self._limits(raw['limits']) if raw.get('limits') else {}
         except SettingsError as exc:
             raise SettingsError(f'模型配置 models.json 的费用上限无效：{exc}；原文件已保留。') from None
         data.update(self._settings_options(raw, persisted=True))
         data['authorized_models'] = self._authorized_models(data, raw.get('authorized_models', []))
         profiles = raw.get('route_request_options', {})
-        if not isinstance(profiles, dict) or any(role not in ROLES or not isinstance(by_route, dict)
-                                                for role, by_route in profiles.items()):
+        if not isinstance(profiles, dict) or any(r not in ROLES or not isinstance(v, dict) for r, v in profiles.items()):
             raise SettingsError('模型专属请求参数格式无效。')
         data['route_request_options'] = {
-            role: {key: {name: value for name, value in
-                         self._request_options({role: options}).get(role, {}).items()
-                         if name in ROUTE_REQUEST_FIELDS}
-                   for key, options in by_route.items()}
-            for role, by_route in profiles.items()
+            r: {k: {n: v for n, v in self._request_options({r: o}).get(r, {}).items() if n in ROUTE_REQUEST_FIELDS} for k, o in by.items()}
+            for r, by in profiles.items()
         }
-        self._store_options(data, self._request_options(raw.get('request_options', {})),
-                            migrate='route_request_options' not in raw)
+        self._store_options(data, self._request_options(raw.get('request_options', {})), migrate='route_request_options' not in raw)
         return data
 
     def _settings_options(self, fields, *, persisted=False):
@@ -482,17 +355,13 @@ class ModelSettings:
     def _authorized_models(self, data, raw):
         if raw is None:
             return []
-        if not isinstance(raw, list):
-            raise SettingsError('授权候选模型列表格式无效；原文件已保留。')
-        if any(not isinstance(item, str) or self._provider(data, item) is None for item in raw):
+        if not isinstance(raw, list) or any(not isinstance(i, str) or self._provider(data, i) is None for i in raw):
             raise SettingsError('授权候选模型不存在或无效；原文件已保留。')
         return list(dict.fromkeys(raw))
 
     @staticmethod
     def _output_limits(raw):
-        if not isinstance(raw, dict) or set(raw) - {'chat', 'tools'}:
-            raise SettingsError('输出上限格式无效。')
-        if any(type(value) is not int or not 1 <= value <= MAX_OUTPUT_TOKENS for value in raw.values()):
+        if not isinstance(raw, dict) or set(raw) - {'chat', 'tools'} or any(type(v) is not int or not 1 <= v <= MAX_OUTPUT_TOKENS for v in raw.values()):
             raise SettingsError('输出上限必须在 1 到 2000000 tokens 之间。')
         return dict(raw)
 
@@ -502,140 +371,123 @@ class ModelSettings:
                 output_capacity(provider, self.data, role, True)[0] or defaults['tools'])
 
     def effective_output_limits(self):
-        return {**getattr(self, 'output_defaults', {'chat': 1024, 'tools': 1024}),
-                **self.data['output_limits']}
-
-    @staticmethod
-    def _protocol_overrides(raw):
-        values = {key: raw[key] for key in PROTOCOL_FIELDS if key in raw}
-        if 'requires_user_wake' in values and type(values['requires_user_wake']) is not bool:
-            raise SettingsError('系统唤醒边界必须是布尔值。')
-        if 'story_thinking' in values and values['story_thinking'] not in ('enabled', 'disabled'):
-            raise SettingsError('事件故事推理仅可开启或关闭。')
-        return values
+        return {**getattr(self, 'output_defaults', {'chat': 1024, 'tools': 1024}), **self.data['output_limits']}
 
     def _builtin_overrides(self, raw, *, persisted=False):
-        fields = {'model', 'base_url', 'thinking', 'max_input_tokens', 'max_output_tokens',
-                  'reasoning_field', 'input_modalities', *TOKEN_PRICES, *PROTOCOL_FIELDS}
+        allowed = {'model', 'base_url', 'thinking', 'max_input_tokens', 'max_output_tokens',
+                   'reasoning_field', 'input_modalities', 'protocol', *TOKEN_PRICES, *PROTOCOL_FIELDS}
         if not isinstance(raw, dict) or set(raw) - set(self.builtins):
             raise SettingsError('内置模型配置无效。')
         result = {}
         for name, value in raw.items():
             if persisted and isinstance(value, dict) and 'supports_tools' in value:
-                value = {key: item for key, item in value.items() if key != 'supports_tools'}
-            if not isinstance(value, dict) or set(value) - fields:
+                value = {k: v for k, v in value.items() if k != 'supports_tools'}
+            if not isinstance(value, dict) or set(value) - allowed:
                 raise SettingsError('内置模型字段无效。')
-            self._protocol_overrides(value)
-            base = self.builtins[name]
-            merged = {**base, **value}
-            if not isinstance(merged['model'], str) or not merged['model'].strip() or len(merged['model']) > 200:
-                raise SettingsError('内置模型名无效。')
+            _protocol_overrides(value)
+            merged = {**self.builtins[name], **value}
+            _text(merged['model'], '内置模型名', 200)
             merged['base_url'] = _base_url(merged['base_url'])
             if merged.get('thinking', 'enabled') not in ('enabled', 'disabled'):
                 raise SettingsError('思考模式无效。')
-            _max_input(merged['max_input_tokens'])
-            if 'max_output_tokens' in value and (type(value['max_output_tokens']) is not int
-                                                  or not 1 <= value['max_output_tokens'] <= MAX_OUTPUT_TOKENS):
+            if type(merged['max_input_tokens']) is not int or not 4096 <= merged['max_input_tokens'] <= MAX_OUTPUT_TOKENS:
+                raise SettingsError('最长输入要在 4096 到 2000000 tokens 之间。')
+            if 'max_output_tokens' in value and (type(value['max_output_tokens']) is not int or not 1 <= value['max_output_tokens'] <= MAX_OUTPUT_TOKENS):
                 raise SettingsError('内置模型输出上限必须在 1 到 2000000 tokens 之间。')
-            _reasoning_field(merged.get('reasoning_field', ''))
+            if merged.get('reasoning_field', '') not in ('', 'reasoning_content', 'reasoning'):
+                raise SettingsError('推理字段只能是 reasoning_content 或 reasoning。')
+            if 'protocol' in value and value['protocol'] not in PROTOCOLS:
+                raise SettingsError('模型协议只能是 openai 或 gemini_native。')
             if 'input_modalities' in merged:
-                _modalities(merged['input_modalities'], unique=True)
+                merged['input_modalities'] = _check_modalities(merged['input_modalities'], unique=True)
             merged.update(_token_prices(merged, builtin=True))
-            result[name] = {key: str(merged[key]) if key.endswith('_cny_per_million') else merged[key]
-                            for key in value}
+            result[name] = {k: str(merged[k]) if k.endswith('_cny_per_million') else merged[k] for k in value}
         return result
 
     def _effective_id(self, data, role):
-        selected = self._selected(data, role)
-        if selected == FOLLOW_CHAT or (role == 'delegate' and selected is None):
-            return self._selected(data, 'peter')
-        return selected
+        sel = self._selected(data, role)
+        if role == 'image_gen':
+            return sel
+        return self._selected(data, 'peter') if sel == FOLLOW_CHAT or (role == 'delegate' and sel is None) else sel
 
     def _active_provider(self, data, role):
         return self._provider(data, self._effective_id(data, role)) or {}
 
     def _store_options(self, data, options, *, migrate=False, previous=None):
-        profiles = data['route_request_options']
-        generic = data['request_options'] = {}
+        profiles, generic = data['route_request_options'], {}
+        data['request_options'] = generic
         for role in ROLES:
-            current = options.get(role, {})
-            basic = {key: value for key, value in current.items() if key not in ROUTE_REQUEST_FIELDS}
-            if basic:
+            cur = options.get(role, {})
+            if basic := {k: v for k, v in cur.items() if k not in ROUTE_REQUEST_FIELDS}:
                 generic[role] = basic
             if not migrate and previous is None:
                 continue
-            provider = self._active_provider(data, role)
-            route = _route_key(provider)
+            route = _route_key(self._active_provider(data, role))
             before = self._active_provider(previous, role) if previous is not None else {}
-            # An options echo from a model/endpoint edit cannot rebind provider fields.
-            scoped = {key: value for key, value in current.items() if key in ROUTE_REQUEST_FIELDS}
+            scoped = {k: v for k, v in cur.items() if k in ROUTE_REQUEST_FIELDS}
             if route is None or (previous is not None and _route_key(before) != route):
                 old = request_options_for(before, previous, role) if previous is not None else {}
-                if scoped and any(old.get(key) != value for key, value in scoped.items()):
+                if scoped and any(old.get(k) != v for k, v in scoped.items()):
                     raise SettingsError('请先保存模型选择，再设置该模型的专属请求参数。')
                 continue
             if scoped or route in profiles.get(role, {}):
-                by_route = profiles.setdefault(role, {})
-                if scoped:
-                    by_route[route] = scoped
-                else:
-                    by_route.pop(route, None)
-                if not by_route:
+                by = profiles.setdefault(role, {})
+                by[route] = scoped if scoped else by.pop(route, None)
+                if not scoped:
+                    by.pop(route, None)
+                if not by:
                     profiles.pop(role, None)
 
     def _public_options(self, data):
-        return {role: options for role in ROLES
-                if (options := request_options_for(self._active_provider(data, role), data, role))}
+        return {r: o for r in ROLES if (o := request_options_for(self._active_provider(data, r), data, r))}
 
     @staticmethod
     def _request_options(raw):
         if not isinstance(raw, dict) or raw.keys() - set(ROLES):
             raise SettingsError('高级参数用途无效。')
-        return {role: options for role, value in raw.items() if (options := _validate_options(value))}
+        return {r: o for r, v in raw.items() if (o := _validate_options(v))}
 
     @staticmethod
     def _presets(raw):
-        if not isinstance(raw, dict) or len(raw) > 12:
-            raise SettingsError('预设格式无效或数量过多。')
-        if any(not isinstance(name, str) or not re.fullmatch(r'[\w\u4e00-\u9fff -]{1,40}', name) for name in raw):
-            raise SettingsError('预设名称无效。')
-        return {name: _validate_options(options) for name, options in raw.items()}
+        if not isinstance(raw, dict) or len(raw) > 12 or any(not isinstance(n, str) or not re.fullmatch(r'[\w\u4e00-\u9fff -]{1,40}', n) for n in raw):
+            raise SettingsError('预设格式或名称无效。')
+        return {n: _validate_options(v) for n, v in raw.items()}
 
     def _catalog(self, endpoints_in, models_in, *, current=None):
-        endpoints, models, keys = {}, {}, {}
+        endpoints, models, keys, changed_urls = {}, {}, {}, set()
         editing = current is not None
-        old_endpoints = {item['id']: item for item in current['endpoints']} if editing else {}
-        old_models = {item['id']: item for item in current['models']} if editing else {}
-        changed_urls = set()
+        old_ep = {e['id']: e for e in current['endpoints']} if editing else {}
+        old_m = {m['id']: m for m in current['models']} if editing else {}
         for item in endpoints_in:
             if not isinstance(item, dict):
                 raise SettingsError('设置格式不对。')
-            endpoint = self._endpoint(item, existing=old_endpoints.keys() | endpoints.keys())
-            endpoint_id = endpoint['id']
-            if endpoint_id in endpoints:
+            eid = item.get('id')
+            if not (isinstance(eid, str) and ID_PATTERN.fullmatch(eid) and eid[0] == 'e'):
+                eid = next(c for c in ('e' + secrets.token_hex(3) for _ in range(64)) if c not in (old_ep.keys() | endpoints.keys()))
+            ep = {'id': eid, 'name': _text(item.get('name'), '接口名字', 40),
+                  'base_url': _base_url(item.get('base_url')), 'key_env': f'VEIL_KEY_{eid.upper()}'}
+            if eid in endpoints:
                 raise SettingsError('两个接口不能使用相同 ID。')
-            endpoints[endpoint_id] = endpoint
+            endpoints[eid] = ep
             if editing:
-                old_endpoint = old_endpoints.get(endpoint_id)
-                key = item.get('key')
-                url_changed = old_endpoint is not None and endpoint['base_url'] != old_endpoint['base_url']
-                if isinstance(key, str) and key.strip():
-                    keys[endpoint['key_env']] = _key(key)
-                elif old_endpoint is None:
-                    raise SettingsError(f'新接口“{endpoint["name"]}”要填 API Key。')
-                elif url_changed:
+                prev = old_ep.get(eid)
+                changed = prev is not None and ep['base_url'] != prev['base_url']
+                if isinstance(k := item.get('key'), str) and k.strip():
+                    keys[ep['key_env']] = _key(k)
+                elif prev is None:
+                    raise SettingsError(f'新接口“{ep["name"]}”要填 API Key。')
+                elif changed:
                     raise SettingsError('接口地址已变更，请填写该地址的 API Key 后再保存。')
-                if url_changed:
-                    changed_urls.add(endpoint_id)
-        if editing and len({endpoint['name'] for endpoint in endpoints.values()}) != len(endpoints):
+                if changed:
+                    changed_urls.add(eid)
+        if editing and len({e['name'] for e in endpoints.values()}) != len(endpoints):
             raise SettingsError('两个接口不能同名。')
         for item in models_in:
             if not isinstance(item, dict):
                 raise SettingsError('设置格式不对。')
-            previous = old_models.get(item['id'], {}) if isinstance(item.get('id'), str) else {}
-            if ('input_modalities' not in item and 'input_modalities' in previous
-                    and all(item.get(key) == previous.get(key) for key in ('endpoint', 'model'))):
-                item = {**item, 'input_modalities': previous['input_modalities']}
+            prev = old_m.get(item['id'], {}) if isinstance(item.get('id'), str) else {}
+            if 'input_modalities' not in item and 'input_modalities' in prev and all(item.get(k) == prev.get(k) for k in ('endpoint', 'model')):
+                item = {**item, 'input_modalities': prev['input_modalities']}
             model = self._model(item, endpoints)
             if model['id'] in models:
                 raise SettingsError('两个模型不能使用相同 ID。')
@@ -644,48 +496,42 @@ class ModelSettings:
             models[model['id']] = model
         return list(endpoints.values()), list(models.values()), keys
 
-    def _endpoint(self, item, existing):
-        endpoint_id = item.get('id')
-        if not (isinstance(endpoint_id, str) and ID_PATTERN.fullmatch(endpoint_id) and endpoint_id[0] == 'e'):
-            endpoint_id = 'e' + secrets.token_hex(3)
-            while endpoint_id in existing:
-                endpoint_id = 'e' + secrets.token_hex(3)
-        return {'id': endpoint_id, 'name': _text(item.get('name'), '接口名字', 40),
-                'base_url': _base_url(item.get('base_url')),
-                'key_env': f'VEIL_KEY_{endpoint_id.upper()}'}
-
     def _model(self, item, endpoint_ids):
-        model_id = item.get('id')
-        if not (isinstance(model_id, str) and ID_PATTERN.fullmatch(model_id) and model_id[0] == 'm'):
-            model_id = 'm' + secrets.token_hex(3)
-        endpoint = item.get('endpoint')
-        if endpoint not in endpoint_ids:
+        mid = item.get('id')
+        if not (isinstance(mid, str) and ID_PATTERN.fullmatch(mid) and mid[0] == 'm'):
+            mid = 'm' + secrets.token_hex(3)
+        if item.get('endpoint') not in endpoint_ids:
             raise SettingsError('模型要选一个接口。')
         billing = item.get('billing')
         if billing not in ('call', 'tokens'):
             raise SettingsError('计费方式要选“按次”或“按 token”。')
-        model = {'id': model_id, 'endpoint': endpoint, 'model': _text(item.get('model'), '模型名', 200),
-                 'label': (_text(item['label'], '显示名', 40) if str(item.get('label') or '').strip() else ''),
+        model = {'id': mid, 'endpoint': item['endpoint'], 'model': _text(item.get('model'), '模型名', 200),
+                 'label': _text(item['label'], '显示名', 40) if str(item.get('label') or '').strip() else '',
                  'thinking': item.get('thinking', True) is not False, 'billing': billing}
         if billing == 'call':
             model['cny_per_call'] = str(_decimal(item.get('cny_per_call'), '每次价格', maximum=Decimal(100)))
         else:
-            model.update({key: str(value) for key, value in _token_prices(item).items()})
-        max_input = item.get('max_input_tokens', DEFAULT_MAX_INPUT)
+            model.update({k: str(v) for k, v in _token_prices(item).items()})
         try:
-            max_input = int(max_input)
+            mi = int(item.get('max_input_tokens', DEFAULT_MAX_INPUT))
         except (TypeError, ValueError):
             raise SettingsError('最长输入要填整数。') from None
-        model['max_input_tokens'] = _max_input(max_input)
-        advertised_output = item.get('provider_output_tokens')
-        if type(advertised_output) is int and 0 < advertised_output <= 2_000_000:
-            model['provider_output_tokens'] = advertised_output
-        if reasoning_field := _reasoning_field(str(item.get('reasoning_field') or '').strip()):
-            model['reasoning_field'] = reasoning_field
-        modalities = item.get('input_modalities')
-        if modalities is not None:
-            model['input_modalities'] = _modalities(modalities)
-        model.update(self._protocol_overrides(item))
+        if not 4096 <= mi <= MAX_OUTPUT_TOKENS:
+            raise SettingsError('最长输入要在 4096 到 2000000 tokens 之间。')
+        model['max_input_tokens'] = mi
+        if type(adv := item.get('provider_output_tokens')) is int and 0 < adv <= MAX_OUTPUT_TOKENS:
+            model['provider_output_tokens'] = adv
+        if (rf := str(item.get('reasoning_field') or '').strip()) not in ('', 'reasoning_content', 'reasoning'):
+            raise SettingsError('推理字段只能是 reasoning_content 或 reasoning。')
+        if rf:
+            model['reasoning_field'] = rf
+        if (proto := item.get('protocol') or 'openai') not in PROTOCOLS:
+            raise SettingsError('模型协议只能是 openai 或 gemini_native。')
+        if proto != 'openai':
+            model['protocol'] = proto
+        if item.get('input_modalities') is not None:
+            model['input_modalities'] = _check_modalities(item['input_modalities'])
+        model.update(_protocol_overrides(item))
         return model
 
     @staticmethod
@@ -701,221 +547,140 @@ class ModelSettings:
             return None
         if model_id.startswith(BUILTIN_PREFIX):
             name = model_id[len(BUILTIN_PREFIX):]
-            provider = self.builtins.get(name)
-            if provider is None:
+            if (base := self.builtins.get(name)) is None:
                 return None
-            merged = {**provider, **data.get('builtin_overrides', {}).get(name, {})}
-            return {**merged, **{key: Decimal(merged[key]) for key in TOKEN_PRICES}}
-        model = next((item for item in data['models'] if item['id'] == model_id), None)
-        endpoint = model and next((item for item in data['endpoints'] if item['id'] == model['endpoint']), None)
-        if not endpoint:
+            merged = {'protocol': 'openai', **base, **data.get('builtin_overrides', {}).get(name, {})}
+            return {**merged, **{k: Decimal(merged[k]) for k in TOKEN_PRICES}}
+        model = next((m for m in data['models'] if m['id'] == model_id), None)
+        ep = model and next((e for e in data['endpoints'] if e['id'] == model['endpoint']), None)
+        if not ep:
             return None
-        provider = {'model': model['model'], 'base_url': endpoint['base_url'],
-                    'api_key_env': endpoint['key_env'],
-                    'thinking': 'enabled' if model['thinking'] else 'disabled',
-                    'max_input_tokens': model['max_input_tokens'],
-                    'label': model['label'] or model['model'], 'endpoint_name': endpoint['name']}
-        provider.update({key: model[key] for key in MODEL_CAPABILITIES if key in model})
+        p = {'model': model['model'], 'base_url': ep['base_url'], 'api_key_env': ep['key_env'],
+             'protocol': model.get('protocol', 'openai'), 'thinking': 'enabled' if model['thinking'] else 'disabled',
+             'max_input_tokens': model['max_input_tokens'], 'label': model['label'] or model['model'], 'endpoint_name': ep['name'],
+             **{k: model[k] for k in MODEL_CAPABILITIES if k in model},
+             **{k: Decimal(model.get(k, 0)) for k in TOKEN_PRICES}}
         if model['billing'] == 'call':
-            provider['cny_per_call'] = Decimal(model['cny_per_call'])
-        provider.update({key: Decimal(model.get(key, 0)) for key in TOKEN_PRICES})
-        return provider
+            p['cny_per_call'] = Decimal(model['cny_per_call'])
+        return p
 
     def _choice_ok(self, data, role, model_id):
-        if role in ('glance', 'autonomy') and model_id == FOLLOW_CHAT:
-            return True
-        return self._provider(data, model_id) is not None
+        return (role in ('glance', 'autonomy') and model_id == FOLLOW_CHAT) or self._provider(data, model_id) is not None
 
     def selected(self, role):
-        """Stored selection; an empty delegate role follows chat."""
         with self.lock:
             return self._selected(self.data, role)
 
     def _selected(self, data, role):
-        if role == 'delegate':
-            return data['use'].get('delegate')
+        if role in ('delegate', 'image_gen'):
+            return data['use'].get(role)
         if role == 'glance':
-            stored = data['use'].get('glance')
-            if stored is not None:
+            if (stored := data['use'].get('glance')) is not None:
                 return stored
-            # Preserve the recipient of screen captures for existing, unset roles.
-            for item in data['models']:
-                names = ((item.get('label') or '').lower(), item['model'].lower())
-                if any(GLANCE_DEFAULT_MODEL in name for name in names) and self._provider(data, item['id']):
-                    return item['id']
-            for name, provider in self.builtins.items():
-                if GLANCE_DEFAULT_MODEL in name.lower() or GLANCE_DEFAULT_MODEL in provider['model'].lower():
+            for m in data['models']:
+                if any(GLANCE_DEFAULT_MODEL in s for s in ((m.get('label') or '').lower(), m['model'].lower())) and self._provider(data, m['id']):
+                    return m['id']
+            for name, p in self.builtins.items():
+                if GLANCE_DEFAULT_MODEL in name.lower() or GLANCE_DEFAULT_MODEL in p['model'].lower():
                     return BUILTIN_PREFIX + name
             return FOLLOW_CHAT
         if role == 'autonomy' and 'autonomy' not in data['use']:
-            candidates = (data['use'].get('peter', self.default), self.default,
-                          *(BUILTIN_PREFIX + name for name in self.builtins),
-                          *(item['id'] for item in data['models']))
-            return next((model_id for model_id in candidates if self._choice_ok(data, role, model_id)), None)
+            cands = (data['use'].get('peter', self.default), self.default, *(BUILTIN_PREFIX + n for n in self.builtins), *(m['id'] for m in data['models']))
+            return next((mid for mid in cands if self._choice_ok(data, role, mid)), None)
         return data['use'].get(role, self.default)
 
-
-    # ---- what the program uses ----------------------------------------
     def chosen(self, role):
-        """(model id, provider name for SYSTEM FACTS, provider dict) for a configured role."""
         with self.lock:
             if self.blocked:
                 raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
-            model_id = self._effective_id(self.data, role)
-            if role == 'autonomy' and model_id is None:
-                raise SettingsError('自主活动尚无可用的 API 模型；请先添加或启用一个 API 模型。')
-            provider = self._provider(self.data, model_id)
-            if provider is None:
-                if role == 'peter':
-                    raise SettingsError('还没有可用的聊天模型；请先在模型设置里选择。')
-                if role == 'background':
-                    raise SettingsError('还没有可用的记忆后台模型；请先在模型设置里选择。')
-                raise SettingsError(f'{role} 选中的模型无效；已停止模型请求。')
-            return model_id, _provider_name(model_id, provider), provider
+            mid = self._effective_id(self.data, role)
+            if (p := self._provider(self.data, mid)) is None:
+                msgs = {'peter': '还没有可用的聊天模型；请先在模型设置里选择。', 'background': '还没有可用的记忆后台模型；请先在模型设置里选择。',
+                        'autonomy': '自主活动尚无可用的 API 模型；请先添加或启用一个 API 模型。', 'image_gen': '尚未配置可选生图模型。'}
+                raise SettingsError(msgs.get(role, f'{role} 选中的模型无效；已停止模型请求。'))
+            return mid, _provider_name(mid, p), p
 
     def startup_choice(self, role):
-        """Like chosen(), but None instead of an exception when Lan has no usable model yet.
-
-        Peter must still be able to start and open the settings page after the old CC model is gone.
-        A blocked settings transaction still raises; an empty selection is not an error at startup.
-        """
         with self.lock:
             if self.blocked:
                 raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
-            if self._provider(self.data, self._effective_id(self.data, role)) is None:
-                return None
-            return self.chosen(role)
+            return None if self._provider(self.data, self._effective_id(self.data, role)) is None else self.chosen(role)
 
     def primary_id(self, role='peter'):
         with self.lock:
-            model_id = self._effective_id(self.data, role)
-            return model_id if self._provider(self.data, model_id) is not None else None
+            mid = self._effective_id(self.data, role)
+            return mid if self._provider(self.data, mid) is not None else None
 
     def is_authorized(self, model_id, *, role='peter'):
         with self.lock:
-            if self.blocked or not isinstance(model_id, str):
-                return False
-            if self._provider(self.data, model_id) is None:
-                return False
-            return model_id == self.primary_id(role) or model_id in self.data.get('authorized_models', ())
+            return not self.blocked and isinstance(model_id, str) and self._provider(self.data, model_id) is not None and (
+                model_id == self.primary_id(role) or model_id in self.data.get('authorized_models', ()))
 
     def authorized_candidates(self, role='peter'):
-        """Ordered authorized candidates for role: configured primary first, then explicit authorized_models."""
         with _ENV_LOCK, self.lock:
             if self.blocked:
                 raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
-            env = self._env_values()
-            primary = self._effective_id(self.data, role)
-            ordered = ([primary] if primary else []) + list(self.data.get('authorized_models', ()))
+            env, primary = self._env_values(), self._effective_id(self.data, role)
             items = []
-            for model_id in dict.fromkeys(ordered):
-                provider = self._provider(self.data, model_id)
-                if provider is None:
+            for mid in dict.fromkeys(([primary] if primary else []) + list(self.data.get('authorized_models', ()))):
+                if (p := self._provider(self.data, mid)) is None:
                     continue
-                provider['_settings_revision'] = self.revision
-                provider['_request_options'] = request_options_for(provider, self.data, role)
-                items.append({
-                    'id': model_id, 'name': _provider_name(model_id, provider), 'provider': provider,
-                    'is_default': model_id == primary, 'authorized': True,
-                    'key_set': self._key_available(provider, env),
-                })
+                p['_settings_revision'], p['_request_options'] = self.revision, request_options_for(p, self.data, role)
+                items.append({'id': mid, 'name': _provider_name(mid, p), 'provider': p,
+                              'is_default': mid == primary, 'authorized': True, 'key_set': self._key_available(p, env)})
             return items
 
     def _public_use(self, role):
         if role == 'autonomy':
             return self.selected(role) if 'autonomy' in self.data['use'] else FOLLOW_CHAT
-        if role in ('glance', 'delegate'):
+        if role in ('glance', 'delegate', 'image_gen'):
             return self.selected(role)
-        choice = self.startup_choice(role)
-        return None if choice is None else choice[0]
+        return None if (c := self.startup_choice(role)) is None else c[0]
 
     def limits(self):
-        # self.data is replaced atomically on every load/save/use, never mutated in place.
-        limits = self.data['limits']
-        if not limits:
-            return DEFAULT_DAILY, DEFAULT_MONTHLY
-        return Decimal(limits['daily_cny']), Decimal(limits['monthly_cny'])
-
-    def _env_values(self):
-        try:
-            from dotenv import dotenv_values
-            return dotenv_values(self.env_path, interpolate=False, encoding='utf-8-sig')
-        except (OSError, UnicodeError):
-            return {}
+        lim = self.data['limits']
+        return (Decimal(lim['daily_cny']), Decimal(lim['monthly_cny'])) if lim else (DEFAULT_DAILY, DEFAULT_MONTHLY)
 
     def public(self):
-        """What the settings page shows. Keys are never sent; only whether one is saved and its last 4."""
         with self.lock:
             env = self._env_values()
-            endpoints = []
-            for item in self.data['endpoints']:
-                key = (env.get(item['key_env']) or '').strip()
-                endpoints.append({'id': item['id'], 'name': item['name'], 'base_url': item['base_url'],
-                                  'key_set': bool(key), 'key_hint': ('…' + key[-4:]) if len(key) >= 8 else ''})
+            endpoints = [{'id': e['id'], 'name': e['name'], 'base_url': e['base_url'],
+                          'key_set': bool(k := (env.get(e['key_env']) or '').strip()),
+                          'key_hint': ('…' + k[-4:]) if len(k) >= 8 else ''} for e in self.data['endpoints']]
             models = []
-            for name, provider in self.builtins.items():
-                effective = self._provider(self.data, BUILTIN_PREFIX + name)
-                models.append({'id': BUILTIN_PREFIX + name, 'builtin': True,
-                               'label': f'{provider.get("label", name)}（内置）', 'kind': provider.get('kind'),
-                               'model': effective['model'], 'base_url': effective['base_url'],
-                               'api_key_env': provider['api_key_env'], 'thinking': effective.get('thinking', 'enabled'),
-                               'max_input_tokens': effective['max_input_tokens'],
-                               'max_output_tokens': effective.get('max_output_tokens'),
-                               'reasoning_field': effective.get('reasoning_field', ''),
-                               **self._protocol_overrides(effective),
-                               'input_modalities': effective.get('input_modalities'),
-                               'input_cny_per_million': str(effective['input_cny_per_million']),
-                               'cached_input_cny_per_million': str(effective['cached_input_cny_per_million']),
-                               'output_cny_per_million': str(effective['output_cny_per_million']),
-                               'overridden': name in self.data['builtin_overrides'], 'endpoint_name': name,
-                               'key_set': bool((env.get(provider['api_key_env']) or '').strip())})
-            names = {item['id']: item['name'] for item in endpoints}
-            keys = {item['id']: item['key_set'] for item in endpoints}
-            for item in self.data['models']:
-                models.append({**item, 'builtin': False, 'endpoint_name': names.get(item['endpoint'], ''),
-                               'key_set': keys.get(item['endpoint'], False)})
+            for name, base in self.builtins.items():
+                eff = self._provider(self.data, BUILTIN_PREFIX + name)
+                models.append({
+                    'id': BUILTIN_PREFIX + name, 'builtin': True, 'label': f'{base.get("label", name)}（内置）',
+                    'kind': base.get('kind'), 'model': eff['model'], 'base_url': eff['base_url'],
+                    'api_key_env': base['api_key_env'], 'protocol': eff.get('protocol', 'openai'),
+                    'thinking': eff.get('thinking', 'enabled'), 'max_input_tokens': eff['max_input_tokens'],
+                    'max_output_tokens': eff.get('max_output_tokens'), 'reasoning_field': eff.get('reasoning_field', ''),
+                    **_protocol_overrides(eff), 'input_modalities': eff.get('input_modalities'),
+                    **{k: str(eff[k]) for k in TOKEN_PRICES}, 'overridden': name in self.data['builtin_overrides'],
+                    'endpoint_name': name, 'key_set': bool((env.get(base['api_key_env']) or '').strip()),
+                })
+            ep_map = {e['id']: e for e in endpoints}
+            models.extend({**m, 'builtin': False, 'protocol': m.get('protocol', 'openai'),
+                           'endpoint_name': ep_map.get(m['endpoint'], {}).get('name', ''),
+                           'key_set': ep_map.get(m['endpoint'], {}).get('key_set', False)} for m in self.data['models'])
             daily, monthly = self.limits()
-            use = {role: self._public_use(role) for role in ROLES}
-            notice = ''
             choice = self.startup_choice('peter')
-            if choice is None:
-                notice = '还没有可用的聊天模型；请在模型设置里添加接口和模型。'
-            elif not self._key_available(choice[2]):
-                notice = '当前聊天模型缺少 API Key；请填写 Key 或在模型设置里重新选择。'
-            return {'endpoints': endpoints, 'models': models, 'use': use,
-                    'use_explicit': {role: role in self.data['use'] for role in ROLES},
-                    'migration_notice': notice,
+            notice = ('还没有可用的聊天模型；请在模型设置里添加接口和模型。' if choice is None else
+                      '当前聊天模型缺少 API Key；请填写 Key 或在模型设置里重新选择。' if not self._key_available(choice[2]) else '')
+            return {'endpoints': endpoints, 'models': models, 'use': {r: self._public_use(r) for r in ROLES},
+                    'use_explicit': {r: r in self.data['use'] for r in ROLES}, 'migration_notice': notice,
                     'request_options': self._public_options(self.data), 'presets': self.data['presets'],
-                    'builtin_overrides': self.data['builtin_overrides'],
-                    'output_limits': self.effective_output_limits(), 'output_ceiling': MAX_OUTPUT_TOKENS,
-                    'output_limit_overrides': dict(self.data['output_limits']),
+                    'builtin_overrides': self.data['builtin_overrides'], 'output_limits': self.effective_output_limits(),
+                    'output_ceiling': MAX_OUTPUT_TOKENS, 'output_limit_overrides': dict(self.data['output_limits']),
                     'authorized_models': list(self.data['authorized_models']),
                     'limits': {'daily_cny': format_cny(daily), 'monthly_cny': format_cny(monthly)}}
 
-    # ---- changes from the settings page -------------------------------
-    def _fallback_change(self, payload):
-        """Edit the authorized list under the save lock without overwriting other choices."""
-        item = payload['fallback']
-        if (set(payload) != {'fallback'} or not isinstance(item, dict)
-                or set(item) != {'id', 'enabled'} or not isinstance(item['id'], str)
-                or type(item['enabled']) is not bool):
-            raise SettingsError('备用模型设置无效。')
-        model_id = item['id']
-        selected = list(self.data['authorized_models'])
-        if item['enabled'] and model_id not in selected:
-            selected.append(model_id)
-        elif not item['enabled'] and model_id in selected:
-            selected.remove(model_id)
-        return {'authorized_models': selected}
-
     def save(self, payload, *, busy=False):
-        """Validate and commit the configuration against one saved generation."""
         if not isinstance(payload, dict):
             raise SettingsError('设置格式不对。')
-        endpoints_in = payload.get('endpoints') or []
-        models_in = payload.get('models') or []
-        if (not isinstance(endpoints_in, list) or not isinstance(models_in, list)
-                or len(endpoints_in) > MAX_ENDPOINTS or len(models_in) > MAX_MODELS):
+        endpoints_in, models_in = payload.get('endpoints') or [], payload.get('models') or []
+        if not isinstance(endpoints_in, list) or not isinstance(models_in, list) or len(endpoints_in) > MAX_ENDPOINTS or len(models_in) > MAX_MODELS:
             raise SettingsError('接口或模型太多了。')
         with _ENV_LOCK, self.lock, exclusive_file_lock(self.lock_path):
             if self.blocked or self.journal.exists():
@@ -923,52 +688,48 @@ class ModelSettings:
                 self._source_bytes = self._current_bytes()
             self._check_source()
             if 'fallback' in payload:
-                payload = self._fallback_change(payload)
+                item = payload['fallback']
+                if set(payload) != {'fallback'} or not isinstance(item, dict) or set(item) != {'id', 'enabled'} or not isinstance(item['id'], str) or type(item['enabled']) is not bool:
+                    raise SettingsError('备用模型设置无效。')
+                sel = list(self.data['authorized_models'])
+                if item['enabled'] and item['id'] not in sel:
+                    sel.append(item['id'])
+                elif not item['enabled'] and item['id'] in sel:
+                    sel.remove(item['id'])
+                payload = {'authorized_models': sel}
             if 'endpoints' in payload or 'models' in payload:
                 endpoints, models, new_keys = self._catalog(endpoints_in, models_in, current=self.data)
             else:
                 endpoints, models, new_keys = self.data['endpoints'], self.data['models'], {}
-            endpoint_ids = {item['id'] for item in endpoints}
-            limits = (self._limits(payload.get('limits') or {}) if 'limits' in payload
-                      else dict(self.data['limits']))
-            request_options = payload.get('request_options', self._public_options(self.data))
+            limits = self._limits(payload.get('limits') or {}) if 'limits' in payload else dict(self.data['limits'])
+            req_opts = payload.get('request_options', self._public_options(self.data))
             if 'request_parameters' in payload:
                 role, values = basic_request_update(payload)
-                current = {key: value for key, value in request_options.get(role, {}).items()
-                           if key not in BASIC_REQUEST_FIELDS}
-                request_options = {**request_options, role: {**current, **values}}
-            options = self._settings_options({**self.data, **payload, 'request_options': request_options})
+                req_opts = {**req_opts, role: {**{k: v for k, v in req_opts.get(role, {}).items() if k not in BASIC_REQUEST_FIELDS}, **values}}
+            options = self._settings_options({**self.data, **payload, 'request_options': req_opts})
             if busy and (options['builtin_overrides'] != self.data['builtin_overrides']
                          or options['output_limits'] not in (self.data['output_limits'], self.effective_output_limits())):
                 raise SettingsError('正在运行模型请求，请结束后再修改输出上限。')
-            builtin_keys = payload.get('builtin_keys', {})
-            if not isinstance(builtin_keys, dict) or set(builtin_keys) - set(self.builtins):
+            bkeys = payload.get('builtin_keys', {})
+            if not isinstance(bkeys, dict) or set(bkeys) - set(self.builtins) or any(not isinstance(k, str) for k in bkeys.values()):
                 raise SettingsError('内置模型密钥设置无效。')
-            for name, key in builtin_keys.items():
-                if not isinstance(key, str):
-                    raise SettingsError('API Key 格式无效。')
+            for name, key in bkeys.items():
                 new_keys[self.builtins[name]['api_key_env']] = _key(key)
-            data = {'endpoints': endpoints, 'models': models, 'use': {}, 'limits': limits,
-                    **options, 'request_options': self.data['request_options'],
-                    'route_request_options': {role: dict(profiles) for role, profiles
-                                              in self.data['route_request_options'].items()},
+            data = {'endpoints': endpoints, 'models': models, 'use': {}, 'limits': limits, **options,
+                    'request_options': self.data['request_options'],
+                    'route_request_options': {r: dict(p) for r, p in self.data['route_request_options'].items()},
                     'authorized_models': []}
-            if 'authorized_models' in payload:
-                data['authorized_models'] = self._authorized_models(data, payload.get('authorized_models'))
-            else:
-                data['authorized_models'] = [mid for mid in self.data['authorized_models']
-                                             if self._provider(data, mid) is not None]
+            data['authorized_models'] = (self._authorized_models(data, payload.get('authorized_models')) if 'authorized_models' in payload
+                                         else [m for m in self.data['authorized_models'] if self._provider(data, m) is not None])
             use = payload.get('use') if isinstance(payload.get('use'), dict) else self.data['use']
             for role in ROLES:
-                model_id = use.get(role, self.data['use'].get(role))
-                if role == 'autonomy' and model_id == FOLLOW_CHAT:
-                    continue
-                if self._choice_ok(data, role, model_id):
-                    data['use'][role] = model_id
+                mid = use.get(role, self.data['use'].get(role))
+                if not ((role == 'autonomy' and mid == FOLLOW_CHAT) or (role in ('delegate', 'image_gen') and mid in (None, ''))) and self._choice_ok(data, role, mid):
+                    data['use'][role] = mid
             if 'request_options' in payload or 'request_parameters' in payload:
                 self._store_options(data, options['request_options'], previous=self.data)
-            removed = [item['key_env'] for item in self.data['endpoints'] if item['id'] not in endpoint_ids]
-            self._save_files(data, new_keys, removed)
+            ep_ids = {e['id'] for e in endpoints}
+            self._save_files(data, new_keys, [e['key_env'] for e in self.data['endpoints'] if e['id'] not in ep_ids])
             return self.public()
 
     def _save_files(self, data, new_keys, removed):
@@ -976,8 +737,7 @@ class ModelSettings:
             self._write(data)
             self._publish(data)
             return
-        record = {'state': 'prepared', 'env': snapshot_base64(self.env_path),
-                  'models': snapshot_base64(self.path),
+        record = {'state': 'prepared', 'env': snapshot_base64(self.env_path), 'models': snapshot_base64(self.path),
                   'env_mode': stat.S_IMODE(self.env_path.stat().st_mode) if self.env_path.exists() else 0o600}
         atomic_write_bytes(self.journal, json.dumps(record).encode('utf-8'))
         try:
@@ -993,8 +753,6 @@ class ModelSettings:
             self.journal.unlink()
             sync_directory(self.journal.parent)
         except OSError:
-            # The files and the committed marker are durable. A leftover marker is
-            # cleaned on restart; cleanup must not turn a committed save into failure.
             pass
 
     def use(self, role, model_id):
@@ -1005,7 +763,7 @@ class ModelSettings:
                 raise SettingsError('模型设置保存未完成；请重启恢复后再切换。')
             self._check_source()
             use = dict(self.data['use'])
-            clear = (role == 'delegate' and model_id in (None, '')) or (role == 'autonomy' and model_id == FOLLOW_CHAT)
+            clear = (role in ('delegate', 'image_gen') and model_id in (None, '')) or (role == 'autonomy' and model_id == FOLLOW_CHAT)
             if clear:
                 use.pop(role, None)
             elif not self._choice_ok(self.data, role, model_id):
@@ -1018,12 +776,9 @@ class ModelSettings:
             return (None, None, None) if clear else self.chosen(role)
 
     def _write(self, data):
-        raw = json.dumps({**data, 'model_schema': 2}, ensure_ascii=False, indent=2)
-        atomic_write_bytes(self.path, (raw + '\n').encode('utf-8'))
+        atomic_write_bytes(self.path, (json.dumps({**data, 'model_schema': 2}, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
     def _write_env(self, new_keys, removed):
-        if not new_keys and not removed:
-            return
         from dotenv import set_key, unset_key
         staged = self.env_stage
         try:
@@ -1032,8 +787,8 @@ class ModelSettings:
             else:
                 staged.write_text('', encoding='utf-8')
             os.chmod(staged, stat.S_IMODE(self.env_path.stat().st_mode) if self.env_path.exists() else 0o600)
-            for name, value in new_keys.items():
-                set_key(staged, name, value, quote_mode='always', encoding='utf-8')
+            for name, val in new_keys.items():
+                set_key(staged, name, val, quote_mode='always', encoding='utf-8')
             for name in removed:
                 if name not in new_keys:
                     unset_key(staged, name, encoding='utf-8')
@@ -1045,105 +800,75 @@ class ModelSettings:
             staged.unlink(missing_ok=True)
 
     def fetch_models(self, endpoint_id=None, *, base_url=None, key=None, timeout=15.0):
-        """Fetch available model IDs from an OpenAI-compatible relay /models endpoint."""
+        """Fetch available model IDs from an OpenAI-compatible or Gemini-native /models endpoint."""
         import httpx
-
-        endpoint = None
-        if isinstance(endpoint_id, str) and endpoint_id.strip():
-            target_id = endpoint_id.strip()
+        ep = None
+        if isinstance(endpoint_id, str) and (tid := endpoint_id.strip()):
             with self.lock:
-                endpoint = next((dict(item) for item in self.data['endpoints'] if item['id'] == target_id), None)
-            if endpoint is None:
+                ep = next((dict(e) for e in self.data['endpoints'] if e['id'] == tid), None)
+            if ep is None:
                 raise SettingsError('选中的接口不存在，请刷新模型设置后重试。')
-        resolved_url = _base_url(base_url) if isinstance(base_url, str) and base_url.strip() else (
-            endpoint['base_url'] if endpoint is not None else ''
-        )
-        if not resolved_url:
+        url = _base_url(base_url) if isinstance(base_url, str) and base_url.strip() else (ep['base_url'] if ep else '')
+        if not url:
             raise SettingsError('请先填写接口地址。')
         if isinstance(key, str) and key.strip():
-            resolved_key = _key(key)
-        elif endpoint is not None:
-            # An unsaved URL must never inherit a saved credential for another address.
-            if resolved_url.removesuffix('/models') != endpoint['base_url'].removesuffix('/models'):
+            rkey = _key(key)
+        elif ep is not None:
+            if url.removesuffix('/models') != ep['base_url'].removesuffix('/models'):
                 raise SettingsError('接口地址已变更，请填写该地址的 API Key 后再拉取。')
             with self.env_lock:
-                resolved_key = (self._env_values().get(endpoint['key_env']) or '').strip()
+                rkey = (self._env_values().get(ep['key_env']) or '').strip()
         else:
-            resolved_key = ''
-        if not resolved_key:
+            rkey = ''
+        if not rkey:
             raise SettingsError('这个接口还没有填写 API Key，请先填写后再拉取。')
-
-        models_url = (resolved_url[:-7] if resolved_url.endswith('/models') else resolved_url) + '/models'
         try:
-            response = httpx.get(
-                models_url,
-                headers={'Authorization': f'Bearer {resolved_key}', 'Accept': 'application/json'},
-                timeout=timeout,
-                follow_redirects=False,
-            )
+            resp = httpx.get(url.removesuffix('/models') + '/models', timeout=timeout, follow_redirects=False,
+                             headers={'Authorization': f'Bearer {rkey}', 'x-goog-api-key': rkey, 'Accept': 'application/json'})
         except httpx.TimeoutException:
             raise SettingsError('拉取模型列表超时，请检查网络或中转站地址。') from None
         except httpx.HTTPError:
             raise SettingsError('连不上这个中转站接口，请检查网络和地址。') from None
-
-        if 300 <= response.status_code < 400:
+        code = resp.status_code
+        if 300 <= code < 400:
             raise SettingsError('接口返回了重定向，请检查接口地址是否完整（例如是否含 /v1）。')
-        if response.status_code in (401, 403):
-            raise SettingsError(f'接口鉴权失败（HTTP {response.status_code}），请检查 API Key。')
-        if response.status_code in (404, 405):
-            raise SettingsError(f'这个中转站不支持 /models 列表接口（HTTP {response.status_code}），请手动填写模型名。')
-        if response.status_code >= 400:
-            raise SettingsError(f'拉取模型列表失败（HTTP {response.status_code}）。')
-
+        if code in (401, 403):
+            raise SettingsError(f'接口鉴权失败（HTTP {code}），请检查 API Key。')
+        if code in (404, 405):
+            raise SettingsError(f'这个中转站不支持 /models 列表接口（HTTP {code}），请手动填写模型名。')
+        if code >= 400:
+            raise SettingsError(f'拉取模型列表失败（HTTP {code}）。')
         try:
-            payload = response.json()
+            payload = resp.json()
         except ValueError:
             raise SettingsError('接口返回的模型列表不是有效 JSON，请手动填写模型名。') from None
-
-        raw_items = (
-            payload.get('data') if isinstance(payload, dict) and isinstance(payload.get('data'), list)
-            else payload.get('models') if isinstance(payload, dict) and isinstance(payload.get('models'), list)
-            else payload if isinstance(payload, list)
-            else None
-        )
-        if raw_items is None:
+        raw = (payload.get('data') if isinstance(payload, dict) and isinstance(payload.get('data'), list)
+               else payload.get('models') if isinstance(payload, dict) and isinstance(payload.get('models'), list)
+               else payload if isinstance(payload, list) else None)
+        if raw is None:
             raise SettingsError('接口返回的模型列表格式无法识别，请手动填写模型名。')
-
-        seen = set()
-        models = []
-        for entry in raw_items:
-            if isinstance(entry, str):
-                model_id, owner = entry.strip(), ''
-            elif isinstance(entry, dict):
-                raw_id = entry.get('id') or entry.get('name') or ''
-                model_id = raw_id.strip() if isinstance(raw_id, str) else ''
-                raw_owner = entry.get('owned_by') or ''
-                owner = raw_owner.strip() if isinstance(raw_owner, str) else ''
-            else:
+        seen, models = set(), []
+        for entry in raw:
+            mid = (entry.strip() if isinstance(entry, str) else
+                   str(entry.get('id') or entry.get('name') or '').strip().removeprefix('models/') if isinstance(entry, dict) else '')
+            if not mid or len(mid) > 200 or any(ord(c) < 32 for c in mid) or mid in seen:
                 continue
-            if not model_id or len(model_id) > 200 or any(ord(ch) < 32 for ch in model_id):
-                continue
-            if model_id in seen:
-                continue
-            seen.add(model_id)
-            item = {'id': model_id}
-            if owner and len(owner) <= 60:
-                item['owned_by'] = owner
+            seen.add(mid)
+            item = {'id': mid}
             if isinstance(entry, dict):
-                limit, output = entry.get('max_input_tokens'), entry.get('max_output_tokens')
-                if type(output) is int and 0 < output <= 2_000_000:
-                    item['max_output_tokens'] = output
-                if limit is None:
-                    window = entry.get('context_window')
-                    if type(window) is int and type(output) is int and 0 < output < window:
-                        limit = window - output
-                if type(limit) is int and 4096 <= limit <= 2_000_000:
-                    item['max_input_tokens'] = limit
+                if isinstance(own := entry.get('owned_by'), str) and 0 < len(own := own.strip()) <= 60:
+                    item['owned_by'] = own
+                out = entry.get('max_output_tokens') or entry.get('outputTokenLimit')
+                lim = entry.get('max_input_tokens') or entry.get('inputTokenLimit')
+                if type(out) is int and 0 < out <= MAX_OUTPUT_TOKENS:
+                    item['max_output_tokens'] = out
+                if lim is None and type(win := entry.get('context_window')) is int and type(out) is int and 0 < out < win:
+                    lim = win - out
+                if type(lim) is int and 4096 <= lim <= MAX_OUTPUT_TOKENS:
+                    item['max_input_tokens'] = lim
             models.append(item)
             if len(models) >= 500:
                 break
         if not models:
             raise SettingsError('接口没有返回可用模型，请手动填写模型名。')
-        models.sort(key=lambda item: item['id'].casefold())
-        return models
-
+        return sorted(models, key=lambda m: m['id'].casefold())

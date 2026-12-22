@@ -19,7 +19,7 @@ VEIL_BACKUP_DIR=X:\VEIL-backups
 
 > 如需在**不拉取最新 `main`** 的情况下将程序代码回退到某个历史提交并重新打包桌面版，请使用独立离线回滚脚本 `scripts\windows\rollback-version.cmd <目标提交>`（详见 `docs/installation.md`）。脚本会先检查未跟踪/被忽略文件与目标提交的路径冲突，默认不联网同步依赖；确需联网时显式加 `--allow-online-deps`。
 
-每角色的模型协议选项保存在 `data/<角色>/model-protocol.json`，和模型清单一起备份。旧版忽略此文件，切换模型也不覆盖它；升级回来会重新读取。不要为了回退代码，用旧备份覆盖更新后新增的聊天或记忆。
+`data/<角色>/models.json` 保存模型清单、自定义模型的协议/模态能力，以及内置模型的页面覆盖项；内置模型的基础配置仍来自 `characters/<角色>/character.toml`。旧版曾把内置模型的协议补充项保存到 `model-protocol.json`；当前版本不再读写它，旧 schema 1 冷备不会自动导入，恢复前请在隔离副本核对模型设置。不要为了回退代码，用旧备份覆盖更新后新增的聊天或记忆。
 ## 更新前自动备份
 
 双击 `update-main.cmd` 或 `update.bat` 时：

@@ -103,6 +103,94 @@ def _write_page_file(path, text):
     except OSError as exc:
         raise UserError(f'写 {path.name} 失败：{exc}。修改没有保存；请重试。') from exc
 
+def _identity_ref_paths(store_root, character_id):
+    base = Path(store_root) / character_id
+    return base / 'identity-reference.json', base
+
+
+def read_identity_reference(store_root, character_id, *, with_bytes=False, with_data_uri=False):
+    meta_path, base = _identity_ref_paths(store_root, character_id)
+    try:
+        meta = json.loads(meta_path.read_text(encoding='utf-8'))
+        if not isinstance(meta, dict):
+            meta = {}
+    except (OSError, ValueError):
+        meta = {}
+    desc = meta.get('description') if isinstance(meta.get('description'), str) else ''
+    fname = meta.get('filename') if isinstance(meta.get('filename'), str) else ''
+    mime = meta.get('mime') if isinstance(meta.get('mime'), str) else ''
+    img_path = (base / fname) if (fname and Path(fname).name == fname) else None
+    has_img = bool(img_path and img_path.is_file() and mime.startswith('image/'))
+    out = {'description': desc, 'has_image': has_img, 'mime': mime if has_img else '',
+           'updated_at': meta.get('updated_at') or ''}
+    if has_img and (with_bytes or with_data_uri):
+        try:
+            raw = img_path.read_bytes()
+            if with_bytes:
+                out['image_bytes'] = raw
+            if with_data_uri:
+                import base64
+                out['data_uri'] = f'data:{mime};base64,{base64.b64encode(raw).decode("ascii")}'
+        except OSError:
+            out['has_image'] = False
+    return out
+
+
+def save_identity_reference(store_root, character_id, *, description=None, image_data_uri=None, remove_image=False):
+    from io import BytesIO
+    from veil.chat.attachment_utils import decode_image_data_uri
+    meta_path, base = _identity_ref_paths(store_root, character_id)
+    base.mkdir(parents=True, exist_ok=True)
+    current = read_identity_reference(store_root, character_id)
+    meta = {'description': current['description'], 'updated_at': now()}
+    if description is not None:
+        if not isinstance(description, str) or len(description.strip()) > 500:
+            raise UserError('固定外观描述需为不超过 500 字的文字。')
+        meta['description'] = description.strip()
+    old_files = [p for p in base.glob('identity-reference.*') if p.suffix.lower() != '.json']
+    written_name = None
+    if remove_image:
+        pass
+    elif image_data_uri:
+        decoded = decode_image_data_uri(image_data_uri)
+        if decoded is None:
+            raise UserError('脸部参考图格式无效或超过 5 MB（支持 PNG/JPEG/WebP）。')
+        suffix, raw = decoded
+        try:
+            from PIL import Image
+            with Image.open(BytesIO(raw)) as img:
+                if img.width * img.height > 25_000_000:
+                    raise UserError('脸部参考图分辨率过高（超过 2500 万像素），请缩小后再上传。')
+                img.thumbnail((1024, 1024))
+                buf = BytesIO()
+                fmt = 'JPEG' if suffix in ('.jpg', '.jpeg') else 'PNG'
+                if fmt == 'JPEG' and img.mode not in ('RGB', 'L'):
+                    img = img.convert('RGB')
+                img.save(buf, format=fmt, quality=90)
+                raw = buf.getvalue()
+                suffix, mime = ('.jpg', 'image/jpeg') if fmt == 'JPEG' else ('.png', 'image/png')
+        except UserError:
+            raise
+        except Exception:
+            mime = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'webp': 'image/webp'}.get(suffix.lstrip('.'), 'image/png')
+        written_name = f'identity-reference{suffix}'
+        atomic_write_bytes(base / written_name, raw, sync_parent=False)
+        meta['filename'], meta['mime'] = written_name, mime
+    elif current['has_image']:
+        try:
+            prev = json.loads(meta_path.read_text(encoding='utf-8'))
+            if isinstance(prev, dict) and prev.get('filename'):
+                meta['filename'], meta['mime'] = prev['filename'], prev.get('mime', '')
+        except (OSError, ValueError):
+            pass
+    atomic_write_bytes(meta_path, (json.dumps(meta, ensure_ascii=False, indent=2) + '\n').encode('utf-8'), sync_parent=False)
+    if remove_image or written_name:
+        for p in old_files:
+            if p.name != written_name:
+                p.unlink(missing_ok=True)
+    return read_identity_reference(store_root, character_id, with_data_uri=True)
+
+
 def peter_page(chat):
     persona_path = Path(chat.cfg.persona_path) if getattr(chat.cfg, 'persona_path', None) else None
     background_path = Path(chat.cfg.background) if getattr(chat.cfg, 'background', None) else None
@@ -132,6 +220,7 @@ def peter_page(chat):
                        'versions': _page_versions(background_path) if background_path else []},
         'user_persona': user,
         'learned': learned,
+        'identity_reference': read_identity_reference(chat.store.root, chat.cfg.id, with_data_uri=True),
         'error_log': str(chat.store.root / chat.cfg.id / 'peter-page-errors.jsonl'),
     }
 
@@ -200,6 +289,14 @@ def save_peter_page(chat, body):
         if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'reverify_relationship_evidence'):
             raise UserError('这个角色没有启用证据核验。')
         chat.profile.reverify_relationship_evidence()
+        return peter_page(chat)
+    if action == 'save_identity_reference':
+        save_identity_reference(
+            chat.store.root, chat.cfg.id,
+            description=body.get('description'),
+            image_data_uri=body.get('image_data_uri'),
+            remove_image=body.get('remove_image') is True,
+        )
         return peter_page(chat)
     if action == 'restore':
         section = body.get('section')

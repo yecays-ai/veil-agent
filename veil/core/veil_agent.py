@@ -15,7 +15,7 @@ from veil.chat import (
     delivery as chat_delivery, interactions as chat_interactions,
     reply_cadence as chat_cadence, tool_schemas as chat_tools,
 )
-from veil.chat.attachment_utils import MAX_PHOTO_BYTES
+from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MEDIA_ID_PATTERN, MEDIA_TYPES, project_media, voice_recording
 from veil.chat.delivery import TurnState, record_processing, saving
 from veil.chat.history_compaction import conversation_groups
 from veil.chat.interactions import memory_mode, private_interaction_notices, self_facts as self_facts
@@ -52,7 +52,7 @@ PHOTO_MIME_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 _CHANNEL_HOOKS = frozenset({
     'message_receipt_output', 'sticker_library', 'claim_steer', 'steer_pending', 'screen_pop_handler',
     'virtual_card_changed', 'wait_for_composer', 'message_recalled', 'message_removed', 'activity_enabled',
-    'glance_enabled', 'attachment_reader', 'attachment_saver', 'attachment_discarder',
+    'glance_enabled', 'voice_info', 'attachment_reader', 'attachment_saver', 'attachment_discarder',
 })
 
 
@@ -255,6 +255,10 @@ class Chat:
     def _degrade_oldest_history_photo(self, history):
         placeholder = identity_text('[{user_name} sent a photo]', self.cfg)
         for msg in history:
+            parts = msg.get('content')
+            if isinstance(parts, list) and any(isinstance(x, dict) and x.get('type') == 'media_reference' for x in parts):
+                msg['content'] = project_media([msg], audio=False, files=False, video=False)[0]['content']
+                return True
             if not messages_have_images((msg,)):
                 continue
             parts = [p for p in (placeholder if isinstance(p, dict) and p.get('type') == 'image_url' else str(p.get('text') or '').strip()
@@ -267,6 +271,8 @@ class Chat:
     @staticmethod
     def _compact_media(media):
         compact = {k: media[k] for k in ('id', 'filename', 'mime', 'name', 'kind', 'transcript') if isinstance(media.get(k), str)}
+        if media.get('kind') in ('file', 'video') and type(media.get('tokens')) is int:
+            compact['tokens'] = media['tokens']
         if media.get('album'):
             compact['album'] = [Chat._compact_media(pic) for pic in media['album']]
         if isinstance(d := media.get('duration'), (int, float)) and not isinstance(d, bool) and math.isfinite(float(d)) and 0 < float(d) <= 1200:
@@ -359,16 +365,43 @@ class Chat:
             self.mark_incoming_uncertain(uncertain, reason='interrupted_during_processing')
         return recover, committed | {mid for mid, state in states.items() if state in ('processing', 'uncertain')}
 
-    def _photo_content(self, text, media):
+    def _photo_content(self, text, media, *, historical=False):
         if not isinstance(media, dict):
             return text
         if media.get('album'):
             first = {k: v for k, v in media.items() if k != 'album'}
-            return self._photo_content(text, first) + [p for pic in media['album'] for p in self._photo_content('', pic) if p['type'] == 'image_url']
+            return self._photo_content(text, first, historical=historical) + [
+                p for pic in media['album'] for p in self._photo_content('', pic, historical=historical)
+                if isinstance(p, dict) and p.get('type') in ('image_url', 'media_reference')
+            ]
         if media.get('kind') == 'voice':
             body, secs = str(text or '').removeprefix('[voice message]').lstrip(), self._compact_media(media).get('duration')
             prefix = f'[voice message, {secs:g}s]' if secs is not None else '[voice message]'
-            return f'{prefix} {body}' if body else prefix
+            if lookup := getattr(self, 'voice_info', None):
+                body = body or lookup(media.get('id')).get('transcript') or ''
+            body = body or media.get('transcript') or ''
+            label = f'{prefix} {body}' if body else prefix
+            if media.get('mime') != 'audio/wav':
+                return label
+            try:
+                recording = voice_recording(self.store.root / self.cfg.id / 'media', media)
+            except UserError:
+                if body:
+                    return label
+                raise
+            return [{'type': 'text', 'text': label}, {**recording, 'transcribed': bool(body), 'historical': historical}]
+        if media.get('kind') in ('file', 'video'):
+            mid, mime = media.get('id'), media.get('mime')
+            suffix = MEDIA_TYPES.get(mime, (None, None))[0]
+            if not isinstance(mid, str) or not MEDIA_ID_PATTERN.fullmatch(mid) or not suffix or media.get('filename') != mid + suffix:
+                raise UserError('附件记录无效，已停止；请保留 data 文件夹。')
+            tokens = media.get('tokens')
+            if type(tokens) is not int or tokens <= 0:
+                tokens = 4096
+            label = '[视频]' if media['kind'] == 'video' else '[PDF]'
+            return [{'type': 'text', 'text': text or label},
+                    {'type': 'media_reference', 'id': mid, 'mime': mime, 'name': media.get('name') or ('video' + suffix),
+                     'tokens': tokens, 'historical': historical}]
         filename, mime = media.get('filename'), media.get('mime')
         if not (isinstance(filename, str) and Path(filename).name == filename and isinstance(mime, str) and mime in PHOTO_MIME_TYPES):
             raise UserError('图片记录无效，已停止；请保留 data 文件夹。')

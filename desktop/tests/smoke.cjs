@@ -900,7 +900,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   // Verify settings, MCP, and Peter profile cards span full workspace width cleanly (not collapsed strips)
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=more]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#more-view").hidden && (document.querySelector("#more-view .settings-section")?.getBoundingClientRect().width || 0) >= 500'), 'settings card collapsed narrow');
-  assert.equal(await chat.webContents.executeJavaScript('!!document.querySelector("#model-advanced-body") && !!document.querySelector("#model-advanced-headers") && !!document.querySelector("#model-advanced-presets") && !!document.querySelector("#model-chat-output-limit") && !!document.querySelector("#builtin-model-max-output")'), true, 'model controls missing');
+  assert.equal(await chat.webContents.executeJavaScript('!!document.querySelector("#model-advanced-body") && !!document.querySelector("#model-advanced-headers") && !!document.querySelector("#model-preset-chips") && !!document.querySelector("#endpoint-list") && !!document.querySelector("#builtin-model-max-output")'), true, 'model controls missing');
   await chat.webContents.executeJavaScript('document.querySelector("[data-setting-page=workspace-budget]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#workspace-budget-view").hidden'), 'settings budget shortcut did not open');
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=more]").click()');
@@ -999,12 +999,13 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await chat.webContents.executeJavaScript('document.querySelector(".model-advanced-panel summary").click();document.querySelector("#model-default-top-p").click();document.querySelector("#model-advanced-save").click()');
   await wait(()=>modelFixture.request_options.peter?.top_p===undefined && modelFixture.request_options.peter?.temperature===.8, 'resetting Top P should omit it without changing temperature');
   const advancedRows=await chat.webContents.executeJavaScript(`(() => {
+    document.querySelector('.model-advanced-panel details summary')?.click();
     const rect = id => document.getElementById(id).getBoundingClientRect();
     const body = rect('model-advanced-body'), headers = rect('model-advanced-headers');
-    const preset = document.querySelector('.model-preset-input').getBoundingClientRect(), name = rect('model-advanced-preset-name');
-    return {body:[body.width,body.top],headers:[headers.width,headers.top],preset:[preset.left,preset.width],name:[name.left,name.width],width:innerWidth};
+    const chips = rect('model-preset-chips'), name = rect('model-advanced-preset-name');
+    return {body:[body.width,body.top],headers:[headers.width,headers.top],chips:chips.width,name:name.width,width:innerWidth};
   })()`);
-  assert.ok(advancedRows.body[0]>100 && Math.abs(advancedRows.body[0]-advancedRows.headers[0])<2 && Math.abs(advancedRows.body[1]-advancedRows.headers[1])<2 && Math.abs(advancedRows.preset[0]-advancedRows.name[0])<2 && Math.abs(advancedRows.preset[1]-advancedRows.name[1])<2, 'advanced rows: '+JSON.stringify(advancedRows));
+  assert.ok(advancedRows.body[0]>100 && Math.abs(advancedRows.body[0]-advancedRows.headers[0])<2 && Math.abs(advancedRows.body[1]-advancedRows.headers[1])<2 && advancedRows.chips>0 && advancedRows.name>100, 'advanced rows: '+JSON.stringify(advancedRows));
   await chat.webContents.executeJavaScript('window.veilWorkspace.go("context")');
   for (const enabled of [true,false]) {
     await wait(()=>chat.webContents.executeJavaScript('!document.querySelector("#voice-style-block").hidden && !document.querySelector("#voice-style-toggle").disabled'), 'voice sample switch unavailable');

@@ -9,7 +9,7 @@ from decimal import Decimal
 from starlette.responses import Response
 
 from veil.brain.memory_native import MERGED_MEMORY_LIMIT_BYTES, TITLE_LIMIT, WHY_LIMIT
-from veil.chat.attachment_utils import MEDIA_ID_PATTERN
+from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, MEDIA_ID_PATTERN
 from veil.core.agent_types import identity_text, user_name, UserError, format_cny
 from veil.server import settings_notices
 from veil.core.model_settings import SettingsError
@@ -18,6 +18,8 @@ from veil.system import diagnostics
 logger = logging.getLogger(__name__)
 
 MAX_BODY = 200_000
+# The profile page carries the optional identity reference image as one base64 data URI.
+PETER_PAGE_BODY_LIMIT = MAX_ATTACHMENT_BYTES * 2
 # JSON can escape each control byte as six ASCII bytes. Content limits still apply after parsing.
 MEMORY_EDIT_BODY_LIMIT = 6 * MERGED_MEMORY_LIMIT_BYTES + 12 * (TITLE_LIMIT + WHY_LIMIT) + 1024
 MEMORY_CHANGE_PATHS = ('/api/memory/edit', '/api/memory/delete', '/api/memory/versions',
@@ -491,14 +493,14 @@ class ApiRoutes:
         media_id = body.get('media_id')
         if not isinstance(media_id, str) or not MEDIA_ID_PATTERN.fullmatch(media_id):
             return http_response(400, {'error': 'invalid voice'})
-        else:
-            transcript, error = self.hub.retry_voice_transcription(media_id)
-            media = self.hub.media.info(media_id)
-            if not media:
-                return http_response(404, {'error': 'invalid voice'})
-            else:
-                return http_response(200, {'ok': True, 'media': media, 'transcript': transcript,
-                                 'transcription_error': error})
+        if (self.hub.media.info(media_id) or {}).get('kind') != 'voice':
+            return http_response(404, {'error': 'invalid voice'})
+        transcript, error = self.hub.retry_voice_transcription(media_id)
+        if not (media := self.hub.media.info(media_id)):
+            return http_response(404, {'error': 'invalid voice'})
+        status_media = {**media, 'transcription_error': error} if error and not media.get('transcription_error') else media
+        self.hub.push('voice_status', '', media=status_media)
+        return http_response(200, {'ok': True, 'media': status_media, 'transcript': transcript, 'transcription_error': error})
 
     def _post_approve(self, body):
         answer = body.get('answer')

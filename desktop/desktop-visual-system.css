@@ -310,7 +310,7 @@ body .sticker-empty button{min-height:34px;padding:0 14px;border:0;border-radius
 body #sticker-status{margin:0;color:var(--veil-soft);font-size:12px}
 body #sticker-status[hidden]{display:none}
 body .sticker-tools{max-height:min(40vh,320px);overflow-y:auto;overflow-x:hidden}
-body .voice-record-status{position:absolute;z-index:8;right:0;bottom:calc(100% + 6px);left:auto;max-width:100%;padding:5px 9px;border-color:var(--veil-rule);border-radius:8px;background:var(--veil-paper);box-shadow:0 4px 16px #0002}
+body .voice-record-status{position:static;flex:1 1 auto;min-width:0;max-width:100%;padding:0 12px 0 4px;border:0;border-radius:0;background:transparent;box-shadow:none}
 body .voice-record-status[hidden]{display:none!important}
 @media(max-width:700px){body .composer-tray{grid-template-columns:repeat(4,minmax(0,1fr))}body .composer-tray>button{min-height:62px}body .composer .chat-input-shell{flex-basis:120px}}
 @media(max-width:420px){body .composer{gap:6px}body .composer #composer-more,body .composer #send{flex:0 0 36px;width:36px;height:36px;min-width:36px}body .composer .chat-input-shell{flex:1 1 0;min-width:0}}

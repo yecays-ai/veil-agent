@@ -49,7 +49,7 @@ test('the voice player reports playback and never renders unknown duration as ze
     async play() { this.paused = false; }, pause() { this.paused = true; },
   }) };
   const local = {
-    characterName: () => 'Ghost', document, window: { veilIcon: name => name,
+    characterName: () => 'Ghost', document, veilElement:(tag,_class,text)=>Object.assign(document.createElement(tag),{textContent:text}), window: { veilIcon: name => name,
       veilInteractions: { reportVoiceState: (...args) => listening.push(args) } },
     formatVoiceTime: sandbox.formatVoiceTime,
   };

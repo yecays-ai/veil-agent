@@ -12,6 +12,7 @@ _MODEL_APPLY = {
     'autonomy': 'next_task',
     'glance': 'next_task',
     'delegate': 'next_task',
+    'image_gen': 'next_request',
 }
 
 

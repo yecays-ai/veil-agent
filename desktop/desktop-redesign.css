@@ -120,7 +120,7 @@ body.detached-window[data-current-page="chat"] #voice-hold{position:absolute;rig
 body.detached-window[data-current-page="chat"] #request-reply{display:none;position:absolute;z-index:12;left:136px;bottom:52px;border:1px solid var(--veil-rule);background:var(--veil-paper);box-shadow:0 12px 30px rgba(82,71,60,.15)}
 body.detached-window[data-current-page="chat"] .composer.tools-open #request-reply{display:grid}
 body.detached-window[data-current-page="chat"] #send{grid-column:3;}
-body.detached-window[data-current-page="chat"] .voice-record-status{position:absolute;bottom:calc(100% + 8px);left:8px;right:auto;max-width:calc(100% - 16px)}
+body.detached-window[data-current-page="chat"] .voice-record-status{position:static;max-width:100%}
 
 :root[data-theme="dark"]{--veil-chat-canvas:#302e29;--veil-clay:#a58c80;--veil-sage:#a8b7a0;--veil-assistant-bubble:61 59 53;--veil-user-bubble:73 64 57;--veil-shell-rgb:36 35 31;}
 :root[data-theme="dark"] .rail-approval{background:#514333;border-color:#6a5540}
