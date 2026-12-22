@@ -617,10 +617,6 @@ class ApiRoutes:
         if chat is None:
             return http_response(503, {'error': '服务还没准备好。'})
         action = self.request.url.path.rsplit('/', 1)[-1]
-        if action == 'links':
-            # Older desktop pages load this alongside overview; an error hides both.
-            return http_response(200, {'items': []})
-
         role, root = chat.cfg.id, self.hub.data_root
         params = {key: values[0] for key, values in query.items()}
         hours = params.get('hours', '')
@@ -740,7 +736,3 @@ class ApiRoutes:
     def _post_memory_review(self, body):
         from veil.server.settings_notices import memory_review_action
         return http_response(*memory_review_action(self.hub, body))
-
-    def _post_maintenance(self, url, body):
-        from veil.server.settings_notices import post_maintenance_action
-        return http_response(*post_maintenance_action(self.hub, url.path, body))

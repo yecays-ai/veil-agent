@@ -163,16 +163,16 @@
     const dayDrillBox = el('div', 'veil-subpanel');
     dayDrillBox.hidden = true;
 
-    let date = '', sequence = 0;
-    const clear = () => { sequence += 1; date = ''; dayDrillBox.hidden = true; };
+    let date = '';
+    const clear = () => { date = ''; dayDrillBox.hidden = true; dayDrillBox.replaceChildren(); };
     async function load(dateStr) {
-      const seq = ++sequence;
       date = dateStr;
       onSelection();
       dayDrillBox.hidden = false;
-      dayDrillBox.replaceChildren(el('p', 'muted', `正在加载 ${dateStr} 的实际记忆变更…`));
+      const loading = el('p', 'muted', `正在加载 ${dateStr} 的实际记忆变更…`);
+      dayDrillBox.replaceChildren(loading);
       const res = await reqJson(req, `/api/brain/day-changes?date=${encodeURIComponent(dateStr)}`);
-      if (seq !== sequence) return;
+      if (dayDrillBox.children[0] !== loading) return;
       if (!res.ok || !res.data) {
         dayDrillBox.replaceChildren(el('p', 'muted', '无法加载当日变更明细。'));
         return;
@@ -432,10 +432,10 @@
     previewReportBtn.hidden = true;
     const exportBtn = btn('导出报告', 'sm');
     const reportStatus = el('span', 'muted');
-    let lastReportMarkdown = '', period, sequence = 0;
+    let lastReportMarkdown = '', period, reportRequest;
     function setPeriod(summary) {
       period = summary;
-      sequence += 1;
+      reportRequest = null;
       lastReportMarkdown = '';
       previewReportBtn.hidden = true;
       reportStatus.textContent = '';
@@ -445,7 +445,6 @@
     const fetchAndCopyReport = async (fmt, download = false) => {
       const s = period;
       if (!s?.from_date || !s?.to_date) return;
-      const seq = ++sequence;
       const qs = new URLSearchParams({
         from_date: s.from_date || '',
         to_date: s.to_date || '',
@@ -454,8 +453,9 @@
         format: fmt,
       });
       reportStatus.textContent = '生成中…';
-      const res = await reqJson(req, `/api/brain/growth-report?${qs.toString()}`);
-      if (seq !== sequence) return;
+      const result = reportRequest = reqJson(req, `/api/brain/growth-report?${qs}`);
+      const res = await result;
+      if (reportRequest !== result) return;
       if (!res.ok || !res.data?.markdown) {
         reportStatus.textContent = '生成失败';
         return;
@@ -467,7 +467,7 @@
         reportStatus.textContent = '已导出报告';
       } else {
         const copied = await copyText(res.data.markdown);
-        if (seq !== sequence) return;
+        if (reportRequest !== result) return;
         reportStatus.textContent = copied
           ? (fmt === 'summary' ? '已复制摘要报告 ✓' : '已复制完整报告 ✓')
           : '已生成（点击预览报告查看）';
@@ -531,9 +531,9 @@
       chart.draw(currentGrowth, currentView, dayDetails.date);
     }
 
-    let growthSeq = 0;
+    let growthRequest;
     const clearGrowth = () => {
-      growthSeq += 1;
+      growthRequest = null;
       currentGrowth = null;
       dayDetails.clear();
       report.setPeriod(null);
@@ -541,13 +541,13 @@
     };
     const reloadGrowth = async (rangeKey, fDate = '', tDate = '') => {
       clearGrowth();
-      const seq = growthSeq;
       customWrap.hidden = rangeKey !== 'custom';
       const qs = new URLSearchParams({ range: rangeKey });
       if (fDate) qs.set('from_date', fDate);
       if (tDate) qs.set('to_date', tDate);
-      const res = await reqJson(req, `/api/brain/growth?${qs.toString()}`);
-      if (seq !== growthSeq) return;
+      const result = growthRequest = reqJson(req, `/api/brain/growth?${qs}`);
+      const res = await result;
+      if (growthRequest !== result) return;
       currentGrowth = res.ok ? res.data : null;
       report.setPeriod(currentGrowth?.summary);
       drawGrowthChart();
@@ -752,38 +752,32 @@
   }
 
   function createBrainHomeController() {
-    let homeSeq = 0;
-    let homeVisit = 0;
-    let activeHost = null;
+    let activeVisit;
 
     async function mount(host, req) {
-      const seq = ++homeSeq;
-      if (activeHost !== host) homeVisit += 1;
-      const visit = homeVisit;
-      activeHost = host;
-      host.replaceChildren(el('p', '', '正在汇总 VEIL Brain 记忆监控数据…'));
-      const [{ ok, data }, { ok: gOk, data: gData }] = await Promise.all([
-        reqJson(req, '/api/brain/overview'),
-        reqJson(req, '/api/brain/growth?range=7d'),
-      ]);
-      if (seq !== homeSeq || activeHost !== host) return;
+      if (activeVisit?.host !== host) activeVisit = {host};
+      const visit = activeVisit, loading = el('p', '', '正在汇总 VEIL Brain 记忆监控数据…');
+      host.replaceChildren(loading);
+      const { ok, data } = await reqJson(req, '/api/brain/overview');
+      if (activeVisit !== visit || host.children[0] !== loading) return;
       if (!ok || !data || !data.counts) {
         host.replaceChildren(renderEmptyState('暂时无法读取记忆监控数据', '请确认当前角色目录与后端服务正常。'));
         return;
       }
 
+      const growth = data.growth;
       const c = data.counts;
       const hSum = data.health_summary;
       healthWarnFlag = Boolean(hSum && (hSum.warn_count || hSum.error_count));
 
-      const lastGrowthUpdate = gData?.summary?.last_updated_at;
+      const lastGrowthUpdate = growth?.summary?.last_updated_at;
       // 1. Top KPI row
       const kpiGrid = el('div', 'kpi-grid');
       const kpiDefs = [
         { label: '活跃记忆', val: c.active ?? 0, sub: `置顶 ${c.pinned ?? 0} · 归档 ${c.archived ?? 0}`, page: 'memory' },
         { label: '共同经历', val: c.events_total ?? 0, sub: `待重整 ${c.events_pending_story ?? 0} · 待复核 ${c.events_pending_review ?? 0}`, page: 'memory' },
         { label: '本周新增', val: `+${c.week_added ?? 0}`, sub: `待补向量 ${c.pending_vector ?? 0} · 墓碑 ${c.tombstones ?? 0}` },
-        { label: '本周修订', val: `${c.week_updated ?? 0}`, sub: !gOk ? '无法读取更新记录' : lastGrowthUpdate ? `最后更新 ${formatTime(lastGrowthUpdate)}` : '暂无更新记录' },
+        { label: '本周修订', val: `${c.week_updated ?? 0}`, sub: !growth ? '无法读取更新记录' : lastGrowthUpdate ? `最后更新 ${formatTime(lastGrowthUpdate)}` : '暂无更新记录' },
       ];
       for (const k of kpiDefs) {
         const card = el('article', 'veil-card kpi-card');
@@ -795,9 +789,9 @@
       }
 
       const layerCard = memoryLayers(data, req, () => {
-        if (visit === homeVisit && activeHost === host) return mount(host, req);
+        if (activeVisit === visit) return mount(host, req);
       });
-      const chartCard = growthPanel(req, gOk ? gData : null);
+      const chartCard = growthPanel(req, growth);
       const [healthCard, actCard] = healthAndActivity(data);
       const bentoSplit = el('div', 'brain-home-bento');
       const bentoSide = el('div', 'brain-home-bento-side');
@@ -809,13 +803,7 @@
       host.replaceChildren(wrap);
     }
 
-    function leave() {
-      homeSeq += 1;
-      homeVisit += 1;
-      activeHost = null;
-    }
-
-    return { mount, leave };
+    return {mount, leave: () => { activeVisit = null; }};
   }
 
   const brainHome = createBrainHomeController();
@@ -825,7 +813,6 @@
   // =========================================================================
   const {
     renderEventsWorkspace,
-    leaveEventsWorkspace,
     renderCognitionWorkspace,
     buildConsolidationPanel,
     memoryLibrary,
@@ -847,7 +834,6 @@
     leavePage(page) {
       if (page === 'brain-home') brainHome.leave();
       if (page === 'memory') memoryLibrary.leave();
-      if (page === 'workspace-events') leaveEventsWorkspace();
     },
     openMemory(memId) {
       memoryLibrary.openMemoryById(memId, window.workspaceRequest);

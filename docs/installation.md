@@ -53,7 +53,7 @@ EMBED_API_KEY=你的硅基流动密钥      # 记忆向量召回用
 ## 5. 更新
 
 - **日常更新**：退出 Peter，双击 `update.bat`。它会先做更新前备份，再拉新代码、补装 Python 依赖与文件工具、桌面代码有变化时重新打包 `VEIL.exe`，然后启动 Peter。
-- **正式目录更新**：退出 Peter，双击 `update-main.cmd`。它会检查 GitHub 连接、暂存本地改动并把未推送的本地 `main` 保留成恢复分支、同步 `origin/main`、检查 Nowhere 运行时并执行 `npm run package` 重新打包 `VEIL.exe`；失败时保留现场不乱改 `main`。注意：`update-main.cmd` **不**运行 `pip install` 也不自动启动 Peter；若 Python 依赖有变动，请先运行 `setup.bat` 或改用 `update.bat`。
+- **正式目录更新**：退出 Peter，双击 `update-main.cmd`。它会在更新前备份数据、暂存本地改动、在需要时保留本地 `main` 为恢复分支，然后同步 `origin/main`、检查 Nowhere 运行时；只有桌面版本变了或现有桌面包不完整时才重新打包 `VEIL.exe`。注意：`update-main.cmd` **不**运行 `pip install` 也不自动启动 Peter；若 Python 依赖有变动，请先运行 `setup.bat` 或改用 `update.bat`。
 - 只运行 `git pull` 不会更新桌面程序。
 
 更新脚本不会 stash 或丢弃你的数据；`data/`、`persona/`、`.env` 不受影响。项目换目录后需要重建 `.venv`，并保留 `data`、`.env`、`persona`。

@@ -1,7 +1,7 @@
 """Manual, offline cold backup and guarded restore for VEIL Agent local state."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -18,6 +18,7 @@ import uuid
 
 from veil.core.runtime_env import lock_file
 from veil.system import ledger_recovery
+from veil.paths import atomic_write_bytes
 
 
 FORMAT_VERSION = 1
@@ -32,10 +33,6 @@ DESKTOP_FILES = ("desktop.json",) + tuple(
 )
 BACKUP_DIR_KEY = "VEIL_BACKUP_DIR"
 _AUTO = object()
-LEGACY_RUNTIME_FILES = {
-    "ombre.lock", "ombre.process.json", "ombre.stop", "ombre-http-ready.json",
-    "process.log",
-}
 MANIFEST_NAME = "manifest.json"
 MANIFEST_HASH_NAME = "manifest.sha256"
 README_NAME = "README.txt"
@@ -68,8 +65,6 @@ def _write_recovery_marker(target, backup, safety=None, original_safety=None):
     restores move data/ aside, while the marker must survive every switch
     boundary and be visible to the normal Store startup path.
     """
-    marker = _recovery_marker(target)
-    temporary = marker.with_name(marker.name + f".{uuid.uuid4().hex}.tmp")
     payload = {
         "status": "restore-incomplete",
         "backup": str(backup),
@@ -78,11 +73,8 @@ def _write_recovery_marker(target, backup, safety=None, original_safety=None):
         # later copies may only hold half-restored files.
         "original_safety_copy": str(original_safety or safety) if (original_safety or safety) else None,
     }
-    with temporary.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temporary, marker)
+    atomic_write_bytes(_recovery_marker(target),
+                       (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), sync_parent=False)
 
 
 def _clear_recovery_marker(target):
@@ -138,11 +130,8 @@ def _inside(path, parent):
 
 
 def sha256_file(path):
-    digest = hashlib.sha256()
     with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def _entry_is_excluded(relative):
@@ -150,16 +139,19 @@ def _entry_is_excluded(relative):
     name = parts[-1]
     if relative in ("data/session.lock", "data/web_service.json"):
         return True
+    if parts[0].casefold() == "data" and len(parts) >= 3:
+        if parts[2].casefold() == "xiaohongshu" or (len(parts) == 3 and name.casefold() == "experience-feedback.jsonl"):
+            return True  # Retired sidecar and feedback are not current role state.
     # Leftover write-temp files of the data layer sit directly in data/ or data/<role>/.
     # Anything deeper (workspace, media...) is the user's own file and is kept.
     if parts[0] == "data" and len(parts) <= 3 and name.endswith(".tmp"):
         return True
-    if "_agent" not in parts:
+    if parts[0] != "data" or parts[2:4] != ("memory", "_agent") or len(parts) < 5:
         return False
-    after = parts[parts.index("_agent") + 1:]
-    if len(after) == 1 and (name in LEGACY_RUNTIME_FILES or name.endswith(".tmp")):
-        return True
-    return "tmp" in after
+    # Never repackage old process receipts; other _agent files are current data.
+    return parts[4] == "tmp" or len(parts) == 5 and (name.endswith(".tmp") or name in (
+        "ombre.lock", "ombre.process.json", "ombre.stop", "ombre-http-ready.json", "process.log",
+    ))
 
 
 def _payload_entries(root):
@@ -241,29 +233,18 @@ class _FileLock:
         self.handle = None
 
 
-def _acquire_cold_locks(root, *, create_session=False):
-    locks = []
-    try:
-        data = root / "data"
-        if data.is_symlink():
-            raise BackupError("data 目录是符号链接，已停止。")
-        locks.append(_FileLock(data / "session.lock", create=create_session and data.exists()))
-        return locks
-    except Exception:
-        for lock in reversed(locks):
-            lock.close()
-        raise
+def _acquire_cold_lock(root, *, create_session=False):
+    data = root / "data"
+    if data.is_symlink():
+        raise BackupError("data 目录是符号链接，已停止。")
+    return _FileLock(data / "session.lock", create=create_session and data.exists())
 
 
 @contextmanager
 def cold_lock(root, *, create_session=False):
-    locks = []
-    try:
-        locks.extend(_acquire_cold_locks(root, create_session=create_session))
-        yield locks
-    finally:
-        for lock in reversed(locks):
-            lock.close()
+    with ExitStack() as lock:
+        lock.callback(_acquire_cold_lock(root, create_session=create_session).close)
+        yield lock
 
 
 def _validate_character_files(staged_payload):
@@ -285,21 +266,6 @@ def _validate_character_files(staged_payload):
                 raise ValueError("persona file is missing")
         except (OSError, KeyError, TypeError, ValueError, tomllib.TOMLDecodeError) as exc:
             raise BackupError(f"角色配置无法被当前程序读取：{config_path.name}") from exc
-
-
-def _payload_size(root, files, desktop_dir, desktop_names):
-    total = 0
-    for relative in files:
-        try:
-            total += (root / Path(*PurePosixPath(relative).parts)).stat().st_size
-        except OSError:
-            pass
-    for name in desktop_names:
-        try:
-            total += (Path(desktop_dir) / name).stat().st_size
-        except OSError:
-            pass
-    return total
 
 
 def _check_free_space(destination, needed):
@@ -338,41 +304,33 @@ def create_backup(root, destination, desktop_dir=_AUTO):
             destination.mkdir(parents=True, exist_ok=True)
             files, directories = _payload_entries(root)
             desktop_names = _desktop_files(desktop_dir)
-            _check_free_space(destination, _payload_size(root, files, desktop_dir, desktop_names))
-            stage.mkdir()
+            sources = {relative: root / Path(*PurePosixPath(relative).parts) for relative in files}
+            components = list(PAYLOAD_ROOTS)
+            if desktop_names:
+                components.append(DESKTOP_COMPONENT)
+                directories.append(DESKTOP_COMPONENT)
+                sources.update({f"{DESKTOP_COMPONENT}/{name}": Path(desktop_dir) / name for name in desktop_names})
+            _check_free_space(destination, sum(source.stat().st_size for source in sources.values()))
             payload = stage / "payload"
-            payload.mkdir()
+            payload.mkdir(parents=True)
             for relative in directories:
                 (payload / Path(*PurePosixPath(relative).parts)).mkdir(parents=True, exist_ok=True)
             manifest_files = []
-            for relative in files:
-                source = root / Path(*PurePosixPath(relative).parts)
+            for relative, source in sources.items():
                 target = payload / Path(*PurePosixPath(relative).parts)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target)
+                if relative == f"{DESKTOP_COMPONENT}/desktop.json":
+                    try:
+                        json.loads(target.read_text(encoding="utf-8-sig"))
+                    except (OSError, ValueError, UnicodeError) as exc:
+                        raise BackupError(
+                            "桌面端设置文件正在写入或已损坏；请先完全关闭 VEIL 桌面版后重试。"
+                        ) from exc
                 manifest_files.append({
                     "path": f"payload/{relative}", "size": target.stat().st_size,
                     "sha256": sha256_file(target),
                 })
-            components = list(PAYLOAD_ROOTS)
-            if desktop_names:
-                components.append(DESKTOP_COMPONENT)
-                directories = directories + [DESKTOP_COMPONENT]
-                (payload / DESKTOP_COMPONENT).mkdir()
-                for name in desktop_names:
-                    target = payload / DESKTOP_COMPONENT / name
-                    shutil.copy2(Path(desktop_dir) / name, target)
-                    if name == "desktop.json":
-                        try:
-                            json.loads(target.read_text(encoding="utf-8-sig"))
-                        except (OSError, ValueError, UnicodeError) as exc:
-                            raise BackupError(
-                                "桌面端设置文件正在写入或已损坏；请先完全关闭 VEIL 桌面版后重试。"
-                            ) from exc
-                    manifest_files.append({
-                        "path": f"payload/{DESKTOP_COMPONENT}/{name}", "size": target.stat().st_size,
-                        "sha256": sha256_file(target),
-                    })
             manifest = {
                 "application": "veil-agent",
                 "backup_format_version": FORMAT_VERSION,
@@ -384,6 +342,7 @@ def create_backup(root, destination, desktop_dir=_AUTO):
                 "files": manifest_files,
                 "excluded_runtime_items": [
                     "data/session.lock", "data/web_service.json", "data/*.tmp", "data/<role>/*.tmp",
+                    "data/<role>/experience-feedback.jsonl", "data/<role>/xiaohongshu/",
                     "data/<role>/memory/_agent/process.log",
                     "data/<role>/memory/_agent/tmp/", "*.tmp",
                 ],
@@ -420,6 +379,9 @@ def _safe_manifest_path(value):
 
 
 def verify_backup(backup):
+    from veil.brain.storage.brain_events import EVENT_LEDGER_FILES, EVENT_STATE_FILE
+
+    legacy_events = {"events.jsonl", "event-stages.jsonl", EVENT_STATE_FILE, *EVENT_LEDGER_FILES}
     backup = Path(backup).expanduser()
     if backup.is_symlink():
         raise BackupError("备份目录不能是符号链接。")
@@ -468,6 +430,8 @@ def verify_backup(backup):
         if not isinstance(entry, dict):
             raise BackupError("备份文件清单格式损坏。")
         path = _safe_manifest_path(entry.get("path"))
+        if len(path.parts) == 4 and path.parts[1].casefold() == "data" and path.name.casefold() in legacy_events:
+            raise BackupError("不支持仍含旧事件账本的数据布局；请使用事件已迁入 Brain 的备份。")
         if path.as_posix() in expected_files:
             raise BackupError("备份清单含重复文件。")
         if path.as_posix().casefold() in casefold_paths:
@@ -587,15 +551,7 @@ def _reconcile_ledger(target, sources, notice):
         except ValueError as exc:
             raise BackupError(f"费用账本对账后无法通过校验（{exc}），正在回滚整个目标数据集。") from exc
         if result.merged != restored_raw:
-            temporary = restored.with_name(restored.name + f".{uuid.uuid4().hex}.tmp")
-            try:
-                with temporary.open("wb") as handle:
-                    handle.write(result.merged)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(temporary, restored)
-            finally:
-                temporary.unlink(missing_ok=True)
+            atomic_write_bytes(restored, result.merged)
         notice(
             f"费用账本已与恢复前的账本对账：补回备份之后的 {result.new_requests} 个请求、"
             f"{result.completed} 个后续结算/发出记录（每个请求的完整过程都保留）。"
@@ -655,24 +611,16 @@ def _verify_restored_files(root, files, failure):
             raise BackupError(failure)
 
 
-def _restore_ledgers(stage, sources, filename, replacing):
-    installed = {file.relative_to(stage) for file in (stage / "data").glob(f"*/{filename}")}
-    carried = {file.relative_to(source) for source in sources
-               for file in (Path(source) / "data").glob(f"*/{filename}")} if replacing else set()
-    return installed, sorted(installed | carried)
-
-
 def _apply_brain_tombstones(stage, sources, manifest, *, replacing):
     """Apply SQLite privacy deletions before installing a historical role snapshot."""
-    from contextlib import closing
+    from veil.brain.storage.brain_read import BrainRead
+    from veil.brain.storage.brain_writer import apply_restore_tombstones
 
-    from veil.brain.storage.brain_events import EVENT_LEDGER_FILES, EVENT_STATE_FILE
-    from veil.brain.storage.brain_read import connect_readonly
-    from veil.brain.storage.brain_writer import apply_restore_tombstones, connect_write
-
-    existing, roles = _restore_ledgers(stage, sources, 'brain.db', replacing)
+    existing = {file.relative_to(stage) for file in (stage / "data").glob("*/brain.db")}
+    carried = {file.relative_to(source) for source in sources
+               for file in (Path(source) / "data").glob("*/brain.db")} if replacing else set()
     changed = False
-    for relative in roles:
+    for relative in sorted(existing | carried):
         staged = stage / relative
         markers = {}
         try:
@@ -685,24 +633,15 @@ def _apply_brain_tombstones(stage, sources, manifest, *, replacing):
                     raise BackupError("恢复的记忆删除依据含链接。")
                 if not current.is_file():
                     continue
-                with closing(connect_readonly(current, row_factory=None)) as db:
-                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='tombstones' AND type='table'").fetchone():
-                        for row in db.execute("SELECT memory_id,deleted_at,reason_hash FROM tombstones"):
-                            markers.setdefault(row[0], row)
+                with BrainRead(current) as brain:
+                    for row in brain.restore_tombstones():
+                        markers.setdefault(row[0], row)
             if not markers:
                 continue
             if relative not in existing:
                 raise BackupError(f"此备份缺少 {relative.parent.name} 的记忆库，替换会丢失永久删除记录。"
                                   "未改动原数据，请先恢复到单独目录。")
-            # Startup can import old event files and their story text again after this SQLite
-            # cleanup. Their relationship to a deleted memory is not always recorded.
-            if any((staged.parent / name).is_file()
-                   for name in ('events.jsonl', 'event-stages.jsonl', EVENT_STATE_FILE, *EVENT_LEDGER_FILES)):
-                raise BackupError("此备份混有旧事件账本和永久删除记录，恢复可能让已删内容重现。"
-                                  "未改动原数据，请改用事件已迁入 Brain 的备份。")
-            with closing(connect_write(staged)) as db:
-                db.execute("PRAGMA journal_mode=DELETE")
-                apply_restore_tombstones(db, markers.values())
+            apply_restore_tombstones(staged, markers.values())
         except sqlite3.Error as exc:
             raise BackupError("记忆永久删除标记无法核验或应用，恢复未安装。") from exc
         payload = f"payload/{relative.as_posix()}"
@@ -712,109 +651,6 @@ def _apply_brain_tombstones(stage, sources, manifest, *, replacing):
             elif entry["path"] in (payload + "-wal", payload + "-shm"):
                 manifest["files"].remove(entry)
         changed = True
-    return changed
-
-
-def _read_jsonl_lines(text):
-    """Physical lines of a JSONL document.
-
-    A JSON string may legally contain U+2028; str.splitlines() would split it and corrupt both the
-    merge and the reread of the file (P6-S2 review). Only '\n' separates records.
-    """
-    return [line.rstrip('\r') for line in (text or '').split('\n')]
-
-
-def _parse_jsonl_lines(text):
-    rows = []
-    for line in _read_jsonl_lines(text):
-        if not line.strip():
-            continue
-        try:
-            item = json.loads(line)
-        except Exception:
-            item = None
-        rows.append((line, item if isinstance(item, dict) else None))
-    return rows
-
-
-LEGACY_FEEDBACK_FILE = 'experience-feedback.jsonl'
-
-
-def legacy_feedback_purge_tombstones(text, *, role=None):
-    """Extract {removed_event_id: raw_line} from legacy `feedback_purged` tombstone rows."""
-    tombstones = {}
-    for line, item in _parse_jsonl_lines(text):
-        if (isinstance(item, dict) and item.get('event_type') == 'feedback_purged'
-                and isinstance(item.get('removed_event_id'), str) and item['removed_event_id']
-                and (role is None or not item.get('role') or item.get('role') == role)):
-            tombstones.setdefault(item['removed_event_id'], line)
-    return tombstones
-
-
-def filter_purged_feedback_text(text, tombstones):
-    """Drop legacy feedback rows whose event_id was permanently purged, keeping tombstones."""
-    if not tombstones:
-        return text
-    ids = set(tombstones)
-    kept, seen, seen_tombstone_ids = [], set(), set()
-    for line, item in _parse_jsonl_lines(text):
-        if isinstance(item, dict):
-            if item.get('event_type') == 'feedback_purged':
-                removed_id = item.get('removed_event_id')
-                if isinstance(removed_id, str) and removed_id:
-                    if removed_id in seen_tombstone_ids:
-                        continue
-                    seen_tombstone_ids.add(removed_id)
-            elif item.get('event_id') in ids or item.get('removed_event_id') in ids:
-                continue
-        if line not in seen:
-            kept.append(line)
-            seen.add(line)
-    for removed_id, line in tombstones.items():
-        if removed_id not in seen_tombstone_ids and line and line not in seen:
-            kept.append(line)
-            seen.add(line)
-            seen_tombstone_ids.add(removed_id)
-    return '\n'.join(kept) + ('\n' if kept else '')
-
-
-def _filter_staged_feedback_tombstones(stage, sources, manifest, *, replacing):
-    """Preserve legacy feedback purge tombstones during cold restore without reviving P7 runtime."""
-    existing, ledgers = _restore_ledgers(stage, sources, LEGACY_FEEDBACK_FILE, replacing)
-    entries = {entry["path"]: entry for entry in manifest["files"]}
-    changed = False
-    for relative in ledgers:
-        staged_fb = stage / relative
-        role = relative.parent.name
-        tombstones = {}
-        for origin in [*sources, stage]:
-            old_data = Path(origin) / "data"
-            old_role = old_data / role
-            candidate = old_role / LEGACY_FEEDBACK_FILE
-            if any(path.is_symlink() for path in (Path(origin), old_data, old_role, candidate)):
-                raise BackupError("恢复的反馈删除依据含链接。")
-            if candidate.is_file():
-                try:
-                    raw = candidate.read_text(encoding="utf-8")
-                except (OSError, UnicodeDecodeError) as exc:
-                    raise BackupError("反馈删除依据无法核验，恢复未安装。") from exc
-                tombstones.update(legacy_feedback_purge_tombstones(raw, role=role))
-        if not tombstones:
-            continue
-        if relative not in existing:
-            raise BackupError(f"此备份缺少 {role} 的旧反馈账本，替换会丢失永久删除记录。未改动原数据。")
-        try:
-            original_text = staged_fb.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            raise BackupError("恢复的旧反馈文件无法核验，恢复未安装。") from exc
-        filtered_text = filter_purged_feedback_text(original_text, tombstones)
-        if filtered_text != original_text:
-            staged_fb.write_text(filtered_text, encoding="utf-8")
-            entry = entries.get(f"payload/{relative.as_posix()}")
-            if entry is not None:
-                entry["sha256"] = sha256_file(staged_fb)
-                entry["size"] = staged_fb.stat().st_size
-            changed = True
     return changed
 
 
@@ -829,8 +665,10 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
                      if entry["path"].startswith(desktop_prefix + "/")]
     manifest = dict(full_manifest)
     manifest["files"] = [entry for entry in full_manifest["files"]
-                         if not entry["path"].startswith(desktop_prefix + "/")]
-    manifest["directories"] = [path for path in full_manifest["directories"] if path != desktop_prefix]
+                         if not entry["path"].startswith(desktop_prefix + "/")
+                         and not _entry_is_excluded(entry["path"].removeprefix("payload/"))]
+    manifest["directories"] = [path for path in full_manifest["directories"] if path != desktop_prefix
+                               and not _entry_is_excluded(path.removeprefix("payload/"))]
     backup = Path(backup).expanduser().resolve()
     target = Path(target).expanduser()
     if target.is_symlink():
@@ -853,23 +691,23 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
             + "本次会重新完成恢复。"
         )
 
-    def _keep_or_clear_marker():
-        # A failed re-run must not make a half-restored folder look finished.
-        if previous_marker:
-            temporary = _recovery_marker(target).with_name(RECOVERY_MARKER_NAME + f".{uuid.uuid4().hex}.tmp")
-            temporary.write_text(json.dumps(previous_marker, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            os.replace(temporary, _recovery_marker(target))
-        else:
-            _clear_recovery_marker(target)
+    def remove_empty(directory):
+        with suppress(OSError):
+            directory.rmdir()
+
+    def restore_original(saved, original):
+        if original.exists() or original.is_symlink():
+            raise FileExistsError(original)
+        os.replace(saved, original)
 
     stage = Path(tempfile.mkdtemp(prefix=".veil-restore-stage-", dir=target.parent))
     target_created = not target.exists()
-    created_dirs = []
-    written = []
+    undo = ExitStack()
     safety = None
     marker_written = False
+    lock_released = False
     try:
-        with cold_lock(target, create_session=True) as locks:
+        with cold_lock(target, create_session=True) as lock:
             source_payload = backup / "payload"
             for relative in manifest["directories"]:
                 _safe_manifest_path(relative)
@@ -886,131 +724,86 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
                 tombstone_sources.append(original_safety)
             if _apply_brain_tombstones(stage, tombstone_sources, manifest, replacing=replace):
                 notice("已按既有永久删除标记过滤旧记忆。")
-            if _filter_staged_feedback_tombstones(stage, tombstone_sources, manifest, replacing=replace):
-                notice("已按既有永久删除标记过滤旧反馈记录。")
 
-            if replace:
-                existing_components = []
-                if target.exists():
-                    for name in PAYLOAD_ROOTS:
-                        component = target / name
-                        if component.is_symlink():
-                            raise BackupError(f"恢复目标的 {name} 不能是符号链接。")
-                        if component.exists():
-                            existing_components.append(name)
-                if existing_components:
-                    answer = confirm(
-                        "将把目标现有的 data/、characters/、persona/ 和 .env 整体移入安全副本，"
-                        "再恢复干净备份。输入 RESTORE 确认："
-                    )
-                    if answer != "RESTORE":
-                        raise BackupError("未确认替换，目标目录未改动。")
-                    safety = target.parent / f"{target.name}.before-restore-{utc_stamp()}-{uuid.uuid4().hex[:8]}"
-                    safety.mkdir()
-                else:
-                    conflicts = _validate_target_paths(target, manifest) if target.exists() else []
-                    if conflicts:
-                        raise BackupError("恢复目标已有冲突数据；未改动目标目录。")
+            existing_components = []
+            if replace and target.exists():
+                for name in PAYLOAD_ROOTS:
+                    component = target / name
+                    if component.is_symlink():
+                        raise BackupError(f"恢复目标的 {name} 不能是符号链接。")
+                    if component.exists():
+                        existing_components.append(name)
+            if existing_components:
+                if confirm(
+                    "将把目标现有的 data/、characters/、persona/ 和 .env 整体移入安全副本，"
+                    "再恢复干净备份。输入 RESTORE 确认："
+                ) != "RESTORE":
+                    raise BackupError("未确认替换，目标目录未改动。")
+                safety = target.parent / f"{target.name}.before-restore-{utc_stamp()}-{uuid.uuid4().hex[:8]}"
+                safety.mkdir()
+            elif target.exists() and (conflicts := _validate_target_paths(target, manifest)):
+                raise BackupError(
+                    f"恢复目标已有 {len(conflicts)} 个同名数据文件；未覆盖任何内容。"
+                    "若确认覆盖，请使用 --replace 并在提示时输入 RESTORE。"
+                )
 
-                moved = []
-                installed = []
-                try:
-                    try:
-                        if not target.exists():
-                            target.mkdir()
-                        _write_recovery_marker(target, backup, safety, original_safety)
-                        marker_written = True
-                        # Startup now sees the restore marker even after the lock
-                        # is released so Windows can move the locked directory.
-                        for lock in reversed(locks):
-                            lock.close()
-                        locks.clear()
-                        for name in existing_components:
-                            component = target / name
-                            saved = safety / name
-                            os.replace(component, saved)
-                            moved.append((component, saved))
-                        for name in PAYLOAD_ROOTS:
-                            staged_component = stage / name
-                            if staged_component.exists():
-                                destination = target / name
-                                os.replace(staged_component, destination)
-                                installed.append((destination, staged_component))
-                        _verify_restored_files(target, manifest["files"], "恢复后完整性复核失败，正在回滚整个目标数据集。")
-                        if safety is not None or original_safety is not None:
-                            sources = []
-                            for candidate in (original_safety, safety):
-                                if candidate is not None and str(candidate) not in [str(item) for item in sources]:
-                                    sources.append(candidate)
-                            _reconcile_ledger(target, sources, notice)
-                    except Exception as failure:
-                        rollback_errors = []
-                        for destination, staged_component in reversed(installed):
-                            try:
-                                os.replace(destination, staged_component)
-                            except OSError as exc:
-                                rollback_errors.append(exc)
-                        for original_path, saved_path in reversed(moved):
-                            try:
-                                if not original_path.exists() and not original_path.is_symlink():
-                                    os.replace(saved_path, original_path)
-                            except OSError as exc:
-                                rollback_errors.append(exc)
-                        if rollback_errors:
-                            raise BackupError(
-                                f"恢复失败且回滚未能全部完成；原有数据安全副本保留在：{safety}"
-                            ) from failure
-                        if safety is not None:
-                            shutil.rmtree(safety, ignore_errors=True)
-                        if marker_written:
-                            _keep_or_clear_marker()
-                        raise
-                finally:
-                    data = target / "data"
-                    if not locks and data.is_dir() and not data.is_symlink():
-                        try:
-                            locks.extend(_acquire_cold_locks(target, create_session=True))
-                        except (OSError, BackupError) as exc:
-                            raise BackupError(
-                                f"恢复后无法重新锁定 data/；原有数据安全副本位置：{safety}"
-                            ) from exc
-            else:
-                conflicts = _validate_target_paths(target, manifest) if target.exists() else []
-                if conflicts:
-                    raise BackupError(
-                        f"恢复目标已有 {len(conflicts)} 个同名数据文件；未覆盖任何内容。"
-                        "若确认覆盖，请使用 --replace 并在提示时输入 RESTORE。"
-                    )
-                if not target.exists():
-                    target.mkdir()
-                _write_recovery_marker(target, backup, original_safety=original_safety)
+            try:
+                target.mkdir(exist_ok=True)
+                _write_recovery_marker(target, backup, safety, original_safety)
                 marker_written = True
-                all_directories = set(manifest["directories"])
-                for relative in sorted(all_directories, key=lambda value: (len(PurePosixPath(value).parts), value)):
-                    destination = target / Path(*PurePosixPath(relative).parts[1:])
-                    if not destination.exists():
-                        destination.mkdir()
-                        created_dirs.append(destination)
-                try:
+                if replace:
+                    # Startup sees the marker while Windows releases the lock to move data/.
+                    lock.close()
+                    lock_released = True
+                    for name in existing_components:
+                        component, saved = target / name, safety / name
+                        os.replace(component, saved)
+                        undo.callback(restore_original, saved, component)
+                    for name in PAYLOAD_ROOTS:
+                        staged, destination = stage / name, target / name
+                        if staged.exists():
+                            os.replace(staged, destination)
+                            undo.callback(os.replace, destination, staged)
+                else:
+                    for relative in sorted(manifest["directories"], key=lambda path: (path.count("/"), path)):
+                        destination = target / Path(*PurePosixPath(relative).parts[1:])
+                        if not destination.exists():
+                            destination.mkdir()
+                            undo.callback(remove_empty, destination)
                     for entry in manifest["files"]:
-                        source = stage / Path(*PurePosixPath(entry["path"]).parts[1:])
-                        destination = target / Path(*PurePosixPath(entry["path"]).parts[1:])
-                        _copy_atomic(source, destination)
-                        written.append(destination)
-                    _verify_restored_files(target, manifest["files"], "恢复后完整性复核失败，正在回滚目标文件。")
-                except Exception:
-                    for destination in reversed(written):
-                        destination.unlink(missing_ok=True)
-                    for directory in reversed(created_dirs):
-                        try:
-                            directory.rmdir()
-                        except OSError:
-                            pass
-                    if marker_written:
-                        _keep_or_clear_marker()
-                    raise
-            if marker_written:
-                _clear_recovery_marker(target)
+                        relative = Path(*PurePosixPath(entry["path"]).parts[1:])
+                        destination = target / relative
+                        _copy_atomic(stage / relative, destination)
+                        undo.callback(destination.unlink, missing_ok=True)
+                _verify_restored_files(target, manifest["files"], "恢复后完整性复核失败，正在回滚。")
+                if replace and (sources := tuple(dict.fromkeys(str(item) for item in (original_safety, safety) if item))):
+                    _reconcile_ledger(target, sources, notice)
+            except Exception:
+                # If a reversal fails, the marker remains and the safety copy is not discarded.
+                try:
+                    undo.close()
+                except OSError as rollback_error:
+                    detail = (f"；原有数据安全副本保留在：{safety}" if safety
+                              else "；目标仍标记为恢复未完成。")
+                    raise BackupError("恢复失败且回滚未能全部完成" + detail) from rollback_error
+                if marker_written:
+                    if previous_marker:
+                        atomic_write_bytes(
+                            _recovery_marker(target),
+                            (json.dumps(previous_marker, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+                            sync_parent=False,
+                        )
+                    else:
+                        _clear_recovery_marker(target)
+                raise
+            finally:
+                data = target / "data"
+                if lock_released and data.is_dir() and not data.is_symlink():
+                    try:
+                        lock.callback(_acquire_cold_lock(target, create_session=True).close)
+                    except (OSError, BackupError) as exc:
+                        raise BackupError(f"恢复后无法重新锁定 data/；原有数据安全副本位置：{safety}") from exc
+            _clear_recovery_marker(target)
         if previous_marker and original_safety:
             if safety is not None and str(safety) != str(original_safety):
                 notice(

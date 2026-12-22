@@ -203,6 +203,10 @@ class LifeRecords:
             if expected_revision is not None and (not prior or prior.get('revision',0)!=expected_revision):
                 raise ValueError('record changed during automatic update')
             original=prior
+            recurring = body.get('repeat', (prior or {}).get('repeat')) in ('daily', 'weekly')
+            record_id = key or creation
+            checks = (self.daily_checks([], record_id=record_id) if record_id and
+                      (recurring or (prior or {}).get('repeat') in ('daily', 'weekly')) else {'days': {}})
             if prior: prior=effective(prior)
             current=datetime.fromisoformat(now())
             today=current.date().isoformat()
@@ -215,7 +219,7 @@ class LifeRecords:
                                 or self._daily_hint_contains(yesterday,prior['id']))))
             if cross_day:
                 stamp=now()
-                if self._logged_today(prior['id'],yesterday)!='completed':
+                if checks['days'].get(yesterday, {}).get(prior['id'], {}).get('state') != 'completed':
                     self._log_check(prior,'completed',actor,stamp,day=yesterday)
                 saved={**original,'state':'active','completed_at':None,
                        'revision':original.get('revision',0)+1,
@@ -277,7 +281,7 @@ class LifeRecords:
                     prior.get('completed_at') if prior and state=='completed' else None}
             # A lost log line from the record's last day is written before the record moves on: if that fails too,
             # nothing is saved, so the next attempt still sees how that day ended and tries again.
-            if original and original.get('repeat') in ('daily','weekly'): self._catch_up_last_day(original,stamp[:10])
+            if original and original.get('repeat') in ('daily','weekly'): self._catch_up_last_day(original,stamp[:10],checks)
             if prior and kind == 'sticky' and 'replies' in prior:
                 row['replies'] = prior['replies']
             if prior: rows[rows.index(original)]=row
@@ -290,7 +294,7 @@ class LifeRecords:
             # The log is compared with what it already says for today, not only with the record's previous state:
             # a tick saved while the log could not be written is caught up on the next save, and a note that just
             # became daily gets its first line. Repeating the same save adds nothing.
-            if repeat in ('daily','weekly') and self._logged_today(row['id'],stamp[:10])!=_check_state(state):
+            if repeat in ('daily','weekly') and checks['days'].get(stamp[:10], {}).get(row['id'], {}).get('state', 'unchecked') != _check_state(state):
                 self._log_check(row,state,actor,stamp)
         if (actor=='character' and not auto and prior and prior.get('created_by')=='user' and callable(self.on_lan_record_changed)
                 and any(prior.get(k)!=row.get(k) for k in ('title','content','date','time','state','kind','repeat'))):
@@ -465,33 +469,17 @@ class LifeRecords:
             handle.write(json.dumps({'day':day or stamp[:10],'id':row['id'],'title':row['title'],
                                      'state':_check_state(state),'at':stamp,'by':actor},ensure_ascii=False)+'\n')
             handle.flush(); os.fsync(handle.fileno())
-    def _catch_up_last_day(self, original, today):
+    def _catch_up_last_day(self, original, today, checks):
         """The record as last saved is how that day ended. If that day is already over and its log line was
         lost (the save went through but the log could not be written), write it in for that day, with the
         time it really happened, so a tick from yesterday is not missing from yesterday nor moved to today."""
         day=str(original.get('updated_at') or '')[:10]
-        started=self._log_started()
+        started=checks['started']
         if not day or day>=today or not started or day<started: return
         done=original.get('state')=='completed' and str(original.get('completed_at') or '')[:10]==day
-        if self._logged_today(original['id'],day)!=_check_state('completed' if done else 'active'):
+        if checks['days'].get(day, {}).get(original['id'], {}).get('state', 'unchecked') != _check_state('completed' if done else 'active'):
             self._log_check(original,'completed' if done else 'active',original.get('updated_by'),
                             original['completed_at'] if done else original['updated_at'])
-    def _log_started(self):
-        if not self.checks_path.exists(): return None
-        with self.checks_path.open(encoding='utf-8', errors='replace') as handle:
-            try: first=json.loads(handle.readline() or 'null')
-            except ValueError: return None
-        return first.get('started') if isinstance(first,dict) else None
-    def _logged_today(self, key, day):
-        """What the log last says about this daily to-do today; nothing logged counts as unchecked."""
-        last='unchecked'
-        if self.checks_path.exists():
-            for line in self.checks_path.read_bytes().splitlines():
-                try: item=json.loads(line.decode('utf-8'))
-                except (ValueError,UnicodeError): continue
-                if isinstance(item,dict) and item.get('day')==day and item.get('id')==key:
-                    last=item.get('state') or last
-        return last
     def ensure_checks_started(self, today=None):
         """The day the log starts: before it a past day can only be partly reconstructed. Daily to-dos already
         ticked that day are written in as the log's first lines, so the start day keeps them too."""
@@ -505,7 +493,7 @@ class LifeRecords:
                                          for row in ticked)]
             atomic_write_bytes(self.checks_path,
                                ''.join(json.dumps(row,ensure_ascii=False)+'\n' for row in lines).encode('utf-8'))
-    def daily_checks(self, rows=None):
+    def daily_checks(self, rows=None, *, record_id=None):
         """{'started': day or None, 'days': {day: {id: {'state','at','by','title'}}}} — last entry per day wins.
         Before the log started, completions found in the records' own history are added as evidence."""
         with self.store.mutex:
@@ -518,7 +506,7 @@ class LifeRecords:
             if not isinstance(item,dict): continue
             if 'started' in item:
                 started=started or item['started']; continue
-            if _ok_date(item.get('day')) and isinstance(item.get('id'),str):
+            if (record_id is None or item.get('id') == record_id) and item.get('state') in ('unchecked', 'completed') and _ok_date(item.get('day')) and isinstance(item.get('id'),str):
                 days.setdefault(item['day'],{})[item['id']]=identity_fields({k:item.get(k) for k in ('state','at','by','title')})
         for row in rows:
             if row.get('kind')!='note' or row.get('repeat') not in ('daily','weekly'): continue
@@ -685,13 +673,7 @@ def desktop_records(chat):
         if task and old['task_id'] == task['task_id']:
             continue
         status = old.get('status', 'completed')
-        row = {'id': 'long-task:' + old['task_id'], 'kind': 'plan',
-               'title': old.get('title', ''), 'content': old.get('goal', ''),
-               'owner': 'character', 'date': old.get('created_at', '')[:10],
-               'state': status, 'created_by': 'character', 'created_at': old.get('created_at', ''),
-               'updated_by': semantic_role(old.get('updated_by', 'character')),
-               'updated_at': old.get('updated_at', ''), 'source': 'long_task_update',
-               'progress': old.get('progress', []), 'read_only': True}
+        row = _desktop_active_task(old, read_only=True)
         if status == 'completed':
             row['completed_at'] = row['updated_at']
         rows.append(row)
@@ -702,11 +684,11 @@ def desktop_records(chat):
 
 def _desktop_active_task(task, *, read_only, record_id=None):
     return {'id': record_id or 'long-task:' + task['task_id'], 'kind': 'plan',
-            'title': task['title'], 'content': task['goal'], 'owner': 'character',
-            'date': task['created_at'][:10], 'state': task['status'], 'created_by': 'character',
-            'created_at': task['created_at'], 'updated_by': semantic_role(task.get('updated_by', 'character')),
-            'updated_at': task['updated_at'], 'source': 'long_task_update',
-            'progress': task['progress'], 'read_only': read_only}
+            'title': task.get('title', ''), 'content': task.get('goal', ''), 'owner': 'character',
+            'date': task.get('created_at', '')[:10], 'state': task.get('status', 'completed'), 'created_by': 'character',
+            'created_at': task.get('created_at', ''), 'updated_by': semantic_role(task.get('updated_by', 'character')),
+            'updated_at': task.get('updated_at', ''), 'source': 'long_task_update',
+            'progress': task.get('progress', []), 'read_only': read_only}
 
 
 def edit_desktop_record(chat, body):

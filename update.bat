@@ -20,7 +20,6 @@ if not exist ".local-tmp" mkdir ".local-tmp"
 set "TEMP=%CD%\.local-tmp"
 set "TMP=%TEMP%"
 set "EXE=desktop\dist\VEIL-win32-x64\VEIL.exe"
-set "STAMP=desktop\dist\built-from.txt"
 
 echo ==== VEIL update ====
 tasklist /FI "IMAGENAME eq VEIL.exe" 2>nul | find /I "VEIL.exe" >nul
@@ -92,24 +91,12 @@ if defined DESKTOP_DEPS_CHANGED (
 )
 
 echo [4/4] Rebuilding the desktop app if its code changed...
-set "DESKTOP_REV="
-for /f "delims=" %%R in ('git rev-list -1 HEAD -- desktop') do set "DESKTOP_REV=%%R"
-set "BUILT_REV="
-if exist "%STAMP%" set /p BUILT_REV=<"%STAMP%"
-if not exist "%EXE%" set "BUILT_REV="
-if /i "%BUILT_REV%"=="%DESKTOP_REV%" (
-  echo       Desktop app is already current.
-  goto done
-)
 pushd desktop
-call npm run package
+call npm run package -- --if-stale
 if errorlevel 1 (popd & goto failed)
 popd
 if not exist "%EXE%" goto failed
->"%STAMP%" echo %DESKTOP_REV%
-echo       Desktop app rebuilt.
 
-:done
 echo.
 echo Update finished. Opening Peter...
 start "" "%EXE%"

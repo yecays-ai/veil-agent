@@ -100,19 +100,18 @@ const sampleConsolidation = {
 test('Brain Home renders cognitive consolidation panel with default-off switch, frequency and cost controls', async () => {
   const {window, host} = brainView();
   const { status_text: _omitted, ...effective } = sampleConsolidation.effective;
-  const request = async (url) => {
-    const target = String(url);
-    assert.ok(!target.includes('/api/brain/consolidation'), 'Brain Home uses the overview response');
-    if (target.includes('/api/brain/overview')) return {
-      ok: true, status: 200, json: async () => ({
-        counts: { active: 2, pinned: 1, archived: 0, events_total: 1, events_pending_story: 0, events_pending_review: 0, week_added: 1, pending_vector: 0, tombstones: 0, week_updated: 1 },
-        health_summary: {}, layers: [], recall_association: null,
-        consolidation: { ...sampleConsolidation, effective },
-      }),
-    };
-    return { ok: true, status: 200, json: async () => ({ summary: {}, days: [] }) };
+  const urls = [];
+  const request = async url => {
+    urls.push(url);
+    return {ok: true, json: async () => ({
+      counts: { active: 2, pinned: 1, archived: 0, events_total: 1, events_pending_story: 0,
+        events_pending_review: 0, week_added: 1, pending_vector: 0, tombstones: 0, week_updated: 1 },
+      growth: {summary: {}, days: []}, health_summary: {}, layers: [], recall_association: null,
+      consolidation: {...sampleConsolidation, effective},
+    })};
   };
   await window.veilBrain.renderPage('brain-home', host, request);
+  assert.deepEqual(urls, ['/api/brain/overview']);
   const out = texts(host).join('\n');
   assert.match(out, /后台认知巩固（Dream）/);
   assert.match(out, /策略 s6-3\.v1/);
@@ -131,12 +130,13 @@ test('Brain Cognition shows change evidence and the full historical experience l
     trigger_condition: `情境 ${idx}`, guidance: `经验条目编号_${idx}`,
     reason: '测试不截断', evidence_refs: ['memory:m1'],
   }));
-  const request = async (url) => {
-    const target = String(url);
-    if (target.includes('/api/brain/consolidation')) return { ok: true, status: 200, json: async () => ({ ...sampleConsolidation, experience_candidates: [...sampleConsolidation.experience_candidates, ...experienceCandidates] }) };
-    if (target.includes('/api/peter-page/versions')) return { ok: true, status: 200, json: async () => ({ items: [] }) };
+  const urls = [];
+  const request = async url => {
+    urls.push(url);
     return {
       ok: true, status: 200, json: async () => ({
+        versions: [], consolidation: {...sampleConsolidation,
+          experience_candidates: [...sampleConsolidation.experience_candidates, ...experienceCandidates]},
         learned: {
           max_bytes: 6200,
           sections: { facts: { text: '' }, growth: { text: '' } },
@@ -152,6 +152,7 @@ test('Brain Cognition shows change evidence and the full historical experience l
     };
   };
   await window.veilBrain.renderPage('brain-cognition', host, request);
+  assert.deepEqual(urls, ['/api/peter-page?view=cognition']);
   const out = texts(host).join('\n');
   assert.match(out, /后台认知巩固结果与演化记录/);
   assert.match(out, /修订认知 · relationship/);
@@ -168,12 +169,30 @@ test('Brain Cognition shows change evidence and the full historical experience l
   assert.match(out, /先安静陪伴，不急着长篇说教/);
 });
 
+test('Brain Cognition still opens through an older Electron route allowlist', async () => {
+  const {window, host} = brainView();
+  const urls = [];
+  const request = async url => {
+    urls.push(url);
+    if (url.includes('?view=cognition')) return {ok: false, status: 403, json: async () => ({})};
+    const data = url === '/api/peter-page' ? {learned: {sections: {facts: {text: 'Legacy fixture'}}}} : {};
+    return {ok: true, status: 200, json: async () => data};
+  };
+  await window.veilBrain.renderPage('brain-cognition', host, request);
+  assert.deepEqual(urls, ['/api/peter-page?view=cognition', '/api/peter-page', '/api/peter-page/versions', '/api/brain/consolidation']);
+  assert.match(texts(host).join('\n'), /Legacy fixture/);
+});
+
 test('Electron main.cjs allows active consolidation routes and rejects retired weights/experience routes', () => {
   const start = mainSource.indexOf('const MEMORY_POSTS =');
   const end = mainSource.indexOf("ipcMain.handle('chat:request'", start);
   const context = vm.createContext({ URL });
   const allowed = vm.runInContext(mainSource.slice(start, end) + '; allowedChatRequest', context);
   assert.equal(allowed('/api/brain/consolidation', 'GET'), true);
+  assert.equal(allowed('/api/peter-page', 'GET', 'peter'), true);
+  assert.equal(allowed('/api/peter-page?view=cognition', 'GET', 'peter'), false);
+  assert.equal(allowed('/api/peter-page?view=cognition', 'GET', 'brain-cognition'), true);
+  assert.equal(allowed('/api/peter-page?view=cognition&view=cognition', 'GET'), false);
   assert.equal(allowed('/api/brain/consolidation?limit=12', 'GET'), true);
   assert.equal(allowed('/api/brain/consolidation?evil=1', 'GET'), false);
   assert.equal(allowed('/api/brain/consolidation/settings', 'POST'), true);
@@ -198,8 +217,9 @@ test('facts and growth edit where they are displayed and keep a rejected draft',
       if (body.section === 'facts') return { ok: false, json: async () => ({ error: '另一窗口又改过' }) };
       sections.growth = { text: body.text, updated_at: 'v3' };
     }
-    return { ok: true, json: async () => url === '/api/peter-page' ?
-      { learned: { available: true, sections, relationship: { items: [] }, ongoing: { items: [] } } } : {} };
+    return { ok: true, json: async () => url === '/api/peter-page?view=cognition' ?
+      { learned: { available: true, sections, relationship: { items: [] }, ongoing: { items: [] } },
+        versions: [], consolidation: null } : {} };
   };
   await window.veilBrain.renderPage('brain-cognition', host, request);
   const edit = descendants(host, 'button').filter(b => b.textContent === '编辑');
@@ -228,11 +248,13 @@ test('Brain Home distinguishes a failed growth read from an empty or dated one',
     [true, { last_updated_at: '2026-01-02T03:04:05' }, '最后更新 2026-01-02 03:04:05'],
   ]) {
     const {window, host} = brainView();
-    const request = async url => ({
-      ok: !url.includes('/growth?') || ok,
-      json: async () => url.endsWith('/overview') ? { counts: {} } : { summary, days: [] },
-    });
+    const urls = [];
+    const request = async url => {
+      urls.push(url);
+      return {ok: true, json: async () => ({counts: {}, growth: ok ? {summary, days: []} : null})};
+    };
     await window.veilBrain.renderPage('brain-home', host, request);
+    assert.deepEqual(urls, ['/api/brain/overview']);
     const output = texts(host);
     assert.ok(output.includes(expected), output.join(' | '));
     assert.equal(output.includes('无法读取记忆增长数据'), !ok);

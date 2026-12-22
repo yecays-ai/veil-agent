@@ -493,7 +493,7 @@ max_result_bytes = 200
 
     def test_verified_execution_controls_retry_and_regeneration_without_its_old_checkpoint(self):
         from veil.chat.delivery import prepare_regeneration
-        from veil.tools.tool_facts import verify_autonomous_action
+        from tests.timeline_support import historical_user_receipt
 
         self.cfg.tools['host_execution'] = True
         self.cfg.provider['max_input_tokens'] = 32768
@@ -522,9 +522,9 @@ max_result_bytes = 200
                     chat.send('Append one entry to the isolated fixture.')
                 original = self.store.read('test/tools.jsonl')[-1]
                 self.assertEqual(original['state'], '结果未知')
-                self.assertTrue(verify_autonomous_action(self.store, 'test', original['request_id'],
+                historical_user_receipt(self.store, 'test', original['request_id'],
                     original['call_id'], 'executed' if executed else 'not_executed',
-                    'Compared the temporary file.', allow_foreground=True))
+                    'Compared the temporary file.')
                 chat.investigation.record('Other task', 'unrelated', 'read_text_file', {'path': 'other.txt'},
                                           '成功', 'other.txt', 'Unrelated checkpoint.')
                 self.assertEqual(chat.investigation.read()['request_id'], 'unrelated')

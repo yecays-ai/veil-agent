@@ -67,6 +67,7 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
             "qq-social.jsonl": b'{"key":"qq-fixture","account":"1001","state":"unknown"}\n',
             "media/postcard.png": b'fictional image bytes',
             "web_service.json": b'{"port":1,"token":"fixture"}',
+            "workspace/project/_agent/tmp/process.log": b"user workspace file",
             "chat.tmp": b"stale",
         }
         self._write_files(self.source / "data/fixture", samples)
@@ -87,7 +88,7 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         kept = ("chat.jsonl", "memory/fiction.md", "memory/_agent/state.json", "append-grant.json",
                 "long-tasks.json", "workspace/fiction.txt", "workspace/process.log", "workspace/ordinary.tmp",
                 "memory/_agent/nested/process.log", "qq-account.json", "mcp-services.json", "qq-social.jsonl",
-                "media/postcard.png")
+                "media/postcard.png", "workspace/project/_agent/tmp/process.log")
         dropped = ("memory/_agent/process.log", "memory/_agent/ombre.lock", "memory/_agent/temporary.tmp",
                    "memory/_agent/tmp/cache.json", "chat.tmp")
         self.assertFalse({f"payload/data/fixture/{name}" for name in dropped} & paths)
@@ -191,12 +192,10 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         legacy = role / "events.jsonl"
         legacy.write_text(json.dumps({"event_id": "evt-backup-001", "memory_id": "mem-backup-001",
                                       "story": "amberfrog private story"}) + "\n", encoding="utf-8")
-        mixed_backup = self._create()
+        with self.assertRaisesRegex(backup_restore.BackupError, "不支持仍含旧事件账本"):
+            self._create()
         legacy.unlink()
         confirm = mock.Mock(return_value="RESTORE")
-        with self.assertRaisesRegex(backup_restore.BackupError, "恢复可能让已删内容重现"):
-            backup_restore.restore_backup(mixed_backup, self.target, desktop_dir=None)
-        self.assertFalse((self.target / "data" / "fixture" / "events.jsonl").exists())
         with self.assertRaisesRegex(backup_restore.BackupError, "替换会丢失永久删除记录"):
             backup_restore.restore_backup(backup_without_db, self.source, replace=True,
                                           confirm=confirm, desktop_dir=None)
@@ -224,34 +223,23 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         self.assertFalse((role / "memory-versions.jsonl").exists())
         self.assertFalse((role / "events.jsonl").exists())
 
-    def test_cold_legacy_event_payload_becomes_the_live_sqlite_story_on_startup(self):
-        from contextlib import closing
-
-        from tests.test_p6_s2_write_and_recovery import _init_db, _seed_event, _seed_memory
-        from veil.brain.storage.brain_migrate import migrate_role
-        from veil.brain.storage.brain_read import BrainRead, read_dream_memories
-        from veil.brain.storage.brain_writer import refresh_digest
-        from veil.core.veil_agent import Store
-
-        path = self.source / 'data' / 'fixture' / 'brain.db'
-        with closing(_init_db(path)) as db:
-            _seed_memory(db, 'live', 'short projection')
-            _seed_event(db, 'old-story', 'live', 'old full story')
-            db.execute("DELETE FROM meta WHERE key='event_native_fields_v1'")
-            db.execute("UPDATE events SET payload_json=json_set(payload_json,'$.story',story)")
-            db.execute('ALTER TABLE events DROP COLUMN story')
+        # A silently emptied tombstone table must not permit the older memory back in.
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("DELETE FROM tombstones")
             db.commit()
-            refresh_digest(db)
-        backup_restore.restore_backup(self._create(), self.target, desktop_dir=None)
-        root = self.target / 'data'
-        db_path = root / 'fixture' / 'brain.db'
-        migrate_role(Store(root), 'fixture')
-        with BrainRead(db_path) as reader:
-            self.assertEqual(reader.experience_candidates(['live'], events=True)['live']['event_story'],
-                             'old full story')
-            self.assertEqual(reader.recall_ownership(['live'], narratives=True)['stories'],
-                             {'old-story': 'old full story'})
-        self.assertEqual(read_dream_memories(db_path, 'live')[0]['event_story'], 'old full story')
+        damaged = path.read_bytes()
+        with self.assertRaisesRegex(backup_restore.BackupError, "记忆永久删除标记无法核验"):
+            backup_restore.restore_backup(backup, self.source, replace=True,
+                                          confirm=confirm, desktop_dir=None)
+        confirm.assert_not_called()
+        self.assertEqual(path.read_bytes(), damaged)
+
+    def test_cold_restore_marker_does_not_fail_after_atomic_replace(self):
+        self.target.mkdir(exist_ok=True)
+        with mock.patch('veil.paths.sync_directory', side_effect=OSError('fixture POSIX directory fsync failure')):
+            backup_restore._write_recovery_marker(self.target, self.base / 'fixture-backup')
+        self.assertEqual('restore-incomplete', json.loads(
+            (self.target / backup_restore.RECOVERY_MARKER_NAME).read_text(encoding='utf-8'))['status'])
 
     def test_restore_refuses_conflicts_rolls_back_failures_and_keeps_a_safety_copy(self):
         backup = self._create()
@@ -305,6 +293,49 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
             with self.assertRaisesRegex(OSError, "simulated destination failure"):
                 backup_restore.restore_backup(backup, self.target)
         self.assertFalse(self.target.exists())
+
+    def test_failed_rollback_preserves_original_data_and_blocks_startup(self):
+        backup = self._create()
+        relative = "data/fixture/chat.jsonl"
+        self._write_files(self.target, {relative: b"original local chat"})
+        real_replace = backup_restore.os.replace
+
+        def fail_install(source, destination):
+            source, destination = Path(source), Path(destination)
+            if source.parent.name.startswith(".veil-restore-stage-") and destination == self.target / "data":
+                destination.mkdir()
+                (destination / "local.txt").write_bytes(b"local file appeared during restore")
+                raise OSError("simulated destination conflict")
+            return real_replace(source, destination)
+
+        with mock.patch.object(backup_restore.os, "replace", side_effect=fail_install):
+            with self.assertRaisesRegex(backup_restore.BackupError, "回滚未能全部完成"):
+                backup_restore.restore_backup(backup, self.target, replace=True,
+                                              confirm=lambda _: "RESTORE", desktop_dir=None)
+        marker = json.loads((self.target / backup_restore.RECOVERY_MARKER_NAME).read_text(encoding="utf-8"))
+        safety = Path(marker["original_safety_copy"])
+        self.assertEqual((safety / relative).read_bytes(), b"original local chat")
+        self.assertEqual((self.target / "data/local.txt").read_bytes(), b"local file appeared during restore")
+        from veil.core.veil_agent import Store, UserError
+        with self.assertRaises(UserError) as caught:
+            Store(self.target / "data")
+        self.assertIn(str(safety), str(caught.exception))
+
+    def test_directory_failure_rolls_back_non_replacing_restore(self):
+        backup = self._create()
+        self._write_files(self.target, {"keep.txt": b"leave this alone"})
+        real_mkdir = Path.mkdir
+
+        def fail_mkdir(path, *args, **kwargs):
+            if path == self.target / "data":
+                raise OSError("simulated directory creation failure")
+            return real_mkdir(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "mkdir", fail_mkdir):
+            with self.assertRaisesRegex(OSError, "simulated directory creation failure"):
+                backup_restore.restore_backup(backup, self.target, desktop_dir=None)
+        self.assertEqual(list(self.target.iterdir()), [self.target / "keep.txt"])
+        self.assertEqual((self.target / "keep.txt").read_bytes(), b"leave this alone")
 
     def test_unsupported_layout_is_rejected_even_with_valid_manifest_checksum(self):
         backup = self._create()
@@ -455,28 +486,6 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
                 backup_restore.restore_backup(backup, self.target, replace=True,
                                               confirm=lambda _: "RESTORE", desktop_dir=None)
 
-    def test_interrupted_restore_tells_where_the_real_data_is_and_rerun_keeps_it(self):
-        backup = self._create()
-        self._interrupt_replace(backup)
-        marker = json.loads((self.target / backup_restore.RECOVERY_MARKER_NAME).read_text(encoding="utf-8"))
-        first_safety = Path(marker["original_safety_copy"])
-        self.assertEqual((first_safety / "data" / "fixture" / "chat.jsonl").read_bytes(), b"real current chat\n")
-        from veil.core.veil_agent import Store, UserError
-        with self.assertRaises(UserError) as caught:
-            Store(self.target / "data")
-        text = str(caught.exception)
-        self.assertIn(str(first_safety), text)
-        self.assertIn("backup_restore.py restore --backup", text)
-        self.assertIn("--replace", text)
-        messages = []
-        _, second_safety = backup_restore.restore_backup(
-            backup, self.target, replace=True, confirm=lambda _: "RESTORE",
-            desktop_dir=None, notice=messages.append)
-        self.assertNotEqual(first_safety, second_safety)
-        self.assertTrue(first_safety.exists() and second_safety.exists())
-        self.assertFalse((self.target / backup_restore.RECOVERY_MARKER_NAME).exists())
-        self.assertTrue(any(str(first_safety) in message and "才是你原来的数据" in message for message in messages))
-
     def test_a_failed_rerun_does_not_make_a_half_restored_folder_look_finished(self):
         backup = self._create()
         self._interrupt_replace(backup)
@@ -494,6 +503,16 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
                                               confirm=lambda _: "RESTORE", desktop_dir=None)
         again = json.loads((self.target / backup_restore.RECOVERY_MARKER_NAME).read_text(encoding="utf-8"))
         self.assertEqual(again["original_safety_copy"], first["original_safety_copy"])
+        first_safety = Path(first["original_safety_copy"])
+        messages = []
+        _, second_safety = backup_restore.restore_backup(
+            backup, self.target, replace=True, confirm=lambda _: "RESTORE",
+            desktop_dir=None, notice=messages.append)
+        self.assertNotEqual(first_safety, second_safety)
+        self.assertEqual((first_safety / "data/fixture/chat.jsonl").read_bytes(), b"real current chat\n")
+        self.assertTrue(second_safety.is_dir())
+        self.assertFalse((self.target / backup_restore.RECOVERY_MARKER_NAME).exists())
+        self.assertTrue(any(str(first_safety) in message and "才是你原来的数据" in message for message in messages))
 
     def test_pre_update_needs_a_backup_folder_and_never_silently_skips(self):
         with mock.patch.dict(backup_restore.os.environ, {}, clear=False):
@@ -530,45 +549,42 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
         self.assertIn("备份：1 份", text)
         self.assertTrue((copy / "note.md").exists() and (self.source / "data" / "stray.tmp").exists())
 
-    def test_restore_backup_enforces_legacy_feedback_purge_tombstones(self):
-        backup_without_feedback = self._create()
-        fb_old = (
-            json.dumps({"event_id": "fb-1", "role": "fixture", "event_type": "user_feedback", "note": "secret"}) + "\n"
-            + json.dumps({"event_id": "fb-2", "role": "fixture", "event_type": "user_feedback", "note": "keep"}) + "\n"
-        )
-        (self.source / "data" / "fixture" / "experience-feedback.jsonl").write_text(fb_old, encoding="utf-8")
+    def test_cold_backup_omits_retired_feedback_without_removing_current_role_data(self):
+        feedback = "data/fixture/experience-feedback.jsonl"
+        workspace = "data/fixture/workspace/experience-feedback.jsonl"
+        sidecar = "data/fixture/xiaohongshu/cookies.json"
+        user_sidecar = "data/fixture/workspace/xiaohongshu/cookies.json"
+        chat = "data/fixture/chat.jsonl"
+        self._write_files(self.source, {feedback: b"retired feedback", workspace: b"ordinary user file",
+                                        sidecar: b"retired sidecar", user_sidecar: b"user file"})
+        self._write_files(self.target, {feedback: b"preserve target copy", chat: b"latest chat",
+                                        sidecar: b"original sidecar"})
+
         backup = self._create()
+        manifest = backup_restore.verify_backup(backup)
+        self.assertNotIn(f"payload/{feedback}", {entry["path"] for entry in manifest["files"]})
+        self.assertEqual((self.source / feedback).read_bytes(), b"retired feedback")
+        self.assertEqual((self.source / sidecar).read_bytes(), b"retired sidecar")
+        self.assertFalse((backup / "payload" / sidecar).exists())
 
-        # Simulate target having already permanently purged fb-1 after the backup was taken.
-        (self.target / "data" / "fixture").mkdir(parents=True, exist_ok=True)
-        tombstone_line = json.dumps({
-            "event_id": "purge-1",
-            "role": "fixture",
-            "event_type": "feedback_purged",
-            "removed_event_id": "fb-1",
-        }) + "\n"
-        (self.target / "data" / "fixture" / "experience-feedback.jsonl").write_text(
-            json.dumps({"event_id": "fb-2", "role": "fixture", "event_type": "user_feedback", "note": "keep"}) + "\n"
-            + tombstone_line,
-            encoding="utf-8",
-        )
-        feedback = self.target / "data" / "fixture" / "experience-feedback.jsonl"
-        before = feedback.read_bytes()
-        with self.assertRaisesRegex(backup_restore.BackupError, "替换会丢失永久删除记录"):
-            backup_restore.restore_backup(backup_without_feedback, self.target, replace=True,
-                                          confirm=lambda _: "RESTORE", desktop_dir=None)
-        self.assertEqual(feedback.read_bytes(), before)
-        notices = []
-        backup_restore.restore_backup(
-            backup, self.target, replace=True,
-            confirm=lambda _: "RESTORE", desktop_dir=None, notice=notices.append,
-        )
-        restored = feedback.read_text(encoding="utf-8")
-        self.assertNotIn("secret", restored)
-        self.assertIn("fb-2", restored)
-        self.assertIn("feedback_purged", restored)
-        self.assertTrue(any("旧反馈" in msg for msg in notices))
-
+        # A pre-update v1 copy made by the previous updater can still contain the retired file.
+        current_exclusions = backup_restore._entry_is_excluded
+        with mock.patch.object(backup_restore, "_entry_is_excluded",
+                               side_effect=lambda path: path != feedback and not path.startswith("data/fixture/xiaohongshu")
+                               and current_exclusions(path)):
+            previous = self._create()
+        self.assertTrue((previous / "payload" / feedback).exists())
+        self.assertTrue((previous / "payload" / sidecar).exists())
+        _, safety = backup_restore.restore_backup(previous, self.target, replace=True,
+                                                   confirm=lambda _: "RESTORE", desktop_dir=None)
+        self.assertFalse((self.target / feedback).exists())
+        self.assertFalse((self.target / sidecar).parent.exists())
+        self.assertEqual((self.target / user_sidecar).read_bytes(), b"user file")
+        self.assertEqual((safety / sidecar).read_bytes(), b"original sidecar")
+        self.assertEqual((self.target / workspace).read_bytes(), b"ordinary user file")
+        self.assertEqual((self.target / chat).read_bytes(), (self.source / chat).read_bytes())
+        self.assertEqual((safety / feedback).read_bytes(), b"preserve target copy")
+        self.assertEqual((safety / chat).read_bytes(), b"latest chat")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,3 @@
-from veil.chat.delivery import BackgroundContext
 """Runtime safety status with fictional events only; no model or paid service."""
 import json
 from pathlib import Path
@@ -9,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from tests.timeline_support import historical_user_receipt
 from veil.system.runtime_monitor import RuntimeMonitor
 from veil.core.veil_agent import ActivityState, Store
 from veil.server.web_agent import Hub, start_server
@@ -119,7 +119,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertNotIn('FICTIONAL_MEMORY_BODY', json.dumps(row))
         self.assertNotIn('FICTIONAL_KEY', json.dumps(row))
 
-    def test_archived_legacy_unknown_append_can_be_verified_by_owner_http_only(self):
+    def test_archived_legacy_unknown_append_respects_historical_receipt(self):
         from veil.autonomy.long_tasks import LongTaskStore
         from veil.core.agent_types import UserError
         from veil.life.life_records import LifeRecords
@@ -188,22 +188,15 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertEqual(len(legacy), 1)
         self.assertEqual([row['call_id'] for row in receipts if row not in legacy],
                          [f'call-{number}' for number in range(1, 21)])
-        body = {'request_id': legacy[0]['request_id'], 'call_id': legacy[0]['call_id'],
-                'outcome': 'executed', 'evidence': 'I saw the previous append in the fixture.'}
-        with self.assertRaises(HTTPError):
-            request('/api/diagnostics/verify-tool', body, token='invalid')
-        self.assertTrue(request('/api/diagnostics/verify-tool', body)['ok'])
+        self.store.append('fixture/tools.jsonl', {**legacy[0], 'state': '已核实执行',
+                          'fact_status': 'verified_executed', 'verified_by': 'user', 'time': now()})
         remaining = request('/api/diagnostics/overview')['unverified_actions']
         self.assertEqual(len(remaining), 20)
-        self.assertFalse(any(row['request_id'] == body['request_id'] for row in remaining))
+        self.assertFalse(any(row['request_id'] == legacy[0]['request_id'] for row in remaining))
         self.assertIsNone(guard('write_file', args, 'write_file', True, str(target)))
         self.assertEqual(target.read_text(encoding='utf-8'), 'already present')
         self.assertNotEqual(tasks.read()['task_id'], old['task_id'])
-        with self.assertRaises(HTTPError) as error:
-            request('/api/diagnostics/verify-tool', body)
-        self.assertEqual(error.exception.code, 409)
-
-    def test_maintenance_http_handoff_and_tool_verification_survive_restart(self):
+    def test_maintenance_and_unknown_tool_receipts_survive_restart(self):
         def make_hub():
             hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
             hub.chat = SimpleNamespace(
@@ -248,7 +241,7 @@ class RuntimeMonitorTests(unittest.TestCase):
 
         hub = make_hub()
         request = self._start_fixture_http(hub)
-        hub.chat.user_notices.maintenance_transition('unverified_actions', ['unknown', 1], 'Legacy manual review')
+        hub.chat.user_notices.maintenance_transition([('unverified_actions', ['unknown', 1], 'Legacy manual review')])
         self.assertEqual(request('/api/events?after=0')['maintenance_attention'], 0)
         settings_notices.publish_maintenance(hub)
         snapshot = request('/api/events?after=0')
@@ -266,40 +259,18 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertEqual(hub.chat.user_notices.due_wake(), [])
         self.assertNotIn('待补来源 7 条', hub.chat.user_notices.chat_context())
 
-        handoff = next(row for row in hub.chat.user_notices.maintenance_items() if 'MCP' in row['text'])
-        result = request('/api/diagnostics/handoff', {'id': handoff['id']})
-        self.assertTrue(result['item']['handled_at'])
-        self.assertEqual(request('/api/events?after=0')['maintenance_attention'], 3)
-        self.assertNotIn('MCP 服务 fake', hub.chat.user_notices.chat_context())
         experience['recovery']['pending'] = 1
         settings_notices.publish_maintenance(hub)
         self.assertEqual(request('/api/events?after=0')['events'], [])
         restarted = make_hub()
+        request = self._start_fixture_http(restarted)
         settings_notices.publish_maintenance(restarted)
         self.assertEqual(restarted.events_after(0), [])
         self.assertEqual(restarted.chat.user_notices.with_history([]), [])
-        saved = next(row for row in restarted.chat.user_notices.maintenance_items() if row['id'] == handoff['id'])
-        self.assertEqual(saved['handled_at'], result['item']['handled_at'])
-
-        post = {'request_id': 'wake-1', 'call_id': 'unknown', 'outcome': 'not_executed'}
-        with self.assertRaises(HTTPError) as error:
-            request('/api/diagnostics/verify-tool', post)
-        self.assertEqual(error.exception.code, 400)
-        hub.chat.bg = BackgroundContext(run_id='wake-1')
-        with self.assertRaises(HTTPError) as error:
-            request('/api/diagnostics/verify-tool', {**post, 'evidence': 'Operation is still in flight'})
-        self.assertEqual(error.exception.code, 409)
-        hub.chat.bg = None
-        self.assertTrue(request('/api/diagnostics/verify-tool', {**post, 'evidence': 'Synthetic executor did not start.'})['ok'])
-        self.assertIsNone(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
-        with self.assertRaises(HTTPError) as error:
-            request('/api/diagnostics/verify-tool', {**post, 'evidence': 'Stale duplicate'})
-        self.assertEqual(error.exception.code, 409)
-        receipt('wake-2', 'unknown', different, '结果未知')
-        self.assertTrue(request('/api/diagnostics/verify-tool', {**post, 'request_id': 'wake-2',
-                        'outcome': 'executed', 'evidence': 'Found the matching synthetic executor receipt.'})['ok'])
+        self.assertEqual(request('/api/events?after=0')['maintenance_attention'], 4)
+        self.assertIn('unknown', {row['call_id'] for row in request('/api/diagnostics/overview')['unverified_actions']})
         self.assertTrue(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
-        self.assertIsNone(guard()('append_file', args, 'append_file', True, 'Lab/synthetic.txt'))
+        self.assertIsNone(guard()('read_text_file', args, 'read_text_file', False))
 
         mcp['services'][0]['status'] = 'connected'
         self.assertFalse(restarted.chat.mcp_services.recovered)
@@ -327,7 +298,7 @@ class RuntimeMonitorTests(unittest.TestCase):
             'started_at': '2100-01-01T00:00:00+00:00', 'finished_at': '2100-01-01T00:01:00+00:00',
             'result': '完成',
         })
-        self.assertIsNone(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
+        self.assertTrue(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
 
     def test_maintenance_clears_only_superseded_or_empty_work(self):
         from veil.brain.brain_health import runtime_identity
@@ -350,17 +321,32 @@ class RuntimeMonitorTests(unittest.TestCase):
                              {'id': 'H-8', 'severity': 'warn', 'runtime': runtime_identity(),
                               'scope': 'current+retained-history'}]}
         _save_report(root, 'fixture', report)
-        notices.maintenance_transition('recall_health', 'warning', 'Historical H-8 warning')
+        notices.maintenance_transition([('recall_health', 'warning', 'Historical H-8 warning')])
         self.monitor.observe_tool('run_command', '\u51fa\u9519', side_effect=True)
         settings_notices.publish_maintenance(hub)
         self.assertEqual({row['source'] for row in notices.maintenance_items()},
                          {'service_exit', 'experience', 'health', 'runtime'})
-        hub.started_at = crash.stat().st_mtime + 2
+        before = notices.path.read_bytes()
+        with (patch('veil.tools.user_notices.write_items', side_effect=OSError('fixture failure')),
+              self.assertLogs('veil.server.settings_notices', level='ERROR')):
+            hub.started_at = crash.stat().st_mtime + 2
+            settings_notices.publish_maintenance(hub)
+        self.assertEqual(before, notices.path.read_bytes())
+        worker_state['available'] = False
+        settings_notices.publish_maintenance(hub)
+        self.assertIn('experience', {row['source'] for row in notices.maintenance_items()})
+        worker_state['available'] = True
         worker_state.update(pending_chars=0, recovery={'pending': 0, 'needs-review': 0, 'needs-source': 0})
         report['checks'][1]['runtime'] = {'process_started_at': 'old-process'}
         _save_report(root, 'fixture', report)
         settings_notices.publish_maintenance(hub)
         self.assertEqual({row['source'] for row in notices.maintenance_items()}, {'health', 'runtime'})
+        from veil.system.diagnostics import _experience_module
+        from veil.brain.brain_health import _check_background_maintenance
+        self.assertEqual('observed', _experience_module([], worker_state)['state'])
+        checks = []
+        _check_background_maintenance(checks, worker_state, {})
+        self.assertEqual('good', checks[0]['severity'])
         self.assertEqual(crash.read_text(encoding='utf-8'), 'historical failure')
         self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
         worker_state.update(last={'kind': 'error'}, pending_chars=500)
@@ -375,7 +361,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertTrue({'experience', 'experience_review'} <= {row['source'] for row in notices.maintenance_items()})
 
     def test_foreground_failure_needs_the_exact_receipt_not_a_later_success(self):
-        from veil.tools.tool_facts import unresolved_foreground_actions, verify_autonomous_action
+        from veil.tools.tool_facts import unresolved_foreground_actions
 
         for call_id in ('original', 'unrelated'):
             self.store.append('fixture/tools.jsonl', {
@@ -386,29 +372,24 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.monitor.observe_tool('run_command', '\u6210\u529f')
         self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
         self.assertEqual(len(list(unresolved_foreground_actions(self.store, 'fixture'))), 2)
-        args = (self.store, 'fixture', 'fixture-turn', 'original', 'not_executed', 'Local parser rejected the script.')
-        self.assertFalse(verify_autonomous_action(*args))
-        self.assertTrue(verify_autonomous_action(*args, allow_foreground=True))
-        self.monitor.verify_tool_receipt('receipt:fixture-turn:original')
-        self.assertEqual(self.monitor.snapshot()['classification'], 'safe_recovery')
+        historical_user_receipt(self.store, 'fixture', 'fixture-turn', 'original',
+                                'not_executed', 'Historical parser rejection.')
         self.assertEqual([row['call_id'] for row in unresolved_foreground_actions(self.store, 'fixture')],
                          ['unrelated'])
-        self.assertFalse(verify_autonomous_action(*args, allow_foreground=True))
 
     def test_orphaned_child_write_is_verifiable_only_after_child_exits(self):
-        from veil.tools.tool_facts import unresolved_foreground_actions, verify_autonomous_action
+        from veil.tools.tool_facts import unresolved_foreground_actions
 
         receipt = {'request_id': 'sub-example', 'subagent_id': 'sub-example', 'call_id': 'first',
                    'tool': 'write_file', 'state': '进行中', 'time': now(), 'side_effect': True}
         for row in (receipt, {**receipt, 'call_id': 'completed'},
                     {**receipt, 'call_id': 'completed', 'state': '成功'}):
             self.store.append('fixture/tools.jsonl', row)
-        args = (self.store, 'fixture', 'sub-example', 'first', 'executed', 'The temporary file exists.')
         active = {'sub-example'}
         self.assertEqual(list(unresolved_foreground_actions(self.store, 'fixture', active_subagents=active)), [])
-        self.assertFalse(verify_autonomous_action(*args, allow_foreground=True, active_subagents=active))
         self.assertEqual([r['call_id'] for r in unresolved_foreground_actions(self.store, 'fixture')], ['first'])
-        self.assertTrue(verify_autonomous_action(*args, allow_foreground=True))
+        historical_user_receipt(self.store, 'fixture', 'sub-example', 'first',
+                                'executed', 'Historical file inspection.')
         self.assertEqual(list(unresolved_foreground_actions(self.store, 'fixture')), [])
 
     def test_review_queue_exposes_only_actionable_drafts_and_closes_the_exact_item(self):
@@ -451,11 +432,15 @@ class RuntimeMonitorTests(unittest.TestCase):
             request(body=action)
         self.assertEqual(error.exception.code, 409)
 
-    def test_legacy_desktop_diagnostics_links_still_returns_an_empty_list(self):
+    def test_retired_diagnostic_actions_are_not_routed(self):
         hub = Hub('Fixture', self.activity, data_root=self.store.root)
         hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), store=self.store)
         request = self._start_fixture_http(hub)
-        self.assertEqual(request('/api/diagnostics/links'), {'items': []})
+        for path, body in [('links', None), ('handoff', {'id': 'old'}),
+                           ('verify-tool', {'request_id': 'old', 'call_id': 'old'})]:
+            with self.subTest(path=path), self.assertRaises(HTTPError) as error:
+                request('/api/diagnostics/' + path, body)
+            self.assertEqual(error.exception.code, 404)
 
     def test_saved_sticker_does_not_verify_its_unrecorded_caption_or_allow_replay(self):
         from veil.tools.tool_facts import unresolved_autonomous_actions

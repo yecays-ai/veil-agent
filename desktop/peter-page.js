@@ -57,118 +57,95 @@
     var list = versions || [];
     for (let i = 0; i < list.length; i++) select.append(new Option(shortTime(list[i].time), list[i].name));
   }
-  function isOpen(item) { return item.status === 'active' || item.status === 'uncertain'; }
-  // only unfinished items are "进行中". Finished ones are kept for Lan and listed in a
-  // closed block below; they never reach the model's context and do not use the shared byte budget.
-  function renderOngoing(items) {
-    var box = $p('peter-ongoing');
-    if (!box || !state || !state.learned) return;
-    items = items || [];
-    state.learned.ongoing.items = items;
-    var open = items.filter(isOpen);
-    var done = items.filter(function (row) { return row.status === 'completed'; });
-    box.replaceChildren();
-    open.forEach(function (item) {
-      var row = document.createElement('div');
-      row.className = 'peter-ongoing-item';
-      var text = document.createElement('textarea');
-      text.value = item.text || '';
-      text.placeholder = '现在还没过去的事…';
-      text.oninput = function () { item.text = text.value; mark('ongoing'); };
-      row.append(text, ongoingMeta(item));
-      box.append(row);
-    });
-    if (!open.length) {
-      var empty = document.createElement('p');
-      empty.className = 'muted';
-      empty.textContent = '还没有进行中的事。';
-      box.append(empty);
+  const collections = {
+    ongoing: {open: item => ['active', 'uncertain'].includes(item.status),
+      placeholder: '现在还没过去的事…', empty: '还没有进行中的事。', status: 'active', meta: ongoingMeta,
+      statuses: [['active', '进行中'], ['uncertain', '尚不确定'], ['completed', '已完成']]},
+    relationship: {open: item => item.status !== 'outdated',
+      placeholder: '现在成立的关系共识、边界或习惯…', empty: '还没有当前有效的记录。', status: 'confirmed', meta: relationshipMeta,
+      statuses: [['confirmed', '已确认'], ['uncertain', '还没确认'], ['outdated', '已不再适用']]},
+  };
+  function action(label, run) {
+    const button = veilElement('button', '', label);
+    button.type = 'button';
+    button.onclick = () => run(button);
+    return button;
+  }
+  function itemRow(card, item, closed, meta) {
+    const row = veilElement('div', 'peter-ongoing-item' + (closed ? ' peter-done-item' : ''));
+    const body = veilElement(closed ? 'p' : 'textarea', closed ? 'peter-done-text' : '', closed ? item.text || '' : undefined);
+    if (!closed) {
+      body.value = item.text || '';
+      body.placeholder = collections[card].placeholder;
+      body.oninput = () => { item.text = body.value; mark(card); };
     }
-    $p('peter-ongoing-count').textContent = open.length + ' 条';
-    renderDone(done);
+    meta.append(action('删除', button => removeItem(card, item, button)));
+    row.append(body, meta);
+    return row;
+  }
+  function renderItems(card) {
+    const box = $p('peter-' + card), learned = state?.learned;
+    if (!box || !learned) return;
+    const rule = collections[card], items = (learned[card] ||= {updated_at: ''}).items || [];
+    const current = items.filter(rule.open);
+    box.replaceChildren(...current.map(item => itemRow(card, item, false, rule.meta(item))));
+    if (!current.length) box.append(veilElement('p', 'muted', rule.empty));
+    $p('peter-' + card + '-count').textContent = current.length + ' 条';
+    const ongoing = card === 'ongoing';
+    const older = items.filter(item => item.status === (ongoing ? 'completed' : 'outdated'));
+    const past = ongoing ? $p('peter-ongoing-done-list') : box;
+    if (ongoing) {
+      $p('peter-ongoing-done').hidden = !older.length;
+      $p('peter-ongoing-done-count').textContent = older.length ? `${older.length} 条` : '';
+      past.replaceChildren();
+    }
+    for (const item of older) {
+      const meta = ongoing ? veilElement('div', 'peter-ongoing-meta') : rule.meta(item);
+      if (ongoing) meta.append(veilElement('span', '', item.completed_at ? `已完成 ${shortTime(item.completed_at)}` : '已完成'),
+        action('重开', async () => {
+          const completed = item.completed_at;
+          item.status = 'active';
+          delete item.completed_at;
+          renderItems(card);
+          mark(card);
+          if (await save(card) === false) {
+            item.status = 'completed';
+            item.completed_at = completed;
+            renderItems(card);
+          }
+        }));
+      past.append(itemRow(card, item, true, meta));
+    }
+    if (!ongoing && older.length) box.append(veilElement('p', 'muted',
+      `以前成立、现在不再适用 ${older.length} 条（只留作经过，不再带给他）`));
+  }
+  function statusSelect(card, item) {
+    const status = veilElement('select'), rule = collections[card];
+    status.replaceChildren(...rule.statuses.map(([value, label]) => new Option(label, value)));
+    status.setAttribute('aria-label', '状态');
+    status.value = item.status || rule.status;
+    status.onchange = () => {
+      item.status = status.value;
+      mark(card);
+      if (card === 'relationship') renderItems(card);
+    };
+    return status;
   }
   function ongoingMeta(item) {
-    var meta = document.createElement('div');
-    meta.className = 'peter-ongoing-meta';
-    var status = document.createElement('select');
-    [['active', '进行中'], ['uncertain', '尚不确定'], ['completed', '已完成']].forEach(function (value) {
-      status.append(new Option(value[1], value[0]));
-    });
-    status.value = item.status || 'active';
-    status.onchange = function () { item.status = status.value; mark('ongoing'); };
-    var sources = document.createElement('input');
+    const meta = veilElement('div', 'peter-ongoing-meta');
+    const sources = veilElement('input');
     sources.value = (item.sources || []).join(', ');
     sources.placeholder = '来源 chat:…, memory:…';
-    sources.oninput = function () {
-      item.sources = sources.value.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+    sources.oninput = () => {
+      item.sources = sources.value.split(',').map(source => source.trim()).filter(Boolean);
       mark('ongoing');
     };
-    var remove = document.createElement('button');
-    remove.type = 'button';
-    remove.textContent = '删除';
-    remove.onclick = function () { removeOngoing(item, remove); };
-    meta.append(status, sources, remove);
+    meta.append(statusSelect('ongoing', item), sources);
     return meta;
   }
-  // the stable relationship base. Each row is one thing that is true right now.
-  // "不再适用" keeps the row for history but stops it from reaching the model.
-  function renderRelationship(items) {
-    var box = $p('peter-relationship');
-    if (!box || !state || !state.learned) return;
-    items = items || [];
-    state.learned.relationship = state.learned.relationship || { updated_at: '' };
-    state.learned.relationship.items = items;
-    var current = items.filter(function (row) { return row.status !== 'outdated'; });
-    var old = items.filter(function (row) { return row.status === 'outdated'; });
-    box.replaceChildren();
-    current.forEach(function (item) {
-      var row = document.createElement('div');
-      row.className = 'peter-ongoing-item';
-      var text = document.createElement('textarea');
-      text.value = item.text || '';
-      text.placeholder = '现在成立的关系共识、边界或习惯…';
-      text.oninput = function () { item.text = text.value; mark('relationship'); renderCounts(); };
-      row.append(text, relationshipMeta(item));
-      box.append(row);
-    });
-    if (!current.length) {
-      var empty = document.createElement('p');
-      empty.className = 'muted';
-      empty.textContent = '还没有当前有效的记录。';
-      box.append(empty);
-    }
-    // Review: an outdated row is history, but Lan can still read it, put it back or delete it.
-    old.forEach(function (item) {
-      var row = document.createElement('div');
-      row.className = 'peter-ongoing-item peter-done-item';
-      var stale = document.createElement('p');
-      stale.className = 'peter-done-text';
-      stale.textContent = item.text || '';
-      row.append(stale, relationshipMeta(item));
-      box.append(row);
-    });
-    if (old.length) {
-      var note = document.createElement('p');
-      note.className = 'muted';
-      note.textContent = '以前成立、现在不再适用 ' + old.length + ' 条（只留作经过，不再带给他）';
-      box.append(note);
-    }
-    $p('peter-relationship-count').textContent = current.length + ' 条';
-  }
   function relationshipMeta(item) {
-    var meta = document.createElement('div');
-    meta.className = 'peter-ongoing-meta';
-    var status = document.createElement('select');
-    [['confirmed', '已确认'], ['uncertain', '还没确认'], ['outdated', '不再适用']].forEach(function (value) {
-      status.append(new Option(value[1], value[0]));
-    });
-    status.value = item.status || 'confirmed';
-    status.onchange = function () {
-      item.status = status.value;
-      mark('relationship');
-      renderRelationship(state.learned.relationship.items);
-      renderCounts();
-    };
+    const meta = veilElement('div', 'peter-ongoing-meta');
+    const status = statusSelect('relationship', item);
     var source = document.createElement('span');
     source.textContent = ({ lan: '你确认的', evidence: '有来源可查', peter: '他自己的理解（未确认）' })[item.source] || '';
     if (item.sources && item.sources.length) source.title = '来源：' + item.sources.join('、');
@@ -185,7 +162,7 @@
     lockBtn.onclick = async function () {
       item.locked = !item.locked;
       mark('relationship');
-      renderRelationship(state.learned.relationship.items);
+      renderItems('relationship');
       await save('relationship');
     };
     meta.append(status, source, lockBtn);
@@ -196,7 +173,7 @@
       confirmBtn.onclick = async function () {
         confirmBtn.disabled = true;
         try {
-          await enqueue(() => doSave('relationship', true, item.id));
+          await save('relationship', true, item.id);
         } finally {
           confirmBtn.disabled = false;
         }
@@ -229,123 +206,37 @@
       };
       meta.append(restoreBtn);
     }
-    var remove = document.createElement('button');
-    remove.type = 'button';
-    remove.textContent = '删除';
-    remove.onclick = function () { removeRelationship(item, remove); };
-    meta.append(remove);
     return meta;
   }
-  async function removeRelationship(item, button) {
+  async function removeItem(card, item, button) {
     if (!button.dataset.armed) {
       button.dataset.armed = '1';
       button.textContent = '再点一次删除';
-      setTimeout(function () {
-        if (!button.isConnected) return;
-        delete button.dataset.armed;
-        button.textContent = '删除';
-      }, 4000);
+      setTimeout(() => { delete button.dataset.armed; button.textContent = '删除'; }, 4000);
       return;
     }
-    delete button.dataset.armed;
-    button.disabled = true;
-    state.learned.relationship.items = (state.learned.relationship.items || []).filter(function (row) {
-      return row.id !== item.id;
-    });
-    renderRelationship(state.learned.relationship.items);
-    renderCounts();
-    mark('relationship');
-    if (!await save('relationship')) {
-      dirty.delete('relationship');
-      unmark('relationship');
+    const items = state.learned[card].items, oldIndex = items.indexOf(item), wasDirty = dirty.has(card);
+    if (oldIndex < 0) return;
+    items.splice(oldIndex, 1);
+    mark(card);
+    renderItems(card);
+    const removedAt = revisions[card];
+    if (await save(card) === false) {
+      const live = state.learned[card].items;
+      if (!live.some(row => row.id === item.id)) live.splice(oldIndex, 0, item);
+      if (!wasDirty && revisions[card] === removedAt) dirty.delete(card);
+      renderItems(card);
       await load();
-      showError('这条没有删掉（原因见上）。列表已按硬盘上的内容重新读取。');
+      showError('这条没能删除。先核对原来的记录，再重试。');
     }
   }
-  function addRelationship() {
-    if (!state || !state.learned) return;
-    state.learned.relationship = state.learned.relationship || { updated_at: '' };
-    state.learned.relationship.items = state.learned.relationship.items || [];
-    state.learned.relationship.items.push({
-      id: 'new-' + (window.crypto && window.crypto.randomUUID
-        ? window.crypto.randomUUID()
-        : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)),
-      text: '',
-      status: 'confirmed',
-      source: 'user'
-    });
-    renderRelationship(state.learned.relationship.items);
-    renderCounts();
-    mark('relationship');
-  }
-  function renderDone(done) {
-    var details = $p('peter-ongoing-done');
-    var list = $p('peter-ongoing-done-list');
-    if (!details || !list) return;
-    details.hidden = !done.length;
-    if (!done.length) {
-      $p('peter-ongoing-done-count').textContent = '';
-      list.replaceChildren();
-      return;
-    }
-    $p('peter-ongoing-done-count').textContent = done.length + ' 条';
-    list.replaceChildren();
-    done.forEach(function (item) {
-      var row = document.createElement('div');
-      row.className = 'peter-ongoing-item peter-done-item';
-      var text = document.createElement('p');
-      text.className = 'peter-done-text';
-      text.textContent = item.text || '';
-      var meta = document.createElement('div');
-      meta.className = 'peter-ongoing-meta';
-      var stamp = document.createElement('span');
-      stamp.textContent = item.completed_at ? ('完成于 ' + shortTime(item.completed_at)) : '已完成';
-      var reopen = document.createElement('button');
-      reopen.type = 'button';
-      reopen.textContent = '重开';
-      reopen.onclick = function () { reopenOngoing(item, reopen); };
-      var remove = document.createElement('button');
-      remove.type = 'button';
-      remove.textContent = '删除';
-      remove.onclick = function () { removeOngoing(item, remove); };
-      meta.append(stamp, reopen, remove);
-      row.append(text, meta);
-      list.append(row);
-    });
-  }
-  async function removeOngoing(item, button) {
-    // Two clicks, like the memory page and the life page: no native confirm() to rely on.
-    if (!button.dataset.armed) {
-      button.dataset.armed = '1';
-      button.textContent = '再点一次删除';
-      setTimeout(function () {
-        if (!button.isConnected) return;
-        delete button.dataset.armed;
-        button.textContent = '删除';
-      }, 4000);
-      return;
-    }
-    delete button.dataset.armed;
-    button.disabled = true;
-    state.learned.ongoing.items = (state.learned.ongoing.items || []).filter(function (row) {
-      return row.id !== item.id;
-    });
-    renderOngoing(state.learned.ongoing.items);
-    renderCounts();
-    mark('ongoing');
-    if (!await save('ongoing')) {
-      await load();
-      showError('这条没有删掉（原因见上）。列表已按硬盘上的内容重新读取。');
-    }
-  }
-  async function reopenOngoing(item, button) {
-    button.disabled = true;
-    item.status = 'active';
-    delete item.completed_at;
-    renderOngoing(state.learned.ongoing.items);
-    renderCounts();
-    mark('ongoing');
-    if (!await save('ongoing')) await load();
+  function addItem(card) {
+    if (!state?.learned?.available) return;
+    const block = state.learned[card] ||= {updated_at: ''};
+    (block.items ||= []).push({id: 'new-' + (window.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)),
+      text: '', status: collections[card].status, ...(card === 'relationship' ? {source: 'user'} : {sources: []})});
+    mark(card);
+    renderItems(card);
   }
   function renderCounts() {
     for (const field of ['persona', 'background', 'user']) {
@@ -363,10 +254,16 @@
     var bar = $p('peter-budget-bar');
     if (bar) bar.style.width = Math.min(100, max ? used / max * 100 : 0) + '%';
   }
-  function render(data) {
-    var pending = new Set(dirty);
-    var previous = state;
+  function render(data, savedCard, paint = true) {
+    const pending = dirty, previous = state;
+    for (const card of Object.keys(collections)) {
+      const local = previous?.learned?.[card], server = data.learned?.[card];
+      if (pending.has(card) && local && data.learned) {
+        data.learned[card] = card === savedCard && server ? {...local, updated_at: server.updated_at} : local;
+      }
+    }
     state = data;
+    if (!paint) return;
     var p = data.persona, b = data.background, u = data.user_persona, l = data.learned;
     if (!pending.has('persona')) $p('peter-persona').value = p.text || '';
     count($p('peter-persona-count'), p.text || '', null);
@@ -383,19 +280,9 @@
     }
     if (l && l.available) {
       showError('');
-      $p('peter-ongoing-saved').textContent = shortTime(l.ongoing && l.ongoing.updated_at);
-      // A save that lands while Lan is still typing must not wipe the newer text off the screen.
-      if (pending.has('ongoing') && previous && previous.learned && previous.learned.ongoing) {
-        l.ongoing.items = previous.learned.ongoing.items;
-      } else {
-        renderOngoing((l.ongoing && l.ongoing.items) || []);
-      }
-      $p('peter-relationship-saved').textContent = shortTime(l.relationship && l.relationship.updated_at);
-      if (pending.has('relationship') && previous && previous.learned && previous.learned.relationship) {
-        l.relationship = l.relationship || {};
-        l.relationship.items = previous.learned.relationship.items;
-      } else {
-        renderRelationship((l.relationship && l.relationship.items) || []);
+      for (const card of Object.keys(collections)) {
+        $p('peter-' + card + '-saved').textContent = shortTime(l[card]?.updated_at);
+        if (!pending.has(card)) renderItems(card);
       }
       renderCounts();
     } else {
@@ -403,7 +290,6 @@
     }
     var nodes = document.querySelectorAll('.peter-card');
     for (let i = 0; i < nodes.length; i++) nodes[i].classList.remove('peter-dirty');
-    dirty = pending;
     pending.forEach(function (card) {
       var node = cardNode(card);
       if (node) node.classList.add('peter-dirty');
@@ -415,7 +301,10 @@
     return next;
   }
   function load() { return enqueue(doLoad); }
-  function save(card, renderPage) { return enqueue(function () { return doSave(card, renderPage); }); }
+  function save(card, renderPage, confirmId) {
+    const drafts = dirty;
+    return enqueue(() => drafts === dirty ? doSave(card, renderPage, confirmId) : undefined);
+  }
   async function doLoad() {
     $p('peter-status').textContent = '读取中…';
     try {
@@ -433,13 +322,10 @@
     if (card === 'persona') return { action: 'save_persona', text: $p('peter-persona').value };
     if (card === 'background') return { action: 'save_background', text: $p('peter-background').value };
     if (card === 'user') return { action: 'save_user_persona', text: $p('peter-user').value };
-    if (card === 'ongoing') return { action: 'save_ongoing',
-      // A row added with 新增 and left empty would make the whole save fail ("正文为空").
-      items: state.learned.ongoing.items.filter(function (item) { return (item.text || '').trim(); }),
-      expected_updated_at: state.learned.ongoing.updated_at };
-    if (card === 'relationship') return { action: 'save_relationship',
-      items: (state.learned.relationship.items || []).filter(function (item) { return (item.text || '').trim(); }),
-      expected_updated_at: state.learned.relationship.updated_at };
+    if (Object.hasOwn(collections, card)) {
+      const {items = [], updated_at} = state.learned[card];
+      return {action: 'save_' + card, items: items.filter(item => item.text?.trim()), expected_updated_at: updated_at};
+    }
     return null;
   }
   async function doSave(card, renderPage, confirmId) {
@@ -452,21 +338,9 @@
         return false;
       }
       // Leave the on-screen state untouched until the server accepts the write.
-      body.items = body.items.map(item => item.id === confirmId
-        ? { ...item, status: 'confirmed' }
-        : item);
+      body.items[body.items.indexOf(target)] = { ...target, status: 'confirmed' };
     }
     var revision = revisions[card] || 0;
-    // Review: while another card's save is in flight, Lan may still be editing the relationship rows.
-    // Keep that local state instead of letting the server response become what a queued save reads.
-    var keepRelationship = card !== 'relationship' && dirty.has('relationship')
-      && state && state.learned && state.learned.relationship;
-    var keptItems = keepRelationship
-      ? state.learned.relationship.items.map(function (row) { return Object.assign({}, row); })
-      : null;
-    // Review: keep the timestamp paired with those rows. If the chat changed this block meanwhile,
-    // the next save still fails its concurrency check instead of silently overwriting that change.
-    var keptUpdatedAt = keepRelationship ? state.learned.relationship.updated_at : null;
     $p('peter-status').textContent = '保存中…';
     try {
       var data = await request(body);
@@ -475,13 +349,12 @@
         dirty.delete(card);
         unmark(card);
       }
-      if (keptItems && data.learned && data.learned.relationship) {
-        data.learned.relationship.items = keptItems;
-        data.learned.relationship.updated_at = keptUpdatedAt;
-      }
-      // render() remembers the pre-request state as "previous", so pending edits are not overwritten.
-      if (renderPage !== false) render(data);
-      else state = data;
+      const local = confirmId && dirty.has(card) && state.learned[card].items;
+      const index = local ? local.findIndex(item => item.id === confirmId && item.status === 'uncertain') : -1;
+      const accepted = index >= 0 && data.learned[card].items.find(item => item.id === confirmId);
+      if (accepted) local[index] = {...accepted, text: local[index].text, locked: local[index].locked};
+      render(data, card, renderPage !== false);
+      if (accepted) renderItems(card);
       $p('peter-status').textContent = '已保存 · ' + new Date().toLocaleTimeString();
       return true;
     } catch (error) {
@@ -496,7 +369,7 @@
       if (!await save(cards[i], false)) return false;
     }
     if (state) render(state);
-    return true;
+    return !dirty.size;
   }
   window.peterPageDirty = function () { return dirty.size > 0; };
   window.peterLeaveGuard = function () {
@@ -507,7 +380,7 @@
       const close=openChatDialog({title:'还没保存', content:[veilElement('p','','这次改动要保存吗？')],
         buttons:[cancel,discard,saveBtn], initialFocus:saveBtn, cancelButton:cancel, buttonClass:'tool-row',
         dismissLabel:'取消', onCancel:()=>resolve('cancel')});
-      discard.onclick=()=>{close();resolve('discard')};
+      discard.onclick=()=>{dirty=new Set();close();resolve('discard')};
       saveBtn.onclick=async()=>{saveBtn.disabled=true;const ok=await saveAll();close();resolve(ok?'discard':'cancel')};
     });
   };
@@ -524,14 +397,10 @@
       if (action) action.onclick = function () { save(pair[0]); };
     });
     $p('peter-learned-open').onclick = () => window.veilWorkspace?.go('brain-cognition');
-    $p('peter-ongoing-save').onclick = function () { save('ongoing'); };
-    $p('peter-ongoing-add').onclick = function () {
-      state.learned.ongoing.items.push({ id: 'new-' + Date.now(), text: '', status: 'active', sources: [] });
-      renderOngoing(state.learned.ongoing.items);
-      mark('ongoing');
-    };
-    $p('peter-relationship-save').onclick = function () { save('relationship'); };
-    $p('peter-relationship-add').onclick = addRelationship;
+    for (const card of Object.keys(collections)) {
+      $p('peter-' + card + '-save').onclick = () => save(card);
+      $p('peter-' + card + '-add').onclick = () => addItem(card);
+    }
     $p('peter-persona-restore').onclick = function () { restore('persona', 'peter-persona-versions'); };
     $p('peter-background-restore').onclick = function () { restore('background', 'peter-background-versions'); };
     window.addEventListener('beforeunload', function (event) {

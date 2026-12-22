@@ -357,32 +357,31 @@ def _memory_module(tools, memory_diag, memory_live):
 
 
 def _experience_module(experience, exp_status):
-    status = exp_status if isinstance(exp_status, dict) else {}
-    last = status.get('last')
-    last = last if isinstance(last, dict) else {}
+    from veil.brain.recent_experiences import experience_health
+
+    status = exp_status or {}
+    when, row = _latest(experience, lambda _: True) or (None, {})
+    last = status.get('last') or row
+    state = experience_health({**status, 'last': last})
     recovery = status.get('recovery') or {}
     review, source = (int(recovery.get(key) or 0) for key in ('needs-review', 'needs-source'))
-    when, row = _latest(experience, lambda _: True) or (None, {})
-    kind = row.get('kind')
-    if status.get('enabled') is False:
-        return _module('memory_tidy', 'paused', '经历整理开关是关的',
-                       last_ok=last.get('time') if last.get('kind') == 'checkpoint' else None)
-    if kind == 'error':
-        return _module('memory_tidy', 'error', 'experience-memory.jsonl 最新一条是 error',
-                       reason=redact_text(row.get('reason') or row.get('detail'))[:120], last_fail=when)
-    if review + source:
-        return _module('memory_tidy', 'attention', f'recovery-state 有 {review + source} 条待人工处理记录',
-                       reason=f'待人工审核 {review} 条 · 待补来源 {source} 条',
-                       last_ok=when if kind == 'checkpoint' else None)
-    if kind == 'budget':
-        return _module('memory_tidy', 'paused', '今天的整理预算已用完', last_fail=when)
-    if kind == 'checkpoint':
-        summary = f"写入 {last.get('written', 0)} · 更新 {last.get('updated', 0)}" if last else ''
-        return _module('memory_tidy', 'observed', 'experience-memory.jsonl 最新一条是 checkpoint（历史结果）',
-                       reason=summary, last_ok=when)
-    if status.get('enabled') and status.get('available'):
-        return _module('memory_tidy', 'idle', '经历整理已启用，等待下一次增量触发')
-    return _module('memory_tidy', 'unknown', '没有整理记录')
+    evidence = {
+        'paused': '自动经历整理开关是关的',
+        'stalled': '经历整理后台没有按期推进',
+        'error': '最近整理失败且仍有未完成的整理任务',
+        'attention': f'recovery-state 有 {review + source} 条待人工核查记录',
+        'budget': 'experience-memory.jsonl 最近一次记录是预算搁置',
+        'observed': 'experience-memory.jsonl 最近一次整理记录（历史证据）',
+        'idle': '自动经历整理可用，等待下一批共同经历',
+        'unknown': '没有整理记录',
+    }
+    stamp = last.get('time') or (when if last is row else None)
+    detail = (f'待人工核查 {review} 条 · 待补来源 {source} 条' if state == 'attention' else
+              last.get('reason') or last.get('detail') if state in ('error', 'stalled') else '')
+    return _module('memory_tidy', 'error' if state == 'stalled' else 'paused' if state == 'budget' else state,
+                   evidence[state], reason=redact_text(detail)[:120],
+                   last_ok=stamp if last.get('kind') == 'checkpoint' else None,
+                   last_fail=stamp if state in ('error', 'budget') else None)
 
 
 def _consolidation_module(cons):

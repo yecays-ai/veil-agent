@@ -11,8 +11,8 @@ import os
 from pathlib import Path
 import shutil
 import sys
-import uuid
 
+from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery as ledger
 from veil.system.backup_restore import BackupError, RECOVERY_MARKER_NAME, cold_lock, sha256_file, utc_stamp
 
@@ -75,18 +75,6 @@ def _report(path, raw, lines, problems, cost, limit=20):
     return out
 
 
-def _write_atomic(path, payload):
-    temporary = path.with_name(path.name + f'.{uuid.uuid4().hex}.tmp')
-    try:
-        with temporary.open('wb') as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
 def repair(root, file, *, confirm=input, notice=print):
     root = Path(root).resolve()
     path = _resolve(root, file)
@@ -122,7 +110,7 @@ def repair(root, file, *, confirm=input, notice=print):
             raise BackupError('原文件备份校验失败，已停止，文件没有改动。')
         bad = {id(line) for line, _ in serious}
         quarantine = path.with_name(f'{path.stem}.quarantine-{stamp}.jsonl')
-        _write_atomic(quarantine, b''.join(line.raw for line, _ in serious))
+        atomic_write_bytes(quarantine, b''.join(line.raw for line, _ in serious), mode=None, sync_parent=False)
         repaired = b''.join(ledger.terminated_line(line.raw) for line in lines if id(line) not in bad)
         if cost:
             ledger.validate_cost_ledger(repaired)
@@ -137,7 +125,7 @@ def repair(root, file, *, confirm=input, notice=print):
                 for line, problem in serious])
             ledger.mark_unverified(path.parent, 'repair-quarantined', len(serious), ledger.UNVERIFIED_EVIDENCE,
                                    original_copy=original_copy.name, quarantine=quarantine.name)
-        _write_atomic(path, repaired)
+        atomic_write_bytes(path, repaired, mode=None, sync_parent=False)
         after = ledger.find_problems(ledger.read_lines(path.read_bytes()), cost_ledger=cost)
         if after:
             raise BackupError(f'修复后仍有问题（{len(after)} 行）；原文件已保存为 {original_copy.name}。')

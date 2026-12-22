@@ -9,7 +9,6 @@ import json
 import os
 import re
 import threading
-import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -18,6 +17,7 @@ from pathlib import Path
 
 from veil.core.agent_types import UserError, now
 from veil.core.runtime_env import lock_file
+from veil.paths import atomic_write_bytes
 
 UNVERIFIED_MARKER = 'costs-unverified.json'
 UNVERIFIED_EVIDENCE = 'costs-unverified.jsonl'
@@ -574,15 +574,6 @@ def read_marker(data_dir):
         return {'items': [], 'unreadable': True}
 
 
-def _write_json_atomic(path, value):
-    temporary = f'{path}.{uuid.uuid4().hex}.tmp'
-    with open(temporary, 'w', encoding='utf-8', newline='\n') as handle:
-        handle.write(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temporary, path)
-
-
 def _evidence_key(row):
     return json.dumps({k: v for k, v in row.items() if k != 'recorded'}, sort_keys=True, ensure_ascii=False)
 
@@ -631,11 +622,13 @@ def mark_unverified(data_dir, kind, count, evidence_file, **details):
     items = [item for item in previous.get('items', []) if isinstance(item, dict)]
     items.append({'kind': kind, 'count': count, 'evidence': evidence_file,
                   'recorded': datetime.now(timezone.utc).isoformat(), **details})
-    _write_json_atomic(marker_path(data_dir), {
+    payload = {
         'status': 'unverified-costs',
         'created': previous.get('created') or datetime.now(timezone.utc).isoformat(),
         'items': items,
-    })
+    }
+    atomic_write_bytes(Path(marker_path(data_dir)), (json.dumps(payload, ensure_ascii=False, indent=2) + '\n').encode('utf-8'),
+                       mode=None, sync_parent=False)
 
 
 def _carry_evidence_file(source_data, target_data, name):

@@ -348,14 +348,14 @@ window.veilDesktop = new Proxy({
         self.addCleanup(fixture.doCleanups)
         root, role = fixture.store.root, fixture.cfg.id
         notices = UserNotices(root, role)
-        notices.maintenance_transition('fixture', 'warning', 'Fictional receipt needs review.')
+        notices.maintenance_transition([('fixture', 'warning', 'Fictional receipt needs review.')])
         worker = ExperienceMemory(SimpleNamespace(id=role, memory={}), fixture.store, SimpleNamespace(clock=now), None, '', None, load_settings({}))
         fixture.store.append(worker.path, {'kind': 'manual-review', 'source_key': 'fixture-draft',
             'time': now(), 'items': [{'ref': 'fixture-ref', 'kind': 'entry', 'title': 'Fictional draft',
                                       'draft': 'Fictional review content'}]})
         migrate_role(fixture.store, role)
         worker = ExperienceMemory(SimpleNamespace(id=role, memory={}), fixture.store, SimpleNamespace(clock=now), None, '', None, load_settings({}))
-        notices.maintenance_transition('experience_review', 'review', 'One fictional draft needs review.')
+        notices.maintenance_transition([('experience_review', 'review', 'One fictional draft needs review.')])
         target = 'Lab/' + 'a' * 150 + '.txt'
         fixture.store.append(f'{role}/tools.jsonl', {
             'tool': 'append_file', 'path': target, 'state': '结果未确认', 'side_effect': True,
@@ -617,7 +617,6 @@ window.veilDesktop = new Proxy({
                 expect(page.locator('#memory-view .index-item[aria-current="true"]')).to_have_attribute('data-mem-id', 'B')
                 finish('list', library('old list'))
                 finish('/api/brain/overview', {'counts': {'active': 99}, 'layers': []})
-                finish('/api/brain/growth', {'summary': {}, 'days': []})
                 finish('A', library('A'))
                 # Flush the queued DOM work, then inspect the still-active B and the inactive Brain page.
                 page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')

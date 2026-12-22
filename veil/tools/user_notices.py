@@ -113,21 +113,25 @@ class UserNotices:
             write_items(self.path, data)
             return entry
 
-    def maintenance_transition(self, source, state, text):
-        """Keep actionable maintenance state in diagnostics, not the conversation."""
+    def maintenance_transition(self, changes):
+        """Publish one observed maintenance batch atomically, never into the conversation."""
         with self.lock:
             data = read_items(self.path)
             states = _maintenance(data)
-            data['maintenance'] = states
-            previous = states.get(source) or {}
-            if previous.get('state') == state or (not previous and not state):
-                return None
-            if state:
-                states[source] = {'id': uuid.uuid4().hex[:12], 'state': state, 'text': text,
-                                  'at': _now().isoformat(), 'handled_at': ''}
-            else:
-                states.pop(source, None)
-            write_items(self.path, data)
+            changed = False
+            for source, state, text in changes:
+                previous = states.get(source) or {}
+                if previous.get('state') == state or (not previous and not state):
+                    continue
+                if state:
+                    states[source] = {'id': uuid.uuid4().hex[:12], 'state': state, 'text': text,
+                                      'at': _now().isoformat()}
+                else:
+                    states.pop(source, None)
+                changed = True
+            if changed:
+                data['maintenance'] = states
+                write_items(self.path, data)
 
     def maintenance_items(self):
         with self.lock:
@@ -146,20 +150,6 @@ class UserNotices:
                 return self._attention_cache[1]
             except (OSError, UserError):
                 return 0
-
-    def take_maintenance(self, item_id):
-        with self.lock:
-            data = read_items(self.path)
-            for item in _maintenance(data).values():
-                if item['id'] == item_id:
-                    if not item['handled_at']:
-                        item['handled_at'] = _now().isoformat()
-                        for notice in data['items']:
-                            if notice.get('id') == item_id and notice.get('state') == 'pending':
-                                notice['state'] = 'handled'
-                        write_items(self.path, data)
-                    return item
-        return None
 
     def pending(self):
         with self.lock:

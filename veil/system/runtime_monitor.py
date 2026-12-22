@@ -152,12 +152,6 @@ class RuntimeMonitor:
             self._save(self._row('file_tools', 'attention', 'safe_to_retry', 'tool_unavailable',
                                  'Retry only when the user asks or the service becomes available.'))
 
-    def verify_tool_receipt(self, receipt):
-        with self.lock:
-            if self.current.get('operation_id') in (receipt, receipt.replace('receipt:', 'foreground:', 1)):
-                self._save(self._row('long_task', 'recovered', 'safe_recovery',
-                                     'user_verified_tool_receipt', 'The user verified the original tool receipt.'))
-
     def snapshot(self, long_tasks=None, tools=None):
         with self.lock:
             row = {key: value for key, value in self.current.items() if key != 'operation_id'}

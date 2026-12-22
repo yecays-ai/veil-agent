@@ -149,11 +149,6 @@ if errorlevel 1 (
 )
 
 :update_complete
-if not exist "desktop\node_modules\.bin\electron-packager.cmd" (
-    echo Desktop packaging dependencies are missing. Run setup-desktop.bat, then run this updater again.
-    set "UPDATE_EXIT=1"
-    goto end
-)
 echo Checking the pinned Nowhere runtime...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install-nowhere.ps1" -RepositoryPath "%CD%"
 if errorlevel 1 (
@@ -162,13 +157,14 @@ if errorlevel 1 (
 )
 call :check_stopped
 if errorlevel 1 goto end
-echo Packaging VEIL Desktop from the updated main source...
+echo Checking the VEIL Desktop build...
 pushd desktop
-call npm run package
+call npm run package -- --if-stale
 set "PACKAGE_EXIT=%ERRORLEVEL%"
 popd
 if not "%PACKAGE_EXIT%"=="0" (
     echo The source update completed, but desktop packaging failed. Fix the packaging error and run this updater again.
+    echo If desktop packaging dependencies are missing, run setup-desktop.bat first.
     set "UPDATE_EXIT=1"
     goto end
 )

@@ -5,7 +5,7 @@
 - 项目里的 `data\`（聊天、费用账本、Brain 记忆与事件、授权、长期任务、workspace……）、`characters\`、`persona\`、`.env`。
 - 桌面版自己的设置：`%APPDATA%\VEIL Desktop\desktop.json`（窗口位置等）和你选的聊天背景图 `appearance-background.*`。
 - 不备份：`%APPDATA%\VEIL Desktop\attachments`（附件缓存，原件在 `data\<角色>\media`，已被备份）、`session-data`（浏览器缓存）、`.venv`、`.deps`、桌面 exe（都可重新生成）。
-- 不备份的运行残留：`data\web_service.json`、`data\` 与 `data\<角色>\` 下遗留的 `*.tmp`、锁文件和运行日志。
+- 不备份的运行残留：`data\web_service.json`、`data\` 与 `data\<角色>\` 下遗留的 `*.tmp`、锁文件和运行日志。已退役的角色反馈日志 `data/<角色>/experience-feedback.jsonl` 和旧小红书侧车的私有运行目录 `data/<角色>/xiaohongshu/` 不再备份或恢复，不改现有原件；工作区内同名用户文件保留。
 
 ## 备份放哪里
 
@@ -22,12 +22,12 @@ VEIL_BACKUP_DIR=X:\VEIL-backups
 每角色的模型协议选项保存在 `data/<角色>/model-protocol.json`，和模型清单一起备份。旧版忽略此文件，切换模型也不覆盖它；升级回来会重新读取。不要为了回退代码，用旧备份覆盖更新后新增的聊天或记忆。
 ## 更新前自动备份
 
-双击 `update.bat` 时：
+双击 `update-main.cmd` 或 `update.bat` 时：
 
 1. 先检查有没有新版本；已经是最新就不备份。
 2. 有新版本时，先退出 Peter，更新程序会备份到 `VEIL_BACKUP_DIR`。
 3. 备份失败（没设置位置、磁盘空间不足、位置不可用……）就**停止更新**，屏幕写明原因；你的程序和数据都没有被改动。
-4. 这一次确实不想备份，运行 `update.bat --skip-backup`；屏幕会写明「没有备份」。
+4. 只有 `update.bat` 支持显式传入 `--skip-backup`；屏幕会写明「没有备份」。
 
 ## 恢复
 
@@ -56,6 +56,6 @@ $backup = "X:\VEIL-backups\VEIL-Agent-Backup-实际时间戳"
 
 ### Brain 数据随整份冷备恢复
 
-冷备包含每个角色的 Brain 数据库。已有目标的 SQLite 永久删除标记及历史反馈删除标记会在安装备份前应用，避免旧备份复活已删除的内容。全新目标没有更新的删除依据，恢复只知道备份当时的状态。
+冷备包含每个角色的 Brain 数据库。已有目标的 SQLite 永久删除标记会在安装备份前应用，避免快照复活已删除的内容。全新目标没有更新的删除依据，恢复只知道备份当时的状态。仍含未迁移旧事件账本的布局不再支持；使用当前事件已迁入 Brain 的冷备。
 
 旧单库和 bundle 不属于冷备格式。单库仍可用 Brain 的只读 check / inspect 查看与核验；不要把单个旧库覆盖到角色目录。

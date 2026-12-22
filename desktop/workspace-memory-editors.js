@@ -32,8 +32,8 @@ window.createVeilMemoryEditors = function ({
     return row;
   }
   const cognitionDrafts = new WeakMap();
-  let eventsRenderSeq = 0;
-  const leaveEventsWorkspace = () => { eventsRenderSeq += 1; };
+  const owns = (host, node) =>
+    Boolean(node) && host.children[0] === node && !host.closest?.('[data-page-view]')?.hidden;
 
   function buildConsolidationPanel(req, data, refresh) {
     const initial = data.settings || {};
@@ -92,12 +92,11 @@ window.createVeilMemoryEditors = function ({
   }
 
   async function renderEventsWorkspace(host, req, focusEventId = null) {
-    const renderSeq = ++eventsRenderSeq;
     host.querySelector('.events-load-status')?.remove();
     const loadStatus = el('div', 'events-load-status', '正在加载共同经历与事件故事…');
     host.prepend(loadStatus);
     const { ok, data } = await reqJson(req, '/api/memory/events');
-    if (renderSeq !== eventsRenderSeq) return;  // a newer navigation already owns the view
+    if (!owns(host, loadStatus)) return;
     if (!ok) {
       // 读不到 ≠ 没有：给出可重试的失败态，不渲染“暂无事件故事”。
       loadStatus.replaceChildren(el('p', 'muted', '暂时无法读取共同经历，已加载的内容保留。'),
@@ -122,17 +121,16 @@ window.createVeilMemoryEditors = function ({
     readerPane.append(renderEmptyState('在左侧选择一个事件', '查看完整故事脉络、时间阶段、关联记忆卡与事件整理操作。'));
 
     let selectedId = focusEventId || events[0]?.event_id || events[0]?.id;
-    let detailSeq = 0;
 
     async function loadEventDetail(evId) {
       selectedId = evId;
-      const seq = ++detailSeq;
       for (const n of listPane.querySelectorAll('.index-item')) {
         n.setAttribute('aria-current', String(n.dataset.evId === evId));
       }
-      readerPane.replaceChildren(el('p', '', '正在读取事件详情…'));
+      const loading = el('p', '', '正在读取事件详情…');
+      readerPane.replaceChildren(loading);
       const res = await reqJson(req, `/api/memory/event?id=${encodeURIComponent(evId)}`);
-      if (seq !== detailSeq) return;  // a newer selection already owns the pane
+      if (!host.contains(filterInput) || readerPane.children[0] !== loading) return;
       if (!res.ok || !res.data) {
         readerPane.replaceChildren(el('p', '', '读取事件详情失败。'));
         return;
@@ -202,7 +200,7 @@ window.createVeilMemoryEditors = function ({
             status.textContent = result.data?.error || '操作失败，请刷新核对后重试。';
             return;
           }
-          if (seq === detailSeq && renderSeq === eventsRenderSeq) {
+          if (owns(host, filterInput) && readerPane.contains(tags)) {
             await renderEventsWorkspace(host, req, move ? target.value : result.data.event_id);
           }
         }
@@ -283,21 +281,27 @@ window.createVeilMemoryEditors = function ({
   }
 
   async function renderCognitionWorkspace(host, req) {
-    host.replaceChildren(el('p', '', '正在加载关系底座与习得认知…'));
-    const [pageRes, verRes, consRes] = await Promise.all([
-      reqJson(req, '/api/peter-page'),
-      reqJson(req, '/api/peter-page/versions'),
-      reqJson(req, '/api/brain/consolidation'),
-    ]);
-    const learned = pageRes.data?.learned || {};
-    if (!pageRes.ok) {
-      host.replaceChildren(renderEmptyState('无法读取认知记录', pageRes.data?.error || '请确认后端正常运行。'),
+    const loading = el('p', '', '正在加载关系底座与习得认知…');
+    host.replaceChildren(loading);
+    let snapshot = await reqJson(req, '/api/peter-page?view=cognition');
+    if (!owns(host, loading)) return;
+    if (snapshot.status === 403) snapshot = await reqJson(req, '/api/peter-page');
+    if (!owns(host, loading)) return;
+    const data = snapshot.data || {};
+    if (!snapshot.ok) {
+      host.replaceChildren(renderEmptyState('无法读取认知记录', snapshot.data?.error || '请确认后端正常运行。'),
         action('重试', () => renderCognitionWorkspace(host, req)));
       return;
     }
+    const learned = data.learned || {};
+    const [versions, consData] = 'consolidation' in data ? [data.versions, data.consolidation] :
+      await Promise.all([
+        reqJson(req, '/api/peter-page/versions').then(res => res.data?.items || res.data?.versions || []),
+        reqJson(req, '/api/brain/consolidation').then(res => res.ok ? res.data : null),
+      ]);
+    if (!owns(host, loading)) return;
     const drafts = cognitionDrafts.get(host) || new Map();
     cognitionDrafts.set(host, drafts);
-    const versions = verRes.data?.items || verRes.data?.versions || [];
 
     const relItems = learned.relationship?.items || [];
     const ongoingItems = learned.ongoing?.items || [];
@@ -404,6 +408,7 @@ window.createVeilMemoryEditors = function ({
           control.hidden = false;
         });
         save.addEventListener('click', async () => {
+          const submitted = drafts.get(key);
           save.disabled = cancel.disabled = input.readOnly = true;
           const res = await postJson(req, '/api/peter-page', {
             action: 'save_learned', section: key, text: input.value, expected_updated_at: draft.updated,
@@ -413,8 +418,8 @@ window.createVeilMemoryEditors = function ({
             save.disabled = cancel.disabled = input.readOnly = false;
             return;
           }
-          drafts.delete(key);
-          await renderCognitionWorkspace(host, req);
+          if (drafts.get(key) === submitted) drafts.delete(key);
+          if (!owns(host, budgetCard) || !owns(host, await renderCognitionWorkspace(host, req))) return;
           const receipt = host.querySelector(`[data-cognition-section="${key}"]`);
           if (receipt) receipt.textContent = '已保存';
         });
@@ -433,8 +438,7 @@ window.createVeilMemoryEditors = function ({
 
     // P6-S6-3: Consolidation results, evidence provenance, cognitive evolution & historical experience candidates.
     const consNodes = [];
-    const consData = consRes.ok && consRes.data?.available ? consRes.data : null;
-    if (consData) {
+    if (consData?.available) {
       const eff = consData.effective || {};
       const budget = consData.budget || {};
       const consCard = group('article', 'veil-card',
@@ -547,6 +551,7 @@ window.createVeilMemoryEditors = function ({
     }
     if (!versions.length) techDet.append(el('p', 'muted', '暂无认知版本变更记录。'));
     host.replaceChildren(budgetCard, grid, ...consNodes, group('article', 'veil-card', techDet));
+    return budgetCard;
   }
 
   const formatVersionCount = count => `版本: ${count ?? 0}`;
@@ -973,7 +978,6 @@ window.createVeilMemoryEditors = function ({
 
   return {
     renderEventsWorkspace,
-    leaveEventsWorkspace,
     renderCognitionWorkspace,
     buildConsolidationPanel,
     memoryLibrary,

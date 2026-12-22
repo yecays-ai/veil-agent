@@ -1,13 +1,12 @@
 """Ticket 214: keep a dated copy of persona/peter.md whenever its content is new."""
 import json
-import secrets
 from veil.core.agent_types import UserError, now, identity_text
 import hashlib
-import os
 import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from veil.paths import atomic_write_bytes
 
 VERSION_DIR = 'versions'
 _NAME = re.compile(r'^(?P<stem>.+)\.(?P<stamp>\d{8}-\d{6})(?:-(?P<n>\d+))?\.md$')
@@ -54,23 +53,10 @@ def snapshot(persona_path, now=None):
         for attempt in range(100):
             suffix = '' if attempt == 0 else f'-{attempt}'
             target = folder / f'{persona_path.stem}.{stamp}{suffix}.md'
-            if target.exists():
-                continue
-            # Write under a name restore never lists, then move it into place, so an
-            # interrupted write cannot leave a half-copy that looks like a version.
-            partial = folder / (target.name + '.partial')
             try:
-                with partial.open('wb') as handle:
-                    handle.write(data)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(partial, target)
-            except OSError:
-                try:
-                    partial.unlink()
-                except OSError:
-                    pass
-                raise
+                atomic_write_bytes(target, data, mode=None, replace=False, sync_parent=False)
+            except FileExistsError:
+                continue
             return target
     except OSError as exc:
         print(f'[persona] 人设版本没能保存（不影响启动）：{exc}', file=sys.stderr)
@@ -111,18 +97,10 @@ def _write_page_file(path, text):
         raise UserError('内容必须是文字。')
     path.parent.mkdir(parents=True, exist_ok=True)
     snapshot(path)
-    temporary = path.with_name(path.name + f'.{secrets.token_hex(4)}.tmp')
     try:
-        with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-            handle.write(text.rstrip() + ('\n' if text.strip() else ''))
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        atomic_write_bytes(path, (text.rstrip() + ('\n' if text.strip() else '')).encode('utf-8'),
+                           mode=None, sync_parent=False)
     except OSError as exc:
-        try:
-            temporary.unlink()
-        except OSError:
-            pass
         raise UserError(f'写 {path.name} 失败：{exc}。修改没有保存；请重试。') from exc
 
 def peter_page(chat):

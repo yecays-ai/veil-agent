@@ -101,6 +101,17 @@ def _event_updates(db, bounds, fields):
                              " AND kind IN ('event-op','event-update')"))
 
 
+def growth_window(growth, limit=None):
+    """Project a shorter interval without repeating the full memory and journal reads."""
+    days = growth['days'] if limit is None else growth['days'][-limit:]
+    summary = {**growth['summary'], 'from_date': days[0]['date'], 'to_date': days[-1]['date']}
+    for key in _COUNTS[:5]:
+        summary[f'actual_{key}'] = sum(row[key] for row in days)
+    for key in ('events_created', 'events_updated', 'net_growth'):
+        summary[key] = sum(row[key] for row in days)
+    return {'summary': summary, 'days': days}
+
+
 def growth_statistics(db, range_key='7d', from_date='', to_date='', *, connection=None):
     today = datetime.now().date()
     lo, hi = _bounds(range_key, from_date, to_date, today)
@@ -166,25 +177,20 @@ def growth_statistics(db, range_key='7d', from_date='', to_date='', *, connectio
                             stats[day][kind] += 1
 
     stock, total = pre_created + pre_delta - unlogged, pre_created
-    selected = Counter()
     for day, row in stats.items():
-        selected.update({k: row[k] for k in _COUNTS})
         net = row['added'] + row['restored'] - row['archived'] - row['deleted']
         stock, total = stock + net, total + row['added']
         row.update(net_growth=net, cumulative=max(0, stock), cumulative_created=max(0, total),
                    by_type=dict(day_kinds[day]))
     days = list(stats.values())
-    summary = dict(from_date=lo.strftime('%Y-%m-%d'), to_date=hi.strftime('%Y-%m-%d'),
-                   total_created=counts['active'] + counts['archived'] + counts['deleted'],
+    summary = dict(total_created=counts['active'] + counts['archived'] + counts['deleted'],
                    **{f'total_{k}': counts[k] for k in ('active', 'archived', 'deleted', 'events')},
-                   **{f'actual_{k}': selected[k] for k in _COUNTS[:5]},
-                   events_created=selected['events_created'], events_updated=selected['events_updated'],
-                   net_growth=sum(r['net_growth'] for r in days), history_incomplete=bool(unlogged),
+                   history_incomplete=bool(unlogged),
                    history_incomplete_reason=(
                        f'有 {unlogged} 条历史归档或删除记忆缺少写入账本流水，无法精确重建其状态变更时间'
                        if unlogged else ''), by_type=dict(kinds), by_bucket=dict(buckets),
                    last_updated_at=stamp)
-    return dict(summary=summary, days=days)
+    return growth_window({'summary': summary, 'days': days})
 
 
 def growth_report_data(db, range_key, from_date, to_date, include_details):
