@@ -263,7 +263,7 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
                     jobs=chat.user_notices, owner=not autonomy and chat.host_turn.owner_job_controls(),
                 )
             elif chat.tools:
-                visual = canonical in WINDOWS_DESKTOP_TOOL_NAMES or canonical in ('browser', 'preview_lab_page', 'run_lab_python')
+                visual = canonical in WINDOWS_DESKTOP_TOOL_NAMES or canonical == 'preview_lab_page'
                 kw = {'should_stop': _stop_check(chat, autonomy)}
                 if not visual and getattr(chat.files, 'host_execution_enabled', False) is True:
                     kw['owner_host_turn'] = not autonomy and chat.host_turn.host_access()

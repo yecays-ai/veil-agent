@@ -534,7 +534,7 @@ class ParallelSubagentTests(unittest.TestCase):
         from unittest.mock import patch
 
         safe = 'mcp__role_xiaohongshu__xiaohongshu'
-        known_id = 'mcp__github__github_read'
+        known_id = 'mcp__github__get_me'
         unknown = 'mcp__third_party__unknown'
         mcp = MCPServices(self.root / 'readonly-mcp.json')
         self.addCleanup(mcp.close)
@@ -546,7 +546,7 @@ class ParallelSubagentTests(unittest.TestCase):
         mcp.register_adapter('xiaohongshu', Mock())
         with patch.object(mcp, 'schemas', return_value=[{'function': {'name': name}}
                                                        for name in (safe, known_id, unknown)]):
-            for mode, expected in (('full', [safe, known_id, unknown]), ('readonly', [safe])):
+            for mode, expected in (('full', [safe, known_id, unknown]), ('readonly', [safe, known_id])):
                 offered = _build_subagent_tools(None, mcp, mode=mode, host_access=True, has_host_jobs=False)
                 self.assertEqual([item['function']['name'] for item in offered], expected)
 

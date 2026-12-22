@@ -6,6 +6,13 @@
 
 - [ ] **手机 MCP、重复待办与报告复制**：手机只显示可执行的 MCP 开关；切换生活页日期，重复待办计入对应日的统计；阻止剪贴板写入时复制提示失败。
 
+## 原生能力替换 · 待真机确认
+
+- [ ] **Chrome 通用底座**：Lan 在正式 Chrome 从 Web Store 安装 Playwright Extension（`mmlmfjhmonkocbjadbfplnigmagldckm`），启用 `playwright` MCP 后首次调用在 connect 页手动选中已有标签并 Allow。普通聊天与自主活动都能读取已登录页面、页面查找、明确展开内容、切换到已授权标签、截图回传；退出/禁用服务或 Stop 不关闭用户标签；手动配对一次后，把扩展 UI 里的 `PLAYWRIGHT_MCP_EXTENSION_TOKEN` 写入实例 `.env`，之后由 `--resume-session --session-name VEIL` 自动恢复已授权标签组而不必每次 Allow；登录过期、验证码由 Lan 在 Chrome 中接续。隔离验证已覆盖临时 Chromium 扩展配对（读已登录页/查找/展开/切标签/截图）与临时 Chrome 的搜索/重连；token+resume 自动恢复与正式 Chrome 的扩展安装、Allow 未验。
+- [ ] **GitHub 官方 MCP**：在实例 `.env` 配置 `GITHUB_PERSONAL_ACCESS_TOKEN`（也兼容 `GH_TOKEN` / `GITHUB_TOKEN`，会由程序改名为官方服务要求的变量）。确认 Peter 可读取授权账号、私库文件、Issue、PR、提交与 Actions；写入 Issue/评论、PR、分支/文件、Actions 触发前弹审批卡，卡上能看清站点/账号、仓库、动作和实际内容；拒绝与 Stop 不发出；批准后只执行该次并读回回执。已用一次性私有测试仓直调官方工具验证读写与清理；独立验收已用真实 MCPServices + 官方 GitHub MCP + 真实审批回调验证：读直跑、拒绝不发出、批准后发出并读回、审批文案含账号/仓库/动作/内容；审批 UI 卡渲染、真实模型调用与正式仓库写入未验。
+- [ ] **小红书保留边界**：已登录信息流/搜索/帖子/评论/图片/截图/登录失效人工接续尚未用通用 Chrome 底座完整验证；当前保留旧专用侧车与其独立账号绑定（不与 Lan 个人 Chrome 登录态混用）。若日后退役，需先补齐上述场景并确认产品身份边界。
+- [ ] **Lab 回归**：普通聊天中写脚本 → 宿主 `run_command` → 产物可打开、退出码正确、后台任务与 Stop 管住进程树；Lab 预览与小游戏照常；工具清单不再出现 `run_lab_python` / `tinker_in_lab`。
+
 ## Brain · 归档事件与整理提醒
 
 - [ ] **正式部署后观察**：新巡检把仍在归档的待重整项目列为说明，后台不再反复发起空整理；既有归档与历史故障不变。经历整理已有成功检查点的旧告警随下一次维护观察退场，新故障仍显示。归档与恢复路径已在隔离库验证，不为验收修改正式记忆。

@@ -98,9 +98,7 @@ class FakeInteractionBackend:
         self.list_error = None
         self.inspect_calls = 0
         self.after_approval_control = None
-        self.launch_url = None
         self.launch_error = None
-        self.open_window_on_launch = True
 
     def _check_default_desktop(self):
         pass
@@ -147,17 +145,10 @@ class FakeInteractionBackend:
         # 1x1 transparent PNG data URI
         return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
 
-    def start_application(self, app, _stopped, _monitor, _input_snapshot, *, url=None):
+    def start_application(self, app, _stopped, _monitor, _input_snapshot):
         if self.launch_error:
             raise self.launch_error
         self.launches += 1
-        self.launch_url = url
-        if url is not None and self.open_window_on_launch:
-            self.windows.append({
-                'id': 'chrome-guest-window', 'handle': 102, 'title': 'Guest page',
-                'process_path': r'C:\Program Files\Google\Chrome\Application\chrome.exe',
-                'foreground': False,
-            })
         return object()
 
 
@@ -292,105 +283,6 @@ class WindowsInteractionTests(unittest.TestCase):
                 },
             })
 
-    def test_peters_chrome_allowlist_has_guest_open_and_no_browser_controls(self):
-        if os.name != 'nt':
-            self.skipTest('Windows browser installation paths are Windows-only.')
-        root = Path(__file__).resolve().parents[1]
-        applications = load_application_allowlist(root, 'peter', {
-            'enabled': True, 'apps_file': 'windows-apps.toml',
-        })
-        chrome = applications['chrome']
-        self.assertTrue(chrome['public_web'])
-        self.assertEqual(chrome['label'], 'Google Chrome Guest')
-        self.assertEqual(chrome['launch_path'], r'c:\program files\google\chrome\application\chrome.exe')
-        self.assertEqual(chrome['actions'], frozenset())
-
-    def test_public_browser_url_opens_a_separate_guest_window_without_activating_lans_chrome(self):
-        applications = validate_applications({
-            'chrome': {
-                'label': 'Google Chrome Guest',
-                'launch_path': r'C:\Program Files\Google\Chrome\Application\chrome.exe',
-                'process_paths': [r'C:\Program Files\Google\Chrome\Application\chrome.exe'],
-                'actions': [], 'public_web': True,
-            },
-        })
-        backend = FakeInteractionBackend()
-        backend.windows.append({
-            'id': 'w-' + '3' * 24, 'handle': 101, 'title': 'Lan private page',
-            'process_path': r'C:\Program Files\Google\Chrome\Application\chrome.exe',
-            'foreground': True,
-        })
-        tools = WindowsInteractionTools(True, applications, backend=backend, platform_enabled=True,
-                                        input_monitor=FakeInputMonitor())
-        result, state, _ = tools.invoke('windows_launch', {
-            'app_id': 'chrome', 'url': 'https://example.com/docs?x=1#part'})
-        self.assertEqual(state, '成功', result)
-        self.assertEqual(backend.launch_url, 'https://example.com/docs?x=1')
-        payload = json.loads(str(result).split('\n', 1)[1])
-        self.assertEqual(payload['window_id'], 'chrome-guest-window')
-        self.assertFalse(payload['reused'])
-        self.assertEqual(backend.actions, [])
-        self.assertNotIn('set_text', applications['chrome']['actions'])
-        self.assertNotIn('invoke', applications['chrome']['actions'])
-        result, state, _ = tools.invoke('windows_manage', {
-            'app_id': 'chrome', 'window_id': 'w-' + '3' * 24, 'action': 'activate'})
-        self.assertEqual(state, '被拒绝')
-        self.assertEqual(backend.actions, [])
-        result, state, _ = tools.invoke('windows_launch', {'app_id': 'chrome'})
-        self.assertEqual(state, '被拒绝')
-        for url in ('file:///C:/secret.txt', 'http://127.0.0.1/',
-                    'https://example.com/tool.exe', 'https://user@example.com/'):
-            result, state, _ = tools.invoke('windows_launch', {'app_id': 'chrome', 'url': url})
-            self.assertEqual(state, '被拒绝', url)
-        self.assertEqual(backend.launches, 1)
-
-    def test_chrome_backend_checks_installation_and_starts_in_guest_mode(self):
-        app = {
-            'app_id': 'chrome', 'label': 'Google Chrome Guest',
-            'launch_path': r'C:\Program Files\Google\Chrome\Application\chrome.exe',
-            'public_web': True,
-        }
-        backend = object.__new__(WindowsInteractionBackend)
-        monitor = FakeInputMonitor()
-        with patch('veil.windows.windows_interaction.os.path.isfile', return_value=False):
-            with self.assertRaisesRegex(ObservationError, 'not installed'):
-                backend.start_application(app, lambda: False, monitor, monitor.snapshot(),
-                                          url='https://example.com/')
-
-        if os.name != 'nt':
-            self.skipTest('Chrome process launch arguments are Windows-specific.')
-        with patch.object(backend, '_check_default_desktop'), \
-                patch.object(backend, '_cancelled'), \
-                patch('veil.windows.windows_interaction.os.path.isfile', return_value=True), \
-                patch('veil.windows.windows_input.subprocess.Popen', return_value=Mock()) as popen:
-            backend.start_application(app, lambda: False, monitor, monitor.snapshot(),
-                                      url='https://example.com/')
-        args = popen.call_args.args[0]
-        self.assertEqual(args[:4], [app['launch_path'], '--guest', '--incognito', '--new-window'])
-        self.assertTrue(any(arg.startswith('--user-data-dir=') for arg in args))
-        self.assertIn('--no-first-run', args)
-        self.assertIn('--no-default-browser-check', args)
-        self.assertEqual(args[-1], 'https://example.com/')
-        self.assertFalse(popen.call_args.kwargs['shell'])
-
-    def test_chrome_process_start_exception_names_the_browser(self):
-        if os.name != 'nt':
-            self.skipTest('Chrome process launch errors are Windows-specific.')
-        app = {
-            'app_id': 'chrome', 'label': 'Google Chrome Guest',
-            'launch_path': r'C:\Program Files\Google\Chrome\Application\chrome.exe',
-            'public_web': True,
-        }
-        backend = object.__new__(WindowsInteractionBackend)
-        monitor = FakeInputMonitor()
-        with patch.object(backend, '_check_default_desktop'), \
-                patch.object(backend, '_cancelled'), \
-                patch('veil.windows.windows_interaction.os.path.isfile', return_value=True), \
-                patch('veil.windows.windows_input.subprocess.Popen', side_effect=OSError('blocked')):
-            with self.assertRaisesRegex(ObservationError, 'could not start Google Chrome Guest'):
-                backend.start_application(app, lambda: False, monitor, monitor.snapshot(),
-                                          url='https://example.com/')
-
     def test_launch_interrupted_after_process_start_returns_unknown_without_replay(self):
         monitor = FakeInputMonitor()
         tools, backend = self.make_tools(monitor=monitor)
@@ -412,11 +304,10 @@ class WindowsInteractionTests(unittest.TestCase):
         self.assertEqual(backend.launches, 1)
         self.assertFalse(backend.actions)
 
-    def test_nonbrowser_allowlisted_apps_cannot_receive_urls(self):
+    def test_launch_does_not_accept_urls(self):
         tools, backend = self.make_tools()
         result, state, _ = tools.invoke('windows_launch', {'app_id': 'notepad', 'url': 'https://example.com/'})
         self.assertEqual(state, '被拒绝')
-        self.assertIn('not authorized', str(result))
         self.assertEqual(backend.launches, 0)
 
     def test_launch_reuses_and_activates_the_allowlisted_window(self):
@@ -875,7 +766,6 @@ idle_seconds = 3
         tools = WindowsInteractionTools(True, {'notepad': {
             'app_id': 'notepad', 'label': 'Notepad', 'launch_path': NOTEPAD_PATH,
             'process_paths': (NOTEPAD_PATH,), 'actions': frozenset({'activate'}),
-            'public_web': False,
         }}, backend=backend, platform_enabled=True, input_monitor=FakeInputMonitor())
 
         # Mock discovery results
@@ -892,7 +782,6 @@ idle_seconds = 3
                 'can_launch': True,
                 'can_observe': True,
                 'can_interact': True,
-                'public_web': False,
             },
             {
                 'app_id': 'app_calc',
@@ -905,7 +794,6 @@ idle_seconds = 3
                 'can_launch': True,
                 'can_observe': True,
                 'can_interact': True,
-                'public_web': False,
             },
         ]
         tools.discovery = mock_discovery
@@ -938,7 +826,6 @@ idle_seconds = 3
             'can_launch': True,
             'can_observe': True,
             'can_interact': True,
-            'public_web': False,
         }
 
         # Window matching discovered app
@@ -984,7 +871,6 @@ idle_seconds = 3
             'can_launch': False,
             'can_observe': True,
             'can_interact': False,
-            'public_web': False,
         }
         res2, state2, _ = tools.invoke('windows_launch', {'app_id': 'app_unlaunchable'})
         self.assertEqual(state2, '被拒绝')
@@ -1005,7 +891,6 @@ idle_seconds = 3
             'can_launch': True,
             'can_observe': True,
             'can_interact': True,
-            'public_web': False,
         }
         backend.windows[0]['process_path'] = 'C:\\WindowsApps\\mspaint.exe'
         cases = [

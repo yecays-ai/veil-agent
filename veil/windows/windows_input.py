@@ -11,7 +11,6 @@ import time
 
 from veil.core.agent_types import identity_text
 from veil.paths import atomic_write_bytes, is_reparse_or_link
-from veil.windows import guest_profiles
 from veil.windows.desktop_access import (
     _windows_input_clock, program_input_made, register_input_tracker,
     tick_delta as _tick_delta, tick_is_after as _tick_is_after,
@@ -444,43 +443,25 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                         'points_count': sum(len(p) for p in strokes)}
         raise ObservationError(f'Unsupported canvas action: {action}')
 
-    def start_application(self, app, stopped, input_monitor, snapshot, *, url=None):
+    def start_application(self, app, stopped, input_monitor, snapshot):
         launch_path = app['launch_path']
         if launch_path is None:
             raise ObservationError(identity_text(f'{app["label"]} cannot be started by {{character_name}}; ask {{user_name}} to open it, then try again.', None))
         if os.name != 'nt' or not os.path.isfile(launch_path):
-            msg = (f'{app["label"]} is not installed at the configured path or its executable is unavailable.'
-                   if app.get('public_web') is True else 'The configured Windows application path does not exist on this computer.')
-            raise ObservationError(msg)
+            raise ObservationError('The configured Windows application path does not exist on this computer.')
         self._check_default_desktop()
         self._cancelled(stopped)
         self._require_unchanged_input(input_monitor, snapshot)
-        profile_dir = None
         try:
             args = [launch_path]
-            if app.get('launch_args') and url is None:
+            if app.get('launch_args'):
                 with contextlib.suppress(Exception):
                     args.extend(shlex.split(app['launch_args'], posix=False))
-            if url is not None:
-                if app.get('public_web') is not True:
-                    raise ObservationError('This application is not authorized to open public webpages.')
-                active = [d for _, d in list(guest_profiles.WATCHER.watched)]
-                guest_profiles.sweep_stale(skip=active)
-                guest_profiles.sweep_legacy(skip=active)
-                self._cancelled(stopped)
-                self._require_unchanged_input(input_monitor, snapshot)
-                profile_dir = str(guest_profiles.create_profile())
-                args.extend(['--guest', '--incognito', '--new-window', f'--user-data-dir={profile_dir}',
-                             '--no-first-run', '--no-default-browser-check', url])
             proc = subprocess.Popen(args, shell=False, cwd=ntpath.dirname(launch_path),
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, close_fds=True)
         except (OSError, ValueError) as exc:
-            if profile_dir:
-                guest_profiles.remove_profile(profile_dir)
             raise ObservationError(f'Windows could not start {app["label"]}. Check that the app can be launched.') from exc
-        if profile_dir:
-            guest_profiles.WATCHER.watch(proc, profile_dir)
         return proc
 
 

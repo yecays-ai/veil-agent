@@ -99,7 +99,6 @@ max_output_tokens = 32768
 persistent_append_file = "growth-journal.md"
 lab = "lab"
 lab_max_write_bytes = 200000
-python_sandbox = true
 enabled = true
 folder = "data/peter/workspace"
 max_steps = 0 # Auto: finish by progress, budget, or stop.
@@ -168,12 +167,8 @@ max_bytes = 4000
 [web]
 # Dedicated human login required. Only reads; external actions have no executable entry point.
 xiaohongshu_readonly = true
-browser_interaction = true
 # Ticket 099: direct-use, read-only public web search and fetch tools.
 enabled = true
-# Public research only. No developer GitHub credentials or write tools are exposed.
-github_readonly = true
-github_repository = "yecays-ai/veil-agent"
 
 [windows_observation]
 # Ticket 111: read-only window discovery and UIA observation. Screenshot fallback is transient
@@ -208,7 +203,6 @@ write_file = "scribble"
 move_lab_file = "shove_it"
 lab_file_digest = "fingerprint_file"
 preview_lab_page = "test_drive"
-run_lab_python = "tinker_in_lab"
 send_message = "bubble_up"
 recall_message = "take_it_back"
 stay_silent = "ghost_mode"
@@ -224,6 +218,4 @@ profile_edit = "jot_about_lan"
 web_search = "rabbit_hole"
 web_fetch = "skim_page"
 web_research = "dig_deep"
-browser = "field_trip"
-github_read = "snoop_github"
 xiaohongshu = "touch_cyber_grass"

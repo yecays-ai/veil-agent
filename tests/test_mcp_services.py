@@ -673,15 +673,21 @@ class GardenCaptureTests(unittest.TestCase):
             self.assertNotIn('secret fixture', row['error'])
             self.assertEqual(manager.schemas(), [])
 
-    def test_migrating_active_web_integration_preserves_global_off(self):
+    def test_migrating_old_web_integration_replaces_builtin_and_preserves_global_off(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'mcp-services.json'
-            path.write_text(json.dumps({'enabled': False, 'services': []}), encoding='utf-8')
-            manager = MCPServices(path, initial_integrations={'github': True, 'xiaohongshu': False})
+            path.write_text(json.dumps({'enabled': False, 'services': [
+                {'id': 'github', 'adapter': 'github', 'builtin': True, 'enabled': True,
+                 'permission': 'direct', 'command': '', 'args': [], 'cwd': None}]}), encoding='utf-8')
+            manager = MCPServices(path, initial_services=[{
+                'id': 'github', 'managed': 'github', 'command': sys.executable, 'args': ['-c', 'pass'],
+                'enabled': False, 'permission': 'ask'}], cfg=SimpleNamespace(id='peter'))
+            self.addCleanup(manager.close)
             self.assertFalse(manager.config['enabled'])
             self.assertEqual(manager.schemas(), [])
             gh = next(s for s in manager.config['services'] if s['id'] == 'github')
-            self.assertTrue(gh['enabled'])
+            self.assertEqual(gh['managed'], 'github')
+            self.assertNotIn('builtin', gh)
 
     def test_normalize_nested_schemas_but_never_rewrite_default_values(self):
         optional = {'anyOf': [{'type': 'string'}, {'type': 'null'}]}
@@ -856,6 +862,70 @@ class GardenCaptureTests(unittest.TestCase):
             self.assertIsNone(manager._worker(row))
             self.assertTrue(old.retired)
             self.assertEqual(stopped, [True])
+
+
+class NativeMCPPolicyTests(unittest.TestCase):
+    def test_github_known_reads_are_direct_and_writes_ask(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = MCPServices(Path(tmp) / 'mcp.json')
+            self.addCleanup(manager.close)
+            manager.save({'enabled': True, 'services': [
+                {'id': 'github', 'command': sys.executable, 'args': [str(FIXTURE)], 'permission': 'ask'}]})
+            self.assertEqual(manager.permission_for('mcp__github__get_me'), 'allow')
+            self.assertEqual(manager.permission_for('mcp__github__issue_write'), 'ask')
+            self.assertTrue(manager.needs_checkpoint('mcp__github__issue_write'))
+            self.assertFalse(manager.needs_checkpoint('mcp__github__get_me'))
+            self.assertTrue(manager.subagent_readable('mcp__github__get_file_contents'))
+            self.assertFalse(manager.subagent_readable('mcp__github__create_pull_request'))
+            prompt = manager._approval_prompt('github', 'issue_write', {
+                'owner': 'example', 'repo': 'fixture', 'title': 'New issue', 'body': 'details here'}, {}, None)
+            self.assertIn('github.com', prompt)
+            self.assertIn('example/fixture', prompt)
+            self.assertIn('New issue', prompt)
+            self.assertIn('details here', prompt)
+
+    def test_browser_decisions_follow_action_consequence(self):
+        from veil.integrations import mcp_policy
+        decide = mcp_policy.action_decision
+        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'span', 'href': '/notes/1'}]}), 'allow')
+        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'button', 'ariaExpanded': True}]}), 'allow')
+        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'summary', 'summary': True}]}), 'allow')
+        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'button'}]}), 'ask')
+        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'button', 'role': 'menuitem'}]}), 'ask')
+        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'label', 'for': 'agree'}]}), 'ask')
+        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'input', 'type': 'checkbox'}]}), 'ask')
+        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'a', 'href': '#'}]}), 'ask')
+        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'a', 'href': '/send', 'onclick': True}]}), 'ask')
+        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'button', 'ariaExpanded': False}]}), 'ask')
+        self.assertEqual(decide('browser_type', {}, {'fields': [{'search': True}]}), 'allow')
+        self.assertEqual(decide('browser_type', {}, {'fields': [{'inForm': True, 'formSubmit': True}]}), 'allow')
+        self.assertEqual(decide('browser_type', {}, {'fields': [{'inForm': True, 'formSubmit': True, 'liveEdit': True}]}), 'ask')
+        self.assertEqual(decide('browser_type', {}, {'fields': [{'inForm': True, 'formSubmit': False}]}), 'ask')
+        self.assertEqual(decide('browser_type', {}, {'fields': [{'tag': 'textarea'}]}), 'ask')
+        self.assertEqual(decide('browser_press_key', {'key': 'Enter'}, {'fields': [{'search': True}]}), 'allow')
+        self.assertEqual(decide('browser_press_key', {'key': 'Enter'}, {'fields': [{'tag': 'button'}]}), 'ask')
+        self.assertEqual(decide('browser_press_key', {'key': 'Control+Enter'}, {'fields': [{'tag': 'body'}]}), 'ask')
+        self.assertEqual(decide('browser_press_key', {'key': 'PageDown'}, {'fields': [{'tag': 'body'}]}), 'allow')
+        self.assertEqual(decide('browser_click', {}, {'error': True}), 'ask')
+
+    def test_browser_prompt_shows_site_and_content_without_silent_truncation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = MCPServices(Path(tmp) / 'mcp.json')
+            manager.cfg = SimpleNamespace(id='peter', name='Peter', user_name='Lan')
+            prompt = manager._approval_prompt('playwright', 'browser_type', {'target': 'e1', 'text': 'x' * 400},
+                                              {'url': 'https://example.test/page', 'title': 'Fixture',
+                                               'fields': [{'search': True}]}, None)
+            self.assertIn('example.test/page', prompt)
+            self.assertIn('Fixture', prompt)
+            self.assertIn('共 400 字符', prompt)
+
+    def test_resource_bodies_and_images_survive_mcp_result_conversion(self):
+        from veil.integrations.mcp_services import _mcp_content_text, _mcp_result_value
+        text = _mcp_content_text([SimpleNamespace(type='resource', resource=SimpleNamespace(
+            uri='repo://x/file.py', text='def answer(): return 42'))])
+        self.assertIn('def answer', text)
+        result = _mcp_result_value('shot', [SimpleNamespace(type='image', mimeType='image/png', data='AAAA')])
+        self.assertEqual(result.image_data_uris, ['data:image/png;base64,AAAA'])
 
 
 if __name__ == '__main__':

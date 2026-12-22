@@ -933,66 +933,6 @@ enabled = true
                          {'earlier work', 'revised legacy'})
         approval.assert_not_called()
 
-    @unittest.skipUnless(os.name == 'nt' and os.environ.get('VEIL_LAB_PYTHON_TEST') == '1',
-                         'requires the existing Windows Docker Linux image')
-    def test_autonomous_artifact_flows_from_offline_lab_to_windows_desktop(self):
-        from contextlib import ExitStack
-        from veil.autonomy.autonomy import AutonomyController
-        from veil.core.veil_agent import ActivityState
-        from veil.server.web_agent import Hub
-        from veil.tools.tools_agent import open_tool_services
-        from veil.tools.user_notices import UserNotices
-
-        self.cfg.tools['python_sandbox'] = True
-        self.cfg.tool_aliases = {'run_lab_python': 'tinker_in_lab'}
-        files = FilesystemTools(self.root, self.cfg, self.store)
-        desktop = self.root / 'temporary-desktop'
-        desktop.mkdir()
-        actions = [
-            ('write_file', {'path': 'lab/boxes.py', 'content': 'from pathlib import Path\n'
-              'from math import ceil\ncount = ceil(29 / 6)\n'
-              'Path("packing.txt").write_text(f"{count} boxes")\nprint(count)\n'}),
-            ('tinker_in_lab', {'path': 'lab/boxes.py', 'outputs': ['packing.txt']}),
-            ('write_file', {'path': '@desktop/packing.txt', 'source': 'lab/packing.txt'}),
-        ]
-        steps = []
-
-        def model(messages, **kwargs):
-            names = {item['function']['name'] for item in kwargs['tools']}
-            self.assertNotIn(HOST_COMMAND_TOOL_NAME, names)
-            index = len(steps)
-            steps.append(messages[-1]['content'])
-            if index == len(actions):
-                self.assertIn('Left packing.txt', steps[-1])
-                return _text_msg('Left the count on your desktop.'), 10, 2, 0
-            name, args = actions[index]
-            self.assertIn(name, names)
-            if name == 'write_file' and index:
-                self.assertIn('Saved: lab/packing.txt', steps[-1])
-            return _tool_msg([_call(name, args, f'packing-{index}')]), 10, 2, 0
-
-        approval = Mock(side_effect=AssertionError('no approval for working in Lab or delivering a new file'))
-        stack = ExitStack()
-        self.addCleanup(stack.close)
-        notices = UserNotices(self.store.root, self.cfg.id, cfg=self.cfg)
-        notices.bind_background_jobs(files.host_execution_enabled)
-        tools, *_ = open_tool_services(stack, files, None, None, lambda: notices.host_jobs)
-        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=tools, files=files, notices=notices,
-                    approval=approval, output=lambda *_: None)
-        self.addCleanup(chat.mcp_services.close)
-        activity = ActivityState(self.store.root / self.cfg.id / 'resident-state.json')
-        hub = Hub(self.cfg.name, activity)
-        controller = AutonomyController(chat, hub)
-        hub.autonomy = controller
-        chat.activity_enabled = activity.enabled
-        chat_tools.set_activity_enabled(chat, activity, True)
-        with patch('veil.tools.windows_file_scope.known_user_folder', return_value=desktop):
-            controller.run()
-        self.assertEqual(len(self.store.read(f'{self.cfg.id}/autonomy.jsonl')), 1)
-        self.assertEqual(len(steps), 4)
-        self.assertEqual((desktop / 'packing.txt').read_text(encoding='utf8'), '5 boxes')
-        approval.assert_not_called()
-
     @unittest.skipUnless(os.name == 'nt', 'uses Windows folders')
     def test_unreadable_ownership_record_does_not_block_creating_a_new_file(self):
         desktop = self.root / 'temporary-desktop'

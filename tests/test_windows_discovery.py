@@ -196,7 +196,6 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
             self.assertTrue(app['can_observe'])
             self.assertTrue(app['can_interact'])
             self.assertTrue(app['discovered'])
-            self.assertFalse(app['public_web'])
 
     def test_filters_non_existent_target(self):
         cand = {'name': 'Ghost App', 'target': 'C:\\Missing\\app.exe', 'args': ''}
@@ -254,7 +253,6 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
             self.assertTrue(app['app_id'][0].isalpha())
             self.assertTrue(app['can_launch'])
             self.assertTrue(app['can_observe'])
-            self.assertFalse(app['public_web'])
             self.assertTrue(os.path.isfile(app['launch_path']))
             self.assertNotIn(os.path.basename(app['launch_path']).lower(), ['cmd.exe', 'powershell.exe', 'uninstall.exe'])
 

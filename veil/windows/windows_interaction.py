@@ -35,7 +35,7 @@ WINDOWS_INTERACTION_TOOL_NAMES = frozenset({
     'windows_canvas_action', 'desktop_icons_read', 'desktop_icons_arrange', 'desktop_icons_restore',
 })
 WINDOWS_DESKTOP_TOOL_NAMES = WINDOWS_OBSERVATION_TOOL_NAMES | WINDOWS_INTERACTION_TOOL_NAMES
-APP_WINDOW_WAIT_SECONDS, PUBLIC_WEB_WINDOW_WAIT_SECONDS = 7, 25
+APP_WINDOW_WAIT_SECONDS = 7
 APPROVAL_IDLE_SECONDS, APPROVAL_IDLE_WAIT_SECONDS = 1, 4
 _WINDOW_ID, _CONTROL_ID = re.compile(r'^w-[0-9a-f]{24}$'), re.compile(r'^c-[0-9a-f]{24}$')
 _BLOCKED_CONTROL = re.compile(
@@ -44,7 +44,6 @@ _BLOCKED_CONTROL = re.compile(
 _RISKY_CONTROL = re.compile(r'(?<![a-z0-9])(?:save|send|submit|post|publish|overwrite|保存|另存为|发送|提交|发布|发表|覆盖)(?![a-z0-9])', re.IGNORECASE)
 _RISKY_SCOPE = re.compile(r'(?<![a-z0-9])(?:confirm save as|already exists|overwrite|replace it|确认另存为|已存在|覆盖)(?![a-z0-9])', re.IGNORECASE)
 _RISKY_ACTIONS = frozenset({'invoke', 'toggle', 'select'})
-_BLOCKED_EXTS = ('.exe', '.msi', '.msix', '.bat', '.cmd', '.ps1', '.scr', '.com', '.dll')
 _APPROVED_APPS_LOCK = threading.RLock()
 
 
@@ -60,9 +59,8 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
             'Find installed Windows desktop apps from the Start Menu, App Paths, and WindowsApps. Returns a list with app_id, name, can_launch, can_observe, and can_interact. Optional query filters by name or app_id. Read-only.',
             {'query': {'type': 'string', 'description': 'Optional search term to filter apps by name or app_id.'}}),
     _schema('windows_launch',
-            'Open one allowlisted app by app_id, or reuse its open window. An app configured for public_web needs a public HTTP(S) URL; the browser opens it in a Guest window. If several windows are open, the result includes their window_ids.',
-            {'app_id': {'type': 'string', 'description': 'Exact id from the Windows application allowlist.'},
-             'url': {'type': 'string', 'description': 'Optional public HTTP(S) URL; only apps explicitly configured for public_web can use it.'}},
+            'Open one allowlisted app by app_id, or reuse its open window. If several windows are open, the result includes their window_ids.',
+            {'app_id': {'type': 'string', 'description': 'Exact id from the Windows application allowlist.'}},
             ('app_id',)),
     _schema('windows_manage',
             'Activate, minimize, or restore one allowlisted app window by window_id. restore also brings a maximized window back to normal size.',
@@ -563,31 +561,17 @@ class WindowsInteractionTools:
         return self._success(res, f'{msg}（目标快照: {res["snapshot_id"]}）', msg), state
 
     def _launch(self, args, should_stop, summary):
-        if set(args) - {'app_id', 'url'} or not isinstance(args.get('app_id'), str) or ('url' in args and not isinstance(args.get('url'), str)):
-            return WindowsToolResult('Use an allowlisted app_id and, optionally, one public HTTP(S) URL.', activity_detail='参数无效。'), '被拒绝'
+        if set(args) != {'app_id'} or not isinstance(args.get('app_id'), str):
+            return WindowsToolResult('Use one allowlisted app_id.', activity_detail='参数无效。'), '被拒绝'
         app = self.get_app(args['app_id'])
         if app is None:
             return WindowsToolResult('That app_id is not allowlisted or discovered; no executable was started.', activity_detail=f'{summary} 未找到该应用。'), '被拒绝'
         if app.get('discovered') and not app.get('can_launch'):
             return WindowsToolResult('This discovered application cannot be safely launched automatically; launch was refused.', activity_detail=f'{summary} 安全规则拒绝启动。'), '被拒绝'
-        url = None
-        if app.get('public_web') is True and 'url' not in args:
-            return WindowsToolResult('This browser permission only opens a supplied public webpage URL.', activity_detail=f'{summary} 需要公开网页 URL。'), '被拒绝'
-        if 'url' in args:
-            if app.get('public_web') is not True:
-                return WindowsToolResult('This allowlisted application is not authorized to open webpage URLs.', activity_detail=f'{summary} 网页打开未授权。'), '被拒绝'
-            from urllib.parse import urlsplit
-            from veil.integrations.web_tools import public_http_url
-            url = public_http_url(args['url'])
-            if not url:
-                return WindowsToolResult('Only a valid public HTTP(S) webpage URL can be opened.', activity_detail=f'{summary} 仅允许公开网页 URL。'), '被拒绝'
-            if urlsplit(url).path.casefold().endswith(_BLOCKED_EXTS):
-                return WindowsToolResult('Direct executable or installer download URLs are not opened.', activity_detail=f'{summary} 可执行文件下载被拒绝。'), '被拒绝'
 
         def op(stop):
             windows = [i for i in self.backend.list_windows(stop) if self.application_id_for(i) == app['app_id']]
-            existing_ids = {i['id'] for i in windows}
-            if windows and url is None:
+            if windows:
                 fg = [i for i in windows if i.get('foreground')]
                 if len(fg) == 1 or len(windows) == 1:
                     selected = fg[0] if len(fg) == 1 else windows[0]
@@ -598,8 +582,8 @@ class WindowsInteractionTools:
                 return self._success({'app_id': app['app_id'], 'application': app['label'], 'window_id': selected['id'],
                                       'reused': True, 'confirmed': res['confirmed']}, '已有窗口已复用并切换到前台。', f'{app["label"]} 已复用现有窗口。')
             _, snap = self._run_action_with_input_guard(
-                lambda s, sn: self.backend.start_application(app, s, self.input_monitor, sn, url=url), stop)
-            deadline = time.monotonic() + (PUBLIC_WEB_WINDOW_WAIT_SECONDS if url is not None else APP_WINDOW_WAIT_SECONDS)
+                lambda s, sn: self.backend.start_application(app, s, self.input_monitor, sn), stop)
+            deadline = time.monotonic() + APP_WINDOW_WAIT_SECONDS
             while time.monotonic() < deadline:
                 if stop() or self.input_monitor.changed_since(snap):
                     raise InteractionUncertain('The app was started before the activity stopped; do not launch it again automatically.')
@@ -607,7 +591,7 @@ class WindowsInteractionTools:
                     visible = self.backend.list_windows(stop)
                 except (ObservationPaused, InteractionPaused) as exc:
                     raise InteractionUncertain('The app was started, but the window lookup was interrupted.') from exc
-                matches = [i for i in visible if self.application_id_for(i) == app['app_id'] and (url is None or i['id'] not in existing_ids)]
+                matches = [i for i in visible if self.application_id_for(i) == app['app_id']]
                 if matches:
                     fg = [i for i in matches if i.get('foreground')]
                     sel = fg[0] if len(fg) == 1 else matches[0]
@@ -616,8 +600,6 @@ class WindowsInteractionTools:
                     return self._success({'app_id': app['app_id'], 'application': app['label'], 'window_id': sel['id'],
                                           'reused': False, 'confirmed': True}, '应用窗口已出现，并已按程序路径确认身份。', f'{app["label"]} 已启动并确认窗口。')
                 time.sleep(0.1)
-            if url is not None:
-                raise InteractionUncertain(f'{app["label"]} was started, but its new Guest window was not seen within {PUBLIC_WEB_WINDOW_WAIT_SECONDS} seconds; it may still be opening. Check with windows_list before launching again; no existing browser window was activated.')
             raise InteractionUncertain('The app process was started but its allowlisted window did not appear before timeout; do not launch it again automatically.')
 
         return self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=True)

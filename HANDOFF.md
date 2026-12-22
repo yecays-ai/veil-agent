@@ -1,5 +1,12 @@
 # HANDOFF
 
+## 原生能力替换联调（候选，未部署）
+
+- **Chrome / Playwright MCP**：角色 `[web] enabled=true` 时自动注册并启用受管服务 `playwright`（`npx.cmd -y @playwright/mcp@0.0.88 --extension`）；MCP 总开关关闭或角色关闭 web 时不启动。Lan 需在正式 Chrome 从 Web Store 安装 Playwright Extension（id `mmlmfjhmonkocbjadbfplnigmagldckm`；Chrome 159 稳定版已不支持 `--load-extension` 临时加载）。首次浏览器工具调用（`.env` 尚无 token）会打开 connect 页，选已有标签并 Allow；MCP 退出/禁用只释放连接，不设置 `--close-tabs-on-disconnect`。授权标签归入名为 `VEIL` 的标签组；随后从扩展 UI（Manage clients / 设置）复制 `PLAYWRIGHT_MCP_EXTENSION_TOKEN` 写入实例 `.env`，下次 MCP 启动即带 token + `--resume-session --session-name VEIL`，自动恢复该空闲灰组而不必再次 Allow。**注意**：token 在首次配对前就配置时只会拿到新空白标签，起不到选已有标签的作用；首次配对后再填。官方文档要求扩展 >0.6.0；该 token+resume 路径本机未独立走通，首次真机请按 ACCEPTANCE 核对。如 Lan 不希望改标签组可在服务参数加 `--no-tab-group`（会改变重连/选已有标签行为，需重验）。`browser_take_screenshot` 的 PNG 以 ImageContent 回传，`_Worker` 已转为既有图片通道；审批策略按 DOM 结构判断链接/展开/表单/搜索/脚本/关闭等后果。
+- **GitHub 官方 MCP**：保持 `github` 服务 id，使用官方 `github-mcp-server` 本地 stdio 与显式 `--tools` 的 26 个工具；安装到 `.deps/github-mcp-server/github-mcp-server.exe`、`gh` 的 Go bin 或 PATH，否则回退 `go run`。在实例 `.env` 写 `GITHUB_PERSONAL_ACCESS_TOKEN`（兼容 `GH_TOKEN` / `GITHUB_TOKEN`，只注入子进程，不写入 `mcp-services.json`）；旧的 `VEIL_GITHUB_READONLY_TOKEN` 不再读取。官方服务缺 token 会启动失败并报认证要求；未启 OAuth 免交互登录。旧配置里的 builtin `github` 行会被自动移除并以受管官方服务替代，全局 MCP 关开关保持原状。
+- **小红书**：本轮未删除旧专用实现（`xiaohongshu_tools.py` / `xiaohongshu_setup.py` / 独立账号与侧车配置），因为 Lan 正式 Chrome 的已登录态与扩展配对尚未真机验收；继续按原方式使用，不写双轨。若后续验证通用底座能覆盖信息流、搜索、正文、评论、图片/截图与登录失效人工接续，再整体清退侧车、脚本与测试。
+- **Lab Python**：`python_sandbox` / `run_lab_python` / `tinker_in_lab` 已移除；脚本走宿主 `run_command`，Lab 预览/小游戏保留。旧角色配置残留键会被忽略，不会重新注册入口。
+
 ## QQ 小号联调与验收
 
 只使用已有、获准使用的 OneBot 本机协议服务。首次联调先用独立角色资料目录，不覆盖正式 Peter；两边都用测试账号。协议服务的 HTTP 和 WebSocket 必须可从 VEIL 所在电脑通过回环地址访问，并已开启令牌认证。在该角色的 `data/<role>/qq-account.json` 填写下例（账号、地址、端口和令牌都是占位，不提交此文件）：

@@ -31,13 +31,12 @@ ALWAYS_ON = frozenset({
 })
 
 GROUP_TOOL_NAMES = {
-    'web': frozenset({'web_search', 'web_fetch', 'web_research', 'browser'}),
+    'web': frozenset({'web_search', 'web_fetch', 'web_research'}),
     'desktop_control': frozenset({'read_image', 'windows_launch', 'windows_manage', 'windows_control_action',
                                   'windows_canvas_action', 'windows_discover_apps'}),
     'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline'}),
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
-    'lab': frozenset({'move_lab_file',
-                      'subagent', 'mcp_local', 'run_lab_python'}),
+    'lab': frozenset({'move_lab_file', 'subagent', 'mcp_local'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
     'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
@@ -50,6 +49,7 @@ GROUP_TOOL_NAMES = {
 }
 # Built-in adapters and MCP services reach the model as mcp__<service>__<tool>. The longest prefix wins.
 GROUP_TOOL_PREFIXES = {
+    'web': ('mcp__playwright__',),
     'github': ('mcp__github__',),
     'garden_play': ('mcp__galatea_garden__nostos_',),
     'garden_more': ('mcp__galatea_',),
@@ -57,8 +57,8 @@ GROUP_TOOL_PREFIXES = {
     'xiaohongshu': ('mcp__xiaohongshu__',),
 }
 GROUP_SUMMARIES = {
-    'web': 'available public web tools',
-    'github': 'reading the GitHub project',
+    'web': 'your Chrome browser and public web tools',
+    'github': 'GitHub reads and approved actions',
     'desktop_control': 'window actions and image tools',
     'memory_admin': 'editing or deleting one memory, catalog, history and reflection',
     'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
@@ -68,7 +68,7 @@ GROUP_SUMMARIES = {
     'nowhere': 'Nowhere travel',
     'xiaohongshu': 'Xiaohongshu',
     'other': 'newer abilities that are not sorted into a group yet',
-    'lab': 'Lab files, Python and delegated work',
+    'lab': 'Lab files and delegated work',
     'self': 'wake rhythm, virtual cards and ability history',
 }
 # Ticket 216's single `social` group, kept so a role can go back to it by listing "social" instead of its parts.
@@ -113,7 +113,7 @@ def group_of(name):
 
 def effective_group(name, configured, *, autonomy=False):
     """The group that hides a tool for this role and request kind, or None if directly offered."""
-    if autonomy and name in ('web_search', 'web_fetch', 'run_lab_python'):
+    if autonomy and name in ('web_search', 'web_fetch'):
         return None  # Restore public lookup without making the heavier web tools standing tools.
     group = group_of(name)
     if group is None or not configured:

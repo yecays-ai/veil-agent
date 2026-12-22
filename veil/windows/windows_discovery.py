@@ -113,13 +113,10 @@ def validate_applications(applications):
             raise ValueError(f'{app_id} needs one or more process_paths identity patterns.')
         if not isinstance(actions, list) or any(not isinstance(a, str) or a not in ALLOWED_ACTIONS for a in actions):
             raise ValueError(f'{app_id} needs an explicit list of supported interaction actions.')
-        public_web = item.get('public_web', False)
-        if type(public_web) is not bool:
-            raise ValueError(f'{app_id} public_web must be boolean.')
         result[app_id] = {
             'app_id': app_id, 'label': label.strip(), 'launch_path': launch,
             'process_paths': tuple(_expand_windows_path(p, allow_wildcards=True) for p in process_paths),
-            'actions': frozenset(actions), 'public_web': public_web,
+            'actions': frozenset(actions),
         }
     return result
 
@@ -341,7 +338,7 @@ class WindowsAppDiscovery:
             (base_exe in PROTECTED_PROCESSES, 'Target is a protected credential or security process.'),
             (base_exe in DISALLOWED_EXECUTABLES or bool(VERSIONED_SHELL_PATTERN.match(base_exe)),
              f'Target executable {base_exe} is a restricted system binary, interpreter, or shell.'),
-            (base_exe in BROWSER_PROCESSES, f'Browser executable {base_exe} requires dedicated Guest isolation.'),
+            (base_exe in BROWSER_PROCESSES, f'Browser executable {base_exe} is not auto-launched as a discovered app.'),
             (bool(DISALLOWED_NAME_PATTERNS.search(name) or DISALLOWED_NAME_PATTERNS.search(base_exe)),
              f'Application name or executable indicates an uninstaller or installer: {name}'),
             (bool(_INSTALLER_PATH_RE.search(norm_target)), 'Target path belongs to an installer or uninstaller.'),
@@ -390,7 +387,7 @@ class WindowsAppDiscovery:
             results.append({
                 'app_id': app_id, 'label': clean_name, 'launch_path': target,
                 'launch_args': cand.get('args') or None, 'process_paths': tuple(process_paths),
-                'actions': ALLOWED_ACTIONS, 'discovered': True, **caps, 'public_web': False,
+                'actions': ALLOWED_ACTIONS, 'discovered': True, **caps,
             })
         return results
 

@@ -276,15 +276,15 @@ def model_tool_result(name, result, state):
         return result
     if name == 'subagent' or isinstance(result, SubagentResult):
         return wrap_untrusted_tool_data('subagent', prompts.text('safety.untrusted_subagent'), result)
-    if name in ('run_command', 'long_task_status', 'run_lab_python'):
+    if name in ('run_command', 'long_task_status'):
         return wrap_untrusted_tool_data('host_output', prompts.text('safety.untrusted_host_output'), result)
     if state != '成功':
         return result
     from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
     for kind, key, match in (
             ('xiaohongshu', 'safety.untrusted_xiaohongshu', name.startswith('mcp__xiaohongshu__')),
+            ('browser', 'safety.untrusted_browser', name.startswith('mcp__playwright__')),
             ('mcp', 'safety.untrusted_mcp', name.startswith('mcp__')),
-            ('browser', 'safety.untrusted_browser', name == 'browser'),
             ('windows_desktop', 'safety.untrusted_windows', name in WINDOWS_DESKTOP_TOOL_NAMES)):
         if match:
             return wrap_untrusted_tool_data(kind, prompts.text(key), result)

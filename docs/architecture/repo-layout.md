@@ -104,8 +104,8 @@ VEIL-03 将记忆底层共享基础原语下沉至无内聚依赖的 `veil/brain
 | `veil/life/`（7） | `life_state`, `life_records`, `calendar_agreements`, `virtual_cards`, `lab_games`, `lab_preview`, `nowhere_integration` |
 | `veil/chat/`（5） | `bubble_split`, `chat_search`, `attachment_utils`, `stickers`, `voice_output` |
 | `veil/tools/`（15） | `approval_requests`, `approvals`, `host_execution`, `host_files`, `host_jobs`, `host_output`, `learned_tools`, `pending_approvals`, `subagents`, `tool_access`, `tool_aliases`, `tool_failures`, `tool_groups`, `tools_agent`, `user_notices` |
-| `veil/integrations/`（8） | `web_tools`, `browser_tools`, `mcp_services`, `mcp_hidden_stdio`, `github_readonly`, `xiaohongshu_tools`, `xiaohongshu_setup`, `setup_fetch` |
-| `veil/windows/`（8） | `windows_process`, `windows_discovery`, `windows_interaction`, `windows_observer`, `desktop_access`, `desktop_icons`, `guest_profiles`, `screen_pop` |
+| `veil/integrations/`（7） | `web_tools`, `mcp_services`, `mcp_policy`, `mcp_hidden_stdio`, `xiaohongshu_tools`, `xiaohongshu_setup`, `setup_fetch` |
+| `veil/windows/`（7） | `windows_process`, `windows_discovery`, `windows_interaction`, `windows_observer`, `desktop_access`, `desktop_icons`, `screen_pop` |
 | `veil/system/`（6） | `diagnostics`, `backup_restore`, `data_repair`, `ledger_recovery`, `request_snapshots`, `runtime_monitor` |
 
 其他整理项：

@@ -744,8 +744,8 @@ class ToolTurn:
         elif private_thought and state == '成功':
             log_detail = display_detail = 'Private thought updated or read.'
         else:
-            desktop = canonical_name in WINDOWS_DESKTOP_TOOL_NAMES or canonical_name == 'browser'
-            fallback = 'Isolated public browser step.' if canonical_name == 'browser' else 'Windows desktop action completed.'
+            desktop = canonical_name in WINDOWS_DESKTOP_TOOL_NAMES
+            fallback = 'Windows desktop action completed.'
             log_detail = (execution.activity_detail or fallback) if desktop else execution.result
             if result_state == '结果过长':
                 log_detail = display_detail

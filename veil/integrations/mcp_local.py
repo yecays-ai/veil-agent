@@ -1,6 +1,10 @@
 """Local self-written stdio service lifecycle on the existing MCP connection layer."""
 from pathlib import Path
+import os
 import re
+import shutil
+
+from veil.paths import PROJECT_ROOT as ROOT
 
 
 NAME = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
@@ -10,7 +14,76 @@ class MCPConfigError(ValueError):
     pass
 
 
-BUILTIN_ADAPTERS = {'github', 'xiaohongshu', 'qq'}
+BUILTIN_ADAPTERS = {'xiaohongshu', 'qq'}
+MANAGED_SERVICES = ('nowhere', 'playwright', 'github')
+GITHUB_TOOLS = (
+    'get_me', 'search_repositories', 'search_code', 'get_file_contents', 'list_branches', 'list_commits',
+    'get_commit', 'search_commits', 'list_issues', 'issue_read', 'search_issues', 'issue_write',
+    'add_issue_comment', 'update_issue_comment', 'list_pull_requests', 'pull_request_read',
+    'search_pull_requests', 'create_pull_request', 'update_pull_request', 'create_branch',
+    'create_or_update_file', 'push_files', 'actions_list', 'actions_get', 'get_job_logs', 'actions_run_trigger',
+)
+BROWSER_PACKAGE = '@playwright/mcp@0.0.88'
+GITHUB_MCP_VERSION = 'v1.14.0'
+
+
+def _github_command():
+    exe = 'github-mcp-server.exe' if os.name == 'nt' else 'github-mcp-server'
+    candidates = (shutil.which('github-mcp-server'), ROOT / '.deps' / 'github-mcp-server' / exe,
+                  Path.home() / 'go' / 'bin' / exe)
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return str(candidate), ['stdio', '--tools=' + ','.join(GITHUB_TOOLS)]
+    go = shutil.which('go')
+    if go:
+        return go, ['run', f'github.com/github/github-mcp-server/cmd/github-mcp-server@{GITHUB_MCP_VERSION}',
+                    'stdio', '--tools=' + ','.join(GITHUB_TOOLS)]
+    return None, []
+
+
+def default_services(cfg=None):
+    """Seed the two native MCP services; any role with its web setting on gets them enabled."""
+    web = getattr(cfg, 'web', None) or {}
+    enabled = web.get('enabled') is True
+    npx = shutil.which('npx.cmd' if os.name == 'nt' else 'npx') or ('npx.cmd' if os.name == 'nt' else 'npx')
+    services = [{
+        'id': 'playwright', 'managed': 'playwright', 'command': npx,
+        'args': ['-y', BROWSER_PACKAGE, '--extension', '--session-name', 'VEIL', '--resume-session'],
+        'cwd': None, 'enabled': enabled, 'permission': 'ask',
+    }]
+    command, args = _github_command()
+    if command:
+        services.append({
+            'id': 'github', 'managed': 'github', 'command': command, 'args': args,
+            'cwd': None, 'enabled': enabled, 'permission': 'ask',
+        })
+    return services
+
+
+def _env_value(cfg, names):
+    from dotenv import dotenv_values
+    from veil.core.runtime_env import env_file
+    try:
+        values = dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig')
+    except OSError:
+        values = {}
+    for name in names:
+        value = values.get(name) or os.environ.get(name)
+        if value and str(value).strip():
+            return str(value).strip()
+    return ''
+
+
+def github_environment(cfg=None):
+    """Standard GitHub MCP secret from the instance .env; never written to mcp-services.json."""
+    token = _env_value(cfg, ('GITHUB_PERSONAL_ACCESS_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'))
+    return {'GITHUB_PERSONAL_ACCESS_TOKEN': token} if token else {}
+
+
+def playwright_environment(cfg=None):
+    """Extension token lets a later MCP process resume the approved VEIL tab group without a dialog."""
+    token = _env_value(cfg, ('PLAYWRIGHT_MCP_EXTENSION_TOKEN',))
+    return {'PLAYWRIGHT_MCP_EXTENSION_TOKEN': token} if token else {}
 
 
 def validate_service(raw):
@@ -27,7 +100,7 @@ def validate_service(raw):
     if not isinstance(raw, dict) or not NAME.fullmatch(str(raw.get('id', ''))) or '__' in raw.get('id', '') or raw['id'].endswith('_'):
         raise MCPConfigError('服务 ID 只能使用小写字母、数字和下划线，并以字母开头。')
     managed = raw.get('managed')
-    if managed not in (None, 'nowhere'):
+    if managed not in (None, *MANAGED_SERVICES):
         raise MCPConfigError('内置服务标记无效。')
     command = raw.get('command')
     args = raw.get('args', [])
@@ -43,9 +116,9 @@ def validate_service(raw):
     if permission not in ('ask', 'direct'):
         raise MCPConfigError('服务权限无效。')
     direct_grant = raw.get('direct_grant', False)
-    if managed and type(direct_grant) is not bool:
+    if managed == 'nowhere' and type(direct_grant) is not bool:
         raise MCPConfigError('乌有乡直接调用授权状态无效。')
-    if managed and raw.get('enabled', True) and not direct_grant:
+    if managed == 'nowhere' and raw.get('enabled', True) and not direct_grant:
         raise MCPConfigError('启用乌有乡直接调用前，必须由用户明确授权。')
     if not isinstance(raw.get('enabled', True), bool):
         raise MCPConfigError('服务开关无效。')

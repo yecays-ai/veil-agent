@@ -21,7 +21,6 @@ LOOP_DEDUP_TOOLS = frozenset({
     'directory_tree', 'search_files', 'get_file_info', 'lab_file_digest', 'stickers',
     'memory_read', 'memory_catalog', 'memory_history', 'autonomy_history', 'capability_history',
     'long_task_status', 'check_the_quest', 'read_the_notes', 'search_chat_history',
-    'github_read',
 })
 
 

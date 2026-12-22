@@ -18,11 +18,10 @@ from veil.core.veil_agent import Budget, Chat, Store, load_character
 PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'lab', 'self',
                 'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'xiaohongshu', 'other')
 # Modules whose tool definitions are plain values in the repository (MCP services define theirs at run time).
-SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents', 'veil.integrations.browser_tools', 'veil.life.life_records',
+SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents', 'veil.life.life_records',
                   'veil.tools.host_files', 'veil.integrations.xiaohongshu_tools', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
                   'veil.chat.chat_search', 'veil.chat.interactions', 'veil.integrations.mcp_services', 'veil.life.virtual_cards',
-                  'veil.integrations.web_tools', 'veil.integrations.github_readonly', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview', 'veil.life.lab_python',
-                  )
+                  'veil.integrations.web_tools', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview', )
 
 
 def tool(name, text=''):
@@ -172,7 +171,7 @@ tool_groups = [{groups}]
             seen.append(names)
             if len(seen) == 1:
                 self.assertTrue({'rabbit_hole', 'skim_page', 'expand_capability'} <= names)
-                self.assertTrue({'web_research', 'browser', 'run_command'}.isdisjoint(names))
+                self.assertTrue({'web_research', 'run_command'}.isdisjoint(names))
                 reply = _tool_msg([_call('rabbit_hole', {'query': 'fictional example'}, 'search')])
             elif len(seen) == 2:
                 self.assertTrue(any(result_url in str(row['content']) for row in messages if row['role'] == 'tool'))
@@ -201,7 +200,7 @@ tool_groups = [{groups}]
                   'windows_observe', 'peek_screen', 'snooping_around', 'desktop_icons_read',
                   'desktop_icons_arrange', 'desktop_icons_restore', 'preview_lab_page', 'open_lab_game',
                   'lab_file_digest', 'ambush_your_screen'}
-        extra = {'browser', 'web_search', 'web_fetch', 'web_research', 'read_image', 'windows_control_action'}
+        extra = {'web_search', 'web_fetch', 'web_research', 'read_image', 'windows_control_action'}
         self.chat.tool_aliases = {'windows_foreground': 'peek_screen', 'windows_list': 'snooping_around',
                                   'screen_pop': 'ambush_your_screen'}
         aliases = {name: original for original, name in self.chat.tool_aliases.items()}

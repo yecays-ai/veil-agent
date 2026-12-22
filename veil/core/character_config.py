@@ -401,23 +401,10 @@ def load_character(root, character_id):
             enabled = web.get('enabled', False)
             if type(enabled) is not bool:
                 raise ValueError('web.enabled must be boolean')
-            github_readonly = web.get('github_readonly', False)
-            browser_interaction = web.get('browser_interaction', False)
             xiaohongshu_readonly = web.get('xiaohongshu_readonly', False)
             if type(xiaohongshu_readonly) is not bool:
                 raise ValueError('web.xiaohongshu_readonly must be boolean')
-            if type(browser_interaction) is not bool:
-                raise ValueError('web.browser_interaction must be boolean')
-            github_repository = web.get('github_repository', '')
-            if type(github_readonly) is not bool or not isinstance(github_repository, str):
-                raise ValueError('Invalid public GitHub research settings')
-            if github_repository and not re.fullmatch(
-                    r'[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}', github_repository):
-                raise ValueError('Invalid public GitHub repository')
-            web = {'enabled': enabled, 'github_readonly': github_readonly,
-                   'browser_interaction': browser_interaction,
-                   'xiaohongshu_readonly': xiaohongshu_readonly,
-                   'github_repository': github_repository}
+            web = {'enabled': enabled, 'xiaohongshu_readonly': xiaohongshu_readonly}
         context_cfg = dict(cfg.get('context') or {})
         keep_checkpoint = context_cfg.get('work_checkpoint', True)
         if type(keep_checkpoint) is not bool:
