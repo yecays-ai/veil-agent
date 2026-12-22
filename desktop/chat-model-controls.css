@@ -1,5 +1,5 @@
 /* Model picker, provider cards, native range sliders, and preset chips. */
-#model-picker{width:min(440px,calc(100vw - 24px));max-height:min(76dvh,640px);margin:auto;padding:0;border:1px solid var(--veil-rule,var(--line));border-radius:16px;background:var(--veil-paper,var(--panel));color:var(--veil-ink,var(--text));box-shadow:0 20px 56px #0004;overflow:hidden}
+#model-picker{position:fixed;box-sizing:border-box;width:min(440px,calc(100vw - 24px));height:min(560px,75dvh);margin:auto;padding:0;border:1px solid var(--veil-rule,var(--line));border-radius:16px;background:var(--veil-paper,var(--panel));color:var(--veil-ink,var(--text));box-shadow:0 20px 56px #0004;overflow:hidden}
 #model-picker[open]{display:flex;flex-direction:column}
 #model-picker::backdrop{background:#0b0a0870;backdrop-filter:blur(3px)}
 .model-picker-head{display:flex;align-items:center;gap:10px;padding:14px 16px 10px;border-bottom:1px solid var(--veil-rule,var(--line))}
