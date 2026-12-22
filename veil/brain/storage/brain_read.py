@@ -156,6 +156,14 @@ class BrainRead:
     def __exit__(self, *_):
         self.close()
 
+    def recall_index_rows(self) -> sqlite3.Cursor:
+        return model_recall_rows(self.connection, 'm.id,m.created,m.importance,m.title,m.body_sha256', legacy_reader=True)
+
+    def recall_content(self, ids: list[str], *, verify_revision: bool = False) -> sqlite3.Cursor:
+        fields = 'm.id,m.title,m.body,m.body_sha256' if verify_revision else 'm.id,m.body'
+        return model_recall_rows(self.connection, fields, ' AND m.id IN (SELECT value FROM json_each(?))',
+                                 (json.dumps(ids),), legacy_reader=True)
+
     def opening_rows(self, limit=8):
         rows = model_recall_rows(self.connection, 'id,title,name,body,importance,pinned,created',
                                  ' ORDER BY pinned DESC, importance DESC, created DESC LIMIT ?', (int(limit),))

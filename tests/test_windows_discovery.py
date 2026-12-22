@@ -1,6 +1,7 @@
 import os
 import unittest
 from typing import Dict, List, Optional, Tuple
+from unittest.mock import patch
 
 from veil.windows.windows_discovery import (
     WindowsAppDiscovery,
@@ -76,6 +77,56 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
             },
         )
         self.discovery = WindowsAppDiscovery(backend=self.backend)
+
+    def test_start_menu_walk_reports_at_most_one_real_failure_and_keeps_apps(self):
+        shortcut = r'C:\StartMenu\Visual Studio Code.lnk'
+        folder, name = shortcut.rsplit('\\', 1)
+        self.backend.shortcuts[os.path.join(folder, name)] = self.backend.shortcuts[shortcut]
+        def walk(_root, *, onerror):
+            onerror(FileNotFoundError('disappeared folder'))
+            onerror(PermissionError('first private folder'))
+            onerror(OSError('second private folder'))
+            return [(r'C:\StartMenu', [], ['Visual Studio Code.lnk'])]
+
+        with (
+            patch('veil.windows.windows_discovery.os.walk', side_effect=walk),
+            patch('veil.windows.windows_discovery.os.path.isdir', return_value=False),
+            self.assertLogs('veil.windows.windows_discovery', level='WARNING') as log,
+        ):
+            candidates = self.discovery.discover_raw_candidates()
+        self.assertTrue(any(row['name'] == 'Visual Studio Code' for row in candidates))
+        self.assertEqual(log.output, [
+            'WARNING:veil.windows.windows_discovery:Windows Start Menu directory scan failed (PermissionError)',
+        ])
+
+    @unittest.skipUnless(os.name == 'nt', 'requires pywin32')
+    def test_single_shortcut_setup_failure_is_not_silent(self):
+        import pythoncom
+
+        for entry in ('pythoncom.CoInitialize', 'win32com.client.Dispatch'):
+            with (
+                self.subTest(entry=entry),
+                patch(entry, side_effect=pythoncom.com_error('private detail')),
+                self.assertLogs('veil.windows.windows_discovery', level='WARNING') as log,
+            ):
+                result = WindowsAppDiscoveryBackend().read_shortcut('test.lnk')
+            self.assertEqual(result, ('', '', ''))
+            self.assertEqual(log.output, [
+                'WARNING:veil.windows.windows_discovery:Windows shortcut reader failed (com_error)',
+            ])
+
+    def test_alias_scan_reports_access_failure_and_still_lists_system_apps(self):
+        with (
+            patch('veil.windows.windows_discovery.os.walk', return_value=[]),
+            patch('veil.windows.windows_discovery.os.path.isdir', return_value=True),
+            patch('veil.windows.windows_discovery.os.listdir', side_effect=PermissionError('private path')),
+            self.assertLogs('veil.windows.windows_discovery', level='WARNING') as log,
+        ):
+            candidates = self.discovery.discover_raw_candidates()
+        self.assertTrue(any(row['name'] == 'Calculator' for row in candidates))
+        self.assertEqual(len(log.output), 1)
+        self.assertIn('WindowsApps alias scan failed (PermissionError)', log.output[0])
+        self.assertNotIn('private path', log.output[0])
 
     def test_slugify(self):
         self.assertEqual(_slugify('Visual Studio Code'), 'visual_studio_code')

@@ -95,6 +95,46 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(restarted._load_state()['in_flight'], interrupted)
         model.assert_not_called()
 
+    def test_scheduled_dream_reports_unreadable_autonomy_without_model_dispatch(self):
+        now = ['2026-12-04T23:45:00+08:00']
+        _, _, budget, memory, profile, native = self.brain(now)
+        self.hold(native, 'Monday', 'A shared fictional work session.')
+        model = Mock()
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        self.assertEqual(cons.tick()['reason'], 'disabled')
+        self.assertIsNone(cons.tick(stopped=lambda: True))
+        self.assertEqual(cons.status()['recent_runs'], [])
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        autonomy = memory.store.root / memory.cfg.id / 'autonomy.jsonl'
+        autonomy.write_text('PRIVATE BROKEN RECORD', encoding='utf-8')
+        stopped = False
+        read_autonomy = cons._read_autonomy_experiences
+
+        def stop_during_read():
+            nonlocal stopped
+            stopped = True
+            return read_autonomy()
+
+        with patch.object(cons, '_read_autonomy_experiences', side_effect=stop_during_read):
+            result = cons.tick(stopped=lambda: stopped)
+        self.assertEqual((result['status'], result['reason']), ('skipped', 'stopped'))
+        self.assertEqual(cons.status()['recent_runs'], [])
+        self.assertEqual(cons.status()['effective']['consecutive_failures'], 0)
+
+        result = cons.tick()
+        self.assertEqual((result['status'], result['reason']), ('failed', 'inputs_unavailable:UserError'))
+        status = cons.status()
+        self.assertEqual(status['effective']['last_status'], 'failed')
+        self.assertEqual(status['recent_runs'][0]['reason'], result['reason'])
+        self.assertNotIn('PRIVATE BROKEN RECORD', json.dumps(status))
+        model.assert_not_called()
+        self.assertEqual(cons.tick()['reason'], 'failure_backoff')
+        autonomy.write_text('', encoding='utf-8')
+        now[0] = '2026-12-05T00:15:00+08:00'
+        model.return_value = ('{"cognition_updates":[],"event_moves":[],"event_closures":[]}', 1, 1, 0, 'stop')
+        self.assertTrue(cons.tick()['ok'])
+        self.assertEqual(cons.status()['effective']['consecutive_failures'], 0)
+
     def test_dream_accepts_observed_json_mode_marker_only(self):
         from veil.brain.cognitive_consolidation import parse_consolidation_output
         response = {'type': 'json_object', 'cognition_updates': [], 'event_moves': [], 'event_closures': []}

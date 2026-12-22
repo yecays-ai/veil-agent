@@ -26,7 +26,7 @@ from veil.brain.learned_evidence import (
 )
 from veil.brain.profile_maintenance import ProfileMaintenance, preserved_lan_text
 from veil.brain.storage.brain_lock import write_lock
-from veil.brain.storage.brain_migrate import _legacy_profile_snapshot, profile_revisions
+from veil.brain.storage.brain_migrate import _legacy_profile_snapshot, append_profile_revision, profile_revisions
 from veil.core.agent_types import UserError, identity_fields, identity_text, preserve_identity_rows
 
 SECTION_BUDGETS = {'facts': 3000, 'growth': 3000, 'relationship': 1500, 'ongoing': 900}
@@ -344,8 +344,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     change = {'time': _now(), 'tool': tool,
                               'before': json.dumps(before, ensure_ascii=False) if before is not None else None,
                               'after': json.dumps(data, ensure_ascii=False), **({'sources': sources} if sources else {})}
-                    db.execute('INSERT INTO revisions(body, change) VALUES(?,?)',
-                               (json.dumps(saved, ensure_ascii=False), json.dumps(change, ensure_ascii=False)))
+                    append_profile_revision(db, json.dumps(saved, ensure_ascii=False), json.dumps(change, ensure_ascii=False))
             except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as exc:
                 raise UserError(f'保存 {self.path.name} 及版本历史失败：{exc}。修改没有保存。') from exc
 

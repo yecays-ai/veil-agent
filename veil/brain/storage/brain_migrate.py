@@ -57,6 +57,10 @@ def profile_revisions(path, legacy_body, versions, journal, *, writing=False):
             path.unlink(missing_ok=True)
 
 
+def append_profile_revision(db: sqlite3.Connection, body: str, change: str) -> None:
+    db.execute('INSERT INTO revisions(body, change) VALUES(?,?)', (body, change))
+
+
 def _legacy_profile_snapshot(legacy_body, versions, journal):
     # Interpret the last published legacy transaction without mutating old backup files.
     def read(path):

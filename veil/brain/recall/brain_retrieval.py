@@ -17,7 +17,7 @@ import sqlite3
 import threading
 import time
 
-from veil.brain.storage.brain_read import BrainRead, model_recall_rows
+from veil.brain.storage.brain_read import BrainRead
 from veil.brain.storage.primitives import lexical_tokens
 from veil.core.agent_types import RequestNotSent
 
@@ -103,11 +103,9 @@ class BrainIndex:
             reader.connection.execute('BEGIN')
             embedding_model = reader.embedding_model()
             rows = [(key, created, imp, title or '', rev) for key, created, imp, title, rev in
-                    model_recall_rows(reader.connection, 'm.id,m.created,m.importance,m.title,m.body_sha256', legacy_reader=True)]
+                    reader.recall_index_rows()]
             missing = [row[0] for row in rows if not row[4] or (row[0], *row[3:]) not in previous]
-            bodies = dict(model_recall_rows(
-                reader.connection, 'm.id,m.body', ' AND m.id IN (SELECT value FROM json_each(?))',
-                (json.dumps(missing),), legacy_reader=True)) if missing else {}
+            bodies = dict(reader.recall_content(missing)) if missing else {}
 
         words = []
         for i, (key, created, imp, title, rev) in enumerate(rows):
@@ -136,8 +134,7 @@ class BrainIndex:
     def _winner_content(self, ranked_rows):
         expected = {r[0]: r[3:] for r in ranked_rows}
         with BrainRead(self.db_path) as reader:
-            rows = model_recall_rows(reader.connection, 'm.id,m.title,m.body,m.body_sha256',
-                                     ' AND m.id IN (SELECT value FROM json_each(?))', (json.dumps(list(expected)),), legacy_reader=True)
+            rows = reader.recall_content(list(expected), verify_revision=True)
             return {k: (t or '', b or '') for k, t, b, rev in rows if expected[k] == (t or '', self._body_revision(b, rev))}
 
     def _vector_scores(self, query_vector, rows, embedding_model, diag):

@@ -343,7 +343,8 @@ class EventMemory:
             query, cap = f'{title}\n{stage["text"]}', self.settings['search_query_chars']
             try:
                 hits = self.memory.search(query[:cap] if cap > 0 else query, limit=8, use_vectors=self.model is not None)
-            except Exception:
+            except Exception as exc:
+                logging.getLogger(__name__).warning('Event grouping search failed; using recent events (%s)', type(exc).__name__)
                 hits = []
             ranked = _rank_candidates(stage, events, hits)
         if not ranked:

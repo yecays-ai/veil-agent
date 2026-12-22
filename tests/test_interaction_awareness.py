@@ -304,7 +304,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertIn('Alice:', found_text)
 
     def test_legacy_assistant_id_from_keyword_search_opens_the_same_message(self):
-        from veil.chat.interactions import review_chat
+        from veil.chat.chat_search import query_chat_history
 
         chat, _ = _make_chat(self.root)
         chat.store.append(chat.path, {'role': 'assistant', 'id': 'retired-id',
@@ -313,9 +313,9 @@ class InteractionAwarenessTests(unittest.TestCase):
         def wrap(_kind, _label, text):
             return text
 
-        result, _ = review_chat(chat, {'keywords': ['piano']}, wrap)
+        result, _ = query_chat_history(chat, {'keywords': ['piano']}, wrap)
         ref = re.search(r'\[(chat:[^\]]+)\]', result).group(1)
-        result, _ = review_chat(chat, {'message_id': ref}, wrap)
+        result, _ = query_chat_history(chat, {'message_id': ref}, wrap)
         self.assertIn(f'[{ref}] A fictional green piano.', result)
 
     def test_user_reaction_toggle_favorite_typing_cancel_and_mobile_gateway_validation(self):

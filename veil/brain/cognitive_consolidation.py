@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import threading
 import time
 import uuid
@@ -123,7 +124,8 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
     def recent_runs(self, limit=20):
         try:
             rows = self.store.read_tail(self.runs_path(), max(1, min(100, int(limit or 20))))
-        except Exception:
+        except (OSError, UserError) as exc:
+            logging.getLogger(__name__).warning('Dream run history unreadable (%s)', type(exc).__name__)
             return []
         return list(reversed([r for r in rows if isinstance(r, dict)]))
 
@@ -181,7 +183,8 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             return None
         try:
             return self.run_once(trigger='scheduled', force=False, stopped=stopped)
-        except Exception:
+        except Exception as exc:
+            logging.getLogger(__name__).warning('Scheduled Dream failed (%s)', type(exc).__name__)
             return None
 
     # ------------------------------------------------------------------ budget helpers
@@ -230,10 +233,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
 
     def _read_autonomy_experiences(self):
         stats = dict.fromkeys(('excluded_unclean', 'excluded_unaudited'), 0)
-        try:
-            rows = self.store.read_incremental(f'{self.cfg.id}/autonomy.jsonl')
-        except Exception:
-            return [], stats
+        rows = self.store.read_incremental(f'{self.cfg.id}/autonomy.jsonl')
         out = []
         for row in rows:
             if not isinstance(row, dict) or not (started := str(row.get('started_at') or '').strip()):
@@ -584,7 +584,24 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 return self._commit_pending(resumed=True)
 
             minimum = 1 if force else int(values['min_new_items'])
-            batch = self.select_batch(state, values, min_items=minimum)
+            try:
+                batch = self.select_batch(state, values, min_items=minimum)
+            except (OSError, sqlite3.Error, UserError) as exc:
+                if stopped():
+                    return dict(ok=False, status='skipped', reason='stopped')
+                stamp, run_id = self._now(), 'cons-' + uuid.uuid4().hex[:10]
+                reason = f'inputs_unavailable:{type(exc).__name__}'
+                with self.mutex:
+                    state = self._load_state()
+                    state.update(last_run_at=stamp, last_run_id=run_id, last_status='failed', last_reason=reason)
+                    state['totals']['runs'] += 1
+                    state['totals']['failed'] += 1
+                    record_failure(state, 'consecutive_failures', stamp)
+                    self._save_state(state)
+                    record = self._build_run_record(run_id=run_id, started_at=stamp, finished_at=stamp,
+                                                    trigger=trigger, status='failed', reason=reason)
+                    self._append_run(record)
+                return dict(record, ok=False)
             if batch['new_count'] < minimum:
                 return dict(ok=True, status='skipped', reason='no_new_material', new_count=batch['new_count'], min_required=minimum)
             if not force and batch['batch_key'] in (state.get('processed_batches') or {}):
