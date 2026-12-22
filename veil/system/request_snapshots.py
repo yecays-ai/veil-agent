@@ -20,6 +20,7 @@ from pathlib import Path
 from veil.chat.request_context import estimate_message_tokens, estimate_request_tokens, is_private_heart
 from veil.core.agent_types import identity_text, UserError, now
 from veil.system.diagnostics import redact_text
+from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool
 
 KEEP_REQUESTS = 40
 TOTAL_CHARS = 300000
@@ -179,15 +180,22 @@ def turn_sources(character, persona_path, user_persona, voice_style):
 
 def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), autonomy_run_id=None,
           estimated_tokens=0, cache_prefix=0, trim_note='', memory_ids=(), tools=None,
-          created_at=None, sent=True, sources=None, cfg=None, thought_alias=None):
+          created_at=None, sent=True, sources=None, cfg=None, thought_alias=None, private_browser=None):
     blocks = []
     total = 0
     redacted = 0
     truncated = 0
     module_chars = {}
-    private_thought_calls = {call.get('id') for message in messages if message.get('role') == 'assistant'
-                             for call in message.get('tool_calls', ())
-                             if (call.get('function') or {}).get('name') in {'thought', thought_alias or 'thought'}}
+    private_results = {}
+    for message in messages:
+        if message.get('role') != 'assistant':
+            continue
+        for call in message.get('tool_calls', ()):
+            name = (call.get('function') or {}).get('name')
+            if name in ('thought', thought_alias or 'thought'):
+                private_results[call.get('id')] = '[Private thought result omitted]'
+            elif private_browser and private_browser(name):
+                private_results[call.get('id')] = PRIVATE_BROWSER_RESULT
     for index, message in enumerate(messages):
         text = _text(message.get('content'))
         label = labels[index] if index < len(labels) else ''
@@ -196,8 +204,8 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
             label = 'memory.heart'
         if label == 'private_print_history':
             text = '[Private print original omitted]'
-        elif message.get('role') == 'tool' and message.get('tool_call_id') in private_thought_calls:
-            text = '[Private thought result omitted]'
+        elif message.get('role') == 'tool':
+            text = private_results.get(message.get('tool_call_id'), text)
         original_chars, original_bytes = len(text), len(text.encode('utf-8'))
         fingerprint = hashlib.sha256(json.dumps(message, ensure_ascii=False, sort_keys=True,
                                                default=str).encode('utf-8')).hexdigest()
@@ -293,6 +301,11 @@ def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kin
         sources = turn_sources(
             chat.cfg.id, chat.cfg.persona_path, getattr(chat, 'user_persona', None),
             getattr(chat.cfg, 'voice_style', None))
+        aliases = {alias: canonical for canonical, alias in chat.tool_aliases.items()}
+
+        def private_browser(name):
+            return isinstance(name, str) and private_browser_tool(getattr(chat, 'mcp_services', None), aliases.get(name, name))
+
         save(chat.store.root, chat.cfg.id, build(
             messages, labels_for(messages), request_id=request_id, step=step,
             kind=kind, model=(cfg or chat.cfg).provider.get('model'), message_ids=message_ids, sent=sent,
@@ -302,7 +315,7 @@ def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kin
             cache_prefix=cache_prefix, trim_note=chat.trim_note or '',
             memory_ids=refs if isinstance(refs, list) else (chat.turn.memory_refs if hasattr(chat, 'turn') else []), tools=tools,
             created_at=now(), sources=sources, cfg=chat.cfg,
-            thought_alias=chat.tool_aliases.get('thought')))
+            thought_alias=chat.tool_aliases.get('thought'), private_browser=private_browser))
     except Exception:
         pass
 

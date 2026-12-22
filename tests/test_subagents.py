@@ -546,7 +546,7 @@ class ParallelSubagentTests(unittest.TestCase):
         mcp.register_adapter('xiaohongshu', Mock())
         with patch.object(mcp, 'schemas', return_value=[{'function': {'name': name}}
                                                        for name in (safe, known_id, unknown)]):
-            for mode, expected in (('full', [safe, known_id, unknown]), ('readonly', [safe, known_id])):
+            for mode, expected in (('full', [safe, known_id, unknown]), ('readonly', [safe])):
                 offered = _build_subagent_tools(None, mcp, mode=mode, host_access=True, has_host_jobs=False)
                 self.assertEqual([item['function']['name'] for item in offered], expected)
 

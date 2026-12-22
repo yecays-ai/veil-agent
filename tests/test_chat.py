@@ -260,6 +260,40 @@ output_cny_per_million = "8"
         self.assertIn('[Private thought result omitted]', str(snapshots))
         self.assertNotIn(idea, str(self.store.read(f'{cfg.id}/tools.jsonl')))
 
+    def test_managed_browser_keeps_live_result_and_private_replay_receipt(self):
+        from veil.system import request_snapshots
+        from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        chat = Chat(cfg, self.store, self.budget, self.model, output=lambda _message: None)
+        canonical, alias = 'mcp__fixture_playwright__browser_click', 'read_page'
+        chat.tool_aliases = {canonical: alias}
+        args = {'target': 'fake-input-in-arguments'}
+        content = 'fictional-private-page-content'
+        browser_schema = {'type': 'function', 'function': {
+            'name': canonical, 'description': 'Fixture browser', 'parameters': {'type': 'object'}}}
+        self.model.side_effect = [
+            (_tool_message(('page1', alias, args)), 100, 20, 0),
+            (_text_message('Done.'), 100, 20, 0),
+        ]
+        mcp = chat.mcp_services
+        with patch.object(mcp, 'schemas', return_value=[browser_schema]), \
+             patch.object(mcp, 'needs_checkpoint', return_value=True), \
+             patch.object(mcp, 'managed_provider', side_effect=lambda name: 'playwright' if name == canonical else None), \
+             patch.object(mcp, 'invoke', return_value=(content, '成功', 'private-target-summary')) as invoke:
+            self.assertEqual(chat.send('Click in the browser.'), 'Done.')
+        invoke.assert_called_once()
+        sent = self.model.call_args.args[0]
+        self.assertTrue(any(msg['role'] == 'tool' and content in msg['content'] for msg in sent))
+        record = request_snapshots.recent(self.store.root, cfg.id)[0]
+        snapshots = request_snapshots.for_request(self.store.root, cfg.id, record['request_id'])
+        checkpoint = chat.investigation.read()
+        self.assertIsNotNone(chat.investigation.resume_guard(alias, args, recorded=checkpoint))
+        for projection in (snapshots, self.store.read(f'{cfg.id}/tools.jsonl'), checkpoint):
+            self.assertIn(PRIVATE_BROWSER_RESULT, str(projection))
+            for private in (content, args['target'], 'private-target-summary'):
+                self.assertNotIn(private, str(projection))
+
     def test_heart_note_stays_private_and_can_be_released(self):
         note = '这一段心情不属于公开聊天。' * 102 + '结尾也要保留。'
         self.model.side_effect = [(text, 100, 20, 10) for text in (

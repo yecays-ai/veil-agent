@@ -41,7 +41,8 @@ def default_services(cfg=None):
     npx = shutil.which('npx.cmd' if os.name == 'nt' else 'npx') or ('npx.cmd' if os.name == 'nt' else 'npx')
     services = [{
         'id': 'playwright', 'managed': 'playwright', 'command': npx,
-        'args': ['-y', BROWSER_PACKAGE, '--extension', '--session-name', 'VEIL', '--resume-session'],
+        'args': ['-y', BROWSER_PACKAGE, '--extension', '--session-name', 'VEIL', '--resume-session',
+                 '--caps=config,network,storage,devtools,vision,pdf,testing'],
         'cwd': None, 'enabled': enabled, 'permission': 'ask',
     }]
     command, args = _github_command()

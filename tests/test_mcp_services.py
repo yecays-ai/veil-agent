@@ -8,7 +8,7 @@ import unittest
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from veil.integrations import mcp_services
 from veil.integrations.mcp_schema import normalize_schema
@@ -865,20 +865,125 @@ class GardenCaptureTests(unittest.TestCase):
 
 
 class NativeMCPPolicyTests(unittest.TestCase):
-    def test_github_known_reads_are_direct_and_writes_ask(self):
+    @staticmethod
+    def managed(service='github', *, enabled=True):
+        return {'id': service, 'managed': service, 'command': sys.executable,
+                'args': [str(FIXTURE)], 'enabled': enabled, 'permission': 'ask'}
+
+    def test_only_managed_github_uses_explicit_official_read_hints_even_on_id_collision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'mcp-services.json'
+            custom = {'id': 'github', 'command': sys.executable, 'args': [str(FIXTURE)], 'permission': 'ask'}
+            path.write_text(json.dumps({'enabled': True, 'services': [custom]}), encoding='utf-8')
+            manager = MCPServices(path, initial_services=[self.managed()], cfg=SimpleNamespace(id='fixture'),
+                                  host_execution_allowed=lambda: True)
+            self.addCleanup(manager.close)
+            official = next(row['id'] for row in manager.config['services'] if row.get('managed') == 'github')
+            self.assertNotEqual(official, 'github')
+            tools = [
+                SimpleNamespace(name='get_me', annotations=SimpleNamespace(readOnlyHint=True)),
+                SimpleNamespace(name='issue_write', annotations=SimpleNamespace(readOnlyHint=False)),
+                SimpleNamespace(name='unclassified', annotations=None),
+                SimpleNamespace(name='not_a_boolean', annotations=SimpleNamespace(readOnlyHint='true')),
+            ]
+            for sid in (official, 'github'):
+                manager._link(sid).worker = SimpleNamespace(tools=tools)
+                self.addCleanup(setattr, manager._link(sid), 'worker', None)
+            with patch.object(manager, '_worker_status', return_value='connected'):
+                official_read = f'mcp__{official}__get_me'
+                self.assertEqual(manager.permission_for(official_read), 'allow')
+                self.assertFalse(manager.needs_checkpoint(official_read))
+                self.assertTrue(manager.subagent_readable(official_read))
+                for name in [f'mcp__{official}__{t.name}' for t in tools[1:]] + ['mcp__github__get_me']:
+                    with self.subTest(name=name):
+                        self.assertEqual(manager.permission_for(name), 'ask')
+                        self.assertTrue(manager.needs_checkpoint(name))
+                        self.assertFalse(manager.subagent_readable(name))
+
+    def test_managed_launch_definition_is_not_editable_through_service_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            github = self.managed()
+            manager = MCPServices(Path(tmp) / 'mcp.json', initial_services=[github])
+            self.addCleanup(manager.close)
+            manager.save({'enabled': False, 'services': [
+                {**github, 'enabled': False, 'command': 'ignored', 'args': [], 'permission': 'direct'},
+            ]})
+            installed = manager.config['services'][0]
+            self.assertFalse(installed['enabled'])
+            for key in ('command', 'args', 'permission'):
+                self.assertEqual(installed[key], github[key])
+            with self.assertRaises(MCPConfigError):
+                manager.save({'enabled': False, 'services': [
+                    {**self.managed('playwright'), 'id': 'unregistered'},
+                ]})
+
+    def test_legacy_github_off_survives_and_managed_services_do_not_use_local_quota(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'mcp-services.json'
+            local = [{'id': f'local_{i}', 'command': sys.executable, 'args': [str(FIXTURE)],
+                      'permission': 'ask', 'enabled': False} for i in range(20)]
+            path.write_text(json.dumps({'enabled': True, 'services': [
+                *local, {'id': 'github', 'builtin': True, 'enabled': False}]}), encoding='utf-8')
+            manager = MCPServices(path, initial_services=[self.managed(), self.managed('playwright')],
+                                  host_execution_allowed=lambda: True)
+            self.addCleanup(manager.close)
+            self.assertIsNone(manager.config_error)
+            rows = manager.config['services']
+            self.assertEqual(len(rows), 22)
+            self.assertEqual([row['id'] for row in rows if not row.get('managed')], [row['id'] for row in local])
+            self.assertFalse(next(row for row in rows if row['id'] == 'github')['enabled'])
+            self.assertTrue(next(row for row in rows if row['id'] == 'playwright')['enabled'])
+
+    def test_managed_web_off_blocks_start_without_overwriting_saved_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'mcp-services.json'
+            initial = [self.managed(), self.managed('playwright')]
+            manager = MCPServices(path, initial_services=initial, cfg=SimpleNamespace(web={'enabled': True}),
+                                  host_execution_allowed=lambda: True)
+            manager.close()
+            reopened = MCPServices(path, initial_services=[{**row, 'enabled': False} for row in initial],
+                                   cfg=SimpleNamespace(web={'enabled': False}), host_execution_allowed=lambda: True)
+            self.addCleanup(reopened.close)
+            self.assertTrue(all(row['enabled'] for row in reopened.config['services']))
+            with patch.object(reopened, '_start_worker') as start:
+                reopened.heal_due(start=True)
+                self.assertEqual(reopened.schemas(), [])
+                start.assert_not_called()
+
+    def test_browser_diagnostics_keep_program_reason_not_external_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = MCPServices(Path(tmp) / 'mcp.json', initial_services=[self.managed('playwright')],
+                                  cfg=SimpleNamespace(web={'enabled': True}), host_execution_allowed=lambda: True)
+            self.addCleanup(manager.close)
+            name = 'mcp__playwright__browser_snapshot'
+            with patch.object(manager, '_worker_status', return_value='error'):
+                manager._link('playwright').report('private fixture connect message')
+                result, state, _ = manager.invoke(name, {}, None)
+                self.assertIn('未连接', result.detail)
+                self.assertNotIn('private fixture', result.detail)
+            worker = SimpleNamespace(call=Mock(), retired=False)
+            manager._link('playwright').worker = worker
+            self.addCleanup(setattr, manager._link('playwright'), 'worker', None)
+            cases = [
+                (mcp_services.MCPCallUncertain('MCP 工具调用超时，执行结果未知。'), '超时', '结果未知'),
+                (mcp_services.MCPCallUncertain('MCP 调用已停止，执行结果未知。'), '已停止', '结果未知'),
+                (RuntimeError('private fixture browser error'), 'RuntimeError', '出错'),
+            ]
+            with patch.object(manager, '_worker_status', return_value='connected'), \
+                 patch.object(manager, '_catalog', return_value={name}):
+                for error, wanted, expected in cases:
+                    with self.subTest(error=error):
+                        worker.call.side_effect = error
+                        result, state, _ = manager.invoke(name, {}, None)
+                        self.assertEqual(state, expected)
+                        self.assertIn(wanted, result.detail)
+                        self.assertNotIn('private fixture', result.detail)
+                        self.assertNotIn('private fixture', manager._link('playwright').error)
+
+    def test_github_write_prompt_shows_repository_and_content(self):
         with tempfile.TemporaryDirectory() as tmp:
             manager = MCPServices(Path(tmp) / 'mcp.json')
             self.addCleanup(manager.close)
-            manager.save({'enabled': True, 'services': [
-                {'id': 'github', 'command': sys.executable, 'args': [str(FIXTURE)], 'permission': 'ask'}]})
-            self.assertEqual(manager.permission_for('mcp__github__get_me'), 'allow')
-            self.assertEqual(manager.permission_for('mcp__github__list_releases'), 'allow')
-            self.assertEqual(manager.permission_for('mcp__github__merge_pull_request'), 'ask')
-            self.assertEqual(manager.permission_for('mcp__github__issue_write'), 'ask')
-            self.assertTrue(manager.needs_checkpoint('mcp__github__issue_write'))
-            self.assertFalse(manager.needs_checkpoint('mcp__github__get_me'))
-            self.assertTrue(manager.subagent_readable('mcp__github__get_file_contents'))
-            self.assertFalse(manager.subagent_readable('mcp__github__create_pull_request'))
             prompt = manager._approval_prompt('github', 'issue_write', {
                 'owner': 'example', 'repo': 'fixture', 'title': 'New issue', 'body': 'details here'}, {}, None)
             self.assertIn('github.com', prompt)

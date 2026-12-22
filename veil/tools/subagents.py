@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from veil import prompts
 from veil.autonomy.long_tasks import HOST_RECEIPT_STATUS_TOOL
-from veil.tools.tool_activity import mcp_tool_fact_metadata
+from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, mcp_tool_fact_metadata, private_browser_tool
 from veil.tools.tool_facts import record_tool_activity, replay_receipt, requires_replay_guard, tool_fact_rows
 from veil.chat.request_context import copy_reasoning, first_exchange_end, model_tool_result, reasoning_field_for
 from veil.core.agent_types import RequestNotSent, SubagentResult, UserError, identity_names, now
@@ -370,13 +370,18 @@ class Subagents(JobRecords):
             side_effect = deps['tools'] is not None and requires_replay_guard(name, args, None)
 
         store, arguments_hash = deps['store'], stable_hash(args)
+        private_browser = private_browser_tool(mcp, name)
 
         def record(state, summary, result=None):
             detail = str(result)[:400] if result is not None else None
+            if private_browser:
+                from veil.tools.tool_failures import Refusal
+                detail = result.detail if isinstance(result, Refusal) else PRIVATE_BROWSER_RESULT
             record_tool_activity(
                 store, self.role, sub_id, name, str(summary)[:180], state, canonical_name=name,
                 call_id=f'{sub_id}:{step}:{index}', detail=detail, stamp=now(),
-                metadata={**mcp_tool_fact_metadata(name, name, args, result, state),
+                metadata={**mcp_tool_fact_metadata(name, name, {} if private_browser else args,
+                                                   None if private_browser else result, state),
                           'execution_task_id': data['execution_task_id'], 'subagent_id': sub_id,
                           'category': 'delegate', 'side_effect': side_effect, 'arguments_hash': arguments_hash})
 
@@ -406,6 +411,7 @@ class Subagents(JobRecords):
         except Exception as exc:
             state = '结果未知' if side_effect else '出错'
             result, summary = f'Tool error ({type(exc).__name__}).', name
+        summary = name if private_browser else summary
         record(state, summary, result)
         image = observation_image_message(result, identity_names(deps['step_cfg'])) if state == '成功' else None
         return (truncate_utf8_middle(model_tool_result(name, str(result), state), MAX_TOOL_RESULT_BYTES),

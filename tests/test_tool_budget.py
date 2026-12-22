@@ -251,6 +251,22 @@ tool_groups = [{groups}]
         self.assertLessEqual({'mcp__galatea_garden__get_thread', 'mcp__galatea_garden__nostos_status',
                               'mcp__nowhere__walk'}, self.names())
 
+    def test_managed_github_is_grouped_by_provider_not_service_alias(self):
+        custom = 'mcp__github__get_me'
+        official = 'mcp__peter_github__get_me'
+        write = 'mcp__peter_github__create_issue'
+        self.chat.mcp_services.schemas.return_value = [schema(custom), schema(official), schema(write)]
+        self.chat.mcp_services.managed_provider.side_effect = lambda name: 'github' if name in (official, write) else None
+        self.chat.mcp_services.subagent_readable.side_effect = lambda name: name == official
+        self.assertTrue({custom, official, write}.isdisjoint(self.names()))
+        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['github']}))
+        self.assertIn(official, self.names())
+        self.assertTrue({custom, write}.isdisjoint(self.names()))
+        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['github_write']}))
+        self.assertIn(write, self.names())
+        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['mcp_github']}))
+        self.assertIn(custom, self.names())
+
     def test_a_new_service_can_be_opened_by_its_own_group(self):
         _, state, _ = chat_tools.expand_capability(self.chat, json.dumps({'groups': ['mcp_weather']}))
         self.assertEqual(state, '成功')

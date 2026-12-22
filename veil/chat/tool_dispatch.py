@@ -16,6 +16,7 @@ from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
 from veil.core.model_settings import request_options_for
 from veil.integrations.mcp_local import change_local
 from veil.tools import approvals, pending_approvals as approval_requests, tool_failures
+from veil.tools.tool_activity import private_browser_tool
 
 _UNSET_TOOL_SCHEMAS = object()
 
@@ -248,6 +249,7 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
         return _ToolExecution('That tool is not offered on this step. Use a listed tool or open an available group.', '被拒绝', model_name)
     call = SimpleNamespace(id=getattr(call, 'id', None), function=SimpleNamespace(name=canonical, arguments=call.function.arguments))
     activity_detail = failure_detail = None
+    private_browser = private_browser_tool(getattr(chat, 'mcp_services', None), canonical)
     try:
         if (dispatched := _dispatch_builtin(chat, canonical, call, request_id, tool_call_id, autonomy, offered, messages)) is not None:
             result, state, summary = dispatched
@@ -257,6 +259,8 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
                 raise ValueError('arguments must be an object')
             if canonical.startswith('mcp__'):
                 result, state, summary = invoke_mcp(chat, canonical, args, request_id, tool_call_id, autonomy)
+                if private_browser and isinstance(result, tool_failures.Refusal):
+                    activity_detail = result.detail
             elif chat.long_tasks.handles(canonical):
                 result, state, summary = chat.long_tasks.invoke(
                     canonical, args, chat_delivery.turn_approval(chat, autonomy),
@@ -281,6 +285,8 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
         raise
     except Exception as exc:
         result, activity_detail, eid = tool_failures.internal_failure(canonical, exc)
+        if private_browser:
+            activity_detail = activity_detail.split('；', 1)[0] + '。'
         state, summary, failure_detail = '出错', canonical, activity_detail
         _record_internal_failure(chat, canonical, eid, exc, getattr(call.function, 'arguments', None))
     text, ledger = tool_failures.finalize(result, state, activity_detail)
@@ -294,10 +300,11 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
 def _record_internal_failure(chat, tool, error_id, exc, arguments):
     import traceback
     try:
+        private_browser = private_browser_tool(getattr(chat, 'mcp_services', None), tool)
         chat.store.append(f'{chat.cfg.id}/tool-errors.jsonl', {
             'time': now(), 'error_id': error_id, 'tool': tool, 'type': type(exc).__name__,
-            'arguments': tool_failures.redact(arguments) if arguments else None,
-            'traceback': tool_failures.redact(traceback.format_exc(), limit=8000),
+            'arguments': tool_failures.redact(arguments) if arguments and not private_browser else None,
+            'traceback': None if private_browser else tool_failures.redact(traceback.format_exc(), limit=8000),
         })
     except Exception:
         pass

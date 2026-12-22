@@ -58,7 +58,8 @@ GROUP_TOOL_PREFIXES = {
 }
 GROUP_SUMMARIES = {
     'web': 'your Chrome browser and public web tools',
-    'github': 'GitHub reads and approved actions',
+    'github': 'GitHub read-only: repositories, issues, PRs, commits, and CI',
+    'github_write': 'GitHub actions requiring approval: create or modify issues, PRs, files, branches, and workflows',
     'desktop_control': 'window actions and image tools',
     'memory_admin': 'editing or deleting one memory, catalog, history and reflection',
     'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
@@ -111,14 +112,24 @@ def group_of(name):
     return _service_group(name) or 'other'
 
 
-def effective_group(name, configured, *, autonomy=False):
+def effective_group(name, configured, *, autonomy=False, services=None):
     """The group that hides a tool for this role and request kind, or None if directly offered."""
     if autonomy and name in ('web_search', 'web_fetch'):
         return None  # Restore public lookup without making the heavier web tools standing tools.
     group = group_of(name)
+    if services is not None and isinstance(name, str) and name.startswith('mcp__'):
+        provider = services.managed_provider(name)
+        if provider == 'playwright':
+            group = 'web'
+        elif provider == 'github':
+            group = 'github' if services.subagent_readable(name) is True else 'github_write'
+        elif group in ('web', 'github'):
+            group = _service_group(name)
     if group is None or not configured:
         return None
     if group in configured:
+        return group
+    if group == 'github_write' and 'github' in configured:
         return group
     if group == 'web' and 'other' in configured:
         return 'web'
@@ -138,7 +149,8 @@ def groups_named(requested, configured):
         if item == 'social' and 'social' not in configured:
             parts = [part for part in SOCIAL_PARTS if part in configured]
         for part in parts:
-            if ((part in configured or (part == 'web' or part.startswith(SERVICE_GROUP_PREFIX)) and 'other' in configured)
+            if ((part in configured or part == 'github_write' and 'github' in configured
+                 or (part == 'web' or part.startswith(SERVICE_GROUP_PREFIX)) and 'other' in configured)
                     and part not in opened):
                 opened.append(part)
     return opened
@@ -166,7 +178,7 @@ def expand_schema(hidden, *, local_mcp=False):
         }, 'required': ['groups'], 'additionalProperties': False}}}
 
 
-def inventory(schemas, configured, aliases=None):
+def inventory(schemas, configured, aliases=None, *, services=None):
     """Every tool definition with its size and where it sits, for the context page and the budget check."""
     import json
     originals = {alias: name for name, alias in (aliases or {}).items()}
@@ -175,7 +187,7 @@ def inventory(schemas, configured, aliases=None):
         exposed_name = schema['function']['name']
         name = originals.get(exposed_name, exposed_name)
         size = len(json.dumps(schema, ensure_ascii=False).encode('utf-8'))
-        group = effective_group(name, configured)
+        group = effective_group(name, configured, services=services)
         rows.append({'name': exposed_name, 'tool': name, 'bytes': size, 'group': group})
         if group is None:
             always_on += size

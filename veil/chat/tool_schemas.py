@@ -246,7 +246,8 @@ def tool_schemas(chat, inventory=False, full=False):
         kept, hidden, hidden_local = [], [], False
         for s in schemas:
             name = s['function']['name']
-            grp = effective_group(name, chat.tool_groups, autonomy=chat.turn.autonomy)
+            grp = effective_group(name, chat.tool_groups, autonomy=chat.turn.autonomy,
+                                  services=chat.mcp_services)
             if grp is not None and grp not in chat.expanded_groups:
                 if grp not in hidden:
                     hidden.append(grp)
@@ -269,7 +270,8 @@ def tool_schemas(chat, inventory=False, full=False):
     schemas[:] = (render_tool_identity(s, chat.cfg) for s in schemas)
     if inventory:
         from veil.tools.tool_groups import inventory as tool_inventory
-        return tool_inventory(schemas, chat.tool_groups, active_aliases)
+        return tool_inventory(schemas, chat.tool_groups, active_aliases,
+                              services=chat.mcp_services)
     if not full:
         chat.active_tool_aliases = active_aliases
     return schemas
@@ -289,7 +291,8 @@ def expand_capability(chat, arguments):
     names = [
         s['function']['name'] for s in schemas
         if effective_group(
-            _resolve_tool_name(chat, s['function']['name'], schemas), chat.tool_groups, autonomy=chat.turn.autonomy
+            _resolve_tool_name(chat, s['function']['name'], schemas), chat.tool_groups, autonomy=chat.turn.autonomy,
+            services=chat.mcp_services,
         ) in opened
     ]
     return f'Opened: {", ".join(opened)}. Available from your next step: {", ".join(names) or "none"}.', '成功', 'expand_capability'

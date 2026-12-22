@@ -216,8 +216,7 @@ class _Worker:
                     self.observer_url = _local_observer_url(
                         getattr(init, 'instructions', None) if self.service.get('managed') == 'nowhere' else None)
                     discovered = (await session.list_tools()).tools
-                    # The managed official GitHub catalog is explicit and on demand.
-                    if self.service.get('managed') == GITHUB_SERVICE:
+                    if self.service.get('managed') in (GITHUB_SERVICE, PLAYWRIGHT_SERVICE):
                         self.tools = discovered
                     else:
                         self.tool_limit_hit, self.tools = len(discovered) > 40, discovered[:40]
@@ -236,7 +235,7 @@ class _Worker:
                         except TimeoutError:
                             missed_pings += 1
                             if missed_pings >= 3:
-                                raise RuntimeError('MCP 服务连续三次未回应连接探测。')
+                                raise RuntimeError('MCP 服务连续三次未回应连接探测。') from None
                         continue
                     with self.pending_lock:
                         if reply.done() or self.closing.is_set() or not reply.set_running_or_notify_cancel():
@@ -381,7 +380,12 @@ class MCPServices:
         self.config, self.revision = {'enabled': False, 'services': []}, secrets.randbits(52)
         existed = self.path.exists()
         try:
-            self.config = self._validate(_drop_retired_builtins(json.loads(self.path.read_text(encoding='utf-8'))))
+            raw = json.loads(self.path.read_text(encoding='utf-8'))
+            self.config = self._validate(_drop_retired_builtins(raw))
+            if any(row.get('builtin') and row.get('adapter', row['id']) == 'github' and not row['enabled']
+                   for row in raw['services'] if isinstance(row, dict) and 'id' in row and 'enabled' in row):
+                initial_services = [{**s, 'enabled': False} if s.get('managed') == GITHUB_SERVICE else s
+                                    for s in initial_services or ()]
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError) as exc:
@@ -392,7 +396,9 @@ class MCPServices:
     def _seed_defaults(self, existed, initial_integrations, initial_services):
         integrations = {**(initial_integrations or {}), **{
             sid: False for sid, fname in ROLE_ADAPTER_CONFIGS.items() if (self.path.parent / fname).is_file()}}
-        rows = list(self.config['services'])
+        installed = {s.get('managed') for s in initial_services or ()}
+        rows = [s for s in self.config['services']
+                if s.get('managed') not in (GITHUB_SERVICE, PLAYWRIGHT_SERVICE) or s['managed'] in installed]
         ids, adapters = {r['id'] for r in rows}, {r['adapter'] for r in rows if r.get('builtin')}
         additions = [{'id': sid, 'adapter': sid, 'builtin': True, 'enabled': bool(on)}
                      for sid, on in integrations.items() if sid in BUILTIN_ADAPTERS and sid not in adapters]
@@ -430,6 +436,13 @@ class MCPServices:
     def _service(self, sid):
         return next((r for r in self.config['services'] if r['id'] == sid), None)
 
+    def managed_provider(self, tool_name):
+        if not isinstance(tool_name, str) or not tool_name.startswith(TOOL_PREFIX):
+            return None
+        with self.lock:
+            service = self._service(tool_name[len(TOOL_PREFIX):].partition('__')[0])
+            return service.get('managed') if service else None
+
     def _link(self, sid):
         return self.links.setdefault(sid, _Link())
 
@@ -442,15 +455,14 @@ class MCPServices:
         if not isinstance(raw, dict) or not isinstance(raw.get('enabled'), bool):
             raise MCPConfigError('MCP 总开关无效。')
         services = raw.get('services')
-        if not isinstance(services, list) or len(services) > 24:
-            raise MCPConfigError('最多配置 20 个本地 MCP 服务、1 个乌有乡服务及 3 个内置集成。')
-        nowhere_n = sum(isinstance(i, dict) and i.get('managed') == 'nowhere' for i in services)
-        builtins = sum(isinstance(i, dict) and i.get('builtin') is True for i in services)
-        if builtins > len(BUILTIN_ADAPTERS) or len(services) - builtins > 20 + nowhere_n or nowhere_n > 1:
-            raise MCPConfigError('最多配置 20 个本地 MCP 服务、1 个乌有乡服务及 3 个内置集成。')
+        if not isinstance(services, list):
+            raise MCPConfigError('MCP 服务列表无效。')
         result = [validate_service({**i, 'enabled': False} if isinstance(i, dict) and i.get('managed') == 'nowhere'
                                    and i.get('enabled', True) is True and i.get('direct_grant') is not True else i)
                   for i in services]
+        managed = [s['managed'] for s in result if s.get('managed')]
+        if len(set(managed)) != len(managed) or sum(not (s.get('managed') or s.get('builtin')) for s in result) > 20:
+            raise MCPConfigError('最多配置 20 个本地 MCP 服务，受管服务不能重复。')
         if len({i['id'] for i in result}) != len(result):
             raise MCPConfigError('服务 ID 不能重复。')
         adapters = [i['adapter'] for i in result if i.get('builtin')]
@@ -466,17 +478,18 @@ class MCPServices:
         raw = _drop_retired_builtins(raw)
         if isinstance(raw, dict) and isinstance(raw.get('services'), list):
             rows = list(raw['services'])
-            managed = {r['id']: r for r in self.config['services'] if r.get('managed') == 'nowhere'}
+            managed = {r['id']: r for r in self.config['services'] if r.get('managed')}
             for i, row in enumerate(rows):
                 if not isinstance(row, dict):
                     continue
                 key = row.get('id')
                 current = managed.pop(key, None) if isinstance(key, str) else None
                 if current:
-                    grant = row.get('direct_grant', current.get('direct_grant') is True and row.get('enabled') is True)
-                    rows[i] = {**current, 'enabled': row.get('enabled', current['enabled']), 'direct_grant': grant}
-                elif row.get('managed') == 'nowhere':
-                    raise MCPConfigError('只能使用程序注册的乌有乡服务配置。')
+                    rows[i] = {**current, 'enabled': row.get('enabled', current['enabled'])}
+                    if current['managed'] == 'nowhere':
+                        rows[i]['direct_grant'] = row.get('direct_grant', current.get('direct_grant') is True and rows[i]['enabled'])
+                elif row.get('managed'):
+                    raise MCPConfigError('只能使用程序注册的受管服务配置。')
             raw = {**raw, 'services': [*rows, *managed.values()]}
         config = self._validate(raw)
         self._write_config(config)
@@ -568,6 +581,8 @@ class MCPServices:
                         s.get('builtin') and s.get('adapter') == sid and s['enabled'] for s in self.config['services'])))
 
     def local_blocked(self, service):
+        if service.get('managed') in (GITHUB_SERVICE, PLAYWRIGHT_SERVICE) and hasattr(self.cfg, 'web'):
+            return not (self.cfg.web or {}).get('enabled')
         return service['permission'] == 'direct' and not self.host_execution_allowed() and local_script(service) is not None
 
     @staticmethod
@@ -638,7 +653,7 @@ class MCPServices:
             service = {**service, 'command': sys.executable, 'args': ['-u', str(local_source(root, service))], 'cwd': str(root)}
         env = self.managed_env.get(service.get('managed'))
         return _Worker(service, environment=dict(env) if env is not None else None,
-                       call_timeout=60 if service['id'] == PLAYWRIGHT_SERVICE else None)
+                       call_timeout=60 if service.get('managed') == PLAYWRIGHT_SERVICE else None)
 
     def _worker(self, service, retry=False):
         if service.get('builtin'):
@@ -695,7 +710,7 @@ class MCPServices:
                     if not worker or not link or link.worker is not worker or self._worker_status(svc, link) != 'connected':
                         continue
                     entries = self._catalog(svc, worker)
-                label = f"MCP 服务 {svc['id']}（{svc['permission']}）: "
+                label = '' if svc.get('managed') in (GITHUB_SERVICE, PLAYWRIGHT_SERVICE) else f"MCP 服务 {svc['id']}（{svc['permission']}）: "
             result.extend({'type': 'function', 'function': {'name': name, 'description': label + desc, 'parameters': params}}
                           for name, (desc, params) in entries.items())
         return result
@@ -735,9 +750,8 @@ class MCPServices:
     def _github_login(self, worker):
         if worker is None:
             return ''
-        cache = getattr(self, '_github_login_cache', None)
-        if cache and cache[0] == id(worker):
-            return cache[1]
+        if hasattr(worker, 'github_login'):
+            return worker.github_login
         login = ''
         try:
             text = worker.call('get_me', {})
@@ -748,14 +762,20 @@ class MCPServices:
                 login = match.group(1) if match else ''
         except Exception:
             pass
-        login = login[:80]
-        self._github_login_cache = (id(worker), login)
-        return login
+        worker.github_login = login[:80]
+        return worker.github_login
 
     def _approval_prompt(self, sid, tool, args, info, worker):
         who = identity_text('{character_name}', self.cfg)
         login = self._github_login(worker) if sid == GITHUB_SERVICE else ''
         return mcp_policy.approval_prompt(sid, tool, args, info, who=who, login=login)
+
+    def _read_hint(self, service, tool):
+        if not service or service.get('managed') != GITHUB_SERVICE:
+            return False
+        worker = self._link(service['id']).worker
+        return any(t.name == tool and getattr(getattr(t, 'annotations', None), 'readOnlyHint', None) is True
+                   for t in getattr(worker, 'tools', ()))
 
     def permission_for(self, name, *, host_task=True):
         if not (match := _MCP_NAME_RE.fullmatch(name)):
@@ -766,13 +786,14 @@ class MCPServices:
                 return 'deny'
             if svc.get('builtin'):
                 return 'allow'
-            policy = mcp_policy.tool_policy(match.group(1), match.group(2), None)
+            policy = mcp_policy.tool_policy(svc.get('managed'), match.group(2), read_hint=self._read_hint(svc, match.group(2)))
             return policy[0] if policy is not None else ('allow' if svc['permission'] == 'direct' else 'ask')
 
     def _readable_external(self, name, sid):
         tool = name.removeprefix(TOOL_PREFIX).partition('__')[2]
-        if sid in (GITHUB_SERVICE, PLAYWRIGHT_SERVICE):
-            return mcp_policy.readable(sid, tool)
+        svc = self._service(sid)
+        if svc and svc.get('managed') in (GITHUB_SERVICE, PLAYWRIGHT_SERVICE):
+            return mcp_policy.readable(svc['managed'], tool, read_hint=self._read_hint(svc, tool))
         from veil.tools.tool_access import READ_ONLY_TOOLS
         return name in READ_ONLY_TOOLS and sid not in {'github', 'xiaohongshu'}
 
@@ -789,12 +810,13 @@ class MCPServices:
 
     def needs_checkpoint(self, name, args=None):
         sid, _, tool = name.removeprefix(TOOL_PREFIX).partition('__')
-        if sid in (GITHUB_SERVICE, PLAYWRIGHT_SERVICE):
-            return mcp_policy.needs_checkpoint(sid, tool, args)
-        if self._readable_external(name, sid):
-            return False
         with self.lock:
-            adapter = self._adapter(self._service(sid))
+            svc = self._service(sid)
+            if svc and svc.get('managed') in (GITHUB_SERVICE, PLAYWRIGHT_SERVICE):
+                return mcp_policy.needs_checkpoint(svc['managed'], tool, args, read_hint=self._read_hint(svc, tool))
+            if self._readable_external(name, sid):
+                return False
+            adapter = self._adapter(svc)
             classify = getattr(adapter, 'needs_checkpoint', None)
             return classify(tool, args) if classify else not self.subagent_readable(name)
 
@@ -955,7 +977,7 @@ class MCPServices:
                                  'error': err or link.error, 'error_at': link.error_at})
                     continue
                 if self.local_blocked(svc):
-                    rows.append({**svc, 'status': 'off', 'tools': [], 'error': 'Host execution is disabled.'})
+                    rows.append({**svc, 'status': 'off', 'tools': [], 'error': 'Web is disabled.' if svc.get('managed') else 'Host execution is disabled.'})
                     continue
                 status = self._worker_status(svc, link)
                 conn = active and status == 'connected'
@@ -974,26 +996,36 @@ class MCPServices:
         if not (match := _MCP_NAME_RE.fullmatch(name)):
             return 'MCP 工具名称无效。', '被拒绝', name
         sid, tool_name = match.groups()
+
+        def failure(text, state='被拒绝', *, detail=None):
+            if provider == PLAYWRIGHT_SERVICE:
+                from veil.tools.tool_failures import refusal
+                text = refusal(text, detail=detail or text)
+            return text, state, name
+
         with self.lock:
             svc = self._service(sid)
+            provider = svc.get('managed') if svc else None
             if not self._service_available(svc, host_task):
-                return 'MCP 服务已停用。', '被拒绝', name
+                return failure('MCP 服务已停用。')
             link = self._link(sid)
             if svc.get('builtin'):
                 adapter = self._adapter(svc)
                 if not adapter or not any(t.name == tool_name for t in adapter.tools):
-                    return 'MCP 工具不可用。', '被拒绝', name
+                    return failure('MCP 工具不可用。')
             else:
                 adapter = None
                 if self._worker_status(svc, link) != 'connected':
                     reason = link.error
-                    return (f'MCP 工具不可用：服务 {sid} 当前没有连上' + (f'（{reason}）' if reason else '')
-                            + '。程序会自动重试；可调用 mcp_status 查看或立即重连。'), '被拒绝', name
+                    return failure(f'MCP 工具不可用：服务 {sid} 当前没有连上' + (f'（{reason}）' if reason else '')
+                                   + '。程序会自动重试；可调用 mcp_status 查看或立即重连。',
+                                   detail='浏览器 MCP 未连接。可在 MCP 页面查看服务状态。')
                 worker = link.worker
                 if name not in self._catalog(svc, worker):
-                    return 'MCP 工具不可用。', '被拒绝', name
+                    return failure('MCP 工具不可用。')
         if not adapter:
-            policy = mcp_policy.tool_policy(sid, tool_name, args if isinstance(args, dict) else {}, worker=worker)
+            policy = mcp_policy.tool_policy(provider, tool_name, args if isinstance(args, dict) else {}, worker=worker,
+                                           read_hint=self._read_hint(svc, tool_name))
             permission, policy_info = (svc['permission'], {}) if policy is None else policy
             policy_ask = permission == 'ask'
         if adapter:
@@ -1008,24 +1040,28 @@ class MCPServices:
         if policy_ask:
             from veil.tools import approvals
             scope = {'op': 'mcp_call', 'service': sid, 'tool': tool_name, 'args': args if isinstance(args, dict) else {}}
-            prompt = (self._approval_prompt(sid, tool_name, args if isinstance(args, dict) else {}, policy_info, worker)
-                      if sid in (GITHUB_SERVICE, PLAYWRIGHT_SERVICE) else
+            prompt = (self._approval_prompt(provider, tool_name, args if isinstance(args, dict) else {}, policy_info, worker)
+                      if provider in (GITHUB_SERVICE, PLAYWRIGHT_SERVICE) else
                       identity_text(f'{{character_name}} 想调用 MCP 服务 {sid} 的 {tool_name}。同意吗？y/N ', self.cfg))
             grant = approvals.ask_now(approval, kind='action', summary=name, scope=scope, should_stop=should_stop,
                                       prompt=prompt)
             if grant.status != approvals.STATUS_APPROVED:
-                return identity_text('{user_name} 没有批准这次 MCP 调用。', self.cfg), '被拒绝', name
+                stopped = callable(should_stop) and should_stop()
+                return failure(identity_text('{user_name} 没有批准这次 MCP 调用。', self.cfg),
+                               detail='已停止，未发出浏览器调用。' if stopped else '浏览器操作未获一次性批准，未发出。')
         with self.lock:
             if not self._service_available(self._service(sid), host_task):
-                return 'MCP 服务已停用。', '被拒绝', name
+                return failure('MCP 服务已停用。')
             if self.links.get(sid) is not link or link.worker is not worker or self._worker_status(svc, link) != 'connected':
-                return 'MCP 工具不可用。', '被拒绝', name
+                return failure('MCP 工具不可用。')
         if policy_ask:
             from veil.tools import approvals
             try:
                 approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=should_stop)
             except approvals.ApprovalDenied:
-                return identity_text('{user_name} 没有批准这次 MCP 调用。', self.cfg), '被拒绝', name
+                stopped = callable(should_stop) and should_stop()
+                return failure(identity_text('{user_name} 没有批准这次 MCP 调用。', self.cfg),
+                               detail='已停止，未发出浏览器调用。' if stopped else '浏览器操作未获一次性批准，未发出。')
         forward, capture, floor = args, False, None
         if sid == 'galatea_garden' and tool_name == 'get_thread' and isinstance(args, dict):
             if 'capture' in args and type(args['capture']) is not bool:
@@ -1043,17 +1079,26 @@ class MCPServices:
             result = worker.call(tool_name, forward, should_stop=should_stop)
             return self._attach_garden_capture(result, name, floor) if capture else (result, '成功', name)
         except RequestNotSent:
-            return 'MCP 调用未发出。', '被拒绝', name
+            stopped = callable(should_stop) and should_stop()
+            return failure('MCP 调用未发出。', detail='已停止，未发出浏览器调用。' if stopped else None)
         except Exception as exc:
             uncertain, is_local = isinstance(exc, MCPCallUncertain), local_script(svc) is not None
             detail = str(exc)[:300]
             if is_local and not uncertain:
                 tail = worker.stderr_tail.text(close=False) if worker.stderr_tail else ''
                 detail = local_failure(sid, f'{exc}\n{tail}')
+            safe_detail = None
+            if provider == PLAYWRIGHT_SERVICE:
+                if uncertain:
+                    safe_detail = ('浏览器操作已停止，执行结果待确认。' if '已停止' in detail else
+                                   '浏览器响应超时，执行结果待确认。首次连接请检查 Chrome 扩展是否已点 Allow。')
+                else:
+                    safe_detail = f'浏览器调用失败（{type(exc).__name__}）。'
             with self.lock:
                 if self.links.get(sid) is link and link.worker is worker and not worker.retired:
-                    link.report(detail)
-            return 'MCP 服务调用失败：' + detail, '结果未知' if uncertain or is_local else '出错', name
+                    link.report(safe_detail or detail)
+            return failure('MCP 服务调用失败：' + detail,
+                           '结果未知' if uncertain or is_local else '出错', detail=safe_detail)
 
     def _attach_garden_capture(self, result, name, capture_floor):
         from veil.chat.attachment_utils import CapturePayload, CaptureToolResult, decode_image_data_uri, render_garden_thread_png
