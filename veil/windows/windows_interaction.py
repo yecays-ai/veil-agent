@@ -46,9 +46,6 @@ _BLOCKED_CONTROL = re.compile(
 _RISKY_CONTROL = re.compile(r'(?<![a-z0-9])(?:save|send|submit|post|publish|overwrite|sign in|log in|place order|transfer|share|upload|e-mail|email|保存|另存为|发送|提交|发布|发表|覆盖|登录|下单|转账|分享|上传)(?![a-z0-9])', re.IGNORECASE)
 _RISKY_SCOPE = re.compile(r'(?<![a-z0-9])(?:confirm save as|already exists|overwrite|replace it|确认另存为|已存在|覆盖)(?![a-z0-9])', re.IGNORECASE)
 _RISKY_ACTIONS = frozenset({'invoke', 'toggle', 'select'})
-_ORDINARY_CLICK = re.compile(
-    r'(?:play|pause)(?: (?:song|music|track|video|playback))?|previous track|next track|search|back|forward|previous page|next page|'
-    r'播放|暂停|上一首|下一首|搜索|返回|后退|前进|上一页|下一页', re.IGNORECASE)
 _APPROVED_APPS_LOCK = threading.RLock()
 
 
@@ -79,7 +76,6 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
              'action': {'type': 'string', 'enum': ['invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text', 'visual_click', 'visual_scroll']},
              'text': {'type': 'string', 'description': 'Required for set_text; replaces the entire value.'},
              'frame_id': {'type': 'string', 'description': 'Screenshot frame_id for visual actions only.'},
-             'visual_purpose': {'type': 'string', 'enum': ['playback', 'search', 'navigate', 'select'], 'description': 'Provide the purpose for a visible ordinary local click; never use it to bypass approval.'},
              'x': {'type': 'integer'}, 'y': {'type': 'integer'},
              'steps': {'type': 'integer', 'description': 'For visual_scroll only: -3 to 3 wheel steps, positive goes up.'}},
             ('app_id', 'window_id', 'action')),
@@ -677,14 +673,12 @@ class WindowsInteractionTools:
         scrolling = action == 'visual_scroll'
         steps = args.get('steps') if scrolling else 0
         required = {'app_id', 'window_id', 'action', 'frame_id', 'x', 'y'} | ({'steps'} if scrolling else set())
-        purpose = args.get('visual_purpose')
-        if (not required <= args.keys() <= required | ({'visual_purpose'} if not scrolling else set())
-                or ('visual_purpose' in args and purpose not in ('playback', 'search', 'navigate', 'select'))
+        if (set(args) != required
                 or not isinstance(app_id, str) or not self._valid_window_id(window_id)
                 or not isinstance(frame_id, str) or not re.fullmatch('[0-9a-f]{24}', frame_id)
                 or any(type(v) is not int or v < 0 for v in (x, y))
                 or type(steps) is not int or (scrolling and (not steps or abs(steps) > 3))):
-            return WindowsToolResult('For visual input use app_id, window_id, action, fresh frame_id and original image pixels x,y. Use steps only for visual_scroll and visual_purpose only for visual_click; do not send control_id or text.'), '被拒绝'
+            return WindowsToolResult('For visual input use app_id, window_id, action, fresh frame_id and original image pixels x,y. Use steps only for visual_scroll; do not send control_id or text.'), '被拒绝'
         if not task_access:
             return WindowsToolResult('Visual input requires an active authorized desktop task.'), '被拒绝'
         task_app = not self.get_app(app_id)
@@ -697,19 +691,7 @@ class WindowsInteractionTools:
                 raise ValueError('A protected or high-risk target cannot receive visual input.')
             if refusal := self._control_refusal(app, selected, meta, 'invoke'):
                 raise ValueError(refusal[0])
-            kind, name = meta.get('type'), (meta.get('name') or '').strip()
-            ordinary = (kind not in ('ComboBoxControl', 'SpinnerControl', 'SliderControl', 'EditControl') if scrolling else
-                        kind in ('TabItemControl', 'TreeItemControl', 'HyperlinkControl')
-                        or bool(_ORDINARY_CLICK.fullmatch(name) or _ORDINARY_CLICK.fullmatch(help_text))
-                        or (purpose and name and (
-                            kind in ('ButtonControl', 'ListItemControl', 'RadioButtonControl', 'DataItemControl', 'CheckBoxControl')
-                            or (kind in ('TextControl', 'DocumentControl') and
-                                (not meta.get('automation_id') or name == app.get('label'))))))
-            risky_context = _RISKY_CONTROL.search(' '.join(meta.get('ancestor_labels', ())))
-            meaningful_help = help_text if _ORDINARY_CLICK.fullmatch(help_text) else ''
-            automation_id = meta.get('automation_id')
-            return (kind, name, meaningful_help, automation_id, None if automation_id else meta.get('control_rect')), bool(
-                ordinary and not risky_context and not _RISKY_CONTROL.search(help_text) and not _needs_approval('invoke', meta))
+            return not (_needs_approval('invoke', meta) or _RISKY_CONTROL.search(help_text))
 
         def action_window(stop):
             if not self.enabled:
@@ -727,21 +709,19 @@ class WindowsInteractionTools:
         prepared, error = self._run(target, summary, should_stop, timeout=self.timeout_seconds, side_effect=False)
         if error:
             return prepared, error
-        selected, app, geometry, point, original, (identity, direct) = prepared
+        selected, app, geometry, point, original, direct = prepared
 
         def validate_control(current, current_app, meta):
-            fresh_identity, fresh_direct = classify(current, current_app, meta)
-            if fresh_identity != identity or (not fresh_direct if direct else (meta, current.get("title")) != (original, selected.get("title"))):
-                raise ObservationError('The target changed. Observe it again; no action was performed.')
+            if classify(current, current_app, meta) != direct:
+                raise ObservationError('The target changed to a different risk level. Observe it again; no action was performed.')
 
         grant = None
         scope = {'op': 'windows_visual_input', **args}
         verb = '滚动' if scrolling else '点击'
         if not direct:
-            label = (identity[1] if identity[1] != app['label'] else '') or (original.get('help_text') or '').strip() or '控件用途不明'
+            label = (original.get('name') or '').strip()
+            label = (label if label != app['label'] else '') or (original.get('help_text') or '').strip() or '控件用途不明'
             label += f'，截图坐标 ({x}, {y})'
-            if purpose:
-                label += f'，申报意图：{purpose}'
             grant = approvals.ask_now(
                 approval, kind='action', summary=label, scope=scope, should_stop=should_stop,
                 prompt=f'{app["label"]}：{verb}「{label}」。同意这一次吗？y/N ')
