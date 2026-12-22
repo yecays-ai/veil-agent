@@ -2271,6 +2271,106 @@ output_cny_per_million = "8"
                 self.assertFalse(thread.is_alive())
         self.assertEqual(answers, {'y': 'y', 'n': 'n'})
 
+    def test_native_wake_uses_exact_live_card_and_yields_to_the_owner(self):
+        from veil.autonomy.autonomy import AutonomyController
+        from tests.test_subagents import _tool_msg, _text_msg, _call
+        from tests.test_wake_control import write_wake_character
+
+        cfg = write_wake_character(self.store.root.parent, input_tokens=32000, output_tokens=1000,
+                                   config='[autonomy]\ndaily_max_runs=10\n[tools]\nenabled=true\nmax_steps=4\n[web]\nenabled=true')
+        hub = self.hub
+        hub.chat = chat = Chat(cfg, self.store, Budget(self.store), self.model, approval=hub.approval)
+        runner = AutonomyController(chat, hub)
+        hub.activity.set(True)
+        manager = chat.mcp_services
+        worker = Mock(retired=False, github_login='fixture')
+        names = ('get_me', 'issue_write', 'browser_click')
+        worker.tools = [SimpleNamespace(name=n, description=n, inputSchema={'type': 'object'},
+                        annotations=SimpleNamespace(readOnlyHint=n == 'get_me')) for n in names]
+        page = {'url': 'https://fixture.invalid/post', 'document': 12, 'epoch': 'e', 'tag': 'button',
+                'label': 'publish', 'commit': True}
+        dispatched = []
+        def native(tool, args, **kw):
+            if tool == 'browser_evaluate':
+                return json.dumps(page)
+            dispatched.append(tool)
+            return 'fixture result'
+        worker.call.side_effect = native
+        manager.config = {'enabled': True, 'services': [
+            {'managed': sid, 'id': sid, 'enabled': True, 'permission': 'ask', 'command': 'fixture', 'args': []}
+            for sid in ('github', 'chrome_bridge')]}
+        for row in manager.config['services']:
+            manager._link(row['id']).worker = worker
+        with patch.object(manager, '_worker', return_value=worker), patch.object(manager, '_worker_status', return_value='connected'), patch.object(
+                manager, '_catalog', side_effect=lambda svc, w: dict(manager._schema_entries(svc, w.tools))):
+            for action, source in (('read', 'github'), ('y', 'github'), ('y', 'chrome_bridge'), ('n', 'github'),
+                                   ('timeout', 'github'), ('stop', 'github'), ('input', 'github')):
+                with self.subTest(action=action, source=source):
+                    dispatched.clear()
+                    tool = 'get_me' if action == 'read' else 'browser_click' if source == 'chrome_bridge' else 'issue_write'
+                    name = 'mcp__' + source + '__' + tool
+                    args = {'ref': 'e-e1'} if source == 'chrome_bridge' else {'owner': 'fixture', 'repo': 'fixture'}
+                    msg = _tool_msg([_call(name, args)])
+                    self.model.side_effect = [(msg, 80, 20, 0), (_text_msg('Done.'), 80, 20, 0)]
+                    cards = sum(e['kind'] == 'approval' for e in hub.events)
+                    with patch('veil.server.web_agent.APPROVAL_WAIT_SECONDS', 0 if action == 'timeout' else 3):
+                        thread = threading.Thread(target=runner.run)
+                        thread.start()
+                        if action not in ('timeout', 'read'):
+                            self.assertTrue(self.wait(lambda: hub.pending is not None), runner.rows[-1:])
+                            card = hub.pending
+                            if action == 'stop':
+                                self.assertEqual(self.call('/api/stop', {})[0], 200)
+                            elif action == 'input':
+                                self.assertEqual(self.call('/api/send', {'text':'Change of plan'})[0], 200)
+                            else:
+                                self.assertEqual(self.call('/api/approve', {'id': card, 'answer': action})[0], 200)
+                            thread.join(2)
+                            self.assertEqual(self.call('/api/approve', {'id': card, 'answer': 'y'})[0], 409)
+                        thread.join(4)
+                        self.assertFalse(thread.is_alive())
+                    self.assertEqual(dispatched, [tool] if action in ('y', 'read') else [], runner.rows[-1:])
+                    self.assertEqual(sum(e['kind'] == 'approval' for e in hub.events) - cards, int(action != 'read'))
+                    self.assertIsNone(hub.pending)
+                    if action == 'input':
+                        hub.input_coordinator.take()
+            self.assertFalse(chat.pending_approvals.list()['items'])
+
+    def test_foreground_approval_never_receives_or_clears_the_wake_answer(self):
+        answers, hub = {}, self.hub
+        def ask(key, **options):
+            answers[key] = hub.approval(key, **options)
+        wake = threading.Thread(target=ask, args=('wake',), kwargs={'should_stop': lambda: False})
+        front = threading.Thread(target=ask, args=('front',))
+        wake.start()
+        self.assertTrue(self.wait(lambda: hub.pending is not None))
+        old = hub.pending
+        front.start()
+        self.assertTrue(self.wait(lambda: hub.pending not in (old, None)))
+        self.assertEqual(self.call('/api/approve', {'id': old, 'answer': 'y'})[0], 409)
+        self.assertEqual(hub.approval('late wake', should_stop=lambda: False), 'cancel')
+        self.assertEqual(self.call('/api/approve', {'id': hub.pending, 'answer': 'y'})[0], 200)
+        wake.join(2)
+        front.join(2)
+        self.assertEqual(answers, {'wake': 'cancel', 'front': 'y'})
+
+        # The owner's next card can open after the click but before the old waiting thread runs.
+        release = threading.Event()
+        with patch('veil.server.settings_notices.publish_approval_request',
+                   side_effect=lambda *_, live_id: release.wait(3) if hub.pending == live_id else None):
+            first = threading.Thread(target=ask, args=('first',), kwargs={'should_stop': lambda: False})
+            first.start()
+            self.assertTrue(self.wait(lambda: hub.pending is not None))
+            self.assertTrue(hub.answer(hub.pending, 'y'))
+            next_card = threading.Thread(target=ask, args=('next',))
+            next_card.start()
+            self.assertTrue(self.wait(lambda: hub.pending is not None))
+            self.assertTrue(hub.answer(hub.pending, 'n'))
+            release.set()
+            first.join(2)
+            next_card.join(2)
+        self.assertEqual((answers['first'], answers['next']), ('y', 'n'))
+
     def test_stopping_a_turn_marks_an_open_approval_as_cancelled(self):
         result = {}
         self.hub.busy = True

@@ -12,7 +12,7 @@ CHROME_NOT_CONNECTED = (
     '然后重试 browser_new_tab；首次需加载并配对扩展。'
 )
 _CONFIRM_LABEL = re.compile(
-    r'^(?:confirm|ok|apply|continue|done|next|\u786e\u5b9a|\u786e\u8ba4|\u5e94\u7528|\u7ee7\u7eed|\u5b8c\u6210)$',
+    r'^(?:(?:confirm|ok|apply|continue|done|next)\b|\u786e\u5b9a|\u786e\u8ba4|\u5e94\u7528|\u7ee7\u7eed|\u5b8c\u6210)',
     re.IGNORECASE,
 )
 # Reviewed native reads in github-mcp-server v1.14.0. New or unannotated tools ask.
@@ -44,7 +44,9 @@ _ELEMENT_JS = r"""
     const control = el.closest('button,input,select,[role=button],[role=radio],[role=option]') || el;
     const label = (control.getAttribute("aria-label") || control.innerText || control.title || "").trim().slice(0, 100);
     const form = control.form || control.closest("form");
-    const sensitive = control.type === 'password' || /(^|\s)(current-password|new-password|one-time-code|cc-number|cc-csc)(\s|$)/i.test(control.autocomplete || '');
+    const fieldKeys = e => [e.name, e.id, e.getAttribute('aria-label'), e.placeholder, ...Array.from(e.labels || [], l => l.innerText)].filter(Boolean);
+    const protectedField = (e, keys) => e.type === 'password' || /passw|secret|token|cookie|auth|api.?key|credential|user.?name|verification|one.time|card|cc-|otp|\bpin\b|密码|密钥|验证码|卡号/i.test([...keys, e.autocomplete].join(' '));
+    const sensitive = protectedField(control, fieldKeys(control));
     const field = ['text', 'search'].includes(control.type) && control.localName === 'input' && !sensitive;
     const searchName = /search|\u641c\u7d22|\u67e5\u627e/i;
     const searchForm = form?.method === 'get' && searchName.test(new URL(form.action).pathname);
@@ -54,7 +56,33 @@ _ELEMENT_JS = r"""
     const cart = /^(add to (cart|basket|bag)|\u52a0\u5165\u8d2d\u7269\u8f66|\u52a0\u8d2d\u7269\u8f66|\u52a0\u8d2d|\u52a0\u5165\u8d2d\u7269\u888b)$/i.test(label);
     const optionLabel = /^(size|colour|color|quantity|variant|style|\u989c\u8272(?:\u5206\u7c7b)?|\u5c3a\u7801|\u5c3a\u5bf8|\u89c4\u683c|\u6b3e\u5f0f|\u6570\u91cf)[:\uff1a]?$/i;
     let variant = false;
-    const commit = /buy now|checkout|place order|pay|submit|publish|send|sign out|log out|delete|unsubscribe|\u8d2d\u4e70|\u4e0b\u5355|\u4ed8\u6b3e|\u652f\u4ed8|\u63d0\u4ea4|\u53d1\u5e03|\u53d1\u9001/i.test(label);
+    const commit = /buy now|checkout|\bpurchase\b|place order|pay|submit|publish|send|sign out|log out|delete|unsubscribe|\u8d2d\u4e70|\u4e0b\u5355|\u4ed8\u6b3e|\u652f\u4ed8|\u63d0\u4ea4|\u53d1\u5e03|\u53d1\u9001/i.test(label);
+    const submission = {};
+    if (target.activate && !search && !cart && control.matches('button,input[type=submit],input[type=image],[role=button]')) {
+        const composer = form || control.closest('dialog,[role=dialog],[role=form]');
+        const payment = /buy now|checkout|\bpurchase\b|place order|pay|购买|付款|支付|结账|下单/i.test(label);
+        if (!payment && ((form && ['submit', 'image'].includes(control.type)) ||
+                /^(?:post|publish|reply|send|submit)(?:\s|$)|^(?:发布|发表|回复|发送|提交)/i.test(label))) {
+            submission.draft = [];
+            const fields = form ? [...form.elements] : [...(composer?.querySelectorAll('input,textarea') || [])];
+            for (const e of [...fields, ...(composer?.querySelectorAll('[contenteditable=true],[contenteditable=plaintext-only]') || [])]) {
+                if (!e.isContentEditable && !e.matches('textarea,input:not([type]),input[type=text],input[type=email]')) continue;
+                if (!e.checkVisibility({visibilityProperty:true, opacityProperty:true}) || e.matches(':disabled,[aria-readonly=true]') || e.readOnly ||
+                    (form && e.form && e.form !== form) || e.closest('[inert],[aria-hidden=true]')) continue;
+                const keys = fieldKeys(e);
+                if (protectedField(e, keys)) continue;
+                const field = [['收件人', /^(?:to|recipient|收件人)$/i], ['主题', /^(?:subject|title|标题|主题)$/i],
+                    ['正文', /^(?:(?:post|comment)[-_ ])?(?:body|content|message|comment|reply|正文|内容|留言|评论|回复)$/i]].find(([, rx]) => keys.some(k => rx.test(k)));
+                if (field) submission.draft.push([field[0], e.isContentEditable ? e.innerText : e.value]);
+            }
+        }
+        if (payment) {
+            const totals = Array.from(composer?.querySelectorAll('output[aria-label]') || []).filter(e =>
+                /^(?:total(?: due)?|amount due|应付(?:金额)?|实付(?:金额)?|总计|合计)$/i.test(e.getAttribute('aria-label')) && e.checkVisibility({visibilityProperty:true, opacityProperty:true}));
+            const value = totals.length === 1 ? totals[0].innerText.trim() : '';
+            submission.amount = /^(?:(?:[$¥￥€£]|[A-Z]{3})\s*[\d.,]+|[\d.,]+\s*(?:元|[A-Z]{3}))$/.test(value) ? value : null;
+        }
+    }
     for (let group = control, depth = 0; !commit && group && depth < 7; group = group.parentElement, depth++) {
         if (optionLabel.test((group.getAttribute('aria-label') || group.firstElementChild?.innerText || '').trim().split('\n', 1)[0])) {
             variant = true; break;
@@ -65,7 +93,7 @@ _ELEMENT_JS = r"""
         href: link?.getAttribute("href"), onclick: el.hasAttribute("onclick") || link?.hasAttribute("onclick"),
         summary: !!el.closest("summary"), expanded: el.hasAttribute("aria-expanded"),
         submit: !!(form && ['submit', 'image'].includes(control.type)),
-        field, sensitive, search: !!search, cart, variant, commit};
+        field, sensitive, search: !!search, cart, variant, commit: commit || !!submission.draft, ...submission};
 }
 """
 VIDEO_STATUS_EXPRESSIONS = frozenset(
@@ -117,7 +145,7 @@ def action_decision(tool, args, info):
         if info.get('submit'):
             return 'ask'
         if info.get('variant') and not info.get('href'):
-            return 'ask' if _CONFIRM_LABEL.fullmatch(str(info.get('label') or '').strip()) else 'allow'
+            return 'ask' if _CONFIRM_LABEL.match(str(info.get('label') or '').strip()) else 'allow'
         if info.get('onclick'):
             return 'ask'
         href = str(info.get('href') or '').strip()
@@ -162,6 +190,8 @@ def tool_policy(sid, tool, args=None, *, worker=None, read_hint=False):
     if tool in ('browser_click', 'browser_type', 'browser_select_option', 'browser_press_key'):
         target = ({key: args[key] for key in ('ref', 'x', 'y') if key in args}
                   if tool != 'browser_press_key' else {})
+        if tool == 'browser_click' or (tool == 'browser_press_key' and args.get('key') == 'Enter' and not args.get('modifiers')):
+            target['activate'] = True
         info = _evaluate(worker, f'({_ELEMENT_JS})({json.dumps(target)})')
         return action_decision(tool, args, info), info
     if worker is not None and tool in ('browser_handle_dialog', 'browser_close_tab'):
@@ -236,6 +266,12 @@ def approval_prompt(sid, tool, args, info, *, who, login=''):
         lines = [f'{who} 想在浏览器里执行操作。',
                  f'站点/页面：{url}' + (f'（{title}）' if title else ''),
                  f'动作：{browser_action_text(tool, args, info)}']
+        if 'draft' in info:
+            lines.extend(f'{label}：{value}' for label, value in info['draft'])
+            if not any(label == '正文' for label, _ in info['draft']):
+                lines.append('待发正文：页面未提供可核对的正文字段。')
+        if 'amount' in info:
+            lines.append(f'页面显示应付：{info["amount"] or "页面未提供可核对的金额。"}')
     return '\n'.join([*lines, '只批准这一次实际操作；取消或 Stop 不会发出。同意吗？y/N '])
 
 

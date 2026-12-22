@@ -158,13 +158,12 @@ def publish_assistant(hub, text, *, is_error, **metadata):
                           view=(hub, event_id))
 
 
-def publish_approval_request(hub, row=None):
+def publish_approval_request(hub, row=None, *, live_id=None):
     if row is not None:
         event_id = _push_receipt(hub, row)
         approval = row['message_id'].removeprefix('approval:').removesuffix(':request')
     else:
-        event_id = hub.pending
-        approval = f'live-{hub.pending}' if hub.pending is not None else None
+        event_id, approval = live_id, f'live-{live_id}'
     phone_push.notify(getattr(hub.chat, 'cfg', None), 'approval',
                       store=getattr(hub.chat, 'store', None), approval=approval, view=(hub, event_id) if event_id else None)
 

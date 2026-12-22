@@ -998,6 +998,39 @@ class NativeMCPPolicyTests(unittest.TestCase):
             self.assertFalse(next(row for row in rows if row['id'] == 'chrome_bridge')['enabled'])
             self.assertFalse({'playwright', 'xiaohongshu'} & {row['id'] for row in rows})
 
+    def test_retired_rows_are_removed_from_disk_once_even_without_replacements(self):
+        from veil.server.http_routes import ApiRoutes
+
+        retired = [{'id': 'github', 'builtin': True, 'enabled': False},
+                   {'id': 'xiaohongshu', 'builtin': True, 'enabled': True},
+                   {'id': 'chrome_bridge', 'managed': 'playwright', 'enabled': False}]
+        qq = {'id': 'qq', 'builtin': True, 'adapter': 'qq', 'enabled': False}
+        custom = {'id': 'self_xiaohongshu', 'command': 'python', 'args': [], 'enabled': False}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'mcp-services.json'
+            for keep in ([], [qq, custom]):
+                path.write_text(json.dumps({'enabled': False, 'services': [*retired, *keep]}), encoding='utf-8')
+                MCPServices(path).close()
+                disk = json.loads(path.read_text(encoding='utf-8'))
+                self.assertFalse(disk['enabled'])
+                self.assertEqual([r['id'] for r in disk['services']], [r['id'] for r in keep])
+                with patch.object(MCPServices, '_write_config') as write:
+                    MCPServices(path).close()
+                    write.assert_not_called()
+
+            manager = MCPServices(path, initial_services=[self.managed(), self.managed('chrome_bridge')])
+            self.addCleanup(manager.close)
+            self.assertFalse(manager.config['enabled'])
+            self.assertTrue(all(row['enabled'] for row in manager.config['services'] if row.get('managed')))
+            routes = ApiRoutes()
+            routes.hub = SimpleNamespace(chat=SimpleNamespace(mcp_services=manager), stopping=False, stopped=False)
+            saved = path.read_bytes()
+            for row in retired:
+                body = {'enabled': True, 'services': [row], 'revision': manager.revision}
+                self.assertEqual(routes._post_mcp(body).status_code, 400)
+                self.assertEqual(routes._post_mcp({**body, 'revision': manager.revision - 1}).status_code, 409)
+            self.assertEqual(path.read_bytes(), saved)
+
     def test_managed_web_off_blocks_start_without_overwriting_saved_switch(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'mcp-services.json'
@@ -1177,11 +1210,11 @@ class NativeMCPPolicyTests(unittest.TestCase):
             info = {'url': 'https://example.test/post', 'document': 12, 'epoch': 'e', 'tag': 'button', 'label': 'publish', 'commit': True}
             with patch.object(manager, '_worker_status', return_value='connected'), patch.object(manager, '_catalog', return_value={name}):
                 for changed, error, state in ((True, False, '被拒绝'), (False, False, '成功'), (False, True, '结果未知'),
-                                              (False, 'explicit', '出错')):
+                                              (False, 'explicit', '结果未知')):
                     worker.call.reset_mock()
                     worker.call.side_effect = [json.dumps(info), json.dumps({**info, 'document': 13} if changed else info)]
                     if not changed:
-                        err = (RuntimeError('MCP 工具返回错误：Validation failed') if error == 'explicit'
+                        err = (RuntimeError('MCP 工具返回错误：Error: Chrome extension is not connected.') if error == 'explicit'
                                else RuntimeError('receipt lost'))
                         worker.call.side_effect = [json.dumps(info), json.dumps(info), err if error else 'sent']
                     result = manager.invoke(name, {'ref': 'e-e1'}, lambda _: 'y')

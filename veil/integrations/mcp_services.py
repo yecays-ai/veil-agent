@@ -89,16 +89,6 @@ def _mcp_result_value(text, blocks, *, browser_capture=False):
     return text
 
 
-def _drop_retired_builtins(raw):
-    """Old built-in rows (e.g. anonymous github_read) do not survive the native replacement."""
-    if not isinstance(raw, dict) or not isinstance(raw.get('services'), list):
-        return raw
-    kept = [row for row in raw['services'] if not (
-        isinstance(row, dict) and (row.get('managed') == 'playwright' or (
-            row.get('builtin') is True and row.get('adapter', row.get('id')) not in BUILTIN_ADAPTERS)))]
-    return {**raw, 'services': kept} if len(kept) != len(raw['services']) else raw
-
-
 def _stdio_server_command(command, args, *, windows=None, executable=None):
     if ((os.name == 'nt') if windows is None else windows) and Path(command).suffix.casefold() in {'.bat', '.cmd'}:
         python = Path(executable or sys.executable)
@@ -389,29 +379,34 @@ class MCPServices:
         self.healer = self.card_renderer = None
         self.managed_env = dict(managed_env or {})
         self.config, self.revision = {'enabled': False, 'services': []}, secrets.randbits(52)
-        existed = self.path.exists()
+        existed, removed = self.path.exists(), False
         try:
             raw = json.loads(self.path.read_text(encoding='utf-8'))
-            self.config = self._validate(_drop_retired_builtins(raw))
-            retired_off = set()
-            for row in raw['services']:
-                if not isinstance(row, dict) or row.get('enabled') is not False:
-                    continue
-                if row.get('managed') == 'playwright':
-                    retired_off.add(CHROME_BRIDGE_SERVICE)
-                elif row.get('builtin') is True and row.get('adapter', row.get('id')) == 'github':
-                    retired_off.add(GITHUB_SERVICE)
-            if retired_off:
-                initial_services = [{**s, 'enabled': False} if s.get('managed') in retired_off else s
-                                    for s in initial_services or ()]
+            if isinstance(raw, dict) and isinstance(raw.get('services'), list):
+                kept, off = [], set()
+                for row in raw['services']:
+                    retired = row.get('adapter', row.get('id')) if isinstance(row, dict) and row.get('builtin') is True else None
+                    if isinstance(row, dict) and row.get('managed') == 'playwright':
+                        retired = CHROME_BRIDGE_SERVICE
+                    elif retired not in (GITHUB_SERVICE, 'xiaohongshu'):
+                        kept.append(row)
+                        continue
+                    if row.get('enabled') is False:
+                        off.add(retired)
+                removed = len(kept) != len(raw['services'])
+                raw['services'] = kept
+                if off:
+                    initial_services = [{**s, 'enabled': False} if s.get('managed') in off else s
+                                        for s in initial_services or ()]
+            self.config = self._validate(raw)
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError) as exc:
             self.config_error = str(exc)
             return
-        self._seed_defaults(existed, initial_services)
+        self._seed_defaults(existed, initial_services, removed)
 
-    def _seed_defaults(self, existed, initial_services):
+    def _seed_defaults(self, existed, initial_services, removed):
         integrations = {
             sid: False for sid, fname in ROLE_ADAPTER_CONFIGS.items() if (self.path.parent / fname).is_file()}
         installed = {s.get('managed') for s in initial_services or ()}
@@ -439,7 +434,7 @@ class MCPServices:
                 row['id'] = _unique_id(f"{prefix if prefix[:1].isalpha() else 'veil_' + prefix}_{row['id']}", ids)
             ids.add(row['id'])
             additions.append(row)
-        if additions or rows != self.config['services']:
+        if removed or additions or rows != self.config['services']:
             try:
                 enabled = self.config['enabled'] or (not existed and any(r.get('enabled') is True for r in additions))
                 migrated = self._validate({'enabled': enabled, 'services': [*rows, *additions]})
@@ -493,7 +488,6 @@ class MCPServices:
             raise MCPConfigError('MCP services closed.')
         if expected_revision is not None and expected_revision != self.revision:
             raise MCPConflict('MCP 配置已在另一个窗口改变，请重试。')
-        raw = _drop_retired_builtins(raw)
         if isinstance(raw, dict) and isinstance(raw.get('services'), list):
             rows = list(raw['services'])
             managed = {r['id']: r for r in self.config['services'] if r.get('managed')}
@@ -501,8 +495,9 @@ class MCPServices:
                 if not isinstance(row, dict):
                     continue
                 key = row.get('id')
-                current = managed.pop(key, None) if isinstance(key, str) else None
-                if current:
+                current = managed.get(key) if isinstance(key, str) else None
+                if current and not row.get('builtin') and row.get('managed', current['managed']) == current['managed']:
+                    del managed[key]
                     rows[i] = {**current, 'enabled': row.get('enabled', current['enabled'])}
                     if current['managed'] == 'nowhere':
                         rows[i]['direct_grant'] = row.get('direct_grant', current.get('direct_grant') is True and rows[i]['enabled'])
@@ -1142,7 +1137,6 @@ class MCPServices:
             is_local = local_script(svc) is not None
             uncertain = isinstance(exc, MCPCallUncertain) or (
                 provider in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE)
-                and not detail.startswith('MCP 工具返回错误：')
                 and not mcp_policy.readable(provider, tool_name, read_hint=read_hint))
             if is_local and not uncertain:
                 tail = worker.stderr_tail.text(close=False) if worker.stderr_tail else ''

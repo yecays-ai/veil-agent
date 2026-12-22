@@ -79,6 +79,7 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
              'action': {'type': 'string', 'enum': ['invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text', 'visual_click', 'visual_scroll']},
              'text': {'type': 'string', 'description': 'Required for set_text; replaces the entire value.'},
              'frame_id': {'type': 'string', 'description': 'Screenshot frame_id for visual actions only.'},
+             'visual_purpose': {'type': 'string', 'enum': ['playback', 'search', 'navigate', 'select'], 'description': 'Visual click on a visible ordinary local target only.'},
              'x': {'type': 'integer'}, 'y': {'type': 'integer'},
              'steps': {'type': 'integer', 'description': 'For visual_scroll only: -3 to 3 wheel steps, positive goes up.'}},
             ('app_id', 'window_id', 'action')),
@@ -683,7 +684,9 @@ class WindowsInteractionTools:
         scrolling = action == 'visual_scroll'
         steps = args.get('steps') if scrolling else 0
         required = {'app_id', 'window_id', 'action', 'frame_id', 'x', 'y'} | ({'steps'} if scrolling else set())
-        if (args.keys() != required
+        purpose = args.get('visual_purpose')
+        if (not required <= args.keys() <= required | ({'visual_purpose'} if not scrolling else set())
+                or ('visual_purpose' in args and purpose not in ('playback', 'search', 'navigate', 'select'))
                 or not isinstance(app_id, str) or not self._valid_window_id(window_id)
                 or not isinstance(frame_id, str) or not re.fullmatch('[0-9a-f]{24}', frame_id)
                 or any(type(v) is not int or v < 0 for v in (x, y))
@@ -711,7 +714,10 @@ class WindowsInteractionTools:
         kind = meta.get('type')
         ordinary = (kind not in ('ComboBoxControl', 'SpinnerControl', 'SliderControl', 'EditControl') if scrolling else
                     kind in ('TabItemControl', 'TreeItemControl', 'HyperlinkControl')
-                    or bool(_ORDINARY_CLICK.fullmatch((meta.get('name') or '').strip())))
+                    or bool(_ORDINARY_CLICK.fullmatch((meta.get('name') or '').strip()))
+                    or (purpose and kind in ('TextControl', 'DocumentControl') and (meta.get('name') or '').strip()
+                        and (not meta.get('automation_id') or meta['name'] == app.get('label'))
+                        and not _RISKY_CONTROL.search(' '.join(meta.get('ancestor_labels', ())))))
         grant = None
         scope = {'op': 'windows_visual_input', **args}
         verb = '滚动' if scrolling else '点击'

@@ -68,10 +68,26 @@ def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy):
             args = preview_args(args, chat.attachment_reader)
         except ValueError as exc:
             return str(exc), '被拒绝', name
+    approval, should_stop = chat_delivery.turn_approval(chat, autonomy), _stop_check(chat, autonomy)
+    bg = chat.bg if autonomy else None
+    if (bg and (runner := getattr(chat, 'autonomy_controller', None)) and not bg.is_glance
+            and chat.mcp_services.managed_provider(name) in ('github', 'chrome_bridge')):
+        wake_stop, asked = should_stop, False
+        def should_stop():
+            if chat.bg is not bg or wake_stop():
+                return True
+            if asked and runner.hub.is_user_composing():
+                runner.hub.background_state.request_interrupt()
+                return True
+            return False
+        def approval(prompt):
+            nonlocal asked
+            asked = True
+            return runner.hub.approval(prompt, should_stop=should_stop)
     ctx = getattr(type(chat.mcp_services), 'tool_context', None)
-    with (ctx(chat.mcp_services, name, request_id, tool_call_id, chat.bg.run_id if autonomy and chat.bg else None) if callable(ctx) else nullcontext()):
+    with (ctx(chat.mcp_services, name, request_id, tool_call_id, bg.run_id if bg else None) if callable(ctx) else nullcontext()):
         result, state, summary = chat.mcp_services.invoke(
-            name, args, chat_delivery.turn_approval(chat, autonomy), should_stop=_stop_check(chat, autonomy),
+            name, args, approval, should_stop=should_stop,
             host_task=not autonomy and chat.host_turn.host_access())
     if name == 'mcp__printer__submit_print' and state == '成功':
         try:

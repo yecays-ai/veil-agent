@@ -1272,17 +1272,22 @@ class ApprovedAppCardTests(unittest.TestCase):
                 self.assertEqual(call(visual_purpose='playback')[1], '被拒绝')
                 self.assertEqual(backend.apply_visual_input.call_count, 2)
                 meta.update(type='DocumentControl', name='Fixture music player')
-                self.assertEqual(call(visual_purpose='playback')[1], '被拒绝')
+                self.assertEqual(call(visual_purpose='playback')[1], '成功')
                 self.assertEqual(call()[1], '被拒绝')
-                self.assertEqual(backend.apply_visual_input.call_count, 2)
-                self.assertEqual(denied.call_count, 3)
+                meta.update(type='TextControl', name='Fixture track')
+                for intent in ('select', 'search', 'navigate'):
+                    self.assertEqual(call(visual_purpose=intent)[1], '成功')
+                meta['ancestor_labels'] = ('Send',)
+                self.assertEqual(call(visual_purpose='select')[1], '被拒绝')
+                self.assertEqual(backend.apply_visual_input.call_count, 6)
+                self.assertEqual(denied.call_count, 6)
                 self.assertEqual(tools.invoke('windows_control_action', args, denied)[1], '被拒绝')
             tools.cfg = SimpleNamespace(tools={'host_execution': True})
             meta.update(type='ButtonControl', name='Play', automation_id='', ancestor_labels=())
             self.assertEqual(tools.invoke('windows_control_action', args, autonomous=True)[1], '成功')
             meta['name'] = 'Send'
             self.assertEqual(tools.invoke('windows_control_action', args, autonomous=True)[1], '被拒绝')
-            self.assertEqual(backend.apply_visual_input.call_count, 3)
+            self.assertEqual(backend.apply_visual_input.call_count, 7)
             self.assertFalse((Path(directory) / 'approved.json').exists())
 
     def test_unlisted_open_app_asks_once_then_is_remembered_across_restarts(self):
