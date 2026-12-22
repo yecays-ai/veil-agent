@@ -1,4 +1,4 @@
-"""Autonomous authorized model selection, bounded failover, cooldowns, and output fitting."""
+"""Authorized model selection, explicit modality/protocol checks, bounded failover, cooldowns, and output fitting."""
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -8,9 +8,7 @@ import re
 import threading
 import time
 
-from veil.core.agent_types import (
-    BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now,
-)
+from veil.core.agent_types import BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now
 from veil.core.facts import is_deepseek_official, is_openai_official, requires_user_wake_after_system, thinking_enabled
 from veil.core.model_client import complete_reserved_request
 from veil.core.model_settings import BUILTIN_PREFIX, TOKEN_PRICES, SettingsError, output_capacity
@@ -131,23 +129,36 @@ def _without_reasoning(messages):
     return [{k: v for k, v in r.items() if k not in ('reasoning', 'reasoning_content')} if r.get('role') == 'assistant' else r for r in messages]
 
 
+def required_modalities(messages):
+    mods = set()
+    for m in (messages or ()):
+        if not isinstance(m, dict) or not isinstance(m.get('content'), list):
+            continue
+        for p in m['content']:
+            if not isinstance(p, dict):
+                continue
+            kind = p.get('type')
+            if kind == 'image_url':
+                mods.add('image')
+            elif kind == 'input_audio':
+                mods.add('audio')
+            elif kind == 'file':
+                mods.add('pdf')
+            elif kind in ('video', 'video_url', 'media'):
+                mods.add('video')
+    return mods
+
+
 def messages_have_images(messages):
-    return any(
-        isinstance(p, dict) and p.get('type') == 'image_url'
-        for m in (messages or ()) if isinstance(m, dict) and isinstance(m.get('content'), list)
-        for p in m['content']
-    )
+    return 'image' in required_modalities(messages)
 
 
 def is_image_input_rejection(exc):
     status, detail = getattr(exc, 'status_code', None), str(getattr(exc, 'message', None) or exc).casefold()
     return any(t in detail for t in ('image', 'vision', 'multimodal', '图片', '图像', '视觉')) and (
         status in (400, 413, 415, 422) or any(
-            t in detail for t in (
-                'not support', 'unsupported', 'does not support', 'invalid type',
-                'not allowed', 'unrecognized', 'unknown content', 'not implemented',
-            )
-        ))
+            t in detail for t in ('not support', 'unsupported', 'does not support', 'invalid type',
+                                  'not allowed', 'unrecognized', 'unknown content', 'not implemented')))
 
 
 def _pricing_summary(provider):
@@ -166,14 +177,13 @@ def _run_reserved_call(budget, model, messages, cfg, role, reservation, *, route
         if kind == 'invalid_payload' and is_deepseek_official(cfg.provider):
             budget.settle_rejected_payload(reservation)
         else:
-            budget.settle_upper_bound(reservation, accounting=unknown_accounting if unknown_accounting != 'request-usage-unknown'
-                                      else 'image-input-rejected' if kind == 'image_unsupported' else f'failover-{kind}')
+            acct = (unknown_accounting if unknown_accounting != 'request-usage-unknown'
+                    else 'image-input-rejected' if kind == 'image_unsupported' else f'failover-{kind}')
+            budget.settle_upper_bound(reservation, accounting=acct)
         if router and route_id:
             try:
-                router.record_failure(
-                    route_id, kind, exc, retry_after=retry_after, cfg=cfg,
-                    request_id=request_id or reservation, source=source, run_id=run_id,
-                )
+                router.record_failure(route_id, kind, exc, retry_after=retry_after, cfg=cfg,
+                                      request_id=request_id or reservation, source=source, run_id=run_id)
             except Exception as record_exc:
                 _LOG.warning('Could not save route failure statistics: %s', type(record_exc).__name__)
         return exc, kind, allow
@@ -198,7 +208,7 @@ def settle_model_call(budget, model, messages, cfg, role, reservation, **kwargs)
 
 
 class ModelRouter:
-    """Durable cooldowns, candidate verification, bounded failover, and per-step dispatch."""
+    """Durable cooldowns, explicit capability checks, bounded failover, and per-step dispatch."""
 
     def __init__(self, store, character_id, *, clock=None):
         self.store, self.character_id, self.clock = store, character_id, clock
@@ -244,9 +254,7 @@ class ModelRouter:
             state = read_routing_state(self.path)
             entry = state['candidates'].setdefault(model_id, {})
             entry.update(consecutive_failures=0, cooldown_until=None, last_success_at=self._now().isoformat(),
-                         recent_latencies_ms=[
-                             *(entry.get('recent_latencies_ms') or []), max(0, round(float(latency_seconds) * 1000))
-                         ][-MAX_RECENT_LATENCIES:])
+                         recent_latencies_ms=[*(entry.get('recent_latencies_ms') or []), max(0, round(float(latency_seconds) * 1000))][-MAX_RECENT_LATENCIES:])
             try:
                 save_routing_state(self.path, state)
             except OSError as exc:
@@ -265,10 +273,8 @@ class ModelRouter:
                     'type': type(exc).__name__, 'detail': detail, 'request_id': str(request_id or ''), 'kind': source, 'run_id': run_id,
                 })
                 if kind == 'context_limit':
-                    self.store.append(
-                        f'{cfg.id}/memory/_agent/diagnostics.jsonl',
-                        {'time': now(), 'code': 'provider_input_context_limit', 'model': model, 'status': status},
-                    )
+                    self.store.append(f'{cfg.id}/memory/_agent/diagnostics.jsonl',
+                                      {'time': now(), 'code': 'provider_input_context_limit', 'model': model, 'status': status})
             except (OSError, UserError):
                 pass
         with self.store.mutex:
@@ -278,11 +284,8 @@ class ModelRouter:
             entry.update(consecutive_failures=consec, recent_failures=[*(entry.get('recent_failures') or []), {
                 'time': now_dt.isoformat(), 'kind': kind, 'status': status if isinstance(status, int) else None, 'detail': detail}][-MAX_RECENT_FAILURES:])
             if kind in COOLDOWN_KINDS:
-                if kind == 'auth':
-                    secs = AUTH_COOLDOWN_SECONDS
-                else:
-                    base = RATE_LIMIT_COOLDOWN_BASE_SECONDS if kind == 'rate_limit' else TRANSIENT_COOLDOWN_BASE_SECONDS
-                    secs = min(max(retry_after or 0, base * (2 ** min(consec - 1, 5))), MAX_COOLDOWN_SECONDS)
+                base = RATE_LIMIT_COOLDOWN_BASE_SECONDS if kind == 'rate_limit' else TRANSIENT_COOLDOWN_BASE_SECONDS
+                secs = AUTH_COOLDOWN_SECONDS if kind == 'auth' else min(max(retry_after or 0, base * (2 ** min(consec - 1, 5))), MAX_COOLDOWN_SECONDS)
                 entry['cooldown_until'] = (now_dt + timedelta(seconds=secs)).isoformat()
             save_routing_state(self.path, state)
             return entry.get('cooldown_until')
@@ -294,10 +297,7 @@ class ModelRouter:
             return replace(cfg, max_output_tokens=output) if tools is not None else cfg
         rev = provider.get('_settings_revision')
         if candidate.get('is_default') and getattr(cfg, 'model_revision', None) in (None, rev):
-            extras = {
-                k: provider[k] for k in ('_settings_revision', '_request_options')
-                if k in provider and (k != '_settings_revision' or rev is not None)
-            }
+            extras = {k: provider[k] for k in ('_settings_revision', '_request_options') if k in provider and (k != '_settings_revision' or rev is not None)}
             provider = {**cfg.provider, **extras}
         else:
             if candidate['is_default'] and autonomy and (limit := (cfg.autonomy or {}).get('max_input_tokens')):
@@ -324,10 +324,8 @@ class ModelRouter:
         configured, override = _model_info(default_item) if default_item else None, getattr(self.turn, 'override', None)
         actual = actual_model or configured or {'id': '', 'channel': cfg.provider_name, 'model': cfg.provider.get('model', ''), 'label': ''}
         temp = bool(configured and actual['id'] != configured['id'])
-        active = (
-            {k: v for k, v in override.items() if k != 'provider'} if override
-            else {**actual, 'temporary': temp, 'reason': 'failover' if temp else ''}
-        )
+        active = ({k: v for k, v in override.items() if k != 'provider'} if override
+                  else {**actual, 'temporary': temp, 'reason': 'failover' if temp else ''})
         with self.store.mutex:
             state = read_routing_state(self.path)
         if ledger_recovery.is_unverified(self.store.root):
@@ -338,13 +336,20 @@ class ModelRouter:
                 budget_info = {'verified': True, 'daily_room_cny': format_cny(day_r), 'monthly_room_cny': format_cny(mon_r)}
             except UserError:
                 budget_info = {'verified': False, 'reason': 'ledger_unreadable'}
-        rows = [{**_model_info(c), 'is_default': c['is_default'], 'authorized': True, 'key_set': c['key_set'],
-                 'capabilities': {'image': ('image' in mod) if isinstance(mod := c['provider'].get('input_modalities'), list) and mod else 'unknown',
-                                  'thinking': c['provider'].get('thinking', 'enabled'),
-                                  'max_input_tokens': int(c['provider'].get('max_input_tokens') or 0),
-                                  'max_output_tokens': c['provider'].get('max_output_tokens')},
-                 'pricing': {**_pricing_summary(c['provider']), 'today_spend_cny': format_cny(spend.get(c['provider'].get('model', ''), Decimal(0)))},
-                 'health': self.candidate_health(c['id'], state)} for c in cands]
+        rows = []
+        for c in cands:
+            p, mod = c['provider'], c['provider'].get('input_modalities')
+            caps = {
+                'protocol': p.get('protocol', 'openai'),
+                'image': ('image' in mod) if isinstance(mod, list) and mod else 'unknown',
+                'input_modalities': list(mod) if isinstance(mod, list) and mod else 'unknown',
+                'thinking': p.get('thinking', 'enabled'),
+                'max_input_tokens': int(p.get('max_input_tokens') or 0),
+                'max_output_tokens': p.get('max_output_tokens'),
+            }
+            rows.append({**_model_info(c), 'is_default': c['is_default'], 'authorized': True, 'key_set': c['key_set'],
+                         'capabilities': caps, 'pricing': {**_pricing_summary(p), 'today_spend_cny': format_cny(spend.get(p.get('model', ''), Decimal(0)))},
+                         'health': self.candidate_health(c['id'], state)})
         return {'role': role, 'configured': configured, 'active': active, 'candidates': rows, 'budget': budget_info,
                 'paused_task': find_paused_task(state) if find_paused_task else None}
 
@@ -357,8 +362,8 @@ class ModelRouter:
         if action not in ('inspect', 'select', 'reset'):
             return 'model_routing requires action: inspect, select, or reset.', '被拒绝', 'model_routing'
         if action == 'inspect':
-            state = self.inspect_state(cfg, budget, role=role, actual_model=actual_model, find_paused_task=find_paused_task)
-            return json.dumps(state, ensure_ascii=False, separators=(',', ':')), '成功', 'model_routing'
+            return json.dumps(self.inspect_state(cfg, budget, role=role, actual_model=actual_model, find_paused_task=find_paused_task),
+                              ensure_ascii=False, separators=(',', ':')), '成功', 'model_routing'
         if action == 'reset':
             self.turn.override = self.turn.candidate_id = None
             return 'Temporary model override cleared; using the configured default model.', '成功', 'model_routing'
@@ -373,10 +378,8 @@ class ModelRouter:
         if reason:
             return f'Model {mid!r} cannot be selected right now ({reason}).', '被拒绝', 'model_routing'
         self.turn.override = {**_model_info(cand), 'provider': cand['provider'], 'temporary': True, 'reason': str(args.get('reason') or '').strip()[:200]}
-        return (
-            f"Temporarily switched to authorized candidate {cand['id']} "
-            f"({cand['provider'].get('model')}, channel {cand['name']}) for this turn. Long-term default is unchanged."
-        ), '成功', 'model_routing'
+        return (f"Temporarily switched to authorized candidate {cand['id']} "
+                f"({cand['provider'].get('model')}, channel {cand['name']}) for this turn. Long-term default is unchanged."), '成功', 'model_routing'
 
     @staticmethod
     def _output_capacity(cfg, role, tool_turn):
@@ -391,14 +394,11 @@ class ModelRouter:
         base_ceiling = ceiling or cfg.max_output_tokens
         ceiling = min(base_ceiling, 512) if (short_receipt or (thinking_wake and tools is None)) else base_ceiling
         bg, notices = getattr(chat, 'bg', None), getattr(chat, 'user_notices', None)
-        wake_room = (
-            bg.run_budget - chat.budget.wake_cost(cfg.id, bg.run_id)
-            if role == 'autonomy' and tools is not None and bg and bg.run_id and bg.run_budget is not None else None
-        )
+        wake_room = (bg.run_budget - chat.budget.wake_cost(cfg.id, bg.run_id)
+                     if role == 'autonomy' and tools is not None and bg and bg.run_id and bg.run_budget is not None else None)
         has_bg = any(m and m.active_context() for m in (getattr(notices, 'subagents', None), getattr(notices, 'host_jobs', None)))
-        share = 2 if role == 'peter' and has_bg else 1
         tokens = chat.budget.fit_output(cfg, ceiling, messages=model_messages, tools=tools, reserved=reserved or Decimal(0), wake_room=wake_room,
-                                        estimated_input_tokens=input_tokens, context_window=window, output_budget_divisor=share)
+                                        estimated_input_tokens=input_tokens, context_window=window, output_budget_divisor=2 if role == 'peter' and has_bg else 1)
         if tokens < 1:
             raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
         opts = cfg.provider.get('_request_options', {})
@@ -422,9 +422,14 @@ class ModelRouter:
         history = messages if select_only else self._candidate_messages(base_cfg, candidate, messages, role=role, cand_cfg=cfg)
         if switched_tool_route:
             history = _without_reasoning(history)
+        needed = required_modalities(history)
+        if 'video' in needed and cfg.provider.get('protocol', 'openai') != 'gemini_native':
+            return 'video_unsupported', None
         mod = cfg.provider.get('input_modalities')
-        if not candidate.get('is_default') and isinstance(mod, list) and mod and 'image' not in mod and messages_have_images(history):
-            return 'image_unsupported', None
+        if isinstance(mod, list) and mod and not candidate.get('is_default'):
+            for m in ('image', 'video', 'audio', 'pdf'):
+                if m in needed and m not in mod:
+                    return f'{m}_unsupported', None
         tokens = precomputed_tokens if history is messages else None
         if tokens is None and history is not None:
             tokens = budget.input_tokens(cfg, history, tools)
@@ -446,10 +451,8 @@ class ModelRouter:
     def alternatives(self, chat, role, messages, tools, *, wider_than=0):
         for c in self._candidates_for_role(chat.cfg, role):
             if not c['is_default'] and c['provider']['max_input_tokens'] > wider_than:
-                _, prep = self._prepare_candidate(
-                    chat.cfg, chat.budget, chat.model, c, role, messages, tools,
-                    budget_preflight=True, autonomy=chat.turn.autonomy,
-                )
+                _, prep = self._prepare_candidate(chat.cfg, chat.budget, chat.model, c, role, messages, tools,
+                                                  budget_preflight=True, autonomy=chat.turn.autonomy)
                 if prep:
                     yield prep[0], prep[3]
 
@@ -489,8 +492,7 @@ class ModelRouter:
                       reservation=None, previous_usage=(None, None), short_receipt=False, transform_messages=None, prepare_step=None):
         chat.budget._require_verified()
         chat.budget.totals()
-        prev_id = (chat.turn.actual_model or {}).get('id')
-        active_id = getattr(self.turn, 'candidate_id', None)
+        prev_id, active_id = (chat.turn.actual_model or {}).get('id'), getattr(self.turn, 'candidate_id', None)
         preferred = (getattr(self.turn, 'override', None) or {}).get('id')
         ordered = sorted(self._candidates_for_role(chat.cfg, role), key=lambda c: (c['id'] != preferred, c['id'] != active_id))
         if short_receipt:
@@ -523,14 +525,10 @@ class ModelRouter:
                     if hold and reserved is None:
                         chat.budget.release_not_sent(hold)
                         hold = None
-                    cand_cfg = self._fit_attempt_output(
-                        chat, cand_cfg, role, model_msgs, tools, tool_turn=tool_turn,
-                        reserved=reserved, input_tokens=tokens, short_receipt=short_receipt,
-                    )
-                    attempt_res = (
-                        chat.budget.ensure_reserve(hold, cand_cfg, estimated_input_tokens=tokens) if hold
-                        else chat.budget.reserve(cand_cfg, estimated_input_tokens=tokens)[0]
-                    )
+                    cand_cfg = self._fit_attempt_output(chat, cand_cfg, role, model_msgs, tools, tool_turn=tool_turn,
+                                                        reserved=reserved, input_tokens=tokens, short_receipt=short_receipt)
+                    attempt_res = (chat.budget.ensure_reserve(hold, cand_cfg, estimated_input_tokens=tokens) if hold
+                                   else chat.budget.reserve(cand_cfg, estimated_input_tokens=tokens)[0])
                     hold = None
                 except BudgetExceeded as exc:
                     failed.append((cid, 'budget_insufficient'))
@@ -543,10 +541,8 @@ class ModelRouter:
                     raise
                 chat.budget.mark_dispatched(attempt_res)
                 attempts += 1
-                opts = (
-                    dict(tools=tools, message_output=True, detail=True, max_tokens=cand_cfg.max_output_tokens)
-                    if tool_turn else ({'detail': True} if chat.turn.regeneration_parent_message_id else {})
-                )
+                opts = (dict(tools=tools, message_output=True, detail=True, max_tokens=cand_cfg.max_output_tokens)
+                        if tool_turn else ({'detail': True} if chat.turn.regeneration_parent_message_id else {}))
                 try:
                     resp, lat, err = _run_reserved_call(
                         chat.budget, chat.model, model_msgs, cand_cfg, role, attempt_res, router=self, route_id=cid, source=source, run_id=run_id,
@@ -590,14 +586,16 @@ class ModelRouter:
                 raise RequestNotSent('本机 .env 缺少所选接口的 API Key，请按 README 填写。')
             if reasons == {'context_too_long'}:
                 raise TooLong(f'所有授权候选模型均无法容纳当前必要上下文，未发送。（{rtxt}）')
-            err = RequestFailed(f'当前没有可用的授权候选模型，已停止本次派发。（{rtxt}）')
-            err.chat_message = ('当前没有可用的模型。请在模型设置检查授权和接口。' if failed_reasons and not _can_auto_resume(failed_reasons)
-                                else '当前模型暂时不可用，可以稍后再点「请求回复」。')
+            if reasons == {'video_unsupported'}:
+                err = RequestFailed('当前模型协议不支持原生视频输入；请在模型设置切换到支持 Gemini 原生协议的模型。')
+                err.chat_message = str(err)
+            else:
+                err = RequestFailed(f'当前没有可用的授权候选模型，已停止本次派发。（{rtxt}）')
+                err.chat_message = ('当前没有可用的模型。请在模型设置检查授权和接口。' if failed_reasons and not _can_auto_resume(failed_reasons)
+                                    else '当前模型暂时不可用，可以稍后再点「请求回复」。')
         err.failed_candidates = failed_reasons
         if attempts == MAX_TOTAL_ATTEMPTS:
             err.chat_message = '已试过三条模型线路，本轮已停止。' + str(err)
-        all_terminal = bool(failed and all(r in TERMINAL_FAILURE_KINDS for _, r in failed))
-        err.all_candidates_unavailable = (
-            autonomy and not short_receipt and attempts < MAX_TOTAL_ATTEMPTS and not all_terminal
-        )
+        err.all_candidates_unavailable = (autonomy and not short_receipt and attempts < MAX_TOTAL_ATTEMPTS
+                                          and not (failed and all(r in TERMINAL_FAILURE_KINDS for _, r in failed)))
         raise err

@@ -288,6 +288,14 @@
     } else {
       showError((l && l.error) || 'Learned Context 暂不可用。');
     }
+    var ref = data.identity_reference;
+    if (ref && $p('peter-ref-desc')) {
+      if (!pending.has('identity_reference')) $p('peter-ref-desc').value = ref.description || '';
+      if ($p('peter-ref-saved')) $p('peter-ref-saved').textContent = shortTime(ref.updated_at);
+      var prev = $p('peter-ref-preview'), rm = $p('peter-ref-remove');
+      if (prev) { prev.hidden = !ref.has_image; prev.src = ref.has_image ? (ref.data_uri || '') : ''; }
+      if (rm) rm.hidden = !ref.has_image;
+    }
     var nodes = document.querySelectorAll('.peter-card');
     for (let i = 0; i < nodes.length; i++) nodes[i].classList.remove('peter-dirty');
     pending.forEach(function (card) {
@@ -322,6 +330,7 @@
     if (card === 'persona') return { action: 'save_persona', text: $p('peter-persona').value };
     if (card === 'background') return { action: 'save_background', text: $p('peter-background').value };
     if (card === 'user') return { action: 'save_user_persona', text: $p('peter-user').value };
+    if (card === 'identity_reference') return { action: 'save_identity_reference', description: $p('peter-ref-desc').value };
     if (Object.hasOwn(collections, card)) {
       const {items = [], updated_at} = state.learned[card];
       return {action: 'save_' + card, items: items.filter(item => item.text?.trim()), expected_updated_at: updated_at};
@@ -389,7 +398,8 @@
     var pairs = [
       ['persona', 'peter-persona', 'peter-persona-save'],
       ['background', 'peter-background', 'peter-background-save'],
-      ['user', 'peter-user', 'peter-user-save']
+      ['user', 'peter-user', 'peter-user-save'],
+      ['identity_reference', 'peter-ref-desc', 'peter-ref-save']
     ];
     pairs.forEach(function (pair) {
       var node = $p(pair[1]), action = $p(pair[2]);
@@ -400,6 +410,33 @@
     for (const card of Object.keys(collections)) {
       $p('peter-' + card + '-save').onclick = () => save(card);
       $p('peter-' + card + '-add').onclick = () => addItem(card);
+    }
+    if ($p('peter-ref-file')) {
+      $p('peter-ref-file').onchange = function (ev) {
+        var file = ev.target.files && ev.target.files[0];
+        if (!file) return;
+        var reader = new FileReader();
+        reader.onload = async function () {
+          try {
+            var data = await request({ action: 'save_identity_reference', description: $p('peter-ref-desc').value, image_data_uri: String(reader.result || '') });
+            dirty.delete('identity_reference'); unmark('identity_reference');
+            render(data);
+            $p('peter-status').textContent = '参考图已保存 · ' + new Date().toLocaleTimeString();
+          } catch (error) { showError(error.message); }
+          ev.target.value = '';
+        };
+        reader.readAsDataURL(file);
+      };
+    }
+    if ($p('peter-ref-remove')) {
+      $p('peter-ref-remove').onclick = async function () {
+        try {
+          var data = await request({ action: 'save_identity_reference', description: $p('peter-ref-desc').value, remove_image: true });
+          dirty.delete('identity_reference'); unmark('identity_reference');
+          render(data);
+          $p('peter-status').textContent = '参考图已移除 · ' + new Date().toLocaleTimeString();
+        } catch (error) { showError(error.message); }
+      };
     }
     $p('peter-persona-restore').onclick = function () { restore('persona', 'peter-persona-versions'); };
     $p('peter-background-restore').onclick = function () { restore('background', 'peter-background-versions'); };

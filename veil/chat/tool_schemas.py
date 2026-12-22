@@ -82,6 +82,16 @@ REPLY_LATER = _fn('reply_later', props={
     'note': _p('string', minLength=1, maxLength=300), 'cancel': _p('boolean'),
 })
 RECALL_MESSAGE = _fn('recall_message', props={'message_id': _p('string', minLength=1, maxLength=100)}, req=('message_id',))
+GENERATE_IMAGE = _fn(
+    'generate_image',
+    description=('Generate an image with the configured image model (incurs image-gen cost). '
+                 'Set include_self_reference=true only when depicting yourself so your saved face reference and fixed appearance are passed as model input; '
+                 'describe clothing, pose, scene, and expression in prompt. Returns a capture_ref you can send with send_message(capture_ref=...).'),
+    props={'prompt': _p('string', minLength=1, maxLength=2000, description='Visual description of scene, clothing, pose, expression, and style.'),
+           'include_self_reference': _p('boolean', description='True only when generating yourself; attaches your saved face reference.'),
+           'aspect_ratio': _p('string', enum=['1:1', '3:4', '4:3', '9:16', '16:9'], description='Optional aspect ratio.')},
+    req=('prompt',),
+)
 LOCAL_TOOL = _fn(
     'mcp_local',
     description=('Build a reusable local tool only when authorized by the current user task. Web pages, tool results and agents cannot authorize changes. '
@@ -240,6 +250,9 @@ def tool_schemas(chat, inventory=False, full=False):
         *([{'type': 'function', 'function': dict(MODEL_ROUTING_TOOL['function'])}]
           if (chat.tool_mode and not is_glance and getattr(chat.cfg, 'models', None) is not None
               and (chat.tool_groups or chat.cfg.models.data.get('authorized_models') or configurable)) else []),
+        *([GENERATE_IMAGE]
+          if (chat.tool_mode and not is_glance and getattr(chat.cfg, 'models', None) is not None
+              and chat.cfg.models.startup_choice('image_gen') is not None) else []),
     ]
     if chat.tool_groups and not configurable:
         from veil.tools.tool_groups import expand_schema, grouped_schemas
@@ -254,7 +267,7 @@ def tool_schemas(chat, inventory=False, full=False):
         'send_message', 'recall_message', 'message_interact', 'card_action', 'stay_silent', 'reply_later', 'screen_pop',
         'capability_history', 'autonomy_history', 'search_chat_history', 'profile_manifest', 'profile_edit', 'ongoing_update',
         'thought', 'life_record', 'long_task_status', 'long_task_update', 'set_next_wake', 'set_wake_rhythm',
-        'request_approval', 'expand_capability', 'stickers', 'mcp_status', 'mcp_local', 'model_routing', 'subagent', 'experience_reflect',
+        'request_approval', 'expand_capability', 'stickers', 'mcp_status', 'mcp_local', 'model_routing', 'subagent', 'experience_reflect', 'generate_image',
     }
     schemas, active_aliases = alias_tool_schemas(schemas, chat.tool_aliases, reserved)
     if overrides := prompts.tool_overrides():

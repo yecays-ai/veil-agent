@@ -9,7 +9,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
   const modelPrice=m=>m.billing==='call'
     ? `每次 ¥${m.cny_per_call}` : `输入 ¥${m.input_cny_per_million} / 输出 ¥${m.output_cny_per_million}（每百万 tokens）`;
   const roleSelectors={peter:['model-switch','use-peter'],autonomy:['use-autonomy'],delegate:['use-delegate'],
-    background:['use-background'],glance:['use-glance']};
+    background:['use-background'],glance:['use-glance'],image_gen:['use-image-gen']};
   function modelOption(value,label){
     const option=document.createElement('option');
     option.value=value;
@@ -25,6 +25,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     });
     if(role==='autonomy'||role==='glance')options.unshift(modelOption('follow-chat','跟随聊天模型'));
     if(role==='delegate')options.unshift(modelOption('','跟随聊天模型'));
+    else if(role==='image_gen')options.unshift(modelOption('','未配置（关闭）'));
     else if(!value){
       const placeholder=modelOption('','请选择模型');
       placeholder.disabled=true;
@@ -51,7 +52,10 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     if(signature===modelsSignature)return;
     modelsSignature=signature;modelsView=view;
     for(const [role,ids] of Object.entries(roleSelectors)){
-      for(const id of ids)fillModelSelect($(id),view,role==='delegate'?(view.use[role]||''):view.use[role],role);
+      for(const id of ids){
+        const el=$(id);
+        if(el)fillModelSelect(el,view,(role==='delegate'||role==='image_gen')?(view.use[role]||''):view.use[role],role);
+      }
     }
     $('models-migration').textContent=view.migration_notice||'';$('models-migration').hidden=!view.migration_notice;
     const endpoints=$('endpoint-list');endpoints.replaceChildren();
@@ -107,6 +111,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
       ['cached-price',model.cached_input_cny_per_million],['output-price',model.output_cny_per_million]])$('builtin-model-'+id).value=value;
     $('builtin-model-reset').hidden=!model.overridden;
     $('builtin-model-reasoning-field').value=model.reasoning_field||'';
+    if($('builtin-model-protocol')){$('builtin-model-protocol').value=model.protocol||'openai';syncVeilSelect($('builtin-model-protocol'));}
     $('builtin-model-thinking').checked=model.thinking==='enabled';
     syncVeilSelect($('builtin-model-reasoning-field'));
     populateProtocolOptions('builtin-model',model);
@@ -132,7 +137,9 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
       input_cny_per_million:$('builtin-model-input-price').value,
       cached_input_cny_per_million:$('builtin-model-cached-price').value,
       output_cny_per_million:$('builtin-model-output-price').value,
-      reasoning_field:$('builtin-model-reasoning-field').value,...readProtocolOptions('builtin-model')};
+      reasoning_field:$('builtin-model-reasoning-field').value,
+      ...($('builtin-model-protocol')?{protocol:$('builtin-model-protocol').value}:{}),
+      ...readProtocolOptions('builtin-model')};
     const previous=modelsView.builtin_overrides[editingBuiltin.endpoint_name];
     if(previous?.input_modalities&&next.model===editingBuiltin.model&&next.base_url===editingBuiltin.base_url)next.input_modalities=previous.input_modalities;
     if($('builtin-model-max-output').value)next.max_output_tokens=Number($('builtin-model-max-output').value);
@@ -228,6 +235,10 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
       if(!r.ok){add('error',(data&&data.message)||'切换失败，重试');modelsSignature='';renderModels(data?.models||modelsView);return}
       modelsSignature='';renderModels(data.models);
       const m=data.models.models.find(x=>x.id===id);
+      if(role==='image_gen'){
+        add('notice',!id?'生图模型已关闭。':'生图模型已设为 '+modelName(m)+'，下次请求生效。');
+        return;
+      }
       if(role==='glance'||role==='autonomy'||role==='delegate'){
         const label={glance:'瞄一眼',autonomy:'自主活动',delegate:'子 Agent'}[role];
         add('notice',label+(id==='follow-chat'||!id?'已改为跟随聊天模型。':'改用 '+modelName(m)+'，下次运行生效。'));
@@ -238,7 +249,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     finally{modelsSaving=false;$('model-switch').disabled=isStopping();renderFallbacks()}
   }
   for(const [role,ids] of Object.entries(roleSelectors)){
-    for(const id of ids)$(id).onchange=e=>useModel(role,e.target.value);
+    for(const id of ids){const el=$(id);if(el)el.onchange=e=>useModel(role,e.target.value);}
   }
   function openEndpointForm(e){
     editingEndpoint=e||null;$('endpoint-form').hidden=false;$('add-endpoint').hidden=true;
@@ -339,6 +350,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     refreshModelCatalog();
     $('model-reasoning-field').value=(m&&m.reasoning_field)||'';
     syncVeilSelect($('model-reasoning-field'));
+    if($('model-protocol')){$('model-protocol').value=(m&&m.protocol)||'openai';syncVeilSelect($('model-protocol'));}
     populateProtocolOptions('model',m);
     $('model-thinking').checked=m?m.thinking:true;setBilling(m?m.billing:'call');$('model-name').focus();
   }
@@ -348,7 +360,9 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
   $('model-form').onsubmit=async ev=>{
     ev.preventDefault();
     const item={endpoint:$('model-endpoint').value,model:$('model-name').value,label:$('model-label').value,thinking:$('model-thinking').checked,
-      billing:modelBilling,reasoning_field:$('model-reasoning-field').value,...readProtocolOptions('model')};
+      billing:modelBilling,reasoning_field:$('model-reasoning-field').value,
+      ...($('model-protocol')?{protocol:$('model-protocol').value}:{}),
+      ...readProtocolOptions('model')};
     const reported=catalogModel(item.endpoint,item.model);
     item.max_input_tokens=Number($('model-max-input').value)||reported?.max_input_tokens||32768;
     const same=editingModel?.model===item.model&&editingModel.endpoint===item.endpoint;

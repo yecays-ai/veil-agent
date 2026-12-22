@@ -104,12 +104,15 @@ def toml_provider(raw):
     if provider['cached_input_cny_per_million'] > provider['input_cny_per_million']:
         raise ValueError('cached rate exceeds regular rate')
     provider['max_input_tokens'] = positive_int(provider['max_input_tokens'])
+    from veil.core.model_settings import INPUT_MODALITIES, PROTOCOLS
     modalities = provider.get('input_modalities')
     if modalities is not None:
         if (not isinstance(modalities, list) or not modalities
-                or any(item not in ('text', 'image') for item in modalities)
+                or any(item not in INPUT_MODALITIES for item in modalities)
                 or 'text' not in modalities):
             raise ValueError('input_modalities')
+    if (proto := provider.get('protocol')) is not None and proto not in PROTOCOLS:
+        raise ValueError('protocol')
     return provider
 
 
