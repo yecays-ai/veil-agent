@@ -96,7 +96,7 @@ class BudgetTests(unittest.TestCase):
         big = 'x' * (BUDGET['group'] + 1)
         schemas, aliases = alias_tool_schemas(
             [schema('hold'), schema('trace'), schema('mcp__weather__today', big)], {'hold': 'keep_this'})
-        report = inventory(schemas, PETER_GROUPS, aliases)
+        report = inventory(schemas, PETER_GROUPS, aliases, selected=['mcp__weather__today'])
         by_tool = {row['tool']: row for row in report['rows']}
         self.assertEqual(by_tool['hold']['name'], 'keep_this')
         self.assertIsNone(by_tool['hold']['group'])
@@ -265,7 +265,10 @@ tool_groups = [{groups}]
         self.assertTrue({custom, official, write}.isdisjoint(self.names()))
         def choose(group, **kwargs):
             return chat_tools.expand_capability(self.chat, json.dumps({'groups': [group], **kwargs}))[:2]
-        self.assertIn('get_me', choose('github')[0])
+        self.chat.mcp_services.github_work = ('sample/real-project', 'veil/fixture/', 'trunk')
+        directory, _ = choose('github')
+        self.assertIn('get_me', directory)
+        self.assertIn('Local checkout: sample/real-project', directory)
         self.assertNotIn('create_issue', choose('github')[0])
         self.assertNotIn('github', chat_tools.tool_schemas(self.chat, inventory=True)['group_bytes'])
         self.assertTrue({custom, official, write}.isdisjoint(self.names()))
@@ -283,11 +286,10 @@ tool_groups = [{groups}]
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['mcp_github']}))
         self.assertIn(custom, self.names())
 
-    def test_github_direct_reads_require_reviewed_name_and_official_hint(self):
-        from veil.integrations.mcp_policy import GITHUB_READ_TOOLS, readable, tool_policy
-        self.assertEqual(len(GITHUB_READ_TOOLS), 57)
-        for tool, hint in [('get_me', True), ('get_me', False), ('get_a_new_feature', True), ('issue_write', True)]:
-            expected = tool == 'get_me' and hint
+    def test_managed_github_direct_reads_require_official_boolean_hint(self):
+        from veil.integrations.mcp_policy import readable, tool_policy
+        for tool, hint in [('get_me', True), ('get_me', False), ('get_a_new_feature', True), ('issue_write', None), ('issue_write', 'true')]:
+            expected = hint is True
             self.assertEqual(readable('github', tool, hint), expected)
             self.assertEqual(tool_policy('github', tool, read_hint=hint)[0], 'allow' if expected else 'ask')
 

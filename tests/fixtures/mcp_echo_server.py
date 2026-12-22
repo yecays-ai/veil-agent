@@ -1,6 +1,7 @@
 """Account-free stdio server for MCP integration checks."""
 import asyncio
 import os
+from pathlib import Path
 import sys
 import threading
 from mcp.server.fastmcp import FastMCP
@@ -18,6 +19,8 @@ def echo(text: str) -> str:
 @server.tool()
 async def slow() -> str:
     """Wait long enough to exercise a client timeout."""
+    if sys.argv[1:2] == ['--started']:
+        Path(sys.argv[2]).touch()
     await asyncio.sleep(25)
     return 'done'
 

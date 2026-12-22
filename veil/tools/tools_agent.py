@@ -252,8 +252,7 @@ def open_tool_services(stack, files, native, web_factory, jobs, *, budget=None):
     screen = partial(invoke_screen_pop, cfg)
     def desktop_action(name, args, approval, stop, owner):
         local_actor = not current_subagent_id()
-        autonomous = (local_actor and files.host_execution_enabled is True
-                      and budget is not None and budget.in_autonomous_wake(cfg.id))
+        autonomous = local_actor and budget is not None and budget.in_autonomous_wake(cfg.id)
         return interaction.invoke(name, args, approval, should_stop=stop,
                                   owner_task=bool(owner and local_actor), autonomous=autonomous)
 

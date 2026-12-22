@@ -32,8 +32,11 @@ class FakeAppDiscoveryBackend(WindowsAppDiscoveryBackend):
     def get_system_apps(self) -> List[Tuple[str, str]]:
         return list(self.sys_apps)
 
-    def read_shortcut(self, lnk_path: str) -> Tuple[str, str, str]:
-        return self.shortcuts.get(lnk_path, ('', '', ''))
+    def read_shortcuts(self, paths):
+        return [{'name': name, 'target': target, 'args': args, 'source': 'start_menu',
+                 'shortcut_path': path, 'cwd': cwd}
+                for name, path in paths if path in self.shortcuts
+                for target, args, cwd in [self.shortcuts[path]] if target]
 
     def read_packaged_apps(self):
         return []
@@ -108,7 +111,7 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
         ])
 
     @unittest.skipUnless(os.name == 'nt', 'requires pywin32')
-    def test_single_shortcut_setup_failure_is_not_silent(self):
+    def test_shortcut_batch_setup_failure_is_not_silent(self):
         import pythoncom
 
         for entry in ('pythoncom.CoInitialize', 'win32com.client.Dispatch'):
@@ -117,11 +120,41 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
                 patch(entry, side_effect=pythoncom.com_error('private detail')),
                 self.assertLogs('veil.windows.windows_discovery', level='WARNING') as log,
             ):
-                result = WindowsAppDiscoveryBackend().read_shortcut('test.lnk')
-            self.assertEqual(result, ('', '', ''))
+                result = WindowsAppDiscoveryBackend().read_shortcuts([('test', 'test.lnk')])
+            self.assertEqual(result, [])
             self.assertEqual(log.output, [
-                'WARNING:veil.windows.windows_discovery:Windows shortcut reader failed (com_error)',
+                'WARNING:veil.windows.windows_discovery:Windows Start Menu shortcut scan failed (com_error)',
             ])
+
+    @unittest.skipUnless(os.name == 'nt', 'requires pywin32')
+    def test_shortcut_batch_reuses_com_and_skips_only_failing_file(self):
+        import pythoncom
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        shortcut = SimpleNamespace(TargetPath='good.exe', Arguments='', WorkingDirectory='')
+        shell = SimpleNamespace(CreateShortcut=Mock(side_effect=[pythoncom.com_error('private'), shortcut]))
+        with patch('pythoncom.CoInitialize') as start, patch('pythoncom.CoUninitialize') as stop, \
+                patch('win32com.client.Dispatch', return_value=shell) as dispatch:
+            rows = WindowsAppDiscoveryBackend().read_shortcuts([('bad', 'bad.lnk'), ('good', 'good.lnk')])
+        self.assertEqual([(row['name'], row['target']) for row in rows], [('good', 'good.exe')])
+        start.assert_called_once()
+        stop.assert_called_once()
+        dispatch.assert_called_once_with('WScript.Shell')
+
+    def test_shortcut_batch_import_failure_keeps_discovery_available(self):
+        import sys
+        from types import SimpleNamespace
+
+        paths = [('test', 'test.lnk')]
+        reader = WindowsAppDiscoveryBackend()
+        with patch.dict(sys.modules, {'pythoncom': None}):
+            with patch('veil.windows.windows_discovery.os', SimpleNamespace(name='nt')), \
+                    self.assertLogs('veil.windows.windows_discovery', 'WARNING'):
+                self.assertEqual(reader.read_shortcuts(paths), [])
+            with patch('veil.windows.windows_discovery.os', SimpleNamespace(name='posix')), \
+                    self.assertNoLogs('veil.windows.windows_discovery', 'WARNING'):
+                self.assertEqual(reader.read_shortcuts(paths), [])
 
     def test_alias_scan_reports_access_failure_and_still_lists_system_apps(self):
         with (

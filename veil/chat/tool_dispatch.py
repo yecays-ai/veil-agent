@@ -178,7 +178,7 @@ def _invoke_subagent_tool(chat, args, autonomy):
         deps = {'model': chat.model, 'step_cfg': step_cfg, 'purpose': purpose, 'context_window': window, 'router': chat.model_router,
                 'route': route, 'budget': chat.budget, 'store': chat.store, 'tools': chat.tools,
                 'mcp_services': chat.mcp_services if (chat.cfg.tools or {}).get('enabled') else None,
-                'github_selected': frozenset(chat.expanded_groups) if 'github' in chat.tool_groups else None,
+                'mcp_visibility': (chat.tool_groups, frozenset(chat.expanded_groups)),
                 'workspace': getattr(chat.files, 'workspace', Path(chat.store.root) / chat.cfg.id / 'workspace'),
                 'host_access': bool(host_access and getattr(chat.files, 'host_execution_enabled', False) is True),
                 'max_steps': (chat.cfg.tools or {}).get('max_steps', 0), 'parse_args': chat_tools.tool_arguments}
@@ -286,8 +286,8 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
             elif chat.tools:
                 visual = canonical in WINDOWS_DESKTOP_TOOL_NAMES or canonical == 'preview_lab_page'
                 kw = {'should_stop': _stop_check(chat, autonomy)}
-                if ((not visual or canonical in ('windows_control_action', 'windows_manage', 'windows_launch'))
-                        and getattr(chat.files, 'host_execution_enabled', False) is True):
+                if (canonical in ('windows_control_action', 'windows_manage', 'windows_launch')
+                        or (not visual and getattr(chat.files, 'host_execution_enabled', False) is True)):
                     kw['owner_host_turn'] = not autonomy and chat.host_turn.host_access()
                 result, state, summary = chat.tools.invoke(canonical, args, chat_delivery.turn_approval(chat, autonomy), **kw)
                 if visual:

@@ -725,7 +725,7 @@ output_cny_per_million = "8"
                    for name in names]
         interaction = Mock(tools=schemas)
         interaction.invoke.return_value = ('Fixture receipt.', '成功', 'desktop action')
-        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2, 'host_execution': True})
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2, 'host_execution': False})
         files = FilesystemTools(self.root, cfg, self.store)
         with ExitStack() as stack, patch('veil.tools.tools_agent.WindowsInteractionTools', return_value=interaction):
             tools, *_ = open_tool_services(stack, files, None, None, None, budget=self.budget)

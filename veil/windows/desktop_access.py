@@ -85,32 +85,6 @@ def _windows_input_clock():
             lambda: int(win32api.GetTickCount()) & 0xFFFFFFFF)
 
 
-def pid_alive(pid):
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    if os.name == 'nt':
-        import pywintypes
-        import win32api
-        import win32process
-        try:
-            handle = win32api.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        except pywintypes.error:
-            return False
-        try:
-            return win32process.GetExitCodeProcess(handle) == 259  # STILL_ACTIVE
-        except pywintypes.error:
-            return False
-        finally:
-            win32api.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def _window_identity(hwnd):
     import win32gui
     import win32process
@@ -122,6 +96,7 @@ def enumerate_top_level_windows():
     """Visible top-level windows in z-order (front to back), from Win32 only."""
     import ctypes
     from ctypes import wintypes
+    import win32con
     import win32gui
 
     try:
@@ -144,8 +119,12 @@ def enumerate_top_level_windows():
                 value = ctypes.c_int(0)
                 if dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(value), ctypes.sizeof(value)) == 0:
                     cloaked = int(value.value)
+            titleless_main = (not title.strip() and not win32gui.GetWindow(hwnd, win32con.GW_OWNER)
+                              and not win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+                              & (win32con.WS_EX_TOOLWINDOW | win32con.WS_EX_NOACTIVATE))
             rows.append({
                 'handle': int(hwnd), 'pid': pid, 'title': title, 'class_name': class_name,
+                'titleless_main': titleless_main,
                 'minimized': bool(win32gui.IsIconic(hwnd)),
                 'width': max(0, right - left), 'height': max(0, bottom - top), 'cloaked': cloaked,
             })

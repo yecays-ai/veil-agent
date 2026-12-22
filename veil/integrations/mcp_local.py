@@ -15,7 +15,7 @@ class MCPConfigError(ValueError):
     pass
 
 
-BUILTIN_ADAPTERS = {'qq'}
+BUILTIN_ADAPTERS = {'qq': 'qq-account.json'}
 CHROME_BRIDGE_SERVICE = 'chrome_bridge'
 CHROME_BRIDGE_PORT = 18787
 MANAGED_SERVICES = ('nowhere', CHROME_BRIDGE_SERVICE, 'github')
@@ -71,18 +71,15 @@ def default_services(cfg=None):
 
 
 def validate_service(raw):
-    if isinstance(raw, dict) and raw.get('builtin') is True:
-        service_id = raw.get('id')
-        adapter_id = raw.get('adapter', service_id)
-        if (not isinstance(service_id, str) or not NAME.fullmatch(service_id)
-                or '__' in service_id or service_id.endswith('_')
-                or not isinstance(adapter_id, str) or adapter_id not in BUILTIN_ADAPTERS
-                or type(raw.get('enabled')) is not bool):
-            raise MCPConfigError('内置 MCP 服务配置无效。')
-        return {'id': service_id, 'adapter': adapter_id, 'builtin': True, 'enabled': raw['enabled'],
-                'permission': 'direct', 'command': '', 'args': [], 'cwd': None}
-    if not isinstance(raw, dict) or not NAME.fullmatch(str(raw.get('id', ''))) or '__' in raw.get('id', '') or raw['id'].endswith('_'):
+    sid = raw.get('id') if isinstance(raw, dict) else None
+    if not isinstance(sid, str) or not NAME.fullmatch(sid) or '__' in sid or sid.endswith('_'):
         raise MCPConfigError('服务 ID 只能使用小写字母、数字和下划线，并以字母开头。')
+    if raw.get('builtin') is True:
+        adapter = raw.get('adapter', sid)
+        if not isinstance(adapter, str) or adapter not in BUILTIN_ADAPTERS or type(raw.get('enabled')) is not bool:
+            raise MCPConfigError('内置 MCP 服务配置无效。')
+        return {'id': sid, 'adapter': adapter, 'builtin': True, 'enabled': raw['enabled'],
+                'permission': 'direct', 'command': '', 'args': [], 'cwd': None}
     managed = raw.get('managed')
     if managed not in (None, *MANAGED_SERVICES):
         raise MCPConfigError('内置服务标记无效。')
@@ -102,12 +99,11 @@ def validate_service(raw):
     direct_grant = raw.get('direct_grant', False)
     if managed == 'nowhere' and type(direct_grant) is not bool:
         raise MCPConfigError('乌有乡直接调用授权状态无效。')
-    if managed == 'nowhere' and raw.get('enabled', True) and not direct_grant:
-        raise MCPConfigError('启用乌有乡直接调用前，必须由用户明确授权。')
-    if not isinstance(raw.get('enabled', True), bool):
+    enabled = raw.get('enabled', True)
+    if type(enabled) is not bool:
         raise MCPConfigError('服务开关无效。')
     result = {'id': raw['id'], 'command': command.strip(), 'args': args, 'cwd': cwd,
-              'enabled': raw.get('enabled', True), 'permission': permission}
+              'enabled': enabled and (managed != 'nowhere' or direct_grant), 'permission': permission}
     if managed:
         result['managed'] = managed
         result['direct_grant'] = direct_grant
