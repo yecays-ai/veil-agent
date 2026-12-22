@@ -11,9 +11,9 @@
 
 ## 原生能力替换联调（候选，未部署）
 
-- **Chrome / Playwright MCP**：固定版 0.0.88，官方七组能力共 72 项，复用现有 stdio MCP，不截工具。Lan 的正式 Chrome 已安装扩展 0.7.0。日常使用配置官方 `PLAYWRIGHT_MCP_EXTENSION_TOKEN` 本机凭据（不要发聊天或入仓）；无需逐个选签，客户端自行新建网页并沿用 Default profile 登录态。只有要接管用户原先已开的特定标签时才需选签，`--resume-session --session-name VEIL` 可恢复同名空闲组。真机用官方 token、官方一次性本机连接页验证新建两个标签、读取普通网页和小红书首页成功；当前 Windows 自动唤起连接页仍超时，显式启动同一连接页可通，尚须解决后验重连。未配置正式 Peter。
-- **GitHub 官方 MCP**：使用本机 v1.14.0 stdio，91 项按官方标记在既有入口展开：`github` 57 项只读，`github_write` 34 项写入/未标只读；不把整个目录塞进普通聊天。可执行文件放入 PATH、`.deps/github-mcp-server/` 或 Go bin，否则需安装 Go。实例 `.env` 支持 `GITHUB_PERSONAL_ACCESS_TOKEN`、`GH_TOKEN`、`GITHUB_TOKEN`，不读取旧 `VEIL_GITHUB_READONLY_TOKEN`。只向程序登记的官方启动定义注入凭据，自建同名服务仍用自己的权限。升级保留 MCP 总开关和原有关闭的 GitHub 服务；角色关闭 web 不启动两个官方服务。
-- **小红书**：本轮未删除旧专用实现（`xiaohongshu_tools.py` / `xiaohongshu_setup.py` / 独立账号与侧车配置），因为 Lan 正式 Chrome 的已登录态与扩展配对尚未真机验收；继续按原方式使用，不写双轨。若后续验证通用底座能覆盖信息流、搜索、正文、评论、图片/截图与登录失效人工接续，再整体清退侧车、脚本与测试。
+- **Chrome / Chrome Bridge MCP**：复用 [ShalomObongo/chrome-bridge-mcp](https://github.com/ShalomObongo/chrome-bridge-mcp/tree/4a19963) 固定提交 `4a19963`，不再运行 Playwright MCP。用 Node.js 20+ 在固定安装目录 `%LOCALAPPDATA%\VEIL\chrome-bridge` 执行 `npm ci --ignore-scripts`，再执行 `node ./node_modules/typescript/bin/tsc -p tsconfig.json`；VEIL 只启动该处的 `dist/index.js`，不运行上游会改其他客户端设置的向导。首次在日常 Chrome 的扩展页开启开发者模式，加载同目录下 `extension`，将该安装实际显示的扩展 ID 写入实例 `.env` 的 `CHROME_BRIDGE_EXTENSION_ID`。在扩展面板将端口设为 `18787`，将同一个独立非空 token 填进扩展和实例 `.env` 的 `CHROME_BRIDGE_TOKEN` 后保存重连；不要发聊天或入仓。后续使用现有 Chrome 登录态，无需逐次选签；若 Chrome 已关闭，Peter 可用现有 `run_command` 执行 `Start-Process chrome`，再用 `browser_new_tab`；无需 Lan 预开浏览器。可后台新开标签，但点击、输入等交互可能主动聚焦；Stop 不撤销已发出的动作。
+- **GitHub 官方 MCP**：使用本机 v1.14.0 stdio，91 项按官方标记在既有入口展开：`github` 57 项只读，`github_write` 34 项写入/未标只读；不把整个目录塞进普通聊天。可执行文件放入 PATH、`.deps/github-mcp-server/` 或 Go bin，否则需安装 Go。实例 `.env` 支持 `GITHUB_PERSONAL_ACCESS_TOKEN`、`GH_TOKEN`、`GITHUB_TOKEN`，不读取旧 `VEIL_GITHUB_READONLY_TOKEN`。只向程序登记的官方启动定义注入凭据，自建同名服务仍用自己的权限。升级保留 MCP 总开关和原有关闭的 GitHub 服务；角色关闭 web 不启动这两项受管服务。
+- **小红书**：本轮未删除旧专用实现（`xiaohongshu_tools.py` / `xiaohongshu_setup.py` / 独立账号与侧车配置），因为 通用浏览尚未以真实已登录状态覆盖完整场景；继续按原方式使用，不写双轨。若后续验证通用底座能覆盖信息流、搜索、正文、评论、图片/截图与登录失效人工接续，再整体清退侧车、脚本与测试。
 - **Lab Python**：`python_sandbox` / `run_lab_python` / `tinker_in_lab` 已移除；脚本走宿主 `run_command`，Lab 预览/小游戏保留。旧角色配置残留键会被忽略，不会重新注册入口。
 
 ## QQ 小号联调与验收

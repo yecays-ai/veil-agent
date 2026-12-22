@@ -267,6 +267,18 @@ tool_groups = [{groups}]
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['mcp_github']}))
         self.assertIn(custom, self.names())
 
+    def test_managed_chrome_bridge_uses_web_group_even_after_an_id_collision(self):
+        official = [f'mcp__peter_chrome_bridge__tool_{i}' for i in range(21)]
+        custom = 'mcp__chrome_bridge__tool_0'
+        self.chat.mcp_services.schemas.return_value = [schema(name) for name in [custom, *official]]
+        self.chat.mcp_services.managed_provider.side_effect = lambda name: 'chrome_bridge' if name in official else None
+        self.assertTrue(set(official).isdisjoint(self.names()))
+        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web']}))
+        self.assertLessEqual(set(official), self.names())
+        self.assertNotIn(custom, self.names())
+        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['mcp_chrome_bridge']}))
+        self.assertIn(custom, self.names())
+
     def test_a_new_service_can_be_opened_by_its_own_group(self):
         _, state, _ = chat_tools.expand_capability(self.chat, json.dumps({'groups': ['mcp_weather']}))
         self.assertEqual(state, '成功')

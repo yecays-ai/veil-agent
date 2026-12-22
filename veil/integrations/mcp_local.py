@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import re
 import shutil
+import sys
 
 from veil.paths import PROJECT_ROOT as ROOT
 
@@ -15,8 +16,9 @@ class MCPConfigError(ValueError):
 
 
 BUILTIN_ADAPTERS = {'xiaohongshu', 'qq'}
-MANAGED_SERVICES = ('nowhere', 'playwright', 'github')
-BROWSER_PACKAGE = '@playwright/mcp@0.0.88'
+CHROME_BRIDGE_SERVICE = 'chrome_bridge'
+CHROME_BRIDGE_PORT = 18787
+MANAGED_SERVICES = ('nowhere', CHROME_BRIDGE_SERVICE, 'github')
 GITHUB_MCP_VERSION = 'v1.14.0'
 
 
@@ -38,13 +40,18 @@ def default_services(cfg=None):
     """Seed the two native MCP services; any role with its web setting on gets them enabled."""
     web = getattr(cfg, 'web', None) or {}
     enabled = web.get('enabled') is True
-    npx = shutil.which('npx.cmd' if os.name == 'nt' else 'npx') or ('npx.cmd' if os.name == 'nt' else 'npx')
-    services = [{
-        'id': 'playwright', 'managed': 'playwright', 'command': npx,
-        'args': ['-y', BROWSER_PACKAGE, '--extension', '--session-name', 'VEIL', '--resume-session',
-                 '--caps=config,network,storage,devtools,vision,pdf,testing'],
-        'cwd': None, 'enabled': enabled, 'permission': 'ask',
-    }]
+    services = []
+    desktop = getattr(cfg, 'windows_interaction', None) or {}
+    if sys.platform == 'win32' and desktop.get('enabled') is True:
+        local_app_data = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
+        entry = local_app_data.resolve() / 'VEIL' / 'chrome-bridge' / 'dist' / 'index.js'
+        node = shutil.which('node.exe')
+        services.append({
+            'id': CHROME_BRIDGE_SERVICE, 'managed': CHROME_BRIDGE_SERVICE,
+            'command': str(Path(node).resolve()) if node else 'node.exe',
+            'args': [str(entry), '--port', str(CHROME_BRIDGE_PORT)],
+            'cwd': None, 'enabled': enabled, 'permission': 'ask',
+        })
     command, args = _github_command()
     if command:
         services.append({
@@ -54,13 +61,17 @@ def default_services(cfg=None):
     return services
 
 
-def _env_value(cfg, names):
+def _instance_env(cfg):
     from dotenv import dotenv_values
     from veil.core.runtime_env import env_file
     try:
-        values = dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig')
+        return dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig')
     except OSError:
-        values = {}
+        return {}
+
+
+def _env_value(cfg, names):
+    values = _instance_env(cfg)
     for name in names:
         value = values.get(name) or os.environ.get(name)
         if value and str(value).strip():
@@ -74,10 +85,14 @@ def github_environment(cfg=None):
     return {'GITHUB_PERSONAL_ACCESS_TOKEN': token} if token else {}
 
 
-def playwright_environment(cfg=None):
-    """Extension token lets a later MCP process resume the approved VEIL tab group without a dialog."""
-    token = _env_value(cfg, ('PLAYWRIGHT_MCP_EXTENSION_TOKEN',))
-    return {'PLAYWRIGHT_MCP_EXTENSION_TOKEN': token} if token else {}
+def chrome_bridge_environment(cfg=None):
+    """A dedicated local pairing, never inherited from another MCP client's environment."""
+    values = _instance_env(cfg)
+    extension_id = (values.get('CHROME_BRIDGE_EXTENSION_ID') or '').strip()
+    token = (values.get('CHROME_BRIDGE_TOKEN') or '').strip()
+    if not (re.fullmatch(r'[a-p]{32}', extension_id) and token):
+        return {}
+    return {'CHROME_BRIDGE_EXTENSION_ID': extension_id, 'CHROME_BRIDGE_TOKEN': token}
 
 
 def validate_service(raw):

@@ -414,7 +414,7 @@ class Subagents(JobRecords):
         summary = name if private_browser else summary
         record(state, summary, result)
         image = observation_image_message(result, identity_names(deps['step_cfg'])) if state == '成功' else None
-        return (truncate_utf8_middle(model_tool_result(name, str(result), state), MAX_TOOL_RESULT_BYTES),
+        return (truncate_utf8_middle(model_tool_result(name, str(result), state, private_browser=private_browser), MAX_TOOL_RESULT_BYTES),
                 state, summary, [image] if image else [], is_live_job_poll(name, args, result))
 
     def _notify(self, data):

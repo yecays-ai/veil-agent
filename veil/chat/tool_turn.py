@@ -746,7 +746,7 @@ class ToolTurn:
             display_detail, result_state = execution.result, execution.state
         else:
             display_detail, result_state = self.context.append_tool_result(
-                call, execution, canonical_name or call.function.name, next_offered, reply_note=reply_note,
+                call, execution, canonical_name or call.function.name, next_offered, reply_note=reply_note, private_browser=private_browser,
             )
             self._remember_trim(self.context.trim_note)
         if private_browser:

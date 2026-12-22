@@ -49,7 +49,7 @@ GROUP_TOOL_NAMES = {
 }
 # Built-in adapters and MCP services reach the model as mcp__<service>__<tool>. The longest prefix wins.
 GROUP_TOOL_PREFIXES = {
-    'web': ('mcp__playwright__',),
+    'web': ('mcp__chrome_bridge__',),
     'github': ('mcp__github__',),
     'garden_play': ('mcp__galatea_garden__nostos_',),
     'garden_more': ('mcp__galatea_',),
@@ -57,7 +57,7 @@ GROUP_TOOL_PREFIXES = {
     'xiaohongshu': ('mcp__xiaohongshu__',),
 }
 GROUP_SUMMARIES = {
-    'web': 'your Chrome browser and public web tools',
+    'web': 'your signed-in Chrome and public web tools; if Chrome is closed, start it via run_command',
     'github': 'GitHub read-only: repositories, issues, PRs, commits, and CI',
     'github_write': 'GitHub actions requiring approval: create or modify issues, PRs, files, branches, and workflows',
     'desktop_control': 'window actions and image tools',
@@ -119,7 +119,7 @@ def effective_group(name, configured, *, autonomy=False, services=None):
     group = group_of(name)
     if services is not None and isinstance(name, str) and name.startswith('mcp__'):
         provider = services.managed_provider(name)
-        if provider == 'playwright':
+        if provider == 'chrome_bridge':
             group = 'web'
         elif provider == 'github':
             group = 'github' if services.subagent_readable(name) is True else 'github_write'

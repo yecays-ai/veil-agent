@@ -97,12 +97,12 @@ class Chat:
         legacy_web, files_on = getattr(cfg, 'web', None) or {}, bool(files and getattr(files, 'enabled', False))
         integrations = {'xiaohongshu': files_on and legacy_web.get('enabled') is True
                         and legacy_web.get('xiaohongshu_readonly') is True}
-        from veil.integrations.mcp_local import default_services, github_environment, playwright_environment
+        from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE, chrome_bridge_environment, default_services, github_environment
         initial_services, managed_env = default_services(cfg), {}
         if any(service['id'] == 'github' for service in initial_services):
             managed_env['github'] = github_environment(cfg)
-        if any(service['id'] == 'playwright' for service in initial_services):
-            managed_env['playwright'] = playwright_environment(cfg)
+        if any(service.get('managed') == CHROME_BRIDGE_SERVICE for service in initial_services):
+            managed_env[CHROME_BRIDGE_SERVICE] = chrome_bridge_environment(cfg)
         if cfg.id == 'peter':
             from veil.life.nowhere_integration import service_config, service_environment
             initial_services.append(service_config())

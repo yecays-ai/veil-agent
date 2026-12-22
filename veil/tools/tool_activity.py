@@ -5,7 +5,7 @@ import re
 from veil import prompts
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.core.agent_types import timeline_time
-from veil.integrations.mcp_policy import PLAYWRIGHT_SERVICE
+from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE
 from veil.life.life_state import local_time_label
 from veil.tools.tool_facts import (
     LOOP_DEDUP_TOOLS, classify_tool_fact_row, strip_link_credentials, tool_fact_rows, unresolved_autonomous_actions,
@@ -17,7 +17,7 @@ PRIVATE_BROWSER_RESULT = '[Private browser contents omitted]'
 
 def private_browser_tool(services, name):
     provider = getattr(services, 'managed_provider', None)
-    return bool(isinstance(name, str) and name.startswith('mcp__') and callable(provider) and provider(name) == PLAYWRIGHT_SERVICE)
+    return bool(isinstance(name, str) and name.startswith('mcp__') and callable(provider) and provider(name) == CHROME_BRIDGE_SERVICE)
 
 
 def interrupted_tool_action_context(store, character, tool_rows, limit=8, *, autonomy=False):

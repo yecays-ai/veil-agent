@@ -914,8 +914,76 @@ class NativeMCPPolicyTests(unittest.TestCase):
                 self.assertEqual(installed[key], github[key])
             with self.assertRaises(MCPConfigError):
                 manager.save({'enabled': False, 'services': [
-                    {**self.managed('playwright'), 'id': 'unregistered'},
+                    {**self.managed('chrome_bridge'), 'id': 'unregistered'},
                 ]})
+
+    def test_chrome_bridge_requires_installed_binary_and_explicit_role_pairing(self):
+        from veil.integrations.mcp_local import chrome_bridge_environment, default_services
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ', {
+            'LOCALAPPDATA': tmp, 'CHROME_BRIDGE_TOKEN': 'unrelated-environment',
+            'CHROME_BRIDGE_EXTENSION_ID': 'a' * 32,
+        }):
+            root = Path(tmp)
+            fake_node = root / 'node.exe'
+            fake_node.touch()
+            cfg = SimpleNamespace(root=tmp, web={'enabled': True}, windows_interaction={'enabled': True})
+            with patch('veil.integrations.mcp_local.shutil.which',
+                       side_effect=lambda name: str(fake_node) if name == 'node.exe' else None), \
+                 patch('veil.integrations.mcp_local._github_command', return_value=(None, [])), \
+                 patch('veil.integrations.mcp_local.sys.platform', 'win32'):
+                with patch('veil.integrations.mcp_local.sys.platform', 'linux'):
+                    self.assertEqual(default_services(cfg), [])
+                self.assertEqual(default_services(SimpleNamespace(root=tmp, web=cfg.web)), [])
+                bridge, = default_services(cfg)
+                entry = root / 'VEIL' / 'chrome-bridge' / 'dist' / 'index.js'
+                self.assertEqual(bridge['command'], str(fake_node.resolve()))
+                self.assertEqual(bridge['args'], [str(entry.resolve()), '--port', '18787'])
+                manager = MCPServices(root / 'mcp.json', initial_services=[bridge], cfg=cfg)
+                self.addCleanup(manager.close)
+                with patch.object(mcp_services, '_Worker') as worker:
+                    manager.heal_due(start=True)
+                    row, = manager.view()['services']
+                    self.assertEqual(row['status'], 'error')
+                    self.assertIn('dist\\index.js', row['error'])
+                    with self.assertRaisesRegex(MCPConfigError, 'Node.js'):
+                        manager._start_worker({**bridge, 'command': 'node.exe'})
+                    worker.assert_not_called()
+                entry.parent.mkdir(parents=True)
+                entry.touch()
+                self.assertEqual(chrome_bridge_environment(cfg), {})
+                dot = root / '.env'
+                dot.write_text('CHROME_BRIDGE_EXTENSION_ID=invalid\nCHROME_BRIDGE_TOKEN=fixture-only\n', encoding='utf-8')
+                self.assertEqual(chrome_bridge_environment(cfg), {})
+                dot.write_text(f'CHROME_BRIDGE_EXTENSION_ID={"b" * 32}\nCHROME_BRIDGE_TOKEN=fixture-only\n',
+                               encoding='utf-8')
+                self.assertEqual(chrome_bridge_environment(cfg), {
+                    'CHROME_BRIDGE_EXTENSION_ID': 'b' * 32, 'CHROME_BRIDGE_TOKEN': 'fixture-only',
+                })
+
+    def test_chrome_bridge_does_not_start_without_pairing_or_on_an_occupied_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = MCPServices(Path(tmp) / 'mcp.json')
+            self.addCleanup(manager.close)
+            bridge = self.managed('chrome_bridge')
+            with patch.object(mcp_services, '_Worker') as worker, patch.object(mcp_services.socket, 'socket') as socket:
+                with self.assertRaises(MCPConfigError):
+                    manager._start_worker(bridge)
+                socket.assert_not_called()
+                worker.assert_not_called()
+                manager.managed_env['chrome_bridge'] = {
+                    'CHROME_BRIDGE_TOKEN': 'fake-unique', 'CHROME_BRIDGE_EXTENSION_ID': 'b' * 32,
+                }
+                probe = socket.return_value.__enter__.return_value
+                probe.bind.side_effect = OSError('occupied fixture')
+                with self.assertRaisesRegex(MCPConfigError, '18787'):
+                    manager._start_worker(bridge)
+                worker.assert_not_called()
+                probe.bind.side_effect = None
+                manager._start_worker(bridge)
+                self.assertEqual(worker.call_args.kwargs['environment'], manager.managed_env['chrome_bridge'])
+                manager._start_worker({'id': 'chrome_bridge', 'permission': 'ask'})
+                self.assertIsNone(worker.call_args.kwargs['environment'])
 
     def test_legacy_github_off_survives_and_managed_services_do_not_use_local_quota(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -923,8 +991,9 @@ class NativeMCPPolicyTests(unittest.TestCase):
             local = [{'id': f'local_{i}', 'command': sys.executable, 'args': [str(FIXTURE)],
                       'permission': 'ask', 'enabled': False} for i in range(20)]
             path.write_text(json.dumps({'enabled': True, 'services': [
-                *local, {'id': 'github', 'builtin': True, 'enabled': False}]}), encoding='utf-8')
-            manager = MCPServices(path, initial_services=[self.managed(), self.managed('playwright')],
+                *local, {'id': 'github', 'builtin': True, 'enabled': False},
+                {'id': 'playwright', 'managed': 'playwright', 'enabled': False}]}), encoding='utf-8')
+            manager = MCPServices(path, initial_services=[self.managed(), self.managed('chrome_bridge')],
                                   host_execution_allowed=lambda: True)
             self.addCleanup(manager.close)
             self.assertIsNone(manager.config_error)
@@ -932,12 +1001,13 @@ class NativeMCPPolicyTests(unittest.TestCase):
             self.assertEqual(len(rows), 22)
             self.assertEqual([row['id'] for row in rows if not row.get('managed')], [row['id'] for row in local])
             self.assertFalse(next(row for row in rows if row['id'] == 'github')['enabled'])
-            self.assertTrue(next(row for row in rows if row['id'] == 'playwright')['enabled'])
+            self.assertFalse(next(row for row in rows if row['id'] == 'chrome_bridge')['enabled'])
+            self.assertNotIn('playwright', {row['id'] for row in rows})
 
     def test_managed_web_off_blocks_start_without_overwriting_saved_switch(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'mcp-services.json'
-            initial = [self.managed(), self.managed('playwright')]
+            initial = [self.managed(), self.managed('chrome_bridge')]
             manager = MCPServices(path, initial_services=initial, cfg=SimpleNamespace(web={'enabled': True}),
                                   host_execution_allowed=lambda: True)
             manager.close()
@@ -952,21 +1022,23 @@ class NativeMCPPolicyTests(unittest.TestCase):
 
     def test_browser_diagnostics_keep_program_reason_not_external_error(self):
         with tempfile.TemporaryDirectory() as tmp:
-            manager = MCPServices(Path(tmp) / 'mcp.json', initial_services=[self.managed('playwright')],
+            manager = MCPServices(Path(tmp) / 'mcp.json', initial_services=[self.managed('chrome_bridge')],
                                   cfg=SimpleNamespace(web={'enabled': True}), host_execution_allowed=lambda: True)
             self.addCleanup(manager.close)
-            name = 'mcp__playwright__browser_snapshot'
+            name = 'mcp__chrome_bridge__browser_snapshot'
             with patch.object(manager, '_worker_status', return_value='error'):
-                manager._link('playwright').report('private fixture connect message')
+                manager._link('chrome_bridge').report('private fixture connect message')
                 result, state, _ = manager.invoke(name, {}, None)
                 self.assertIn('未连接', result.detail)
                 self.assertNotIn('private fixture', result.detail)
             worker = SimpleNamespace(call=Mock(), retired=False)
-            manager._link('playwright').worker = worker
-            self.addCleanup(setattr, manager._link('playwright'), 'worker', None)
+            manager._link('chrome_bridge').worker = worker
+            self.addCleanup(setattr, manager._link('chrome_bridge'), 'worker', None)
             cases = [
                 (mcp_services.MCPCallUncertain('MCP 工具调用超时，执行结果未知。'), '超时', '结果未知'),
                 (mcp_services.MCPCallUncertain('MCP 调用已停止，执行结果未知。'), '已停止', '结果未知'),
+                (RuntimeError('MCP 工具返回错误：Error: Chrome extension is not connected. private fixture'),
+                 'Start-Process chrome', '出错'),
                 (RuntimeError('private fixture browser error'), 'RuntimeError', '出错'),
             ]
             with patch.object(manager, '_worker_status', return_value='connected'), \
@@ -978,7 +1050,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
                         self.assertEqual(state, expected)
                         self.assertIn(wanted, result.detail)
                         self.assertNotIn('private fixture', result.detail)
-                        self.assertNotIn('private fixture', manager._link('playwright').error)
+                        self.assertNotIn('private fixture', manager._link('chrome_bridge').error)
 
     def test_github_write_prompt_shows_repository_and_content(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -993,38 +1065,61 @@ class NativeMCPPolicyTests(unittest.TestCase):
 
     def test_browser_decisions_follow_action_consequence(self):
         from veil.integrations import mcp_policy
-        decide = mcp_policy.action_decision
-        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'span', 'href': '/notes/1'}]}), 'allow')
-        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'button', 'ariaExpanded': True}]}), 'allow')
-        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'summary', 'summary': True}]}), 'allow')
-        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'button'}]}), 'ask')
-        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'button', 'role': 'menuitem'}]}), 'ask')
-        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'label', 'for': 'agree'}]}), 'ask')
-        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'input', 'type': 'checkbox'}]}), 'ask')
-        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'a', 'href': '#'}]}), 'ask')
-        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'a', 'href': '/send', 'onclick': True}]}), 'ask')
-        self.assertEqual(decide('browser_click', {}, {'fields': [{'tag': 'button', 'ariaExpanded': False}]}), 'ask')
-        self.assertEqual(decide('browser_type', {}, {'fields': [{'search': True}]}), 'ask')
-        self.assertEqual(decide('browser_type', {}, {'fields': [{'inForm': True, 'formSubmit': True}]}), 'ask')
-        self.assertEqual(decide('browser_type', {}, {'fields': [{'inForm': True, 'formSubmit': True, 'liveEdit': True}]}), 'ask')
-        self.assertEqual(decide('browser_type', {}, {'fields': [{'inForm': True, 'formSubmit': False}]}), 'ask')
-        self.assertEqual(decide('browser_type', {}, {'fields': [{'tag': 'textarea'}]}), 'ask')
-        self.assertEqual(decide('browser_press_key', {'key': 'Enter'}, {'fields': [{'search': True}]}), 'allow')
-        self.assertEqual(decide('browser_press_key', {'key': 'Enter'}, {'fields': [{'tag': 'button'}]}), 'ask')
-        self.assertEqual(decide('browser_press_key', {'key': 'Control+Enter'}, {'fields': [{'tag': 'body'}]}), 'ask')
-        self.assertEqual(decide('browser_press_key', {'key': 'PageDown'}, {'fields': [{'tag': 'body'}]}), 'allow')
-        self.assertEqual(decide('browser_press_key', {'key': 'a'}, {'fields': [{'tag': 'input'}]}), 'ask')
-        self.assertEqual(decide('browser_click', {}, {'error': True}), 'ask')
+        cases = [
+            ('browser_tabs', {}, 'allow'),
+            ('browser_attach', {'tabId': 3}, 'allow'),
+            ('browser_new_tab', {'url': 'https://example.test'}, 'allow'),
+            ('browser_new_tab', {'url': 'file:///example'}, 'ask'),
+            ('browser_navigate', {'action': 'back'}, 'allow'),
+            ('browser_navigate', {'url': 'https://example.test'}, 'allow'),
+            ('browser_scroll', {'deltaY': 200}, 'allow'),
+            ('browser_screenshot', {}, 'allow'),
+            ('browser_press_key', {'key': 'PageDown'}, 'allow'),
+            ('browser_press_key', {'key': 'Enter', 'modifiers': ['Control']}, 'ask'),
+            ('browser_click', {'x': 10, 'y': 15}, 'ask'),
+            ('browser_type', {'ref': 'k3f9a1-e1', 'text': 'message', 'submit': True}, 'ask'),
+            ('browser_type', {'ref': 'k3f9a1-e1', 'text': 'message'}, 'ask'),
+            ('browser_upload', {'ref': 'k3f9a1-e1', 'files': ['/example.txt']}, 'ask'),
+            ('browser_wait_for', {'text': 'Ready'}, 'allow'),
+            ('browser_wait_for', {'expression': 'customExpression()'}, 'ask'),
+            ('browser_evaluate', {'expression': 'document.querySelector("video")?.paused'}, 'allow'),
+            ('browser_evaluate', {'expression': 'customExpression()'}, 'ask'),
+            ('browser_cdp', {'method': 'Network.getAllCookies'}, 'ask'),
+            ('browser_close_tab', {'tabId': 3}, 'ask'),
+            ('future_browser_tool', {}, 'ask'),
+        ]
+        for tool, args, expected in cases:
+            with self.subTest(tool=tool, args=args):
+                self.assertEqual(mcp_policy.tool_policy('chrome_bridge', tool, args)[0], expected)
+                self.assertEqual(mcp_policy.needs_checkpoint('chrome_bridge', tool, args), expected == 'ask')
+
+        for info, expected in (({'tag': 'a', 'href': '/notes/1'}, 'allow'),
+                               ({'tag': 'summary', 'summary': True}, 'allow'),
+                               ({'tag': 'button', 'submit': True, 'expanded': True}, 'ask'),
+                               ({'tag': 'button'}, 'ask'), ({}, 'ask')):
+            with self.subTest(element=info):
+                calls = []
+                def call(name, args):
+                    calls.append((name, args))
+                    return json.dumps(info) + '\n[Browser notifications]\nexample'
+                decision, _ = mcp_policy.tool_policy(
+                    'chrome_bridge', 'browser_click', {'ref': 'k3f9a1-e12'}, worker=SimpleNamespace(call=call))
+                self.assertEqual(decision, expected)
+                (name, args), = calls
+                self.assertEqual(name, 'browser_evaluate')
+                self.assertEqual(set(args), {'expression'})
+                self.assertIn('window.__cbref', args['expression'])
+                self.assertIn('"k3f9a1-e12"', args['expression'])
 
     def test_browser_prompt_shows_site_and_content_without_silent_truncation(self):
         with tempfile.TemporaryDirectory() as tmp:
             manager = MCPServices(Path(tmp) / 'mcp.json')
             manager.cfg = SimpleNamespace(id='peter', name='Peter', user_name='Lan')
-            prompt = manager._approval_prompt('playwright', 'browser_type', {'target': 'e1', 'text': 'x' * 400},
-                                              {'url': 'https://example.test/page', 'title': 'Fixture',
-                                               'fields': [{'search': True}]}, None)
+            prompt = manager._approval_prompt('chrome_bridge', 'browser_type', {'ref': 'k3f9a1-e1', 'text': 'x' * 400},
+                                              {'url': 'https://example.test/page', 'title': 'Fixture'}, None)
             self.assertIn('example.test/page', prompt)
             self.assertIn('Fixture', prompt)
+            self.assertIn('k3f9a1-e1', prompt)
             self.assertIn('共 400 字符', prompt)
 
     def test_resource_bodies_and_images_survive_mcp_result_conversion(self):

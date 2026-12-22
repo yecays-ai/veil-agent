@@ -94,7 +94,7 @@ output_cny_per_million = "8"
         self.addCleanup(self.server.shutdown)
 
     def call(self, path, body=None, token=TOKEN, host=None, origin=None):
-        if path == '/api/send' and body is not None:
+        if path == '/api/send' and isinstance(body, dict):
             self.request_number += 1
             body.setdefault('request_id', f'test-request-{self.request_number}')
             if origin is None:
@@ -1752,7 +1752,8 @@ output_cny_per_million = "8"
                 self.assertEqual(self.call(path, token='wrong')[0], 403)
         for path in sorted(post_paths):
             with self.subTest(method='POST', path=path):
-                self.assertEqual(self.call(path, {}, token='wrong')[0], 403)
+                # Authorization is checked before the body; do not race an early close with a second write.
+                self.assertEqual(self.call(path, b'', token='wrong')[0], 403)
         self.assertEqual(self.call('/game/missing/file', token='wrong')[0], 404)
         self.assertEqual(self.call('/game/missing/score', {}, token='wrong')[0], 403)
         self.assertEqual(self.call('/api/events', host='evil.example')[0], 403)
