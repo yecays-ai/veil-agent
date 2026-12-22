@@ -146,6 +146,14 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, asset, key=None)[2], jpeg.getvalue())
             self.assertEqual(self.request(port, '/mobile/assets/pep.png')[2], default)
 
+    def test_phone_accepts_video_sized_media_body(self):
+        body = {'mime': 'video/mp4', 'name': 'clip.mp4', 'data': 'A' * (9 * 1024 * 1024)}
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
+            status, _, _ = self.request(port, '/api/media', body)
+            self.assertEqual(status, 200)
+            self.assertEqual(calls[-1][1], '/api/media')
+            self.assertGreater(len(calls[-1][2]['data']), 8 * 1024 * 1024)
+
     def test_web_push_uses_paired_gateway_and_existing_notification_events(self):
         import base64
         from types import SimpleNamespace

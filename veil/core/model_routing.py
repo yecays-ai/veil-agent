@@ -461,7 +461,10 @@ class ModelRouter:
             if outbound is None:
                 return 'pdf_unsupported' if 'pdf' in needed else 'video_unsupported', None
         if outbound != history:
-            tokens += budget.input_tokens(cfg, outbound, tools) - budget.input_tokens(cfg, history, tools)
+            # Inline media loses its stored token/size metadata when projected for a provider.
+            # Keep the larger estimate so a conversion can never make the request look cheaper.
+            projected_tokens = budget.input_tokens(cfg, outbound, tools)
+            tokens = projected_tokens if tokens is None else max(tokens, projected_tokens)
             if tokens > cfg.provider['max_input_tokens']:
                 return 'context_too_long', None
         if budget_preflight or select_only:

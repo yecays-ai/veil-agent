@@ -14,7 +14,7 @@ import json
 
 ALWAYS_ON = frozenset({
     # Everyday conversation and tangible gestures: keep these reachable before expanding.
-    'send_message', 'recall_message', 'message_interact', 'stay_silent', 'reply_later', 'stickers', 'screen_pop', 'generate_image',
+    'send_message', 'recall_message', 'message_interact', 'stay_silent', 'reply_later', 'stickers', 'screen_pop',
     'mcp__printer__preview_note', 'mcp__printer__preview_image', 'mcp__printer__submit_print',
     'open_lab_game', 'preview_lab_page', 'lab_file_digest',
     # memory he uses in most conversations
@@ -41,7 +41,7 @@ GROUP_TOOL_NAMES = {
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
     'lab': frozenset({'move_lab_file', 'subagent', 'mcp_local'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
-    'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing'}),
+    'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing', 'generate_image'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
         'get_thread', 'list_threads', 'create_thread', 'create_reply', 'delete_reply', 'list_notifications',
         'list_activity', 'get_self', 'get_tool_schema')),
@@ -75,7 +75,7 @@ GROUP_SUMMARIES = {
     'nowhere': 'Nowhere travel',
     'other': 'newer abilities that are not sorted into a group yet',
     'lab': 'Lab files and delegated work',
-    'self': 'wake rhythm, virtual cards and ability history',
+    'self': 'wake rhythm, virtual cards, image generation and ability history',
     'social': 'the Galatea garden forum and drift bottle, Nowhere travel',
 }
 # A role may still choose the combined social group instead of its parts.

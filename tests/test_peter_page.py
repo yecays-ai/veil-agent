@@ -1,8 +1,11 @@
 
 from veil.persona import persona_versions
 import json
+import base64
+import os
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -104,3 +107,27 @@ class PeterPageTests(unittest.TestCase):
             persona_versions.save_peter_page(self.hub.chat, {'action': 'save_learned', 'section': 'facts', 'text': 'x' * 5000})
         with self.assertRaises(UserError):
             persona_versions.save_peter_page(self.hub.chat, {'action': 'save_persona', 'text': '   '})
+
+    def test_phone_can_save_a_large_identity_reference(self):
+        from PIL import Image
+
+        request = phone_test.MobileLanTest().request
+        with phone_test.serve(create_local_server(self.hub, phone_test.LOCAL_KEY, 0)) as desktop:
+            data = self.root / 'data'
+            (data / 'web_service.json').write_text(
+                json.dumps({'port': desktop, 'token': phone_test.LOCAL_KEY}), encoding='utf8')
+            server = create_server('127.0.0.1', 0, '127.0.0.0/24', data, phone_test.KEY, 'test')
+            with phone_test.serve(server) as phone:
+                buffer = BytesIO()
+                Image.frombytes('RGB', (400, 400), os.urandom(400 * 400 * 3)).save(buffer, format='PNG')
+                raw = buffer.getvalue()
+                self.assertGreater(len(raw), 250_000)
+                status, _, body = request(phone, '/api/peter-page', {
+                    'action': 'save_identity_reference',
+                    'description': 'short dark hair, warm eyes',
+                    'image_data_uri': 'data:image/png;base64,' + base64.b64encode(raw).decode('ascii'),
+                })
+                self.assertEqual(status, 200)
+                saved = json.loads(body)['identity_reference']
+                self.assertTrue(saved['has_image'])
+                self.assertEqual(saved['description'], 'short dark hair, warm eyes')

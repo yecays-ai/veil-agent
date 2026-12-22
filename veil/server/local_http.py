@@ -24,7 +24,7 @@ from veil.chat.attachment_utils import (
 )
 from veil.core.agent_types import identity_text, UserError
 from veil.server.http_routes import (
-    ApiRoutes, MAX_BODY, MEMORY_CHANGE_PATHS, MEMORY_EDIT_BODY_LIMIT, SECURITY_HEADERS, http_response,
+    ApiRoutes, MAX_BODY, MEMORY_CHANGE_PATHS, MEMORY_EDIT_BODY_LIMIT, PETER_PAGE_BODY_LIMIT, SECURITY_HEADERS, http_response,
 )
 
 REQUEST_TIMEOUT = 15
@@ -337,7 +337,7 @@ def _raw_routes_post():
         '/api/voice-style': (lambda h, u, b: h._post_voice_style(b), 'json'),
         '/api/instructions': (lambda h, u, b: h._post_instructions(b), 'json'),
         '/api/windows-apps': (lambda h, u, b: h._post_windows_apps(b), 'json'),
-        '/api/peter-page': (lambda h, u, b: h._post_peter_page(b), 'json'),
+        '/api/peter-page': (lambda h, u, b: h._post_peter_page(b), 'json_peter'),
         '/api/exit': (lambda h, u, b: h._post_exit(b), 'json'),
     }
     for path in MEMORY_CHANGE_PATHS:
@@ -350,6 +350,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
     POST_ROUTES = _raw_routes_post()
     BODY_RULES = {
         'json': (MAX_BODY, 'bad request'),
+        'json_peter': (PETER_PAGE_BODY_LIMIT, 'bad request'),
         'raw_memory': (64 * 1024, '无效请求。'),
         'raw_screen_pop': (2048, 'invalid screen-pop request'),
         'raw_life': (20_000, 'invalid life record'),

@@ -277,6 +277,29 @@ class S3ModelBaseTests(unittest.TestCase):
         yt_proj = project_media(yt_msgs, protocol='gemini_native', video=True)
         self.assertEqual(yt_proj[0]['content'][1], {'type': 'video', 'file_uri': 'https://youtu.be/dQw4w9WgXcQ'})
 
+    def test_media_projection_does_not_lower_the_request_token_estimate(self):
+        cfg = load_character(self.root, 'test')
+        cfg.models.use('peter', 'builtin:gemini_ch')
+        cfg = load_character(self.root, 'test')
+        budget = Budget(self.store)
+        chat = Chat(cfg, self.store, budget, Mock())
+        media_dir = self.store.root / 'test' / 'media'
+        media_dir.mkdir(parents=True, exist_ok=True)
+        media_id = 'a' * 32
+        (media_dir / (media_id + '.mp4')).write_bytes(
+            b'\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom')
+        messages = [{'role': 'user', 'content': [
+            {'type': 'text', 'text': 'watch this'},
+            {'type': 'media_reference', 'id': media_id, 'mime': 'video/mp4', 'name': 'clip.mp4', 'tokens': 40960},
+        ]}]
+        candidate = next(c for c in chat.model_router._candidates_for_role(chat.cfg, 'peter')
+                         if c['id'] == 'builtin:gemini_ch')
+        reason, prepared = chat.model_router._prepare_candidate(
+            chat.cfg, budget, chat.model, candidate, 'peter', messages, None, media_dir=media_dir)
+        self.assertEqual(reason, '')
+        self.assertGreaterEqual(prepared[3], 40960)
+        self.assertEqual(prepared[2][0]['content'][1]['type'], 'video')
+
 
 if __name__ == '__main__':
     unittest.main()

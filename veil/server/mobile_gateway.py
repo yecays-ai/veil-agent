@@ -13,7 +13,8 @@ from urllib.parse import urlencode
 import anyio
 
 from veil.core.model_settings import ROLES, basic_request_update
-from veil.server.http_routes import MEMORY_EDIT_BODY_LIMIT, http_response
+from veil.chat.attachment_utils import MAX_VIDEO_UPLOAD_BYTES
+from veil.server.http_routes import MEMORY_EDIT_BODY_LIMIT, PETER_PAGE_BODY_LIMIT, http_response
 from veil.server.local_http import HTTPTransport, Listener, query_dict
 from starlette.requests import Request
 from starlette.responses import Response
@@ -54,13 +55,14 @@ POST = PAGE_WRITES | {
 PROFILE_ACTIONS = {
     'load', 'save_persona', 'save_background', 'save_user_persona', 'save_learned', 'save_ongoing',
     'save_relationship', 'lock_relationship', 'restore_relationship',
-    'reverify_relationship', 'restore',
+    'reverify_relationship', 'restore', 'save_identity_reference',
 }
 MCP_STATUS_FIELDS = {'id', 'builtin', 'adapter', 'managed', 'enabled', 'permission', 'direct_grant',
                      'status', 'tools', 'error_at'}
 FILES = re.compile(r'^/(?:media|sticker)/[A-Za-z0-9_.-]{1,180}$')
 
-BODY_LIMITS = dict.fromkeys(PAGE_WRITES, 256 * 1024) | {'/api/life': 20_000, '/api/request-reply': 32,
+BODY_LIMITS = dict.fromkeys(PAGE_WRITES, 256 * 1024) | {'/api/peter-page': PETER_PAGE_BODY_LIMIT,
+               '/api/life': 20_000, '/api/request-reply': 32,
                '/api/chat/translate': 40 * 1024, '/api/message/action': 128 * 1024,
                '/api/models/use': 2048, '/api/chat/together': 1024,
                '/api/memory/edit': MEMORY_EDIT_BODY_LIMIT}
@@ -221,7 +223,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
 
     async def _post_body(self, path, query):
         bulk = path in {'/api/voice', '/api/stickers/upload'}
-        limit = BODY_LIMITS.get(path, (21 if bulk else 8) * 1024 * 1024)
+        limit = BODY_LIMITS.get(path, MAX_VIDEO_UPLOAD_BYTES * 2 if path == '/api/media' else (21 if bulk else 8) * 1024 * 1024)
         body = await self._read_body_async(limit, allow_empty=True)
         if path not in BODY_LIMITS:
             return body

@@ -9,7 +9,7 @@ from decimal import Decimal
 from starlette.responses import Response
 
 from veil.brain.memory_native import MERGED_MEMORY_LIMIT_BYTES, TITLE_LIMIT, WHY_LIMIT
-from veil.chat.attachment_utils import MEDIA_ID_PATTERN
+from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, MEDIA_ID_PATTERN
 from veil.core.agent_types import identity_text, user_name, UserError, format_cny
 from veil.server import settings_notices
 from veil.core.model_settings import SettingsError
@@ -18,6 +18,8 @@ from veil.system import diagnostics
 logger = logging.getLogger(__name__)
 
 MAX_BODY = 200_000
+# The profile page carries the optional identity reference image as one base64 data URI.
+PETER_PAGE_BODY_LIMIT = MAX_ATTACHMENT_BYTES * 2
 # JSON can escape each control byte as six ASCII bytes. Content limits still apply after parsing.
 MEMORY_EDIT_BODY_LIMIT = 6 * MERGED_MEMORY_LIMIT_BYTES + 12 * (TITLE_LIMIT + WHY_LIMIT) + 1024
 MEMORY_CHANGE_PATHS = ('/api/memory/edit', '/api/memory/delete', '/api/memory/versions',
