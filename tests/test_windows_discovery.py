@@ -79,6 +79,9 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
         self.discovery = WindowsAppDiscovery(backend=self.backend)
 
     def test_start_menu_walk_reports_at_most_one_real_failure_and_keeps_apps(self):
+        shortcut = r'C:\StartMenu\Visual Studio Code.lnk'
+        folder, name = shortcut.rsplit('\\', 1)
+        self.backend.shortcuts[os.path.join(folder, name)] = self.backend.shortcuts[shortcut]
         def walk(_root, *, onerror):
             onerror(FileNotFoundError('disappeared folder'))
             onerror(PermissionError('first private folder'))

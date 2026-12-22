@@ -258,8 +258,8 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             rows = self.store.read(self.failures_path)
             if len(rows) > FAILURES_KEPT:
                 self.store.remove_records(self.failures_path, range(len(rows) - FAILURES_KEPT))
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning('Experience failure ledger could not be updated (%s)', type(exc).__name__)
 
     def failures(self):
         try:

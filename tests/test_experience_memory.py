@@ -185,6 +185,18 @@ class TriggerTests(Fixture):
         self.assertIn('后台循环未完成', last['detail'])
         self.assertEqual(self.requests, [])
 
+    def test_unwritable_failure_ledger_leaves_a_redacted_runtime_warning(self):
+        self.due_conversation()
+        self.feature.model = Mock(side_effect=OSError('private recovery detail'))
+        log_path = self.store.root / self.feature.failures_path
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.mkdir()
+        with self.assertLogs('veil.brain.experience_memory', level='WARNING') as captured:
+            self.feature.tick()
+        self.assertIn('Experience failure ledger could not be updated', '\n'.join(captured.output))
+        self.assertNotIn('private recovery detail', '\n'.join(captured.output))
+        self.assertEqual(self.requests, [])
+
     def test_deleting_digest_anchor_does_not_skip_the_next_user_message(self):
         for anchors in (None, ['12-old', '12-anchor']):
             with self.subTest(anchors=anchors):

@@ -124,7 +124,8 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
     def recent_runs(self, limit=20):
         try:
             rows = self.store.read_tail(self.runs_path(), max(1, min(100, int(limit or 20))))
-        except Exception:
+        except (OSError, UserError) as exc:
+            logging.getLogger(__name__).warning('Dream run history unreadable (%s)', type(exc).__name__)
             return []
         return list(reversed([r for r in rows if isinstance(r, dict)]))
 
