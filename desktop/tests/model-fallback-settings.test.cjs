@@ -12,7 +12,7 @@ function setup(mobile=false) {
     get firstChild() { return this.children[0]; },
     append(...items) { this.children.push(...items); },
     replaceChildren(...items) { this.children = items; },
-    addEventListener() {},
+    addEventListener() {}, setAttribute() {},
   });
   const $ = id => { if (!ids.has(id)) ids.set(id, node()); return ids.get(id); };
   const desktopPanel = node();
@@ -48,10 +48,10 @@ test('model settings save just the ordered backup list and reflect server state'
   assert.deepEqual(Array.from(rows(), row => row.children[0].textContent), ['1. b','2. a']);
 });
 
-test('phone advanced form saves and resets only basic parameters', async () => {
+test('phone advanced form saves and resets parameters without hiding full model management', async () => {
   const { $, window, desktopPanel } = setup(true);
   const sent = [];
-  const view = { use: {}, endpoints: [], models: [], output_limits: { chat: 1024, tools: 128 },
+  const view = { use: {}, endpoints: [], models: [],
     request_options: { autonomy: { temperature: 0.8, top_p: 0.7, max_tokens: 42, reasoning_effort: 'high' } } };
   const api = async (path, body) => {
     assert.equal(path, '/api/models');
@@ -60,32 +60,39 @@ test('phone advanced form saves and resets only basic parameters', async () => {
   };
   $('model-advanced-purpose').value = 'autonomy';
   window.createVeilModelSettings({ $, api, add() {}, syncVeilSelect() {}, isStopping: () => false })(view);
-  assert.equal(desktopPanel.hidden, true);
+  assert.notEqual(desktopPanel.hidden, true);
   $('model-advanced-temperature').value = '0';
   $('model-advanced-top-p').value = '0.7';
   $('model-advanced-max-tokens').value = '42';
   await $('model-advanced-save').onclick();
   await $('model-advanced-reset').onclick();
   assert.deepEqual(sent, [
-    { request_parameters: { role: 'autonomy', values: { temperature: 0, top_p: 0.7, max_tokens: 42, reasoning_effort: 'high' } } },
-    { request_parameters: { role: 'autonomy', values: {} } },
+    { request_options: { autonomy: { temperature: 0, top_p: 0.7, max_tokens: 42, reasoning_effort: 'high' } } },
+    { request_options: {} },
   ]);
 });
 
-test('editing the response ceiling does not replay the catalog or unrelated settings', async () => {
-  const { $, window } = setup();
-  const view = { use: { peter: 'm125678' }, output_limits: { chat: 1024, tools: 128 },
-    endpoints: [{ id: 'e125678', name: 'relay', base_url: 'https://relay.invalid/v1' }],
-    models: [{ id: 'm125678', endpoint: 'e125678', model: 'fixture', key_set: true }] };
+test('provider cards group models by endpoint and preset chips apply or delete presets', async () => {
+  const { $, window } = setup(true);
+  const view = { use: { peter: 'm125678' },
+    endpoints: [{ id: 'e125678', name: 'relay', base_url: 'https://relay.invalid/v1', key_set: true }],
+    models: [{ id: 'm125678', endpoint: 'e125678', model: 'fixture', key_set: true }],
+    presets: { '发散': { temperature: 1.1 } } };
   const sent = [];
   const api = async (path, body) => {
     sent.push([path, JSON.parse(JSON.stringify(body))]);
     return { ok: true, json: async () => ({ models: view }) };
   };
+  $('model-advanced-purpose').value = 'peter';
   window.createVeilModelSettings({ $, api, add() {}, syncVeilSelect() {}, isStopping: () => false })(view);
-  $('model-chat-output-limit').value = '4321';
-  $('model-output-limits-form').onsubmit({ preventDefault() {} });
-  assert.deepEqual(sent, [['/api/models', { output_limits: { chat: 4321 } }]]);
+  assert.equal($('endpoint-list').children.length, 1);
+  assert.equal($('model-preset-chips').children.length, 1);
+  await $('model-preset-chips').children[0].children[0].onclick();
+  await $('model-preset-chips').children[0].children[1].onclick();
+  assert.deepEqual(sent, [
+    ['/api/models', { request_options: { peter: { temperature: 1.1 } } }],
+    ['/api/models', { presets: {} }],
+  ]);
 });
 
 test('switching chat model or following chat refreshes the selected model and its profile', async () => {
@@ -118,20 +125,20 @@ test('switching chat model or following chat refreshes the selected model and it
 test('a conflict replaces the stale catalog before the next edit or switch', async () => {
   const { $, window } = setup(true);
   const sent = [];
-  const old = { use: {peter:'a',autonomy:'b'}, endpoints: [], output_limits: {chat:1024, tools:128},
+  const old = { use: {peter:'a',autonomy:'b'}, endpoints: [],
     models: ['a','b','c'].map(id => ({id,model:id,builtin:true,key_set:true})) };
-  const fresh = {...old, use: {...old.use,peter:'b'}, output_limit_overrides:{chat:2048}};
+  const fresh = {...old, use: {...old.use,peter:'b'}};
   const api = async (path, body) => {
     sent.push([path,body.model]);
     if (sent.length < 3) return {ok:false,json:async()=>({message:'conflict',
-      models:sent.length===1?fresh:{...fresh,output_limit_overrides:{chat:4096}}})};
+      models:sent.length===1?fresh:{...fresh,use:{...fresh.use,peter:'c'}}})};
     return {ok:true,json:async()=>({models:old})};
   };
   window.createVeilModelSettings({$,api,add(){},syncVeilSelect(){},isStopping:()=>false})(old);
   await $('model-switch').onchange({target:{value:'c'}});
   assert.equal($('model-switch').value,'b');
   await $('model-advanced-reset').onclick();
-  assert.equal($('model-chat-output-limit').value,4096);
+  assert.equal($('model-switch').value,'c');
   await $('model-switch').onchange({target:{value:'a'}});
   assert.deepEqual(sent,[['/api/models/use','c'],['/api/models',undefined],['/api/models/use','a']]);
 });

@@ -263,7 +263,9 @@ function add(kind,text,event={},pending=null,liveMessage=false){
     if(media?.filename)d.dataset.mediaFilename=media.filename;
     if(media&&media.kind==='voice'){
       d.dataset.mediaId=media.id;
-      d.appendChild(createVoiceBubble(kind,text,media));
+      const player=d.querySelector('.msg-voice');
+      if(player&&kind==='user')updateVoiceMessage(player,media);
+      else d.appendChild(createVoiceBubble(kind,text,media));
     }else if(media&&media.id&&media.mime?.startsWith('audio/')){
       d.appendChild(createVoiceBubble(kind,text,media));
     }else if(media?.kind==='video'){
@@ -381,7 +383,9 @@ const approvalList=window.veilApprovalsNotify.createLoader({api,notify,onChange:
 function resetChatTimeline(keepUnsent=false){
   clearTimeout(revealTimer);revealTimer=null;revealQueue=[];
   closeMessageActions();multiSelect=false;selectedMessageIds.clear();updateSelectionBar();clearBubbleTranslations();
-  const unsent=keepUnsent?[...col.querySelectorAll('.msg')].filter(node=>unsentVoiceBlobs.has(node.dataset.mediaId)||node.querySelector('.voice-retry')):[];
+  const drafts=[...col.querySelectorAll('.msg[data-media-id]:not([data-message-id])')].filter(node=>node.querySelector('.msg-voice'));
+  if(!keepUnsent)for(const draft of drafts)draft.releaseVoicePreview?.();
+  const unsent=keepUnsent?drafts:[];
   for(const [id,node] of pendingTextBubbles){
     if(node.releasePhotoPreview||!keepUnsent)takePendingText(id);
     else unsent.push(node);
@@ -474,7 +478,7 @@ if(document.addEventListener)document.addEventListener('paste',e=>{
   const file=[...(e.clipboardData?.items||[])].map(item=>item.kind==='file'?item.getAsFile():null).find(Boolean);
   if(file){e.preventDefault();chooseImages([file])}
 });
-voiceHold.addEventListener('click',()=>{if(voiceRecorder)stopVoice(false);else if(!voicePermissionPending)startVoice()});
+voiceHold.addEventListener('click',startVoice);
 $('voice-record-cancel').addEventListener('click',()=>stopVoice(true));
 window.addEventListener('keydown',e=>{if(e.key==='Escape'&&(voiceRecorder||voicePermissionPending)){e.preventDefault();stopVoice(true)}});
 window.addEventListener('pagehide',()=>{if(voiceRecorder||voicePermissionPending){stopVoice(true);stopVoiceTracks()}});
@@ -482,7 +486,7 @@ async function send(text,sticker=false){
   const fromBox=!text;
   text=(text||box.value).trim();
   const attached=sticker?[]:selectedImages.slice();
-  if((!text&&!attached.length)||stopReplyInFlight||stopping||stopped||(sending&&!sticker)||choosingImage||voiceSending)return;
+  if((!text&&!attached.length)||stopReplyInFlight||stopping||stopped||(sending&&!sticker)||choosingImage||voiceRecorder||voicePermissionPending||voiceSending)return;
   if(attached.length&&text.startsWith('/')){add('error','图片和命令不能一起发');return}
   const draftText=text,quote=fromBox?pendingQuote:null;
   if(quote)text=`> ${quote.who}：\n`+quote.text.split('\n').map(line=>'> '+line).join('\n')+'\n\n'+text;
@@ -545,7 +549,7 @@ $('new-chat').onclick=()=>{
   if(confirm('开始新对话？旧聊天仍在本机'))send('/new');
 };
 $('capability-record').onclick=()=>{$('capability-details').open=!$('capability-details').open};
-sendBtn.onclick=()=>sendBtn.dataset.mode==='stop'?stopTurn():send();
+sendBtn.onclick=()=>voiceRecorder?stopVoice(false):sendBtn.dataset.mode==='stop'?stopTurn():send();
 box.addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(sendBtn.dataset.mode!=='stop')send()}
 });

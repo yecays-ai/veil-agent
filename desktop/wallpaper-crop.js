@@ -93,32 +93,29 @@ window.chooseWallpaperCrop = async function (source, { width, height, label = '�
 
 function bindAppearance({$,notify}){
   const APPEARANCE_KEY='veil-desktop-appearance-v1';
-  const appearanceDefaults={windowOpacity:88,pageOpacity:{chat:88,activity:88,context:88,memory:88,mcp:88,more:88},bubbleOpacity:90,backgroundOpacity:100,petSize:320};
+  const appearanceDefaults={windowOpacity:88,bubbleOpacity:90,backgroundOpacity:100};
   function clampSetting(value,min,max,fallback){const n=Number(value);return Number.isFinite(n)?Math.max(min,Math.min(max,Math.round(n))):fallback}
   function loadAppearance(){
     try{
       const saved=JSON.parse(localStorage.getItem(APPEARANCE_KEY)||'{}');
-      const pageOpacity={};
-      for(const page of ['chat','activity','context','memory','mcp','more'])pageOpacity[page]=clampSetting(saved.pageOpacity?.[page],20,100,clampSetting(saved.windowOpacity,20,100,88));
-      return {windowOpacity:clampSetting(saved.windowOpacity,20,100,88),pageOpacity,
-        bubbleOpacity:clampSetting(saved.bubbleOpacity,55,100,90),backgroundOpacity:clampSetting(saved.backgroundOpacity,0,100,100),petSize:clampSetting(saved.petSize,160,720,320)};
+      return {windowOpacity:clampSetting(saved.windowOpacity,20,100,88),
+        bubbleOpacity:clampSetting(saved.bubbleOpacity,55,100,90),backgroundOpacity:clampSetting(saved.backgroundOpacity,0,100,100)};
     }catch{return {...appearanceDefaults}}
   }
   let appearance=loadAppearance();
   function storeAppearance(){try{localStorage.setItem(APPEARANCE_KEY,JSON.stringify(appearance))}catch{}}
   function applyAppearance(){
-    document.documentElement.style.setProperty('--window-alpha',String(appearance.windowOpacity/100));
+    const alpha=String(appearance.windowOpacity/100);
+    document.documentElement.style.setProperty('--window-alpha',alpha);
     document.documentElement.style.setProperty('--bubble-alpha',String(appearance.bubbleOpacity/100));
     document.documentElement.style.setProperty('--background-opacity',String(appearance.backgroundOpacity/100));
-    if(window.veilMobile)document.documentElement.style.setProperty('--phone-chat-shade',String(appearance.pageOpacity.chat/100));
+    if(window.veilMobile)document.documentElement.style.setProperty('--phone-chat-shade',alpha);
     for(const page of ['chat','activity','context','memory','mcp','more']){
-      document.querySelector(`[data-page-view="${page}"]`)?.style.setProperty('--view-alpha',String(appearance.pageOpacity[page]/100));
-      $(`${page}-opacity`).value=String(appearance.pageOpacity[page]);$(`${page}-opacity-value`).value=appearance.pageOpacity[page]+'%';
+      document.querySelector(`[data-page-view="${page}"]`)?.style.setProperty('--view-alpha',alpha);
     }
     $('window-opacity').value=String(appearance.windowOpacity);$('window-opacity-value').value=appearance.windowOpacity+'%';
     $('bubble-opacity').value=String(appearance.bubbleOpacity);$('bubble-opacity-value').value=appearance.bubbleOpacity+'%';
     $('background-opacity').value=String(appearance.backgroundOpacity);$('background-opacity-value').value=appearance.backgroundOpacity+'%';
-    $('pet-size').value=String(appearance.petSize);$('pet-size-value').value=appearance.petSize+' px';
   }
   applyAppearance();
   window.addEventListener('storage',event=>{
@@ -126,19 +123,9 @@ function bindAppearance({$,notify}){
     if(event.key===`${APPEARANCE_KEY}-css`){try{$('custom-css').value=event.newValue||'';applyCustomCSS(event.newValue||'')}catch{}}
   });
   $('open-budget-settings').onclick=()=>window.veilWorkspace.go('workspace-budget');
-  function setAllWindowOpacity(value){
-    appearance.windowOpacity=clampSetting(value,20,100,88);
-    for(const page of ['chat','activity','context','memory','mcp','more'])appearance.pageOpacity[page]=appearance.windowOpacity;
-    applyAppearance();
-    storeAppearance()
-  }
-  $('window-opacity').oninput=()=>setAllWindowOpacity($('window-opacity').value);
-  for(const page of ['chat','activity','context','memory','mcp','more'])$(`${page}-opacity`).oninput=()=>{appearance.pageOpacity[page]=clampSetting($(`${page}-opacity`).value,20,100,88);applyAppearance();storeAppearance()};
+  $('window-opacity').oninput=()=>{appearance.windowOpacity=clampSetting($('window-opacity').value,20,100,88);applyAppearance();storeAppearance()};
   $('bubble-opacity').oninput=()=>{appearance.bubbleOpacity=clampSetting($('bubble-opacity').value,55,100,90);applyAppearance();storeAppearance()};
   $('background-opacity').oninput=()=>{appearance.backgroundOpacity=clampSetting($('background-opacity').value,0,100,100);applyAppearance();storeAppearance()};
-  $('pet-size').oninput=()=>{appearance.petSize=clampSetting($('pet-size').value,160,720,320);$('pet-size-value').value=appearance.petSize+' px';storeAppearance()};
-  $('pet-size').onchange=()=>window.veilDesktop.setPetSize(appearance.petSize);
-  window.veilDesktop.petSize().then(size=>{if(Number.isFinite(size)){appearance.petSize=clampSetting(size,160,720,320);applyAppearance();storeAppearance()}}).catch(()=>{});
   function setBackground(dataUrl,name){
     document.documentElement.style.setProperty('--user-background',dataUrl?`url("${dataUrl}")`:'none');
     $('background-name').textContent=name||'还没选图片';$('clear-background').disabled=!dataUrl;
@@ -201,10 +188,9 @@ function bindAppearance({$,notify}){
     }catch(error){notify(error.message,'error')}
   });
   $('reset-appearance').onclick=async()=>{
-    appearance={...appearanceDefaults,pageOpacity:{...appearanceDefaults.pageOpacity}};
+    appearance={...appearanceDefaults};
     applyAppearance();
     storeAppearance();
-    window.veilDesktop.setPetSize(appearance.petSize);
     $('custom-css').value='';
     $('custom-style').textContent='';
     localStorage.removeItem(`${APPEARANCE_KEY}-css`);

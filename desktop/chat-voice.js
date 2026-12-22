@@ -19,25 +19,41 @@ function bindVoiceClock(clock, audio, duration) {
 }
 
 function formatVoiceTime(seconds){if(!Number.isFinite(seconds)||seconds<=0)return'--:--';const n=Math.max(1,Math.floor(seconds));return Math.floor(n/60)+':'+String(n%60).padStart(2,'0')}
-function updateVoiceMessage(node,media){
-  const wrap=node.querySelector('.msg-voice');if(!wrap)return;
-  const clock=wrap.querySelector('.voice-clock');
-  if(clock) syncVoiceClock(clock,wrap.querySelector('audio'),media.duration);
-  const transcript=(media.transcript||'').trim();
-  let textBox=wrap.querySelector('.voice-transcript');
-  if(!textBox){textBox=document.createElement('div');textBox.className='voice-transcript';textBox.hidden=true;wrap.appendChild(textBox)}
-  textBox.textContent=transcript;
-  let status=wrap.querySelector('.voice-status');
-  if(!status){status=document.createElement('span');status.className='voice-status';wrap.appendChild(status)}
-  const error=media.recording_missing?'录音已不存在，请重新录制':media.delivery_error||media.transcription_error;
-  status.textContent=error||((media.transcription_pending||!transcript)?'正在转写…':'');
-  status.classList.toggle('voice-error',!!error);
-  let retry=wrap.querySelector('.voice-retry');
-  if(error&&!media.recording_missing){
-    if(!retry){retry=document.createElement('button');retry.type='button';retry.className='voice-retry';wrap.appendChild(retry)}
-    retry.disabled=false;retry.textContent=media.delivery_error?'重试发送':'重试识别';
-    retry.onclick=()=>retryVoice(media,retry,wrap);
-  }else if(retry)retry.remove();
+function findVoiceBubble(id){
+  return [...col.querySelectorAll('.msg[data-media-id]')].find(node=>node.dataset.mediaId===id);
+}
+function discardVoiceDraft(node){
+  node.releaseVoicePreview?.();
+  scrollIfFollowing(()=>{node.remove();syncMessageReceipt()});
+}
+function updateVoiceMessage(wrap,media){
+  if(!wrap)return;
+  syncVoiceClock(wrap.querySelector('.voice-clock'),wrap.querySelector('audio'),media.duration);
+  const text=wrap.querySelector('.voice-transcript'),status=wrap.querySelector('.voice-status'),actions=wrap.querySelector('.voice-actions');
+  text.textContent=(media.transcript||'').trim();
+  const error=media.recording_missing?'录音已不存在':media.delivery_error||media.transcription_error;
+  status.textContent=media.transcription_pending?'正在转写…':error||'';
+  status.classList.toggle('voice-error',!!error&&!media.transcription_pending);
+  actions.replaceChildren();
+  if(!error||media.transcription_pending)return;
+  if(!media.recording_missing){
+    const retry=veilElement('button','voice-retry',media.transcription_error?'重试识别':'重试发送');
+    retry.type='button';retry.onclick=()=>retryVoice(media,wrap);
+    actions.append(retry);
+  }
+  const remove=veilElement('button','voice-delete','删除');
+  remove.type='button';remove.setAttribute('aria-label','删除这条语音');
+  remove.onclick=async()=>{
+    const node=wrap.closest('.msg');
+    if(node.dataset.messageId){showMessageDeleteConfirm(node);return}
+    if(!media.id.startsWith('local-')&&!media.recording_missing){
+      remove.disabled=true;
+      const error=await runMessageAction('delete',null,{media_id:media.id});
+      if(error){status.textContent=error;remove.disabled=false;return}
+    }
+    discardVoiceDraft(node);
+  };
+  actions.append(remove);
 }
 function createVoiceBubble(kind,text,media){
   const wrap=document.createElement('div');wrap.className='msg-voice';
@@ -46,7 +62,7 @@ function createVoiceBubble(kind,text,media){
   const wave=document.createElement('span');wave.className='voice-wave';wave.setAttribute('aria-hidden','true');
   for(let i=0;i<9;i++){const bar=document.createElement('i');wave.appendChild(bar)}
   const clock=document.createElement('span');clock.className='voice-clock';
-  const status=document.createElement('span');status.className='voice-status';
+  const status=veilElement('span','voice-status');status.setAttribute('role','status');
   const audio=document.createElement('audio');audio.preload='metadata';audio.hidden=true;
   audio.setAttribute('aria-label',kind==='assistant'?(characterName()+' 的语音消息'):'语音消息');
   if(media.localUrl)audio.src=media.localUrl;else if(canLoadChatMedia)window.veilDesktop.mediaUrl(media.filename).then(url=>{audio.src=url}).catch(()=>{});
@@ -72,13 +88,16 @@ function createVoiceBubble(kind,text,media){
     }
   };
   row.append(play,wave,clock);wrap.append(row,audio,status);
-  if(kind==='assistant'){
-    const line=document.createElement('div');line.className='voice-transcript';line.hidden=true;line.textContent=(text||'').trim();wrap.append(line);
-  }else updateVoiceMessage({querySelector:()=>wrap},media);
+  const transcript=veilElement('div','voice-transcript',(text||'').trim());
+  transcript.hidden=true;wrap.append(transcript);
+  if(kind==='user'){
+    wrap.append(veilElement('div','voice-actions'));
+    updateVoiceMessage(wrap,media);
+  }
   return wrap;
 }
 
-async function sendVoice(media){
+async function sendVoice(media,retry=false){
   const text='[voice message]',requestId='voice-send-'+media.id;
   try{
     const response=await api('/api/send',{text,request_id:requestId,media:{id:media.id}});
@@ -89,7 +108,7 @@ async function sendVoice(media){
       throw Object.assign(new Error(result.error||'send'),{media:result.media||{}});
     }
   }catch(error){
-    if(!findMessageBubble(requestId)){
+    if(retry||!findMessageBubble(requestId)){
       Object.assign(media,error.media);
       throw error;
     }
@@ -102,52 +121,72 @@ function voiceMime(){
   return '';
 }
 function stopVoiceTracks(){if(voiceStream){voiceStream.getTracks().forEach(track=>track.stop());voiceStream=null}}
-function resetVoiceButton(){
+function hideVoiceRecorder(){
   clearInterval(voiceTimer);
-  voiceTimer=null;
-  voiceHold.dataset.recording='false';
-  voiceHold.setAttribute('aria-pressed','false');
-  voiceHold.setAttribute('aria-label','录制语音消息');
-  voiceHold.title='录制语音消息';
-  voiceHold.innerHTML=window.veilIcon('mic',18);
+  composer.classList.remove('recording');
   $('voice-record-status').hidden=true;
-  $('voice-record-cancel').hidden=true
 }
 async function startVoice(){
   if(voiceRecorder||voicePermissionPending||voiceSending||sending||stopping||stopped)return;
   if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){add('error','这个环境不能录音');return}
+  const fromMic=document.activeElement===voiceHold;
   voiceCancelled=false;voicePermissionPending=true;voiceChunks=[];syncComposing();setBusy(busy);
+  setComposerPanel(null);box.blur();
   try{
-    const stream=await navigator.mediaDevices.getUserMedia({audio:true});voicePermissionPending=false;
-    if(voiceCancelled){stream.getTracks().forEach(track=>track.stop());voiceCancelled=false;resetVoiceButton();syncComposing();setBusy(busy);return}
+    const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1}});voicePermissionPending=false;
+    if(voiceCancelled){stream.getTracks().forEach(track=>track.stop());voiceCancelled=false;syncComposing();setBusy(busy);return}
     voiceStream=stream;
-    const mime=voiceMime();voiceRecorder=new MediaRecorder(voiceStream,mime?{mimeType:mime}:undefined);voiceStarted=Date.now();
+    const mime=voiceMime();voiceRecorder=new MediaRecorder(stream,mime?{mimeType:mime}:undefined);voiceStarted=Date.now();
     voiceRecorder.ondataavailable=e=>{if(e.data?.size)voiceChunks.push(e.data)};
     voiceRecorder.onstop=finishVoice;
-    voiceRecorder.start(500);
-    syncComposing();
-    voiceHold.dataset.recording='true';
-    voiceHold.setAttribute('aria-pressed','true');
-    voiceHold.setAttribute('aria-label','点一下结束并发送');
-    voiceHold.title='点一下结束并发送';
+    voiceRecorder.start();
+    const clock=$('voice-record-clock');
+    clock.textContent='0:00';$('voice-record-label').textContent='录音中';
+    composer.classList.add('recording');
     $('voice-record-status').hidden=false;
-    $('voice-record-cancel').hidden=false;
-    $('voice-record-label').textContent='录音中 0:00 · 再点一次发送';
-    setBusy(busy);
+    syncComposing();setBusy(busy);
+    if(fromMic)sendBtn.focus({preventScroll:true});
     voiceTimer=setInterval(()=>{
       const seconds=Math.floor((Date.now()-voiceStarted)/1000);
-      $('voice-record-label').textContent='录音中 '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' · 再点一次发送';
-      if(seconds>=120)stopVoice(false)
+      if(seconds>=120){clock.textContent='2:00';clearInterval(voiceTimer);voiceRecorder.stop();return}
+      clock.textContent=seconds?formatVoiceTime(seconds):'0:00';
     },250);
-  }catch(e){voicePermissionPending=false;stopVoiceTracks();voiceRecorder=null;syncComposing();resetVoiceButton();setBusy(busy);if(!voiceCancelled)add('error','无法使用麦克风，请在设置里允许');voiceCancelled=false}
+  }catch(e){voicePermissionPending=false;stopVoiceTracks();voiceRecorder=null;syncComposing();hideVoiceRecorder();setBusy(busy);if(!voiceCancelled)add('error','无法使用麦克风，请在设置里允许');voiceCancelled=false}
 }
 function stopVoice(cancel){
-  if(!voiceRecorder){if(voicePermissionPending)voiceCancelled=true;return}voiceCancelled=voiceCancelled||cancel;resetVoiceButton();
-  if(voiceRecorder.state!=='inactive')voiceRecorder.stop();
+  if(!voiceRecorder){if(voicePermissionPending)voiceCancelled=true;return}
+  if($('voice-record-status').hidden)return;
+  voiceCancelled=cancel;
+  const returnFocus=[sendBtn,$('voice-record-cancel')].includes(document.activeElement);
+  hideVoiceRecorder();
+  if(!voiceRecorder.onstop)finishVoice();
+  else if(voiceRecorder.state!=='inactive')voiceRecorder.stop();
+  if(returnFocus)voiceHold.focus({preventScroll:true});
 }
-async function uploadVoice(blob,mime,duration){
+// Chat Completions accepts PCM WAV; if the browser cannot decode its own recording, keep the original for STT.
+async function voiceWav(blob){
+  try{
+    const rate=16000;
+    const decoded=await new OfflineAudioContext(1,1,rate).decodeAudioData(await blob.arrayBuffer());
+    const channels=Array.from({length:decoded.numberOfChannels},(_,i)=>decoded.getChannelData(i));
+    const header=new DataView(new ArrayBuffer(44)),frames=decoded.length;
+    for(const [offset,text] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']])
+      for(let i=0;i<text.length;i++)header.setUint8(offset+i,text.charCodeAt(i));
+    for(const [offset,value] of [[4,36+2*frames],[16,16],[24,rate],[28,2*rate],[40,2*frames]])header.setUint32(offset,value,true);
+    for(const [offset,value] of [[20,1],[22,1],[32,2],[34,16]])header.setUint16(offset,value,true);
+    const pcm=new DataView(new ArrayBuffer(2*frames));
+    for(let frame=0;frame<frames;frame++){
+      let sample=0;
+      for(const channel of channels)sample+=channel[frame];
+      sample=Math.max(-1,Math.min(1,sample/channels.length));
+      pcm.setInt16(frame*2,Math.round(sample*(sample<0?32768:32767)),true);
+    }
+    return new Blob([header,pcm],{type:'audio/wav'});
+  }catch(_){return blob}
+}
+async function uploadVoice(blob,duration){
   const dataUrl=await fileAsDataUrl(blob),comma=dataUrl.indexOf(',');
-  const payload={mime,name:'voice-'+Date.now(),data:dataUrl.slice(comma+1),send_first:true};
+  const payload={mime:blob.type,name:'voice-'+Date.now(),data:dataUrl.slice(comma+1),send_first:true};
   if(Number.isFinite(duration)&&duration>0)payload.duration=duration;
   const r=await api('/api/voice',payload,15000);
   let result={};try{result=await r.json()}catch(e){}
@@ -155,49 +194,64 @@ async function uploadVoice(blob,mime,duration){
   return result.media;
 }
 async function finishVoice(){
-  const duration=voiceStarted?Math.max(1,Math.round((Date.now()-voiceStarted)/1000)):0;
-  const recorder=voiceRecorder;voiceRecorder=null;stopVoiceTracks();resetVoiceButton();
-  if(voiceCancelled){voiceCancelled=false;syncComposing();setBusy(busy);add('notice','录音已取消');return}
-  const mime=(recorder.mimeType||voiceChunks[0]?.type||'audio/webm').split(';')[0];
-  const blob=new Blob(voiceChunks,{type:mime});voiceChunks=[];
-  if(!blob.size){syncComposing();setBusy(busy);add('error','没录到声音，重试');return}
-  if(blob.size>10*1024*1024){syncComposing();setBusy(busy);add('error','录音超过 10 MB，未保存');return}
-  voiceSending=true;syncComposing();setBusy(busy);voiceHold.title='正在发送…';
-  let savedMedia=null;
+  stopVoiceTracks();
+  clearInterval(voiceTimer);voiceRecorder.onstop=null;
+  if(!$('voice-record-status').hidden){$('voice-record-label').textContent='录音已结束';return}
+  const duration=Math.min(120,Math.max(1,Math.round((Date.now()-voiceStarted)/1000)));
+  const mime=(voiceRecorder.mimeType||voiceChunks[0]?.type||'audio/webm').split(';')[0];
+  voiceRecorder=null;
+  const chunks=voiceChunks;voiceChunks=[];
+  if(voiceCancelled){voiceCancelled=false;syncComposing();setBusy(busy);return}
+  const recorded=new Blob(chunks,{type:mime});
+  if(!recorded.size){syncComposing();setBusy(busy);add('error','没录到声音，重试');return}
+  if(recorded.size>10*1024*1024){syncComposing();setBusy(busy);add('error','录音超过 10 MB，未保存');return}
+  voiceSending=true;syncComposing();setBusy(busy);
+  const blob=await voiceWav(recorded);
+  let media;
   try{
-    savedMedia=await uploadVoice(blob,mime,duration);
-    savedMedia.transcription_pending=true;
+    media=await uploadVoice(blob,duration);
+    await sendVoice(media);
+  }catch{
+    if(media&&findVoiceBubble(media.id))return;
+    const localUrl=media?null:URL.createObjectURL(blob);
+    media||={id:'local-'+newMessageId(),mime:blob.type,kind:'voice',localUrl,duration};
+    media.delivery_error||=localUrl?'录音没存上':'语音未确认送达';
     flushRevealQueue();
-    add('user','[voice message]',{time:new Date().toISOString(),media:savedMedia});
-    try{
-      await sendVoice(savedMedia)
-    }catch(error){
-      if(error.media)Object.assign(savedMedia,error.media);
-      if(!savedMedia.delivery_error)savedMedia.delivery_error='语音已存，未发送；刷新会丢失，请点重试';
-      updateVoiceMessage([...col.querySelectorAll('.msg')].find(node=>node.dataset.mediaId===savedMedia.id),savedMedia)
+    const node=scrollIfFollowing(()=>add('user','[voice message]',{time:new Date().toISOString(),media},true));
+    if(localUrl){
+      node.voiceRecording={blob,duration};
+      node.releaseVoicePreview=()=>URL.revokeObjectURL(localUrl);
     }
-  }catch(e){
-    const id='local-'+newMessageId(),localUrl=URL.createObjectURL(blob);
-    savedMedia={id,filename:'voice.webm',mime,kind:'voice',localUrl,transcription_pending:false,delivery_error:'语音没存上，刷新/关窗会丢失，请点重试'};
-    unsentVoiceBlobs.set(id,{blob,mime,duration});add('user','[voice message]',{time:new Date().toISOString(),media:savedMedia});
-  }
-  finally{voiceSending=false;resetVoiceButton();syncComposing();setBusy(busy)}
+  }finally{voiceSending=false;syncComposing();setBusy(busy)}
 }
-async function retryVoice(media,button,wrap){
-  button.disabled=true;button.textContent=media.delivery_error?'正在发送…':'正在识别…';
+async function transcribeVoiceText(mediaId){
+  const r=await api('/api/voice/retry',{media_id:mediaId},60000),result=await r.json();
+  if(!r.ok&&r.status!==404)throw new Error('转写失败');
+  return {...result.media,id:mediaId,transcript:result.transcript,transcription_pending:false,
+    transcription_error:result.transcription_error,recording_missing:r.status===404};
+}
+async function retryVoice(media,wrap,recognizeOnly=false){
+  const node=wrap.closest('.msg');
+  const actions=wrap.querySelector('.voice-actions'),status=wrap.querySelector('.voice-status');
+  actions.querySelectorAll('button').forEach(button=>{button.disabled=true});
+  const recognizing=recognizeOnly||!!media.transcription_error;
+  status.textContent=recognizing?'正在转写…':'正在发送…';
   try{
-    const local=unsentVoiceBlobs.get(media.id);
-    if(local){
-      const localId=media.id,uploaded=await uploadVoice(local.blob,local.mime,local.duration);Object.assign(media,uploaded);delete media.localUrl;media.transcription_pending=true;unsentVoiceBlobs.delete(localId);
-      const message=wrap.closest('.msg');if(message)message.dataset.mediaId=media.id;
-      await sendVoice(media);updateVoiceMessage(message,media);return;
+    if(recognizing){
+      Object.assign(media,await transcribeVoiceText(media.id));
+      if(recognizeOnly||!media.transcript||node.dataset.messageId){updateVoiceMessage(wrap,media);return}
     }
-    if(media.delivery_error&&media.transcript){await sendVoice(media);updateVoiceMessage(wrap.closest('.msg'),media);return}
-    const r=await api('/api/voice/retry',{media_id:media.id},60000),result=await r.json(),missing=r.status===404;
-    if(!r.ok&&!missing)throw new Error('retry');
-    Object.assign(media,result.media||{},{transcription_pending:false,recording_missing:missing});
-    if(result.transcript){media.transcript=result.transcript;await sendVoice(media)}
-    else media.transcription_error=result.transcription_error||'没识别出文字，可重试';
-    updateVoiceMessage(wrap.closest('.msg'),media);
-  }catch(e){if(e.media)Object.assign(media,e.media);else{media.transcription_error=media.transcript?'结果未确认，录音还在':'重试失败，录音还在';media.transcription_pending=false}updateVoiceMessage(wrap.closest('.msg'),media);button.disabled=false}
+    if(node.voiceRecording){
+      const {blob,duration}=node.voiceRecording;
+      Object.assign(media,await uploadVoice(blob,duration));
+      node.dataset.mediaId=media.id;
+      delete node.voiceRecording;
+    }
+    await sendVoice(media,true);
+  }catch(error){
+    Object.assign(media,error.media);
+    if(node.dataset.messageId)media.transcription_error||='转写失败';
+    else media.delivery_error||='语音未确认送达';
+    updateVoiceMessage(wrap,media);
+  }
 }

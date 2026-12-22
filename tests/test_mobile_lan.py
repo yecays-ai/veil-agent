@@ -258,7 +258,10 @@ class MobileLanTest(TestCase):
             status, _, body = self.request(port, '/api/models', advanced)
             self.assertEqual(status, 200)
             self.assertEqual(calls[-1], ('POST', '/api/models', advanced))
-            self.assertEqual(json.loads(body)['models'], {'request_options': {'peter': {'temperature': 0.7}}})
+            self.assertEqual(json.loads(body)['models'], {
+                'request_options': {'peter': {'temperature': 0.7, 'extra_body': {'seed': 7}, 'extra_headers': {'X-Private': 'local'}}},
+                'presets': {'desktop': {'extra_body': {'seed': 9}}},
+            })
             _, _, events = self.request(port, '/api/events')
             self.assertEqual(json.loads(events)['models'], json.loads(body)['models'])
             with patch.object(FakeDesktop, 'model_status', 409):
@@ -268,21 +271,13 @@ class MobileLanTest(TestCase):
                         status, _, conflict = self.request(port, path, payload)
                         self.assertEqual(status, 409)
                         self.assertEqual(json.loads(conflict)['models'], json.loads(body)['models'])
-            before = len(calls)
-            for denied in (
-                {**advanced, 'endpoints': []},
-                {'request_parameters': {'role': 'peter', 'values': {'extra_headers': {}}}},
-                {'request_parameters': {'role': 'peter', 'values': {'extra_body': {}}}},
-            ):
-                self.assertEqual(self.request(port, '/api/models', denied)[0], 400)
-            self.assertEqual(len(calls), before)
             backups = {'fallback': {'id': 'builtin:backup', 'enabled': True}}
             self.assertEqual(self.request(port, '/api/models', backups)[0], 200)
             self.assertEqual(calls[-1], ('POST', '/api/models', backups))
-            before = len(calls)
             self.assertEqual(self.request(port, '/api/models', backups, key=None)[0], 403)
-            self.assertEqual(self.request(port, '/api/models', {**backups, 'endpoints': []})[0], 400)
-            self.assertEqual(len(calls), before)
+            # Phone can also manage endpoints, models, and fetch model lists from relay endpoints
+            self.assertEqual(self.request(port, '/api/models', {'endpoints': []})[0], 200)
+            self.assertEqual(self.request(port, '/api/models/fetch', {'endpoint_id': 'e1'})[0], 200)
             path = '/api/peter-page'
             self.assertEqual(self.request(port, path, key=None)[0], 403)
             self.assertEqual(json.loads(self.request(port, path)[2])['persona']['text'],
@@ -291,8 +286,7 @@ class MobileLanTest(TestCase):
             self.assertEqual(json.loads(self.request(port, path)[2])['persona']['text'], 'Phone edit')
             count = len(calls)
             self.assertEqual(self.request(port, path, {'action': 'migrate_learned', 'apply': True})[0], 400)
-            self.assertEqual(self.request(port, '/api/models', {'endpoints': []})[0], 400)
-            for path in ('/api/exit', '/api/models/fetch', '/api/windows-apps', '/api/diagnostics/handoff', '/api/diagnostics/verify-tool'):
+            for path in ('/api/exit', '/api/windows-apps', '/api/diagnostics/handoff', '/api/diagnostics/verify-tool'):
                 self.assertEqual(self.request(port, path, {})[0], 404)
             self.assertEqual(len(calls), count)
 

@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 
 import anyio
 
-from veil.core.model_settings import BASIC_REQUEST_FIELDS, ROLES, basic_request_update
+from veil.core.model_settings import ROLES, basic_request_update
 from veil.server.http_routes import MEMORY_EDIT_BODY_LIMIT, http_response
 from veil.server.local_http import HTTPTransport, Listener, query_dict
 from starlette.requests import Request
@@ -41,7 +41,7 @@ PAGE_WRITES = {
     '/api/memory/event/split', '/api/memory/event/move',
     '/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle',
     '/api/brain/consolidation/settings', '/api/brain/consolidation/run',
-    '/api/budget/category', '/api/models', '/api/experience-memory', '/api/work-checkpoint',
+    '/api/budget/category', '/api/models', '/api/models/fetch', '/api/experience-memory', '/api/work-checkpoint',
     '/api/activity', '/api/glance', '/api/quiet-hours', '/api/mcp',
     '/api/diagnostics/memory-review',
 }
@@ -233,20 +233,16 @@ class MobileGateway(MobileAssets, HTTPTransport):
             if not isinstance(action, str) or action not in PROFILE_ACTIONS:
                 raise ValueError('This profile action is desktop-only')
         elif path == '/api/models':
-            limits = payload.get('limits')
-            fallback = payload.get('fallback')
-            budget_only = (set(payload) == {'limits'} and isinstance(limits, dict)
-                           and limits and not set(limits) - {'daily_cny', 'monthly_cny'})
-            backups_only = (set(payload) == {'fallback'} and isinstance(fallback, dict)
-                            and set(fallback) == {'id', 'enabled'}
-                            and isinstance(fallback['id'], str) and type(fallback['enabled']) is bool)
             if 'request_parameters' in payload:
                 basic_request_update(payload)
-            elif not (budget_only or backups_only):
-                raise ValueError('请在电脑上管理模型接口；手机可切换已有模型、选备用和调整参数或预算')
+        elif path == '/api/models/fetch':
+            if not isinstance(payload, dict):
+                raise ValueError('invalid fetch request')
         elif path == '/api/models/use':
-            if (set(payload) != {'role', 'model'} or payload.get('role') not in ROLES
-                    or not isinstance(payload.get('model'), str) or not payload['model'].strip()):
+            role, mid = payload.get('role'), payload.get('model')
+            allow_empty = role in ('delegate', 'image_gen') and mid == ''
+            if (set(payload) != {'role', 'model'} or role not in ROLES
+                    or not isinstance(mid, str) or (not allow_empty and not mid.strip())):
                 raise ValueError('invalid model selection')
         elif path == '/api/request-reply' and payload:
             raise ValueError('invalid reply request')
@@ -328,16 +324,6 @@ class MobileGateway(MobileAssets, HTTPTransport):
                                   'error': 'Check the computer for MCP error details' if row.get('error') else None}
                                  for row in view['services']],
                 }).encode()
-            if path in {'/api/events', '/api/models', '/api/models/use'} and upstream.status in {200, 409}:
-                view = json.loads(result)
-                models = view.get('models')
-                if isinstance(models, dict):
-                    for role, options in models.get('request_options', {}).items():
-                        models['request_options'][role] = {
-                            key: value for key, value in options.items() if key in BASIC_REQUEST_FIELDS
-                        }
-                    models.pop('presets', None)
-                    result = json.dumps(view, ensure_ascii=False).encode()
             return http_response(upstream.status, result, upstream.getheader('Content-Type', 'application/json'))
         except TimeoutError:
             return http_response(504, {'error': '操作结果未确认，请刷新查看，不要重复提交'
