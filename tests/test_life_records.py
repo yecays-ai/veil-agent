@@ -11,6 +11,21 @@ from veil.life.life_records import LifeRecords, effective, fold_completed
 
 
 class LifeRecordsTest(unittest.TestCase):
+    def test_notice_failure_is_reported_without_undoing_edit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = SimpleNamespace(root=Path(folder), mutex=threading.RLock())
+            records = LifeRecords(store, 'fixture')
+            first = records.write({'kind': 'note', 'title': 'Original'}, 'user')
+            with (
+                patch.object(records, 'on_lan_record_changed', side_effect=OSError('private detail')),
+                self.assertLogs('veil.life.life_records', level='WARNING') as log,
+            ):
+                changed = records.write({'id': first['id'], 'title': 'Changed'}, 'character')
+            self.assertEqual(changed['title'], 'Changed')
+            self.assertEqual(records.read()[0]['title'], 'Changed')
+            self.assertIn('Life record saved but its notice failed (OSError)', log.output[0])
+            self.assertNotIn('private detail', log.output[0])
+
     def test_same_create_operation_returns_existing_record_without_another_write(self):
         with tempfile.TemporaryDirectory() as folder:
             store=SimpleNamespace(root=Path(folder),mutex=threading.RLock())

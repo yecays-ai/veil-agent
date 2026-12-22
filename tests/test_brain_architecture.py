@@ -84,10 +84,8 @@ class BrainArchitectureGateTests(unittest.TestCase):
         }
         self.assertEqual(list(arch.storage_cycle_violations(sources)), [])
 
-    def test_brain_package_has_zero_sccs_across_entire_repo(self):
-        brain_sccs = [comp for comp in _all_veil_sccs()
-                      if any(m.startswith('veil.brain') for m in comp)]
-        self.assertEqual(brain_sccs, [])
+    def test_veil_package_has_zero_import_cycles(self):
+        self.assertEqual(_all_veil_sccs(), [])
 
     def test_gate_rejects_storage_importing_recall_or_server_or_learned(self):
         # Top-level import, in-function import, relative import, and alias must all fail.

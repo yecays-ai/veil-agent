@@ -1,8 +1,11 @@
 """Universal Windows installed application discovery and security classification."""
+import logging
 import ntpath
 import os
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+_LOG = logging.getLogger(__name__)
 
 APP_ID = re.compile(r'^[a-z][a-z0-9_-]{0,31}$')
 ALLOWED_ACTIONS = frozenset({
@@ -196,18 +199,26 @@ class WindowsAppDiscoveryBackend:
     def read_shortcut(self, lnk_path: str) -> Tuple[str, str, str]:
         if os.name != 'nt':
             return '', '', ''
-        pythoncom = None
-        initialized = False
         try:
             import pythoncom
             import win32com.client
+        except ImportError as exc:
+            _LOG.warning('Windows shortcut reader unavailable (%s)', type(exc).__name__)
+            return '', '', ''
+        initialized = False
+        shell = None
+        try:
             pythoncom.CoInitialize()
             initialized = True
-            sc = win32com.client.Dispatch('WScript.Shell').CreateShortcut(lnk_path)
+            shell = win32com.client.Dispatch('WScript.Shell')
+            sc = shell.CreateShortcut(lnk_path)
             return str(sc.TargetPath or '').strip(), str(sc.Arguments or '').strip(), str(sc.WorkingDirectory or '').strip()
-        except Exception:
+        except pythoncom.com_error as exc:
+            if shell is None:
+                _LOG.warning('Windows shortcut reader failed (%s)', type(exc).__name__)
             return '', '', ''
         finally:
+            sc = shell = None
             if initialized:
                 pythoncom.CoUninitialize()
 
@@ -226,10 +237,12 @@ class WindowsAppDiscoveryBackend:
                                 val = str(winreg.QueryValueEx(sub, '')[0] or '').strip().strip('"')
                                 if val.lower().endswith('.exe') and os.path.isfile(val):
                                     results[name] = val
-                        except Exception:
+                        except OSError:
                             continue
-            except Exception:
+            except FileNotFoundError:
                 continue
+            except OSError as exc:
+                _LOG.warning('Windows App Paths registry scan failed (%s)', type(exc).__name__)
         return results
 
     def file_exists(self, path: str) -> bool:
@@ -245,12 +258,15 @@ class WindowsAppDiscovery:
     def _com_shortcuts(self, paths: List[Tuple[str, str]]) -> List[Dict[str, Any]]:
         if os.name != 'nt' or not paths:
             return []
-        pythoncom = None
-        initialized = False
-        found: List[Dict[str, Any]] = []
         try:
             import pythoncom
             import win32com.client
+        except ImportError as exc:
+            _LOG.warning('Windows Start Menu shortcut scan unavailable (%s)', type(exc).__name__)
+            return []
+        initialized = False
+        found: List[Dict[str, Any]] = []
+        try:
             pythoncom.CoInitialize()
             initialized = True
             shell = win32com.client.Dispatch('WScript.Shell')
@@ -262,11 +278,12 @@ class WindowsAppDiscovery:
                         found.append({'name': name, 'target': target,
                                       'args': str(sc.Arguments or '').strip(), 'source': 'start_menu',
                                       'shortcut_path': lnk_path, 'cwd': str(sc.WorkingDirectory or '').strip()})
-                except Exception:
+                except pythoncom.com_error:
                     continue
-        except Exception:
-            return found
+        except pythoncom.com_error as exc:
+            _LOG.warning('Windows Start Menu shortcut scan failed (%s)', type(exc).__name__)
         finally:
+            sc = shell = None
             if initialized:
                 pythoncom.CoUninitialize()
         return found
@@ -274,14 +291,20 @@ class WindowsAppDiscovery:
     def discover_raw_candidates(self) -> List[Dict[str, Any]]:
         candidates: List[Dict[str, Any]] = []
         lnk_paths: List[Tuple[str, str]] = []
+        walk_failure = None
+
+        def note_walk_failure(exc):
+            nonlocal walk_failure
+            if walk_failure is None and not isinstance(exc, FileNotFoundError):
+                walk_failure = type(exc).__name__
+
         for sm_dir in self.backend.get_start_menu_dirs():
-            try:
-                for root, _, files in os.walk(sm_dir):
-                    for file in files:
-                        if file.lower().endswith('.lnk'):
-                            lnk_paths.append((os.path.splitext(file)[0].strip(), os.path.join(root, file)))
-            except Exception:
-                continue
+            for root, _, files in os.walk(sm_dir, onerror=note_walk_failure):
+                for file in files:
+                    if file.lower().endswith('.lnk'):
+                        lnk_paths.append((os.path.splitext(file)[0].strip(), os.path.join(root, file)))
+        if walk_failure:
+            _LOG.warning('Windows Start Menu directory scan failed (%s)', walk_failure)
         if 'read_shortcut' not in vars(self.backend) and type(self.backend).read_shortcut is WindowsAppDiscoveryBackend.read_shortcut:
             candidates.extend(self._com_shortcuts(lnk_paths))
         else:
@@ -296,8 +319,10 @@ class WindowsAppDiscovery:
                 candidates.extend({'name': os.path.splitext(e)[0], 'target': os.path.join(win_apps_dir, e),
                                    'args': '', 'source': 'windows_apps'}
                                   for e in os.listdir(win_apps_dir) if e.lower().endswith('.exe'))
-            except Exception:
+            except FileNotFoundError:
                 pass
+            except OSError as exc:
+                _LOG.warning('WindowsApps alias scan failed (%s)', type(exc).__name__)
         candidates.extend({'name': os.path.splitext(k)[0], 'target': t, 'args': '', 'source': 'registry_app_paths'}
                           for k, t in self.backend.read_registry_app_paths().items())
         candidates.extend({'name': label, 'target': path, 'args': '', 'source': 'system32'}

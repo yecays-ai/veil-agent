@@ -1,5 +1,6 @@
 """Role-local life records shared with Lan through the local desktop service."""
 import json
+import logging
 import os
 import re, unicodedata
 import secrets
@@ -294,7 +295,8 @@ class LifeRecords:
         if (actor=='character' and not auto and prior and prior.get('created_by')=='user' and callable(self.on_lan_record_changed)
                 and any(prior.get(k)!=row.get(k) for k in ('title','content','date','time','state','kind','repeat'))):
             try: self.on_lan_record_changed(prior,row)
-            except Exception: pass   # a missed notice never undoes the edit; the history still shows it
+            except Exception as exc:   # the edit is already saved
+                logging.getLogger(__name__).warning('Life record saved but its notice failed (%s)', type(exc).__name__)
         return row
     def delete(self, key, actor='user'):
         actor=semantic_role(actor)
