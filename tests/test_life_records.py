@@ -18,7 +18,7 @@ class LifeRecordsTest(unittest.TestCase):
                 row = records.write({'kind': 'note', 'title': 'Recurring fixture', 'repeat': 'daily',
                                      'state': 'completed'}, 'user')
                 with records.checks_path.open('a', encoding='utf-8') as handle:
-                    handle.write(json.dumps({'day': '2026-12-22', 'id': row['id']}) + '\n')
+                    handle.write(json.dumps({'day': '2026-12-22', 'id': row['id'], 'state': 'invalid'}) + '\n')
                 previous = records.checks_path.read_bytes()
                 records.write({'id': row['id'], 'state': 'completed'}, 'user')
                 self.assertEqual(previous, records.checks_path.read_bytes())

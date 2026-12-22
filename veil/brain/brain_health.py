@@ -518,7 +518,8 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
 
         sampled_events = None
         with closing(_ro_connect(db)) as conn:
-            conn.execute('BEGIN DEFERRED')  # Every check sees one database state, including concurrent Dream writes.
+            if conn.execute('PRAGMA journal_mode').fetchone()[0] == 'wal':
+                conn.execute('BEGIN DEFERRED')  # Keep one snapshot without blocking commits.
             try:
                 tables, mem_rows, sidecar_rows = _read_health_memory_rows(conn, deadline)
                 _guard(deadline)

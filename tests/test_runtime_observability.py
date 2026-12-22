@@ -263,10 +263,12 @@ class RuntimeMonitorTests(unittest.TestCase):
         settings_notices.publish_maintenance(hub)
         self.assertEqual(request('/api/events?after=0')['events'], [])
         restarted = make_hub()
+        request = self._start_fixture_http(restarted)
         settings_notices.publish_maintenance(restarted)
         self.assertEqual(restarted.events_after(0), [])
         self.assertEqual(restarted.chat.user_notices.with_history([]), [])
         self.assertEqual(request('/api/events?after=0')['maintenance_attention'], 4)
+        self.assertIn('unknown', {row['call_id'] for row in request('/api/diagnostics/overview')['unverified_actions']})
         self.assertTrue(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
         self.assertIsNone(guard()('read_text_file', args, 'read_text_file', False))
 

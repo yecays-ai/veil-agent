@@ -195,6 +195,30 @@ class P4P5BrainRoutesTest(TestCase):
         with closing(sqlite3.connect(self.db_path)) as reader:
             self.assertEqual(2, reader.execute('SELECT count(*) FROM events').fetchone()[0])
 
+    def test_health_in_delete_mode_does_not_block_a_concurrent_commit(self):
+        read = brain_health._read_health_memory_rows
+
+        def after_memories(conn, deadline):
+            result = read(conn, deadline)
+            with closing(sqlite3.connect(self.db_path, timeout=0)) as writer, writer:
+                self.assertEqual('delete', writer.execute('PRAGMA journal_mode').fetchone()[0])
+                writer.execute("UPDATE events SET title='Concurrent edit'")
+            return result
+
+        with patch.object(brain_health, '_read_health_memory_rows', side_effect=after_memories):
+            report = brain_health.run_health_scan(self.data_root, 'peter', self.db_path, persist=False)
+        self.assertFalse(report['incomplete'])
+
+    def test_health_keeps_latest_failure_visible_after_an_unrelated_dismissal(self):
+        status = {
+            'enabled': True, 'available': True, 'pending_chars': 100,
+            'last': {'kind': 'error', 'time': '2026-11-26T10:00:00+00:00'},
+            'recovery': {'historical': 1, 'last_terminal_time': '2026-11-26T11:00:00+00:00'},
+        }
+        report = brain_health.run_health_scan(self.data_root, 'peter', self.db_path,
+                                              experience_status=status, persist=False)
+        self.assertEqual('warn', next(c['severity'] for c in report['checks'] if c['id'] == 'H-9'))
+
     def test_library_counts_confirmed_recall_not_planned_or_rolled_back(self):
         from veil.core.veil_agent import Store
         store = Store(self.data_root)

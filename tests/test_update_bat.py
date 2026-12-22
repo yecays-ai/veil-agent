@@ -28,10 +28,10 @@ class UpdateBatTests(unittest.TestCase):
         self.assertIn('session.lock', self.commands)
         self.assertLess(self.commands.index('goto still_running'), self.commands.index('git merge'))
 
-    def test_rebuilds_desktop_app_from_stamp(self):
-        self.assertIn('npm run package', self.commands)
-        self.assertIn('git rev-list -1 HEAD -- desktop', self.commands)
-        self.assertRegex(self.commands, r'>"%STAMP%" echo %DESKTOP_REV%')
+    def test_uses_the_same_desktop_packager_as_update_main(self):
+        command = 'call npm run package -- --if-stale'
+        self.assertIn(command, self.commands)
+        self.assertIn(command, (ROOT / 'update-main.cmd').read_text(encoding='utf-8'))
 
     def test_runs_from_a_copy_because_pull_may_rewrite_it(self):
         self.assertIn('--running-copy', self.commands)

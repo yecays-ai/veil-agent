@@ -275,11 +275,8 @@ def experience_health(status):
     if status.get('enabled') and status.get('available') and status.get('worker_exited'):
         return 'stalled'
     backlog = sum(int(recovery.get(key) or 0) for key in ('pending', 'needs-review', 'needs-source'))
-    terminal = aware_record_time(recovery.get('last_terminal_time'))
-    failed = aware_record_time(last.get('time'))
-    cleared = terminal and failed and terminal >= failed
     pending = status.get('pending_chars')
-    if last.get('kind') == 'error' and not cleared and (pending is None or pending > 0 or backlog):
+    if last.get('kind') == 'error' and (pending is None or pending > 0 or backlog):
         return 'error'
     if any(recovery.get(key) for key in ('needs-review', 'needs-source')):
         return 'attention'
@@ -349,8 +346,7 @@ class ExperienceRecoveryMixin:
             item.update(status=status, attempts=int(state.get('attempts') or 0), last_error=last_error,
                         next_retry_at=str(state.get('next_retry_at') or ''),
                         memory_id=str(state.get('memory_id') or item.get('id') or ''),
-                        event_id=str(state.get('event_id') or ''),
-                        state_time=str(item.get('dismissed_at') or state.get('time') or ''))
+                        event_id=str(state.get('event_id') or ''))
         return sorted(reviews.values(), key=lambda it: it['time'])
 
     def recovery_summary(self, events=None):
@@ -364,8 +360,7 @@ class ExperienceRecoveryMixin:
                   'memory_id': it['memory_id'], 'time': str(it.get('time') or '')[:19],
                   'attempts': it['attempts'], 'chars': len(str(it.get('draft') or '')),
                   'last_error': it['last_error'][:120]} for it in items[:12]]
-        terminal = [it.get('state_time') or '' for it in items if it['status'] in ('recovered', 'covered', 'historical', 'archived')]
-        return {'total': len(items), **counts, 'last_terminal_time': max(terminal, default=''), 'items': clean}
+        return {'total': len(items), **counts, 'items': clean}
 
     def _recover_item(self, item):
         source_key, draft = item['source_key'], str(item.get('draft') or '').strip()

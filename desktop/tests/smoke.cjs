@@ -31,7 +31,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   const token = 'fictional_token_123456789';
   let nextId = 3, pending = null, sends = 0, approvals = 0, images = 0, imageSendAttempts = 0, voices = 0, failVoiceUploadOnce = false;
   let finishQuotedSend;
-  let relationshipPosted = null, failRelationshipOnce = true;
+  let relationshipPosted = null, releaseRelationship, failRelationshipOnce = true;
   let relationshipRows = [
     { id: 'fictional-rel-1', text: 'Fictional relation', status: 'uncertain', source: 'peter', stale_ref: true },
     { id: 'fictional-rel-2', text: 'Stale confirmed relation', status: 'confirmed', source: 'evidence', stale_ref: true },
@@ -247,6 +247,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
             json(res, { error: '测试：关系已被另一窗口修改' }, 409);
             return;
           }
+          if (!releaseRelationship) await new Promise(resolve => { releaseRelationship = resolve; });
           relationshipRows = body.items.map(row => row.id === 'fictional-rel-1'
             ? { ...row, source: 'lan', stale_ref: false }
             : row);
@@ -842,10 +843,22 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#peter-relationship select")?.value'), 'uncertain', 'failed save falsely showed the relationship as confirmed');
   assert.match(await chat.webContents.executeJavaScript('document.querySelector("#peter-relationship").textContent'), /不能直接重新确认/);
   await chat.webContents.executeJavaScript(`(${confirmationButton}).click()`);
+  await wait(() => releaseRelationship, 'relationship confirmation did not reach the local API');
+  await chat.webContents.executeJavaScript(`(() => {
+    const draft = document.querySelectorAll('#peter-relationship textarea')[1];
+    draft.value = 'An edit while confirmation is saving';
+    draft.dispatchEvent(new Event('input'));
+  })()`);
+  releaseRelationship();
   await wait(() => chat.webContents.executeJavaScript('document.querySelector("#peter-relationship select")?.value === "confirmed"'), 'accepted relationship confirmation did not render');
   assert.equal(relationshipPosted.action, 'save_relationship');
   assert.equal(relationshipPosted.expected_updated_at, relationshipRevision);
   assert.equal(relationshipPosted.items[0].status, 'confirmed');
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll("#peter-relationship textarea")[1].value'), 'An edit while confirmation is saving');
+  await chat.webContents.executeJavaScript('document.querySelector("#peter-relationship-save").click()');
+  await wait(() => relationshipRows[1].text === 'An edit while confirmation is saving' &&
+    chat.webContents.executeJavaScript('!window.peterPageDirty()'), 'relationship draft did not save');
+  assert.equal(relationshipRows[0].status, 'confirmed', 'saving a newer draft rolled back an accepted confirmation');
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=workspace-budget]").click()');
   await wait(() => chat.webContents.executeJavaScript('document.querySelector("#workspace-budget-view")?.textContent.includes("29.82")'), 'workspace-budget did not render');
   assert.equal(await chat.webContents.executeJavaScript('!!document.querySelector("#workspace-budget-view form .workspace-budget-save") && !!document.querySelector("#brain-health-view input[type=radio]") && !document.querySelector("#diag-cost")'), true, 'budget, on-demand health, or diagnostics entry regressed');

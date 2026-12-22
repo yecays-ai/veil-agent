@@ -338,9 +338,7 @@
         return false;
       }
       // Leave the on-screen state untouched until the server accepts the write.
-      body.items = body.items.map(item => item.id === confirmId
-        ? { ...item, status: 'confirmed' }
-        : item);
+      body.items[body.items.indexOf(target)] = { ...target, status: 'confirmed' };
     }
     var revision = revisions[card] || 0;
     $p('peter-status').textContent = '保存中…';
@@ -351,7 +349,12 @@
         dirty.delete(card);
         unmark(card);
       }
+      const local = confirmId && dirty.has(card) && state.learned[card].items;
+      const index = local ? local.findIndex(item => item.id === confirmId && item.status === 'uncertain') : -1;
+      const accepted = index >= 0 && data.learned[card].items.find(item => item.id === confirmId);
+      if (accepted) local[index] = {...accepted, text: local[index].text, locked: local[index].locked};
       render(data, card, renderPage !== false);
+      if (accepted) renderItems(card);
       $p('peter-status').textContent = '已保存 · ' + new Date().toLocaleTimeString();
       return true;
     } catch (error) {
