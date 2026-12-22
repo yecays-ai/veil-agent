@@ -3,14 +3,43 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    - cron: '17 7 * * 1'
+    - cron: '17 7 * * *'
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
 jobs:
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      dependency_inputs_unchanged: ${{ steps.filter.outputs.dependency_inputs_unchanged }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: filter
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # PRs gate dependency changes; scheduled and manual runs audit every lock.
+          # A missing comparison must not be treated as unchanged.
+          if git diff --quiet --no-renames "$BASE...$HEAD" -- \
+            ':(top,glob)**/requirements*.txt' ':(top,glob)**/constraints*.txt' \
+            ':(top,glob)**/pyproject.toml' ':(top,glob)**/setup.py' ':(top,glob)**/setup.cfg' \
+            ':(top,glob)**/Pipfile*' ':(top,glob)**/uv.lock' ':(top,glob)**/poetry.lock' \
+            ':(top,glob)**/package.json' ':(top,glob)**/package-lock.json' \
+            ':(top,glob)**/npm-shrinkwrap.json' ':(top,glob)**/.npmrc' ':(top,glob)**/*.whl'; then
+            echo 'dependency_inputs_unchanged=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'dependency_inputs_unchanged=false' >> "$GITHUB_OUTPUT"
+          fi
   audit:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.dependency_inputs_unchanged != 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +76,8 @@ jobs:
           test "${{ steps.nowhere312-audit.outcome }}" = success
           test "${{ steps.fetch-audit.outcome }}" = success
   desktop-dependency-audit:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.dependency_inputs_unchanged != 'true') }}
     runs-on: ubuntu-latest
     defaults:
       run:
