@@ -153,6 +153,47 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual(1, overview['counts']['pending_vector'])
         self.assertEqual(1, overview['counts']['events_total'])
         self.assertEqual(5, len(overview['layers']))
+        standalone = self.get('/api/brain/growth?range=7d')
+        self.assertEqual(standalone['days'], overview['growth']['days'])
+        self.assertEqual(len(overview['trends']['7d']), 7)
+        self.assertEqual(len(overview['trends']['30d']), 4)
+        self.assertEqual({k: v for k, v in standalone['summary'].items() if k != 'last_updated_at'},
+                         {k: v for k, v in overview['growth']['summary'].items() if k != 'last_updated_at'})
+        self.assertEqual(standalone['summary']['actual_added'], overview['counts']['week_added'])
+
+    def test_cognition_view_reads_profile_history_once_without_loading_persona(self):
+        profile = self.hub.chat.profile
+        profile.read_version_history = Mock(return_value=[{
+            'action': 'save_facts', 'before': {'facts': {'text': 'Old fixture'}},
+            'after': {'facts': {'text': 'New fixture'}},
+        }])
+        with patch('veil.persona.persona_versions.peter_page', side_effect=AssertionError('not a persona read')):
+            view = self.get('/api/peter-page?view=cognition')
+        profile.read_version_history.assert_called_once_with()
+        self.assertEqual(view['versions'], self.get('/api/peter-page/versions')['items'])
+        self.assertIn('+New fixture', view['versions'][0]['diff'])
+        self.assertFalse(view['consolidation']['available'])
+        profile.read_version_history.side_effect = OSError('fixture history unavailable')
+        with self.assertLogs('veil.server.local_http', level='WARNING'):
+            degraded = self.get('/api/peter-page?view=cognition')
+        self.assertEqual(view['learned'], degraded['learned'])
+        self.assertEqual([], degraded['versions'])
+
+    def test_health_uses_one_sqlite_snapshot_during_concurrent_memory_writes(self):
+        with closing(sqlite3.connect(self.db_path)) as writer:
+            writer.execute('PRAGMA journal_mode=WAL')
+        read = brain_health._read_health_memory_rows
+        def after_memories(conn, deadline):
+            result = read(conn, deadline)
+            with closing(sqlite3.connect(self.db_path)) as writer, writer:
+                writer.execute("INSERT INTO events(event_id,title,status,memory_id,payload_json) "
+                               "VALUES('concurrent','Later event','open','m1','{}')")
+            return result
+        with patch.object(brain_health, '_read_health_memory_rows', side_effect=after_memories):
+            report = brain_health.run_health_scan(self.data_root, 'peter', self.db_path, persist=False)
+        self.assertEqual(1, report['stats']['events_total'])
+        with closing(sqlite3.connect(self.db_path)) as reader:
+            self.assertEqual(2, reader.execute('SELECT count(*) FROM events').fetchone()[0])
 
     def test_library_counts_confirmed_recall_not_planned_or_rolled_back(self):
         from veil.core.veil_agent import Store

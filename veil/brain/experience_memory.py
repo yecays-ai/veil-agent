@@ -699,9 +699,10 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         events = self._events()
         last = next((e for e in reversed(events) if e.get('kind') in ('checkpoint', 'error', 'budget')), None)
         try:
-            pending = self.pending(events)
-        except Exception:
-            pending = []
+            pending_chars = sum(len(it['text']) for it in self.pending(events))
+        except Exception as exc:
+            logging.getLogger(__name__).warning('Experience pending count unavailable: %s', type(exc).__name__)
+            pending_chars = None
         try:
             spent = format_cny(self.spent_today())
         except Exception:
@@ -718,7 +719,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             'retry_at': at.isoformat(timespec='minutes') if at else None,
             'failures_kept': len(failures), 'drafts_kept': sum(1 for r in failures if r.get('draft')),
             'recovery': self.recovery_summary(events), 'worker_exited': self._scheduler.exited(),
-            'pending_chars': sum(len(it['text']) for it in pending), 'min_chars': self.settings['min_chars'],
+            'pending_chars': pending_chars, 'min_chars': self.settings['min_chars'],
             'spent_today': spent, 'daily_budget_cny': format_cny(self._daily_cap()),
             'entries': sum(1 for e in events if e.get('kind') == 'entry'),
         }

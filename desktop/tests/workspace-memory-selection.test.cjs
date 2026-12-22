@@ -78,49 +78,49 @@ test('growth switching blocks stale exports and drops late reports', async () =>
   const {view, calls, req, brain} = workspace();
   const growth = (from, to) => ({summary: {from_date: from, to_date: to}, days: []});
   const render = brain.renderPage('brain-home', view, req);
-  const [overview, period] = calls.slice(1);
-  overview.respond({counts: {}, layers: [], consolidation: {available: true, policy_version: 'test-policy'}});
-  period.respond(growth('2026-11-24', '2026-11-30'));
+  const overview = calls[1];
+  overview.respond({counts: {}, layers: [], consolidation: {available: true, policy_version: 'test-policy'},
+    growth: growth('2026-11-24', '2026-11-30')});
   await render;
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 2);
   const buttons = view.querySelectorAll('.veil-btn');
   const copy = buttons.find(b => b.textContent === '\u590d\u5236\u6458\u8981\u62a5\u544a');
   const preview = buttons.find(b => b.textContent === '\u9884\u89c8\u62a5\u544a');
   const ranges = view.querySelectorAll('.seg-tabs')[0].children;
   copy.listeners.click();
-  assert.match(calls[3].url, /from_date=2026-11-24/);
+  assert.match(calls[2].url, /from_date=2026-11-24/);
   ranges.find(b => b.dataset.range === '30d').listeners.click();
   assert.equal(copy.disabled, true);
   copy.listeners.click();
-  assert.equal(calls.length, 5);
-  calls[3].respond({markdown: 'STALE'});
+  assert.equal(calls.length, 4);
+  calls[2].respond({markdown: 'STALE'});
   await settle();
   assert.equal(preview.hidden, true);
-  calls[4].respond({}, false);
+  calls[3].respond({}, false);
   await settle();
   assert.equal(copy.disabled, true);
   ranges.find(b => b.dataset.range === 'today').listeners.click();
-  calls[5].respond(growth('2026-11-30', '2026-11-30'));
+  calls[4].respond(growth('2026-11-30', '2026-11-30'));
   await settle();
   assert.equal(copy.disabled, false);
   copy.listeners.click();
-  assert.match(calls[6].url, /from_date=2026-11-30&to_date=2026-11-30/);
+  assert.match(calls[5].url, /from_date=2026-11-30&to_date=2026-11-30/);
 });
 
 test('growth date details and reports keep only the latest user selection', async () => {
   const {view, calls, req, copied, brain} = workspace();
   const render = brain.renderPage('brain-home', view, req);
-  calls[1].respond({counts: {}, layers: []});
-  calls[2].respond({summary: {from_date: '2026-11-24', to_date: '2026-11-30'},
-    days: [{date: '2026-11-29'}, {date: '2026-11-30'}]});
+  calls[1].respond({counts: {}, layers: [], growth: {
+    summary: {from_date: '2026-11-24', to_date: '2026-11-30'},
+    days: [{date: '2026-11-29'}, {date: '2026-11-30'}]}});
   await render;
   view.querySelectorAll('.growth-col')[0].listeners.click();
   view.querySelectorAll('.growth-col')[1].listeners.click();
-  assert.match(calls[3].url, /date=2026-11-29/);
-  assert.match(calls[4].url, /date=2026-11-30/);
-  calls[4].respond({changes: [{title: 'the second selection'}]});
+  assert.match(calls[2].url, /date=2026-11-29/);
+  assert.match(calls[3].url, /date=2026-11-30/);
+  calls[3].respond({changes: [{title: 'the second selection'}]});
   await settle();
-  calls[3].respond({changes: [{title: 'stale date detail'}]});
+  calls[2].respond({changes: [{title: 'stale date detail'}]});
   await settle();
   assert.match(view.querySelectorAll('.flat-entry').map(row=>row.children[0].textContent).join(), /the second selection/);
   assert.doesNotMatch(view.querySelectorAll('.flat-entry').map(row=>row.children[0].textContent).join(), /stale date detail/);
@@ -130,11 +130,11 @@ test('growth date details and reports keep only the latest user selection', asyn
   const full = reports.find(button => button.textContent === '复制完整诊断报告');
   summary.listeners.click();
   full.listeners.click();
-  assert.match(calls[5].url, /format=summary/);
-  assert.match(calls[6].url, /format=full/);
-  calls[6].respond({markdown: 'new report to copy'});
+  assert.match(calls[4].url, /format=summary/);
+  assert.match(calls[5].url, /format=full/);
+  calls[5].respond({markdown: 'new report to copy'});
   await settle();
-  calls[5].respond({markdown: 'stale report to ignore'});
+  calls[4].respond({markdown: 'stale report to ignore'});
   await settle();
   assert.deepEqual(copied, ['new report to copy']);
 });

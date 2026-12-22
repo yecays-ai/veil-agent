@@ -265,6 +265,31 @@ def erase_experience_drafts(store, role, memory_id):
             atomic_write_bytes(path, data)
 
 
+def experience_health(status):
+    """One current-work verdict for health inspection, diagnostics and maintenance notices."""
+    last, recovery = status.get('last') or {}, status.get('recovery') or {}
+    if status.get('enabled') is False:
+        return 'paused'
+    if status.get('available') is False:
+        return 'unknown'
+    if status.get('enabled') and status.get('available') and status.get('worker_exited'):
+        return 'stalled'
+    backlog = sum(int(recovery.get(key) or 0) for key in ('pending', 'needs-review', 'needs-source'))
+    terminal = aware_record_time(recovery.get('last_terminal_time'))
+    failed = aware_record_time(last.get('time'))
+    cleared = terminal and failed and terminal >= failed
+    pending = status.get('pending_chars')
+    if last.get('kind') == 'error' and not cleared and (pending is None or pending > 0 or backlog):
+        return 'error'
+    if any(recovery.get(key) for key in ('needs-review', 'needs-source')):
+        return 'attention'
+    if last.get('kind') == 'budget':
+        return 'budget'
+    if last:
+        return 'observed'
+    return 'idle' if status.get('enabled') and status.get('available') else 'unknown'
+
+
 class ExperienceRecoveryMixin:
     def _set_recovery_state(self, review, status, *, attempts, last_error='', memory_id='', next_retry_at=''):
         self.store.append(self.path, {

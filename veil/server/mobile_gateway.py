@@ -31,7 +31,7 @@ GET = {
     '/api/brain/recall-turns', '/api/brain/recall-report', '/api/brain/consolidation',
     '/api/brain/health', '/api/brain/health/export',
     '/api/instructions', '/api/budget/summary', '/api/mcp', '/api/mobile/nowhere',
-    '/api/diagnostics/overview', '/api/diagnostics/links', '/api/diagnostics/issues',
+    '/api/diagnostics/overview', '/api/diagnostics/issues',
     '/api/diagnostics/trace', '/api/diagnostics/report', '/api/diagnostics/memory-review',
 }
 PAGE_WRITES = {

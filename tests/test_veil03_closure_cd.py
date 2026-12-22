@@ -1,6 +1,8 @@
 """Closure tests for VEIL-03 V2 items C (MCP side-effect/permission split) and D (structured tool facts)."""
 from __future__ import annotations
 
+from tests.timeline_support import historical_user_receipt
+
 import base64
 import json
 from pathlib import Path
@@ -23,7 +25,7 @@ from veil.tools.tool_access import ToolDirectory
 from veil.tools.tool_activity import recent_tool_facts_context, tool_activity_metadata
 from veil.tools.tool_facts import (
     classify_tool_fact_row, record_tool_activity, replay_receipt,
-    side_effect_receipts, tool_fact_rows, verify_autonomous_action,
+    side_effect_receipts, tool_fact_rows,
 )
 
 
@@ -433,9 +435,9 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         self.assertIsNotNone(replay_receipt(facts1, ('write_file',), args_hash, recovering=False))
 
         # User verifies NOT executed -> allows retry across restart
-        self.assertTrue(verify_autonomous_action(
+        historical_user_receipt(
             self.store, 'role_d', 'req-orphan', 'c-orph', 'not_executed', 'Checked disk: file absent.'
-        ))
+        )
         # Simulate restart by re-reading from fresh Store
         reloaded = Store(self.root)
         facts2 = list(tool_fact_rows(reloaded.read('role_d/tools.jsonl')))
@@ -449,9 +451,9 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
             metadata={'side_effect': True, 'arguments_hash': args_hash, 'autonomy_run_id': 'run-2'},
             autonomous=True, autonomy_run_id='run-2',
         )
-        self.assertTrue(verify_autonomous_action(
+        historical_user_receipt(
             self.store, 'role_d', 'req-exec', 'c-exec', 'executed', 'File exists on disk.'
-        ))
+        )
         # Duplicate verification receipt with different wording
         self.store.append('role_d/tools.jsonl', {
             'request_id': 'req-exec', 'call_id': 'c-exec', 'tool': 'write_file',

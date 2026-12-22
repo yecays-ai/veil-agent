@@ -9,7 +9,7 @@ from collections import Counter
 from pathlib import Path
 
 from veil.brain.brain_growth import (
-    compute_line_diff, growth_report_data, growth_statistics, memory_changes,
+    compute_line_diff, growth_report_data, growth_statistics, growth_window, memory_changes,
 )
 from veil.brain.brain_health import health_period_lines, load_latest_report
 from veil.brain.profile_maintenance import cognition_budget_for
@@ -209,15 +209,15 @@ def _overview_database(db):
 
 
 def overview(hub):
-    """Aggregate read-only P4 overview: counts, 7d/30d trends, memory-layer status, activities, and health summary."""
+    """Aggregate read-only P4 overview: counts, initial growth, memory-layer status, activities, and health summary."""
     chat, cfg, _, data_root = _hub_ctx(hub)
     db = _brain_db_path(hub)
     counts, activities, growth = _overview_database(db)
-    g_days = growth.get('days') or []
+    g_days = growth['days']
     last7, last28 = g_days[-7:], g_days[-28:]
     trend_7d = [{'label': d['label'], 'date': d['date'], 'added': d['added'], 'updated': d['updated']} for d in last7]
-    counts['week_added'] = sum(d['added'] for d in last7)
-    counts['week_updated'] = sum(d['updated'] for d in last7)
+    week = growth_window(growth, 7)
+    counts.update(week_added=week['summary']['actual_added'], week_updated=week['summary']['actual_updated'])
     trend_30d = [{'label': f'第{w + 1}周', 'added': sum(d['added'] for d in last28[w * 7:(w + 1) * 7]),
                   'updated': sum(d['updated'] for d in last28[w * 7:(w + 1) * 7])} for w in range(4)]
 
@@ -240,7 +240,7 @@ def overview(hub):
         {'id': 'experience', 'name': '自动经历整理', 'enabled': e_on, 'ready': bool(exp_s.get('available')),
          'running': e_on and bool(exp_s.get('available')), 'protected': False, 'tone': 'good' if e_on else '',
          'status_text': '已启用 · 就绪' if e_on else '已关闭', 'toggle_key': 'experience',
-         'detail': f"待整理 {exp_s.get('pending_chars', 0)} / {exp_s.get('min_chars', 3000)} 字 · 今日 ¥{exp_s.get('spent_today', '0')}"},
+         'detail': f"待整理 {exp_s.get('pending_chars') if exp_s.get('pending_chars') is not None else '未知'} / {exp_s.get('min_chars', 3000)} 字 · 今日 ¥{exp_s.get('spent_today', '0')}"},
         {'id': 'judge', 'name': '想起判官', 'enabled': j_on, 'ready': bool(judge_s.get('available')) and not j_open,
          'running': j_on and not j_open, 'protected': False, 'toggle_key': 'judge',
          'tone': 'warn' if j_open else ('good' if j_on else ''),
@@ -283,7 +283,7 @@ def overview(hub):
                                        'effective', 'budget', 'totals', 'policy_version') if k in cs}
     return {
         'schema_version': 1, 'source': 'brain.db', 'counts': counts,
-        'trends': {'7d': trend_7d, '30d': trend_30d}, 'layers': layers, 'activities': activities,
+        'trends': {'7d': trend_7d, '30d': trend_30d}, 'growth': week, 'layers': layers, 'activities': activities,
         'experience': exp_s, 'recall_judge': judge_s, 'recall_association': assoc,
         'recall_config': recall_config, 'consolidation': cons_summary,
         'health_summary': latest_health.get('summary') if latest_health else None,

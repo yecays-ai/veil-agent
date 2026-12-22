@@ -4,7 +4,7 @@ import json
 import re
 
 from veil.brain.content_safety import resource_location, safe_tool_activity_detail
-from veil.core.agent_types import UserError, now as clock, timeline_time
+from veil.core.agent_types import UserError, timeline_time
 from veil.autonomy.long_tasks import LongTaskStore
 from veil.chat.stickers import sticker_write_requested
 from veil.core.facts import UNCONFIRMED_STATES, autonomy_tool_refs, stable_hash, tool_arguments_hash
@@ -213,10 +213,7 @@ def autonomous_receipt_metadata(name, target, autonomy):
     return {'target_hash': _target_hash(target)} if autonomy and target != name else {}
 
 
-def _pending_receipts(store, character, active_run, *, include_foreground=False, active_subagents=()):
-    """Only pending, attributable calls are eligible for user verification."""
-    if include_foreground:
-        yield from _foreground_receipts(store, character, active_subagents)
+def _pending_receipts(store, character, active_run):
     for row, uncertain in autonomous_action_receipts(store, character):
         if (uncertain and row.get('autonomy_run_id') != active_run
                 and row.get('request_id') and row.get('call_id')):
@@ -259,29 +256,9 @@ def unresolved_foreground_actions(store, character, *, active_subagents=()):
 
 
 def append_tool_receipt(store, character, row):
-    """Save evidence from the execution, verification, or display that produced it."""
+    """Save evidence from the execution or readback that produced it."""
     store.append(f'{character}/tools.jsonl', row)
     return row
-
-
-def verify_autonomous_action(store, character, request_id, call_id, outcome, evidence, *,
-                             active_run=None, allow_foreground=False, active_subagents=()):
-    states = {'executed': '已核实执行', 'not_executed': '已核实未执行'}
-    evidence = safe_tool_activity_detail(evidence, limit=400).strip() if isinstance(evidence, str) else ''
-    if outcome not in states or not evidence:
-        raise UserError('请填写目标核实依据，并选择已执行或未执行。')
-    with store.mutex:
-        pending = (_legacy_pending(store, character) if request_id.startswith('legacy-long-task:') else
-                   _pending_receipts(store, character, active_run, include_foreground=allow_foreground,
-                                     active_subagents=active_subagents))
-        for row in pending:
-            if (row['request_id'], row['call_id']) == (request_id, call_id):
-                verified = {**row, 'state': states[outcome], 'time': clock(),
-                            'detail': evidence, 'verified_by': 'user',
-                            'fact_status': 'verified_executed' if outcome == 'executed' else 'verified_not_executed'}
-                append_tool_receipt(store, character, verified)
-                return True
-    return False
 
 
 def requires_replay_guard(name, arguments, side_effect):

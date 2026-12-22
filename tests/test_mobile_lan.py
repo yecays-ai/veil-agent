@@ -233,8 +233,8 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, '/api/life')[0], 200)
 
     def test_phone_pages_work_with_same_persona_and_no_host_control(self):
-        reads = ('/api/peter-page/versions', '/api/instructions', '/api/diagnostics/overview',
-                 '/api/diagnostics/links', '/api/brain/overview', '/api/brain/recall-turns?page=1',
+        reads = ('/api/peter-page/versions', '/api/peter-page?view=cognition', '/api/instructions', '/api/diagnostics/overview',
+                 '/api/brain/overview', '/api/brain/recall-turns?page=1',
                  '/api/brain/health', '/api/brain/consolidation', '/api/budget/summary',
                  '/api/memory/library?q=fixture', '/api/memory/events', '/api/memory/event?id=one',
                  '/api/memory/read?id=m1&offset=0')

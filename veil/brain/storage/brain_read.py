@@ -17,7 +17,7 @@ from veil.brain.storage.brain_events import STAGE_EVIDENCE, event_columns, read_
 from veil.brain.storage.primitives import (
     ACTIVE_BUCKETS, LOOKUP_TYPES, SOURCE_REF, aware_record_time, created_key,
     current_event_sql, json_load as _json, memory_edit_revision, parse_frontmatter,
-    public_memory_visible, recall_visible, sha256_hex,
+    public_memory_visible, recall_visible, sha256_hex, table_fingerprints,
 )
 
 RAW_MARKDOWN_SQL = "CASE WHEN typeof(raw_markdown)='blob' THEN CAST(raw_markdown AS TEXT) || body ELSE raw_markdown END"
@@ -181,6 +181,14 @@ class BrainRead:
 
     def tombstoned(self, memory_id):
         return self.connection.execute('SELECT 1 FROM tombstones WHERE memory_id=?', (memory_id,)).fetchone() is not None
+
+    def restore_tombstones(self):
+        db = self.connection
+        row = db.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
+        recorded = _json(row[0], {}) if row and isinstance(row[0], str) else {}
+        if not isinstance(recorded, dict) or recorded.get('tombstones') != table_fingerprints(db, ('tombstones',))['tombstones']:
+            raise sqlite3.DatabaseError('Permanent memory deletions do not match the Brain integrity record')
+        return db.execute('SELECT memory_id,deleted_at,reason_hash FROM tombstones')
 
     def confirmed_delete_pending(self, memory_id):
         return self.connection.execute("SELECT 1 FROM delete_requests WHERE request_id=? AND status='pending'", ('confirmed:' + memory_id,)).fetchone() is not None

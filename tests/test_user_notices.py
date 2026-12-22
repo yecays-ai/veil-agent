@@ -217,7 +217,7 @@ class UserNoticeTests(NoticeFixture):
 
     def test_upgrade_hides_old_maintenance_without_removing_actionable_state(self):
         notices = self.chat.user_notices
-        notices.maintenance_transition('experience_review', [8, 7], '有记忆需要检查')
+        notices.maintenance_transition([('experience_review', [8, 7], '有记忆需要检查')])
         data = read_items(notices.path)
         item = data['maintenance']['experience_review']
         data['items'].append({
@@ -232,7 +232,9 @@ class UserNoticeTests(NoticeFixture):
         self.assertEqual(restored.chat_context(), '')
         self.assertEqual(restored.maintenance_attention(), 1)
         self.assertEqual(restored.maintenance_items()[0]['id'], item['id'])
-        restored.take_maintenance(item['id'])
+        item['handled_at'] = item['at']
+        write_items(notices.path, data)
+        restored = UserNotices(self.store.root, self.cfg.id)
         self.assertEqual(restored.maintenance_attention(), 0)
 
     def test_bad_notice_file_is_not_overwritten_by_a_new_notice(self):
@@ -605,6 +607,17 @@ class UserNoticesUnitTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.notices = UserNotices(Path(self.temp.name), 'test')
+
+    def test_maintenance_observations_publish_once_and_unchanged_batches_do_not_write(self):
+        changes = [('experience_review', 'pending', 'A pending write'), ('mcp:fixture', 'error', 'Disconnected')]
+        with patch('veil.tools.user_notices.write_items', wraps=write_items) as write:
+            self.notices.maintenance_transition(changes)
+            self.assertEqual(1, write.call_count)
+            self.notices.maintenance_transition(changes)
+            self.assertEqual(1, write.call_count)
+        self.assertEqual(2, self.notices.maintenance_attention())
+        self.notices.maintenance_transition([('experience_review', '', ''), ('mcp:fixture', '', '')])
+        self.assertEqual([], self.notices.maintenance_items())
 
     def test_window_is_fixed_and_next_batch_cannot_leak(self):
         start = datetime.now().astimezone()

@@ -194,9 +194,10 @@ def publish_maintenance(hub):
     chat = hub.chat
     root, role = chat.store.root, chat.cfg.id
     now = datetime.now().astimezone()
+    changes = []
 
     def emit(source, state, text):
-        chat.user_notices.maintenance_transition(source, state, '维护：' + text)
+        changes.append((source, state, '维护：' + text))
 
     def health():
         emit('recall_health', '', '')  # H-8 is history, not a pending repair.
@@ -230,21 +231,15 @@ def publish_maintenance(hub):
         if worker is None:
             return
         state = worker.status()
-        last = state.get('last') or {}
         recovery = state.get('recovery') or {}
-        if state.get('enabled') and state.get('available'):
-            if state.get('worker_exited'):
-                emit('experience', 'worker_stalled', '经历整理后台没有按期推进。请查看诊断。')
-            elif (last.get('kind') == 'error' and state.get('pending_chars') == 0
-                  and recovery.get('pending') == 0 and recovery.get('needs-review') == 0
-                  and recovery.get('needs-source') == 0):
-                emit('experience', '', '旧整理失败有记录，但当前没有遇阻的整理任务。')
-            elif last.get('kind') == 'error':
-                emit('experience', 'error', '经历整理失败，已保留进度。请查看 Brain 健康页。')
-            elif last.get('kind') == 'checkpoint':
-                emit('experience', '', '经历整理已写入新的检查点。')
-        elif not state.get('enabled'):
-            emit('experience', '', '自动经历整理已关闭。先前的失败记录仍可回查。')
+        from veil.brain.recent_experiences import experience_health
+        code = experience_health(state)
+        if code == 'stalled':
+            emit('experience', 'worker_stalled', '经历整理后台没有按期推进。请查看诊断。')
+        elif code == 'error':
+            emit('experience', 'error', '经历整理失败，已保留进度。请查看 Brain 健康页。')
+        elif code != 'unknown':
+            emit('experience', '', '')
         review = int(recovery.get('needs-review') or 0)
         source = int(recovery.get('needs-source') or 0)
         if review or source:
@@ -324,6 +319,10 @@ def publish_maintenance(hub):
             publish()
         except Exception:
             logging.getLogger(__name__).exception('Maintenance observation failed: %s', publish.__name__)
+    try:
+        chat.user_notices.maintenance_transition(changes)
+    except Exception:
+        logging.getLogger(__name__).exception('Cannot publish maintenance observations')
 
 
 def _discard_experience_draft(worker, item):
@@ -394,36 +393,6 @@ def memory_review_action(hub, body=None):
         row['draft'] = draft if isinstance(draft, str) and not contains_secret(draft) else ''
         rows.append(row)
     return (200, {'items': rows})
-
-
-def post_maintenance_action(hub, path, body):
-    """Handle a user handoff or evidence entry after normal loopback request authorization."""
-    from veil.tools.tool_facts import verify_autonomous_action
-
-    chat = hub.chat
-    notices = getattr(chat, 'user_notices', None)
-    if notices is None:
-        return (503, {'error': '维护记录尚未准备好。'})
-    try:
-        if path == '/api/diagnostics/handoff':
-            item = notices.take_maintenance(body.get('id'))
-        else:
-            arguments = [body.get(key) for key in ('request_id', 'call_id', 'outcome')]
-            if not all(isinstance(value, str) and value for value in arguments):
-                raise UserError('缺少操作标识或核实结果。')
-            monitor = getattr(chat, 'runtime_monitor', None)
-            item = verify_autonomous_action(chat.store, chat.cfg.id, *arguments, body.get('evidence'),
-                                            active_run=chat.bg.run_id if getattr(chat, 'bg', None) else None,
-                                            allow_foreground=not hub.busy,
-                                            active_subagents=getattr(getattr(notices, 'subagents', None), 'active', ()))
-            if item and monitor is not None:
-                monitor.verify_tool_receipt(f'receipt:{arguments[0]}:{arguments[1]}')
-    except UserError as exc:
-        return (400, {'error': str(exc)})
-    if item:
-        return (200, {'item': item, 'ok': True})
-    else:
-        return (409, {'error': '状态已变化，请重新读取诊断。'})
 
 
 def approval_decided(hub, item, action):

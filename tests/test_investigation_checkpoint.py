@@ -55,7 +55,7 @@ class InvestigationCheckpointTests(unittest.TestCase):
         self.assertIn('unknown outcome', checkpoint.resume_guard('write_file', {'path': 'a.txt'}))
 
     def test_user_verified_nonexecution_releases_only_the_matching_checkpoint(self):
-        from veil.tools.tool_facts import verify_autonomous_action
+        from tests.timeline_support import historical_user_receipt
 
         checkpoint = InvestigationCheckpoint(self.store, 'test')
         for call_id in ('a', 'b'):
@@ -67,8 +67,8 @@ class InvestigationCheckpointTests(unittest.TestCase):
                 'arguments_hash': tool_arguments_hash(json.dumps(args)), 'foreground_unknown': True,
                 'side_effect': True, 'path': args['path'],
             })
-        self.assertTrue(verify_autonomous_action(self.store, 'test', 'request-1', 'a',
-                                                'not_executed', 'Confirmed in fixture', allow_foreground=True))
+        historical_user_receipt(self.store, 'test', 'request-1', 'a',
+                                                'not_executed', 'Confirmed in fixture')
         self.assertIsNone(checkpoint.resume_guard('write_file', {'path': 'a.txt'}))
         self.assertIn('do not replay', checkpoint.resume_guard('write_file', {'path': 'b.txt'}))
 

@@ -9,6 +9,7 @@ const { spawnSync } = require('node:child_process');
 const desktopDir = __dirname;
 const APP_DIR_NAME = 'VEIL-win32-x64';
 const BACKUP_DIR_NAME = `.${APP_DIR_NAME}.bak`;
+const REVISION_FILE = path.join('resources', 'veil-build-revision.txt');
 
 function mirrorOption(name, fallback) {
   const snakeName = name.replace(/([a-z])([A-Z])/g, (_, a, b) => `${a}_${b}`).toLowerCase();
@@ -180,8 +181,8 @@ function swapBuiltApp(stagingOutDir, distDir, hooks = {}) {
 }
 
 function main() {
-  const { electronVersion, cacheRoot, cachedZipDir, cachedZipPath } = resolveElectronCache();
   if (process.argv.includes('--check')) {
+    const { cachedZipPath } = resolveElectronCache();
     if (!fs.existsSync(cachedZipPath)) {
       console.error('Electron package is not cached; offline packaging is unavailable.');
       process.exit(2);
@@ -195,6 +196,23 @@ function main() {
   const stagingOutDir = path.join(buildDir, 'staging-out');
 
   recoverInterruptedSwap(distDir);
+  const git = args => spawnSync('git', args, { cwd: desktopDir, encoding: 'utf8', windowsHide: true });
+  const status = git(['status', '--porcelain', '--untracked-files=all', '--', '.']);
+  const revision = status.status === 0 && !status.stdout.trim()
+    ? git(['rev-list', '-1', 'HEAD', '--', '.']).stdout?.trim() : '';
+  if (revision && process.argv.includes('--if-stale')) {
+    const installed = path.join(distDir, APP_DIR_NAME);
+    try {
+      validateBuiltBundle(installed);
+      if (fs.readFileSync(path.join(installed, REVISION_FILE), 'utf8').trim() === revision) {
+        console.log('Desktop app is already current.');
+        return;
+      }
+    } catch {
+      // Missing/incomplete bundle or no revision: package a fresh one.
+    }
+  }
+  const { electronVersion, cacheRoot, cachedZipDir, cachedZipPath } = resolveElectronCache();
   removeBestEffort(stagingOutDir);
   fs.mkdirSync(stagingOutDir, { recursive: true });
 
@@ -242,6 +260,7 @@ function main() {
   }
 
   try {
+    if (revision) fs.writeFileSync(path.join(stagingOutDir, APP_DIR_NAME, REVISION_FILE), revision + '\n');
     const finalPath = swapBuiltApp(stagingOutDir, distDir);
     console.log(`Desktop app updated at ${finalPath}`);
   } catch (err) {

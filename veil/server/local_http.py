@@ -14,6 +14,7 @@ from starlette.responses import FileResponse, Response
 from starlette.routing import Route
 from uvicorn.protocols.http.h11_impl import H11Protocol
 import json
+import logging
 import os
 import re
 import threading
@@ -167,21 +168,13 @@ class HTTPTransport:
             raise ValueError('invalid body')
         if not length:
             return b''
-        receive = self.request.receive
         data = bytearray()
         try:
             async with asyncio.timeout(REQUEST_TIMEOUT):
-                while True:
-                    message = await receive()
-                    if message['type'] == 'http.disconnect':
-                        raise ClientDisconnect()
-                    chunk = message.get('body', b'')
-                    if chunk:
-                        if len(data) + len(chunk) > length:
-                            raise ValueError('invalid request')
-                        data.extend(chunk)
-                    if not message.get('more_body', False):
-                        break
+                async for chunk in self.request.stream():
+                    if len(data) + len(chunk) > length:
+                        raise ValueError('invalid request')
+                    data.extend(chunk)
         except (TimeoutError, ClientDisconnect):
             raise ValueError('invalid request') from None
         if len(data) != length:
@@ -298,7 +291,6 @@ def _raw_routes_get():
         '/api/peter-page': lambda h, u, q, b: h._get_peter_page(q),
         '/api/instructions': lambda h, u, q, b: h._get_instructions(q),
         '/api/diagnostics/overview': lambda h, u, q, b: h._get_diagnostics(q),
-        '/api/diagnostics/links': lambda h, u, q, b: h._get_diagnostics(q),
         '/api/diagnostics/issues': lambda h, u, q, b: h._get_diagnostics(q),
         '/api/diagnostics/trace': lambda h, u, q, b: h._get_diagnostics(q),
         '/api/diagnostics/report': lambda h, u, q, b: h._get_diagnostics(q),
@@ -329,8 +321,6 @@ def _raw_routes_post():
         '/api/models/fetch': (lambda h, u, b: h._post_models(u, b), 'json'),
         '/api/pending-approvals': (lambda h, u, b: h._post_pending_approvals(b), 'json'),
         '/api/diagnostics/memory-review': (lambda h, u, b: h._post_memory_review(b), 'json'),
-        '/api/diagnostics/handoff': (lambda h, u, b: h._post_maintenance(u, b), 'json'),
-        '/api/diagnostics/verify-tool': (lambda h, u, b: h._post_maintenance(u, b), 'json'),
         '/api/send': (lambda h, u, b: h._post_send(b), 'json'),
         '/api/voice/retry': (lambda h, u, b: h._post_voice_retry(b), 'json'),
         '/api/approve': (lambda h, u, b: h._post_approve(b), 'json'),
@@ -356,6 +346,15 @@ def _raw_routes_post():
 class LocalRequestHandler(ApiRoutes, HTTPTransport):
     GET_ROUTES = _raw_routes_get()
     POST_ROUTES = _raw_routes_post()
+    BODY_RULES = {
+        'json': (MAX_BODY, 'bad request'),
+        'raw_memory': (64 * 1024, '无效请求。'),
+        'raw_screen_pop': (2048, 'invalid screen-pop request'),
+        'raw_life': (20_000, 'invalid life record'),
+        'raw_sticker': (3_300_000, 'bad request'),
+        'raw_media': (MAX_MEDIA_BYTES * 2, 'invalid image'),
+        'raw_voice': (MAX_VOICE_UPLOAD_BYTES * 2, 'invalid voice'),
+    }
 
     @classmethod
     def _dispatcher(cls, server):
@@ -405,44 +404,15 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
             if denied := handler._denial(handler.headers.get('X-Token')):
                 return denied
             action, mode = entry
-            if mode == 'json':
-                try:
-                    body = await handler._read_json_body_async(MAX_BODY)
-                except ValueError:
-                    return http_response(400, {'error': 'bad request'})
-            elif mode == 'raw_memory':
-                limit = MEMORY_EDIT_BODY_LIMIT if raw_path == '/api/memory/edit' else 64 * 1024
-                try:
-                    body = await handler._read_json_body_async(limit)
-                except (ValueError, TypeError, UnicodeError):
-                    return http_response(400, {'error': '无效请求。'})
-            elif mode == 'raw_screen_pop':
-                try:
-                    body = await handler._read_json_body_async(2048)
-                except (ValueError, TypeError, UnicodeError):
-                    return http_response(400, {'error': 'invalid screen-pop request'})
-            elif mode == 'raw_life':
-                try:
-                    body = await handler._read_json_body_async(20000)
-                except (ValueError, TypeError, UnicodeError):
-                    return http_response(400, {'error': 'invalid life record'})
-            elif mode == 'raw_sticker':
-                try:
-                    if handler.hub.sticker_library is None:
-                        raise ValueError
-                    body = await handler._read_json_body_async(3_300_000)
-                except (ValueError, KeyError, TypeError):
-                    return http_response(400, {'error': 'bad request'})
-            elif mode in ('raw_media', 'raw_voice'):
-                voice = mode == 'raw_voice'
-                kind = 'voice' if voice else 'image'
-                try:
-                    body = await handler._read_json_body_async(
-                        (MAX_VOICE_UPLOAD_BYTES if voice else MAX_MEDIA_BYTES) * 2)
-                except (ValueError, TypeError):
-                    return http_response(400, {'error': f'invalid {kind}'})
-            else:
-                body = None
+            limit, error = cls.BODY_RULES[mode]
+            if raw_path == '/api/memory/edit':
+                limit = MEMORY_EDIT_BODY_LIMIT
+            try:
+                if mode == 'raw_sticker' and handler.hub.sticker_library is None:
+                    raise ValueError
+                body = await handler._read_json_body_async(limit)
+            except (ValueError, KeyError, TypeError, UnicodeError):
+                return http_response(400, {'error': error})
             return await anyio.to_thread.run_sync(action, handler, url, body)
 
         return dispatch
@@ -872,8 +842,21 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         except OSError as exc:
             return http_response(500, {'error': f'保存指令失败：{exc}'})
 
-    def _get_peter_page(self, _query):
+    def _get_peter_page(self, query):
         try:
+            if query == {'view': ['cognition']}:
+                from veil.brain.brain_p4_api import consolidation_status, learned_versions
+                profile = getattr(self.hub.chat, 'profile', None)
+                learned = profile.status(with_text=True) if profile else None
+                try:
+                    versions = learned_versions(self.hub)
+                except (UserError, OSError, AttributeError, TypeError, ValueError) as exc:
+                    logging.getLogger(__name__).warning('Cognition version history unavailable: %s', type(exc).__name__)
+                    versions = []
+                return http_response(200, {
+                    'learned': learned, 'versions': versions,
+                    'consolidation': consolidation_status(self.hub),
+                })
             data = persona_versions.peter_page(self.hub.chat)
             if isinstance(data, dict) and isinstance(data.get('learned'), dict):
                 from veil.brain.profile_maintenance import cognition_budget_for

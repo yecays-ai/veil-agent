@@ -170,14 +170,20 @@ class ProcessRecoveryTests(unittest.TestCase):
                 _project(target, "old")
                 process = self._start("restore", backup, target, boundary)
                 self._kill_at_boundary(process)
-                self.assertTrue((target / backup_restore.RECOVERY_MARKER_NAME).exists())
-                with self.assertRaisesRegex(UserError, "未完成的备份恢复"):
+                marker = json.loads((target / backup_restore.RECOVERY_MARKER_NAME).read_text(encoding="utf-8"))
+                safety = Path(marker["original_safety_copy"])
+                self.assertIn("old chat", (safety / "data" / "peter" / "chat.jsonl").read_text())
+                with self.assertRaises(UserError) as caught:
                     Store(target / "data")
-                safety = list(self.root.glob("target.before-restore-*"))
-                self.assertTrue(safety)
-                self.assertTrue(any((item / "data" / "peter" / "chat.jsonl").exists() for item in safety))
-                # A deliberate rerun has a clear path: it preserves the interrupted target in a new safety copy.
-                backup_restore.restore_backup(backup, target, replace=True, confirm=lambda _: "RESTORE")
+                guidance = str(caught.exception)
+                for part in (str(safety), "backup_restore.py restore --backup", "--replace"):
+                    self.assertIn(part, guidance)
+                messages = []
+                _, second_safety = backup_restore.restore_backup(
+                    backup, target, replace=True, confirm=lambda _: "RESTORE", notice=messages.append)
+                self.assertNotEqual(safety, second_safety)
+                self.assertTrue(safety.exists() and second_safety.exists())
+                self.assertTrue(any(str(safety) in message for message in messages))
                 self.assertFalse((target / backup_restore.RECOVERY_MARKER_NAME).exists())
                 self.assertIn("new chat", (target / "data" / "peter" / "chat.jsonl").read_text())
                 self.assertEqual((target / "data" / "costs.jsonl").read_text().count("settle"), 1)

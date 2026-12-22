@@ -27,7 +27,8 @@ from veil.core.veil_agent import Budget, Character, Chat, Store
 from veil.server.chat_timeline import restore_chat_timeline
 from veil.server.web_agent import Hub
 from veil.tools import tools_agent
-from veil.tools.tool_facts import tool_fact_rows, verify_autonomous_action
+from tests.timeline_support import historical_user_receipt
+from veil.tools.tool_facts import tool_fact_rows
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE_COMMIT = '30d8b220fa6e959405901c1c7b18ce679fdb879b'
@@ -368,10 +369,10 @@ chat.send('Write target.txt now')
                     metadata={'side_effect': True, 'arguments_hash': tool_arguments_hash(json.dumps(args))},
                 )
                 # User verifies NOT executed
-                self.assertTrue(verify_autonomous_action(
+                historical_user_receipt(
                     store, role_id, 'req-unexec', 'call-unexec', 'not_executed',
-                    'Verified file still contains untouched.', allow_foreground=True,
-                ))
+                    'Verified file still contains untouched.',
+                )
                 step = {'n': 0}
 
                 def model(messages, *a, **k):

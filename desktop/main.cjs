@@ -519,7 +519,9 @@ const CHAT_GET = new Map([
   ['/api/life', [noQuery, ['life']]],
   ['/api/stickers', [noQuery, MAIN_ONLY]],
   ['/api/windows-apps', [noQuery, SETTINGS_VIEWS]],
-  ['/api/peter-page', [noQuery, ['peter', ...BRAIN_VIEWS]]],
+  ['/api/peter-page', [(params, keys) => noQuery(params, keys)
+    || (keys.length === 1 && params.get('view') === 'cognition'),
+    params => params.has('view') ? BRAIN_VIEWS : ['peter', ...BRAIN_VIEWS]]],
   ['/api/peter-page/versions', [noQuery, ['peter', ...BRAIN_VIEWS]]],
   ['/api/pending-approvals', [noQuery, ['activity', ...CONFIG_VIEWS]]],
   ['/api/chat/together', [noQuery, MAIN_ONLY]],
@@ -551,7 +553,6 @@ const CHAT_GET = new Map([
     && itemId.test(p.get(keys[0]) || ''), SNAPSHOT_VIEWS]],
   ['/api/diagnostics/overview', [(p, keys) => noQuery(p, keys) || (keys.length === 1 && p.get('failures') === '1'),
     [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
-  ['/api/diagnostics/links', [noQuery, [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
   ['/api/diagnostics/memory-review', [noQuery, ['diagnostics', 'brain-health']]],
   ['/api/diagnostics/issues', [(p, keys) => onlyKeys('hours', 'module', 'limit', 'failures')(p, keys)
     && p.getAll('failures').length <= 1 && optional(p, 'failures', /^1$/)
@@ -576,7 +577,6 @@ const CHAT_POST = new Map([
     '/api/stickers', '/api/stickers/upload', '/api/voice-style'], MAIN_ONLY),
   ...posts(['/api/activity', '/api/glance', '/api/quiet-hours'], ['activity']),
   ...posts(MEMORY_POSTS, ['memory', ...BRAIN_VIEWS]),
-  ...posts(['/api/diagnostics/handoff', '/api/diagnostics/verify-tool'], ['diagnostics']),
   ...posts(['/api/diagnostics/memory-review'], ['diagnostics', 'brain-health']),
   ...posts(['/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category',
     '/api/windows-apps'], SETTINGS_VIEWS),

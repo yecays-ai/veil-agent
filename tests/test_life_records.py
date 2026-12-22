@@ -11,6 +11,19 @@ from veil.life.life_records import LifeRecords, effective, fold_completed
 
 
 class LifeRecordsTest(unittest.TestCase):
+    def test_recurring_update_preserves_last_valid_check_through_bad_history(self):
+        with tempfile.TemporaryDirectory() as folder:
+            records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'fixture')
+            with patch('veil.life.life_records.now', return_value='2026-12-22T12:00:00+08:00'):
+                row = records.write({'kind': 'note', 'title': 'Recurring fixture', 'repeat': 'daily',
+                                     'state': 'completed'}, 'user')
+                with records.checks_path.open('a', encoding='utf-8') as handle:
+                    handle.write(json.dumps({'day': '2026-12-22', 'id': row['id']}) + '\n')
+                previous = records.checks_path.read_bytes()
+                records.write({'id': row['id'], 'state': 'completed'}, 'user')
+                self.assertEqual(previous, records.checks_path.read_bytes())
+                self.assertEqual('completed', records.daily_checks()['days']['2026-12-22'][row['id']]['state'])
+
     def test_notice_failure_is_reported_without_undoing_edit(self):
         with tempfile.TemporaryDirectory() as folder:
             store = SimpleNamespace(root=Path(folder), mutex=threading.RLock())

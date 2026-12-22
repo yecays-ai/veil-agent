@@ -379,7 +379,7 @@ class ParallelSubagentTests(unittest.TestCase):
         self._try_repeating_child_write(verified_absent=False, successful=True)
 
     def _try_repeating_child_write(self, verified_absent, *, successful=False):
-        from veil.tools.tool_facts import verify_autonomous_action
+        from tests.timeline_support import historical_user_receipt
 
         cfg, store = _make_role(self.root, host_execution=True)
         files = FilesystemTools(self.root, cfg, store)
@@ -413,8 +413,8 @@ class ParallelSubagentTests(unittest.TestCase):
                 if verified_absent and len(results) == 2:
                     prior = next(row for row in store.read('test/tools.jsonl')
                                  if row['tool'] == 'write_file' and row['state'] == '结果未知')
-                    self.assertTrue(verify_autonomous_action(store, 'test', prior['request_id'],
-                        prior['call_id'], 'not_executed', 'Temporary file is empty.', allow_foreground=True))
+                    historical_user_receipt(store, 'test', prior['request_id'],
+                        prior['call_id'], 'not_executed', 'Temporary file is empty.')
                 if len(results) < 4:
                     step = len(results) // 2
                     return _tool_msg([_call('write_file', action, f'append-{step}'),

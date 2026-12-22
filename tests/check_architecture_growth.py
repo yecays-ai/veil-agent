@@ -173,8 +173,7 @@ def ticket02_structure_violations(path, tree):
         if (name in {"getattr", "builtins.getattr"} and len(node.args) >= 2
                 and isinstance(node.args[1], ast.Constant) and node.args[1].value == "files"):
             yield f"{path}:{node.lineno}: pass the file capability explicitly"
-        if search and name in {"veil.tools.tool_facts.append_tool_receipt", "veil.tools.tool_facts.record_tool_activity",
-                               "veil.tools.tool_facts.verify_autonomous_action"}:
+        if search and name in {"veil.tools.tool_facts.append_tool_receipt", "veil.tools.tool_facts.record_tool_activity"}:
             yield f"{path}:{node.lineno}: search must not modify operation facts"
         if isinstance(node.func, ast.Attribute) and node.func.attr == "append" and len(node.args) >= 2:
             target = node.args[0]  # JsonlStore.append(path, row)

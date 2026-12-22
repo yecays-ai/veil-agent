@@ -636,6 +636,13 @@ class WritingTests(Fixture):
 
 
 class ControlTests(Fixture):
+    def test_unreadable_pending_work_is_not_reported_as_empty(self):
+        with (mock.patch.object(ExperienceMemory, 'pending', side_effect=OSError('fixture private detail')),
+              self.assertLogs('veil.brain.experience_memory', level='WARNING') as log):
+            self.assertIsNone(self.feature.status()['pending_chars'])
+        self.assertIn('OSError', log.output[0])
+        self.assertNotIn('fixture private detail', log.output[0])
+
     def test_zero_cap_stays_closed_after_unreadable_state_and_toggle(self):
         self.feature.set_daily_budget(0)
         self.feature.set_enabled(False)

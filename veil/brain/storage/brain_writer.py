@@ -7,7 +7,7 @@ committed). A hard delete keeps only a minimal tombstone, never the body or quot
 from __future__ import annotations
 
 import array
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import sqlite3
@@ -515,15 +515,17 @@ def _purge_library_postings(db, tables):
             db.execute(f"INSERT INTO {index}({index}) VALUES('optimize')")
 
 
-def apply_restore_tombstones(connection, markers):
-    ensure_schema(connection)
-    tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    connection.execute('PRAGMA secure_delete=ON')
-    with _write_tx(connection):
-        for mid, deleted_at, reason_hash in markers:
-            _erase_memory(connection, mid, tables)
-            connection.execute('INSERT OR IGNORE INTO tombstones(memory_id,deleted_at,reason_hash) VALUES(?,?,?)', (mid, deleted_at, reason_hash))
-        _purge_library_postings(connection, tables)
+def apply_restore_tombstones(path, markers):
+    with closing(connect_write(path)) as connection:
+        connection.execute('PRAGMA journal_mode=DELETE')
+        ensure_schema(connection)
+        tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        connection.execute('PRAGMA secure_delete=ON')
+        with _write_tx(connection):
+            for mid, deleted_at, reason_hash in markers:
+                _erase_memory(connection, mid, tables)
+                connection.execute('INSERT OR IGNORE INTO tombstones(memory_id,deleted_at,reason_hash) VALUES(?,?,?)', (mid, deleted_at, reason_hash))
+            _purge_library_postings(connection, tables)
 
 
 def hard_delete(connection, memory_id, reason=''):

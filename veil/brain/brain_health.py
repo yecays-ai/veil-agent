@@ -374,10 +374,10 @@ def _check_background_maintenance(checks, experience_status, judge_status):
     last, recovery = exp.get('last') or {}, exp.get('recovery') or {}
     counts = _recovery_counts(recovery)
     backlog = counts['pending'] + counts['needs_review'] + counts['needs_source']
-    last_terminal, last_run = _parse_dt(recovery.get('last_terminal_time')), _parse_dt(last.get('time'))
-    last_error = last.get('kind') == 'error' and not (last_terminal and last_run and last_terminal >= last_run)
+    from veil.brain.recent_experiences import experience_health
+    problem = {'error': '最近一次整理失败', 'stalled': '经历整理后台停滞'}.get(experience_health(exp))
     judge_breaker = bool((judge_status or {}).get('breaker_open'))
-    labels = [label for active, label in ((judge_breaker, '判官已熔断'), (last_error, '最近一次整理失败'), (backlog, f'待处理 {backlog} 条')) if active]
+    labels = [label for active, label in ((judge_breaker, '判官已熔断'), (problem, problem), (backlog, f'待处理 {backlog} 条')) if active]
     last_text = ('无' if not last else
                  f"{last.get('kind') or '?'} @ {last.get('time') or '?'}，"
                  f"写入 {last.get('written', 0)}、更新 {last.get('updated', 0)}、未修复 {last.get('unfixed', 0)}、"
@@ -398,7 +398,7 @@ def _check_background_maintenance(checks, experience_status, judge_status):
          'basis': 'experience-memory.jsonl recovery-state'}
         for it in (recovery.get('items') or [])[:6] if it.get('status') not in ('recovered', 'covered', 'historical', 'archived')
     ]
-    _check(checks, 'H-9', '后台整理与写入保护机制状态', 'warn' if (judge_breaker or last_error or backlog > 0) else 'good',
+    _check(checks, 'H-9', '后台整理与写入保护机制状态', 'warn' if (judge_breaker or problem or backlog > 0) else 'good',
            ' · '.join(labels) if labels else '护栏正常', impact,
            obj='brain-write-freeze / ExperienceMemory recovery ledger / RecallJudge',
            basis='直接读取运行组件 status()、recovery-state 账本与锁标志文件', source='live runtime components',
@@ -518,6 +518,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
 
         sampled_events = None
         with closing(_ro_connect(db)) as conn:
+            conn.execute('BEGIN DEFERRED')  # Every check sees one database state, including concurrent Dream writes.
             try:
                 tables, mem_rows, sidecar_rows = _read_health_memory_rows(conn, deadline)
                 _guard(deadline)

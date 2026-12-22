@@ -224,9 +224,7 @@ test('chat IPC scopes memory and maintenance actions to their supported windows'
     ]) assert.equal((await handler({ view, trusted: true }, route, body)).status, 200);
   }
   const diagnosticsActions = [
-    ['/api/diagnostics/handoff', { id: 'known-fixture' }],
     ['/api/diagnostics/memory-review', { action: 'dismiss', ref: 'fixture', source_key: 'test' }],
-    ['/api/diagnostics/verify-tool', { request_id: 'wake', call_id: 'tool', outcome: 'not_executed', evidence: 'fixture' }],
   ];
   for (const [route, body] of diagnosticsActions) {
     for (const view of [null, 'chat', 'diagnostics'])
@@ -239,6 +237,9 @@ test('chat IPC scopes memory and maintenance actions to their supported windows'
   assert.equal((await handler({ view: 'diagnostics', trusted: true }, '/api/diagnostics/memory-review')).status, 200);
   assert.equal((await handler({ view: 'brain-health', trusted: true }, '/api/diagnostics/memory-review')).status, 200);
   const diagnostics = { view: 'diagnostics', trusted: true };
+  assert.equal((await handler(diagnostics, '/api/diagnostics/links')).status, 403);
+  for (const retired of ['handoff', 'verify-tool'])
+    assert.equal((await handler(diagnostics, '/api/diagnostics/' + retired, {})).status, 403);
   for (const route of [
     '/api/diagnostics/overview?failures=1',
     '/api/diagnostics/issues?failures=1&hours=72&limit=120&module=tools',
