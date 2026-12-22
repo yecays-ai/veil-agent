@@ -1002,6 +1002,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
         from veil.server.http_routes import ApiRoutes
 
         retired = [{'id': 'github', 'builtin': True, 'enabled': False},
+                   {'id': 'github_read', 'builtin': True, 'enabled': True},
                    {'id': 'xiaohongshu', 'builtin': True, 'enabled': True},
                    {'id': 'chrome_bridge', 'managed': 'playwright', 'enabled': False}]
         qq = {'id': 'qq', 'builtin': True, 'adapter': 'qq', 'enabled': False}

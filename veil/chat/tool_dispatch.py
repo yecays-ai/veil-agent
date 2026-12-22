@@ -72,18 +72,18 @@ def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy):
     bg = chat.bg if autonomy else None
     if (bg and (runner := getattr(chat, 'autonomy_controller', None)) and not bg.is_glance
             and chat.mcp_services.managed_provider(name) in ('github', 'chrome_bridge')):
-        wake_stop, asked = should_stop, False
+        wake_stop = should_stop
         def should_stop():
-            if chat.bg is not bg or wake_stop():
+            return chat.bg is not bg or wake_stop()
+        def stop_waiting():
+            if should_stop():
                 return True
-            if asked and runner.hub.is_user_composing():
+            if runner.hub.is_user_composing():
                 runner.hub.background_state.request_interrupt()
                 return True
             return False
         def approval(prompt):
-            nonlocal asked
-            asked = True
-            return runner.hub.approval(prompt, should_stop=should_stop)
+            return runner.hub.approval(prompt, should_stop=stop_waiting)
     ctx = getattr(type(chat.mcp_services), 'tool_context', None)
     with (ctx(chat.mcp_services, name, request_id, tool_call_id, bg.run_id if bg else None) if callable(ctx) else nullcontext()):
         result, state, summary = chat.mcp_services.invoke(

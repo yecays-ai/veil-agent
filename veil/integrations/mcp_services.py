@@ -388,7 +388,7 @@ class MCPServices:
                     retired = row.get('adapter', row.get('id')) if isinstance(row, dict) and row.get('builtin') is True else None
                     if isinstance(row, dict) and row.get('managed') == 'playwright':
                         retired = CHROME_BRIDGE_SERVICE
-                    elif retired not in (GITHUB_SERVICE, 'xiaohongshu'):
+                    elif retired is None or retired in BUILTIN_ADAPTERS:
                         kept.append(row)
                         continue
                     if row.get('enabled') is False:

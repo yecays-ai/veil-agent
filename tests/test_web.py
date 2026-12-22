@@ -2294,6 +2294,12 @@ output_cny_per_million = "8"
             if tool == 'browser_evaluate':
                 return json.dumps(page)
             dispatched.append(tool)
+            if action == 'compose-after':
+                hub.input_coordinator.set_composing(True, 'phone')
+                try:
+                    self.assertFalse(kw['should_stop'](), 'typing must not abort an already dispatched approved call')
+                finally:
+                    hub.input_coordinator.set_composing(False, 'phone')
             return 'fixture result'
         worker.call.side_effect = native
         manager.config = {'enabled': True, 'services': [
@@ -2303,7 +2309,7 @@ output_cny_per_million = "8"
             manager._link(row['id']).worker = worker
         with patch.object(manager, '_worker', return_value=worker), patch.object(manager, '_worker_status', return_value='connected'), patch.object(
                 manager, '_catalog', side_effect=lambda svc, w: dict(manager._schema_entries(svc, w.tools))):
-            for action, source in (('read', 'github'), ('y', 'github'), ('y', 'chrome_bridge'), ('n', 'github'),
+            for action, source in (('read', 'github'), ('y', 'github'), ('compose-after', 'github'), ('y', 'chrome_bridge'), ('n', 'github'),
                                    ('timeout', 'github'), ('stop', 'github'), ('input', 'github')):
                 with self.subTest(action=action, source=source):
                     dispatched.clear()
@@ -2324,12 +2330,12 @@ output_cny_per_million = "8"
                             elif action == 'input':
                                 self.assertEqual(self.call('/api/send', {'text':'Change of plan'})[0], 200)
                             else:
-                                self.assertEqual(self.call('/api/approve', {'id': card, 'answer': action})[0], 200)
+                                self.assertEqual(self.call('/api/approve', {'id': card, 'answer': 'y' if action == 'compose-after' else action})[0], 200)
                             thread.join(2)
                             self.assertEqual(self.call('/api/approve', {'id': card, 'answer': 'y'})[0], 409)
                         thread.join(4)
                         self.assertFalse(thread.is_alive())
-                    self.assertEqual(dispatched, [tool] if action in ('y', 'read') else [], runner.rows[-1:])
+                    self.assertEqual(dispatched, [tool] if action in ('y', 'read', 'compose-after') else [], runner.rows[-1:])
                     self.assertEqual(sum(e['kind'] == 'approval' for e in hub.events) - cards, int(action != 'read'))
                     self.assertIsNone(hub.pending)
                     if action == 'input':
