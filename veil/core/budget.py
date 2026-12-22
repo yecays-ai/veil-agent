@@ -354,15 +354,18 @@ class Budget:
     @synchronized
     def settle_stale_glance(self):
         try:
-            stamp, run = datetime.fromisoformat(self.clock()), self._read_cost_totals()
-        except (ValueError, TypeError, UserError):
+            stamp = datetime.fromisoformat(self.clock())
+        except (ValueError, TypeError):
             return 0
         def stale(row):
             try:
                 return row.get('category') == 'glance' and (stamp - datetime.fromisoformat(row['period'])).total_seconds() >= self.STALE_GLANCE_SECONDS
             except (KeyError, ValueError, TypeError):
                 return False
-        return self._recover(run, stale, lambda _: False, lambda _: 'glance-stale-recovered')
+        try:
+            return self._recover(stale, lambda _: False, lambda _: 'glance-stale-recovered')
+        except UserError:
+            return 0
 
     @synchronized
     def totals(self, stamp=None):

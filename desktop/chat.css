@@ -353,8 +353,8 @@ body{isolation:isolate}
 .background-settings button,.custom-css-actions button{min-height:32px;border:1px solid var(--line);border-radius:8px;background:var(--panel-2);padding:5px 9px;color:var(--text);font-size:11px}
 .custom-css-label{font-size:12px;font-weight:600}
 .peter-ref-preview{max-width:96px;max-height:96px;border-radius:10px;object-fit:cover}
-.windows-apps-details{border-top:0;padding-top:0;margin-top:0}
-.windows-apps-details #windows-apps-list{margin-top:8px}
+#windows-apps-card .windows-apps-details{border-top:0;padding-top:0;margin-top:0}
+#windows-apps-card .windows-apps-details #windows-apps-list{margin-top:8px}
 .appearance-card #custom-css{width:100%;min-height:110px;max-height:220px;resize:vertical;border:1px solid var(--line);border-radius:10px;padding:10px;background:rgb(var(--surface-2-rgb)/var(--view-alpha,var(--window-alpha)));color:var(--text);font:11px/1.55 Consolas,monospace;outline:none}
 .appearance-card #custom-css:focus{border-color:var(--accent)}
 .custom-css-actions{display:flex;align-items:center;justify-content:space-between;gap:8px}.custom-css-actions span{color:var(--muted);font-size:10px}.custom-css-actions button{flex:none}
