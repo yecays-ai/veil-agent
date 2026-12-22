@@ -744,13 +744,13 @@ output_cny_per_million = "8"
                     with self.subTest(tool=name, origin=origin), chat.host_turn.scope(chat, origin, autonomous, settings):
                         result = chat_dispatch._execute_tool_call(chat, call, 'request', origin, autonomous, offered)
                         self.assertEqual(result.state, '成功')
-                        self.assertIs(interaction.invoke.call_args.kwargs['owner_task'], expected and name != 'windows_launch')
+                        self.assertIs(interaction.invoke.call_args.kwargs['owner_task'], expected)
                         self.assertFalse(interaction.invoke.call_args.kwargs['autonomous'])
                 with (host_work_scope(HostWork(cfg.id, 'Fictional owner task')),
                       chat.host_turn.scope(chat, 'followup', False, {'system_event': True})):
                     result = chat_dispatch._execute_tool_call(chat, call, 'request', 'followup', False, offered)
                     self.assertEqual(result.state, '成功')
-                    self.assertIs(interaction.invoke.call_args.kwargs['owner_task'], name != 'windows_launch')
+                    self.assertTrue(interaction.invoke.call_args.kwargs['owner_task'])
                 for activity, active in (
                     (self.budget.autonomous(cfg.id, wake_id='synthetic-wake'), True),
                     (self.budget.autonomous(cfg.id), False),

@@ -746,6 +746,8 @@ class MCPServices:
                         description += ' Use that branch as head; leave merging to the owner.'
                 elif {'owner', 'repo'} <= (params.get('properties') or {}).keys():
                     description += f' Local checkout: {repo}.'
+            elif service.get('managed') == CHROME_BRIDGE_SERVICE and tool.name == 'browser_evaluate':
+                description += ' For custom players, target the first video with `HTMLMediaElement.prototype.play.call(document.querySelector("video"))` (also pause or audio).'
             yield name, (description, params)
 
     def _service_available(self, service, host_task):

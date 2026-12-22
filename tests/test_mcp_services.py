@@ -948,14 +948,15 @@ class NativeMCPPolicyTests(unittest.TestCase):
 
         import os
         import subprocess
+        from veil.core.character_config import Character
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GIT_CONFIG_COUNT='1',
                 GIT_CONFIG_KEY_0='safe.directory', GIT_CONFIG_VALUE_0=Path(tmp).as_posix()):
             for argv in (('init', '--quiet'), ('remote', 'add', 'origin', 'https://github.com/owner/project.git'),
                          ('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')):
                 subprocess.run(['git', *argv], cwd=tmp, check=True)
-            cfg = SimpleNamespace(id='fixture', root=Path(tmp))
+            cfg = Character('fixture', 'Fixture', '', 1, 1, {}, '', root=str(Path(tmp).resolve()), web={'enabled': True})
             self.assertIsNone(mcp_services.mcp_policy.github_work_scope(cfg), 'a separate config checkout is not authorized')
-            with patch.object(mcp_services.mcp_policy, 'PROJECT_ROOT', cfg.root):
+            with patch.object(mcp_services.mcp_policy, 'PROJECT_ROOT', Path(tmp).resolve()):
                 manager = MCPServices(Path(tmp) / 'mcp.json', initial_services=[self.managed()], cfg=cfg)
             self.addCleanup(manager.close)
             self.assertEqual(manager.github_work, ('owner/project', 'veil/fixture/', 'main'))
@@ -1232,6 +1233,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
             ('browser_wait_for', {'text': 'Ready'}, 'allow'),
             ('browser_wait_for', {'expression': 'customExpression()'}, 'ask'),
             ('browser_evaluate', {'expression': 'document.querySelector("video")?.paused'}, 'allow'),
+            ('browser_wait_for', {'expression': 'HTMLMediaElement.prototype.play.call(document.querySelector("video"))'}, 'ask'),
             ('browser_evaluate', {'expression': 'customExpression()'}, 'ask'),
             ('browser_cdp', {'method': 'Network.getAllCookies'}, 'ask'),
             ('browser_close_tab', {'tabId': 3}, 'ask'),

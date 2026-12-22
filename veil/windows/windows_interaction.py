@@ -64,8 +64,8 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
             'Find installed Windows desktop apps from the Start Menu, App Paths, and WindowsApps. Returns a list with app_id, name, can_launch, can_observe, and can_interact. Optional query filters by name or app_id. Read-only.',
             {'query': {'type': 'string', 'description': 'Optional search term to filter apps by name or app_id.'}}),
     _schema('windows_launch',
-            'Open an allowlisted app or a discovered app with can_launch=true, or reuse its open window. Use the exact app_id from discovery.',
-            {'app_id': {'type': 'string', 'description': 'Exact app_id from application discovery or the role allowlist.'}},
+            'Open an installed app with can_launch=true or a configured app; reuse its window if already open.',
+            {'app_id': {'type': 'string', 'description': 'Exact app_id from windows_discover_apps or role settings.'}},
             ('app_id',)),
     _schema('windows_manage',
             'Activate (also restores a minimized window), minimize, or restore an eligible current window. An authorized desktop task can use an open normal app without saving permission for it.',
@@ -428,7 +428,7 @@ class WindowsInteractionTools:
         if selected is None:
             raise ObservationError('The selected window is closed or changed. List windows again; no title-based fallback is allowed.')
         if self.application_id_for(selected) != app_id:
-            raise ObservationError('The selected window process path does not match the requested allowlisted application.')
+            raise ObservationError('The selected window process path does not match the requested application.')
         return selected
 
     def _wait_for_idle_after_approval(self, stopped):
@@ -469,7 +469,7 @@ class WindowsInteractionTools:
     def invoke(self, name, args, approval=None, *, should_stop=None, owner_task=False, autonomous=False):
         summary = self.preview_summary(name, args)
         if not self.enabled or not self.platform_enabled or name not in WINDOWS_INTERACTION_TOOL_NAMES or name not in {t.name for t in self.tools}:
-            return WindowsToolResult('Windows interaction is unavailable for this character, platform, or allowlist.', activity_detail=f'{summary} 桌面交互当前不可用。'), '被拒绝', summary
+            return WindowsToolResult('Windows interaction is unavailable for this character, platform, or desktop configuration.', activity_detail=f'{summary} 桌面交互当前不可用。'), '被拒绝', summary
         if not isinstance(args, dict):
             return WindowsToolResult('A JSON object of arguments is required.', activity_detail=f'{summary} 参数无效：参数必须是一个 JSON 对象。',
                                      fix='Call it again with one JSON object of arguments.', received=args), '被拒绝', summary
@@ -485,7 +485,7 @@ class WindowsInteractionTools:
             'desktop_icons_read': lambda: self._desktop_icons_read(args, should_stop, summary),
             'desktop_icons_arrange': lambda: self._desktop_icons_arrange(args, should_stop, summary),
             'desktop_icons_restore': lambda: self._desktop_icons_restore(args, should_stop, summary),
-            'windows_launch': lambda: self._launch(args, should_stop, summary),
+            'windows_launch': lambda: self._launch(args, should_stop, summary, task_access),
             'windows_manage': lambda: self._manage(args, approval, should_stop, summary, task_access=task_access),
             'windows_control_action': lambda: self._control_action(args, approval, should_stop, summary, task_access=task_access),
             'windows_canvas_action': lambda: canvas_action(self, args, should_stop, summary),
@@ -577,14 +577,14 @@ class WindowsInteractionTools:
             msg, state = f'图标恢复结果未验证，已移动 {cnt} 个。', '结果未确认'
         return self._success(res, f'{msg}（目标快照: {res["snapshot_id"]}）', msg), state
 
-    def _launch(self, args, should_stop, summary):
+    def _launch(self, args, should_stop, summary, task_access):
         if set(args) != {'app_id'} or not isinstance(args.get('app_id'), str):
-            return WindowsToolResult('Use the exact app_id of an allowlisted or discovered launchable app.', activity_detail='参数无效。'), '被拒绝'
+            return WindowsToolResult('Use the exact app_id of a configured or discovered launchable app.', activity_detail='参数无效。'), '被拒绝'
         app = self.get_app(args['app_id'])
         if app is None:
-            return WindowsToolResult('That app_id is not allowlisted or discovered; no executable was started.', activity_detail=f'{summary} 未找到该应用。'), '被拒绝'
-        if app.get('discovered') and not app.get('can_launch'):
-            return WindowsToolResult('This discovered application cannot be safely launched automatically; launch was refused.', activity_detail=f'{summary} 安全规则拒绝启动。'), '被拒绝'
+            return WindowsToolResult('That app_id was not configured or discovered; no executable was started.', activity_detail=f'{summary} 未找到该应用。'), '被拒绝'
+        if app.get('discovered') and not (app.get('can_launch') and (app.get('can_interact') or task_access)):
+            return WindowsToolResult('This discovered application cannot be launched in the current desktop task; nothing was started.', activity_detail=f'{summary} 安全规则拒绝启动。'), '被拒绝'
 
         def op(stop):
             windows = [i for i in self.backend.list_windows(stop) if self.application_id_for(i) == app['app_id']]
@@ -618,7 +618,7 @@ class WindowsInteractionTools:
                     return self._success({'app_id': app['app_id'], 'application': app['label'], 'window_id': sel['id'],
                                           'reused': bool(windows), 'confirmed': True}, '应用窗口已出现，并已按程序路径确认身份。', f'{app["label"]} 已启动并确认窗口。')
                 time.sleep(0.1)
-            raise InteractionUncertain('The app process was started but its allowlisted window did not appear before timeout; do not launch it again automatically.')
+            raise InteractionUncertain('The app process was started but its matching window did not appear before timeout; do not launch it again automatically.')
 
         return self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=True)
 
@@ -778,7 +778,7 @@ class WindowsInteractionTools:
                 or not isinstance(args.get('app_id'), str) or not self._valid_window_id(args.get('window_id'))
                 or not isinstance(args.get('control_id'), str) or not _CONTROL_ID.fullmatch(args['control_id'])
                 or action not in _ALLOWED_ACTIONS):
-            return WindowsToolResult('Use an exact allowlisted app_id, current window_id, fresh control_id, and supported action.', activity_detail='参数无效。'), '被拒绝'
+            return WindowsToolResult('Use the app_id and window_id from the current window, a fresh control_id and a supported action.', activity_detail='参数无效。'), '被拒绝'
         if action == 'set_text':
             tv = args.get('text')
             if not isinstance(tv, str) or len(tv) > MAX_TEXT_CHARS or '\x00' in tv:

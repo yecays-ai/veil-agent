@@ -895,8 +895,9 @@ idle_seconds = 3
             self.assertEqual(backend.actions, before_actions)
 
     def test_autonomous_cold_launch_uses_discovered_exe_without_browser_input_access(self):
+        from veil.tools.host_turn import execution_task
         for actor in ({'autonomous': True}, {'owner_task': True}):
-            with self.subTest(actor=actor):
+            with self.subTest(actor=actor), execution_task('fake-desktop-turn'):
                 backend = FakeInteractionBackend()
                 cfg = SimpleNamespace(web={'enabled': True}, tools={'host_execution': False})
                 tools = WindowsInteractionTools(True, {}, backend=backend, platform_enabled=True,
@@ -919,6 +920,7 @@ idle_seconds = 3
                 backend.start_application = Mock(side_effect=start)
                 for invalid in ({'app_id': path}, {**args, 'url': 'https://example.invalid/'}):
                     self.assertEqual(tools.invoke('windows_launch', invalid, approval, **actor)[1], '被拒绝')
+                self.assertEqual(tools.invoke('windows_launch', args, approval)[1], '被拒绝')
                 backend.start_application.assert_not_called()
                 result, state, _ = tools.invoke('windows_launch', args, approval, **actor)
                 self.assertEqual(state, '成功', result)

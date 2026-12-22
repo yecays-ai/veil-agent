@@ -119,7 +119,7 @@ def group_of(name):
 
 def effective_group(name, configured, *, autonomy=False, services=None):
     """The group that hides a tool for this role and request kind, or None if directly offered."""
-    if autonomy and name in ('web_search', 'web_fetch'):
+    if not configured or autonomy and name in ('web_search', 'web_fetch'):
         return None  # Restore public lookup without making the heavier web tools standing tools.
     group = group_of(name)
     if services is not None and isinstance(name, str) and name.startswith('mcp__'):
@@ -130,7 +130,7 @@ def effective_group(name, configured, *, autonomy=False, services=None):
             group = 'github' if services.subagent_readable(name) is True else 'github_write'
         elif group in ('web', 'github'):
             group = _service_group(name)
-    if group is None or not configured:
+    if group is None:
         return None
     if group in configured:
         return group

@@ -1,5 +1,6 @@
 """One approval policy for managed GitHub and Chrome Bridge MCP tools."""
 import json
+from pathlib import Path
 import re
 import subprocess
 from urllib.parse import parse_qsl, unquote, urlsplit
@@ -97,11 +98,9 @@ _ELEMENT_JS = r"""
         field, sensitive, search: !!search, cart, variant, commit: commit || !!submission.draft, ...submission};
 }
 """
-VIDEO_STATUS_EXPRESSIONS = frozenset(
-    f'document.querySelector("{selector}")?.{field}'
-    for selector in ('video', 'audio')
-    for field in ('paused', 'ended', 'currentTime', 'duration', 'readyState')
-)
+_MEDIA = ('document.querySelector("video")', 'document.querySelector("audio")')
+_MEDIA_STATUS = {f'{el}?.{field}' for el in _MEDIA for field in ('paused', 'ended', 'currentTime', 'duration', 'readyState')}
+_MEDIA_CONTROL = {f'HTMLMediaElement.prototype.{method}.call({el})' for el in _MEDIA for method in ('play', 'pause')}
 
 
 def parse_json_result(text):
@@ -129,7 +128,7 @@ def _web_url(url, *, relative=False):
         actions = [value for key, value in parse_qsl(link.query) if key.lower() in ('action', 'op', 'do', 'cmd')]
         target = '/'.join([unquote(link.path), *actions])
         return (link.scheme.lower() in (('http', 'https', '') if relative else ('http', 'https'))
-                and not re.search(r'(?:^|[/_-])(?:log[-_]?out|sign[-_]?out|delete|unsubscribe|revoke|checkout|pay|payment|purchase|place[-_]?order|publish)(?:$|[/_.-])', target, re.I))
+                and not re.search(r'(?:^|[/_-])(?:log[-_]?out|sign[-_]?out|delete|unsubscribe|revoke|checkout|pay|payment|purchase|(?:place|create|confirm|submit)[/_-]?orders?|orders?[/_-](?:create|confirm|submit|place)|publish)(?:$|[/_.-])', target, re.I))
     except ValueError:
         return False
 
@@ -175,7 +174,7 @@ def action_decision(tool, args, info):
 
 def github_work_scope(cfg):
     role, root = getattr(cfg, 'id', ''), getattr(cfg, 'root', None)
-    if root != PROJECT_ROOT or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', role or ''):
+    if not root or Path(root).resolve() != PROJECT_ROOT or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', role or ''):
         return None
 
     def git(*args):
@@ -236,10 +235,10 @@ def tool_policy(sid, tool, args=None, *, worker=None, read_hint=False, github_wo
         if tool == 'browser_navigate':
             safe = (action == 'goto' and safe) or action in ('back', 'forward', 'reload')
         return ('allow' if safe else 'ask'), ({'url': url} if safe or tool == 'browser_new_tab' else _evaluate(worker, _PAGE_JS))
-    if tool == 'browser_wait_for' and not args.get('expression'):
-        return 'allow', {}
-    if tool in ('browser_evaluate', 'browser_wait_for') and str(args.get('expression') or '') in VIDEO_STATUS_EXPRESSIONS:
-        return 'allow', {}
+    if tool in ('browser_evaluate', 'browser_wait_for'):
+        expr = str(args.get('expression') or '')
+        if expr in _MEDIA_STATUS or expr in (_MEDIA_CONTROL if tool == 'browser_evaluate' else ('',)):
+            return 'allow', {}
     if tool in ('browser_click', 'browser_type', 'browser_select_option', 'browser_press_key'):
         target = ({key: args[key] for key in ('ref', 'x', 'y') if key in args}
                   if tool != 'browser_press_key' else {})

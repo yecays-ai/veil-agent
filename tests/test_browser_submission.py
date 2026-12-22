@@ -45,6 +45,7 @@ class BrowserSubmissionTest(unittest.TestCase):
                 <a id="script-cart" href="javascript:window.sent.push('bad')">加入购物车</a>
                 <iframe id="embedded" srcdoc="<button>加入购物车</button>"></iframe>
                 <button aria-label="加入购物车" id="buy-alternate">立即购买</button>
+                <a aria-label="Add to cart" id="create-order" href="/order/create?add-to-cart=123">Add to cart</a>
                 <a aria-label="加入购物车" id="cart-checkout" href="/checkout/?add-to-cart=123">加购</a>
                 <a aria-label="加入购物车" id="cart-order" href="/place-order">加购</a>
                 <a aria-label="加入购物车" id="cart-cross-origin" href="https://other.invalid/?add-to-cart=123">加购</a>
@@ -82,7 +83,7 @@ class BrowserSubmissionTest(unittest.TestCase):
             key, typing = 'mcp__chrome_bridge__browser_press_key', 'mcp__chrome_bridge__browser_type'
             manager._link('chrome_bridge').worker = worker
             try:
-                with patch.object(manager, '_worker_status', return_value='connected'), patch.object(manager, '_catalog', return_value={name, key, typing}):
+                with patch.object(manager, '_worker_status', return_value='connected'), patch.object(manager, '_catalog', return_value={name, key, typing, 'mcp__chrome_bridge__browser_evaluate'}):
                     def approve(prompt):
                         for value in ('Draft A', 'Fixture title', 'Fixture friend'):
                             self.assertIn(value, prompt)
@@ -118,9 +119,9 @@ class BrowserSubmissionTest(unittest.TestCase):
                     self.assertEqual(manager.invoke(typing, {'ref': 'token', 'text': 'PRIVATE6'}, no)[1], '被拒绝')
                     self.assertNotIn('PRIVATE6', no.call_args.args[0])
                     approvals_before = no.call_count
-                    for ref in ('buy-alternate', 'cart-checkout', 'cart-order', 'cart-cross-origin', 'embedded', 'native-pay', 'native-external', 'script-cart', 'unknown-action'):
+                    for ref in ('buy-alternate', 'cart-checkout', 'cart-order', 'cart-cross-origin', 'embedded', 'native-pay', 'native-external', 'script-cart', 'unknown-action', 'create-order'):
                         manager.invoke(name, {'ref': ref}, no)
-                    self.assertEqual(no.call_count, approvals_before + 9)
+                    self.assertEqual(no.call_count, approvals_before + 10)
                     for ref in ('cart', 'cartchild', 'customcart', 'native-cart', 'cart-link', 'cart-anchor', 'void-cart', 'noop-cart', 'size', 'product-link', 'nav-tab', 'native-player'):
                         calls.clear()
                         self.assertEqual(manager.invoke(name, {'ref': ref}, None)[1], '成功')
@@ -142,6 +143,11 @@ class BrowserSubmissionTest(unittest.TestCase):
                     media.focus()
                     for paused in (False, True):
                         self.assertEqual(manager.invoke(key, {'key': 'Space'}, None)[1], '成功')
+                        page.wait_for_function("paused => document.querySelector('audio').paused === paused", arg=paused)
+                    media.evaluate('el=>el.controls=false')
+                    for method, paused in (('play', False), ('pause', True)):
+                        expr = f'HTMLMediaElement.prototype.{method}.call(document.querySelector("audio"))'
+                        self.assertEqual(manager.invoke('mcp__chrome_bridge__browser_evaluate', {'expression': expr}, None)[1], '成功')
                         page.wait_for_function("paused => document.querySelector('audio').paused === paused", arg=paused)
             finally:
                 manager._link('chrome_bridge').worker = None
