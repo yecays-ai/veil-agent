@@ -56,6 +56,41 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
+    def test_wallet_owner_can_edit_or_delete_and_debt_counts_toward_goal(self):
+        from veil.core.agent_types import UserError
+        from veil.life.wallet import snapshot, update
+        chat, _ = _make_chat(self.root)
+        notices = []
+        chat.interaction_updated = notices.append
+        update(chat, {'action':'expense','amount_cents':100,'reason':'mistyped'}, actor='user', record_id='wrong')
+        update(chat, {'action':'goal','amount_cents':279,'reason':'later goal'}, actor='character', record_id='goal')
+        state = update(chat, {'action':'owe','amount_cents':29,'reason':'remaining debt'}, actor='character', record_id='debt')
+        self.assertEqual((state['pocket_cents'], state['goal_remaining_cents']), (-129, 408))
+        edit = {'action':'edit','target_id':'wrong','target_revision':'wrong','amount_cents':50,'reason':'correct amount'}
+        with self.assertRaises(UserError):
+            update(chat, edit, actor='character')
+        state = update(chat, edit, actor='user', record_id='correction')
+        self.assertEqual((state['pocket_cents'], state['goal_remaining_cents']), (-79, 358))
+        self.assertEqual(state['transactions'][0]['reason'], 'correct amount')
+        self.assertEqual(state, snapshot(chat))
+        self.assertEqual(update(chat, edit, actor='user', record_id='correction'), state)
+        with self.assertRaises(UserError):
+            update(chat, edit, actor='user', record_id='stale')
+        self.assertIn('修改', notices[-1]['text'])
+        state = update(chat, {'action':'delete','target_id':'wrong','target_revision':'correction'}, actor='user', record_id='removed')
+        self.assertEqual((state['pocket_cents'],state['goal_remaining_cents']), (-29,308))
+        self.assertNotIn('wrong', [row['id'] for row in state['transactions']])
+        self.assertEqual(state['revision'], 5)
+        self.assertIn('删除', notices[-1]['text'])
+        state = update(chat, {'action':'owed','amount_cents':29}, actor='character')
+        self.assertEqual((state['pocket_cents'],state['goal_remaining_cents']), (0,279))
+        self.assertEqual(state['goal']['amount_cents'],279)
+        state = update(chat, {'action':'edit','target_id':'goal','target_revision':'goal','amount_cents':200,'reason':'smaller goal'}, actor='user', record_id='goal-edit')
+        self.assertEqual((state['goal']['name'],state['goal_remaining_cents']), ('smaller goal',200))
+        state = update(chat, {'action':'delete','target_id':'goal','target_revision':'goal-edit'}, actor='user')
+        self.assertIsNone(state['goal'])
+        self.assertIsNone(state['goal_remaining_cents'])
+
     def test_wallet_uses_one_journal_across_actor_operations_and_model_context(self):
         from veil.core.agent_types import UserError
         from veil.life.wallet import context_line, snapshot, update
@@ -89,24 +124,24 @@ class InteractionAwarenessTests(unittest.TestCase):
         update(chat, {'action': 'gift', 'amount_cents': 10, 'reason': 'Treat'}, actor='character')
         update(chat, {'action': 'owe', 'amount_cents': 12, 'reason': 'Virtual debt'}, actor='character')
         state = snapshot(chat)
-        self.assertEqual((state['pocket_cents'], state['savings_cents'], state['iou_cents']), (40, 50, -12))
+        self.assertEqual((state['pocket_cents'], state['savings_cents']), (28, 50))
         self.assertEqual(len(state['transactions']), 7)
         self.assertEqual(len(events), 7)
         self.assertIn('First allowance', events[0]['text'])
         self.assertTrue(all(event['kind'] == 'user_activity' for event in events))
         self.assertEqual(len(chat_interactions.recent_interaction_activity(chat, include_character=True)), 7)
         self.assertIn('First allowance', str(private_interaction_notices(chat)))
-        self.assertIn('pocket ¥0.40', context_line(chat))
+        self.assertIn('pocket ¥0.28', context_line(chat))
         chat.history, chat.rounds = chat.recent()
         chat.send('What is in your wallet?')
-        self.assertIn('pocket ¥0.40', str(calls[0]['messages']))
+        self.assertIn('pocket ¥0.28', str(calls[0]['messages']))
         self.assertEqual(snapshot(chat), state)
         receipt = next(m['content'] for m in calls[1]['messages'] if m['role'] == 'tool')
         self.assertIn('pocket_cents', receipt)
         self.assertIn('First allowance', receipt)
         update(chat, {'action': 'expense', 'amount_cents': 210, 'reason': 'Virtual purchase'}, actor='character')
-        self.assertEqual(snapshot(chat)['pocket_cents'], -170)
-        self.assertIn('pocket -¥1.70', context_line(chat))
+        self.assertEqual(snapshot(chat)['pocket_cents'], -182)
+        self.assertIn('pocket -¥1.82', context_line(chat))
         with self.assertRaises(UserError):
             update(chat, {'action': 'save', 'amount_cents': 1, 'reason': 'No money to save'}, actor='character')
 

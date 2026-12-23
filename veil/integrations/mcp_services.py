@@ -32,6 +32,12 @@ from veil.tools.tool_access import READ_ONLY_TOOLS
 TOOL_PREFIX = 'mcp__'
 CALL_TIMEOUT, START_TIMEOUT, START_WATCHDOG = 20, 60, 65
 HEAL_DELAYS, HEAL_POLL, RECOVERED_NOTICE_SECONDS = (15, 60, 300, 900, 1800), 5, 600
+_PRINTER_PREVIEW_ERRORS = {
+    'Text does not fit': 'This note does not fit the paper. Shorten it, or use smaller type or margins.',
+    'Image does not fit': 'The image does not fit the paper. Use a smaller width or set width_mm to 0 to fit.',
+    'Margin exceeds': 'The margins leave no printable area. Use a smaller margin.',
+    'Printer preview timed out': 'The AY-D33 did not respond in time. Check the printer and try previewing again. Nothing was printed.',
+}
 _MCP_NAME_RE = re.compile(r'mcp__([a-z][a-z0-9_]{0,31}?)__(.+)')
 STATUS_TOOL_NAME = 'mcp_status'
 STATUS_TOOL_SCHEMA = {'type': 'function', 'function': {
@@ -232,7 +238,10 @@ class _Worker:
                         private = self.service['id'] == 'printer' and name in ('preview_note', 'preview_image', 'read_print')
                         text = _mcp_content_text(resp.content)
                         if resp.isError:
-                            raise RuntimeError('The printer could not return a proof.' if private else ('MCP 工具返回错误：' + text)[:300])
+                            if private:
+                                reason = text.removeprefix(f'Error executing tool {name}: ') if name != 'read_print' else ''
+                                raise RuntimeError(_PRINTER_PREVIEW_ERRORS.get(reason, 'The printer could not return a proof.'))
+                            raise RuntimeError(('MCP 工具返回错误：' + text)[:300])
                         if not text and resp.structuredContent is not None:
                             text = json.dumps(resp.structuredContent, ensure_ascii=False)
                         text = text[:self.result_limit]

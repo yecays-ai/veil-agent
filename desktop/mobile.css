@@ -122,7 +122,8 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   @media (prefers-reduced-motion: reduce) {
     html.mobile #phone-tabs button svg { transition: none; }
   }
-  html.mobile.phone-keyboard-open #phone-tabs { display: none; }
+  html.mobile.phone-keyboard-open #phone-tabs,
+  html.mobile:has(#composer.stickers-open) #phone-tabs { display: none; }
   html.mobile #phone-settings-tabs { display: flex; gap: 8px; margin: 0 0 16px; }
   html.mobile body #phone-settings-tabs button {
     flex: 1; min-height: 44px; border: 0; border-bottom: 2px solid var(--veil-rule);
@@ -219,6 +220,8 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   }
   /* Stickers sit on the same glass as the composer, not on a second tinted sheet. */
   html.mobile #composer #sticker-panel {
+    height: calc(var(--phone-keyboard-height, min(36dvh, 300px)) - 4px);
+    max-height: none; margin: 0; overflow-y: auto; padding-bottom: var(--phone-composer-bottom);
     background: transparent;
     border: 0; box-shadow: none;
     -webkit-backdrop-filter: none;

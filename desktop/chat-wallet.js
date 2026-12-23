@@ -2,29 +2,31 @@ const WALLET_LABEL={reward:'奖励',fine:'罚款',save:'存入储蓄罐',withdra
 const walletMoney=c=>(c<0?'−':'')+'¥'+Math.floor(Math.abs(c)/100)+'.'+String(Math.abs(c)%100).padStart(2,'0');
 let walletVersion=-1,walletRequest=0;
 function renderWallet(data){
-  if(data.transactions.length<walletVersion)return;
-  walletVersion=data.transactions.length;
+  if(data.revision<walletVersion)return;
+  walletVersion=data.revision;
   $('wallet-title').textContent=characterName()+' 的小钱包';
   $('wallet-pocket').textContent=walletMoney(data.pocket_cents);
   $('wallet-savings').textContent=walletMoney(data.savings_cents);
   $('wallet-goal').hidden=!data.goal;
   if(data.goal){
+    const remaining=data.goal_remaining_cents;
     $('wallet-goal-label').textContent=data.goal.name+' · '+walletMoney(data.savings_cents)+' / '+walletMoney(data.goal.amount_cents)
-      +(data.savings_cents>=data.goal.amount_cents?'，目标达成':'，还差 '+walletMoney(data.goal.amount_cents-data.savings_cents));
+      +(remaining===0?'，目标达成':'，还差 '+walletMoney(remaining)+(data.pocket_cents<0?'（含欠款）':''));
     $('wallet-goal-progress').max=data.goal.amount_cents;
-    $('wallet-goal-progress').value=Math.min(data.savings_cents,data.goal.amount_cents);
+    $('wallet-goal-progress').value=Math.max(0,data.goal.amount_cents-remaining);
   }
-  $('wallet-iou').hidden=!data.iou_cents;
-  $('wallet-iou').textContent=data.iou_cents?(data.iou_cents>0?'虚拟应收：':'虚拟欠款：')+walletMoney(Math.abs(data.iou_cents)):'';
   const host=$('wallet-history');host.replaceChildren();
   if(!data.transactions.length){host.textContent='还没有交易记录';return}
   for(const row of [...data.transactions].reverse()){
     const entry=document.createElement('article'),left=document.createElement('div'),reason=document.createElement('p'),info=document.createElement('small'),amount=document.createElement('strong');
-    reason.textContent=row.reason;
+    reason.textContent=row.reason||WALLET_LABEL[row.action];
     info.className='muted';info.textContent=(row.actor==='character'?characterName():userName())+' · '+WALLET_LABEL[row.action]+' · '+new Date(row.at).toLocaleString('zh-CN');
-    amount.textContent=({reward:'+',fine:'−',gift:'−',expense:'−'}[row.action]||'')+walletMoney(row.amount_cents);
-    if(row.action==='reward')amount.className='wallet-in';
-    if(['fine','gift','expense'].includes(row.action))amount.className='wallet-out';
+    const sign=({reward:'+',owed:'+',fine:'−',gift:'−',expense:'−',owe:'−'}[row.action]||'');
+    amount.textContent=sign+walletMoney(row.amount_cents);
+    if(sign)amount.className=sign==='+'?'wallet-in':'wallet-out';
+    entry.tabIndex=0;entry.setAttribute('role','button');
+    entry.onclick=()=>openWallet(row.action,row);
+    entry.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();entry.click()}};
     left.append(reason,info);entry.append(left,amount);host.append(entry);
   }
 }
@@ -40,35 +42,45 @@ async function loadWallet(){
     else $('wallet-title').textContent=characterName()+' 的小钱包（未刷新）';
   }
 }
+function openWallet(action,row=null){
+  const form=$('wallet-form'),amount=$('wallet-amount'),reason=$('wallet-reason');
+  form.dataset.action=action;form.dataset.targetId=row?.id||'';form.dataset.targetRevision=row?.revision||'';
+  $('wallet-action-title').textContent=WALLET_LABEL[action];
+  amount.value=row?walletMoney(row.amount_cents).slice(1):'';
+  reason.value=row?.reason||'';reason.required=action==='goal';
+  reason.placeholder=action==='goal'?'想攒钱做什么？':'备注（可选）';
+  $('wallet-delete').hidden=!row;
+  form.querySelector('button[type=submit]').textContent=row?'修改':'记一笔';
+  if(!$('wallet-dialog').open)$('wallet-dialog').showModal();
+}
 function bindWallet(){
-  const form=$('wallet-form'),amount=$('wallet-amount'),reason=$('wallet-reason'),submit=form.querySelector('button[type=submit]');let pending=null;
-  document.querySelectorAll('[data-wallet-action]').forEach(button=>button.onclick=()=>{
-    if(submit.disabled)return;
-    const action=button.dataset.walletAction;
-    form.dataset.action=action;
-    $('wallet-action-title').textContent=WALLET_LABEL[action];
-    amount.value='1';reason.value='';
-    reason.placeholder=action==='goal'?'想攒钱做什么？':'留下一句话';
-    form.hidden=false;amount.focus();
-  });
+  const dialog=$('wallet-dialog'),form=$('wallet-form'),amount=$('wallet-amount'),reason=$('wallet-reason'),submit=form.querySelector('button[type=submit]'),remove=$('wallet-delete');
+  let pending=null;
+  document.querySelectorAll('[data-wallet-action]').forEach(button=>button.onclick=()=>openWallet(button.dataset.walletAction));
   form.querySelectorAll('[data-wallet-amount]').forEach(button=>button.onclick=()=>amount.value=button.dataset.walletAmount);
-  $('wallet-cancel').onclick=()=>{if(!submit.disabled)form.hidden=true};
-  form.addEventListener('submit',async e=>{
-    e.preventDefault();
-    const raw=$('wallet-amount').value;
-    if(!/^(?:\d+|\d*\.\d{1,2})$/.test(raw))return notify('请输入最多两位小数的金额','error');
-    const [whole,fraction='']=raw.split('.'),cents=Number(whole)*100+Number(fraction.padEnd(2,'0'));
-    if(!Number.isSafeInteger(cents)||cents<=0)return notify('请输入有效金额','error');
-    const args={action:form.dataset.action,amount_cents:cents,reason:reason.value.trim()};
+  const close=()=>{if(!submit.disabled)dialog.close()};
+  $('wallet-cancel').onclick=close;
+  dialog.onclick=e=>{if(e.target===dialog)close()};
+  dialog.oncancel=e=>{if(submit.disabled)e.preventDefault()};
+  const target=()=>({target_id:form.dataset.targetId,target_revision:form.dataset.targetRevision});
+  async function post(args){
     const key=JSON.stringify(args);
     if(pending?.key!==key)pending={key,id:newMessageId()};
-    submit.disabled=true;
+    submit.disabled=remove.disabled=true;
     try{
       const r=await api('/api/wallet',{...args,id:pending.id}),data=await r.json();
       if(!r.ok)throw Error(data.error||'交易未保存');
-      renderWallet(data);
-      form.hidden=true;pending=null;
+      renderWallet(data);dialog.close();pending=null;
     }catch(e){notify(e.message,'error')}
-    finally{submit.disabled=false}
+    finally{submit.disabled=remove.disabled=false}
+  }
+  remove.onclick=()=>post({action:'delete',...target()});
+  form.addEventListener('submit',e=>{
+    e.preventDefault();
+    const raw=amount.value;
+    if(!/^(?:\d+|\d*\.\d{1,2})$/.test(raw))return notify('请输入最多两位小数的金额','error');
+    const [whole,fraction='']=raw.split('.'),cents=Number(whole)*100+Number(fraction.padEnd(2,'0'));
+    if(!Number.isSafeInteger(cents)||cents<=0)return notify('请输入有效金额','error');
+    post({action:form.dataset.targetId?'edit':form.dataset.action,...(form.dataset.targetId?target():{}),amount_cents:cents,reason:reason.value.trim()});
   });
 }
