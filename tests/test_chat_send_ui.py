@@ -107,6 +107,17 @@ class ChatSendUITests(unittest.TestCase):
                 expect(phone_page.locator('#wallet-pocket')).to_have_text('−¥1.70')
                 desktop.evaluate('loadWallet()')
                 expect(desktop.locator('#wallet-pocket')).to_have_text('−¥1.70')
+                # A failed latest refresh must not present the previous balance as fresh.
+                desktop.evaluate("""() => { const request = window.veilDesktop.request;
+                    window.veilDesktop.request = async (path, body) => {
+                        if (path === '/api/wallet' && !body) throw Error('offline');
+                        return request(path, body);
+                    }; window.restoreWalletRequest = () => window.veilDesktop.request = request; }""")
+                desktop.evaluate('loadWallet()')
+                expect(desktop.locator('#wallet-title')).to_contain_text('未刷新')
+                expect(desktop.locator('#wallet-pocket')).to_have_text('−¥1.70')
+                desktop.evaluate('window.restoreWalletRequest(); loadWallet()')
+                expect(desktop.locator('#wallet-title')).not_to_contain_text('未刷新')
                 browser.close()
         fixture.run_loop(scenario)
 

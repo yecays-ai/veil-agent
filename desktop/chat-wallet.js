@@ -1,6 +1,6 @@
 const WALLET_LABEL={reward:'奖励',fine:'罚款',save:'存入储蓄罐',withdraw:'取出储蓄',goal:'储蓄目标',gift:'赠送',expense:'支出',owe:'欠款',owed:'应收'};
 const walletMoney=c=>(c<0?'−':'')+'¥'+Math.floor(Math.abs(c)/100)+'.'+String(Math.abs(c)%100).padStart(2,'0');
-let walletVersion=-1;
+let walletVersion=-1,walletRequest=0;
 function renderWallet(data){
   if(data.transactions.length<walletVersion)return;
   walletVersion=data.transactions.length;
@@ -29,11 +29,16 @@ function renderWallet(data){
   }
 }
 async function loadWallet(){
+  const request=++walletRequest;
   try{
     const r=await api('/api/wallet'),data=await r.json();
     if(!r.ok)throw Error(data.error||'钱包读取失败');
-    renderWallet(data);
-  }catch(e){if(walletVersion<0)$('wallet-history').textContent=e.message}
+    if(request===walletRequest)renderWallet(data);
+  }catch(e){
+    if(request!==walletRequest)return;
+    if(walletVersion<0)$('wallet-history').textContent=e.message;
+    else $('wallet-title').textContent=characterName()+' 的小钱包（未刷新）';
+  }
 }
 function bindWallet(){
   const form=$('wallet-form'),amount=$('wallet-amount'),reason=$('wallet-reason'),submit=form.querySelector('button[type=submit]');let pending=null;
@@ -61,7 +66,7 @@ function bindWallet(){
     try{
       const r=await api('/api/wallet',{...args,id:pending.id}),data=await r.json();
       if(!r.ok)throw Error(data.error||'交易未保存');
-      renderWallet(data);
+      if(data.transactions.length>=walletVersion){++walletRequest;renderWallet(data)}
       form.hidden=true;pending=null;
     }catch(e){notify(e.message,'error')}
     finally{submit.disabled=false}
