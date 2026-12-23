@@ -691,7 +691,9 @@ class WindowsInteractionTools:
                 raise ValueError('A protected or high-risk target cannot receive visual input.')
             if refusal := self._control_refusal(app, selected, meta, 'invoke'):
                 raise ValueError(refusal[0])
-            return not (_needs_approval('invoke', meta) or _RISKY_CONTROL.search(help_text))
+            return not (_needs_approval('invoke', meta) or _RISKY_CONTROL.search(help_text)
+                        or any(_RISKY_CONTROL.fullmatch(label.strip()) for label in meta.get('ancestor_labels', ()))
+                        or is_ambiguous_confirmation(meta, selected))
 
         def action_window(stop):
             if not self.enabled:
@@ -712,8 +714,9 @@ class WindowsInteractionTools:
         selected, app, geometry, point, original, direct = prepared
 
         def validate_control(current, current_app, meta):
-            if classify(current, current_app, meta) != direct:
-                raise ObservationError('The target changed to a different risk level. Observe it again; no action was performed.')
+            if (classify(current, current_app, meta) != direct
+                    or (not direct and (meta, current.get('title')) != (original, selected.get('title')))):
+                raise ObservationError('The target changed. Observe it again; no action was performed.')
 
         grant = None
         scope = {'op': 'windows_visual_input', **args}
