@@ -80,6 +80,8 @@ def update(chat, args, *, actor, record_id=None):
             if any(previous.get(k) != v for k, v in event.items()):
                 raise UserError('This wallet request ID was already used.')
             return state
+        if action == 'gift' and record_id and record_id.startswith('transfer-'):
+            require_transfer_funds(chat, state['pocket_cents'], event['amount_cents'])
         target = None
         if action in ('edit', 'delete'):
             target = next((row for row in state['transactions'] if row['id'] == event['target_id']), None)
@@ -102,6 +104,21 @@ def update(chat, args, *, actor, record_id=None):
         chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
     publish_event(chat, event)
     return state
+
+
+def require_transfer_funds(chat, balance, amount):
+    if balance >= amount:
+        return
+    event = {'kind': 'wallet_transfer_failed', 'actor': 'character', 'at': now(),
+             'amount_cents': amount, 'available_cents': balance}
+    chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
+    publish_event(chat, event)
+    raise UserError(f'余额不足 (insufficient pocket balance): ¥{Decimal(balance)/100:.2f}; requested ¥{Decimal(amount)/100:.2f}. No money was transferred.')
+
+
+def check_transfer(chat, card):
+    if card and card.get('type') == 'transfer' and card.get('recipient') == 'user':
+        require_transfer_funds(chat, snapshot(chat)['pocket_cents'], int(Decimal(card['amount']) * 100))
 
 
 def settle_transfer(chat, card, message_id, action):

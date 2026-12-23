@@ -158,7 +158,6 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
       id: crypto.randomUUID(),
       title: trimmedNote || activeCatMeta.label,
       category: activeCatMeta.id,
-      categoryLabel: activeCatMeta.label,
       memberId,
       memberName: memberId === 'lan' ? 'Lan' : 'Peter',
       type,

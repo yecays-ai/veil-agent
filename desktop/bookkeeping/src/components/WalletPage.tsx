@@ -70,16 +70,12 @@ export const WalletPage: React.FC<WalletPageProps> = ({
   const [accountBalanceText, setAccountBalanceText] = useState('');
   const [saving,setSaving]=useState(false);
 
-  // Peter piggy bank math (debt included in target gap)
-  const debt = peterWalletState.pocketBalance < 0 ? Math.abs(peterWalletState.pocketBalance) : 0;
-  const totalGap = Math.max(0,Math.round((peterWalletState.goalAmount-peterWalletState.piggyBalance+debt)*100)/100);
+  const totalGap = peterWalletState.goalRemaining;
   const goalProgress =
     peterWalletState.goalAmount > 0
-      ? Math.min(100, Math.round((peterWalletState.piggyBalance / peterWalletState.goalAmount) * 100))
+      ? Math.max(0, Math.round((1-totalGap/peterWalletState.goalAmount)*100))
       : 0;
   const isGoalAchieved = peterWalletState.goalAmount > 0 && totalGap === 0;
-
-  const totalRealAssets = lanWallet.balance;
 
   const renderAccountIcon = (kind: RealAccount['kind']) => {
     switch (kind) {
@@ -192,7 +188,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                       <span className="font-medium text-[#332B25]">
                         ¥{formatCurrency(totalGap)}
                       </span>
-                      {debt > 0 ? '（含欠款）' : ''}
+                      {peterWalletState.pocketBalance < 0 ? '（含欠款）' : ''}
                     </span>
                   )}
                 </>
@@ -260,10 +256,10 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                 {peterWalletState.receipts.map((item) => {
                   const isPlus =
                     item.actionType === 'reward' ||
-                    item.actionType === 'chat_transfer' ||
+                    (item.actionType === 'chat_transfer' && item.actor === 'Lan') ||
                     item.actionType === 'piggy_out';
                   const isMinus =
-                    item.actionType === 'spend' ||
+                    (item.actionType === 'chat_transfer' && item.actor === 'Peter') || item.actionType === 'spend' ||
                     item.actionType === 'fine' ||
                     item.actionType === 'debt' ||
                     item.actionType === 'piggy_in';
@@ -317,7 +313,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
 
             <div className="mt-3 text-[11.5px] text-[#8E8379]">总余额 · 名下账户汇总</div>
             <div className="mt-1 font-serif-num text-[38px] leading-[1.08] font-semibold tracking-[-0.02em] text-[#332B25]">
-              {formatSignedCurrency(totalRealAssets)}
+              {formatSignedCurrency(lanWallet.balance)}
             </div>
 
             <div className="mt-3.5 pt-3 border-t border-[#E3D9CA] flex items-center justify-between text-[11.5px] text-[#7D7268] tabular-nums">

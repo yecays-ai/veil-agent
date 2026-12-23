@@ -46,11 +46,11 @@ export default function App() {
   const [transactions, setTransactions] = useState<TransactionItem[]>([]);
   const [accounts, setAccounts] = useState<RealAccount[]>([]);
   const [peterWalletState, setPeterWalletState] = useState<PeterWalletState>(
-    {pocketBalance:0,piggyBalance:0,goalTitle:"",goalAmount:0,receipts:[]}
+    {pocketBalance:0,piggyBalance:0,goalTitle:"",goalAmount:0,goalRemaining:0,receipts:[]}
   );
   const [walletActiveMember, setWalletActiveMember] = useState<MemberId>(()=>new URLSearchParams(location.search).get('member')==='lan'?'lan':'peter');
 
-  const [apiBudget,setApiBudget]=useState({todaySpend:0,dailyLimit:0});
+  const [apiBudget,setApiBudget]=useState({todaySpend:NaN,dailyLimit:NaN});
   const [ready,setReady] = useState(false);
   const [loadError,setLoadError] = useState("");
 
@@ -122,7 +122,10 @@ export default function App() {
   const pendingWallet=useRef(new Map<string,string>());
   const applyWallet=(raw:any)=>{if(raw.revision>=walletRevision.current){walletRevision.current=raw.revision;setPeterWalletState(walletToView(raw))}};
   const applySnapshot = (raw:any) => {
+    const previousMonth = currentMonthKey();
     const view = snapshotToView(raw);
+    applyWallet(raw.wallet);
+    if(previousMonth!==currentMonthKey())setRecordsFilter(f=>f.monthKey===previousMonth?{...f,monthKey:currentMonthKey()}:f);
     setTransactions(view.transactions);setAccounts(view.accounts);setCategories(view.categories);
     const p = view.prefs;
     setBookName(p.bookName);setHomeHeadline(p.homeHeadline);setMonthStartDay(p.monthStartDay);
@@ -131,9 +134,9 @@ export default function App() {
   const refresh = async () => {
     const version=++requestVersion.current;
     try {
-      const [raw,wallet,budget] = await Promise.all([request('/api/bookkeeping'),request('/api/wallet'),request('/api/budget/summary').catch(()=>null)]);
-      applyWallet(wallet);if(version!==requestVersion.current)return;applySnapshot(raw);
-      if(budget)setApiBudget({todaySpend:Number(budget.daily.spent_cny),dailyLimit:Number(budget.daily.limit_cny)});
+      const [raw,budget] = await Promise.all([request('/api/bookkeeping'),request('/api/budget/summary').catch(()=>null)]);
+      if(version!==requestVersion.current)return;applySnapshot(raw);
+      setApiBudget({todaySpend:Number(budget?.daily?.spent_cny??NaN),dailyLimit:Number(budget?.daily?.limit_cny??NaN)});
       setReady(true);setLoadError("");
     } catch(e) {if(version===requestVersion.current)setLoadError(String(e));}
   };
@@ -154,14 +157,13 @@ export default function App() {
     try{applyWallet(await request('/api/wallet',{...data,id}));pendingWallet.current.delete(key);void refresh();return true;}catch(e){showToast(String(e));return false;}
   };
   const todayApiCost=apiBudget.todaySpend;
-  const allTransactions=transactions;
   const wallets = useMemo<Record<MemberId, WalletProfile>>(() => {
     const totals: Record<MemberId, { income: number; expense: number }> = {
       lan: { income: 0, expense: 0 },
       peter: { income: 0, expense: 0 },
     };
 
-    for (const tx of allTransactions) {
+    for (const tx of transactions) {
       if (tx.monthKey !== currentMonthKey()) continue;
       if (tx.type === 'income') totals[tx.memberId].income += tx.amount;
       else if (tx.type === 'expense') totals[tx.memberId].expense += tx.amount;
@@ -193,7 +195,7 @@ export default function App() {
       lan: buildWallet('lan'),
       peter: buildWallet('peter'),
     };
-  }, [allTransactions, accounts, peterWalletState.pocketBalance, walletPrefs]);
+  }, [transactions, accounts, peterWalletState.pocketBalance, walletPrefs]);
 
   const handleFlipCard = () => {
     setActiveCardSide((prev) => (prev === 'lan' ? 'peter' : 'lan'));
@@ -205,8 +207,6 @@ export default function App() {
     }
     setActiveTab('settings');
   };
-
-  const handleOpenApiBudget = openBudget;
 
   const handleBackFromSubpage = () => {
 
@@ -222,7 +222,6 @@ export default function App() {
   const handleUpdateBackground=(side:MemberId,bg:CardBackgroundPreset)=>savePrefs({walletPrefs:{[side]:{background:bg.kind==='custom'?bg:{id:bg.id}}}});
   const handleSaveBudget=(side:MemberId,monthlyBudget:number)=>savePrefs({walletPrefs:{[side]:{monthlyBudget_cents:Math.round(monthlyBudget*100)}}});
   const handleAddCategory=(cat:CategoryMeta)=>mutate('save_category',cat);
-  const handleUpdateCategory=handleAddCategory;
   const handleDeleteCategory=(id:string)=>mutate('delete_category',undefined,id);
   const handlePeterAction=({mode,amount,title}:{mode:PeterSheetActionMode,amount:number,title:string})=>{
     const action=({spend:'expense',piggy_in:'save',piggy_out:'withdraw'} as Record<string,string>)[mode]||mode;
@@ -233,7 +232,7 @@ export default function App() {
   const handleAddAccount=(acc:RealAccount)=>mutate('save_account',{id:acc.id,name:acc.name,subtitle:acc.subtitle,kind:acc.kind,accentColor:acc.accentColor,balance_cents:Math.round(acc.balance*100)});
   const handleDeleteAccount=(id:string)=>mutate('delete_account',undefined,id);
   const handleExportData=async()=>{
-    try{const payload=await request('/api/bookkeeping');payload.linkedAllowance=payload.transactions.filter((t:any)=>t.linkedReceiptId);payload.transactions=payload.transactions.filter((t:any)=>!t.linkedReceiptId);const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='our-ledger-backup.json';a.click();URL.revokeObjectURL(url);}catch(e){showToast(String(e));}
+    try{const payload=await request('/api/bookkeeping');delete payload.wallet;payload.linkedAllowance=payload.transactions.filter((t:any)=>t.linkedReceiptId);payload.transactions=payload.transactions.filter((t:any)=>!t.linkedReceiptId);const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='our-ledger-backup.json';a.click();URL.revokeObjectURL(url);}catch(e){showToast(String(e));}
   };
   const handleImportData=()=>{
     const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
@@ -329,7 +328,7 @@ export default function App() {
         categories={categories}
         onClose={() => setCategoryManagerState((prev) => ({ ...prev, open: false }))}
         onAddCategory={handleAddCategory}
-        onUpdateCategory={handleUpdateCategory}
+        onUpdateCategory={handleAddCategory}
         onDeleteCategory={handleDeleteCategory}
       />
 
@@ -360,7 +359,7 @@ export default function App() {
           peterWallet={wallets.peter}
           activeCardSide={activeCardSide}
           categories={categories}
-          transactions={allTransactions}
+          transactions={transactions}
           accounts={accounts}
           peterWalletState={peterWalletState}
           recordsFilter={recordsFilter}
@@ -463,7 +462,7 @@ export default function App() {
               peterWallet={wallets.peter}
               activeCardSide={activeCardSide}
               categories={categories}
-              transactions={allTransactions}
+              transactions={transactions}
               todayApiCost={todayApiCost}
               dailyApiLimit={apiBudget.dailyLimit}
               onFlipCard={handleFlipCard}
@@ -471,7 +470,7 @@ export default function App() {
               onOpenBgPicker={(side) => setBgPickerTarget(side)}
               onOpenBudgetEditor={(side) => setBudgetEditorTarget(side)}
               onOpenWalletDetail={handleOpenWalletDetail}
-              onOpenApiBudget={handleOpenApiBudget}
+              onOpenApiBudget={openBudget}
               onDrillDownCategory={handleDrillDownFromHome}
               onNavigateRecords={(period)=>{setRecordsFilter({monthKey:period,member:"all",type:"all",category:"all"});setActiveTab("records")}}
             />
@@ -480,7 +479,7 @@ export default function App() {
           {activeTab === 'records' && (
             <RecordsPage
               categories={categories}
-              transactions={allTransactions}
+              transactions={transactions}
               filter={recordsFilter}
               onChangeFilter={setRecordsFilter}
               onSelectTransaction={(tx) => setSelectedTransaction(tx)}
@@ -502,7 +501,7 @@ export default function App() {
           {activeTab === 'reports' && (
             <ReportsPage
               categories={categories}
-              transactions={allTransactions}
+              transactions={transactions}
               onDrillDownCategory={handleDrillDownFromReports}
               onSelectTransaction={(tx) => setSelectedTransaction(tx)}
             />
@@ -522,7 +521,7 @@ export default function App() {
               onDeletePeterReceipt={handleDeletePeterReceipt}
               onAddAccount={handleAddAccount}
           onDeleteAccount={handleDeleteAccount}
-              onOpenApiBudget={handleOpenApiBudget}
+              onOpenApiBudget={openBudget}
             />
           )}
 
@@ -546,7 +545,7 @@ export default function App() {
               onOpenBgPicker={(side) => setBgPickerTarget(side)}
               onOpenBudgetEditor={(side) => setBudgetEditorTarget(side)}
               onOpenWallet={handleOpenWalletDetail}
-              onOpenApiBudget={handleOpenApiBudget}
+              onOpenApiBudget={openBudget}
               onExportData={handleExportData}
               onImportData={handleImportData}
             />

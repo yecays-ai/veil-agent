@@ -27,7 +27,7 @@ export function snapshotToView(raw:any) {
   const transactions=raw.transactions.map((t:any)=>{
     const d=new Date(t.dateKey+'T12:00:00');
     const day=d.toLocaleDateString('zh-CN',{month:'long',day:'numeric'});
-    return {...t,amount:t.amount_cents/100,monthKey:periodKey(t.dateKey),dateLabel:day,dateGroupLabel:day+' · '+d.toLocaleDateString('zh-CN',{weekday:'short'}),memberName:t.memberId==='lan'?'Lan':'Peter',categoryLabel:raw.categories.find((c:any)=>c.id===t.category)?.label,accountName:t.accountName || accounts.find((a:any)=>a.id===t.accountId)?.name || '未指定账户'};
+    return {...t,amount:t.amount_cents/100,monthKey:periodKey(t.dateKey),dateLabel:day,dateGroupLabel:day+' · '+d.toLocaleDateString('zh-CN',{weekday:'short'}),memberName:t.memberId==='lan'?'Lan':'Peter',accountName:t.accountName || accounts.find((a:any)=>a.id===t.accountId)?.name || '未指定账户'};
   });
   const p=raw.prefs;
   const prefs={...p,walletPrefs:Object.fromEntries((['lan','peter'] as const).map(id=>[id,{monthlyBudget:Number(p.walletPrefs?.[id]?.monthlyBudget_cents||0)/100,background:CARD_BACKGROUND_PRESETS.find(b=>b.id===p.walletPrefs?.[id]?.background?.id)||p.walletPrefs?.[id]?.background||INITIAL_WALLETS[id].background}]))};
@@ -36,5 +36,5 @@ export function snapshotToView(raw:any) {
 export function walletToView(raw:any):PeterWalletState {
   const x=raw.wallet||raw;
   const actions:Record<string,string>={reward:'reward',expense:'spend',gift:'spend',fine:'fine',owe:'debt',owed:'reward',save:'piggy_in',withdraw:'piggy_out',goal:'goal'};
-  return {pocketBalance:x.pocket_cents/100,piggyBalance:x.savings_cents/100,goalTitle:x.goal?.name||'',goalAmount:(x.goal?.amount_cents||0)/100,receipts:x.transactions.slice().reverse().map((r:any)=>({id:r.id,revision:r.revision,actionType:r.id.startsWith('transfer-')?'chat_transfer':actions[r.action],title:r.reason,actor:r.actor==='user'?'Lan':'Peter',amount:r.amount_cents/100,timestamp:new Date(r.at).toLocaleString("zh-CN",{hour12:false,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"})}))};
+  return {pocketBalance:x.pocket_cents/100,piggyBalance:x.savings_cents/100,goalTitle:x.goal?.name||'',goalAmount:(x.goal?.amount_cents||0)/100,goalRemaining:(x.goal_remaining_cents??0)/100,receipts:x.transactions.slice().reverse().map((r:any)=>({id:r.id,revision:r.revision,actionType:r.id.startsWith('transfer-')?'chat_transfer':actions[r.action],title:r.reason,actor:r.actor==='user'?'Lan':'Peter',amount:r.amount_cents/100,timestamp:new Date(r.at).toLocaleString("zh-CN",{hour12:false,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"})}))};
 }

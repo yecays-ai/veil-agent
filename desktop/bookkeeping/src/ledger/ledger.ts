@@ -136,10 +136,10 @@ export const INITIAL_WALLETS: Record<MemberId, WalletProfile> = {
 };
 
 export function formatCurrency(value: number): string {
-  return value.toLocaleString('zh-CN', {
+  return Number.isFinite(value) ? value.toLocaleString('zh-CN', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  });
+  }) : '—';
 }
 
 export function formatSignedCurrency(value: number): string {

@@ -17,6 +17,7 @@ DEFAULT_CATEGORIES = [
         ('transport','交通出行','expense','metro','#C49A62','#EEF3F7'),
         ('api_ai','Api/ai','expense','gem','#95779E','#F6EEF2'),
         ('allowance','零花钱','expense','gift','#C8645E','#FAEEEE'),
+        ('allowance_return','零花钱返还','income','gift','#4E8A74','#EDF5F0'),
         ('photo_income','摄影稿费','income','camera','#4E8A74','#EDF5F0'),
         ('side_income','约稿副业','income','pen','#C96F53','#FAF1E9'),
     ]
@@ -24,6 +25,7 @@ DEFAULT_CATEGORIES = [
 DEFAULT_PREFS = dict(bookName='我们的账本', homeHeadline='柴米油盐，外加一只蜘蛛',
                      monthStartDay=1, walletPrefs={m: {'monthlyBudget_cents': 0} for m in ('lan','peter')})
 TABLES = ('accounts','categories','transactions')
+TRANSFER_TYPES = {'allowance': 'expense', 'allowance_return': 'income'}
 
 
 def require(condition, message='Invalid bookkeeping data.'):
@@ -66,13 +68,15 @@ def get_state(db):
 def include_allowance(chat, state):
     """Project accepted chat transfers from the existing receipt, not a second write."""
     from veil.life.wallet import snapshot
-    for row in snapshot(chat)['transactions']:
-        if row['action'] == 'reward' and row['actor'] == 'user' and row['id'].startswith('transfer-'):
+    state['wallet'] = snapshot(chat)
+    for row in state['wallet']['transactions']:
+        if row['id'].startswith('transfer-') and row['action'] in ('reward','gift'):
+            category = 'allowance' if row['action'] == 'reward' else 'allowance_return'
             stamp = datetime.fromisoformat(row['at']).astimezone()
             state['transactions'].append({
                 'id': 'wallet-transfer:' + row['id'], 'linkedReceiptId': row['id'],
-                'title': row['reason'] or '零花钱转账', 'category': 'allowance',
-                'memberId': 'lan', 'type': 'expense', 'amount_cents': row['amount_cents'],
+                'title': row['reason'] or '零花钱转账', 'category': category,
+                'memberId': 'lan', 'type': TRANSFER_TYPES[category], 'amount_cents': row['amount_cents'],
                 'dateKey': stamp.date().isoformat(), 'timeLabel': stamp.strftime('%H:%M'),
                 'note': '聊天转账 · 虚拟零花钱', 'accountId': None, 'accountName': '', 'isShared': False,
             })
@@ -100,7 +104,7 @@ def validate_entity(table, data, state, *, importing=False):
         for key in ('label','type','iconId','barColor','tintBg'):
             item[key] = string(data.get(key, ''))
         require(item['label'].strip() and item['type'] in ('expense','income'))
-        require(item['id'] != 'allowance' or item['type'] == 'expense', 'Allowance is an expense category.')
+        require(item['type'] == TRANSFER_TYPES.get(item['id'], item['type']), 'Cannot change the transfer category type.')
         require(not any(t.get('category') == item['id'] and t['type'] != item['type'] for t in state['transactions']),
                 'Category type is in use.')
     else:
@@ -228,7 +232,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
             table = {'delete_transaction':'transactions','delete_account':'accounts','delete_category':'categories'}[action]
             ident=string(body.get('id'),120)
             require(not ident.startswith('wallet-transfer:'), 'Edit this receipt in the virtual wallet.')
-            require(not (table == 'categories' and ident == 'allowance'), 'This category is used by chat transfers.')
+            require(not (table == 'categories' and ident in TRANSFER_TYPES), 'This category is used by chat transfers.')
             fields={'accounts':(),'categories':('category',),'transactions':()}[table]
             require(not any(t.get(f)==ident for t in state['transactions'] for f in fields),'This item is used by transactions.')
             db.execute(f'DELETE FROM {table} WHERE id=?',(ident,))
@@ -260,6 +264,7 @@ def invoke(chat, args, record_id):
     if isinstance(args, dict) and args.get('action') == 'add_transaction' and not record_id:
         record_id = uuid4().hex
     result = execute(chat, args, actor='character', record_id=record_id)
+    result.pop('wallet')
     if args['action'] == 'add_transaction':
         receipt = next((row for row in result['transactions'] if row['id'] == record_id), None)
         require(receipt is not None, 'Transaction receipt unavailable.')

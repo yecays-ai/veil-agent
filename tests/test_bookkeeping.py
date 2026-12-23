@@ -28,7 +28,7 @@ class BookkeepingTests(unittest.TestCase):
     def test_shared_ledger(self):
         initial = self.api()
         self.assertFalse(initial['transactions'])
-        self.assertEqual(len(initial['categories']), 8)
+        self.assertIn(('allowance_return','income'), {(c['id'],c['type']) for c in initial['categories']})
         for id in ('cash','bank'):
             self.api('save_account', dict(id=id,name=id,kind='cash',balance_cents=1000))
         tx = dict(id='expense',title='Lunch',category='daily',memberId='lan',type='expense',
@@ -56,7 +56,7 @@ class BookkeepingTests(unittest.TestCase):
         result=self.api('delete_account',id='cash')
         self.assertEqual(result['transactions'][0]['accountName'],'Cash')
 
-    def test_chat_transfer_is_one_projected_expense(self):
+    def test_chat_transfer_projects_each_direction_once(self):
         from veil.life.wallet import settle_transfer, update
         chat = self.fixture.hub.chat
         card = {'recipient':'character','amount':'1.00','note':'Test allowance'}
@@ -70,6 +70,16 @@ class BookkeepingTests(unittest.TestCase):
         self.assertEqual((row['memberId'],row['type'],row['amount_cents'],row['accountId']),('lan','expense',100,None))
         self.assertEqual(self.fixture.call('/api/wallet')[1]['pocket_cents'],300)
         self.api('delete_transaction',id=row['id'],status=400)
+        returned = {'recipient':'user','amount':'0.40','note':'Returned allowance'}
+        settle_transfer(chat,returned,'returned','receive')
+        settle_transfer(chat,returned,'returned','receive')
+        state = self.api()
+        rows = state['transactions']
+        self.assertEqual(state['wallet'], self.fixture.call('/api/wallet')[1])
+        self.assertEqual({(r['memberId'],r['type'],r['amount_cents'],r['category']) for r in rows},
+                         {('lan','expense',100,'allowance'),('lan','income',40,'allowance_return')})
+        self.assertEqual(self.fixture.call('/api/wallet')[1]['pocket_cents'],260)
+        self.api('delete_category',id='allowance_return',status=400)
         code,_=self.fixture.call('/api/wallet',{'action':'reward','amount_cents':100,'id':'transfer-fake'})
         self.assertEqual(code,400)
 
@@ -107,6 +117,7 @@ class BookkeepingTests(unittest.TestCase):
         self.assertEqual(self.api()['transactions'][0]['memberId'],'lan')
         view=tool({'action':'view','memberId':'lan','month':'2026-12'},'view')
         self.assertNotIn('walletPrefs',str(view))
+        self.assertNotIn('pocket_cents',str(view))
         self.assertEqual(self.fixture.call('/api/bookkeeping',token='bad')[0],403)
 
     def test_disabled_tool_and_role_isolation(self):

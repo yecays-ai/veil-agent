@@ -55,7 +55,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onNavigateRecords,
 }) => {
   const apiPct =
-    dailyApiLimit > 0 ? Math.min(100, Math.round((todayApiCost / dailyApiLimit) * 100)) : 100;
+    dailyApiLimit > 0 ? Math.min(100, Math.round((todayApiCost / dailyApiLimit) * 100)) : 0;
   const apiOver = todayApiCost > dailyApiLimit;
 
   return (
@@ -94,14 +94,12 @@ export const HomePage: React.FC<HomePageProps> = ({
                 <span className="text-[12.5px] font-medium text-[#332B25] whitespace-nowrap">
                   今日 API 消耗
                 </span>
-                <span className="text-[10.5px] text-[#9E9388] tabular-nums whitespace-nowrap">
-                </span>
               </div>
               <div className="mt-1.5 w-36 h-[4px] rounded-full bg-[#EFE7DC] overflow-hidden">
                 <div
                   className="h-full rounded-full transition-all duration-300"
                   style={{
-                    width: `${Math.max(6, apiPct)}%`,
+                    width: `${Number.isFinite(apiPct) ? apiPct : 0}%`,
                     backgroundColor: apiOver ? '#C8645E' : '#95779E',
                   }}
                 />

@@ -146,12 +146,23 @@ output_cny_per_million = "8"
         self.assertIn('Nothing was changed', result)
 
     def test_transfers_settle_only_on_receipt_in_both_directions(self):
-        for amount, action, balance in ((3, 'decline', 0), (2.7, 'receive', -270)):
+        result, status, _ = chat_delivery.send_message(self.chat, {'transfer': {'amount': 3}}, 'no-funds')
+        self.assertEqual(status, '被拒绝')
+        self.assertIn('余额不足', result)
+        self.assertFalse(self.rows())
+        wallet.update(self.chat, {'action':'reward','amount_cents':300}, actor='user')
+        for amount, action, balance in ((3, 'decline', 300), (2.7, 'receive', 30)):
             card, _ = chat_delivery.create_virtual_card(self.chat, 'character', 'transfer', {'amount': amount})
-            self.assertEqual(wallet.snapshot(self.chat)['pocket_cents'], 0)
+            self.assertEqual(wallet.snapshot(self.chat)['pocket_cents'], 300)
             chat_delivery.act_on_virtual_card(self.chat, 'user', card['message_id'], action)
             self.assertEqual(wallet.snapshot(self.chat)['pocket_cents'], balance)
-        self.assertEqual(len(wallet.snapshot(self.chat)['transactions']), 1)
+        card, _ = chat_delivery.create_virtual_card(self.chat, 'character', 'transfer', {'amount': .3})
+        wallet.update(self.chat, {'action':'expense','amount_cents':20}, actor='character')
+        with self.assertRaisesRegex(UserError, '余额不足'):
+            chat_delivery.act_on_virtual_card(self.chat, 'user', card['message_id'], 'receive')
+        self.assertEqual(wallet.snapshot(self.chat)['pocket_cents'], 10)
+        self.assertEqual(len(wallet.snapshot(self.chat)['transactions']), 3)
+        self.assertTrue(any('余额不足' in i['text'] for i in chat_interactions.recent_interaction_activity(self.chat,include_character=True)))
 
     def test_peter_sends_a_card_and_lan_is_the_only_one_who_can_answer(self):
         rejected, state, _ = chat_delivery.send_message(self.chat, json.dumps({
@@ -220,6 +231,7 @@ output_cny_per_million = "8"
         self.model.assert_not_called()
 
     def test_card_only_send_can_end_the_turn_and_a_declined_gift_is_final(self):
+        wallet.update(self.chat, {'action':'reward','amount_cents':100}, actor='user')
         result, state, _ = chat_delivery.send_message(self.chat, json.dumps({
             'transfer': {'amount': 1, 'note': ''}, 'done': True,
         }), 'request-card-only')

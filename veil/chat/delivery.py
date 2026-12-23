@@ -627,6 +627,7 @@ def create_virtual_card(chat, sender, kind, fields, client_action_id=None):
         if any(identity_fields(existing['virtual_card']).get(k) != v for k, v in card.items() if k not in ('status', 'wallet_linked')):
             raise VirtualCardError('这次重试的卡片内容变了，请重新发送。', 'This retry has different card content.')
         return existing, False
+    wallet.check_transfer(chat, card)
     mid, is_char = uuid.uuid4().hex, semantic_role(sender) == 'character'
     row = {'role': 'assistant' if is_char else 'user', 'content': card_text(card, mid, user_name(chat.cfg), chat.cfg.name),
            'message_id': mid, 'origin': 'reply' if is_char else 'card', 'virtual_card': card, **({'client_action_id': cid} if cid else {})}
@@ -836,6 +837,10 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
         ):
             chat.history, chat.rounds = chat.recent()
             return 'This message was already saved and will not be sent again.', '已存在', 'send_message'
+        try:
+            wallet.check_transfer(chat, card)
+        except UserError as exc:
+            return str(exc), '被拒绝', 'send_message'
         voice_requested = args.get('voice') is True
         if voice_requested and not autonomy and external_chat_source(getattr(chat, 'reply_source', None)):
             return f'{chat.reply_source.upper()} voice is unavailable. Use text or an image.', '被拒绝', 'send_message'

@@ -74,7 +74,6 @@ export interface TransactionItem {
   id: string;
   title: string;
   category: TransactionCategory;
-  categoryLabel: string;
   memberId: MemberId;
   memberName: string;
   type: TransactionType;
@@ -140,5 +139,6 @@ export interface PeterWalletState {
   piggyBalance: number;
   goalTitle: string;
   goalAmount: number;
+  goalRemaining: number;
   receipts: PeterReceiptItem[];
 }
