@@ -132,7 +132,7 @@ export function PeterReceiptEditSheet({receipt,onClose,onSave,onDelete}:PeterRec
  if(!receipt)return null;
  return <ReceiptForm key={receipt.id} heading="编辑小票记录" subtitle={receipt.actor+' · '+RECEIPT_TYPE_LABEL[receipt.actionType]+' · '+receipt.timestamp}
    amountLabel="金额" initialTitle={receipt.title} initialAmount={receipt.amount} buttonLabel="保存修改" accentClass="bg-[#3A312B] hover:bg-[#4D423A]"
-   onClose={onClose} onSubmit={(amount,title)=>onSave({...receipt,amount,title})} onDelete={()=>onDelete(receipt.id)}/>;
+   requireTitle={receipt.actionType==='goal'} onClose={onClose} onSubmit={(amount,title)=>onSave({...receipt,amount,title})} onDelete={()=>onDelete(receipt.id)}/>;
 }
 interface ReceiptFormProps{
  heading:string;
@@ -147,19 +147,20 @@ interface ReceiptFormProps{
  buttonLabel:string;
  available?:number;
  balanceHint?:string;
+ requireTitle?:boolean;
  onClose:()=>void;
  onSubmit:(amount:number,title:string)=>Promise<boolean>;
  onDelete?:()=>Promise<boolean>;
 }
-function ReceiptForm({heading,subtitle,amountLabel,placeholder,defaultTitle,initialTitle,initialAmount,presets=[],accentClass,buttonLabel,available,balanceHint,onClose,onSubmit,onDelete}:ReceiptFormProps){
+function ReceiptForm({heading,subtitle,amountLabel,placeholder,defaultTitle,initialTitle,initialAmount,presets=[],accentClass,buttonLabel,available,balanceHint,requireTitle,onClose,onSubmit,onDelete}:ReceiptFormProps){
  const [saving,setSaving]=useState(false);
  const [amountText,setAmountText]=useState(initialAmount?String(initialAmount):'');
  const [titleText,setTitleText]=useState(initialTitle);
  const parsed=Number(amountText);
- const isValid=Number.isFinite(parsed)&&parsed>0&&parsed<=Math.min(available??Infinity,onDelete?Infinity:99999)&&!!(titleText.trim()||defaultTitle);
+ const isValid=Number.isFinite(parsed)&&parsed>0&&parsed<=Math.min(available??Infinity,onDelete?Infinity:99999)&&(!requireTitle||!!titleText.trim());
  const submit=async(e:React.FormEvent)=>{
    e.preventDefault();if(!isValid||saving)return;
-   setSaving(true);try{if(await onSubmit(Math.round(parsed*100)/100,titleText.trim()||defaultTitle!))onClose()}finally{setSaving(false)}
+   setSaving(true);try{if(await onSubmit(Math.round(parsed*100)/100,titleText.trim()||defaultTitle||''))onClose()}finally{setSaving(false)}
  };
  return (
   <BottomSheet label={onDelete?'编辑零花钱小票':heading} onClose={onClose}>

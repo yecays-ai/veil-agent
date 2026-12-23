@@ -296,7 +296,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         <div className="flex items-baseline justify-between gap-2">
           <div>
             <div className="text-[11px] text-[#968B81]">
-              {periodMode === 'year' ? `${selectedYear}年` : '本月'}
+              {periodLabel}
               {reportType === 'expense' ? '两人总支出' : '两人总收入'}
             </div>
             <div className="mt-0.5 flex items-baseline gap-1">

@@ -54,7 +54,13 @@ class BookkeepingTests(unittest.TestCase):
         tx.update(dateKey='2026-12-24',id='old-account-bill')
         self.api('add_transaction',tx)
         result=self.api('delete_account',id='cash')
-        self.assertEqual(result['transactions'][0]['accountName'],'Cash')
+        self.assertEqual((result['transactions'][0]['accountId'],result['transactions'][0]['accountName']), (None,'Cash'))
+        self.api('save_account',dict(id='cash',name='New account',kind='cash',balance_cents=500))
+        self.assertEqual(next(a['balance_cents'] for a in self.api()['accounts'] if a['id']=='cash'),500)
+        token=self.api('import_preview',result)['token']
+        imported=self.api('import_commit',result,token=token)
+        self.assertEqual(imported['transactions'][0]['accountName'],'Cash')
+        self.assertIsNone(imported['transactions'][0]['accountId'])
 
     def test_chat_transfer_projects_each_direction_once(self):
         from veil.life.wallet import settle_transfer, update
@@ -123,9 +129,9 @@ class BookkeepingTests(unittest.TestCase):
         chat = self.fixture.hub.chat
         tx = dict(title='Gift to friend',category='daily',memberId='lan',type='expense',
                   amount_cents=250,dateKey='2026-12-24',timeLabel='05:30',note='')
-        def tool(args, call_id):
+        def tool(args, call_id, autonomy=False):
             call = SimpleNamespace(id=call_id,function=SimpleNamespace(name='bookkeeping',arguments=json.dumps(args)))
-            return _execute_tool_call(chat,call,'request',call_id,False,offered=tool_schemas(chat,full=True))
+            return _execute_tool_call(chat,call,'request',call_id,autonomy,offered=tool_schemas(chat,full=True))
         tool({'action':'add_transaction','data':tx},'abc')
         tool({'action':'add_transaction','data':tx},'abc')
         self.assertEqual(len(self.api()['transactions']),1)
@@ -133,6 +139,8 @@ class BookkeepingTests(unittest.TestCase):
         view=tool({'action':'view','memberId':'lan','month':'2026-12'},'view')
         self.assertNotIn('walletPrefs',str(view))
         self.assertNotIn('pocket_cents',str(view))
+        tool({'action':'add_transaction','data':dict(tx,memberId='peter')},'autonomous',True)
+        self.assertEqual({row['memberId'] for row in self.api()['transactions']}, {'lan','peter'})
         self.assertEqual(self.fixture.call('/api/bookkeeping',token='bad')[0],403)
 
     def test_disabled_tool_and_role_isolation(self):

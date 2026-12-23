@@ -14,7 +14,7 @@
     overflow: hidden;
     overscroll-behavior: none;
     font-family: var(--font-sans);
-    background-color: #F9F6F0;
+    background-color: transparent;
     color: #332B25;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -31,9 +31,17 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* The parent shell sends its desktop view alpha; mobile and standalone use opacity 1. */
+.bookkeeping-page{background:rgb(249 246 240 / var(--bookkeeping-alpha,1))}
+@media(min-width:640px){.bookkeeping-preview{background:rgb(239 234 225 / var(--bookkeeping-alpha,1))}}
+.bookkeeping-top{background:rgb(249 246 240 / calc(var(--bookkeeping-alpha,1)*.92))}
+.bookkeeping-linen{background:rgb(242 236 224 / var(--bookkeeping-alpha,1))}
+.bookkeeping-sheet[open]{display:flex;align-items:flex-end;justify-content:center}
+.bookkeeping-sheet::backdrop{background:#231d1961;backdrop-filter:blur(2px);animation:fadeInBackdrop .18s ease-out forwards}
+
 /* Warm subtle paper card shadow */
 .warm-card {
-  background-color: #FFFDF9;
+  background-color: rgb(255 253 249 / var(--bookkeeping-alpha,1));
   border: 1px solid rgba(226, 217, 203, 0.85);
   box-shadow: 0 2px 14px rgba(61, 51, 42, 0.035);
 }

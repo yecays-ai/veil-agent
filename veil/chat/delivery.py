@@ -650,6 +650,7 @@ def act_on_virtual_card(chat, actor, message_id, action):
                 raise VirtualCardError('这张卡片要等对方处理。', 'This card is addressed to the other person.')
             raise VirtualCardError('现在不能这样处理这张卡片。', 'This card can no longer be changed that way.')
         if card.get('wallet_linked'):
+            # The stable receipt ID makes a retry after a failed chat write idempotent.
             wallet.settle_transfer(chat, identity_fields(card), message_id, action)
         updated = {**identity_fields(card), 'status': next_status(card, action)}
         content, is_char = card_text(updated, message_id, user_name(chat.cfg), chat.cfg.name), semantic_role(actor) == 'character'

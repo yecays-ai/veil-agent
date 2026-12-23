@@ -11,7 +11,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { formatCurrency, formatSignedCurrency } from '../ledger/ledger';
+import {newId, formatCurrency, formatSignedCurrency } from '../ledger/ledger';
 import {
   MemberId,
   PeterReceiptItem,
@@ -95,7 +95,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
   };
 
   const isNew=!!editingAccount&&!accounts.some(a=>a.id===editingAccount.id);
-  const newAccount=()=>openAccountEditor({id:crypto.randomUUID(),name:'',subtitle:'自定义账户',kind:'bank',accentColor:'#95779E',balance:0});
+  const newAccount=()=>openAccountEditor({id:newId(),name:'',subtitle:'自定义账户',kind:'bank',accentColor:'#95779E',balance:0});
   const saveAccount=async(e:React.FormEvent)=>{
     e.preventDefault();if(!editingAccount||saving)return;
     const balance=Number(accountBalanceText);
@@ -117,7 +117,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
           {/* 1. Peter Pocket Card (Linen Parchment) */}
           <section
             aria-label="Peter 的口袋零花钱"
-            className="rounded-[24px] bg-[#F2ECE0] border border-[#E0D5C5] px-5 pt-4 pb-3.5 shadow-[0_10px_28px_-16px_rgba(61,51,42,0.16)]"
+            className="rounded-[24px] bookkeeping-linen border border-[#E0D5C5] px-5 pt-4 pb-3.5 shadow-[0_10px_28px_-16px_rgba(61,51,42,0.16)]"
           >
             <div className="flex items-center justify-between">
               <span className="text-[15px] font-semibold text-[#332B25]">Peter 的小钱包</span>
@@ -304,7 +304,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
           {/* Matched Warm Linen Summary Card */}
           <section
             aria-label="Lan 的小钱包"
-            className="rounded-[24px] bg-[#F2ECE0] border border-[#E0D5C5] px-5 pt-4 pb-4 shadow-[0_10px_28px_-16px_rgba(61,51,42,0.16)]"
+            className="rounded-[24px] bookkeeping-linen border border-[#E0D5C5] px-5 pt-4 pb-4 shadow-[0_10px_28px_-16px_rgba(61,51,42,0.16)]"
           >
             <div className="flex items-center justify-between">
               <span className="text-[15px] font-semibold text-[#332B25]">Lan 的小钱包</span>

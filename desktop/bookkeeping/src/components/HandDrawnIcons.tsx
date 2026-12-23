@@ -251,6 +251,7 @@ export const WarmCategoryIcon: React.FC<{
         </svg>
       );
 
+    default:
     case 'pouch':
       return (
         <svg viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">

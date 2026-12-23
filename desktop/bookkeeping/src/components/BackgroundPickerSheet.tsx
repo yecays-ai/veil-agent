@@ -93,7 +93,7 @@ export const BackgroundPickerSheet: React.FC<BackgroundPickerSheetProps> = ({
                 <button
                   key={preset.id}
                   type="button"
-                  onClick={() => onSelectBackground(preset)}
+                  onClick={async()=>{if(await onSelectBackground(preset))onClose()}}
                   className="group text-left focus-visible:outline-none"
                 >
                   <div

@@ -1,8 +1,8 @@
 import {Segmented} from './Segmented';
 import {BottomSheet} from './BottomSheet';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { Check, Pencil, Plus, Trash2, X } from 'lucide-react';
-import { CATEGORY_COLOR_SWATCHES } from '../ledger/ledger';
+import {newId, CATEGORY_COLOR_SWATCHES } from '../ledger/ledger';
 import { CategoryIconId, CategoryMeta } from '../types/ledger';
 import { CATEGORY_ICON_OPTIONS, WarmCategoryIcon } from './HandDrawnIcons';
 
@@ -26,6 +26,8 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
   onDeleteCategory,
 }) => {
   const [activeType, setActiveType] = useState<'expense' | 'income'>(initialType);
+  const saving=useRef(false);
+  const newCategoryId=useRef('');
   const [editingId, setEditingId] = useState<string | 'new' | null>(null);
   const [draftName, setDraftName] = useState('');
   const [draftIcon, setDraftIcon] = useState<CategoryIconId>('coffee');
@@ -43,6 +45,7 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
   const list = categories.filter((c) => c.type === activeType);
 
   const openCreateForm = () => {
+    newCategoryId.current=newId();
     setEditingId('new');
     setDraftName('');
     setDraftIcon(activeType === 'expense' ? 'coffee' : 'pouch');
@@ -63,9 +66,10 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
     if (!trimmed) return;
     const swatch = CATEGORY_COLOR_SWATCHES[draftSwatchIdx] ?? CATEGORY_COLOR_SWATCHES[0];
 
-    if(!editingId)return;
+    if(!editingId||saving.current)return;
+    saving.current=true;
     const save=editingId==='new'?onAddCategory:onUpdateCategory;
-    if(await save({id:editingId==='new'?crypto.randomUUID():editingId,label:trimmed,type:activeType,iconId:draftIcon,barColor:swatch.color,tintBg:swatch.tintBg}))setEditingId(null);
+    try{if(await save({id:editingId==='new'?newCategoryId.current:editingId,label:trimmed,type:activeType,iconId:draftIcon,barColor:swatch.color,tintBg:swatch.tintBg}))setEditingId(null)}finally{saving.current=false}
 
   };
 

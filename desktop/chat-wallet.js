@@ -8,7 +8,10 @@ function openBookkeepingBudget(){
   return window.veilWorkspace.go('workspace-budget');
 }
 function refreshBookkeeping(){
-  bookkeepingFrame?.contentWindow?.postMessage({type:'bookkeepingRefresh'},'*');
+  if(!bookkeepingFrame?.contentWindow)return;
+  const style=getComputedStyle(bookkeepingFrame);
+  const alpha=document.documentElement.classList.contains('mobile') ? 1 : Number(style.getPropertyValue('--view-alpha').trim() || style.getPropertyValue('--window-alpha').trim() || 1);
+  bookkeepingFrame.contentWindow.postMessage({type:'bookkeepingRefresh',alpha},'*');
 }
 function openBookkeeping(){
   const page=document.body.dataset.currentPage;
@@ -19,6 +22,7 @@ function openBookkeeping(){
     bookkeepingFrame.title='我们的账本';
     bookkeepingFrame.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-downloads allow-modals');
     bookkeepingFrame.referrerPolicy='no-referrer';
+    bookkeepingFrame.onload=refreshBookkeeping;
   }
   const src='bookkeeping/dist/index.html'+(page==='me'?'?view=wallet&member=lan':'?view=home')+(window.veilMobile?'&phone=1':'');
   if(bookkeepingFrame.getAttribute('src')!==src)bookkeepingFrame.src=src;

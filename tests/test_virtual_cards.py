@@ -124,6 +124,8 @@ output_cny_per_million = "8"
         self.assertEqual(len(self.rows()), 1)
         self.assertEqual(self.rows()[0]['virtual_card']['status'], 'pending')
         self.assertEqual(wallet.snapshot(self.chat)['pocket_cents'], 1250)
+        with self.assertRaisesRegex(UserError, 'already recorded'):
+            chat_delivery.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'decline')
 
         updated, event, content = chat_delivery.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'receive')
         self.assertEqual(updated['status'], 'received')

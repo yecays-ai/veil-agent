@@ -726,4 +726,4 @@ html.mobile #more-view .setting-row>.setting-name{min-width:0}
 html.mobile .desktop-settings-group {display:none}
 
 .bookkeeping-host,.bookkeeping-frame{height:100%;width:100%;min-height:0}
-.bookkeeping-frame{display:block;border:0;background:var(--veil-paper)}
+.bookkeeping-frame{display:block;border:0;background:transparent}

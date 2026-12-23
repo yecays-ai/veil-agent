@@ -1,6 +1,6 @@
 import { CardBackgroundPreset, CategoryMeta, MemberId, TransactionCategory, TransactionItem, WalletProfile } from '../types/ledger';
 
-export const localDate = (date = new Date()) => [date.getFullYear(), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
+export const localDate = (date = new Date()) => [String(date.getFullYear()).padStart(4,'0'), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
 let cycleStart=1;
 export function periodKey(dateKey:string){
   const d=new Date(dateKey+'T12:00:00');
@@ -25,8 +25,10 @@ export function periodMatches(tx:{dateKey:string,monthKey:string},key:string){
 export function monthBounds(key=currentMonthKey()){
  const [y,m]=key.split('-').map(Number);return [new Date(y,m-1,cycleStart),new Date(y,m,cycleStart)];
 }
-export function availableMonths(){
- return Array.from({length:120},(_,i)=>new Date(new Date().getFullYear(),new Date().getMonth()-119+i,1)).map(d=>({key:localDate(d).slice(0,7),label:d.toLocaleDateString('zh-CN',{year:'numeric',month:'long'})}));
+export function shiftMonth(key:string,offset=0){
+ const [year,month]=key.split('-').map(Number),d=new Date(2000,0,1);
+ d.setFullYear(year,month-1+offset);
+ return {key:localDate(d).slice(0,7),label:d.toLocaleDateString('zh-CN',{year:'numeric',month:'long'})};
 }
 export const CATEGORY_COLOR_SWATCHES: { color: string; tintBg: string; name: string }[] = [
   { color: '#5B9A8E', tintBg: 'bg-[#EEF6F4]', name: '雾青' },
@@ -175,3 +177,5 @@ export function groupRecords(rows:TransactionItem[]){
   return {dateKey,label:items[0].dateGroupLabel,dayIncome:income,dayExpense:expense,items};
  });
 }
+
+export const newId=()=>crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');

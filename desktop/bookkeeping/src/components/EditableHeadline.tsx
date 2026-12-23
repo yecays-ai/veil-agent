@@ -1,8 +1,9 @@
-import {useState} from 'react';
+import {useRef,useState} from 'react';
 import {Check,Pencil} from 'lucide-react';
-export function EditableHeadline({value,onSave,compact=false}:{value:string,onSave:(next:string)=>void,compact?:boolean}){
+export function EditableHeadline({value,onSave,compact=false}:{value:string,onSave:(next:string)=>Promise<boolean>,compact?:boolean}){
  const [editing,setEditing]=useState(false),[draft,setDraft]=useState(value);
- const commit=()=>{const text=draft.trim();if(text&&text!==value)onSave(text);setEditing(false)};
+ const saving=useRef(false);
+ const commit=async()=>{if(saving.current)return;const text=draft.trim();if(!text||text===value){setEditing(false);return}saving.current=true;try{if(await onSave(text))setEditing(false)}finally{saving.current=false}};
  const textClass=compact?'text-[13.5px] text-[#5C5249]':'text-[20px] font-semibold text-[#332B25] tracking-[-0.015em] leading-snug';
  return editing?(
   <form className="flex items-center gap-2 border-b border-[#C8645E]/55 pb-1" onSubmit={e=>{e.preventDefault();commit()}}>

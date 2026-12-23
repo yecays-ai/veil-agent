@@ -49,8 +49,8 @@ interface DesktopWorkspaceProps {
   recordsFilter: RecordsFilterState;
   dailyApiLimit:number;
   todayApiCost: number;
-  onChangeBookName: (name: string) => void;
-  onChangeHomeHeadline: (next: string) => void;
+  onChangeBookName: (name: string) => Promise<boolean>;
+  onChangeHomeHeadline: (next: string) => Promise<boolean>;
   onChangeMonthStartDay: (day: number) => void;
   onFlipCard: () => void;
   onSelectCardSide: (side: MemberId) => void;
@@ -129,9 +129,9 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
   const apiOver = todayApiCost > dailyApiLimit;
 
   return (
-    <div className="relative h-dvh w-full bg-[#F9F6F0] flex flex-col overflow-hidden">
+    <div className="relative h-dvh w-full bookkeeping-page flex flex-col overflow-hidden">
       {/* Slim Editorial Top Bar — Single-Page Panoramic MCP Header */}
-      <header className="shrink-0 z-30 h-[62px] bg-[#F9F6F0]/92 backdrop-blur-xl border-b border-[#EAE1D4]">
+      <header className="shrink-0 z-30 h-[62px] bookkeeping-top backdrop-blur-xl border-b border-[#EAE1D4]">
         <div className="max-w-[1400px] h-full mx-auto px-6 flex items-center justify-between gap-4">
           {/* Left: Book Name & Editable Couple Headline */}
           <div className="flex items-center gap-3 min-w-0">
@@ -298,9 +298,9 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
             onClick={() => setDrawer(null)}
           />
 
-          <div className="relative z-10 w-[430px] max-w-full h-full bg-[#F9F6F0] border-l border-[#E6DDD0] shadow-2xl flex flex-col overflow-hidden">
+          <div className="relative z-10 w-[430px] max-w-full h-full bookkeeping-page border-l border-[#E6DDD0] shadow-2xl flex flex-col overflow-hidden">
             {/* Drawer Header */}
-            <div className="shrink-0 h-[56px] px-4 flex items-center justify-between border-b border-[#EFE7DC] bg-[#F9F6F0]/95">
+            <div className="shrink-0 h-[56px] px-4 flex items-center justify-between border-b border-[#EFE7DC] bookkeeping-top">
               <h2 className="text-[15.5px] font-semibold text-[#332B25]">
                 {drawer === 'add'
                   ? '记一笔'

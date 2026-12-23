@@ -64,6 +64,7 @@ const SingleCardFace: React.FC<SingleCardFaceProps> = ({
   return (
     <div
       aria-hidden={!isActive}
+      inert={!isActive}
       className={`wallet-card-face ${
         isBack ? 'wallet-card-back absolute inset-0' : 'relative'
       } ${

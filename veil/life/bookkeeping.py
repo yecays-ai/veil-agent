@@ -127,6 +127,8 @@ def validate_entity(table, data, state, *, importing=False):
                     'Unknown account.')
             if importing:
                 item['accountName'] = string(data.get('accountName') or (account or {}).get('name',''))
+                if account is None:
+                    item['accountId'] = None
             elif previous and previous.get('accountId') == item['accountId']:
                 item['accountName'] = previous.get('accountName') or (account or {}).get('name','')
             else:
@@ -248,8 +250,12 @@ def execute(chat, body=None, *, actor='user', record_id=None):
             ident=string(body.get('id'),120)
             require(not ident.startswith('wallet-transfer:'), 'Edit this receipt in the virtual wallet.')
             require(not (table == 'categories' and ident in TRANSFER_TYPES or table == 'accounts' and ident == DEFAULT_ACCOUNT['id']), 'This item is used by chat transfers.')
-            fields={'accounts':(),'categories':('category',),'transactions':()}[table]
-            require(not any(t.get(f)==ident for t in state['transactions'] for f in fields),'This item is used by transactions.')
+            if table == 'accounts':
+                for t in state['transactions']:
+                    if t.get('accountId') == ident:
+                        save(db, 'transactions', {**t, 'accountId': None})
+            elif table == 'categories':
+                require(not any(t['category']==ident for t in state['transactions']), 'This item is used by transactions.')
             db.execute(f'DELETE FROM {table} WHERE id=?',(ident,))
         else:
             raise UserError('Unknown bookkeeping action.')
@@ -257,7 +263,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
 
 
 BOOKKEEPING_TOOL = {'type':'function','function':{
-    'name':'bookkeeping','description':'View the shared real expense/income ledger or record a real transaction for the owner (lan) or character (peter) when appropriate. Never enter virtual allowance or API usage here; those have their own tools/accounting.',
+    'name':'bookkeeping','description':'View the shared real expense/income ledger or record a real transaction for the owner (lan) or character (peter) when the expense or income actually occurred and its amount is known. Never enter virtual allowance or API usage here; those have their own tools/accounting.',
     'parameters':{'type':'object','properties':{
         'action':{'type':'string','enum':['view','add_transaction']},
         'memberId':{'type':'string','enum':['lan','peter']},

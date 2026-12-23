@@ -393,7 +393,7 @@
     document.body.classList.add('detached-window');
     $('detached-header').hidden = false;
     const shortTitle = {chat:'聊天',activity:'活动记录',context:'实时上下文',instructions:'指令',memory:'记忆',
-      life:'生活',mcp:'MCP',more:'设置',peter:'角色档案',diagnostics:'诊断'}[detachedView];
+      life:'生活',mcp:'MCP',more:'设置',peter:'角色档案',diagnostics:'诊断',bookkeeping:'记账',me:'我的主页'}[detachedView];
     if (shortTitle) $('detached-title').append(' · ' + shortTitle);
     else $('detached-title').textContent = pageView(detachedView).querySelector('h2').textContent;
     void go(detachedView, null, true);

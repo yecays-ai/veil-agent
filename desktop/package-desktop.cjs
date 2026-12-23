@@ -188,10 +188,18 @@ function swapBuiltApp(stagingOutDir, distDir, hooks = {}) {
   return finalAppDir;
 }
 
-function buildBookkeeping() {
-  const cwd = path.join(desktopDir, 'bookkeeping');
+function bookkeepingDependencies(cwd = path.join(desktopDir, 'bookkeeping')) {
   const stamp = path.join(cwd, 'node_modules', '.veil-lock-hash');
   const lock = createHash('sha256').update(fs.readFileSync(path.join(cwd, 'package-lock.json'))).digest('hex');
+  const {dependencies, devDependencies} = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8'));
+  const ready = fs.existsSync(stamp) && fs.readFileSync(stamp, 'utf8') === lock &&
+    Object.keys({...dependencies, ...devDependencies}).every(name => fs.existsSync(path.join(cwd, 'node_modules', name, 'package.json')));
+  return { stamp, lock, ready };
+}
+
+function buildBookkeeping() {
+  const cwd = path.join(desktopDir, 'bookkeeping');
+  const {stamp, lock, ready} = bookkeepingDependencies(cwd);
   const run = args => {
     const npm = process.env.npm_execpath;
     const result = npm
@@ -199,7 +207,8 @@ function buildBookkeeping() {
       : spawnSync('npm', args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
     if (result.status !== 0) throw new Error('Bookkeeping build failed: ' + args.join(' '));
   };
-  if (!fs.existsSync(stamp) || fs.readFileSync(stamp, 'utf8') !== lock) {
+  if (!ready) {
+    if (process.env.VEIL_OFFLINE === '1') throw new Error('Bookkeeping dependencies are missing or changed; offline packaging cannot install them.');
     run(['ci', '--no-audit', '--no-fund']);
     fs.writeFileSync(stamp, lock);
   }
@@ -212,6 +221,10 @@ function main() {
     const { cachedZipPath } = resolveElectronCache();
     if (!fs.existsSync(cachedZipPath)) {
       console.error('Electron package is not cached; offline packaging is unavailable.');
+      process.exit(2);
+    }
+    if (!process.argv.includes('--skip-bookkeeping-check') && !bookkeepingDependencies().ready) {
+      console.error('Bookkeeping dependencies are missing or changed; offline packaging is unavailable.');
       process.exit(2);
     }
     console.log('Electron package cache is ready.');
@@ -277,6 +290,7 @@ function main() {
     console.log(`Using cached Electron ${electronVersion} package.`);
     args.push(`--electron-zip-dir=${cachedZipDir}`);
   } else {
+    if (process.env.VEIL_OFFLINE === '1') throw new Error('Electron package is not cached; offline packaging is unavailable.');
     console.log(`Electron ${electronVersion} is not cached yet; the first packaging run will download it.`);
   }
 
@@ -311,4 +325,5 @@ module.exports = {
   recoverInterruptedSwap,
   swapBuiltApp,
   validateBuiltBundle,
+  bookkeepingDependencies,
 };

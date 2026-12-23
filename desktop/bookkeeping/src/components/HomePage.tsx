@@ -17,7 +17,7 @@ import { PeriodSummaryCard } from './PeriodSummaryCard';
 
 interface HomePageProps {
   homeHeadline: string;
-  onChangeHomeHeadline: (next: string) => void;
+  onChangeHomeHeadline: (next: string) => Promise<boolean>;
   lanWallet: WalletProfile;
   peterWallet: WalletProfile;
   activeCardSide: MemberId;
@@ -95,7 +95,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                   今日 API 消耗
                 </span>
               </div>
-              <div className="mt-1.5 w-36 h-[4px] rounded-full bg-[#EFE7DC] overflow-hidden">
+              <div className="mt-1.5 w-full max-w-36 h-[4px] rounded-full bg-[#EFE7DC] overflow-hidden">
                 <div
                   className="h-full rounded-full transition-all duration-300"
                   style={{

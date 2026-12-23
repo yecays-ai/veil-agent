@@ -1,5 +1,4 @@
-import {Segmented} from './Segmented';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Check,
   ChevronRight,
@@ -25,8 +24,8 @@ interface SettingsPageProps {
   todayApiCost: number;
   dailyApiLimit: number;
   accountCount: number;
-  onChangeBookName: (name: string) => void;
-  onChangeHomeHeadline: (headline: string) => void;
+  onChangeBookName: (name: string) => Promise<boolean>;
+  onChangeHomeHeadline: (headline: string) => Promise<boolean>;
   onChangeMonthStartDay: (day: number) => void;
   onOpenCategoryManager: () => void;
   onOpenBgPicker: (side: MemberId) => void;
@@ -69,13 +68,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setDraftValue(field === 'book' ? bookName : homeHeadline);
   };
 
-  const commitEdit = () => {
-    const trimmed = draftValue.trim();
-    if (trimmed) {
-      if (editingField === 'book') onChangeBookName(trimmed);
-      if (editingField === 'headline') onChangeHomeHeadline(trimmed);
-    }
-    setEditingField(null);
+  const saving=useRef(false);
+  const commitEdit = async () => {
+    if(saving.current||!editingField)return;
+    const trimmed=draftValue.trim();
+    if(!trimmed)return;
+    saving.current=true;
+    try{if(await (editingField==='book'?onChangeBookName(trimmed):onChangeHomeHeadline(trimmed)))setEditingField(null)}
+    finally{saving.current=false}
   };
 
 
@@ -123,7 +123,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           {/* 月度起始日 */}
           <div className="px-4 py-3 flex items-center justify-between gap-2">
             <span className="text-[13.5px] font-medium text-[#332B25]">月度起始日</span>
-            <Segmented label="月度起始日" className="inline-flex items-center p-0.5 rounded-[9px] bg-[#F3EEE6]" buttonClass="px-2.5 py-1 text-[11px] rounded-[7px] tabular-nums" value={monthStartDay} options={[1,15,25].map(id=>({id,label:'每月'+id+'日'}))} onChange={onChangeMonthStartDay}/>
+            <select aria-label="月度起始日" value={monthStartDay} onChange={e=>onChangeMonthStartDay(Number(e.target.value))} className="bg-[#F3EEE6] px-3 py-1 rounded-[9px] text-[12px] text-[#332B25]">
+              {Array.from({length:28},(_,i)=>i+1).map(day=><option key={day} value={day}>每月{day}日</option>)}
+            </select>
           </div>
         </div>
       </section>

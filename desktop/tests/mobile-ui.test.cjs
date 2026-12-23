@@ -322,11 +322,15 @@ test('a covered phone chat does not claim the underlying messages were seen', ()
 
 test('bookkeeping and profile reuse the local app and its restricted API bridge', async () => {
   const nodes=new Map();
-  const make=()=>({children:[],setAttribute(k,v){this[k]=v},getAttribute(k){return this[k]},replaceChildren(child){child.parentElement=this;this.children=[child]}});
+  const replies=[], requests=[];
+  const contentWindow={postMessage(message){replies.push(message)}};
+  const make=()=>({children:[],contentWindow,setAttribute(k,v){this[k]=v},getAttribute(k){return this[k]},replaceChildren(child){child.parentElement=this;this.children=[child]}});
   const $=id=>{if(!nodes.has(id))nodes.set(id,make());return nodes.get(id)};
   const body={dataset:{currentPage:'me'}};
-  const context={document:{body,createElement:make},$,window:{veilDesktop:{request:async(path)=>({ok:true,path})}}};
+  let onMessage, mobile=false;
+  const context={document:{body,documentElement:{classList:{contains:()=>mobile}},createElement:make},$,getComputedStyle:()=>({getPropertyValue:name=>name==='--window-alpha'?'0.65':''}),window:{addEventListener(type,fn){assert.equal(type,'message');onMessage=fn},veilDesktop:{request:async(path)=>{requests.push(path);return {ok:true,path}}}}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../chat-wallet.js'),'utf8'),context);
+  context.bindWallet();
   context.openBookkeeping();
   const frame=$('me-bookkeeping-host').children[0];
   assert.equal(frame.src,'bookkeeping/dist/index.html?view=wallet&member=lan');
@@ -334,6 +338,21 @@ test('bookkeeping and profile reuse the local app and its restricted API bridge'
   body.dataset.currentPage='bookkeeping';context.openBookkeeping();
   assert.equal($('ledger-bookkeeping-host').children[0],frame);
   assert.equal(frame.src,'bookkeeping/dist/index.html?view=home');
-  assert.equal((await context.bookkeepingRequest('/api/bookkeeping')).path,'/api/bookkeeping');
-  assert.throws(()=>context.bookkeepingRequest('/api/send'));
+  frame.onload();
+  assert.equal(replies.at(-1).type,'bookkeepingRefresh');
+  assert.equal(replies.at(-1).alpha,0.65);
+  mobile=true;context.refreshBookkeeping();assert.equal(replies.at(-1).alpha,1);
+  const request=(source,path,id)=>onMessage({source,data:{type:'bookkeepingRequest',path,id}});
+  const before=replies.length;
+  await request({},'/api/bookkeeping','foreign');
+  assert.equal(replies.length,before);
+  assert.equal(requests.length,0);
+  await request(frame.contentWindow,'/api/bookkeeping','valid');
+  assert.equal(replies.at(-1).id,'valid');
+  assert.equal(replies.at(-1).result.path,'/api/bookkeeping');
+  assert.equal(replies.at(-1).type,'bookkeepingResponse');
+  await request(frame.contentWindow,'/api/send','denied');
+  assert.equal(replies.at(-1).id,'denied');
+  assert.equal(replies.at(-1).result.status,400);
+  assert.deepEqual(requests,['/api/bookkeeping']);
 });

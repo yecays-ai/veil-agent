@@ -13,7 +13,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { localDate, formatCurrency, getCategoryMeta } from '../ledger/ledger';
+import {newId, localDate, formatCurrency, getCategoryMeta } from '../ledger/ledger';
 import {
   CategoryMeta,
   MemberId,
@@ -155,7 +155,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
     const trimmedNote = note.trim();
 
     const newItem: TransactionItem = {
-      id: crypto.randomUUID(),
+      id: newId(),
       title: trimmedNote || activeCatMeta.label,
       category: activeCatMeta.id,
       memberId,
@@ -180,16 +180,16 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (categoryPickerOpen) return;
+      if (categoryPickerOpen || e.defaultPrevented || (e.target as HTMLElement)?.closest("dialog")) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable) return;
       if (/^[0-9]$/.test(e.key)) {
         appendKey(e.key);
       } else if (e.key === '.' || e.key === '+' || e.key === '-') {
         appendKey(e.key);
       } else if (e.key === 'Backspace') {
         appendKey('del');
-      } else if (e.key === 'Enter') {
+      } else if (e.key === 'Enter' && tag !== 'BUTTON') {
         e.preventDefault();
         handleConfirmPress();
       }

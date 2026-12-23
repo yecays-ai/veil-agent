@@ -1,10 +1,10 @@
-import {INITIAL_WALLETS, CARD_BACKGROUND_PRESETS, periodKey, configurePeriod} from './ledger';
+import {newId, INITIAL_WALLETS, CARD_BACKGROUND_PRESETS, periodKey, configurePeriod} from './ledger';
 import type {PeterWalletState} from '../types/ledger';
 async function bridge(path:string,data?:unknown):Promise<any>{
   const host=window.parent as any;
   try{if(typeof host.bookkeepingRequest==="function")return await host.bookkeepingRequest(path,data);}catch(e){if(!(e instanceof DOMException)||e.name!=="SecurityError")throw e;}
   return new Promise((resolve,reject)=>{
-    const id=crypto.randomUUID();
+    const id=newId();
     const cleanup=()=>{clearTimeout(timer);window.removeEventListener('message',receive)};
     const receive=(e:MessageEvent)=>{if(e.source!==window.parent||e.data?.type!=='bookkeepingResponse'||e.data.id!==id)return;cleanup();resolve(e.data.result)};
     const timer=window.setTimeout(()=>{cleanup();reject(new Error('账本连接超时'))},15000);

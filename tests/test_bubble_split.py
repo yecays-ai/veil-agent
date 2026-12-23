@@ -82,6 +82,8 @@ output_cny_per_million = "8"
         self.assertEqual(self.chat.turn.sent_messages, long)
 
     def test_card_and_text_use_the_same_split_as_plain_text(self):
+        from veil.life.wallet import update
+        update(self.chat, {"action": "reward", "amount_cents": 100}, actor="user")
         result = self.send({'transfer': {'amount': 1}, 'text': 'first\nsecond'})
         self.assertEqual(result[1], '成功')
         self.assertEqual(self.chat.turn.sent_messages[-2:], ['first', 'second'])

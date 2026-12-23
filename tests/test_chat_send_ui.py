@@ -31,7 +31,7 @@ class ChatSendUITests(unittest.TestCase):
 
     def test_wallet_on_phone_and_desktop(self):
         from playwright.sync_api import expect, sync_playwright
-        from veil.life.wallet import settle_transfer
+        from veil.chat.delivery import create_virtual_card, act_on_virtual_card
 
         fixture = web.WebTests()
         fixture.setUp()
@@ -109,14 +109,17 @@ class ChatSendUITests(unittest.TestCase):
             expect(fr.get_by_text('Reward fixture',exact=True)).to_be_visible()
             self.assertEqual(request('/api/wallet')['data']['pocket_cents'],101)
             self.assertFalse(request('/api/bookkeeping')['data']['transactions'])
-            settle_transfer(fixture.hub.chat,{'recipient':'character','amount':'1','note':'Transfer fixture'},
-                            'fixture-transfer','receive')
+            card, _ = create_virtual_card(fixture.hub.chat,'user','transfer',{'amount':'1','note':'Transfer fixture'})
+            card_id = card['message_id']
+            self.assertEqual(card['virtual_card']['status'],'pending')
+            updated, _, _ = act_on_virtual_card(fixture.hub.chat,'assistant',card_id,'receive')
+            self.assertEqual(updated['status'],'received')
             self.assertEqual(request('/api/wallet')['data']['pocket_cents'],201)
             self.assertEqual(account_balance(),10050)
             self.assertEqual(next(a['balance_cents'] for a in request('/api/bookkeeping')['data']['accounts'] if a['id']=='alipay'),-100)
             rows=request('/api/bookkeeping')['data']['transactions']
             self.assertEqual([(t['memberId'],t['amount_cents'],t['linkedReceiptId']) for t in rows],
-                             [('lan',100,'transfer-fixture-transfer')])
+                             [('lan',100,'transfer-' + card_id)])
 
             desktop=browser.new_page(viewport={'width':1440,'height':900})
             desktop.expose_function('fixtureRequest',request)

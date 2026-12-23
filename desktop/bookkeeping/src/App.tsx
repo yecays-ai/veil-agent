@@ -13,8 +13,7 @@ import { ReportsPage } from './components/ReportsPage';
 import { SettingsPage } from './components/SettingsPage';
 import { TransactionDetailSheet } from './components/TransactionDetailSheet';
 import { WalletPage } from './components/WalletPage';
-import {
-  currentMonthKey, INITIAL_WALLETS, formatCurrency,
+import {newId, currentMonthKey, INITIAL_WALLETS, formatCurrency,
 } from './ledger/ledger';
 import {
   AppTab,
@@ -144,17 +143,17 @@ export default function App() {
   useEffect(()=>{
     void refresh();
     const onFocus=()=>void refresh();
-    const onMessage=(event:MessageEvent)=>{if(event.source===window.parent&&event.data?.type==='bookkeepingRefresh')void refresh()};
+    const onMessage=(event:MessageEvent)=>{if(event.source===window.parent&&event.data?.type==='bookkeepingRefresh'){if(typeof event.data.alpha==='number')document.documentElement.style.setProperty('--bookkeeping-alpha',String(event.data.alpha));void refresh()}};
     window.addEventListener('focus',onFocus);window.addEventListener('message',onMessage);
     return()=>{window.removeEventListener('focus',onFocus);window.removeEventListener('message',onMessage)};
   },[]);
-  const mutate = async(action:string,data?:any,id?:string)=>{
+  const mutate = async(action:string,data?:any,id?:string,token?:string)=>{
     const version=++requestVersion.current;
-    try {const raw=await request('/api/bookkeeping',{action,data,id});if(version===requestVersion.current)applySnapshot(raw);else void refresh();return true;}catch(e){showToast(String(e));return false;}
+    try {const raw=await request('/api/bookkeeping',{action,data,id,token});if(version===requestVersion.current)applySnapshot(raw);else void refresh();return true;}catch(e){showToast(String(e));return false;}
   };
   const walletAction=async(data:any)=>{
     const key=JSON.stringify(data);
-    const id=pendingWallet.current.get(key)||crypto.randomUUID();pendingWallet.current.set(key,id);
+    const id=pendingWallet.current.get(key)||newId();pendingWallet.current.set(key,id);
     try{applyWallet(await request('/api/wallet',{...data,id}));pendingWallet.current.delete(key);void refresh();return true;}catch(e){showToast(String(e));return false;}
   };
   const todayApiCost=apiBudget.todaySpend;
@@ -238,7 +237,7 @@ export default function App() {
   const handleImportData=()=>{
     const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
     input.onchange=async()=>{try{const file=input.files?.[0];if(!file)return;const data=JSON.parse(await file.text());const preview=await request('/api/bookkeeping',{action:'import_preview',data});
-    if(window.confirm('导入账本备份？\n新增账单 '+preview.counts.transactions+' 笔、账户 '+preview.counts.accounts+' 个、分类 '+preview.counts.categories+' 个；聊天转账小票由 Peter 钱包保留，不在此重复导入。'))applySnapshot(await request('/api/bookkeeping',{action:'import_commit',data,token:preview.token}));}catch(e){showToast(String(e));}};input.click();
+    if(window.confirm('导入账本备份？\n新增账单 '+preview.counts.transactions+' 笔、账户 '+preview.counts.accounts+' 个、分类 '+preview.counts.categories+' 个；聊天转账小票由 Peter 钱包保留，不在此重复导入。'))await mutate('import_commit',data,undefined,preview.token);}catch(e){showToast(String(e));}};input.click();
   };
   const recordData=(t:TransactionItem)=>({id:t.id,title:t.title,category:t.category,memberId:t.memberId,type:t.type,amount_cents:Math.round(t.amount*100),dateKey:t.dateKey,timeLabel:t.timeLabel,note:t.note,accountId:t.accountId,accountName:t.accountName,isShared:t.isShared});
   const handleAddRecord=async(t:TransactionItem)=>{
@@ -395,7 +394,7 @@ export default function App() {
 
   // === MOBILE / iPHONE 14 PRO MAX SHELL (430×932) ===
   return (
-    <div className="relative h-dvh w-full overflow-hidden bg-[#F9F6F0] sm:bg-[#EFEAE1] sm:flex sm:items-center sm:justify-center sm:p-4">
+    <div className="relative h-dvh w-full overflow-hidden bookkeeping-page bookkeeping-preview sm:flex sm:items-center sm:justify-center sm:p-4">
       {/* Return to Desktop Panoramic Mode button when previewing phone on a wide screen */}
       {isWideScreen && forcePhonePreview && (
         <button
@@ -409,9 +408,9 @@ export default function App() {
       )}
 
       {/* iPhone 14 Pro Max Calibrated Shell */}
-      <div className="relative w-full h-full sm:w-[430px] sm:h-[932px] sm:max-h-[94dvh] bg-[#F9F6F0] sm:rounded-[50px] sm:shadow-[0_28px_72px_-18px_rgba(61,51,42,0.22)] sm:ring-1 sm:ring-[#332B25]/[0.08] flex flex-col overflow-hidden">
+      <div className="relative w-full h-full sm:w-[430px] sm:h-[932px] sm:max-h-[94dvh] bookkeeping-page sm:rounded-[50px] sm:shadow-[0_28px_72px_-18px_rgba(61,51,42,0.22)] sm:ring-1 sm:ring-[#332B25]/[0.08] flex flex-col overflow-hidden">
         {/* Fixed Top Bar honoring iPhone 14 Pro Max Dynamic Island top safe area */}
-        <header className="shrink-0 z-30 bg-[#F9F6F0]/92 backdrop-blur-xl border-b border-[#EFE7DC]/60">
+        <header className="shrink-0 z-30 bookkeeping-top backdrop-blur-xl border-b border-[#EFE7DC]/60">
           <div className="h-[50px] px-4 flex items-center justify-between">
             <div className="min-w-[56px] flex items-center justify-start">
               {isSubPage ? (

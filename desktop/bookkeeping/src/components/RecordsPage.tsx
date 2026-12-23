@@ -2,7 +2,7 @@ import {Segmented} from './Segmented';
 import React, { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
 import {
-  availableMonths, periodMatches, currentMonthKey,
+  shiftMonth, periodMatches, currentMonthKey,
   formatCurrency,
   getCategoryMeta, groupRecords, totals,
 } from '../ledger/ledger';
@@ -31,15 +31,11 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
 
-  const months=availableMonths();
-  const monthIdx = Math.max(
-    0,
-    months.findIndex((m) => m.key === (filter.monthKey.length===7?filter.monthKey:currentMonthKey()))
-  );
-  const currentMonth = months[monthIdx] ?? months[months.length - 1];
-  const canPrevMonth = monthIdx > 0;
-  const canNextMonth = monthIdx < months.length - 1;
-
+  const currentMonth=shiftMonth(filter.monthKey.length===7?filter.monthKey:currentMonthKey());
+  const earliest=transactions.reduce((key,t)=>t.monthKey<key?t.monthKey:key,shiftMonth(currentMonthKey(),-119).key);
+  const latest=transactions.reduce((key,t)=>t.monthKey>key?t.monthKey:key,currentMonthKey());
+  const canPrevMonth=currentMonth.key>earliest;
+  const canNextMonth=currentMonth.key<latest;
   const filteredList = useMemo(() => {
     const q = query.trim().toLowerCase();
     return transactions.filter((tx) => {
@@ -75,10 +71,10 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
     filter.category !== 'all' ||
     query.trim().length > 0;
 
-  const handleResetFilters = () => {
+  const handleResetFilters = (monthKey=filter.monthKey) => {
     setQuery('');
     onChangeFilter({
-      ...filter,
+      monthKey,
       member: 'all',
       type: 'all',
       category: 'all',
@@ -98,7 +94,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
                 canPrevMonth &&
                 onChangeFilter({
                   ...filter,
-                  monthKey: months[monthIdx - 1].key,
+                  monthKey: shiftMonth(currentMonth.key,-1).key,
                 })
               }
               aria-label="上一个月"
@@ -118,7 +114,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
                 canNextMonth &&
                 onChangeFilter({
                   ...filter,
-                  monthKey: months[monthIdx + 1].key,
+                  monthKey: shiftMonth(currentMonth.key,1).key,
                 })
               }
               aria-label="下一个月"
@@ -247,7 +243,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
           </span>
           <button
             type="button"
-            onClick={handleResetFilters}
+            onClick={()=>handleResetFilters()}
             className="inline-flex items-center gap-0.5 text-[#C8645E] font-medium hover:underline"
           >
             <span>重置筛选</span>
@@ -261,7 +257,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
           <div className="text-[13px] text-[#8E8379]">这一条件下还没有账单</div>
           <button
             type="button"
-            onClick={handleResetFilters}
+            onClick={()=>handleResetFilters(currentMonthKey())}
             className="mt-3 h-8 px-3.5 rounded-[10px] bg-[#F3EEE6] text-[#332B25] text-[11.5px] font-medium hover:bg-[#EAE1D4] transition-colors"
           >
             查看本月全部
