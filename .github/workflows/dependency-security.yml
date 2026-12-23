@@ -94,10 +94,14 @@ jobs:
       - name: Audit all tracked npm locks including dev dependencies
         shell: bash
         run: |
-          git ls-files -z -- ':(top,glob)**/package-lock.json' ':(top,glob)**/npm-shrinkwrap.json' |
-            while IFS= read -r -d '' lock; do
-              npm audit --include=dev --prefix "$(dirname "$lock")"
-            done
+          mapfile -d '' -t manifests < <(git ls-files -z -- ':(top,glob)**/package.json')
+          test "${#manifests[@]}" -gt 0
+          for manifest in "${manifests[@]}"; do
+            dir="$(dirname "$manifest")"
+            git ls-files --error-unmatch "$dir/package-lock.json" >/dev/null 2>&1 ||
+              git ls-files --error-unmatch "$dir/npm-shrinkwrap.json" >/dev/null
+            npm audit --include=dev --prefix "$dir"
+          done
   scanner-report-smoke:
     runs-on: ubuntu-latest
     steps:

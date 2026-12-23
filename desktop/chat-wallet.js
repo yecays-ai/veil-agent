@@ -7,11 +7,11 @@ function bookkeepingRequest(path, body){
 function openBookkeepingBudget(){
   return window.veilWorkspace.go('workspace-budget');
 }
-function refreshBookkeeping(){
+function refreshBookkeeping(refresh=true){
   if(!bookkeepingFrame?.contentWindow)return;
   const style=getComputedStyle(bookkeepingFrame);
   const alpha=document.documentElement.classList.contains('mobile') ? 1 : Number(style.getPropertyValue('--view-alpha').trim() || style.getPropertyValue('--window-alpha').trim() || 1);
-  bookkeepingFrame.contentWindow.postMessage({type:'bookkeepingRefresh',alpha},'*');
+  bookkeepingFrame.contentWindow.postMessage({type:'bookkeepingRefresh',alpha,refresh:refresh!==false},'*');
 }
 function openBookkeeping(){
   const page=document.body.dataset.currentPage;

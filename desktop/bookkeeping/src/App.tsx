@@ -143,7 +143,7 @@ export default function App() {
   useEffect(()=>{
     void refresh();
     const onFocus=()=>void refresh();
-    const onMessage=(event:MessageEvent)=>{if(event.source===window.parent&&event.data?.type==='bookkeepingRefresh'){if(typeof event.data.alpha==='number')document.documentElement.style.setProperty('--bookkeeping-alpha',String(event.data.alpha));void refresh()}};
+    const onMessage=(event:MessageEvent)=>{if(event.source===window.parent&&event.data?.type==='bookkeepingRefresh'){if(typeof event.data.alpha==='number')document.documentElement.style.setProperty('--bookkeeping-alpha',String(event.data.alpha));if(event.data.refresh!==false)void refresh()}};
     window.addEventListener('focus',onFocus);window.addEventListener('message',onMessage);
     return()=>{window.removeEventListener('focus',onFocus);window.removeEventListener('message',onMessage)};
   },[]);

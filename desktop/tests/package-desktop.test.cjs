@@ -151,3 +151,21 @@ test('offline bookkeeping preflight requires a matching lock stamp and installed
   fs.writeFileSync(path.join(root,'package-lock.json'),'{"changed":true}');
   assert.equal(bookkeepingDependencies(root).ready,false);
 });
+
+test('offline bookkeeping preflight rejects a missing required transitive dependency', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'veil-bookkeeping-tree-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const pkg = (dir, name, dependencies = {}) => {
+    fs.mkdirSync(dir, {recursive: true});
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({name, version: '1.0.0', dependencies}));
+  };
+  pkg(root, 'fixture', {parent:'1.0.0'});
+  fs.writeFileSync(path.join(root, 'package-lock.json'), '{}');
+  pkg(path.join(root, 'node_modules', 'parent'), 'parent', {child:'1.0.0'});
+  const {stamp, lock} = bookkeepingDependencies(root);
+  fs.writeFileSync(stamp, lock);
+  assert.equal(bookkeepingDependencies(root).ready, true);
+  assert.equal(bookkeepingDependencies(root, true).ready, false);
+  pkg(path.join(root, 'node_modules', 'child'), 'child');
+  assert.equal(bookkeepingDependencies(root, true).ready, true);
+});

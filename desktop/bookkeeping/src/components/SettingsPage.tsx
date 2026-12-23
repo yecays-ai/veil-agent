@@ -64,18 +64,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const incomeCount = categories.filter((c) => c.type === 'income').length;
 
   const startEditing = (field: 'book' | 'headline') => {
+    if(saving.current)return;
     setEditingField(field);
     setDraftValue(field === 'book' ? bookName : homeHeadline);
   };
 
-  const saving=useRef(false);
+  const saving=useRef(false),[pending,setPending]=useState(false);
   const commitEdit = async () => {
     if(saving.current||!editingField)return;
     const trimmed=draftValue.trim();
-    if(!trimmed)return;
-    saving.current=true;
+    if(!trimmed||trimmed===(editingField==='book'?bookName:homeHeadline)){setEditingField(null);return}
+    saving.current=true;setPending(true);
     try{if(await (editingField==='book'?onChangeBookName(trimmed):onChangeHomeHeadline(trimmed)))setEditingField(null)}
-    finally{saving.current=false}
+    finally{saving.current=false;setPending(false)}
   };
 
 
@@ -174,12 +175,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <span className="text-[13.5px] font-medium text-[#332B25] shrink-0">{label}</span>
               {editingField===id?(
                 <form onSubmit={e=>{e.preventDefault();commitEdit()}} className="flex items-center gap-1.5 flex-1 justify-end">
-                  <input type="text" maxLength={length} value={draftValue} onChange={e=>setDraftValue(e.target.value)} onBlur={commitEdit} autoFocus
+                  <input type="text" maxLength={length} value={draftValue} readOnly={pending} onChange={e=>setDraftValue(e.target.value)} onBlur={commitEdit} autoFocus
                     className={width+' text-right bg-[#F5EFE6] px-2.5 py-1 rounded-[8px] text-[13px] text-[#332B25] focus:outline-none'}/>
-                  <button type="submit" onMouseDown={e=>e.preventDefault()} aria-label={'保存'+label} className="w-7 h-7 rounded-full bg-[#3A312B] text-[#FFFDF9] flex items-center justify-center"><Check className="w-3.5 h-3.5"/></button>
+                  <button type="submit" disabled={pending} onMouseDown={e=>e.preventDefault()} aria-label={'保存'+label} className="w-7 h-7 rounded-full bg-[#3A312B] text-[#FFFDF9] flex items-center justify-center"><Check className="w-3.5 h-3.5"/></button>
                 </form>
               ):(
-                <button type="button" onClick={()=>startEditing(id)} className="flex items-center gap-1 text-[12.5px] text-[#8E8379] hover:text-[#332B25] min-w-0">
+                <button type="button" disabled={pending} onClick={()=>startEditing(id)} className="flex items-center gap-1 text-[12.5px] text-[#8E8379] hover:text-[#332B25] min-w-0">
                   <span className="truncate max-w-[175px]">{value}</span><ChevronRight className="w-4 h-4 stroke-[1.7] text-[#B4A99E] shrink-0"/>
                 </button>
               )}
