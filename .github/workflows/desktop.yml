@@ -19,9 +19,12 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
+          cache-dependency-path: |
+            desktop/package-lock.json
+            desktop/bookkeeping/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: node node_modules/electron/install.js
+      - run: npm run build:bookkeeping
       - run: npm test
       - run: npm run test:windows
       - run: npm run package

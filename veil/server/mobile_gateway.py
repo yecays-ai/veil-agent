@@ -26,7 +26,7 @@ GET = {
     '/api/health', '/api/events', '/api/stickers', '/api/config/overview',
     '/api/chat/search', '/api/chat/together',
     '/api/attachment-text', '/api/request-snapshot', '/api/request-snapshots',
-    '/api/life', '/api/wallet', '/api/pending-approvals', '/api/peter-page', '/api/peter-page/versions',
+    '/api/life', '/api/wallet', '/api/bookkeeping', '/api/pending-approvals', '/api/peter-page', '/api/peter-page/versions',
     '/api/memory/library', '/api/memory/read', '/api/memory/events', '/api/memory/event',
     '/api/brain/overview', '/api/brain/growth', '/api/brain/day-changes', '/api/brain/growth-report',
     '/api/brain/recall-turns', '/api/brain/recall-report', '/api/brain/consolidation',
@@ -49,7 +49,7 @@ PAGE_WRITES = {
 POST = PAGE_WRITES | {
     '/api/send', '/api/composing', '/api/stop', '/api/media',
     '/api/models/use', '/api/message/action', '/api/chat/translate', '/api/request-reply',
-    '/api/life', '/api/wallet', '/api/pending-approvals', '/api/approve', '/api/stickers', '/api/chat/together',
+    '/api/life', '/api/wallet', '/api/bookkeeping', '/api/pending-approvals', '/api/approve', '/api/stickers', '/api/chat/together',
     '/api/stickers/upload', '/api/voice', '/api/voice/retry', '/api/voice-style',
 }
 PROFILE_ACTIONS = {
@@ -62,7 +62,7 @@ MCP_STATUS_FIELDS = {'id', 'builtin', 'adapter', 'managed', 'enabled', 'permissi
 FILES = re.compile(r'^/(?:media|sticker)/[A-Za-z0-9_.-]{1,180}$')
 
 BODY_LIMITS = dict.fromkeys(PAGE_WRITES, 256 * 1024) | {'/api/peter-page': PETER_PAGE_BODY_LIMIT,
-               '/api/life': 20_000, '/api/wallet': 20_000, '/api/request-reply': 32,
+               '/api/life': 20_000, '/api/wallet': 20_000, '/api/bookkeeping': PETER_PAGE_BODY_LIMIT, '/api/request-reply': 32,
                '/api/chat/translate': 40 * 1024, '/api/message/action': 128 * 1024,
                '/api/models/use': 2048, '/api/chat/together': 1024,
                '/api/memory/edit': MEMORY_EDIT_BODY_LIMIT}
@@ -197,7 +197,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
 
     @staticmethod
     def _check_query(path, url, query, strict=None):
-        if path in {'/api/life', '/api/wallet'} and url.query:
+        if path in {'/api/life', '/api/wallet', '/api/bookkeeping'} and url.query:
             raise ValueError('invalid life request')
         if path not in {'/api/request-snapshot', '/api/request-snapshots', '/api/memory/read'}:
             return None

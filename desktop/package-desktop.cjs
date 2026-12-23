@@ -188,7 +188,26 @@ function swapBuiltApp(stagingOutDir, distDir, hooks = {}) {
   return finalAppDir;
 }
 
+function buildBookkeeping() {
+  const cwd = path.join(desktopDir, 'bookkeeping');
+  const stamp = path.join(cwd, 'node_modules', '.veil-lock-hash');
+  const lock = createHash('sha256').update(fs.readFileSync(path.join(cwd, 'package-lock.json'))).digest('hex');
+  const run = args => {
+    const npm = process.env.npm_execpath;
+    const result = npm
+      ? spawnSync(process.execPath, [npm, ...args], { cwd, stdio: 'inherit' })
+      : spawnSync('npm', args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
+    if (result.status !== 0) throw new Error('Bookkeeping build failed: ' + args.join(' '));
+  };
+  if (!fs.existsSync(stamp) || fs.readFileSync(stamp, 'utf8') !== lock) {
+    run(['ci', '--no-audit', '--no-fund']);
+    fs.writeFileSync(stamp, lock);
+  }
+  run(['run', 'build']);
+}
+
 function main() {
+  if (process.argv.includes('--bookkeeping-only')) return buildBookkeeping();
   if (process.argv.includes('--check')) {
     const { cachedZipPath } = resolveElectronCache();
     if (!fs.existsSync(cachedZipPath)) {
@@ -214,7 +233,7 @@ function main() {
     try {
       validateBuiltBundle(installed);
       const stamp = buildStamp(installed, revision, cachedZipPath);
-      if (stamp && fs.readFileSync(path.join(installed, REVISION_FILE), 'utf8').trim() === stamp) {
+      if (fs.existsSync(path.join(desktopDir, 'bookkeeping/dist/index.html')) && stamp && fs.readFileSync(path.join(installed, REVISION_FILE), 'utf8').trim() === stamp) {
         console.log('Desktop app is already current.');
         return;
       }
@@ -222,6 +241,7 @@ function main() {
       // Missing/incomplete bundle or no revision: package a fresh one.
     }
   }
+  buildBookkeeping();
   removeBestEffort(stagingOutDir);
   fs.mkdirSync(stagingOutDir, { recursive: true });
 
@@ -244,6 +264,7 @@ function main() {
     '--no-tmpdir',
     '--overwrite',
     '--ignore=^/tests',
+    '--ignore=^/bookkeeping/(?!dist(?:/|$))',
     '--ignore=^/dist',
     '--ignore=^/README.md',
     '--ignore=^/.npm-cache',

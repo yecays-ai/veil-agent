@@ -30,6 +30,11 @@ class MobileAssets:
                                 f'rel="apple-touch-icon" href="{icon}"')
             return http_response(200, page.encode('utf-8'), 'text/html; charset=utf-8')
         name = url.path.removeprefix('/mobile/')
+        if name == 'bookkeeping/dist/index.html' or re.fullmatch(r'bookkeeping/dist/assets/[A-Za-z0-9_.-]+', name):
+            path = ROOT / 'desktop' / name
+            if path.is_file():
+                return FileResponse(path, headers=SECURITY_HEADERS)
+            return http_response(404, b'Bookkeeping app not built. Run setup-desktop.bat on the computer.', 'text/plain; charset=utf-8')
         if name == 'assets/notification-icon':
             icon = self._mobile_icon_path()
             if icon.is_file():

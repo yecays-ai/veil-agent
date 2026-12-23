@@ -155,7 +155,7 @@ $py = Join-Path $root '.venv\Scripts\python.exe'
 $desktopDir = Join-Path $root 'desktop'
 $targetReq = (& git @gitArgs show ("{0}:requirements.lock.txt" -f $resolved) 2>$null)
 $reqChanged = ($LASTEXITCODE -eq 0 -and $targetReq)
-$pkgLockChanged = (& git @gitArgs diff --name-only $currentHead $resolved -- desktop/package-lock.json)
+$pkgLockChanged = (& git @gitArgs diff --name-only $currentHead $resolved -- desktop/package-lock.json desktop/bookkeeping/package-lock.json)
 $nodeReady = ((Test-Path -LiteralPath (Join-Path $desktopDir 'node_modules\electron\package.json')) -and
               (Test-Path -LiteralPath (Join-Path $desktopDir 'node_modules\@electron\packager')))
 $needsPythonSync = $false

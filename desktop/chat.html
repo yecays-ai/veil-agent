@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="theme-color" content="#f8f7f2">
   <link rel="apple-touch-icon" href="assets/pep.png">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'nonce-veil-custom-css'; script-src 'self'; img-src 'self' data: blob: http://127.0.0.1:*; media-src 'self' blob: http://127.0.0.1:*; connect-src 'none'; frame-src https://*:18771 http://127.0.0.1:18771;">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'nonce-veil-custom-css'; script-src 'self'; img-src 'self' data: blob: http://127.0.0.1:*; media-src 'self' blob: http://127.0.0.1:*; connect-src 'none'; frame-src 'self';">
   <title data-identity-text="VEIL · {character_name}">VEIL · 角色</title>
   <link rel="stylesheet" href="chat.css">
   <link rel="stylesheet" href="chat-photo-stack.css">
@@ -117,7 +117,7 @@
     <div class="workspace-content"></div>
   </section>
   <section id="workspace-budget-view" class="page workspace-view" data-page-view="workspace-budget" data-crumb="管理 · 账本预算" hidden>
-    <div class="workspace-heading"><p class="workspace-kicker">管理 · 账本预算</p><h2>实时费用与分类预算</h2></div>
+    <div class="workspace-heading"><p class="workspace-kicker">管理 · 账本预算</p><h2>实时费用与分类预算</h2><button type="button" id="bookkeeping-budget-back">返回记账</button></div>
     <div class="workspace-content"></div>
   </section>
 
@@ -261,42 +261,10 @@
     </div>
   </section>
   <section id="me-view" class="page" data-page-view="me" data-crumb="日常 · 我的主页" hidden>
-    <div class="wallet-panel">
-      <h2 data-identity-text="{user_name}">我的主页</h2>
-      <p class="muted">我的钱包和账户</p>
-      <button type="button" class="life-add" id="me-open-ledger">记一笔　＋</button>
-      <div id="me-bookkeeping-host" class="bookkeeping-host"></div>
-    </div>
+    <div id="me-bookkeeping-host" class="bookkeeping-host"></div>
   </section>
   <section id="bookkeeping-view" class="page" data-page-view="bookkeeping" data-crumb="日常 · 记账" hidden>
-    <div class="wallet-panel">
-      <div class="wallet-heading"><h2>我们的账本</h2><div class="wallet-actions" role="group" aria-label="选择账本"><button type="button" data-bookkeeping-tab="ledger" aria-pressed="true">记账</button><button type="button" data-bookkeeping-tab="wallet" aria-pressed="false" data-identity-text="{character_name} 的钱包">角色的钱包</button></div></div>
-      <div id="ledger-bookkeeping-host" class="bookkeeping-host"></div>
-    </div>
-    <section id="wallet-panel" class="wallet-panel" hidden>
-          <div class="wallet-pocket">
-            <div class="wallet-heading">
-              <h2 id="wallet-title" data-identity-text="{character_name} 的小钱包">角色的小钱包</h2>
-              <svg aria-hidden="true" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><ellipse cx="12" cy="14" rx="3.5" ry="5"/><circle cx="12" cy="7" r="2.5"/><path d="M9 9 5 5 2 6M8 12 4 9 1 11M8 15 4 16 2 20M9 18 6 21M15 9 19 5 22 6M16 12 20 9 23 11M16 15 20 16 22 20M15 18 18 21"/></svg>
-            </div>
-            <p class="wallet-label">口袋里的零花钱</p><strong id="wallet-pocket">—</strong>
-            <div class="wallet-actions"><button type="button" data-wallet-action="reward">＋ 奖励</button><button type="button" data-wallet-action="expense">− 支出</button><button type="button" data-wallet-action="fine">− 罚款</button></div>
-            <small>虚拟金额，不关联真实支付</small>
-          </div>
-          <div class="wallet-savings">
-            <div class="wallet-heading"><h3><span data-lucide="heart" data-size="16"></span> 储蓄罐</h3><strong id="wallet-savings">—</strong></div>
-            <div id="wallet-goal" hidden><p id="wallet-goal-label"></p><progress id="wallet-goal-progress" max="1" value="0"></progress></div>
-            <div class="wallet-savings-actions"><button type="button" data-wallet-action="save">存一点</button><button type="button" data-wallet-action="withdraw">取一点</button><button type="button" data-wallet-action="goal">设置目标</button></div>
-          </div>
-          <dialog id="wallet-dialog" class="virtual-card-dialog" aria-labelledby="wallet-action-title"><form id="wallet-form">
-            <div class="wallet-heading"><h3 id="wallet-action-title"></h3><button type="button" id="wallet-cancel" aria-label="返回">返回</button></div>
-            <label for="wallet-amount">金额（元）</label>
-            <div class="wallet-amount-row"><input id="wallet-amount" type="number" min="0.01" step="0.01" required inputmode="decimal" placeholder="0.00"><button type="button" data-wallet-amount="1">¥1</button><button type="button" data-wallet-amount="2">¥2</button><button type="button" data-wallet-amount="3">¥3</button></div>
-            <input id="wallet-reason" aria-label="备注或目标名称" maxlength="240" placeholder="留下一句话">
-            <div class="wallet-actions"><button id="wallet-delete" type="button" hidden>删除</button><button class="wallet-confirm" type="submit">记一笔</button></div>
-          </form></dialog>
-          <div class="wallet-receipt"><h3>零花钱小票</h3><div id="wallet-history" aria-live="polite"></div></div>
-        </section>
+    <div id="ledger-bookkeeping-host" class="bookkeeping-host"></div>
   </section>
     <section id="mcp-view" class="page" data-page-view="mcp" data-crumb="管理 · 工具接入" hidden>
     <div class="page-heading"><div><h2>MCP 与工具权限</h2></div><div class="tool-row"><button id="mcp-refresh" type="button">刷新</button><button id="mcp-add" type="button">添加服务</button></div></div>

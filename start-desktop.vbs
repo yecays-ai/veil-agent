@@ -9,6 +9,10 @@ shell.CurrentDirectory = files.BuildPath(root, "desktop")
 If files.FileExists(packaged) Then
   command = Chr(34) & packaged & Chr(34)
 ElseIf files.FileExists(electron) Then
+  If Not files.FileExists(files.BuildPath(root, "desktop\bookkeeping\dist\index.html")) Then
+    MsgBox "Please run setup-desktop.bat to build the bookkeeping app first.", 16, "VEIL"
+    WScript.Quit 1
+  End If
   command = Chr(34) & electron & Chr(34) & " ."
 Else
   MsgBox "Please run setup-desktop.bat first.", 16, "VEIL"

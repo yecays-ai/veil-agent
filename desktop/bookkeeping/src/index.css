@@ -1,0 +1,110 @@
+@import "tailwindcss";
+@source inline("bg-[#FAF0EC] bg-[#F5EFE6] bg-[#FAEEEE] bg-[#EEF3F7] bg-[#F6EEF2] bg-[#EDF5F0] bg-[#FAF1E9]");
+
+@layer base {
+  :root {
+    --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", sans-serif;
+    --font-serif-num: "Lora", Georgia, "Songti SC", "Noto Serif SC", serif;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    font-family: var(--font-sans);
+    background-color: #F9F6F0;
+    color: #332B25;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-serif-num {
+  font-family: var(--font-serif-num);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Warm subtle paper card shadow */
+.warm-card {
+  background-color: #FFFDF9;
+  border: 1px solid rgba(226, 217, 203, 0.85);
+  box-shadow: 0 2px 14px rgba(61, 51, 42, 0.035);
+}
+
+/* 3D Wallet Card Flip */
+.wallet-perspective {
+  perspective: 1200px;
+}
+
+.wallet-card-inner {
+  position: relative;
+  width: 100%;
+  transform-style: preserve-3d;
+  transition: transform 0.64s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wallet-card-inner.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.wallet-card-face {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.wallet-card-back {
+  transform: rotateY(180deg);
+}
+
+/* Modal / Bottom Sheet Transitions */
+@keyframes sheetSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes fadeInBackdrop {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-sheet-up {
+  animation: sheetSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-backdrop {
+  animation: fadeInBackdrop 0.18s ease-out forwards;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wallet-card-inner,
+  .animate-sheet-up,
+  .animate-backdrop {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

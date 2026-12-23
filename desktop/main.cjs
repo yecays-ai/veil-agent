@@ -518,6 +518,7 @@ const CHAT_GET = new Map([
   }, EVENT_VIEWS]],
   ['/api/life', [noQuery, ['life']]],
   ['/api/wallet', [noQuery, ['bookkeeping', 'me']]],
+  ['/api/bookkeeping', [noQuery, ['bookkeeping', 'me']]],
   ['/api/stickers', [noQuery, MAIN_ONLY]],
   ['/api/windows-apps', [noQuery, SETTINGS_VIEWS]],
   ['/api/peter-page', [(params, keys) => noQuery(params, keys)
@@ -530,7 +531,7 @@ const CHAT_GET = new Map([
   ['/api/memory/events', [noQuery, ['memory', ...BRAIN_VIEWS]]],
   ['/api/memory/event', [(p, keys) => keys.length === 1 && keys[0] === 'id' && itemId.test(p.get('id') || ''), ['memory', ...BRAIN_VIEWS]]],
   ['/api/config/overview', [noQuery, SETTINGS_VIEWS]],
-  ['/api/budget/summary', [noQuery, SETTINGS_VIEWS]],
+  ['/api/budget/summary', [noQuery, [...SETTINGS_VIEWS, 'bookkeeping', 'me']]],
   ['/api/brain/overview', [noQuery, ['memory', ...BRAIN_VIEWS]]],
   ['/api/brain/consolidation', [(p, keys) => onlyKeys('limit', 'experience_page', 'experience_limit')(p, keys)
     && optional(p, 'limit', /^[0-9]{1,2}$/) && optional(p, 'experience_page', /^[0-9]{1,4}$/)
@@ -587,7 +588,7 @@ const CHAT_POST = new Map([
   ...posts(['/api/instructions'], CONFIG_VIEWS),
   ...posts(['/api/mcp'], ['mcp', ...CONFIG_VIEWS]),
   ...posts(['/api/life'], ['life']),
-  ...posts(['/api/wallet'], ['bookkeeping']),
+  ...posts(['/api/wallet', '/api/bookkeeping'], ['bookkeeping', 'me']),
   ...posts(['/api/peter-page'], ['peter', ...BRAIN_VIEWS]),
   ...posts(['/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle', '/api/brain/consolidation/run'], BRAIN_VIEWS),
   ...posts(['/api/brain/consolidation/settings'], [...BRAIN_VIEWS, ...SETTINGS_VIEWS]),
