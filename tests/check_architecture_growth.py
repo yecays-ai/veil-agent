@@ -367,7 +367,9 @@ def boundary_violations(path, before, after):
     new_entry, new_count = imports_and_sqlite(after)
     if new_entry and not old_entry and path != "veil/__main__.py" and not path.startswith("veil/server/"):
         yield f"{path}: new reverse dependency on veil.core.veil_agent"
-    if new_count > old_count and not path.startswith("veil/brain/storage/"):
+    # The independent bookkeeping database has one domain-owned connection, not access to Brain storage.
+    limit = max(old_count, 1) if path == "veil/life/bookkeeping.py" else old_count
+    if new_count > limit and not path.startswith("veil/brain/storage/"):
         yield f"{path}: new SQLite connect outside veil/brain/storage/ ({old_count} → {new_count})"
 
 
