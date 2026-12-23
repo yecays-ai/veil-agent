@@ -24,6 +24,19 @@ html.mobile #phone-chat-theme { display: block; }
 #together-date form { margin-top: 8px; }
 #chat-search { width: min(540px, calc(100vw - 28px)); max-height: 75dvh; margin: auto; padding: 18px; color: var(--veil-ink); background: var(--veil-paper); border: 1px solid var(--veil-rule); border-radius: 16px; }
 #chat-search::backdrop { background: rgb(26 17 27 / 38%); }
+#chat-search.favorites-drawer[open] { animation: favorite-drawer-in 240ms var(--ease-spring); }
+@keyframes favorite-drawer-in { from { transform: translate(var(--drawer-entry-x, 18px),var(--drawer-entry-y, 0px)); opacity: .5; } }
+#chat-search.favorites-drawer { margin: 9px 9px 9px auto; width: min(390px,calc(100vw - 18px)); max-height: none; height: calc(100% - 18px); border-radius: 22px; overflow: auto; background: rgb(var(--veil-rail-rgb)/var(--window-alpha)); }
+#chat-search.favorites-drawer::backdrop { background: rgb(26 17 27 / 19%); backdrop-filter: blur(3px); }
+#chat-search.favorites-drawer .archive-message { padding: 14px; margin-top: 9px; border: 1px solid var(--veil-rule); border-radius: 15px; background: rgb(var(--surface-rgb)/var(--window-alpha)); font-size: 13px; line-height: 1.6; }
+#chat-search.favorites-drawer .archive-message:hover { border-color: var(--veil-accent); }
+#chat-search.favorites-drawer .archive-hit { background: var(--veil-accent-soft); }
+#chat-favorites-owner:not([hidden]) { display: flex; gap: 4px; padding: 4px; margin: 12px 0; border-radius: 14px; background: var(--veil-sidebar); }
+#chat-search #chat-favorites-owner button { flex: 1; min-width: 0; border: 0; border-radius: 10px; font-size: 13px; }
+#chat-favorites-owner button[aria-pressed="true"] { color: var(--veil-accent); background: var(--veil-paper); }
+.archive-favorite-reason { margin: 8px 0 0; padding: 8px 10px; border-radius: 9px; background: var(--veil-accent-soft); color: var(--veil-ink); font-size: 12px; line-height: 1.5; font-style: italic; }
+@media(max-width:700px){html.mobile #chat-search.favorites-drawer{--drawer-entry-x:0px;--drawer-entry-y:24px;margin:auto 0 0;width:100%;max-width:none;height:min(82dvh,650px);padding-bottom:max(18px,env(safe-area-inset-bottom));border-radius:24px 24px 0 0}}
+
 #chat-search header, #chat-search form:not([hidden]) { display: flex; align-items: center; gap: 8px; }
 #chat-search header { justify-content: space-between; margin-bottom: 10px; }
 #chat-search h2 { margin: 0; font-size: 18px; }

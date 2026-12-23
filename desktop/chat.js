@@ -585,6 +585,7 @@ function bindActivitySwitch(id,path,status,apply){
 bindActivitySwitch('activity-toggle','/api/activity','activity-status',enabled=>{
   activityEnabled=enabled;$('activity-status').textContent=enabled?'已开启':'已暂停';
 });
+$('header-activity-toggle').onclick=()=>$('activity-toggle').click();
 bindActivitySwitch('quiet-toggle','/api/quiet-hours','quiet-status');
 bindActivitySwitch('glance-toggle','/api/glance','glance-status',enabled=>{$('glance-status').textContent=enabled?'已开启':'已暂停'});
 $('exit-service').onclick=async()=>{
@@ -733,7 +734,8 @@ function openVirtualCard(kind){
   virtualCardKind=kind;virtualError.textContent='';
   virtualClientId=newMessageId();
   const transfer=kind==='transfer';
-  $('virtual-card-title').textContent=transfer?'发送虚拟转账':'送一份虚拟礼物';
+  $('virtual-card-title').textContent=transfer?'发送转账':'送一份礼物';
+  $('virtual-card-payment-note').hidden=!transfer;
   $('virtual-card-submit').textContent=transfer?'发送转账':'送出礼物';
   $('virtual-card-amount-label').hidden=!transfer;$('virtual-card-note-label').hidden=!transfer;
   $('virtual-card-icon-label').hidden=transfer;$('virtual-card-gift-label').hidden=transfer;
@@ -812,7 +814,7 @@ if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){
   voiceHold.title='当前环境无法录音';
 }
 setBusy(true);
-setInterval(()=>{if(document.hidden)return;const page=document.body.dataset.currentPage;if(page==='life')loadLife();else if(page==='bookkeeping'||page==='me')refreshBookkeeping()},15000);
+setInterval(()=>{if(document.hidden)return;const page=document.body.dataset.currentPage;if(page==='life')loadLife();else if(page==='bookkeeping'||page==='me'||page==='workspace-budget')refreshBookkeeping()},15000);
 const configOverviewRefresh=$('config-overview-refresh');
 configOverviewRefresh.onclick=async()=>{
   const status=$('config-overview-status'), rows=$('config-overview-rows');

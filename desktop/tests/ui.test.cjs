@@ -69,7 +69,7 @@ test('catalog sizing preserves manual input and ignores a cancelled endpoint edi
   const script = (await read('chat-model-settings.js')).replace('  return renderModels;', `
     return { setup(view){modelsView=view}, openEndpointForm, openModelForm };
   `);
-  const node = ()=>({value:'',dataset:{},children:[],append(x){this.children.push(x)},
+  const node = ()=>({value:'',dataset:{},children:[],options:[],append(x){this.children.push(x)},
     replaceChildren(...items){this.children=items},setAttribute(){},focus(){}});
   const nodes=new Map();
   const $=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id)};

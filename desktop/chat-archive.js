@@ -7,7 +7,8 @@
   const results = pick('chat-search-results');
   const more = pick('chat-search-more');
   const heading = pick('chat-search-heading');
-  let query = '', day = '', offset = 0, sequence = 0;
+  const ownerTabs=pick('chat-favorites-owner');
+  let query = '', day = '', offset = 0, sequence = 0, owner = 'user';
 
   async function request(path, body) {
     const result = await window.veilDesktop.request('/api/chat/' + path, body);
@@ -17,6 +18,7 @@
 
   function openSearch(date = '') {
     query = ''; input.value = ''; day = date;
+    dialog.classList.toggle('favorites-drawer',day==='favorites');
     if (!dialog.open) dialog.showModal();
     renderResults(false);
     if (!date) input.focus();
@@ -55,24 +57,25 @@
     if (context) text.textContent = item.text || '［非文字消息］';
     else renderText(text, item.text);
     node.append(label, text);
+    if(day==='favorites'&&owner==='character'&&item.character_favorite_reason){const why=document.createElement('p');why.className='archive-favorite-reason';why.textContent=item.character_favorite_reason;node.append(why)}
     return node;
   }
 
   async function renderResults(append) {
     const ticket = ++sequence;
     heading.textContent = day === 'favorites' ? '收藏' : day ? day + ' 的聊天' : '查找聊天记录';
-    form.hidden = false;
+    form.hidden = false; ownerTabs.hidden=day!=='favorites';
     if (!append) { offset = 0; results.replaceChildren(); }
     more.hidden = true;
     if (!query && !day) { state.textContent = '输入关键词，找回以前说过的话。'; return; }
     state.textContent = '正在找…';
     try {
       const params = new URLSearchParams({q:query,offset:String(offset)});
-      if (day) day === 'favorites' ? params.set('favorites','1') : params.set('day',day);
+      if (day==='favorites'){params.set('favorites','1');params.set('favorite_owner',owner)}else if(day)params.set('day',day);
       const data = await request('search?' + params);
       if (ticket !== sequence) return;
       for (const item of data.items) results.append(messageNode(item, false, false));
-      state.textContent = offset || data.items.length ? '' : '没有找到匹配的聊天。';
+      state.textContent = offset || data.items.length ? '' : (day==='favorites'?'还没有符合条件的收藏。':'没有找到匹配的聊天。');
       offset += data.items.length;
       more.hidden = !data.more;
     } catch (error) {
@@ -84,7 +87,7 @@
     const ticket = ++sequence;
     heading.textContent = '这段聊天';
     state.textContent = '正在读取前后消息…';
-    form.hidden = true; more.hidden = true;
+    form.hidden = true; ownerTabs.hidden=true; more.hidden = true;
     results.replaceChildren();
     try {
       const data = await request('search?' + new URLSearchParams({id}));
@@ -197,7 +200,8 @@
   };
 
   pick('chat-search-nav').onclick = () => openSearch();
-  pick('favorites-filter').onclick = () => openSearch('favorites');
+  pick('favorites-filter').onclick = pick('chat-favorites-nav').onclick = () => openSearch('favorites');
+  ownerTabs.onclick=event=>{const button=event.target.closest('[data-favorite-owner]');if(!button)return;owner=button.dataset.favoriteOwner;ownerTabs.querySelectorAll('button').forEach(tab=>tab.setAttribute('aria-pressed',String(tab===button)));renderResults(false)};
   dialog.querySelector('[data-close]').onclick = () => dialog.close();
   dialog.addEventListener('close', () => { sequence++; });
   form.onsubmit = event => { event.preventDefault(); query = input.value.trim(); if (day !== 'favorites') day = ''; renderResults(false); };

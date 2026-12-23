@@ -24,6 +24,7 @@ MESSAGE_INTERACT_TOOL = {'type': 'function', 'function': {
         'message_id': {'type': 'string', 'maxLength': 120, 'description': 'chat:<id> or <id>.'},
         'emoji': {'type': 'string', 'maxLength': 16, 'description': 'One emoji, or empty to remove.'},
         'favorite': {'type': 'boolean', 'description': 'True to bookmark, false to undo.'},
+        'reason': {'type': 'string', 'maxLength': 500, 'description': 'Optional reason to share with the user when you bookmark this message, from this moment. Leave empty if you have none.'},
     }, 'required': ['action', 'message_id'], 'additionalProperties': False},
 }}
 
@@ -126,6 +127,10 @@ def project_message_states(chat, events=None):
                 st.pop('reactions', None)
         elif kind in ('favorite', 'unfavorite') and actor == 'character':
             st['character_favorite'] = kind == 'favorite'
+            if kind == 'favorite' and isinstance(reason := ev.get('reason'), str) and reason:
+                st['character_favorite_reason'] = reason
+            else:
+                st.pop('character_favorite_reason', None)
         elif actor == 'user' and kind in ('voice_transcript', 'voice_played', 'voice_replayed'):
             v = st.setdefault('voice', {'transcript_viewed': False, 'play_state': 'unplayed', 'play_count': 0})
             if kind == 'voice_transcript':
@@ -202,7 +207,7 @@ def interaction_activity(chat, event, row=None, *, include_partial=False):
         action = {'reward': '奖励', 'fine': '罚款', 'save': '存入储蓄罐', 'withdraw': '取出储蓄',
                   'goal': '设置储蓄目标', 'gift': '赠送', 'expense': '支出', 'owe': '记下欠款', 'owed': '记下应收', 'edit': '修改钱包记录', 'delete': '删除钱包记录'}.get(event['action'])
         cents = event['amount_cents']
-        text = f"{actor} {action} ¥{cents // 100}.{cents % 100:02d}（虚拟钱包）" + (f"：{event['reason']}" if event['reason'] else '')
+        text = f"{actor} {action} ¥{cents // 100}.{cents % 100:02d}（零花钱账户）" + (f"：{event['reason']}" if event['reason'] else '')
     elif kind in ('voice_listened', 'voice_played', 'voice_replayed', 'voice_transcript', 'voice_transcript_read'):
         actor = '{character_name}' if character else '{user_name}'
         owner = ' {user_name} 的' if character else ' {character_name} 的' if row and row.get('role') == 'assistant' else '自己的' if row else '一条'
@@ -416,10 +421,15 @@ def execute_message_interact(chat, raw_arguments):
         return 'action="favorite" requires boolean favorite (true or false).', '被拒绝', 'message_interact'
     if bool(st.get('character_favorite')) == fav:
         return f'Favorite state is already set for chat:{mid}.', '成功', 'message_interact'
+    reason = args.get('reason', '') if fav else ''
+    if not isinstance(reason, str) or len(reason.strip()) > 500:
+        return 'Favorite reason must be text of at most 500 characters.', '被拒绝', 'message_interact'
+    reason = reason.strip()
     kind = 'favorite' if fav else 'unfavorite'
-    ev = _append_event(chat, {'kind': kind, 'actor': 'character', 'message_id': mid})
+    ev = _append_event(chat, {'kind': kind, 'actor': 'character', 'message_id': mid, **({'reason': reason} if reason else {})})
     if callable(cb):
-        cb({'kind': kind, 'message_id': mid, 'character_favorite': fav, 'activity': interaction_activity(chat, ev, row), 'soft_notice': fav})
+        cb({'kind': kind, 'message_id': mid, 'character_favorite': fav, 'character_favorite_reason': reason or None,
+            'activity': interaction_activity(chat, ev, row), 'soft_notice': fav})
     return (f'Favorited chat:{mid}.' if fav else f'Removed chat:{mid} from your favorites.'), '成功', 'message_interact'
 
 

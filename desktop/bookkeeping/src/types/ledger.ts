@@ -7,7 +7,7 @@ export type AppTab =
   | 'reports'
   | 'wallet'
   | 'settings'
-;
+  | 'api_budget';
 
 export type CardBackgroundKind = 'image' | 'gradient' | 'custom';
 

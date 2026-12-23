@@ -249,7 +249,10 @@ class InteractionAwarenessTests(unittest.TestCase):
                 prompt = '\n'.join(str(m['content']) for m in messages)
                 ref = re.search(r'Current user message IDs in order[^\n]+?(chat:[\w-]+)', prompt).group(1)
                 bookmarked.append(ref)
-                name, args = 'message_interact', {'action': 'favorite', 'message_id': ref, 'favorite': True}
+                name, args = 'message_interact', {'action': 'favorite', 'message_id': ref, 'favorite': True,
+                                                  'reason': 'I want to remember our meeting.'}
+                self.assertIn('reason', available[name]['parameters']['properties'])
+                self.assertNotIn('reason', available[name]['parameters']['required'])
             elif index == 5:
                 self.assertNotIn(original, [m.get('content') for m in messages])
                 name = 'search_chat_history'
@@ -294,6 +297,24 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertEqual(bookmarked, ['chat:umbrella'])
         self.assertIn('[chat:umbrella]', queried[0])
         self.assertNotIn('[chat:owner-only]', queried[0])
+        self.assertEqual(project_message_states(chat)['umbrella']['character_favorite_reason'], 'I want to remember our meeting.')
+
+    def test_autonomy_bookmark_reason_uses_the_same_tool(self):
+        def response(index, messages, tools):
+            if index != 1:
+                return SimpleNamespace(content='', tool_calls=[]), 10, 5, 0, 'stop'
+            self.assertTrue(any(t['function']['name'] == 'message_interact' for t in tools))
+            args = json.dumps({'action': 'favorite', 'message_id': 'older', 'favorite': True, 'reason': 'This made me smile.'})
+            func = {'name': 'message_interact', 'arguments': args}
+            tc = SimpleNamespace(id='favorite-autonomy', function=SimpleNamespace(**func))
+            return SimpleNamespace(content='', tool_calls=[tc], model_dump=lambda **_: {
+                'role': 'assistant', 'content': '', 'tool_calls': [{'id': tc.id, 'type': 'function', 'function': func}]
+            }), 10, 5, 0, 'tool_calls'
+        chat, _ = _make_chat(self.root, model_reply=response)
+        chat.store.append(chat.path, {'role': 'user', 'message_id': 'older', 'content': 'A small moment.',
+                                      'time': datetime.now(timezone.utc).isoformat()})
+        chat.send('An autonomous wake', autonomy=True, persist_user=False)
+        self.assertEqual(project_message_states(chat)['older']['character_favorite_reason'], 'This made me smile.')
 
     def test_character_end_to_end_react_without_text_favorite_and_chat_review(self):
         events_seen, targeted = [], []

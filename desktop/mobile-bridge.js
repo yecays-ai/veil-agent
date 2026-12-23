@@ -309,8 +309,9 @@ if (!window.veilDesktop) {
         }
         restingHeight = Math.max(restingHeight, window.innerHeight);
         const focused = document.activeElement === draft;
+        const editing = document.activeElement?.matches("textarea, select, input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=button],[type=submit],[type=reset],[type=color],[type=hidden],[type=image]), [contenteditable]:not([contenteditable=false])");
         const atNormalScale = Math.abs(viewport.scale - 1) < .01;
-        const keyboard = focused && atNormalScale && restingHeight - viewport.height > 100;
+        const keyboard = editing && atNormalScale && restingHeight - viewport.height > 100;
         const wasOpen = root.classList.contains('phone-keyboard-open');
         if (keyboard) dismissedKeyboard = false;
         else if (wasOpen && focused && atNormalScale) dismissedKeyboard = true;
@@ -345,8 +346,8 @@ if (!window.veilDesktop) {
     };
     viewport.addEventListener('resize', syncViewport);
     viewport.addEventListener('scroll', syncViewport, {passive: true});
-    draft.addEventListener('focus', syncViewport);
-    draft.addEventListener('blur', syncViewport);
+    document.addEventListener('focusin', syncViewport);
+    document.addEventListener('focusout', syncViewport);
     syncViewport();
   }
 

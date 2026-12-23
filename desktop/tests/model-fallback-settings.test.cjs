@@ -8,7 +8,7 @@ const vm = require('node:vm');
 function setup(mobile=false) {
   const ids = new Map();
   const node = () => ({
-    children: [], value: '', dataset: {},
+    children: [], options: [], value: '', dataset: {},
     get firstChild() { return this.children[0]; },
     append(...items) { this.children.push(...items); },
     replaceChildren(...items) { this.children = items; },
@@ -111,9 +111,9 @@ test('switching chat model or following chat refreshes the selected model and it
   $('model-advanced-purpose').value = 'peter';
   window.createVeilModelSettings({ $, api, add:(...x)=>notices.push(x), syncVeilSelect() {}, isStopping:()=>false })(view);
   assert.equal($('model-advanced-reasoning').value,'high');
-  await $('model-switch').onchange({target:{value:'b'}});
+  await $('chat-model-chips').children.find(b=>b.textContent==='b').onclick();
   assert.equal($('model-advanced-reasoning').value,'');
-  await $('model-switch').onchange({target:{value:'a'}});
+  await $('chat-model-chips').children.find(b=>b.textContent==='a').onclick();
   assert.equal($('model-advanced-reasoning').value,'high');
   $('model-advanced-purpose').value = 'autonomy';
   await $('use-autonomy').onchange({target:{value:'follow-chat'}});
@@ -135,10 +135,45 @@ test('a conflict replaces the stale catalog before the next edit or switch', asy
     return {ok:true,json:async()=>({models:old})};
   };
   window.createVeilModelSettings({$,api,add(){},syncVeilSelect(){},isStopping:()=>false})(old);
-  await $('model-switch').onchange({target:{value:'c'}});
-  assert.equal($('model-switch').value,'b');
+  await $('use-peter').onchange({target:{value:'c'}});
+  assert.equal($('use-peter').value,'b');
   await $('model-advanced-reset').onclick();
-  assert.equal($('model-switch').value,'c');
-  await $('model-switch').onchange({target:{value:'a'}});
+  assert.equal($('use-peter').value,'c');
+  await $('use-peter').onchange({target:{value:'a'}});
   assert.deepEqual(sent,[['/api/models/use','c'],['/api/models',undefined],['/api/models/use','a']]);
+});
+
+test('chat strength updates existing options and hides for native Gemini', async () => {
+  const { $, window } = setup();
+  let view={use:{peter:'a'},endpoints:[],models:[{id:'a',builtin:true,model:'fixture',key_set:true,thinking:true}],request_options:{peter:{temperature:.7,extra_body:{custom:true}}}};
+  const api=async(path,body)=>{
+    assert.equal(path,'/api/models');
+    assert.deepEqual(JSON.parse(JSON.stringify(body.request_parameters)),{role:'peter',values:{temperature:.7,reasoning_effort:'high'}});
+    view={...view,request_options:{peter:{...view.request_options.peter,...body.request_parameters.values}}};return {ok:true,json:async()=>({models:view})};
+  };
+  const render=window.createVeilModelSettings({$,api,add(){},syncVeilSelect(){},isStopping:()=>false});
+  render(view);assert.equal($('chat-reasoning-quick').hidden,false);
+  $('chat-reasoning-level').value='high';await $('chat-reasoning-level').onchange();
+  view={...view,models:[{...view.models[0],protocol:'gemini_native'}]};render(view);
+  assert.equal($('chat-reasoning-quick').hidden,true);
+});
+
+test('header provider only filters; chip switches directly, failure leaves active route', async () => {
+  const { $, window } = setup();
+  let view={use:{peter:'a'},endpoints:[{id:'one',name:'One'},{id:'two',name:'Two'}],
+    models:['a','b','c','d'].map((id,i)=>({id,model:id,key_set:true,endpoint:i<2?'one':'two',endpoint_name:i<2?'One':'Two'}))};
+  const sent=[];
+  const api=async(path,body)=>{
+    assert.equal(path,'/api/models/use');sent.push(body.model);
+    if(body.model==='d')throw Error('fixture failure');
+    view={...view,use:{peter:body.model}};return {ok:true,json:async()=>({models:view})};
+  };
+  const render=window.createVeilModelSettings({$,api,add(){},syncVeilSelect(){},isStopping:()=>false});
+  const buttons=()=>$('chat-model-chips').children;
+  render(view);assert.deepEqual(buttons().map(b=>b.textContent),['a','b']);
+  $('chat-provider-select').value='two';$('chat-provider-select').onchange();
+  assert.deepEqual(sent,[]);assert.deepEqual(buttons().map(b=>b.textContent),['c','d']);
+  await buttons()[0].onclick();assert.equal(view.use.peter,'c');
+  await buttons()[1].onclick();assert.equal(view.use.peter,'c');
+  assert.equal($('use-peter').value,'c');assert.deepEqual(sent,['c','d']);
 });

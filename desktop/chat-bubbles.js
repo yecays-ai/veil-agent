@@ -2,12 +2,16 @@
 const bubbleTranslationRequests=new Map(),bubbleTranslationKey='veil-chat-auto-translate';
 const bubbleTranslationToggle=document.getElementById('chat-auto-translate');
 const bubbleTranslationStatus=document.getElementById('chat-translation-status');
+const bubbleTranslationQuick=document.getElementById('chat-translate-quick');
 let bubbleTranslationEnabled=false,bubbleTranslationRevision=0;
 let bubbleTranslationRunning=0,bubbleTranslationObserver;
 try{bubbleTranslationEnabled=localStorage.getItem(bubbleTranslationKey)==='on'}catch(_){}
 if(bubbleTranslationToggle)bubbleTranslationToggle.checked=bubbleTranslationEnabled;
+bubbleTranslationQuick?.setAttribute('aria-pressed',String(bubbleTranslationEnabled));
+bubbleTranslationQuick?.addEventListener('click',()=>bubbleTranslationToggle?.click());
 function setBubbleTranslationEnabled(enabled){
   if(bubbleTranslationToggle)bubbleTranslationToggle.checked=enabled;
+  bubbleTranslationQuick?.setAttribute('aria-pressed',String(enabled));
   if(bubbleTranslationEnabled===enabled)return;
   bubbleTranslationEnabled=enabled;
   if(bubbleTranslationStatus)bubbleTranslationStatus.hidden=true;
@@ -549,7 +553,7 @@ function cardRelation(card){
 function cardStatusText(card){
   const transfer={pending:'待接收',received:'已接收',declined:'已退回',returned:'已退回'};
   const gift={pending:'待收下',accepted:'已收下',declined:'已退回'};
-  return (card.type==='transfer'?transfer:gift)[card.status]||'虚拟';
+  return (card.type==='transfer'?transfer:gift)[card.status]||'状态未知';
 }
 function virtualCardActions(card){
   if(semanticRole(card.recipient)!=='user')return [];
@@ -606,7 +610,7 @@ function renderVirtualCard(node,card,result=false){
   note.textContent=gift?(card.content||''):(card.note||'');
   if(note.textContent)cardNode.append(note);
   const state=document.createElement('div');state.className='virtual-card-state';
-  state.textContent=(result?'':cardStatusText(card)+' · ')+'虚拟'+(gift?'礼物':'转账');
+  state.textContent=(result?'':cardStatusText(card)+' · ')+(gift?'礼物':'转账');
   cardNode.append(state);
   cardNode.tabIndex=0;cardNode.setAttribute('role','button');
   const open=()=>{

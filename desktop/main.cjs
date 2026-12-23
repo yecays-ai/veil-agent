@@ -517,8 +517,8 @@ const CHAT_GET = new Map([
       (order === 'after,context' && ['none', 'voice'].includes(p.get('context'))));
   }, EVENT_VIEWS]],
   ['/api/life', [noQuery, ['life']]],
-  ['/api/wallet', [noQuery, ['bookkeeping', 'me']]],
-  ['/api/bookkeeping', [noQuery, ['bookkeeping', 'me']]],
+  ['/api/wallet', [noQuery, ['bookkeeping', 'me', 'workspace-budget']]],
+  ['/api/bookkeeping', [noQuery, ['bookkeeping', 'me', 'workspace-budget']]],
   ['/api/stickers', [noQuery, MAIN_ONLY]],
   ['/api/windows-apps', [noQuery, SETTINGS_VIEWS]],
   ['/api/peter-page', [(params, keys) => noQuery(params, keys)
@@ -527,7 +527,7 @@ const CHAT_GET = new Map([
   ['/api/peter-page/versions', [noQuery, ['peter', ...BRAIN_VIEWS]]],
   ['/api/pending-approvals', [noQuery, ['activity', ...CONFIG_VIEWS]]],
   ['/api/chat/together', [noQuery, MAIN_ONLY]],
-  ['/api/chat/search', [onlyKeys('q', 'id', 'offset', 'day', 'favorites'), MAIN_ONLY]],
+  ['/api/chat/search', [onlyKeys('q', 'id', 'offset', 'day', 'favorites', 'favorite_owner'), MAIN_ONLY]],
   ['/api/memory/events', [noQuery, ['memory', ...BRAIN_VIEWS]]],
   ['/api/memory/event', [(p, keys) => keys.length === 1 && keys[0] === 'id' && itemId.test(p.get('id') || ''), ['memory', ...BRAIN_VIEWS]]],
   ['/api/config/overview', [noQuery, SETTINGS_VIEWS]],
@@ -580,18 +580,18 @@ const CHAT_POST = new Map([
   ...posts(['/api/activity', '/api/glance', '/api/quiet-hours'], ['activity']),
   ...posts(MEMORY_POSTS, ['memory', ...BRAIN_VIEWS]),
   ...posts(['/api/diagnostics/memory-review'], ['diagnostics', 'brain-health']),
-  ...posts(['/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category',
-    '/api/windows-apps'], SETTINGS_VIEWS),
+  ...posts(['/api/models/use', '/api/models/fetch', '/api/windows-apps'], SETTINGS_VIEWS),
+  ...posts(['/api/models', '/api/budget/category'], [...SETTINGS_VIEWS, 'bookkeeping', 'me']),
   ...posts(['/api/exit'], ['more']),
-  ...posts(['/api/experience-memory'], ['memory', ...BRAIN_VIEWS, ...SETTINGS_VIEWS]),
+  ...posts(['/api/experience-memory'], ['memory', ...BRAIN_VIEWS, ...SETTINGS_VIEWS, 'bookkeeping', 'me']),
   ...posts(['/api/pending-approvals'], ['activity', ...CONFIG_VIEWS]),
   ...posts(['/api/instructions'], CONFIG_VIEWS),
   ...posts(['/api/mcp'], ['mcp', ...CONFIG_VIEWS]),
   ...posts(['/api/life'], ['life']),
-  ...posts(['/api/wallet', '/api/bookkeeping'], ['bookkeeping', 'me']),
+  ...posts(['/api/wallet', '/api/bookkeeping'], ['bookkeeping', 'me', 'workspace-budget']),
   ...posts(['/api/peter-page'], ['peter', ...BRAIN_VIEWS]),
   ...posts(['/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle', '/api/brain/consolidation/run'], BRAIN_VIEWS),
-  ...posts(['/api/brain/consolidation/settings'], [...BRAIN_VIEWS, ...SETTINGS_VIEWS]),
+  ...posts(['/api/brain/consolidation/settings'], [...BRAIN_VIEWS, ...SETTINGS_VIEWS, 'bookkeeping', 'me']),
 ]);
 function allowedChatRequest(pathname, method, detachedView) {
   const allChat = !detachedView || detachedView === 'chat';
