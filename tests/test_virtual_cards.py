@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 from veil.core.veil_agent import Chat, Budget, Store, UserError, load_character
 from veil.chat.tool_schemas import send_message_schema
+from veil.life import wallet
 from veil.life.virtual_cards import VirtualCardError, normalize_amount, normalize_gift, normalize_icon, normalize_note
 
 
@@ -122,10 +123,13 @@ output_cny_per_million = "8"
                 chat_delivery.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'receive')
         self.assertEqual(len(self.rows()), 1)
         self.assertEqual(self.rows()[0]['virtual_card']['status'], 'pending')
+        self.assertEqual(wallet.snapshot(self.chat)['pocket_cents'], 1250)
 
         updated, event, content = chat_delivery.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'receive')
         self.assertEqual(updated['status'], 'received')
         self.assertIn('已接收', content)
+        self.assertEqual(wallet.snapshot(self.chat)['pocket_cents'], 1250)
+        self.assertEqual(len(wallet.snapshot(self.chat)['transactions']), 1)
         self.assertEqual(event['virtual_card_event']['action'], 'receive')
         self.assertEqual(event['virtual_card_event']['actor'], 'character')
         self.assertIn('[VEIL转账结果', event['content'])
@@ -140,6 +144,14 @@ output_cny_per_million = "8"
         result, state, _ = chat_delivery.card_action(self.chat, json.dumps({'message_id': row['message_id'], 'action': 'receive'}))
         self.assertEqual(state, '被拒绝')
         self.assertIn('Nothing was changed', result)
+
+    def test_transfers_settle_only_on_receipt_in_both_directions(self):
+        for amount, action, balance in ((3, 'decline', 0), (2.7, 'receive', -270)):
+            card, _ = chat_delivery.create_virtual_card(self.chat, 'character', 'transfer', {'amount': amount})
+            self.assertEqual(wallet.snapshot(self.chat)['pocket_cents'], 0)
+            chat_delivery.act_on_virtual_card(self.chat, 'user', card['message_id'], action)
+            self.assertEqual(wallet.snapshot(self.chat)['pocket_cents'], balance)
+        self.assertEqual(len(wallet.snapshot(self.chat)['transactions']), 1)
 
     def test_peter_sends_a_card_and_lan_is_the_only_one_who_can_answer(self):
         rejected, state, _ = chat_delivery.send_message(self.chat, json.dumps({

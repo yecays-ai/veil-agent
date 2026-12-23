@@ -15,6 +15,7 @@ from veil.core.agent_types import (
     external_chat_source, identity_fields, identity_text, now, semantic_role, user_name,
 )
 from veil.core.facts import decode_tool_arguments
+from veil.life import wallet
 from veil.life.virtual_cards import (
     MESSAGE_ID_RE, VirtualCardError, build_card, can_apply, card_context, card_text,
     client_action_id as normalize_client, event_payload, event_text, next_status,
@@ -623,7 +624,7 @@ def create_virtual_card(chat, sender, kind, fields, client_action_id=None):
     card, cid = build_card(kind, fields, sender), normalize_client(client_action_id)
     if cid and (existing := next((r for r in reversed(chat.store.read_incremental(chat.path))
                                   if r.get('client_action_id') == cid and isinstance(r.get('virtual_card'), dict)), None)):
-        if any(identity_fields(existing['virtual_card']).get(k) != v for k, v in card.items() if k != 'status'):
+        if any(identity_fields(existing['virtual_card']).get(k) != v for k, v in card.items() if k not in ('status', 'wallet_linked')):
             raise VirtualCardError('这次重试的卡片内容变了，请重新发送。', 'This retry has different card content.')
         return existing, False
     mid, is_char = uuid.uuid4().hex, semantic_role(sender) == 'character'
@@ -639,19 +640,22 @@ def act_on_virtual_card(chat, actor, message_id, action):
         raise VirtualCardError('无效的消息。', 'The message id is invalid.')
     if not isinstance(action, str):
         raise VirtualCardError('这个操作无效。', 'This card action is invalid.')
-    index, row = chat_interactions.message_record(chat, message_id)
-    if not isinstance(card := row.get('virtual_card'), dict) or card.get('type') not in ('transfer', 'gift'):
-        raise VirtualCardError('找不到这张虚拟卡片。', 'That virtual card was not found.')
-    if not can_apply(card, actor, action):
-        if semantic_role(card.get('sender')) == semantic_role(actor) and semantic_role(card.get('recipient')) != semantic_role(actor):
-            raise VirtualCardError('这张卡片要等对方处理。', 'This card is addressed to the other person.')
-        raise VirtualCardError('现在不能这样处理这张卡片。', 'This card can no longer be changed that way.')
-    updated = {**identity_fields(card), 'status': next_status(card, action)}
-    content, is_char = card_text(updated, message_id, user_name(chat.cfg), chat.cfg.name), semantic_role(actor) == 'character'
-    event = {'role': 'assistant' if is_char else 'user', 'message_id': uuid.uuid4().hex, 'time': now(),
-             'content': event_text(updated, message_id, action, actor, user_name(chat.cfg), chat.cfg.name),
-             'origin': 'reply' if is_char else 'card', 'virtual_card_event': event_payload(updated, message_id, action, actor)}
-    chat.store.update_record(chat.path, index, {'virtual_card': updated, 'content': content}, append=event)
+    with chat.store.mutex:
+        index, row = chat_interactions.message_record(chat, message_id)
+        if not isinstance(card := row.get('virtual_card'), dict) or card.get('type') not in ('transfer', 'gift'):
+            raise VirtualCardError('找不到这张虚拟卡片。', 'That virtual card was not found.')
+        if not can_apply(card, actor, action):
+            if semantic_role(card.get('sender')) == semantic_role(actor) and semantic_role(card.get('recipient')) != semantic_role(actor):
+                raise VirtualCardError('这张卡片要等对方处理。', 'This card is addressed to the other person.')
+            raise VirtualCardError('现在不能这样处理这张卡片。', 'This card can no longer be changed that way.')
+        if card.get('wallet_linked'):
+            wallet.settle_transfer(chat, identity_fields(card), message_id, action)
+        updated = {**identity_fields(card), 'status': next_status(card, action)}
+        content, is_char = card_text(updated, message_id, user_name(chat.cfg), chat.cfg.name), semantic_role(actor) == 'character'
+        event = {'role': 'assistant' if is_char else 'user', 'message_id': uuid.uuid4().hex, 'time': now(),
+                 'content': event_text(updated, message_id, action, actor, user_name(chat.cfg), chat.cfg.name),
+                 'origin': 'reply' if is_char else 'card', 'virtual_card_event': event_payload(updated, message_id, action, actor)}
+        chat.store.update_record(chat.path, index, {'virtual_card': updated, 'content': content}, append=event)
     _refresh_history(chat)
     return updated, event, content
 

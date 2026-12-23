@@ -303,3 +303,12 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   html.mobile .setting-row { display: flex; flex-wrap: wrap; }
   html.mobile .setting-row > * { min-width: min(100%, 180px); }
 }
+
+@media (max-width:700px){
+  html.mobile body[data-current-page="bookkeeping"]:has(#ledger-bookkeeping-host:not([hidden])) #phone-tabs{display:none}
+  html.mobile #bookkeeping-view:has(#ledger-bookkeeping-host:not([hidden])){padding:0 0 var(--phone-composer-bottom)}
+  html.mobile #bookkeeping-view .wallet-panel:first-child{max-width:none;margin:0}
+  html.mobile #bookkeeping-view .wallet-panel:first-child .wallet-heading{padding:8px 14px}
+  html.mobile #ledger-bookkeeping-host{margin:0}
+  html.mobile #ledger-bookkeeping-host .bookkeeping-frame{height:calc(var(--phone-viewport-height,100dvh) - var(--phone-header-height) - 58px - var(--phone-composer-bottom));border-radius:0}
+}

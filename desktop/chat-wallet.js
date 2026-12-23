@@ -79,7 +79,7 @@ function showBookkeeping(){
     bookkeepingFrame.referrerPolicy='no-referrer';
   }
   if(bookkeepingFrame.parentElement!==host)host.replaceChildren(bookkeepingFrame);
-  const source=url.origin+'/mobile#/'+(mode==='accounts'?'account/list':'');
+  const source=url.origin+'/mobile'+(mode==='accounts'?'#!/account/list':'');
   if(bookkeepingFrame.dataset.route!==source){
     bookkeepingFrame.dataset.route=source;bookkeepingFrame.src=source;
   }

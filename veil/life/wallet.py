@@ -1,4 +1,5 @@
 """Virtual allowance only. A single role-local interaction journal is the receipt and ledger."""
+from decimal import Decimal
 import json
 import uuid
 
@@ -101,6 +102,19 @@ def update(chat, args, *, actor, record_id=None):
         chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
     publish_event(chat, event)
     return state
+
+
+def settle_transfer(chat, card, message_id, action):
+    record_id = 'transfer-' + message_id
+    if action != 'receive':
+        if any(event['id'] == record_id for event in _rows(chat)):
+            raise UserError('This transfer was already recorded. Receive it again to finish the receipt.')
+        return
+    incoming = card['recipient'] == 'character'
+    update(chat, {'action': 'reward' if incoming else 'gift',
+                  'amount_cents': int(Decimal(card['amount']) * 100),
+                  'reason': card.get('note') or '聊天转账'},
+           actor='user' if incoming else 'character', record_id=record_id)
 
 
 def invoke(chat, args, record_id=None):
