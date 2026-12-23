@@ -118,6 +118,24 @@ class ChatSendUITests(unittest.TestCase):
                 expect(desktop.locator('#wallet-pocket')).to_have_text('−¥1.70')
                 desktop.evaluate('window.restoreWalletRequest(); loadWallet()')
                 expect(desktop.locator('#wallet-title')).not_to_contain_text('未刷新')
+                # A newer refresh can still be in flight when a saved receipt arrives.
+                desktop.evaluate("""() => { const request = window.veilDesktop.request;
+                    window.veilDesktop.request = async (path, body) => {
+                        const result = await request(path, body);
+                        return path === '/api/wallet' && !body ? new Promise(resolve => window.releaseRefresh = () => resolve(result)) : result;
+                    }; }""")
+                desktop.evaluate('delete window.releaseWallet')
+                desktop.locator('[data-wallet-action=reward]').click()
+                desktop.locator('#wallet-reason').fill('Overlapping refresh')
+                desktop.locator('#wallet-form button[type=submit]').click()
+                desktop.wait_for_function("typeof window.releaseWallet === 'function'")
+                fixture.call('/api/wallet', {'action':'reward','amount_cents':200,'reason':'Later reward','id':'later-wallet'})
+                desktop.evaluate('void loadWallet()')
+                desktop.wait_for_function("typeof window.releaseRefresh === 'function'")
+                desktop.evaluate('window.releaseWallet()')
+                expect(desktop.locator('#wallet-form')).to_be_hidden()
+                desktop.evaluate('window.releaseRefresh()')
+                expect(desktop.locator('#wallet-pocket')).to_have_text('¥1.30')
                 browser.close()
         fixture.run_loop(scenario)
 
