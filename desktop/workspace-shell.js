@@ -225,6 +225,7 @@
     }
     if (page === 'peter') window.peterLoadPage?.();
     if (page === 'life' && !target) window.loadLife?.();
+    if (page === 'bookkeeping' || page === 'me') openBookkeeping();
     if (page === 'together') window.veilChatArchive.loadTogether();
     if (page === 'mcp') loadMCP();
     if (target && page === 'instructions') window.veilOpenSnapshot?.(target);

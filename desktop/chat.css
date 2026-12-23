@@ -761,3 +761,8 @@ html.mobile .wallet-panel{--wallet-alpha:100%}
 #wallet-history article small{display:block;margin-top:4px;font-size:11px}
 #wallet-history article strong{flex:none;font-weight:600}
 #wallet-history strong.wallet-in{color:var(--good)}#wallet-history strong.wallet-out{color:var(--danger)}
+
+.bookkeeping-host{margin-top:14px;min-height:80px}
+.bookkeeping-frame{display:block;border:0;width:100%;height: min(72dvh,820px);min-height:360px;border-radius:16px;background:var(--veil-paper)}
+#bookkeeping-view [data-bookkeeping-tab]{padding:8px 12px;border-radius:12px;background:var(--veil-paper);border:1px solid var(--veil-rule);color:var(--veil-ink)}
+#bookkeeping-view [data-bookkeeping-tab][aria-pressed=true]{background:var(--veil-accent);color:white}

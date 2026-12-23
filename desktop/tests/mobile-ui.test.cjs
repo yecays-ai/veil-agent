@@ -317,3 +317,28 @@ test('a covered phone chat does not claim the underlying messages were seen', ()
   log.scrollTop = 300;
   assert.equal(context.phoneView(), ':live:19,20', 'only the newest section can acknowledge a queued message');
 });
+
+test('bookkeeping and profile reuse one isolated native application frame', () => {
+  const nodes = new Map();
+  const make = () => ({
+    dataset:{}, children:[], hidden:false,
+    setAttribute(k,v){this[k]=v},
+    replaceChildren(...children){for(const child of children){if(child.parentElement)child.remove();child.parentElement=this;}this.children=children},
+    remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(c=>c!==this);this.parentElement=null},
+  });
+  const $=id=>{if(!nodes.has(id))nodes.set(id,make());return nodes.get(id)};
+  const body={dataset:{currentPage:'me'}};
+  const context={document:{body,createElement:make},$,URL,location:{origin:'http://127.0.0.1:8080'}};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../chat-wallet.js'),'utf8'),context);
+  vm.runInNewContext("bookkeepingUrl='http://127.0.0.1:18771';showBookkeeping()",context);
+  const frame=$('me-bookkeeping-host').children[0];
+  assert.equal(frame.src,'http://127.0.0.1:18771/mobile#/account/list');
+  assert.equal(frame.sandbox,'allow-scripts allow-same-origin allow-forms allow-downloads');
+  assert.equal(frame.referrerPolicy,'no-referrer');
+  body.dataset.currentPage='bookkeeping';context.showBookkeeping();
+  assert.equal($('ledger-bookkeeping-host').children[0],frame);
+  assert.equal(frame.src,'http://127.0.0.1:18771/mobile#/');
+  vm.runInNewContext("bookkeepingTab='wallet';showBookkeeping()",context);
+  assert.equal($('ledger-bookkeeping-host').hidden,true);
+  assert.equal($('wallet-panel').hidden,false);
+});

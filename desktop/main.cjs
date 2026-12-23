@@ -13,7 +13,7 @@ const detachedWindows = new Map(), mergingViews = new Set();
 const screenPopWindows = new Map(), screenPopInFlight = new Set();
 let screenPopPollTimer = null, screenPopPolling = false, quitFlushStarted = false, lastEndpointRetry = 0;
 const VIEW_NAMES = new Set([
-  'chat', 'peter', 'activity', 'context', 'memory', 'life', 'mcp', 'more',
+  'chat', 'peter', 'activity', 'context', 'memory', 'life', 'mcp', 'more', 'bookkeeping', 'me',
   'brain-home', 'brain-health', 'brain-recall', 'brain-cognition', 'workspace-events',
   'workspace-budget',
   'diagnostics', 'instructions',
@@ -505,7 +505,7 @@ const onlyKeys = (...allowed) => (_params, keys) => keys.every(key => allowed.in
 const optional = (params, key, pattern) => !params.has(key) || pattern.test(params.get(key));
 const itemId = /^[A-Za-z0-9_-]{1,80}$/;
 const SNAPSHOT_VIEWS = ['context', ...BRAIN_VIEWS, ...CONFIG_VIEWS];
-const EVENT_VIEWS = ['activity', 'context', 'mcp', 'memory', 'life', 'more', 'peter', ...BRAIN_VIEWS, ...CONFIG_VIEWS];
+const EVENT_VIEWS = ['activity', 'context', 'mcp', 'memory', 'life', 'more', 'peter', 'bookkeeping', 'me', ...BRAIN_VIEWS, ...CONFIG_VIEWS];
 const SETTINGS_VIEWS = ['more', ...CONFIG_VIEWS];
 const MAIN_ONLY = [];
 // Each path declares its query contract and where detached renderers may reach it.
@@ -517,7 +517,7 @@ const CHAT_GET = new Map([
       (order === 'after,context' && ['none', 'voice'].includes(p.get('context'))));
   }, EVENT_VIEWS]],
   ['/api/life', [noQuery, ['life']]],
-  ['/api/wallet', [noQuery, ['life']]],
+  ['/api/wallet', [noQuery, ['bookkeeping', 'me']]],
   ['/api/stickers', [noQuery, MAIN_ONLY]],
   ['/api/windows-apps', [noQuery, SETTINGS_VIEWS]],
   ['/api/peter-page', [(params, keys) => noQuery(params, keys)
@@ -586,7 +586,8 @@ const CHAT_POST = new Map([
   ...posts(['/api/pending-approvals'], ['activity', ...CONFIG_VIEWS]),
   ...posts(['/api/instructions'], CONFIG_VIEWS),
   ...posts(['/api/mcp'], ['mcp', ...CONFIG_VIEWS]),
-  ...posts(['/api/life', '/api/wallet'], ['life']),
+  ...posts(['/api/life'], ['life']),
+  ...posts(['/api/wallet'], ['bookkeeping']),
   ...posts(['/api/peter-page'], ['peter', ...BRAIN_VIEWS]),
   ...posts(['/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle', '/api/brain/consolidation/run'], BRAIN_VIEWS),
   ...posts(['/api/brain/consolidation/settings'], [...BRAIN_VIEWS, ...SETTINGS_VIEWS]),

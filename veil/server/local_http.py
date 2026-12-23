@@ -594,8 +594,22 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         if q or body is not None and (not isinstance(body, dict) or not isinstance(body.get('id'), str) or not body['id']):
             return http_response(400, {'error': 'Invalid wallet request.'})
         try:
-            return http_response(200, snapshot(self.hub.chat) if body is None else
-                                 update(self.hub.chat, body, actor='user', record_id=body['id']))
+            state = snapshot(self.hub.chat) if body is None else update(self.hub.chat, body, actor='user', record_id=body['id'])
+            if body is None:
+                from dotenv import dotenv_values
+                from veil.core.runtime_env import env_file
+                from urllib.parse import urlsplit
+                from ipaddress import ip_address
+                try:
+                    url = urlsplit(dotenv_values(env_file(self.hub.chat.cfg), interpolate=False).get('VEIL_BOOKKEEPING_URL') or '')
+                    host = ip_address(url.hostname or '')
+                    if (url.port == 18771 and not (url.username or url.password or url.query or url.fragment)
+                            and url.path in ('', '/') and (host.is_private or host.is_loopback)
+                            and (url.scheme == 'https' or (url.scheme == 'http' and host.is_loopback))):
+                        state['bookkeeping_url'] = url.geturl().rstrip('/')
+                except (ValueError, OSError):
+                    pass
+            return http_response(200, state)
         except UserError as exc:
             return http_response(400, {'error': str(exc)})
 

@@ -7,7 +7,7 @@ from veil.core.agent_types import UserError, now
 
 WALLET_TOOL = {'type': 'function', 'function': {
     'name': 'wallet',
-    'description': 'View your virtual allowance or move it between pocket and savings, set a savings goal, record a virtual expense, gift or debt/credit. Debt and credit change the same signed pocket balance; savings goal shortfall includes any overdraft. No real money. Only the owner can reward, fine or undo.',
+    'description': 'View your virtual allowance or move it between pocket and savings, set a savings goal, record a virtual expense, gift or debt/credit. Debt and credit change the same signed pocket balance; savings goal shortfall includes any overdraft. No real money. Only the owner can reward, fine, edit or delete.',
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['view', 'save', 'withdraw', 'goal', 'gift', 'expense', 'owe', 'owed']},
         'amount_cents': {'type': 'integer', 'description': 'Positive amount in cents (100 = 1 yuan).'},

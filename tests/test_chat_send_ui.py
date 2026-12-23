@@ -62,12 +62,12 @@ class ChatSendUITests(unittest.TestCase):
                 phone_page.locator('#mobile-apps').click()
                 for page in (phone_page, desktop):
                     page.set_default_timeout(8000)
-                    page.locator('button[data-page="life"]:visible').first.click()
+                    page.locator('button[data-page="bookkeeping"]:visible').first.click()
                     if page == phone_page:
-                        rect = page.locator('button[data-life-kind="wallet"]').bounding_box()
+                        rect = page.locator('button[data-bookkeeping-tab="wallet"]').bounding_box()
                         self.assertGreaterEqual(rect['x'], 0)
                         self.assertLessEqual(rect['x']+rect['width'], 390)
-                    page.locator('button[data-life-kind="wallet"]').click()
+                    page.locator('button[data-bookkeeping-tab="wallet"]').click()
                     expect(page.locator('#wallet-pocket')).to_have_text('¥0.00')
                 expect(phone_page.locator('#wallet-form')).to_be_hidden()
                 phone_page.locator('[data-wallet-action=reward]').click()

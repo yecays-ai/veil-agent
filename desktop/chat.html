@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="theme-color" content="#f8f7f2">
   <link rel="apple-touch-icon" href="assets/pep.png">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'nonce-veil-custom-css'; script-src 'self'; img-src 'self' data: blob: http://127.0.0.1:*; media-src 'self' blob: http://127.0.0.1:*; connect-src 'none';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'nonce-veil-custom-css'; script-src 'self'; img-src 'self' data: blob: http://127.0.0.1:*; media-src 'self' blob: http://127.0.0.1:*; connect-src 'none'; frame-src https://*:18771 http://127.0.0.1:18771;">
   <title data-identity-text="VEIL · {character_name}">VEIL · 角色</title>
   <link rel="stylesheet" href="chat.css">
   <link rel="stylesheet" href="chat-photo-stack.css">
@@ -60,6 +60,8 @@
       <div class="workspace-nav-title">日常</div>
       <button class="nav-item active" data-page="chat" aria-current="page" title="拖出成独立窗口"><span data-lucide="message-square"></span><span class="nav-label">聊天</span></button>
       <button class="nav-item" data-page="life" title="拖出成独立窗口"><span data-lucide="calendar-heart"></span><span class="nav-label">生活记录</span></button>
+      <button class="nav-item" type="button" data-page="bookkeeping"><span data-lucide="wallet"></span><span class="nav-label">记账</span></button>
+      <button class="nav-item" type="button" data-page="me"><span data-lucide="user"></span><span class="nav-label">我的主页</span></button>
       <button class="nav-item" type="button" data-page="together"><span data-lucide="heart"></span><span class="nav-label">一起的日子</span></button>
       <button class="nav-item" type="button" id="chat-search-nav" title="查找聊天"><span data-lucide="search"></span><span class="nav-label">查找聊天</span></button>
       <button id="activity-tab" class="nav-item" data-page="activity" title="拖出成独立窗口"><span data-lucide="activity"></span><span class="nav-label">自主活动</span></button>
@@ -89,6 +91,7 @@
     <button type="button" data-page="together"><span data-lucide="heart"></span>一起的日子</button>
     <button type="button" data-page="chat"><span data-lucide="message-square"></span>聊天</button>
     <button type="button" data-page="more"><span data-lucide="sliders-horizontal"></span>设置</button>
+    <button type="button" data-page="me"><span data-lucide="user"></span>我</button>
   </nav>
   <div id="toasts" role="status" aria-live="polite"></div>
   <main id="log" class="page active" data-page-view="chat" data-crumb="日常 · 对话"><div class="col" id="col" aria-live="polite"></div></main>
@@ -240,7 +243,7 @@
       <aside class="life-nav surface">
         <div class="life-filter" role="group" aria-label="只看谁写的"><button data-life-owner="all" aria-pressed="true" title="两个人写的都显示">全部</button><button data-life-owner="character" aria-pressed="false" title="只看 角色 写的" data-identity-title="只看 {character_name} 写的"><span data-identity-text="{character_name}">角色</span></button><button data-life-owner="user" aria-pressed="false" title="只看你写的"><span data-identity-text="{user_name}">用户</span></button>
     </div>
-        <div class="life-section" role="group" aria-label="记录视图"><button data-life-kind="all" class="active">总览</button><button data-life-kind="wallet">钱包</button><button data-life-kind="event">日程</button><button data-life-kind="note">待办</button><button data-life-kind="sticky">便签</button><button data-life-kind="plan">计划</button><button data-life-kind="completed">已完成</button>
+        <div class="life-section" role="group" aria-label="记录视图"><button data-life-kind="all" class="active">总览</button><button data-life-kind="event">日程</button><button data-life-kind="note">待办</button><button data-life-kind="sticky">便签</button><button data-life-kind="plan">计划</button><button data-life-kind="completed">已完成</button>
     </div>
         <label class="life-date" hidden>查看日期<input id="life-day" type="date"></label>
       </aside>
@@ -248,7 +251,29 @@
         <header class="life-header"><div><h2 id="life-heading">生活记录</h2><p>日历、待办和给彼此的便签</p></div><button class="life-add" id="life-new">新建记录</button></header>
         <div class="life-toolbar"><span id="life-count">读取记录中…</span>
     </div>
-        <section id="wallet-panel" class="wallet-panel" hidden>
+        <div id="life-records" class="life-records">
+    </div>
+      </section>
+      <aside class="life-detail surface" id="life-detail">
+        <div class="detail-empty"><span>✧</span><h3>留一点空间给今天</h3><p>选一条，或写一条</p><button id="life-detail-new">写一条记录　＋</button>
+    </div>
+      </aside>
+    </div>
+  </section>
+  <section id="me-view" class="page" data-page-view="me" data-crumb="日常 · 我的主页" hidden>
+    <div class="wallet-panel">
+      <h2 data-identity-text="{user_name}">我的主页</h2>
+      <p class="muted">我的钱包和账户</p>
+      <button type="button" class="life-add" id="me-open-ledger">记一笔　＋</button>
+      <div id="me-bookkeeping-host" class="bookkeeping-host"></div>
+    </div>
+  </section>
+  <section id="bookkeeping-view" class="page" data-page-view="bookkeeping" data-crumb="日常 · 记账" hidden>
+    <div class="wallet-panel">
+      <div class="wallet-heading"><h2>我们的账本</h2><div class="wallet-actions" role="group" aria-label="选择账本"><button type="button" data-bookkeeping-tab="ledger" aria-pressed="true">记账</button><button type="button" data-bookkeeping-tab="wallet" aria-pressed="false" data-identity-text="{character_name} 的钱包">角色的钱包</button></div></div>
+      <div id="ledger-bookkeeping-host" class="bookkeeping-host"></div>
+    </div>
+    <section id="wallet-panel" class="wallet-panel" hidden>
           <div class="wallet-pocket">
             <div class="wallet-heading">
               <h2 id="wallet-title" data-identity-text="{character_name} 的小钱包">角色的小钱包</h2>
@@ -272,16 +297,8 @@
           </form></dialog>
           <div class="wallet-receipt"><h3>零花钱小票</h3><div id="wallet-history" aria-live="polite"></div></div>
         </section>
-        <div id="life-records" class="life-records">
-    </div>
-      </section>
-      <aside class="life-detail surface" id="life-detail">
-        <div class="detail-empty"><span>✧</span><h3>留一点空间给今天</h3><p>选一条，或写一条</p><button id="life-detail-new">写一条记录　＋</button>
-    </div>
-      </aside>
-    </div>
   </section>
-  <section id="mcp-view" class="page" data-page-view="mcp" data-crumb="管理 · 工具接入" hidden>
+    <section id="mcp-view" class="page" data-page-view="mcp" data-crumb="管理 · 工具接入" hidden>
     <div class="page-heading"><div><h2>MCP 与工具权限</h2></div><div class="tool-row"><button id="mcp-refresh" type="button">刷新</button><button id="mcp-add" type="button">添加服务</button></div></div>
     <article class="surface mcp-master"><div class="mcp-master-left"><strong>启用 MCP 服务</strong><p id="mcp-status" role="status"></p></div><label class="mcp-switch"><input id="mcp-enabled" type="checkbox" role="switch" aria-label="启用 MCP 服务"><span class="mcp-switch-track" aria-hidden="true"></span></label></article>
     <div id="mcp-list" class="mcp-list" aria-live="polite"></div>
