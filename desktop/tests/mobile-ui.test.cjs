@@ -290,11 +290,12 @@ test('a covered phone chat does not claim the underlying messages were seen', ()
     getBoundingClientRect: () => ({ top: 75, bottom: 95, height: 20 }) };
   const modal = { visible: false, style: {visibility: 'visible', opacity: '1'},
     getClientRects() { return this.visible ? [bounds] : []; } };
-  let nativeOpen = false, ariaModal = [modal];
+  let nativeOpen = false, launcherOpen = false, ariaModal = [modal];
   const log = {scrollHeight: 500, clientHeight: 200, scrollTop: 100, getBoundingClientRect: () => bounds};
   const context = {
     document: {
       visibilityState: 'visible', body: {dataset: {currentPage: 'chat'}},
+      documentElement:{classList:{contains:name=>name==='mobile-apps-open'&&launcherOpen}},
       querySelector: () => log,
       querySelectorAll: selector => selector === '[data-push-event]' ? [bubble, toast] :
         selector === 'dialog[open], [aria-modal="true"]' ? [...ariaModal, ...(nativeOpen ? [modal] : [])] : [],
@@ -304,6 +305,7 @@ test('a covered phone chat does not claim the underlying messages were seen', ()
   };
   vm.runInNewContext(source.slice(start, end), context);
   assert.equal(context.phoneView(), ':chat:19,20', 'hidden modal must not block actual exposure');
+  launcherOpen=true;assert.equal(context.phoneView(),':other');launcherOpen=false;
   modal.visible = true;
   assert.equal(context.phoneView(), ':chat:', 'image lightbox covers the chat without claiming a visible message');
   modal.style.visibility = 'hidden';

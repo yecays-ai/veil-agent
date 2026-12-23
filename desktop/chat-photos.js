@@ -145,11 +145,11 @@ async function sendPhotoGroup(images,text,quote,fromBox){
       if(image.cancel)image.cancel.disabled=true;
       const {id}=await uploadImage(image);
       const sent=await api('/api/send',{text:(last&&text)||mediaLabelFor(image.mime),request_id:image.photoRequestId,media:{id}});
-      if(!sent.ok)break;
+      if(!sent.ok){const failure=await sent.json().catch(()=>({}));notify(failure.message||failure.error||'图片未发送','error');break;}
       accepted.add(image);
       removeImage(image);
     }
-  }catch{}finally{
+  }catch(error){notify(error.message||'图片未发送','error')}finally{
     if(!selectedImages.some(image=>!images.includes(image)))clearSentPhotoDraft(draftValue,quote,fromBox,revision);
     for(const image of images){
       if(!accepted.has(image))takePendingText(image.photoRequestId)?.remove();

@@ -63,7 +63,7 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
   return (
     <nav
       aria-label="底部主导航"
-      className="shrink-0 z-30 bg-[#FFFDF9]/94 backdrop-blur-xl border-t border-[#EAE1D4] px-2 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] grid grid-cols-5 items-center"
+      className="shrink-0 z-30 bg-[#FFFDF9] border-t border-[#EAE1D4] px-2 pt-1 pb-1.5 grid grid-cols-5 items-center"
     >
       {leftTabs.map(renderTab)}
 

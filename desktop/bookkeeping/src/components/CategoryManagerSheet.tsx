@@ -72,7 +72,7 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
   return (
     <BottomSheet label="分类管理" onClose={onClose}>
 
-      <div className="relative z-10 w-full max-w-[460px] max-h-[86%] flex flex-col bg-[#FFFDF9] rounded-t-[28px] px-5 pt-2.5 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl border-t border-[#EAE1D5] animate-sheet-up">
+      <div className="relative z-10 w-full max-w-[460px] max-h-[86%] flex flex-col bg-[#FFFDF9] rounded-t-[28px] px-5 pt-2.5 pb-6 shadow-2xl border-t border-[#EAE1D5] animate-sheet-up">
         <div className="w-9 h-1 rounded-full bg-[#DFD7CB] mx-auto mb-3 shrink-0" />
 
         {/* Header */}

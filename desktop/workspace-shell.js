@@ -397,7 +397,7 @@
     if (shortTitle) $('detached-title').append(' · ' + shortTitle);
     else $('detached-title').textContent = pageView(detachedView).querySelector('h2').textContent;
     void go(detachedView, null, true);
-  } else if (window.veilMobile) void go('together');
+  } else if (window.veilMobile) void go('together').then(()=>window.veilMobile.openApps());
   else {
     void go('chat');
     box.focus();

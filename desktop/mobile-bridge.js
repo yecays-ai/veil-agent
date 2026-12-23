@@ -30,7 +30,7 @@ if (!window.veilDesktop) {
   document.querySelector('[data-phone-theme-pills]').replaceWith(themePills.cloneNode(true));
   const token = new URLSearchParams(location.search).get('t') || '';
   function phoneView() {
-    if (document.visibilityState !== 'visible' || document.body.dataset.currentPage !== 'chat') return ':other';
+    if (document.visibilityState !== 'visible' || (document.body.dataset.currentPage !== 'chat' || document.documentElement.classList.contains('mobile-apps-open'))) return ':other';
     if (Array.from(document.querySelectorAll('dialog[open], [aria-modal="true"]')).some(node => {
       if (!node.getClientRects().length) return false;
       const style = getComputedStyle(node);

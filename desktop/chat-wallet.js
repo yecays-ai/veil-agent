@@ -20,7 +20,7 @@ function openBookkeeping(){
     bookkeepingFrame.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-downloads allow-modals');
     bookkeepingFrame.referrerPolicy='no-referrer';
   }
-  const src='bookkeeping/dist/index.html'+(page==='me'?'?view=wallet&member=lan':'?view=home');
+  const src='bookkeeping/dist/index.html'+(page==='me'?'?view=wallet&member=lan':'?view=home')+(window.veilMobile?'&phone=1':'');
   if(bookkeepingFrame.getAttribute('src')!==src)bookkeepingFrame.src=src;
   else refreshBookkeeping();
   if(bookkeepingFrame.parentElement!==host)host.replaceChildren(bookkeepingFrame);
@@ -31,6 +31,7 @@ function bindWallet(){
     if(event.source!==bookkeepingFrame?.contentWindow || !event.data)return;
     const {type,id,path,body}=event.data;
     if(type==='bookkeepingBudget')return openBookkeepingBudget();
+    if(type==='bookkeepingExit')return window.veilMobile?.openApps();
     if(type!=='bookkeepingRequest')return;
     let result;
     try{result=await bookkeepingRequest(path,body)}

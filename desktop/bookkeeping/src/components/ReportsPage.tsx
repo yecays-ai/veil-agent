@@ -644,7 +644,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             onClick={() => setIsTimeSheetOpen(false)}
           />
 
-          <div className="relative z-10 w-full max-w-[460px] bg-[#FFFDF9] rounded-t-[28px] px-5 pt-4 pb-[calc(20px+env(safe-area-inset-bottom))] shadow-[0_-18px_48px_-14px_rgba(35,29,25,0.22)] animate-sheet-up">
+          <div className="relative z-10 w-full max-w-[460px] bg-[#FFFDF9] rounded-t-[28px] px-5 pt-4 pb-5 shadow-[0_-18px_48px_-14px_rgba(35,29,25,0.22)] animate-sheet-up">
             {/* Sheet Title + Close */}
             <div className="relative flex items-center justify-center pb-4">
               <h3 className="text-[16px] font-semibold text-[#332B25]">选择时间</h3>

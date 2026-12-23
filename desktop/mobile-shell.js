@@ -14,30 +14,22 @@ if (window.veilMobile) {
   for (const button of settingsTabs) button.onclick = () => showSettings(button.dataset.settingsPanel);
   document.getElementById('phone-general-notifications').append(document.getElementById('phone-web-push'));
   document.getElementById('chat-preferences').append(document.getElementById('voice-style-block'));
-  const closeApps = () => {
-    document.documentElement.classList.remove('mobile-apps-open');
-    apps.setAttribute('aria-expanded', 'false');
-    const isChat = document.body.dataset.currentPage === 'chat';
-    apps.setAttribute('aria-label', isChat ? '返回一起的日子' : '打开应用');
-    if (isChat) apps.removeAttribute('aria-expanded');
-  };
-  apps.addEventListener('click', () => {
-    if (document.body.dataset.currentPage === 'chat') {
-      document.querySelector('#phone-tabs [data-page="together"]').click();
-      return;
-    }
-    const open = document.documentElement.classList.toggle('mobile-apps-open');
+  const setApps = open => {
+    document.documentElement.classList.toggle('mobile-apps-open', open);
     apps.setAttribute('aria-expanded', String(open));
-    apps.setAttribute('aria-label', open ? '关闭应用' : '打开应用');
-  });
-  document.querySelectorAll('#mobile-navigation .nav-item, #phone-tabs button').forEach(button =>
-    button.addEventListener('click', closeApps));
+    apps.setAttribute('aria-label', open ? '关闭应用' : '返回应用首页');
+    if (open) document.activeElement?.blur();
+  };
+  const closeApps = () => setApps(false);
+  const openApps = () => setApps(true);
+  apps.addEventListener('click', () => setApps(!document.documentElement.classList.contains('mobile-apps-open')));
+  document.getElementById('chat-search-nav').addEventListener('click', closeApps);
   document.getElementById('mobile-settings').addEventListener('click', () => {
-    showSettings(document.body.dataset.currentPage === 'chat' ? 'chat' : 'general');
+    showSettings(document.body.dataset.currentPage === 'chat' && !document.documentElement.classList.contains('mobile-apps-open') ? 'chat' : 'general');
     navigation.querySelector('[data-page="more"]').click();
     closeApps();
   });
-  window.veilMobile.closeApps = closeApps;
+  Object.assign(window.veilMobile,{closeApps,openApps});
   closeApps();
   document.addEventListener('keydown', event => { if (event.key === 'Escape') closeApps(); });
 }

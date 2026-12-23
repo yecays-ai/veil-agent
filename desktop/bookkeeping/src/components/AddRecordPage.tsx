@@ -429,7 +429,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
       {categoryPickerOpen && (
         <BottomSheet label="选择分类" onClose={() => setCategoryPickerOpen(false)}>
 
-          <div className="relative z-10 w-full max-w-[460px] max-h-[76%] flex flex-col bg-[#FFFDF9] rounded-t-[28px] px-5 pt-2.5 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl border-t border-[#EAE1D5] animate-sheet-up">
+          <div className="relative z-10 w-full max-w-[460px] max-h-[76%] flex flex-col bg-[#FFFDF9] rounded-t-[28px] px-5 pt-2.5 pb-6 shadow-2xl border-t border-[#EAE1D5] animate-sheet-up">
             <div className="w-9 h-1 rounded-full bg-[#DFD7CB] mx-auto mb-3 shrink-0" />
 
             <div className="flex items-center justify-between pb-3 border-b border-[#F2ECE2] shrink-0">

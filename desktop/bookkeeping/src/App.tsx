@@ -32,6 +32,7 @@ import {
 
 import { snapshotToView, walletToView, request, openBudget } from './ledger/backend';
 export default function App() {
+  const phoneShell=new URLSearchParams(location.search).get('phone')==='1';
   const [isWideScreen, setIsWideScreen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : false
   );
@@ -304,7 +305,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none absolute top-[calc(64px+env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[60] px-3.5 py-2 rounded-full bg-[#3A312B]/92 text-[#FFFDF9] text-[12px] font-medium whitespace-nowrap shadow-lg animate-sheet-up"
+          className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 z-[60] px-3.5 py-2 rounded-full bg-[#3A312B]/92 text-[#FFFDF9] text-[12px] font-medium whitespace-nowrap shadow-lg animate-sheet-up"
         >
           {toastText}
         </div>
@@ -410,7 +411,7 @@ export default function App() {
       {/* iPhone 14 Pro Max Calibrated Shell */}
       <div className="relative w-full h-full sm:w-[430px] sm:h-[932px] sm:max-h-[94dvh] bg-[#F9F6F0] sm:rounded-[50px] sm:shadow-[0_28px_72px_-18px_rgba(61,51,42,0.22)] sm:ring-1 sm:ring-[#332B25]/[0.08] flex flex-col overflow-hidden">
         {/* Fixed Top Bar honoring iPhone 14 Pro Max Dynamic Island top safe area */}
-        <header className="shrink-0 z-30 pt-[env(safe-area-inset-top)] bg-[#F9F6F0]/92 backdrop-blur-xl border-b border-[#EFE7DC]/60">
+        <header className="shrink-0 z-30 bg-[#F9F6F0]/92 backdrop-blur-xl border-b border-[#EFE7DC]/60">
           <div className="h-[50px] px-4 flex items-center justify-between">
             <div className="min-w-[56px] flex items-center justify-start">
               {isSubPage ? (
@@ -423,6 +424,8 @@ export default function App() {
                   <ChevronLeft className="w-4.5 h-4.5 stroke-[2]" />
                   <span>返回</span>
                 </button>
+              ) : phoneShell ? (
+                <button type="button" aria-label="返回应用首页" onClick={()=>window.parent.postMessage({type:'bookkeepingExit'},'*')} className="-ml-1.5 h-11 px-1.5 flex items-center gap-0.5 text-[13px] font-medium text-[#5C5249]"><ChevronLeft className="w-4.5 h-4.5"/>返回</button>
               ) : (
                 <span className="text-[11.5px] font-medium text-[#968B81] tabular-nums whitespace-nowrap">
                   {activeTab === 'home' ? (new Date().getMonth()+1)+'月' : ''}
