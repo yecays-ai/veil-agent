@@ -377,14 +377,24 @@ class InteractionAwarenessTests(unittest.TestCase):
             chat, 'voice-send-media-1', 'media-1', 'request-2', 'input', replay=False), 2)
         self.assertEqual(chat_interactions.record_character_voice_listen(
             chat, 'voice-send-media-1', 'media-1', 'request-3', 'input', transcript=True), 1)
-        states = project_message_states(chat)
-        self.assertEqual(states['voice-send-media-1']['voice']['character_listen_count'], 2)
-        self.assertEqual(states['voice-send-media-1']['voice']['character_transcript_read_count'], 1)
-        self.assertEqual([e['kind'] for e in chat_interactions.read_interactions(chat)][-3:],
-                         ['voice_replayed', 'voice_listened', 'voice_transcript_read'])
+        events = chat_interactions.read_interactions(chat)[-3:]
+        self.assertEqual([e['kind'] for e in events], ['voice_replayed', 'voice_listened', 'voice_transcript_read'])
+        self.assertEqual([events[0]['listen_count'], events[1]['listen_count'], events[2]['read_count']], [1, 2, 1])
+        from veil.server.chat_timeline import publish_interaction_update
+        published = []
+        hub = SimpleNamespace(push=lambda kind, *args, **kwargs: published.append(kind))
+        for update in updates:
+            publish_interaction_update(hub, chat, update)
+        self.assertEqual(published, ['interaction_activity'] * 3)
         self.assertEqual(len(updates), 3)
-        self.assertIn('2 times', updates[-2]['activity']['text'])
-        self.assertIn('read the transcript', updates[-1]['activity']['text'])
+        self.assertIn('Peter 完整听了 Lan 的语音', updates[-2]['activity']['text'])
+        self.assertIn('Peter 查看了 Lan 的语音转文字', updates[-1]['activity']['text'])
+        self.assertIn('Peter 又听了一遍 Lan 的语音', updates[0]['activity']['text'])
+        from dataclasses import replace
+        chat.cfg = replace(chat.cfg, name='Ghost', user_name='Mira')
+        self.assertIn('Ghost 又听了一遍 Mira 的语音',
+                      chat_interactions.interaction_activity(chat, chat_interactions.read_interactions(chat)[-3])['text'])
+        self.assertNotIn('[voice message]', updates[0]['activity']['text'])
 
     def test_user_reaction_toggle_favorite_typing_cancel_and_mobile_gateway_validation(self):
         chat, _ = _make_chat(self.root)

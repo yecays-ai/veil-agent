@@ -313,7 +313,6 @@
     if (typeof e.favorite === 'boolean') helpers.updateFavoriteBadge(node, e.favorite);
     if (typeof e.character_favorite === 'boolean') updateCharacterFavorite(node, e.character_favorite);
     if (e.reactions && typeof e.reactions === 'object') renderReactions(node, e.reactions);
-    if (e.voice) updateVoiceMessage(node.querySelector('.msg-voice'), e.voice);
   }
 
   const ACTIVITY_KEY = 'veil-show-interaction-activity';

@@ -24,6 +24,7 @@
     <link rel="stylesheet" href="chat-model-controls.css">
 </head>
 <body>
+  <div id="workspace-jump" class="workspace-jump" hidden><button id="workspace-jump-up" type="button" aria-label="回到顶部" hidden>↑</button><button id="workspace-jump-down" type="button" aria-label="回到底部" hidden>↓</button></div>
   <div id="window-background" aria-hidden="true"></div>
   <header id="detached-header" class="detached-header" hidden><div class="detached-person"><button type="button" id="detached-avatar-trigger" class="avatar-btn" title="更换头像"><img class="peter-avatar" src="assets/pep.png" alt=""></button><span><strong id="detached-title"><span data-identity-text="{character_name}">角色</span></strong></span></div><div class="detached-actions"><button id="detached-pin" type="button" aria-pressed="false" title="窗口始终置顶">置顶</button><button id="detached-css" type="button" title="打开聊天外观 CSS">样式</button><button id="merge-view" type="button">收回主窗口</button></div></header>
   <div id="ended">服务已退出</div>
@@ -31,7 +32,18 @@
   <header class="topbar">
     <button id="mobile-apps" type="button" aria-label="打开应用" aria-expanded="false" aria-controls="mobile-navigation"><span class="phone-apps-icon" data-lucide="layout-dashboard"></span><span class="phone-chat-back" data-lucide="chevron-left"></span></button>
     <div class="identity"><div><h1><span data-identity-text="{character_name}">角色</span></h1><span id="phone-chat-streak" hidden><span data-lucide="flame-streak"></span><span id="phone-chat-streak-count"></span></span><small id="header-model-name">正在连接</small><span id="topbar-crumb" class="topbar-crumb"></span><span id="title" hidden><span data-identity-text="{character_name}">角色</span></span></div></div>
-    <div id="subnav-shell" class="curved-subnav-shell" hidden><nav class="subnav-island" aria-label="二级工作区导航"><div id="subnav-track" class="subnav-track"><div id="subnav-indicator" class="subnav-indicator" aria-hidden="true"></div></div></nav></div>
+    <div id="subnav-shell" class="curved-subnav-shell" hidden><nav class="subnav-island" aria-label="二级工作区导航"><div id="subnav-track" class="subnav-track"><div id="subnav-indicator" class="subnav-indicator" aria-hidden="true"></div>
+      <button type="button" class="subnav-tab" data-subnav-page="brain-home" data-subnav-group="brain">记忆监控<span id="subnav-health-dot" class="subnav-dot" hidden></span></button>
+      <button type="button" class="subnav-tab" data-subnav-page="memory" data-subnav-group="brain">记忆档案</button>
+      <button type="button" class="subnav-tab" data-subnav-page="workspace-events" data-subnav-group="brain">事件故事</button>
+      <button type="button" class="subnav-tab" data-subnav-page="brain-health" data-subnav-group="brain">记忆健康</button>
+      <button type="button" class="subnav-tab" data-subnav-page="brain-cognition" data-subnav-group="brain">关系与成长</button>
+      <button type="button" class="subnav-tab" data-subnav-page="brain-recall" data-subnav-group="brain">召回与注入</button>
+      <button type="button" class="subnav-tab" data-subnav-page="more" data-subnav-group="config">运行与外观</button>
+      <button type="button" class="subnav-tab" data-subnav-page="instructions" data-subnav-group="config">指令与角色</button>
+      <button type="button" class="subnav-tab" data-subnav-page="context" data-subnav-group="config">实时上下文</button>
+      <button type="button" class="subnav-tab" data-subnav-page="diagnostics" data-subnav-group="config">系统诊断</button>
+    </div></nav></div>
     <div class="header-status" aria-label="角色 状态" data-identity-aria-label="{character_name} 状态">
       <span class="header-status-item"><i id="autonomy-indicator" class="status-dot is-pending"></i><span>自主活动：<b id="header-autonomy-status">读取中</b></span></span>
       <span class="header-wake"><span data-lucide="clock" data-size="14"></span><span>下次唤醒</span><b id="header-next-wake">读取中…</b></span>
@@ -79,9 +91,34 @@
     <button type="button" data-page="more"><span data-lucide="sliders-horizontal"></span>设置</button>
   </nav>
   <div id="toasts" role="status" aria-live="polite"></div>
-  <main id="log" class="page active" data-page-view="chat"><div class="col" id="col" aria-live="polite"></div></main>
+  <main id="log" class="page active" data-page-view="chat" data-crumb="日常 · 对话"><div class="col" id="col" aria-live="polite"></div></main>
 
-  <section id="together-view" class="page" data-page-view="together" hidden>
+  <section id="brain-home-view" class="page workspace-view" data-page-view="brain-home" data-crumb="VEIL Brain · 概览" hidden>
+    <div class="workspace-heading"><p class="workspace-kicker">VEIL Brain · 概览</p><h2>记忆系统总览</h2></div>
+    <div class="workspace-content"></div>
+  </section>
+  <section id="workspace-events-view" class="page workspace-view" data-page-view="workspace-events" data-crumb="VEIL Brain · 事件故事" hidden>
+    <div class="workspace-heading"><p class="workspace-kicker">VEIL Brain · 事件故事</p><h2>共同经历与时间线</h2></div>
+    <div class="workspace-content"></div>
+  </section>
+  <section id="brain-cognition-view" class="page workspace-view" data-page-view="brain-cognition" data-crumb="VEIL Brain · 关系与认知" hidden>
+    <div class="workspace-heading"><p class="workspace-kicker">VEIL Brain · 关系与认知</p><h2>关系底座与习得认知</h2></div>
+    <div class="workspace-content"></div>
+  </section>
+  <section id="brain-recall-view" class="page workspace-view" data-page-view="brain-recall" data-crumb="VEIL Brain · 召回诊断" hidden>
+    <div class="workspace-heading"><p class="workspace-kicker">VEIL Brain · 召回诊断</p><h2>记忆检索与注入链路</h2></div>
+    <div class="workspace-content"></div>
+  </section>
+  <section id="brain-health-view" class="page workspace-view" data-page-view="brain-health" data-crumb="VEIL Brain · 健康中心" hidden>
+    <div class="workspace-heading"><p class="workspace-kicker">VEIL Brain · 健康中心</p><h2>只读记忆健康检查</h2></div>
+    <div class="workspace-content"></div>
+  </section>
+  <section id="workspace-budget-view" class="page workspace-view" data-page-view="workspace-budget" data-crumb="管理 · 账本预算" hidden>
+    <div class="workspace-heading"><p class="workspace-kicker">管理 · 账本预算</p><h2>实时费用与分类预算</h2></div>
+    <div class="workspace-content"></div>
+  </section>
+
+  <section id="together-view" class="page" data-page-view="together" data-crumb="日常 · 一起的日子" hidden>
     <div class="together-sheet">
       <header class="together-masthead"><p>一起的日子</p><h2 id="together-days">从哪天开始？</h2></header>
       <div id="phone-home-mementos" aria-label="小组件"><span><i data-lucide="calendar-heart"></i><b id="home-first-day">·</b></span><span><i data-lucide="message-square"></i><b id="home-week-messages">·</b></span></div>
@@ -103,7 +140,7 @@
     <p role="status"></p><div id="chat-search-results"></div><button type="button" id="chat-search-more" hidden>更多结果</button>
   </dialog>
 
-  <section id="peter-view" class="page" data-page-view="peter" hidden>
+  <section id="peter-view" class="page" data-page-view="peter" data-crumb="VEIL Brain · 角色档案" hidden>
     <div class="page-heading"><div><h2><span data-identity-text="{character_name} 是谁">角色 是谁</span></h2></div><span id="peter-status" class="muted"></span></div>
     <article class="surface peter-card" data-peter-card="persona">
       <header><h3 tabindex="0" title="角色 的人设，每次请求都带" data-identity-title="{character_name} 的人设，每次请求都带">个性</h3><span id="peter-persona-count" class="muted"></span></header>
@@ -144,7 +181,7 @@
     </article>
   </section>
 
-  <section id="activity-view" class="page" data-page-view="activity" hidden>
+  <section id="activity-view" class="page" data-page-view="activity" data-crumb="日常 · 节律" hidden>
     <div class="page-heading activity-heading workspace-activity-heading"><div><h2>活动记录</h2></div><div class="activity-heading-actions"><span id="activity-state" class="state-pill">读取中…</span><button id="merge-activity" type="button" hidden>合并回主窗口</button></div></div>
     <section id="pending-approvals-block" class="surface activity-pending" hidden><div class="section-heading"><div><h3>需要你决定</h3></div><span id="pending-approvals-count" class="muted"></span></div><div id="pending-approvals-list"></div></section>
     <div class="workspace-activity-split">
@@ -165,7 +202,7 @@
       </article>
     </div>
   </section>
-  <section id="context-view" class="page" data-page-view="context" hidden>
+  <section id="context-view" class="page" data-page-view="context" data-crumb="管理 · 统一配置" hidden>
     <div class="page-heading"><div><h2>实时上下文</h2></div></div>
     <div id="context-snapshots"></div>
     <section class="surface context-block" id="work-checkpoint-block" hidden><h3>工作断点 <small id="work-checkpoint-summary" class="muted"></small></h3><div id="work-checkpoint" class="context-list" aria-live="polite"></div><button id="work-checkpoint-close" class="menu_button" hidden>结束这个断点</button></section>
@@ -179,7 +216,7 @@
     </section>
     <section class="surface context-block"><h3>工具清单 <small id="context-tools-summary" class="muted"></small></h3><div id="context-tools" class="context-list" aria-live="polite"><p class="muted">还没有记录。</p></div></section>
   </section>
-  <section id="instructions-view" class="page" data-page-view="instructions" hidden>
+  <section id="instructions-view" class="page" data-page-view="instructions" data-crumb="管理 · 统一配置" hidden>
     <div class="page-heading"><div><h2>指令</h2></div><span id="instructions-status" class="muted"></span></div>
     <div class="instructions-tabs" role="tablist" aria-label="指令视图">
       <button id="instr-tab-list" type="button" role="tab" class="active" aria-selected="true">指令清单</button>
@@ -196,9 +233,9 @@
       <div id="snapshot-detail" hidden></div>
     </div>
   </section>
-  <section id="memory-view" class="page" data-page-view="memory" hidden>
+  <section id="memory-view" class="page" data-page-view="memory" data-crumb="VEIL Brain · 记忆库" hidden>
   </section>
-  <section id="life-view" class="page" data-page-view="life" hidden>
+  <section id="life-view" class="page" data-page-view="life" data-crumb="日常 · 记录" hidden>
     <div class="life-shell">
       <aside class="life-nav surface">
         <div class="life-filter" role="group" aria-label="只看谁写的"><button data-life-owner="all" aria-pressed="true" title="两个人写的都显示">全部</button><button data-life-owner="character" aria-pressed="false" title="只看 角色 写的" data-identity-title="只看 {character_name} 写的"><span data-identity-text="{character_name}">角色</span></button><button data-life-owner="user" aria-pressed="false" title="只看你写的"><span data-identity-text="{user_name}">用户</span></button>
@@ -220,7 +257,7 @@
       </aside>
     </div>
   </section>
-  <section id="mcp-view" class="page" data-page-view="mcp" hidden>
+  <section id="mcp-view" class="page" data-page-view="mcp" data-crumb="管理 · 工具接入" hidden>
     <div class="page-heading"><div><h2>MCP 与工具权限</h2></div><div class="tool-row"><button id="mcp-refresh" type="button">刷新</button><button id="mcp-add" type="button">添加服务</button></div></div>
     <article class="surface mcp-master"><div class="mcp-master-left"><strong>启用 MCP 服务</strong><p id="mcp-status" role="status"></p></div><label class="mcp-switch"><input id="mcp-enabled" type="checkbox" role="switch" aria-label="启用 MCP 服务"><span class="mcp-switch-track" aria-hidden="true"></span></label></article>
     <div id="mcp-list" class="mcp-list" aria-live="polite"></div>
@@ -236,7 +273,7 @@
     </form>
   </section>
 
-  <section id="diagnostics-view" class="page" data-page-view="diagnostics" hidden>
+  <section id="diagnostics-view" class="page" data-page-view="diagnostics" data-crumb="管理 · 诊断证据" hidden>
     <div class="page-heading">
       <div><h2>系统诊断</h2></div>
       <div class="diag-actions"><span id="diag-version" class="muted"></span><span id="diag-state" class="muted"></span><button id="diag-refresh" type="button" class="veil-btn sm">刷新</button><button id="diag-copy" type="button" class="veil-btn sm">查看报告</button></div>
@@ -269,7 +306,7 @@
       </section>
     </div>
   </section>
-  <section id="more-view" class="page" data-page-view="more" data-phone-settings="general" hidden>
+  <section id="more-view" class="page" data-page-view="more" data-crumb="管理 · 统一配置" data-phone-settings="general" hidden>
     <div class="page-heading"><div><h2>设置</h2></div></div>
     <div id="phone-settings-tabs" role="group" aria-label="设置分类">
       <button type="button" data-settings-panel="general" aria-pressed="true">通用设置</button>
@@ -426,12 +463,10 @@
       <footer><button type="submit" id="virtual-card-submit"></button></footer>
     </form>
   </dialog>
-  <div id="veil-modal-backdrop" class="veil-modal-backdrop" hidden>
-    <div id="veil-modal-card" class="veil-modal-card" role="dialog" aria-modal="true" aria-labelledby="veil-modal-title">
-      <div class="section-heading"><h3 id="veil-modal-title">设置</h3><button id="veil-modal-close" type="button" class="quiet-button" aria-label="关闭">×</button></div>
-      <div id="veil-modal-body"></div>
-    </div>
-  </div>
+  <dialog id="veil-modal-card" class="veil-modal-card" aria-labelledby="veil-modal-title">
+    <div class="section-heading"><h3 id="veil-modal-title">设置</h3><button id="veil-modal-close" type="button" class="quiet-button" aria-label="关闭" autofocus>×</button></div>
+    <div id="veil-modal-body"></div>
+  </dialog>
   <aside id="desktop-rail" class="desktop-rail" aria-label="今天与 角色" data-identity-aria-label="今天与 {character_name}">
     <header class="rail-date"><strong id="rail-date-label"></strong><span id="rail-weekday"></span></header>
     <section class="rail-section rail-today"><div class="rail-heading"><h2>今天</h2><button type="button" data-rail-page="life">全部记录</button></div><button class="rail-row" type="button" data-rail-page="life"><span class="rail-dot warm"></span><span><b>生活记录</b><small id="rail-life-count">打开今天的记录</small></span><span data-lucide="chevron-right"></span></button></section>

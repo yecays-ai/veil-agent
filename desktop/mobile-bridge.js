@@ -177,8 +177,11 @@ if (!window.veilDesktop) {
       if (!result.ok) throw new Error(result.data.error || '附件无法读取。');
       return result.data.text;
     },
-    copyText: text => {
-      if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
+    copyText: async text => {
+      if (navigator.clipboard?.writeText) {
+        try { await navigator.clipboard.writeText(text); return; }
+        catch { /* reuse the existing selection fallback when clipboard access is denied */ }
+      }
       const input = document.createElement('textarea');
       input.value = text;
       input.style.cssText = 'position:fixed;left:-9999px';

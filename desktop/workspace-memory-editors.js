@@ -1,8 +1,8 @@
 'use strict';
 // Event stories and cognition views with user editing controls.
 window.createVeilMemoryEditors = function ({
-  el, pill, btn, formatTime, renderEmptyState, reqJson, buildLineDiffNode,
-  buildReadableDiffNode, labelMemoryType, shortSha, getReq, setReq,
+  el, pill, btn, formatTime, renderEmptyState, reqJson, beginWorkspaceRead, buildLineDiffNode,
+  buildReadableDiffNode, labelMemoryType, shortSha,
 }) {
   // Small DOM primitives; every text value still goes through el/textContent.
   function group(tag, classes, ...children) {
@@ -15,9 +15,6 @@ window.createVeilMemoryEditors = function ({
     node.addEventListener('click', run);
     return node;
   }
-  const postJson = (req, url, body) => reqJson(req, url, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  });
   const sectionHead = (title, badge) => group('div', 'veil-card-head', el('h3', '', title), badge);
   const selectOptions = (options, classes = '') => group('select', classes, ...options.map(([value, label]) =>
     Object.assign(el('option', '', label), {value})));
@@ -35,7 +32,7 @@ window.createVeilMemoryEditors = function ({
   const owns = (host, node) =>
     Boolean(node) && host.children[0] === node && !host.closest?.('[data-page-view]')?.hidden;
 
-  function buildConsolidationPanel(req, data, refresh) {
+  function buildConsolidationPanel(data, refresh) {
     const initial = data.settings || {};
     const eff = data.effective || {};
     const budget = data.budget || {};
@@ -58,7 +55,7 @@ window.createVeilMemoryEditors = function ({
     const runBtn = action('立即运行一次巩固', async () => {
       runBtn.disabled = true;
       statusLine.textContent = '正在执行增量巩固检查…';
-      const res = await postJson(req, '/api/brain/consolidation/run', {force: false});
+      const res = await reqJson('/api/brain/consolidation/run', {force: false});
       runBtn.disabled = false;
       if (!res.ok) {
         statusLine.textContent = res.data?.error || res.data?.reason || '巩固运行失败。';
@@ -91,16 +88,16 @@ window.createVeilMemoryEditors = function ({
       : (after || '这条记录未保留正文。');
   }
 
-  async function renderEventsWorkspace(host, req, focusEventId = null) {
-    host.querySelector('.events-load-status')?.remove();
-    const loadStatus = el('div', 'events-load-status', '正在加载共同经历与事件故事…');
-    host.prepend(loadStatus);
-    const { ok, data } = await reqJson(req, '/api/memory/events');
+  async function renderEventsWorkspace(host, focusEventId = null) {
+    const previousId = host.querySelector('.index-item[aria-current="true"]')?.dataset.evId;
+    if (focusEventId && focusEventId !== previousId) host.querySelector('.reader-pane')?.replaceChildren(el('p', '', '目标事件详情尚未载入。'));
+    const loadStatus = beginWorkspaceRead(host, '正在加载共同经历与事件故事…');
+    const { ok, data } = await reqJson('/api/memory/events');
     if (!owns(host, loadStatus)) return;
     if (!ok) {
       // 读不到 ≠ 没有：给出可重试的失败态，不渲染“暂无事件故事”。
       loadStatus.replaceChildren(el('p', 'muted', '暂时无法读取共同经历，已加载的内容保留。'),
-        action('重试', () => renderEventsWorkspace(host, req, focusEventId)));
+        action('重试', () => renderEventsWorkspace(host, focusEventId)));
       return;
     }
     const events = data?.events || data?.items || [];
@@ -112,6 +109,7 @@ window.createVeilMemoryEditors = function ({
     const filterInput = document.createElement('input');
     filterInput.type = 'search';
     filterInput.placeholder = '按事件标题或关键字筛选…';
+    filterInput.value = focusEventId ? '' : host.querySelector('input[type="search"]')?.value || '';
     filterInput.style.marginBottom = '10px';
     filterInput.style.width = 'min(360px, 100%)';
 
@@ -120,7 +118,7 @@ window.createVeilMemoryEditors = function ({
     const readerPane = el('article', 'veil-card reader-pane');
     readerPane.append(renderEmptyState('在左侧选择一个事件', '查看完整故事脉络、时间阶段、关联记忆卡与事件整理操作。'));
 
-    let selectedId = focusEventId || events[0]?.event_id || events[0]?.id;
+    let selectedId = focusEventId || (events.some(ev => (ev.event_id || ev.id) === previousId) ? previousId : events[0]?.event_id || events[0]?.id);
 
     async function loadEventDetail(evId) {
       selectedId = evId;
@@ -129,7 +127,7 @@ window.createVeilMemoryEditors = function ({
       }
       const loading = el('p', '', '正在读取事件详情…');
       readerPane.replaceChildren(loading);
-      const res = await reqJson(req, `/api/memory/event?id=${encodeURIComponent(evId)}`);
+      const res = await reqJson(`/api/memory/event?id=${encodeURIComponent(evId)}`);
       if (!host.contains(filterInput) || readerPane.children[0] !== loading) return;
       if (!res.ok || !res.data) {
         readerPane.replaceChildren(el('p', '', '读取事件详情失败。'));
@@ -193,7 +191,7 @@ window.createVeilMemoryEditors = function ({
             return;
           }
           splitBtn.disabled = moveBtn.disabled = true;
-          const result = await postJson(req, '/api/memory/event/' + (move ? 'move' : 'split'),
+          const result = await reqJson('/api/memory/event/' + (move ? 'move' : 'split'),
             move ? {id: ids[0], to: target.value} : {id: evId, stage_ids: ids});
           splitBtn.disabled = moveBtn.disabled = false;
           if (!result.ok) {
@@ -201,7 +199,7 @@ window.createVeilMemoryEditors = function ({
             return;
           }
           if (owns(host, filterInput) && readerPane.contains(tags)) {
-            await renderEventsWorkspace(host, req, move ? target.value : result.data.event_id);
+            await renderEventsWorkspace(host, move ? target.value : result.data.event_id);
           }
         }
         tools.append(target, splitBtn, moveBtn, status);
@@ -274,30 +272,31 @@ window.createVeilMemoryEditors = function ({
     }
 
     filterInput.addEventListener('input', () => drawList(filterInput.value));
-    drawList();
+    drawList(filterInput.value);
     split.append(listPane, readerPane);
+    const scrollTop = host.querySelector('.index-pane')?.scrollTop || 0;
     host.replaceChildren(filterInput, split);
+    listPane.scrollTop = scrollTop;
     if (selectedId) await loadEventDetail(selectedId);
   }
 
-  async function renderCognitionWorkspace(host, req) {
-    const loading = el('p', '', '正在加载关系底座与习得认知…');
-    host.replaceChildren(loading);
-    let snapshot = await reqJson(req, '/api/peter-page?view=cognition');
+  async function renderCognitionWorkspace(host) {
+    const loading = beginWorkspaceRead(host, '正在加载关系底座与习得认知…');
+    let snapshot = await reqJson('/api/peter-page?view=cognition');
     if (!owns(host, loading)) return;
-    if (snapshot.status === 403) snapshot = await reqJson(req, '/api/peter-page');
+    if (snapshot.status === 403) snapshot = await reqJson('/api/peter-page');
     if (!owns(host, loading)) return;
     const data = snapshot.data || {};
     if (!snapshot.ok) {
-      host.replaceChildren(renderEmptyState('无法读取认知记录', snapshot.data?.error || '请确认后端正常运行。'),
-        action('重试', () => renderCognitionWorkspace(host, req)));
+      loading.replaceChildren(renderEmptyState('无法读取最新认知记录', snapshot.data?.error || '下方如有内容仍为上次结果；请确认后端正常运行。'),
+        action('重试', () => renderCognitionWorkspace(host)));
       return;
     }
     const learned = data.learned || {};
     const [versions, consData] = 'consolidation' in data ? [data.versions, data.consolidation] :
       await Promise.all([
-        reqJson(req, '/api/peter-page/versions').then(res => res.data?.items || res.data?.versions || []),
-        reqJson(req, '/api/brain/consolidation').then(res => res.ok ? res.data : null),
+        reqJson('/api/peter-page/versions').then(res => res.data?.items || res.data?.versions || []),
+        reqJson('/api/brain/consolidation').then(res => res.ok ? res.data : null),
       ]);
     if (!owns(host, loading)) return;
     const drafts = cognitionDrafts.get(host) || new Map();
@@ -410,7 +409,7 @@ window.createVeilMemoryEditors = function ({
         save.addEventListener('click', async () => {
           const submitted = drafts.get(key);
           save.disabled = cancel.disabled = input.readOnly = true;
-          const res = await postJson(req, '/api/peter-page', {
+          const res = await reqJson('/api/peter-page', {
             action: 'save_learned', section: key, text: input.value, expected_updated_at: draft.updated,
           });
           if (!res.ok) {
@@ -419,7 +418,7 @@ window.createVeilMemoryEditors = function ({
             return;
           }
           if (drafts.get(key) === submitted) drafts.delete(key);
-          if (!owns(host, budgetCard) || !owns(host, await renderCognitionWorkspace(host, req))) return;
+          if (!owns(host, budgetCard) || !owns(host, await renderCognitionWorkspace(host))) return;
           const receipt = host.querySelector(`[data-cognition-section="${key}"]`);
           if (receipt) receipt.textContent = '已保存';
         });
@@ -523,7 +522,7 @@ window.createVeilMemoryEditors = function ({
           more.addEventListener('click', async () => {
             more.disabled = true;
             const next = loadedPage + 1;
-            const res = await reqJson(req, `/api/brain/consolidation?experience_page=${next}&experience_limit=${paging.limit || 100}`);
+            const res = await reqJson(`/api/brain/consolidation?experience_page=${next}&experience_limit=${paging.limit || 100}`);
             if (res.ok && res.data?.available) {
               const pageInfo = res.data.experience_paging || {};
               for (const row of (res.data.experience_candidates || [])) p7Card.append(p7Row(row));
@@ -593,7 +592,7 @@ window.createVeilMemoryEditors = function ({
       actionStatus.textContent = edit.message || '';
     }
     const report = message => { edit.message = message; notify(); };
-    const post = (name, fields = {}) => postJson(getReq(), '/api/memory/' + name, {id: item.memory_id, ...fields});
+    const post = (name, fields = {}) => reqJson('/api/memory/' + name, {id: item.memory_id, ...fields});
     function mutation(label, name, fields, failure) {
       const button = action(label, () => runWrite(async () => {
         const res = await post(name, fields);
@@ -824,7 +823,7 @@ window.createVeilMemoryEditors = function ({
       syncSelection(null);
       readerPane.replaceChildren(el('p', 'muted', '正在读取记忆…'));
       const qs = new URLSearchParams({ id: String(memId) });
-      const { ok, data } = await reqJson(getReq(), `/api/memory/library?${qs}`);
+      const { ok, data } = await reqJson(`/api/memory/library?${qs}`);
       if (seq !== state.detailSeq) return;
       const item = ok && data?.items?.[0];
       if (!item) {
@@ -863,7 +862,7 @@ window.createVeilMemoryEditors = function ({
         offset: String(listState.offset),
         limit: String(listState.limit),
       });
-      const { ok, data } = await reqJson(getReq(), `/api/memory/library?${qs}`);
+      const { ok, data } = await reqJson(`/api/memory/library?${qs}`);
       if (seq !== listState.listSeq || !active) return;
       if (!ok || !data) {
         listState.requested = false;
@@ -906,8 +905,7 @@ window.createVeilMemoryEditors = function ({
       }
     }
 
-    function mount(req, load = true) {
-      setReq(req);
+    function mount(load = true) {
       const view = document.getElementById('memory-view');
       if (!view) return;
       if (addon) {
@@ -955,8 +953,8 @@ window.createVeilMemoryEditors = function ({
       if (load) loadLibrary();
     }
 
-    function openMemoryById(memId, req) {
-      mount(req, false);
+    function openMemoryById(memId) {
+      mount(false);
       if (!addon) return;
       addon.scrollIntoView({ behavior: 'smooth', block: 'start' });
       openById(memId);

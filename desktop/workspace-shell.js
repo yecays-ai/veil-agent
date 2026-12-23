@@ -1,55 +1,8 @@
 (() => {
   'use strict';
 
-  const CUSTOM_PAGES = new Set([
-    'brain-home',
-    'workspace-events',
-    'brain-cognition',
-    'brain-recall',
-    'brain-health',
-    'workspace-budget',
-  ]);
-
-  const BRAIN_TABS = [
-    { page: 'brain-home', label: '记忆监控', dotId: 'subnav-health-dot' },
-    { page: 'memory', label: '记忆档案' },
-    { page: 'workspace-events', label: '事件故事' },
-    { page: 'brain-health', label: '记忆健康' },
-    { page: 'brain-cognition', label: '关系与成长' },
-    { page: 'brain-recall', label: '召回与注入' },
-  ];
-
-  const CONFIG_TABS = [
-    { page: 'more', label: '运行与外观' },
-    { page: 'instructions', label: '指令与角色' },
-    { page: 'context', label: '实时上下文' },
-    { page: 'diagnostics', label: '系统诊断' },
-  ];
-
-  const PAGE_META = {
-    chat: { crumb: '日常 · 对话', title: '聊天对话' },
-    life: { crumb: '日常 · 记录', title: '生活记录与日历' },
-    together: { crumb: '日常 · 一起的日子', title: '一起的日子' },
-    activity: { crumb: '日常 · 节律', title: '自主活动与伴随' },
-    'brain-home': { crumb: 'VEIL Brain · 概览', title: '记忆系统总览' },
-    memory: { crumb: 'VEIL Brain · 记忆库', title: '统一记忆库' },
-    'workspace-events': { crumb: 'VEIL Brain · 事件故事', title: '共同经历与时间线' },
-    'brain-cognition': { crumb: 'VEIL Brain · 关系与认知', title: '关系底座与习得认知' },
-    'brain-recall': { crumb: 'VEIL Brain · 召回诊断', title: '记忆检索与注入链路' },
-    'brain-health': { crumb: 'VEIL Brain · 健康中心', title: '只读记忆健康检查' },
-    peter: { crumb: 'VEIL Brain · 角色档案', get title(){return characterName()+' 角色与关系页'} },
-    mcp: { crumb: '管理 · 工具接入', title: 'MCP 与工具权限' },
-    context: { crumb: '管理 · 统一配置', title: '上下文层与共享文件' },
-    instructions: { crumb: '管理 · 统一配置', title: '系统指令与角色准则' },
-    more: { crumb: '管理 · 统一配置', title: '模型、外观与系统设置' },
-    diagnostics: { crumb: '管理 · 诊断证据', title: '原始请求快照与追踪' },
-    'workspace-budget': { crumb: '管理 · 账本预算', title: '实时费用与分类预算' },
-  };
-
-  const customSections = new Map();
-  let jumpRoot = null;
-  let jumpUp = null;
-  let jumpDown = null;
+  const pageViews = [...document.querySelectorAll('[data-page-view]')];
+  const pageView = page => pageViews.find(view => view.dataset.pageView === page);
   let indicatorRaf = 0;
 
   const el = veilElement;
@@ -129,12 +82,6 @@
     });
   }
 
-  function subnavTabsFor(page) {
-    if (BRAIN_TABS.some(t => t.page === page)) return BRAIN_TABS;
-    if (CONFIG_TABS.some(t => t.page === page)) return CONFIG_TABS;
-    return null;
-  }
-
   function positionIndicator(track, indicator, activeTab) {
     if (!track || !indicator || !activeTab) {
       if (indicator) indicator.style.opacity = '0';
@@ -159,85 +106,25 @@
     const track = document.getElementById('subnav-track');
     const indicator = document.getElementById('subnav-indicator');
     const crumb = document.getElementById('topbar-crumb');
-    const meta = PAGE_META[page] || { crumb: 'VEIL', title: page };
-    if (crumb) crumb.textContent = meta.crumb;
+    if (crumb) crumb.textContent = pageView(page)?.dataset.crumb || 'VEIL';
     if (!shell || !track) return;
-    const tabs = subnavTabsFor(page);
-    if (!tabs || document.body.classList.contains('detached-window')) {
-      shell.hidden = true;
-      return;
-    }
-    shell.hidden = false;
-    track.querySelectorAll('.subnav-tab').forEach(node => node.remove());
-    let activeNode = null;
+    const tabs = [...track.querySelectorAll('[data-subnav-page]')];
+    const activeNode = tabs.find(tab => tab.dataset.subnavPage === page);
+    const group = activeNode?.dataset.subnavGroup;
+    shell.hidden = !group || document.body.classList.contains('detached-window');
     for (const tab of tabs) {
-      const btn = el('button', 'subnav-tab', tab.label);
-      btn.type = 'button';
-      btn.dataset.subnavPage = tab.page;
-      const selected = tab.page === page;
-      btn.setAttribute('aria-selected', String(selected));
-      if (tab.dotId) {
-        const dot = el('span', 'subnav-dot');
-        dot.id = tab.dotId;
-        dot.hidden = !window.veilBrain?.hasHealthWarnings?.();
-        btn.append(dot);
-      }
-      btn.addEventListener('click', () => go(tab.page));
-      track.append(btn);
-      if (selected) activeNode = btn;
+      tab.hidden = tab.dataset.subnavGroup !== group;
+      tab.setAttribute('aria-selected', String(tab === activeNode));
     }
+    document.getElementById('subnav-health-dot').hidden = !window.veilBrain?.hasHealthWarnings?.();
     positionIndicator(track, indicator, activeNode);
   }
 
-  function ensureCustomSection(page) {
-    if (customSections.has(page)) return customSections.get(page);
-    const parent = document.getElementById('log')?.parentElement || document.querySelector('.workspace') || document.body;
-    const section = el('section', 'page workspace-view');
-    section.id = `${page}-view`;
-    section.dataset.pageView = page;
-    section.hidden = true;
-    const meta = PAGE_META[page] || { crumb: 'VEIL', title: page };
-    const head = el('div', 'workspace-heading');
-    head.append(el('p', 'workspace-kicker', meta.crumb), el('h2', '', meta.title));
-    const host = el('div', 'workspace-content');
-    section.append(head, host);
-    parent.append(section);
-    customSections.set(page, { section, host });
-    return customSections.get(page);
-  }
-
-  async function renderCustomPage(page) {
-    const { host } = customSections.get(page);
-    if (window.veilBrain?.isBrainPage?.(page)) {
-      await window.veilBrain.renderPage(page, host, window.workspaceRequest);
-      return;
-    }
-    if (page === 'workspace-budget' && typeof window.renderWorkspaceBudget === 'function') {
-      await window.renderWorkspaceBudget(host, window.workspaceRequest);
-    }
-  }
-
-  function ensureJumpButtons() {
-    if (jumpRoot) return;
-    jumpRoot = el('div', 'workspace-jump');
-    jumpRoot.hidden = true;
-    jumpUp = el('button', '', '↑');
-    jumpUp.type = 'button';
-    jumpUp.hidden = true;
-    jumpUp.setAttribute('aria-label', '回到顶部');
-    jumpDown = el('button', '', '↓');
-    jumpDown.type = 'button';
-    jumpDown.hidden = true;
-    jumpDown.setAttribute('aria-label', '回到底部');
-    jumpRoot.append(jumpUp, jumpDown);
-    document.body.append(jumpRoot);
-
-    const activeScroller = () => {
-      const page = document.body.dataset.currentPage;
-      if (page === 'chat') return document.getElementById('log');
-      if (CUSTOM_PAGES.has(page)) return customSections.get(page)?.section || null;
-      return [...document.querySelectorAll('.page:not(.workspace-view)')].find(p => !p.hidden) || null;
-    };
+  function bindJumpButtons() {
+    const jumpRoot = document.getElementById('workspace-jump');
+    const jumpUp = document.getElementById('workspace-jump-up');
+    const jumpDown = document.getElementById('workspace-jump-down');
+    const activeScroller = () => document.querySelector('[data-page-view]:not([hidden])');
     const updateJump = () => {
       const page = document.body.dataset.currentPage;
       const box = activeScroller();
@@ -276,11 +163,12 @@
   }
 
   const pairedPages = ['memory', 'workspace-events'];
-  const pageButtons = [...document.querySelectorAll('[data-page], [data-workspace-page], [data-rail-page], [data-setting-page]')];
-  const buttonPage = ({dataset}) => dataset.page || dataset.workspacePage || dataset.railPage || dataset.settingPage;
+  const pageButtons = [...document.querySelectorAll('[data-page], [data-workspace-page], [data-rail-page], [data-setting-page], [data-subnav-page]')];
+  const buttonPage = ({dataset}) => dataset.page || dataset.workspacePage || dataset.railPage || dataset.settingPage || dataset.subnavPage;
 
   async function go(page, target, received = false) {
-    if (!Object.hasOwn(PAGE_META, page)) return false;
+    const view = pageView(page);
+    if (!view) return false;
     const sharedReader = pairedPages.includes(detachedView) && pairedPages.includes(page);
     const otherWindow = page !== detachedView && !sharedReader;
     if (!received && otherWindow && (detachedView || detachedViews.has(page))) {
@@ -292,11 +180,11 @@
     }
     if (detachedView && otherWindow) return false;
     const previous = document.body.dataset.currentPage, previousContext = dashboardContext();
+    if (previous === page && !target) { window.veilMobile?.closeApps?.(); return true; }
     if (previous === 'peter' && page !== 'peter' && await window.peterLeaveGuard?.() === 'cancel') return false;
     if (previous && previous !== page) window.veilBrain?.leavePage?.(previous);
-    if (CUSTOM_PAGES.has(page)) ensureCustomSection(page);
     document.body.dataset.currentPage = page;
-    for (const view of document.querySelectorAll('[data-page-view]')) view.hidden = view.dataset.pageView !== page;
+    for (const item of pageViews) item.hidden = item !== view;
     for (const button of pageButtons) {
       const active = buttonPage(button) === page;
       if (button.dataset.workspacePage) button.setAttribute('aria-current', String(active));
@@ -312,7 +200,11 @@
       window.__veilUpdateJump?.();
     }
     if (previousContext !== dashboardContext() || (page === 'activity' && page !== previous)) refreshDashboard();
-    if (CUSTOM_PAGES.has(page)) void renderCustomPage(page);
+    if (view.classList.contains('workspace-view')) {
+      const host = view.querySelector('.workspace-content');
+      if (page === 'workspace-budget') void window.renderWorkspaceBudget(host, window.veilDesktop.request);
+      else void window.veilBrain.renderPage(page, host, target);
+    }
     if (page === 'more' && !window.veilMobile) {
       void loadWindowsApps();
       $('config-overview-refresh').click();
@@ -327,13 +219,14 @@
       }
     }
     if (page === 'diagnostics') window.diagnosticsLoad?.();
-    if (page === 'memory' && !target) window.veilBrain.mountMemoryLibraryAddon(window.workspaceRequest);
+    if (page === 'memory') {
+      if (target) window.veilBrain.openMemory(target);
+      else window.veilBrain.mountMemoryLibraryAddon();
+    }
     if (page === 'peter') window.peterLoadPage?.();
     if (page === 'life' && !target) window.loadLife?.();
     if (page === 'together') window.veilChatArchive.loadTogether();
     if (page === 'mcp') loadMCP();
-    const open = { memory: 'openMemory', 'workspace-events': 'openEvent', 'brain-recall': 'openRecallTurn' }[page];
-    if (target && open) window.veilBrain?.[open]?.(target);
     if (target && page === 'instructions') window.veilOpenSnapshot?.(target);
     return true;
   }
@@ -491,17 +384,17 @@
   loadMCP = bindServices();
   for (const button of pageButtons) button.onclick = () => go(buttonPage(button));
   initThemePills();
-  ensureJumpButtons();
+  bindJumpButtons();
   window.veilDesktop.onShowActivity(() => go('activity', null, true));
   window.veilDesktop.onShowView((page, target) => go(page, target, true));
   window.veilDesktop.onShowSettings(() => go('more', null, true));
-  if (detachedView && Object.hasOwn(PAGE_META, detachedView)) {
+  if (detachedView && pageView(detachedView)) {
     document.body.classList.add('detached-window');
     $('detached-header').hidden = false;
     const shortTitle = {chat:'聊天',activity:'活动记录',context:'实时上下文',instructions:'指令',memory:'记忆',
       life:'生活',mcp:'MCP',more:'设置',peter:'角色档案',diagnostics:'诊断'}[detachedView];
     if (shortTitle) $('detached-title').append(' · ' + shortTitle);
-    else $('detached-title').textContent = PAGE_META[detachedView].title;
+    else $('detached-title').textContent = pageView(detachedView).querySelector('h2').textContent;
     void go(detachedView, null, true);
   } else if (window.veilMobile) void go('together');
   else {

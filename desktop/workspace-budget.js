@@ -68,6 +68,8 @@
   }
 
   window.renderWorkspaceBudget = function (host, request) {
+    const mounted = host.children[0];
+    if (mounted?.refreshBudget) return mounted.refreshBudget();
     const root = create('div', 'workspace-content budget-workspace');
 
     const summaryCard = create('article', 'veil-card');
@@ -161,7 +163,7 @@
       try {
         const response = await request('/api/budget/summary');
         if (!response.ok) throw new Error('budget unavailable');
-        const data = await response.json();
+        const data = response.data;
         if (data?.schema_version !== 1 || !data.daily || !data.monthly || !Array.isArray(data.categories)) {
           throw new Error('budget payload unavailable');
         }
@@ -343,10 +345,8 @@
         button.disabled = true;
         note.textContent = '正在保存…';
         try {
-          const response = await request(url, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body(values)),
-          });
-          const payload = await response.json().catch(() => null);
+          const response = await request(url, body(values));
+          const payload = response.data;
           const dream = fields === consolidationFields;
           if (!response.ok || (dream && !payload?.ok)) {
             if (dream && response.status === 409) await load();
@@ -375,6 +375,7 @@
       ...(consRevision === null ? {} : { expected_revision: consRevision }),
     }), '下次巩固周期生效，无需重启。');
 
+    root.refreshBudget = () => { if (!refresh.disabled) return load(); };
     refresh.addEventListener('click', load);
     return load();
   };

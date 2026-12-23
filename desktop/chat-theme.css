@@ -228,7 +228,8 @@ body .msg.virtual-card-message {
   background: transparent !important;
   box-shadow: none !important;
 }
-body .msg.sticker-msg {
+body .msg.sticker-msg,
+#log .msg.sticker-msg {
   background: transparent !important;
   border: 0 !important;
   box-shadow: none !important;
@@ -269,14 +270,6 @@ body .voice-retry {
   border: 0 !important;
   background: transparent !important;
   box-shadow: none !important;
-}
-
-/* 保持贴纸胶囊与纯贴纸边界 */
-#log .msg.sticker-msg {
-  background: transparent !important;
-  border: 0 !important;
-  box-shadow: none !important;
-  padding: 2px 0 !important;
 }
 
 /* 轻量浮动底部单框输入栏（去掉多余内部框线） */
@@ -330,6 +323,8 @@ body:not(.detached-window) #composer-footer {
   flex: 0 0 auto;
   align-self: center;
 }
+#composer > #request-reply { z-index: 12; }
+#composer .composer-tray { order: 4; }
 #composer #composer-tray {
   background: transparent;
   border: 0;
@@ -344,12 +339,19 @@ body:not(.detached-window) #composer-footer {
   border: 0;
   box-shadow: none;
   padding: 0;
+  border-radius: 50%;
 }
 #composer #send {
   background: var(--veil-accent) !important;
   color: #fff !important;
   border-radius: 999px !important;
   border: 0 !important;
+  font-size: 19px;
+  font-weight: 700;
+}
+
+@media (max-width: 420px) {
+  #composer > :is(#composer-more, #request-reply, #send) { width: 36px; height: 36px; min-width: 36px; }
 }
 
 /* ==========================================================================
@@ -401,6 +403,11 @@ body:not(.detached-window) #composer-footer {
 .detached-actions button:hover { border-color: var(--veil-accent); background: var(--veil-accent-soft); color: var(--veil-accent); }
 .detached-actions button[aria-pressed="true"] {
   background: var(--veil-accent); color: #fff; border-color: transparent;
+}
+
+body.detached-window #composer #box { border-radius: 0; }
+body.detached-window #composer > :is(#composer-more, #request-reply, #send) {
+  width: 36px; height: 36px; min-width: 36px;
 }
 
 body.detached-window[data-current-page="chat"] #log .col {

@@ -228,6 +228,8 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
         health_summary: { status: 'good', status_label: '系统健康，零异常', good_count: 9, warn_count: 0, error_count: 0 },
         health_scanned_at: new Date().toISOString(),
       });
+    } else if (url.pathname === '/api/brain/recall-turns') {
+      json(res, {items:[{request_id:'fixture', summary:'Fixture recall turn', model:'synthetic', purpose:'chat'}], total:1});
     } else if (url.pathname === '/api/memory/library') {
       json(res, { total: 1, filtered: 1, offset: 0, limit: 30, source: 'brain.db', items: [{ memory_id: 'fictional-mem-1', title: '周末书店散步', updated_at: new Date().toISOString(), kind: 'memory', bucket: 'dynamic', pinned: true, recalled: 3, version_count: 1, sha256: 'abc123456789', why: '约定周六去旧书店', body: '周五晚上约定去松风旧书店买手绘地图。', event: { event_id: 'fictional-ev-1', title: '书店与雨天' } }] });
     } else if (url.pathname === '/api/memory/events') {
@@ -369,6 +371,13 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.equal(await chat.webContents.executeJavaScript('window.veilDesktop.detachView("context",{x:800,y:400})'),true);
   let snapshotWindow;
   await wait(()=>{snapshotWindow=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('view=context'));return snapshotWindow?.webContents.executeJavaScript('document.querySelector("#snapshot-detail").textContent.includes("请求 context-0 ·")')},async()=> 'detached context did not load: '+await snapshotWindow?.webContents.executeJavaScript('JSON.stringify({page:document.body.dataset.currentPage,list:document.querySelector("#snapshot-list").textContent,detail:document.querySelector("#snapshot-detail").textContent})'));
+  const clipboard = require('electron').clipboard, originalCopy = clipboard.writeText;
+  let copiedWorkspace;
+  clipboard.writeText = text => {copiedWorkspace = text;};
+  try {
+    await snapshotWindow.webContents.executeJavaScript('window.veilDesktop.copyText("Synthetic workspace clipboard")');
+    assert.equal(copiedWorkspace, 'Synthetic workspace clipboard');
+  } finally { clipboard.writeText = originalCopy; }
   assert.equal(await snapshotWindow.webContents.executeJavaScript('document.querySelector("#context-snapshots").scrollWidth<=document.querySelector("#context-snapshots").clientWidth'),true,'snapshot source summaries must fit the narrow window');
   await snapshotWindow.webContents.executeJavaScript('document.querySelector("#snapshot-detail .snap-block button").click()');
   let instructionsWindow;
@@ -826,11 +835,26 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   // Stage 3 P4/P5 Brain, Themes, Detached Pin & Custom CSS E2E checks
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=brain-home]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#brain-home-view")?.hidden && document.querySelector("#brain-home-view .kpi-card") && !document.querySelector("#subnav-shell")?.hidden && document.querySelector("#subnav-track [data-subnav-page=brain-home][aria-selected=true]")'), 'active Brain overview did not render');
-  assert.deepEqual(await chat.webContents.executeJavaScript('[...document.querySelectorAll("#subnav-track [data-subnav-page]")].map(b => b.dataset.subnavPage)'),
+  const overviewReads = requests.filter(p => p === '/api/brain/overview').length;
+  await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=brain-home]").click()');
+  assert.equal(requests.filter(p => p === '/api/brain/overview').length, overviewReads, 'selected page must not fetch or rebuild again');
+  assert.deepEqual(await chat.webContents.executeJavaScript('[...document.querySelectorAll("#subnav-track [data-subnav-page]:not([hidden])")].map(b => b.dataset.subnavPage)'),
     ['brain-home', 'memory', 'workspace-events', 'brain-health', 'brain-cognition', 'brain-recall']);
   assert.equal(await chat.webContents.executeJavaScript('(() => {const icon=document.querySelector("#brain-home-view .six-layer-grid .setting-help-button"), p=icon.nextElementSibling; const hidden=!p.getClientRects().length; icon.click(); const shown=!!p.getClientRects().length; icon.click(); return hidden && shown && !p.getClientRects().length && !!icon.closest(".layer-item").querySelector(".veil-pill").getClientRects().length;})()'),true,'Brain help should fold without hiding the live status');
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=brain-health]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#brain-health-view")?.hidden && document.querySelector("#brain-health-view .health-summary-banner") && document.querySelector("#brain-health-view details.tech-evidence")'), 'brain-health did not render summary or collapsible evidence');
+  await chat.webContents.executeJavaScript('window.veilWorkspace.go("memory")');
+  await wait(() => chat.webContents.executeJavaScript('!!document.querySelector("#memory-view .reader-title")'), 'memory reader did not mount');
+  const beforeEventList = requests.filter(p => p === '/api/memory/events').length;
+  const beforeEventDetail = requests.filter(p => p === '/api/memory/event').length;
+  await chat.webContents.executeJavaScript('[...document.querySelectorAll("#memory-view button")].find(b=>b.textContent==="关联事件：书店与雨天").click()');
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#workspace-events-view").hidden && !!document.querySelector("#workspace-events-view .reader-title")'), 'memory associated event did not open');
+  assert.equal(requests.filter(p => p === '/api/memory/events').length - beforeEventList, 1);
+  assert.equal(requests.filter(p => p === '/api/memory/event').length - beforeEventDetail, 1);
+  const beforeRecall = requests.filter(p => p === '/api/brain/recall-turns').length;
+  await chat.webContents.executeJavaScript('window.veilDesktop.focusView("brain-recall", "fixture")');
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#brain-recall-view").hidden && !!document.querySelector("#brain-recall-view .index-item[aria-current=true]")'), 'Electron target did not open selected recall');
+  assert.equal(requests.filter(p => p === '/api/brain/recall-turns').length - beforeRecall, 1);
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=workspace-events]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#workspace-events-view")?.hidden && document.querySelector("#workspace-events-view")?.textContent.includes("周末书店散步")'), 'workspace-events linked memories missing');
   await chat.webContents.executeJavaScript('window.veilWorkspace.go("brain-cognition")');

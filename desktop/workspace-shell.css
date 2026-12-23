@@ -337,20 +337,22 @@ body:not(.detached-window) .topbar {
 .layer-item-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 /* Unified Vertical Timeline */
-.veil-timeline { list-style: none; margin: 0; padding: 4px 0 0 18px; border-left: 1.5px solid var(--veil-rule-strong); display: grid; gap: 10px; }
+.veil-timeline { list-style: none; margin: 0; padding: 4px 0 0 18px; border-left: 1px solid var(--veil-rule-strong); display: grid; gap: 2px; }
 .tl-item { position: relative; }
 .tl-dot {
-  position: absolute; left: -24px; top: 12px; width: 9px; height: 9px; border-radius: 50%;
+  position: absolute; left: -23px; top: 15px; width: 8px; height: 8px; border-radius: 50%;
   background: var(--veil-accent); box-shadow: 0 0 0 3px var(--veil-canvas);
 }
 .tl-dot.gold { background: var(--gold); }
 .tl-dot.warn { background: var(--warn); }
 .tl-card {
-  width: 100%; text-align: left; border: 1px solid var(--veil-rule); border-radius: 12px;
-  background: var(--glass-card-strong); padding: 10px 13px; cursor: pointer;
+  width: 100%; text-align: left; cursor: pointer;
+  border: 0 !important; border-bottom: 1px solid var(--veil-rule) !important;
+  border-radius: 8px !important;
+  background: transparent !important; padding: 10px !important;
   color: var(--veil-ink); transition: border-color 150ms ease;
 }
-.tl-card:hover { border-color: var(--veil-accent); }
+.tl-card:hover { background: var(--surface-muted) !important; }
 .tl-title { font-weight: 600; font-size: 13px; }
 .tl-detail { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--veil-rule); font-size: 12.5px; color: var(--veil-soft); }
 
@@ -429,13 +431,11 @@ body:not(.detached-window) .topbar {
 .health-kv small { display: block; color: var(--veil-soft); font-size: 11px; }
 
 /* Workspace Modals (Avatar + Custom CSS) */
-.veil-modal-backdrop {
-  position: fixed; inset: 0; z-index: 90; background: rgba(0, 0, 0, 0.28);
-  backdrop-filter: blur(6px); display: grid; place-items: center; padding: 18px;
+.veil-modal-card::backdrop {
+  background: rgba(0, 0, 0, 0.28); backdrop-filter: blur(6px);
 }
-.veil-modal-backdrop[hidden] { display: none !important; }
 .veil-modal-card {
-  width: min(580px, 100%); max-height: 88vh; overflow: auto;
+  width: min(580px, calc(100% - 36px)); max-height: 88vh; overflow: auto;
   background: var(--veil-paper); color: var(--veil-ink);
   border: 1px solid var(--veil-rule-strong); border-radius: 20px;
   padding: 20px 22px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.22);
@@ -728,7 +728,7 @@ body:not(.detached-window) .topbar .top-actions {
 
 /* Wide Modal for On-Demand Health / Report / Activity Inspection */
 .veil-modal-card.wide {
-  width: min(860px, 94vw);
+  width: min(860px, 94vw); max-width: 94vw;
   max-height: 86vh;
 }
 
@@ -904,27 +904,6 @@ body:not(.detached-window) .page:not([data-page-view="chat"]):not([data-page-vie
   border-radius: 0 !important;
   background: transparent !important;
   padding: 11px 2px !important;
-}
-.veil-card .veil-timeline {
-  border-left: 1px solid var(--veil-rule-strong);
-  padding-left: 18px;
-  gap: 2px;
-}
-.veil-card .tl-dot {
-  left: -23px;
-  top: 15px;
-  width: 8px;
-  height: 8px;
-}
-.veil-card .tl-card {
-  border: 0 !important;
-  border-bottom: 1px solid var(--veil-rule) !important;
-  border-radius: 8px !important;
-  background: transparent !important;
-  padding: 10px 10px !important;
-}
-.veil-card .tl-card:hover {
-  background: var(--surface-muted) !important;
 }
 
 /* Warm Empty Mark & Status Dot (zero raw emojis) */

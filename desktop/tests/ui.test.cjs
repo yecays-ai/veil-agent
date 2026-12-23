@@ -179,7 +179,7 @@ test('windows app refresh preserves old state and discards a stale failure', asy
   assert.equal(nodes['windows-apps-error'], undefined);
 });
 
-test('voice receipt updates preserve transcript and pending/error media state', async () => {
+test('voice bubbles show only playback, transcript and pending/error media state', async () => {
   const vm = require('node:vm');
   const parts = {
     '.voice-clock': {textContent:'',dataset:{}},
@@ -192,18 +192,15 @@ test('voice receipt updates preserve transcript and pending/error media state', 
   const ctx = {characterName:()=> 'Peter', veilElement:(_tag,_class,text)=>({textContent:text,setAttribute(){}})};
   vm.runInNewContext(await read('chat-voice.js'),ctx);
   ctx.updateVoiceMessage(wrap,{transcript:'we went to the bakery',transcription_pending:true});
-  ctx.updateVoiceMessage(wrap,{character_listen_count:1});
   assert.equal(parts['.voice-transcript'].textContent,'we went to the bakery');
   ctx.updateVoiceMessage(wrap,{transcription_pending:false});
-  assert.match(parts['.voice-status'].textContent,/Peter heard this/);
+  assert.equal(parts['.voice-status'].textContent,'');
   ctx.updateVoiceMessage(wrap,{transcription_error:'failed'});
-  ctx.updateVoiceMessage(wrap,{character_listen_count:2});
   assert.equal(parts['.voice-transcript'].textContent,'we went to the bakery');
   assert.match(parts['.voice-status'].textContent,/failed/);
-  assert.equal(wrap.voiceMedia.character_listen_count,2);
   ctx.updateVoiceMessage(wrap,{id:'media-1',transcript:'recovered',transcription_pending:false});
   assert.equal(parts['.voice-transcript'].textContent,'recovered');
-  assert.match(parts['.voice-status'].textContent,/Peter heard this 2 times/);
+  assert.equal(parts['.voice-status'].textContent,'');
 });
 
 test('a deleted voice has no retry, and manual transcription never resends canonical audio', async () => {

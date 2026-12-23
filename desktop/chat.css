@@ -38,9 +38,7 @@ details pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:130px;overflo
 .approval button.yes{background:var(--accent);color:#201a2b;border-color:var(--accent)}
 .approval.done button{display:none}
 .approval .status{font-size:11px;color:var(--muted);margin-top:5px}
-.composer{margin:0 auto;}
 #box{flex:1;min-width:0;resize:none;}
-#send{flex:none;}
 #send:disabled{opacity:.45}
 .image-preview{display:flex;align-items:center;gap:8px;margin:0 auto 7px;max-width:760px;color:var(--muted);font-size:11px}
 .image-preview[hidden]{display:none}
@@ -75,7 +73,6 @@ html.mobile .voice-actions button{min-height:44px}
 .lucide-icon{display:inline-block;flex:none;vertical-align:middle;stroke:currentColor;stroke-width:1.8}
 .top-actions button,#send{display:inline-flex;align-items:center;justify-content:center;gap:6px}
 .navigation .nav-item{display:inline-flex;align-items:center;justify-content:center;gap:6px}
-#voice-hold{padding-inline:9px}
 .chat-action-layer{position:fixed;inset:0;z-index:80;pointer-events:none}
 .chat-action-backdrop{position:absolute;inset:0;width:100%;height:100%;border:0;pointer-events:auto}
 .chat-action-backdrop{background:rgb(15 23 42 / 18%);backdrop-filter:blur(7px) saturate(92%);-webkit-backdrop-filter:blur(7px) saturate(92%)}
@@ -155,9 +152,8 @@ html.mobile .voice-actions button{min-height:44px}
 .selection-bar button.danger{color:var(--danger)}
 .chat-edit-dialog textarea{display:block;width:100%;min-height:110px;resize:vertical;box-sizing:border-box;margin:0 0 16px;padding:9px;border:1px solid var(--line);border-radius:9px;background:var(--panel-2);color:var(--text);font:13px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
 .msg.recalled{color:var(--muted);font-style:italic}
-.chat-confirm-layer{position:fixed;inset:0;z-index:90;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;padding:20px}
-.chat-confirm-backdrop{position:absolute;inset:0;width:100%;height:100%;border:0;background:#07070bcc;backdrop-filter:blur(3px)}
-.chat-confirm-dialog{position:relative;width:min(330px,100%);padding:19px;border:1px solid var(--line);border-radius:15px;background:var(--panel);color:var(--text);box-shadow:0 16px 48px #0008}
+.chat-confirm-dialog::backdrop{background:#07070bcc;backdrop-filter:blur(3px)}
+.chat-confirm-dialog{width:min(330px,calc(100% - 40px));padding:19px;border:1px solid var(--line);border-radius:15px;background:var(--panel);color:var(--text);box-shadow:0 16px 48px #0008}
 .chat-confirm-dialog h2{margin:0 0 8px;font-size:16px;font-weight:650}
 .chat-confirm-dialog p{margin:0 0 18px;color:var(--muted);font-size:12px;line-height:1.55}
 .chat-confirm-dialog>div{display:flex;justify-content:flex-end;gap:8px}
@@ -165,7 +161,7 @@ html.mobile .voice-actions button{min-height:44px}
 .chat-confirm-dialog button.danger{border-color:color-mix(in srgb,var(--danger) 45%,var(--line));background:color-mix(in srgb,var(--danger) 14%,var(--panel));color:var(--danger)}
 .chat-confirm-dialog button:hover{filter:brightness(1.08)}
 .chat-confirm-dialog .message-memory-content{max-height:min(55vh,420px);margin:0 0 16px;padding-right:3px}
-.chat-confirm-dialog.message-memory-dialog{width:min(430px,100%);max-height:80vh;display:flex;flex-direction:column;border-radius:20px;padding:20px}
+.chat-confirm-dialog.message-memory-dialog[open]{width:min(430px,calc(100% - 40px));max-height:80vh;display:flex;flex-direction:column;border-radius:20px;padding:20px}
 .chat-confirm-dialog .message-memory-content{display:flex;flex-direction:column;justify-content:flex-start;gap:10px;min-width:0;overflow-y:auto;overflow-x:hidden}
 .chat-quote-bar{max-width:760px;margin:0 auto 7px;display:flex;align-items:center;gap:8px}
 .chat-quote-preview{display:block;margin-bottom:6px;padding:6px 10px;border-left:3px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:0 6px 6px 0;background:color-mix(in srgb,currentColor 6%,transparent);font-size:.85em;line-height:1.4;overflow-wrap:anywhere;white-space:pre-wrap}
@@ -173,10 +169,6 @@ html.mobile .voice-actions button{min-height:44px}
 .chat-quote-bar .chat-quote-preview{flex:1;min-width:0;margin:0}
 .chat-quote-bar .chat-quote-preview span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chat-quote-bar button{border:0;border-radius:8px;background:transparent;font-size:20px;color:var(--muted)}
-.chat-input-shell{flex:1;min-width:0;position:relative;display:flex;align-items:flex-end}
-.chat-input-shell #box{width:100%;padding-right:42px}
-.chat-input-shell #voice-hold{position:absolute;right:3px;bottom:3px;width:34px;height:34px;display:grid;place-items:center;border:0;border-radius:9px;background:transparent;color:var(--muted);padding:0}
-.chat-input-shell #voice-hold:hover{background:var(--panel);color:var(--text)}
 #composer.recording :is(#box,#voice-hold,#composer-more,#request-reply){display:none}
 .voice-record-status:not([hidden]){display:flex;align-items:center;gap:8px;width:100%;min-height:44px;padding:0 12px 0 0;color:var(--text);font-size:14px;white-space:nowrap}
 #voice-record-cancel{min-width:48px;min-height:44px;padding:0 8px;border:0;border-radius:22px;background:none;color:var(--danger)}
@@ -214,9 +206,6 @@ body:not([data-current-page="chat"]) #composer-footer{display:none}
 footer{flex:none;background:rgb(var(--surface-rgb)/var(--window-alpha));border-top:1px solid var(--line);padding:8px 10px 10px}.composer{max-width:820px;display:flex;align-items:flex-end;gap:7px}
 #voice-hold[data-recording="true"]{background:var(--warn);border-color:var(--accent);color:var(--accent)}
 #voice-hold{white-space:nowrap;touch-action:none;user-select:none}
-#box{min-height:40px;max-height:120px;border:1px solid var(--line);border-radius:11px;padding:9px 11px;background:rgb(var(--surface-2-rgb)/var(--window-alpha));color:var(--text);font:13px/1.4 "Segoe UI","Microsoft YaHei",sans-serif;outline:none}
-#box:focus{border-color:var(--accent)}
-#send{width:40px;height:40px;border:0;border-radius:11px;background:var(--accent);color:#201a2b;font-size:19px;font-weight:700}
 #toasts{top:108px;left:50%;transform:translateX(-50%);display:grid;gap:5px;width:max-content;max-width:calc(100% - 26px);pointer-events:none}
 .toast{padding:7px 11px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--text);font-size:12px;text-align:center;box-shadow:0 4px 18px #0003;backdrop-filter:blur(14px)}
 #activity-view,#context-view,#memory-view,#more-view{padding:17px;display:flex;flex-direction:column;gap:12px;background:rgb(var(--surface-2-rgb)/var(--window-alpha))}
@@ -418,8 +407,6 @@ body{isolation:isolate}
 .model-fetch-item[aria-selected="true"]{background:var(--accent)!important;color:#fff!important;border-color:transparent!important}
 @media(max-width:640px){.header-model>span{display:none}.header-model select{max-width:104px}.header-status{gap:8px}}
 
-#request-reply{flex:none;width:40px;height:40px;display:grid;place-items:center;border:1px solid var(--line);border-radius:11px;background:var(--panel-2);color:var(--accent);padding:0}
-#request-reply:hover{background:var(--panel)}
 #request-reply:disabled{opacity:.45}
 #mcp-view{padding:17px;display:flex;flex-direction:column;gap:12px;background:rgb(var(--surface-2-rgb)/var(--view-alpha,var(--window-alpha)))}
 #mcp-view[hidden]{display:none}
