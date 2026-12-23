@@ -209,6 +209,7 @@ def tool_schemas(chat, inventory=False, full=False):
     from veil.autonomy.thoughts import THOUGHT_TOOL
     from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
     from veil.life.life_records import LIFE_TOOL
+    from veil.life.wallet import WALLET_TOOL
     from veil.tools.tool_access import LOCAL_TOOL_POLICIES, permitted_tools
 
     configurable, tcfg = inventory or full, chat.cfg.tools or {}
@@ -243,6 +244,7 @@ def tool_schemas(chat, inventory=False, full=False):
         *([THOUGHT_TOOL] if has_any else []),
         *([{'type': 'function', 'function': {'name': LIFE_TOOL.name, 'description': LIFE_TOOL.description, 'parameters': LIFE_TOOL.inputSchema}}]
           if chat.cfg.id == 'peter' and chat.task_tools_enabled and tools_on else []),
+        *([WALLET_TOOL] if chat.task_tools_enabled and tools_on else []),
         *connection_schemas(chat, configurable and host_on),
         *([{'type': 'function', 'function': dict(SUBAGENT_TOOL['function'])}]
           if (chat.tool_mode and not chat.turn.autonomy and not is_glance
@@ -268,7 +270,7 @@ def tool_schemas(chat, inventory=False, full=False):
     reserved = LOCAL_TOOL_POLICIES.keys() | {
         'send_message', 'recall_message', 'message_interact', 'card_action', 'stay_silent', 'reply_later', 'screen_pop',
         'capability_history', 'autonomy_history', 'search_chat_history', 'profile_manifest', 'profile_edit', 'ongoing_update',
-        'thought', 'life_record', 'long_task_status', 'long_task_update', 'set_next_wake', 'set_wake_rhythm',
+        'thought', 'life_record', 'wallet', 'long_task_status', 'long_task_update', 'set_next_wake', 'set_wake_rhythm',
         'request_approval', 'expand_capability', 'stickers', 'mcp_status', 'mcp_local', 'model_routing', 'subagent', 'experience_reflect', 'generate_image',
     }
     schemas, active_aliases = alias_tool_schemas(schemas, chat.tool_aliases, reserved)

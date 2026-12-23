@@ -273,6 +273,9 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
         return (*query_chat_history(chat, jargs(), wrap_untrusted_tool_data, tool_call_id=tool_call_id), name)
     if chat.profile and name in ('profile_manifest', 'profile_edit', 'ongoing_update'):
         return execute_profile_tool(chat, call, autonomy=autonomy, request_id=request_id, tool_call_id=tool_call_id)
+    if name == 'wallet':
+        from veil.life.wallet import invoke
+        return invoke(chat, jargs(), f'{request_id}:{tool_call_id}' if request_id and tool_call_id else None)
     simple = {
         'reply_later': lambda: chat_cadence.reply_later(chat, call.function.arguments),
         'stay_silent': lambda: chat_cadence.stay_silent(chat),

@@ -240,7 +240,7 @@
       <aside class="life-nav surface">
         <div class="life-filter" role="group" aria-label="只看谁写的"><button data-life-owner="all" aria-pressed="true" title="两个人写的都显示">全部</button><button data-life-owner="character" aria-pressed="false" title="只看 角色 写的" data-identity-title="只看 {character_name} 写的"><span data-identity-text="{character_name}">角色</span></button><button data-life-owner="user" aria-pressed="false" title="只看你写的"><span data-identity-text="{user_name}">用户</span></button>
     </div>
-        <div class="life-section" role="group" aria-label="记录视图"><button data-life-kind="all" class="active">总览</button><button data-life-kind="event">日程</button><button data-life-kind="note">待办</button><button data-life-kind="sticky">便签</button><button data-life-kind="plan">计划</button><button data-life-kind="completed">已完成</button>
+        <div class="life-section" role="group" aria-label="记录视图"><button data-life-kind="all" class="active">总览</button><button data-life-kind="event">日程</button><button data-life-kind="note">待办</button><button data-life-kind="sticky">便签</button><button data-life-kind="plan">计划</button><button data-life-kind="completed">已完成</button><button data-life-kind="wallet">钱包</button>
     </div>
         <label class="life-date" hidden>查看日期<input id="life-day" type="date"></label>
       </aside>
@@ -248,6 +248,31 @@
         <header class="life-header"><div><h2 id="life-heading">生活记录</h2><p>日历、待办和给彼此的便签</p></div><button class="life-add" id="life-new">新建记录</button></header>
         <div class="life-toolbar"><span id="life-count">读取记录中…</span>
     </div>
+        <section id="wallet-panel" class="wallet-panel" hidden>
+          <div class="wallet-pocket">
+            <div class="wallet-heading">
+              <h2 id="wallet-title" data-identity-text="{character_name} 的小钱包">角色的小钱包</h2>
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><ellipse cx="12" cy="14" rx="3.5" ry="5"/><circle cx="12" cy="7" r="2.5"/><path d="M9 9 5 5 2 6M8 12 4 9 1 11M8 15 4 16 2 20M9 18 6 21M15 9 19 5 22 6M16 12 20 9 23 11M16 15 20 16 22 20M15 18 18 21"/></svg>
+            </div>
+            <p class="wallet-label">口袋里的零花钱</p><strong id="wallet-pocket">—</strong>
+            <div class="wallet-actions"><button type="button" data-wallet-action="reward">＋ 奖励</button><button type="button" data-wallet-action="fine">− 罚款</button></div>
+            <small>虚拟金额，不关联真实支付</small>
+          </div>
+          <div class="wallet-savings">
+            <div class="wallet-heading"><h3><span data-lucide="heart" data-size="16"></span> 储蓄罐</h3><strong id="wallet-savings">—</strong></div>
+            <div id="wallet-goal" hidden><p id="wallet-goal-label"></p><progress id="wallet-goal-progress" max="1" value="0"></progress></div>
+            <div class="wallet-savings-actions"><button type="button" data-wallet-action="save">存一点</button><button type="button" data-wallet-action="withdraw">取一点</button><button type="button" data-wallet-action="goal">设置目标</button></div>
+            <p id="wallet-iou" class="muted" hidden></p>
+          </div>
+          <form id="wallet-form" hidden>
+            <div class="wallet-heading"><h3 id="wallet-action-title"></h3><button type="button" id="wallet-cancel" aria-label="取消">取消</button></div>
+            <label for="wallet-amount">金额（元）</label>
+            <div class="wallet-amount-row"><input id="wallet-amount" type="number" min="0.01" step="0.01" required inputmode="decimal" placeholder="0.00"><button type="button" data-wallet-amount="1">¥1</button><button type="button" data-wallet-amount="2">¥2</button><button type="button" data-wallet-amount="3">¥3</button></div>
+            <input id="wallet-reason" aria-label="原因或目标名称" required maxlength="240" placeholder="留下一句话">
+            <button class="wallet-confirm" type="submit">记一笔</button>
+          </form>
+          <div class="wallet-receipt"><h3>零花钱小票</h3><div id="wallet-history" aria-live="polite"></div></div>
+        </section>
         <div id="life-records" class="life-records">
     </div>
       </section>
@@ -501,6 +526,7 @@
   <script src="chat-archive.js"></script>
   <script src="chat-tool-activity.js"></script>
   <script src="emoji-data.js"></script>
+  <script src="chat-wallet.js"></script>
   <script src="chat-life.js"></script>
   <script src="chat-composer.js"></script>
   <script src="chat.js"></script>

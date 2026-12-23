@@ -94,11 +94,15 @@ def read_interactions(chat, records=None):
 def _append_event(chat, payload, *, offer_reply=False):
     event = {**payload, 'at': payload.get('at') or now()}
     chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
-    if event.get('actor') == 'user' and callable(cb := getattr(chat, 'interaction_updated', None)):
+    publish_event(chat, event, offer_reply=offer_reply)
+    return event
+
+
+def publish_event(chat, event, *, offer_reply=False):
+    if (event.get('actor') == 'user' or event.get('kind') == 'wallet') and callable(cb := getattr(chat, 'interaction_updated', None)):
         row = _find_chat_row(chat, event['message_id']) if event.get('message_id') else None
         if item := interaction_activity(chat, event, row):
             cb({'kind': 'user_activity', **item, 'offer_reply': offer_reply, 'emoji': event.get('emoji')})
-    return event
 
 
 def _in_cooldown(chat, kind, actor, seconds):
@@ -191,7 +195,13 @@ def project_open_state(chat, history, events, *, include_read_receipts=False, re
 def interaction_activity(chat, event, row=None, *, include_partial=False):
     kind = event['kind']
     character = event.get('actor') == 'character'
-    if kind in ('voice_listened', 'voice_played', 'voice_replayed', 'voice_transcript', 'voice_transcript_read'):
+    if kind == 'wallet':
+        actor = chat.cfg.name if character else user_name(chat.cfg)
+        action = {'reward': '奖励', 'fine': '罚款', 'save': '存入储蓄罐', 'withdraw': '取出储蓄',
+                  'goal': '设置储蓄目标', 'gift': '赠送', 'owe': '记下欠款', 'owed': '记下应收'}.get(event['action'])
+        cents = event['amount_cents']
+        text = f"{actor} {action} ¥{cents // 100}.{cents % 100:02d}（虚拟钱包）：{event['reason']}"
+    elif kind in ('voice_listened', 'voice_played', 'voice_replayed', 'voice_transcript', 'voice_transcript_read'):
         actor = '{character_name}' if character else '{user_name}'
         owner = ' {user_name} 的' if character else ' {character_name} 的' if row and row.get('role') == 'assistant' else '自己的' if row else '一条'
         transcript = kind in ('voice_transcript', 'voice_transcript_read')
@@ -239,7 +249,7 @@ def recent_interaction_activity(chat, *, after='', exclude=None, include_partial
                 if not emoji or rx.get(mid) == emoji:
                     continue
                 rx[mid] = emoji
-            elif not (kind in ('favorite', 'voice_listened', 'voice_replayed', 'voice_transcript_read') or (kind == 'chat_review' and ev.get('announce'))):
+            elif not (kind in ('favorite', 'voice_listened', 'voice_replayed', 'voice_transcript_read', 'wallet') or (kind == 'chat_review' and ev.get('announce'))):
                 continue
         elif actor != 'user' or (kind == 'react' and (mid, ev['at'], emoji) == exclude):
             continue
@@ -253,9 +263,9 @@ def recent_interaction_activity(chat, *, after='', exclude=None, include_partial
                                                                         include_partial=include_partial and e.get('message_id') not in done))]
 
 
-def private_interaction_notices(chat, *, after='', exclude=None, chat_events=None):
+def private_interaction_notices(chat, *, after='', exclude=None, chat_events=None, interaction_events=None):
     buckets = OrderedDict()
-    for item in recent_interaction_activity(chat, after=after, exclude=exclude, include_partial=True, chat_events=chat_events):
+    for item in recent_interaction_activity(chat, after=after, exclude=exclude, include_partial=True, chat_events=chat_events, interaction_events=interaction_events):
         dt = _parse_iso(item['time'])
         key = dt.astimezone().strftime(f'%Y-%m-%d %H:{(dt.astimezone().minute // 10) * 10:02d}') if dt else ''
         buckets.setdefault(key, []).append(item)

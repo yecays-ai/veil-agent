@@ -243,9 +243,15 @@ class Chat:
             *self.user_notices.with_history(history, after=cutoff), *self.pending_approvals.timeline(cutoff),
             *visible_tool_timeline(self.store.read_incremental(f'{self.cfg.id}/tools.jsonl'), cutoff),
         ], key=lambda r: timeline_time(r.get('time')))
+        from veil.life.wallet import context_line
+        interaction_events = chat_interactions.read_interactions(self)
+        wallet_note = context_line(self, interaction_events)
         self.model_history_events = sorted([
             *(r for r in self.history_events if not r.get('notice_pending')),
-            *private_interaction_notices(self, after=cutoff, exclude=reaction_notice, chat_events=events),
+            *private_interaction_notices(self, after=cutoff, exclude=reaction_notice, chat_events=events,
+                                         interaction_events=interaction_events),
+            *([{'role': 'system', 'origin': 'private_interaction_notice', 'private_notice': True,
+                'time': now(), 'content': wallet_note}] if wallet_note else []),
         ], key=lambda r: timeline_time(r.get('time')))
         model_history = model_history_messages(
             self, self.model_history_events, identity_text('[{user_name} sent a photo]', self.cfg),

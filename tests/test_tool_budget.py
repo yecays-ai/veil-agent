@@ -18,7 +18,7 @@ from veil.core.veil_agent import Budget, Chat, Store, load_character
 PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'lab', 'self',
                 'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'other')
 # Modules whose tool definitions are plain values in the repository (MCP services define theirs at run time).
-SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents', 'veil.life.life_records',
+SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents', 'veil.life.life_records', 'veil.life.wallet',
                   'veil.tools.host_files', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
                   'veil.chat.chat_search', 'veil.chat.interactions', 'veil.integrations.mcp_services', 'veil.life.virtual_cards',
                   'veil.integrations.web_tools', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview', )
@@ -302,8 +302,10 @@ tool_groups = [{groups}]
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web']}))
         self.assertLessEqual(set(official), self.names())
         advanced = 'mcp__peter_chrome_bridge__browser_evaluate'
-        self.chat.mcp_services.schemas.return_value.append(schema(advanced))
-        self.chat.mcp_services.managed_provider.side_effect = lambda name: 'chrome_bridge' if name in [*official, advanced] else None
+        wait = 'mcp__peter_chrome_bridge__browser_wait_for'
+        self.chat.mcp_services.schemas.return_value.extend([schema(advanced), schema(wait)])
+        self.chat.mcp_services.managed_provider.side_effect = lambda name: 'chrome_bridge' if name in [*official, advanced, wait] else None
+        self.assertIn(wait, self.names())
         self.assertNotIn(advanced, self.names())
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web_advanced']}))
         self.assertIn(advanced, self.names())
