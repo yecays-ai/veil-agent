@@ -38,7 +38,7 @@ class BookkeepingTests(unittest.TestCase):
         tx['amount_cents'] = 300
         self.api('edit_transaction',tx)
         self.api('add_transaction',dict(tx,id='transfer',type='transfer'),status=400)
-        self.assertEqual({a['id']:a['balance_cents'] for a in self.api()['accounts']}, {'cash':700,'bank':1000})
+        self.assertEqual({a['id']:a['balance_cents'] for a in self.api()['accounts']}, {'alipay':0,'cash':700,'bank':1000})
         self.api('save_account',dict(id='cash',name='Cash',kind='cash',balance_cents=800))
         result = self.api('save_prefs',dict(walletPrefs={'lan':{'monthlyBudget_cents':1234}}))
         self.assertEqual(result['prefs']['walletPrefs']['lan']['monthlyBudget_cents'],1234)
@@ -59,6 +59,7 @@ class BookkeepingTests(unittest.TestCase):
     def test_chat_transfer_projects_each_direction_once(self):
         from veil.life.wallet import settle_transfer, update
         chat = self.fixture.hub.chat
+        self.api('save_account',dict(id='alipay',name='支付宝',kind='alipay',balance_cents=1000))
         card = {'recipient':'character','amount':'1.00','note':'Test allowance'}
         settle_transfer(chat,card,'declined','decline')
         settle_transfer(chat,card,'accepted','receive')
@@ -67,7 +68,8 @@ class BookkeepingTests(unittest.TestCase):
         result = self.api()
         self.assertEqual(len(result['transactions']),1)
         row = result['transactions'][0]
-        self.assertEqual((row['memberId'],row['type'],row['amount_cents'],row['accountId']),('lan','expense',100,None))
+        self.assertEqual((row['memberId'],row['type'],row['amount_cents'],row['accountId']),('lan','expense',100,'alipay'))
+        self.assertEqual(result['accounts'][0]['balance_cents'],900)
         self.assertEqual(self.fixture.call('/api/wallet')[1]['pocket_cents'],300)
         self.api('delete_transaction',id=row['id'],status=400)
         returned = {'recipient':'user','amount':'0.40','note':'Returned allowance'}
@@ -79,6 +81,19 @@ class BookkeepingTests(unittest.TestCase):
         self.assertEqual({(r['memberId'],r['type'],r['amount_cents'],r['category']) for r in rows},
                          {('lan','expense',100,'allowance'),('lan','income',40,'allowance_return')})
         self.assertEqual(self.fixture.call('/api/wallet')[1]['pocket_cents'],260)
+        self.assertEqual(state['accounts'][0]['balance_cents'],940)
+        state=self.api('save_account',dict(id='alipay',name='支付宝',kind='alipay',balance_cents=800))
+        self.assertEqual((state['accounts'][0]['balance_cents'],state['accounts'][0]['opening_cents']),(800,860))
+        export={**state,'transactions':[t for t in state['transactions'] if not t.get('linkedReceiptId')]}
+        token=self.api('import_preview',export)['token']
+        self.assertEqual(self.api('import_commit',export,token=token),state)
+        self.api('delete_account',id='alipay',status=400)
+        fresh=SimpleNamespace(store=chat.store,cfg=SimpleNamespace(id='fresh'))
+        from veil.life.bookkeeping import execute
+        token=execute(fresh,{'action':'import_preview','data':export})['token']
+        imported=execute(fresh,{'action':'import_commit','data':export,'token':token})
+        self.assertEqual(imported['accounts'][0]['balance_cents'],800)
+        self.assertFalse(imported['transactions'])
         self.api('delete_category',id='allowance_return',status=400)
         code,_=self.fixture.call('/api/wallet',{'action':'reward','amount_cents':100,'id':'transfer-fake'})
         self.assertEqual(code,400)

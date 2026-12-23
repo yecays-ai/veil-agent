@@ -99,7 +99,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
           {(transaction.accountName || transaction.linkedReceiptId) && (
             <div className="flex items-center justify-between">
               <span className="text-[#968B81]">账户</span>
-              <span className="text-[#332B25]">{transaction.linkedReceiptId?"未指定实际账户":<select aria-label="支付账户（选填）" value={accountId} onChange={e=>setAccountId(e.target.value)} className="bg-transparent"><option value="">不指定</option>{accountId&&!accounts.some(a=>a.id===accountId)&&<option value={accountId}>{transaction.accountName}（已删除）</option>}{accounts.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select>}</span>
+              <span className="text-[#332B25]">{transaction.linkedReceiptId?transaction.accountName:<select aria-label="支付账户（选填）" value={accountId} onChange={e=>setAccountId(e.target.value)} className="bg-transparent"><option value="">不指定</option>{accountId&&!accounts.some(a=>a.id===accountId)&&<option value={accountId}>{transaction.accountName}（已删除）</option>}{accounts.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select>}</span>
             </div>
           )}
 
@@ -118,7 +118,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
           </div>
         </div>
 
-        {transaction.linkedReceiptId?<div className="mt-4 text-sm"><p className="mb-3 text-[#968B81]">该笔已领取转账来自 Peter 钱包。计入你的{isIncome?'收入':'支出'}，未指定实际账户。</p><button className="w-full rounded-[14px] p-3 bg-[#3A312B] text-white" onClick={onOpenWallet}>前往 Peter 钱包修改小票</button></div>:<div className="flex gap-2 mt-4"><button type="button" className="flex-1 p-3 rounded-[14px] bg-[#FAEEEE] text-[#C8645E]" onClick={()=>{if(confirm('删除此账单？'))onDelete(transaction.id)}}>删除</button><button type="button" className="flex-1 p-3 rounded-[14px] bg-[#3A312B] text-white" disabled={!Number.isFinite(Number(amount))||Number(amount)<=0||!title.trim()} onClick={()=>onSave({...transaction,amount:Number(amount),title:title.trim(),note,accountId:accountId||undefined,accountName:accounts.find(a=>a.id===accountId)?.name||(accountId===transaction.accountId?transaction.accountName:undefined)})}>保存</button></div>}
+        {transaction.linkedReceiptId?<div className="mt-4 text-sm"><p className="mb-3 text-[#968B81]">该笔已领取转账来自 Peter 钱包。计入你的{isIncome?'收入':'支出'}，支付宝账面余额同步{isIncome?'增加':'减少'}。</p><button className="w-full rounded-[14px] p-3 bg-[#3A312B] text-white" onClick={onOpenWallet}>前往 Peter 钱包修改小票</button></div>:<div className="flex gap-2 mt-4"><button type="button" className="flex-1 p-3 rounded-[14px] bg-[#FAEEEE] text-[#C8645E]" onClick={()=>{if(confirm('删除此账单？'))onDelete(transaction.id)}}>删除</button><button type="button" className="flex-1 p-3 rounded-[14px] bg-[#3A312B] text-white" disabled={!Number.isFinite(Number(amount))||Number(amount)<=0||!title.trim()} onClick={()=>onSave({...transaction,amount:Number(amount),title:title.trim(),note,accountId:accountId||undefined,accountName:accounts.find(a=>a.id===accountId)?.name||(accountId===transaction.accountId?transaction.accountName:undefined)})}>保存</button></div>}
         <button
           type="button"
           onClick={onClose}

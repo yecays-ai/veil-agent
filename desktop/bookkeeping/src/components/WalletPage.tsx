@@ -437,11 +437,11 @@ export const WalletPage: React.FC<WalletPageProps> = ({
             </div>
             <div className="space-y-2.5">
               <input aria-label="账户名称" required maxLength={24} value={editingAccount.name} onChange={e=>setEditingAccount({...editingAccount,name:e.target.value})} placeholder="账户名称（如：信用卡、外币卡）" className="w-full h-11 rounded-[14px] bg-[#FAF6F0] border border-[#EAE0D2] px-3.5 text-[13px]"/>
-              <select aria-label="账户类型" value={editingAccount.kind} onChange={e=>setEditingAccount({...editingAccount,kind:e.target.value as RealAccount['kind']})} className="w-full h-11 rounded-[14px] bg-[#FAF6F0] border border-[#EAE0D2] px-3.5 text-[13px]"><option value="bank">银行卡</option><option value="wechat">微信</option><option value="alipay">支付宝</option><option value="cash">现金</option></select>
+              <select aria-label="账户类型" disabled={editingAccount.id==='alipay'} value={editingAccount.kind} onChange={e=>setEditingAccount({...editingAccount,kind:e.target.value as RealAccount['kind']})} className="w-full h-11 rounded-[14px] bg-[#FAF6F0] border border-[#EAE0D2] px-3.5 text-[13px]"><option value="bank">银行卡</option><option value="wechat">微信</option><option value="alipay">支付宝</option><option value="cash">现金</option></select>
               <div className="rounded-[14px] bg-[#FAF6F0] border border-[#EAE0D2] px-3.5 h-11 flex items-center gap-1.5"><span className="text-[14px] text-[#8C8279]">余额 ¥</span><input aria-label="余额" type="number" step=".01" placeholder="0.00" value={accountBalanceText} onChange={e=>setAccountBalanceText(e.target.value)} className="flex-1 bg-transparent font-serif-num text-[16px]"/></div>
             </div>
             <button disabled={saving||!editingAccount.name.trim()} type="submit" className="mt-4 w-full h-11 rounded-[14px] bg-[#3A312B] text-[#FFFDF9] text-[13.5px] font-medium">{isNew?'添加账户':'保存余额'}</button>
-            {!isNew&&<button disabled={saving} type="button" className="w-full text-[#C8645E] text-sm py-2" onClick={async()=>{if(confirm('删除此账户？')&&await onDeleteAccount(editingAccount.id))setEditingAccount(null)}}>删除账户</button>}
+            {!isNew&&editingAccount.id!=='alipay'&&<button disabled={saving} type="button" className="w-full text-[#C8645E] text-sm py-2" onClick={async()=>{if(confirm('删除此账户？')&&await onDeleteAccount(editingAccount.id))setEditingAccount(null)}}>删除账户</button>}
           </form>
         </BottomSheet>
       )}

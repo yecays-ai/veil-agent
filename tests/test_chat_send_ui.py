@@ -74,7 +74,7 @@ class ChatSendUITests(unittest.TestCase):
             fr.get_by_placeholder('0.00',exact=True).fill('100.50')
             fr.get_by_role('button',name='添加账户').click()
             expect(fr.get_by_text('Test cash',exact=True)).to_be_visible()
-            account=request('/api/bookkeeping')['data']['accounts'][0]
+            account=next(a for a in request('/api/bookkeeping')['data']['accounts'] if a['name']=='Test cash')
             fr.get_by_role('button',name='记一笔').click()
             fr.get_by_placeholder('写一句备注或名称...').fill('Lunch fixture')
             fr.get_by_label('支付账户（选填，联动余额）').select_option(account['id'])
@@ -107,6 +107,7 @@ class ChatSendUITests(unittest.TestCase):
                             'fixture-transfer','receive')
             self.assertEqual(request('/api/wallet')['data']['pocket_cents'],201)
             self.assertEqual(account_balance(),10050)
+            self.assertEqual(next(a['balance_cents'] for a in request('/api/bookkeeping')['data']['accounts'] if a['id']=='alipay'),-100)
             rows=request('/api/bookkeeping')['data']['transactions']
             self.assertEqual([(t['memberId'],t['amount_cents'],t['linkedReceiptId']) for t in rows],
                              [('lan',100,'transfer-fixture-transfer')])
@@ -127,6 +128,7 @@ class ChatSendUITests(unittest.TestCase):
             fr.get_by_role('button',name='流水',exact=True).click()
             fr.get_by_text('Transfer fixture',exact=True).click()
             expect(fr.get_by_text('前往 Peter 钱包修改小票',exact=True)).to_be_visible()
+            expect(fr.get_by_role('dialog',name='账单详情').get_by_text('支付宝',exact=True)).to_be_visible()
             expect(fr.get_by_role('button',name='删除',exact=True)).to_have_count(0)
             browser.close()
 
