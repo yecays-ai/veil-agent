@@ -47,6 +47,7 @@ RENDER = r"""
 $b = [Drawing.Bitmap]::new($w, $h)
 $b.SetResolution(203, 203)
 $g = [Drawing.Graphics]::FromImage($b)
+$fontPt = $x.font_pt
 $g.PageUnit = [Drawing.GraphicsUnit]::Pixel
 $g.Clear([Drawing.Color]::White)
 $m = $x.margin_mm * 203 / 25.4
@@ -72,19 +73,26 @@ if ($x.picture) {
     $dest = [Drawing.Rectangle]::new([int]($l + ($span - $width)/2), [int]$t, [int]$width, [int]$height)
     $g.DrawImage($img, $dest, [single]0, [single]0, [single]$img.Width, [single]$img.Height, [Drawing.GraphicsUnit]::Pixel, $attrs)
 } else {
-    $font = [Drawing.Font]::new('Microsoft YaHei', [single]$x.font_pt)
     $g.TextRenderingHint = [Drawing.Text.TextRenderingHint]::SingleBitPerPixelGridFit
     $fmt = [Drawing.StringFormat]::new()
     $box = [Drawing.SizeF]::new([single]$span, [single]$room)
     [int]$fitted = 0; [int]$lines = 0
-    $null = $g.MeasureString($x.text, $font, $box, $fmt, [ref]$fitted, [ref]$lines)
+    $minFont = if ($fontPt) { $fontPt } else { 8 }
+    if (!$fontPt) { $fontPt = 12 }
+    while ($true) {
+        $font = [Drawing.Font]::new('Microsoft YaHei', [single]$fontPt)
+        $null = $g.MeasureString($x.text, $font, $box, $fmt, [ref]$fitted, [ref]$lines)
+        if ($fitted -ge $x.text.Length -or $fontPt -le $minFont) { break }
+        $font.Dispose()
+        $fontPt--
+    }
     if ($fitted -lt $x.text.Length) { throw 'Text does not fit; reduce font size or shorten it' }
     $g.DrawString($x.text, $font, [Drawing.Brushes]::Black,
         [Drawing.RectangleF]::new([single]$l, [single]$t, [single]$span, [single]$room), $fmt)
 }
 $mem = [IO.MemoryStream]::new()
 $b.Save($mem, [Drawing.Imaging.ImageFormat]::Png)
-@{spec=$spec; width_mm=[Math]::Round($s.PaperSize.Width*0.254,1);
+@{spec=$spec; font_pt=$fontPt; width_mm=[Math]::Round($s.PaperSize.Width*0.254,1);
   height_mm=[Math]::Round($s.PaperSize.Height*0.254,1);
   png=[Convert]::ToBase64String($mem.ToArray())} | ConvertTo-Json -Compress
 """
@@ -154,10 +162,14 @@ def _write_original(root, proof, png, text):
         raise
 
 
-def _preview(*, text="", picture="", margin_mm, font_pt=12, width_mm=0):
-    if not 1 <= margin_mm <= 12 or not 8 <= font_pt <= 32 or not 0 <= width_mm <= 120:
-        raise ValueError("Use margin 1–12 mm, font 8–32 pt, and image width 0 (fit) or up to 120 mm.")
-    result = json.loads(_powershell(RENDER, dict(text=text, picture=picture, margin_mm=margin_mm, font_pt=font_pt, width_mm=width_mm)))
+def _preview(*, text="", picture="", margin_mm, font_pt=0, width_mm=0):
+    if not 1 <= margin_mm <= 12 or (font_pt != 0 and not 8 <= font_pt <= 32) or not 0 <= width_mm <= 120:
+        raise ValueError("Use margin 1–12 mm, font 0 (fit) or 8–32 pt, and image width 0 (fit) or up to 120 mm.")
+    try:
+        result = json.loads(_powershell(RENDER, dict(text=text, picture=picture, margin_mm=margin_mm, font_pt=font_pt, width_mm=width_mm)))
+    except subprocess.TimeoutExpired as error:
+        raise ValueError("Printer preview timed out") from error
+    fitted = f" Preview uses {result['font_pt']} pt to fit." if text and not font_pt and result.get("font_pt", 12) < 12 else ""
     proof = uuid4().hex
     with lock:
         if len(pending) == 4:
@@ -165,14 +177,14 @@ def _preview(*, text="", picture="", margin_mm, font_pt=12, width_mm=0):
         pending[proof] = (result, text)
     return [
         "Private proof " + proof + " · " + str(result["width_mm"]) + " × " + str(result["height_mm"]) +
-        " mm. Nothing was printed. Submit this proof ID to print exactly this layout.",
+        " mm. Nothing was printed." + fitted + " Submit this proof ID to print exactly this layout.",
         ImageContent(type="image", data=result["png"], mimeType="image/png"),
     ]
 
 
 @server.tool(annotations=READ, structured_output=False)
-def preview_note(text: str, font_pt: int = 12, margin_mm: int = 3) -> list:
-    """Privately render a note. Tune font size and margin, then use submit_print."""
+def preview_note(text: str, font_pt: int = 0, margin_mm: int = 3) -> list:
+    """Privately render a note. Font 0 auto-fits at 8–12 pt. Then use submit_print."""
     if not text.strip() or len(text) > 600 or any(ord(c) < 32 and c not in "\r\n\t" for c in text):
         raise ValueError("Use 1–600 characters of plain text.")
     return _preview(text=text, margin_mm=margin_mm, font_pt=font_pt)

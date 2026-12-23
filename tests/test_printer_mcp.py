@@ -46,19 +46,20 @@ class PrinterMcpTests(unittest.TestCase):
         text = "纸条 '; Start-Process calc; # $(Get-Process)"
         png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==')
         rendered = {'png': base64.b64encode(png).decode('ascii'), 'spec': 'fixture|203',
-                    'width_mm': 58, 'height_mm': 80}
+                    'width_mm': 58, 'height_mm': 80, 'font_pt': 10}
         replies = [SimpleNamespace(returncode=0, stdout=json.dumps(rendered).encode(), stderr=b''),
                    SimpleNamespace(returncode=0, stdout=b'', stderr=b'')]
         with TemporaryDirectory() as folder, patch('sys.argv', ['printer', folder]), \
                 patch('subprocess.run', side_effect=replies) as execute:
-            self.printer['preview_note'](text)
+            preview = self.printer['preview_note'](text)
+            self.assertIn('10 pt to fit', preview[0])
             proof = next(iter(self.printer['pending']))
             result = self.printer['submit_print'](proof)
             self.assertIn(proof, result)
             self.assertEqual((Path(folder) / (proof + '.txt')).read_text(encoding='utf-8'), text)
             self.assertEqual((Path(folder) / (proof + '.png')).read_bytes(), png)
             self.assertEqual(json.loads(execute.call_args_list[0].kwargs['input']),
-                             {'text': text, 'picture': '', 'margin_mm': 3, 'font_pt': 12, 'width_mm': 0})
+                             {'text': text, 'picture': '', 'margin_mm': 3, 'font_pt': 0, 'width_mm': 0})
             self.assertEqual(json.loads(execute.call_args_list[1].kwargs['input']),
                              {'picture': rendered['png'], 'spec': rendered['spec']})
             with self.assertRaisesRegex(ValueError, 'already submitted'):

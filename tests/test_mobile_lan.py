@@ -1,11 +1,12 @@
 import json
+import os
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from veil.server.mobile_gateway import create_server
@@ -422,3 +423,66 @@ class MobileLanTest(TestCase):
             self.assertEqual(status, 200)
             self.assertIn('sandbox allow-scripts', headers['Content-Security-Policy'])
             self.assertEqual(body, b'<p>Example attachment</p>')
+
+
+    @skipUnless(os.environ.get('VEIL_REQUIRE_CHAT_UI') == '1', 'requires a local browser')
+    def test_sticker_panel_replaces_measured_keyboard_without_moving_composer(self):
+        import test_web as web
+        from playwright.sync_api import expect, sync_playwright
+
+        fixture = web.WebTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        (fixture.store.root / 'web_service.json').write_text(json.dumps({
+            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token,
+        }), encoding='utf-8')
+
+        def scenario(_):
+            self.assertTrue(fixture.wait(lambda: fixture.call('/api/events')[1].get('ready')))
+            phone = create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, KEY, 'test')
+            with serve(phone) as port, sync_playwright() as pw:
+                browser = pw.chromium.launch()
+                for width, height, keyboard in ((390, 844, 310), (430, 932, 350)):
+                    page = browser.new_page(viewport={'width': width, 'height': height}, has_touch=True, is_mobile=True)
+                    page.add_init_script("""let fakeHeight=innerHeight;
+                        Object.defineProperty(visualViewport,'height',{get:()=>fakeHeight});
+                        window.testKeyboardHeight=h=>{fakeHeight=h;visualViewport.dispatchEvent(new Event('resize'))}""")
+                    page.route('**/api/stickers', lambda route: route.fulfill(json={'packs': [{
+                        'id': 'pack', 'name': 'test', 'stickers': [
+                            {'id': str(i), 'name': 'tile'+str(i), 'file': str(i)+'.png'} for i in range(42)
+                        ],
+                    }]}))
+                    page.goto(f'http://127.0.0.1:{port}/mobile/?t={KEY}')
+                    page.locator('#phone-tabs [data-page="chat"]').click()
+                    box, panel = page.locator('#box'), page.locator('#sticker-panel')
+                    page.locator('#composer-more').click()
+                    page.locator('#sticker-button').click()
+                    expect(panel).to_be_visible()
+                    self.assertAlmostEqual(panel.bounding_box()['height'], min(height*.36, 300)-4, delta=1)
+                    page.locator('#log').click(position={'x': 4, 'y': 4})
+                    expect(panel).to_be_hidden()
+                    box.click()
+                    page.evaluate('height=>testKeyboardHeight(height)', height-keyboard)
+                    expect(page.locator('html.phone-keyboard-open')).to_have_count(1)
+                    before = box.bounding_box()['y']
+                    page.locator('#composer-more').click()
+                    page.locator('#sticker-button').click()
+                    page.evaluate('height=>testKeyboardHeight(height)', height)
+                    expect(page.locator('.sticker-cell')).to_have_count(42)
+                    expect(page.locator('#phone-tabs')).to_be_hidden()
+                    expect(page.locator('html.phone-keyboard-open')).to_have_count(0)
+                    self.assertAlmostEqual(box.bounding_box()['y'], before, delta=2)
+                    self.assertAlmostEqual(panel.bounding_box()['height'], keyboard-4, delta=1)
+                    self.assertTrue(panel.evaluate('el=>el.scrollHeight>el.clientHeight'))
+                    panel.evaluate('el=>el.scrollTop=el.scrollHeight')
+                    self.assertGreater(panel.evaluate('el=>el.scrollTop'), 0)
+                    page.locator('.sticker-cell').last.click()
+                    page.locator('.sticker-cell').nth(40).click()
+                    expect(panel).to_be_visible()
+                    page.locator('#log').click(position={'x': 4, 'y': 4})
+                    expect(panel).to_be_hidden()
+                    expect(page.locator('#phone-tabs')).to_be_visible()
+                    page.close()
+                browser.close()
+
+        fixture.run_loop(scenario)

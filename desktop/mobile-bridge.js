@@ -305,6 +305,7 @@ if (!window.veilDesktop) {
         if (Math.abs(window.innerWidth - layoutWidth) > 60) {
           layoutWidth = window.innerWidth;
           restingHeight = window.innerHeight;
+          root.style.removeProperty('--phone-keyboard-height');
         }
         restingHeight = Math.max(restingHeight, window.innerHeight);
         const focused = document.activeElement === draft;
@@ -316,6 +317,7 @@ if (!window.veilDesktop) {
         const followingBottom = log && log.clientHeight > 0 &&
           log.scrollHeight - log.scrollTop - log.clientHeight < 80;
         if (keyboard) {
+          root.style.setProperty('--phone-keyboard-height', Math.round(restingHeight - viewport.height) + 'px');
           root.style.setProperty('--phone-viewport-height', Math.round(viewport.height) + 'px');
           root.style.setProperty('--phone-viewport-top', Math.round(Math.max(0, viewport.offsetTop)) + 'px');
         } else {
