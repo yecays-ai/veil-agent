@@ -49,8 +49,6 @@ body.detached-window .composer,
 body:not(.detached-window) .navigation{border-right:1px solid var(--glass-line);border-top:0;border-bottom:0}
 body:not(.detached-window) .topbar{border-bottom:1px solid var(--glass-line)}
 
-/* 输入框本体也是浮层：里面再垫一层，让文字块和玻璃分开 */
-body:not(.detached-window) .composer #box{background:transparent}
 
 /* 气泡跟着背景走一点，但不做成玻璃：内容区要能读 */
 /* text sent with a sticker keeps a bubble, so it has to follow the same glass colour as other bubbles. */

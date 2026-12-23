@@ -930,37 +930,30 @@ const renderModels=window.createVeilModelSettings({$,api,add,syncVeilSelect,isSt
     };
   }
 
-  window.workspaceRequest=async function workspaceRequest(url,opt){
-    if(opt&&String(opt.method||'GET').toUpperCase()==='POST'){
-      let payload={};
-      if(typeof opt.body==='string'){try{payload=JSON.parse(opt.body)}catch{payload={}}}
-      else if(opt.body&&typeof opt.body==='object')payload=opt.body;
-      return api(url,payload,opt.timeoutMs||30000);
-    }
-    return api(url,undefined,opt?.timeoutMs||30000);
-  };
-
 })();
 
 function openWorkspaceModal(title, subtitle, build) {
-  const backdrop=$('veil-modal-backdrop');
-  const body=$('veil-modal-body');
-  const previous=document.activeElement;
+  const dialog=$('veil-modal-card'), body=$('veil-modal-body');
+  const content=veilElement('div','stack-sm');
   const close=()=>{
-    backdrop.hidden=true;
-    backdrop.onkeydown=null;
+    if(!content.isConnected)return;
+    dialog.close();
     body.replaceChildren();
-    previous?.focus();
   };
   $('veil-modal-title').textContent=title;
-  $('veil-modal-card').classList.toggle('wide',!!subtitle);
-  const content=veilElement('div','stack-sm');
+  dialog.classList.toggle('wide',!!subtitle);
   body.replaceChildren(content);
   if(subtitle)content.append(veilElement('small','muted',subtitle));
   $('veil-modal-close').onclick=close;
-  backdrop.onclick=e=>{if(e.target===backdrop)close()};
-  backdrop.onkeydown=e=>{if(e.key==='Escape')close()};
-  backdrop.hidden=false;
+  dialog.oncancel=event=>{event.preventDefault();close()};
+  let outsideDown=false;
+  dialog.onpointerdown=dialog.onclick=event=>{
+    const rect=dialog.getBoundingClientRect();
+    const outside=event.target===dialog&&(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom);
+    if(event.type==='pointerdown')outsideDown=outside;
+    else if(outsideDown&&outside)close();
+  };
+  if(!dialog.open)dialog.showModal();
   $('veil-modal-close').focus();
   build(content,close);
   return close;

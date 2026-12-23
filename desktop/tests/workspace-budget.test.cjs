@@ -24,18 +24,18 @@ class Element {
   addEventListener(name, fn) { this.listeners[name] = fn; }
 }
 
-function setup(payload) {
+function setup(payload, read = () => ({ ok: true, data: payload })) {
   const document = { createElement: tag => new Element(tag), getElementById: () => null };
   const host = new Element('section');
   const requests = [];
   const bodies = [];
   const request = async (url, options) => {
     requests.push([url, options]);
-    if (options?.method === 'POST') {
-      bodies.push(JSON.parse(options.body));
-      return { ok: true, json: async () => ({ ok: true }) };
+    if (options) {
+      bodies.push(structuredClone(options));
+      return { ok: true, data: { ok: true } };
     }
-    return { ok: true, json: async () => payload };
+    return read();
   };
   const window = { veilSettingHelp: (label, ...lines) => {
     const details = new Element('details');
@@ -102,7 +102,7 @@ test('category and experience budgets save through existing endpoints', async ()
   assert.equal(inputs[0].value, '12');
   inputs.at(-1).value = '0.8';
   await forms[3].listeners.submit({ preventDefault() {} });
-  assert.deepEqual(view.requests.filter(([, options]) => options?.method === 'POST').map(([url]) => url),
+  assert.deepEqual(view.requests.filter(([, options]) => options).map(([url]) => url),
     ['/api/budget/category', '/api/experience-memory']);
   assert.deepEqual(view.bodies[0], { limits: { autonomy: '3', glance: '0.75' } });
   assert.deepEqual(view.bodies[1], { daily_budget_cny: '0.8' });
@@ -194,9 +194,31 @@ test('budget shows the cost of Dream and saves its settings revision', async () 
   inputs[2].value = '12';
   inputs[3].value = '3';
   await consForm.listeners.submit({ preventDefault() {} });
-  assert.deepEqual(view.requests.filter(([, options]) => options?.method === 'POST').map(([url]) => url), ['/api/brain/consolidation/settings']);
+  assert.deepEqual(view.requests.filter(([, options]) => options).map(([url]) => url), ['/api/brain/consolidation/settings']);
   assert.deepEqual(view.bodies[0], {
     values: { enabled: true, daily_budget_cny: 0.08, interval_hours: 12, max_runs_per_day: 3 },
     expected_revision: 5,
   });
+});
+
+
+test('returning to budget refreshes the mounted form without discarding its draft', async () => {
+  const original = budgetPayload('10', '25', '11', '26');
+  let get = 0, resolveOld;
+  const view = setup(original, () => ++get === 2
+    ? new Promise(resolve => { resolveOld = resolve; })
+    : { ok: true, data: get === 1 ? original : budgetPayload('12.5', '25', '12.5', '25') });
+  await view.render();
+  const root = view.host.children[0], input = view.descendants('input')[0];
+  input.value = '12.5';
+  const old = view.render();
+  assert.equal(view.host.children[0], root);
+  assert.equal(input.value, '12.5');
+  await view.descendants('form')[0].listeners.submit({ preventDefault() {} });
+  resolveOld({ ok: true, data: original });
+  await old;
+  assert.equal(input.value, '12.5');
+  assert.match(view.descendants('div').map(node => node.textContent).join(' '), /上限 ¥12.5/);
+  await view.descendants('form')[0].listeners.submit({ preventDefault() {} });
+  assert.equal(view.bodies.length, 1);
 });

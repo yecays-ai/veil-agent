@@ -1,16 +1,7 @@
 (() => {
   'use strict';
 
-  const BRAIN_PAGES = new Set([
-    'brain-home',
-    'workspace-events',
-    'brain-cognition',
-    'brain-recall',
-    'brain-health',
-  ]);
-
   let healthWarnFlag = false;
-  let lastReq = (url, opt) => fetch(url, opt);
 
   const el = veilElement;
 
@@ -40,25 +31,9 @@
   }
 
   async function copyText(text) {
-    const str = String(text || '');
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      try {
-        await navigator.clipboard.writeText(str);
-        return true;
-      } catch {
-        // fallback below
-      }
-    }
     try {
-      const ta = document.createElement('textarea');
-      ta.value = str;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand('copy');
-      ta.remove();
-      return ok;
+      await window.veilDesktop.copyText(String(text || ''));
+      return true;
     } catch {
       return false;
     }
@@ -73,21 +48,19 @@
     return sha ? String(sha).slice(0, 8) : '—';
   }
 
-  async function reqJson(req, url, options) {
-    // A dropped connection must surface as a failed request, not as an unhandled rejection that
-    // leaves a just-disabled control impossible to retry. Write requests are never auto-retried:
-    // the server may already have committed.
+  function beginWorkspaceRead(host, message) {
+    host.querySelector('.workspace-loading')?.remove();
+    const loading = el('small', 'workspace-loading muted', host.children.length ? '刷新中，上次结果暂不可操作。' : message);
+    for (const stale of host.children) stale.inert = true;
+    host.prepend(loading);
+    return loading;
+  }
+
+  async function reqJson(url, body, timeoutMs) {
     try {
-      const res = await req(url, options);
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
-      }
-      return { ok: res.ok, status: res.status, data };
-    } catch (err) {
-      return { ok: false, status: 0, data: null, error: err };
+      return await window.veilDesktop.request(url, body, timeoutMs);
+    } catch (error) {
+      return { ok: false, status: 0, data: null, error };
     }
   }
 
@@ -159,7 +132,7 @@
   // =========================================================================
   // 1. P4 Memory Overview (brain-home)
   // =========================================================================
-  function growthDayDetails(req, onSelection) {
+  function growthDayDetails(onSelection) {
     const dayDrillBox = el('div', 'veil-subpanel');
     dayDrillBox.hidden = true;
 
@@ -171,7 +144,7 @@
       dayDrillBox.hidden = false;
       const loading = el('p', 'muted', `正在加载 ${dateStr} 的实际记忆变更…`);
       dayDrillBox.replaceChildren(loading);
-      const res = await reqJson(req, `/api/brain/day-changes?date=${encodeURIComponent(dateStr)}`);
+      const res = await reqJson(`/api/brain/day-changes?date=${encodeURIComponent(dateStr)}`);
       if (dayDrillBox.children[0] !== loading) return;
       if (!res.ok || !res.data) {
         dayDrillBox.replaceChildren(el('p', 'muted', '无法加载当日变更明细。'));
@@ -414,7 +387,7 @@
     return {nodes: [legendBox, chartFrame], draw};
   }
 
-  function growthReport(req, initialSummary) {
+  function growthReport(initialSummary) {
     const reportBar = el('div', 'inline-controls');
     const chkContent = el('input');
     chkContent.type = 'checkbox';
@@ -453,7 +426,7 @@
         format: fmt,
       });
       reportStatus.textContent = '生成中…';
-      const result = reportRequest = reqJson(req, `/api/brain/growth-report?${qs}`);
+      const result = reportRequest = reqJson(`/api/brain/growth-report?${qs}`);
       const res = await result;
       if (reportRequest !== result) return;
       if (!res.ok || !res.data?.markdown) {
@@ -508,7 +481,7 @@
     return tabs;
   }
 
-  function growthPanel(req, initial) {
+  function growthPanel(initial) {
     const chartCard = el('article', 'veil-card');
     const chartHead = el('div', 'veil-card-head');
     chartHead.append(el('h3', '', '记忆增长分析'));
@@ -524,9 +497,9 @@
     const applyCustom = btn('应用', 'sm');
     customWrap.append(fromInp, el('span', '', '至'), toInp, applyCustom);
 
-    const dayDetails = growthDayDetails(req, drawGrowthChart);
+    const dayDetails = growthDayDetails(drawGrowthChart);
     const chart = growthChart(dayDetails.load);
-    const report = growthReport(req, currentGrowth?.summary);
+    const report = growthReport(currentGrowth?.summary);
     function drawGrowthChart() {
       chart.draw(currentGrowth, currentView, dayDetails.date);
     }
@@ -545,7 +518,7 @@
       const qs = new URLSearchParams({ range: rangeKey });
       if (fDate) qs.set('from_date', fDate);
       if (tDate) qs.set('to_date', tDate);
-      const result = growthRequest = reqJson(req, `/api/brain/growth?${qs}`);
+      const result = growthRequest = reqJson(`/api/brain/growth?${qs}`);
       const res = await result;
       if (growthRequest !== result) return;
       currentGrowth = res.ok ? res.data : null;
@@ -652,7 +625,7 @@
     return [healthCard, actCard];
   }
 
-  function memoryLayers(data, req, reload) {
+  function memoryLayers(data, reload) {
     function layerSwitch(layer) {
       const sw = el('button', 'workspace-switch');
       sw.type = 'button';
@@ -663,11 +636,7 @@
       sw.addEventListener('click', async () => {
         const nextVal = !Boolean(layer.enabled);
         sw.disabled = true;
-        const res = await reqJson(req, '/api/brain/layer-toggle', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ layer_id: layer.id, enabled: nextVal }),
-        });
+        const res = await reqJson('/api/brain/layer-toggle', { layer_id: layer.id, enabled: nextVal });
         sw.disabled = false;
         if (!res.ok || !res.data?.ok) {
           window.notify(res.data?.error || '切换失败', 'error');
@@ -743,7 +712,7 @@
     }
 
     if (data.consolidation?.available) {
-      layerCard.append(buildConsolidationPanel(req, data.consolidation, reload));
+      layerCard.append(buildConsolidationPanel(data.consolidation, reload));
     } else if (data.consolidation?.error) {
       layerCard.append(el('small', 'muted', data.consolidation.error));
     }
@@ -754,14 +723,14 @@
   function createBrainHomeController() {
     let activeVisit;
 
-    async function mount(host, req) {
+    async function mount(host) {
       if (activeVisit?.host !== host) activeVisit = {host};
-      const visit = activeVisit, loading = el('p', '', '正在汇总 VEIL Brain 记忆监控数据…');
-      host.replaceChildren(loading);
-      const { ok, data } = await reqJson(req, '/api/brain/overview');
+      const visit = activeVisit, loading = beginWorkspaceRead(host, '正在汇总 VEIL Brain 记忆监控数据…');
+      const { ok, data } = await reqJson('/api/brain/overview');
       if (activeVisit !== visit || host.children[0] !== loading) return;
       if (!ok || !data || !data.counts) {
-        host.replaceChildren(renderEmptyState('暂时无法读取记忆监控数据', '请确认当前角色目录与后端服务正常。'));
+        const retry = btn('重试', 'sm'); retry.onclick = () => mount(host);
+        loading.replaceChildren(renderEmptyState('暂时无法读取最新记忆监控数据', '下方如有内容仍为上次结果；请确认当前角色目录与后端服务正常。'), retry);
         return;
       }
 
@@ -788,10 +757,10 @@
         kpiGrid.append(card);
       }
 
-      const layerCard = memoryLayers(data, req, () => {
-        if (activeVisit === visit) return mount(host, req);
+      const layerCard = memoryLayers(data, () => {
+        if (activeVisit === visit) return mount(host);
       });
-      const chartCard = growthPanel(req, growth);
+      const chartCard = growthPanel(growth);
       const [healthCard, actCard] = healthAndActivity(data);
       const bentoSplit = el('div', 'brain-home-bento');
       const bentoSide = el('div', 'brain-home-bento-side');
@@ -817,42 +786,30 @@
     buildConsolidationPanel,
     memoryLibrary,
   } = window.createVeilMemoryEditors({
-    el, pill, btn, formatTime, renderEmptyState, reqJson, buildLineDiffNode,
+    el, pill, btn, formatTime, renderEmptyState, reqJson, beginWorkspaceRead, buildLineDiffNode,
     buildReadableDiffNode, labelMemoryType, shortSha,
-    getReq: () => lastReq,
-    setReq: req => { lastReq = req || lastReq; },
   });
   const {renderRecallWorkspace, renderHealthWorkspace} = window.createVeilBrainDiagnostics({
-    el, pill, btn, formatTime, renderEmptyState, reqJson, copyText, downloadMarkdown,
+    el, pill, btn, formatTime, renderEmptyState, reqJson, beginWorkspaceRead, copyText, downloadMarkdown,
     setHealthWarning: value => { healthWarnFlag = value; },
   });
 
   window.veilBrain = {
-    isBrainPage: page => BRAIN_PAGES.has(page),
     hasHealthWarnings: () => healthWarnFlag,
-    mountMemoryLibraryAddon: (req, load = true) => memoryLibrary.mount(req, load),
+    mountMemoryLibraryAddon: (load = true) => memoryLibrary.mount(load),
     leavePage(page) {
       if (page === 'brain-home') brainHome.leave();
       if (page === 'memory') memoryLibrary.leave();
     },
     openMemory(memId) {
-      memoryLibrary.openMemoryById(memId, window.workspaceRequest);
+      memoryLibrary.openMemoryById(memId);
     },
-    openEvent(eventId) {
-      const host = document.querySelector('#workspace-events-view .workspace-content');
-      if (host) renderEventsWorkspace(host, lastReq, eventId);
-    },
-    openRecallTurn(turnId) {
-      const host = document.querySelector('#brain-recall-view .workspace-content');
-      if (host) renderRecallWorkspace(host, lastReq, turnId);
-    },
-    async renderPage(page, host, req) {
-      lastReq = req || lastReq;
-      if (page === 'brain-home') return brainHome.mount(host, lastReq);
-      if (page === 'workspace-events') return renderEventsWorkspace(host, lastReq);
-      if (page === 'brain-cognition') return renderCognitionWorkspace(host, lastReq);
-      if (page === 'brain-recall') return renderRecallWorkspace(host, lastReq);
-      if (page === 'brain-health') return renderHealthWorkspace(host, lastReq);
+    renderPage(page, host, target) {
+      if (page === 'brain-home') return brainHome.mount(host);
+      if (page === 'workspace-events') return renderEventsWorkspace(host, target);
+      if (page === 'brain-cognition') return renderCognitionWorkspace(host);
+      if (page === 'brain-recall') return renderRecallWorkspace(host, target);
+      if (page === 'brain-health') return renderHealthWorkspace(host);
     },
   };
 })();

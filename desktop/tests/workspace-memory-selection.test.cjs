@@ -26,6 +26,8 @@ class Element {
   setAttribute(name, value) { this.attributes[name] = value; }
   addEventListener(name, fn) { this.listeners[name] = fn; }
   scrollIntoView() {}
+  contains(node) { return this === node || this.children.some(child => child instanceof Element && child.contains(node)); }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   querySelectorAll(selector) {
     return this.children.filter(child => child instanceof Element).flatMap(child => [
       ...(child.className.split(' ').includes(selector.slice(1)) ? [child] : []),
@@ -45,16 +47,17 @@ function workspace(confirm = () => false) {
     createElementNS: (_ns, tag) => new Element(tag),
     getElementById: id => id === 'memory-view' ? view : view.children[0],
   };
-  const window = {confirm};
+  const window = {confirm, veilDesktop: {copyText: async text => copied.push(text)}};
   const copied = [];
   const navigator = {clipboard: {writeText: async text => copied.push(text)}};
   vm.runInNewContext(source, {window, document, navigator, URLSearchParams});
   const calls = [];
   const req = (url, options) => new Promise(resolve => calls.push({
-    url, options, respond: (data, ok = true) => resolve({ok, status: ok ? 200 : 404, json: async () => data}),
+    url, options, respond: (data, ok = true) => resolve({ok, status: ok ? 200 : 404, data}),
   }));
-  window.veilBrain.mountMemoryLibraryAddon(req);
-  return {view, find, calls, req, copied, brain: window.veilBrain};
+  window.veilDesktop.request = req;
+  window.veilBrain.mountMemoryLibraryAddon();
+  return {view, find, calls, req, copied, window, brain: window.veilBrain};
 }
 
 test('empty filter removes old edit controls and pending explicit reads cannot bring them back', async () => {
@@ -77,7 +80,7 @@ test('empty filter removes old edit controls and pending explicit reads cannot b
 test('growth switching blocks stale exports and drops late reports', async () => {
   const {view, calls, req, brain} = workspace();
   const growth = (from, to) => ({summary: {from_date: from, to_date: to}, days: []});
-  const render = brain.renderPage('brain-home', view, req);
+  const render = brain.renderPage('brain-home', view);
   const overview = calls[1];
   overview.respond({counts: {}, layers: [], consolidation: {available: true, policy_version: 'test-policy'},
     growth: growth('2026-11-24', '2026-11-30')});
@@ -109,7 +112,7 @@ test('growth switching blocks stale exports and drops late reports', async () =>
 
 test('growth date details and reports keep only the latest user selection', async () => {
   const {view, calls, req, copied, brain} = workspace();
-  const render = brain.renderPage('brain-home', view, req);
+  const render = brain.renderPage('brain-home', view);
   calls[1].respond({counts: {}, layers: [], growth: {
     summary: {from_date: '2026-11-24', to_date: '2026-11-30'},
     days: [{date: '2026-11-29'}, {date: '2026-11-30'}]}});
@@ -156,7 +159,7 @@ test('reopened memory drafts retain their revision and pending write status', as
   editor(view).value = 'Local draft';
   editor(view).listeners.input();
   brain.leavePage('memory');
-  brain.mountMemoryLibraryAddon(req);
+  brain.mountMemoryLibraryAddon();
   calls[1].respond(editable('new', 'Updated in the background'));
   await settle();
   assert.equal(editor(view).value, 'Local draft');
@@ -164,9 +167,9 @@ test('reopened memory drafts retain their revision and pending write status', as
   button(view, '\u5df2\u6838\u5bf9\u65b0\u7248\uff0c\u7ee7\u7eed\u7f16\u8f91\u8349\u7a3f').listeners.click();
   assert.equal(save(view).disabled, false);
   save(view).listeners.click();
-  assert.equal(JSON.parse(calls[2].options.body).expected_sha256, 'new');
+  assert.equal(calls[2].options.expected_sha256, 'new');
   brain.leavePage('memory');
-  brain.mountMemoryLibraryAddon(req);
+  brain.mountMemoryLibraryAddon();
   calls[3].respond(editable('new', 'Updated in the background'));
   await settle();
   assert.equal(save(view).disabled, true);
@@ -208,7 +211,7 @@ test('acknowledging an update identical to the draft clears the draft instead of
   editor(view).value = 'Converged';
   editor(view).listeners.input();
   brain.leavePage('memory');
-  brain.mountMemoryLibraryAddon(req);
+  brain.mountMemoryLibraryAddon();
   calls[1].respond(editable('new', 'Converged'));
   await settle();
   button(view, '已核对新版，继续编辑草稿').listeners.click();
@@ -239,12 +242,12 @@ test('an older A write cannot leave the current B detail stale after both lock',
   await settle();
   assert.equal(view.querySelectorAll('.reader-title')[0].textContent, 'B');
   button(view, '\u89e3\u9501').listeners.click();
-  assert.deepEqual(JSON.parse(calls[5].options.body), {id: 'B', locked: false});
+  assert.deepEqual(structuredClone(calls[5].options), {id: 'B', locked: false});
 });
 
 test('a report refresh keeps the health settings form while its save is in flight', async () => {
   const {view, calls, req, brain} = workspace();
-  const rendered = brain.renderPage('brain-health', view, req);
+  const rendered = brain.renderPage('brain-health', view);
   const old = {enabled: true, schedule: 'daily_night'};
   calls[1].respond({settings: old, report: {}});
   await rendered;
@@ -261,4 +264,35 @@ test('a report refresh keeps the health settings form while its save is in fligh
   await save;
   assert.equal(nodes(view).find(n => n.type === 'radio' && n.checked), chosen);
   assert.equal(chosen.value, 'every_6h');
+});
+
+
+test('a rejected shared clipboard never reports copied', async () => {
+  const {view, calls, window, brain} = workspace();
+  window.veilDesktop.copyText = async () => { throw new Error('denied'); };
+  const rendering = brain.renderPage('brain-home', view);
+  calls[1].respond({counts: {}, layers: [], growth: {summary: {from_date:'2026-11-30',to_date:'2026-11-30'}, days: []}});
+  await rendering;
+  view.querySelectorAll('.veil-btn').find(button => button.textContent === '复制摘要报告').listeners.click();
+  calls[2].respond({markdown:'Synthetic report'});
+  await settle();
+  const text = node => [node.textContent, ...(node.children || []).map(text)].join(' ');
+  assert.match(text(view), /已生成（点击预览报告查看）/);
+  assert.doesNotMatch(text(view), /已复制/);
+});
+
+
+test('overview refresh keeps the displayed result until the new response arrives', async () => {
+  const {view, calls, brain} = workspace();
+  const initial = brain.renderPage('brain-home', view);
+  calls[1].respond({counts: {active: 9}, layers: []});
+  await initial;
+  const card = view.querySelectorAll('.kpi-card')[0];
+  const refresh = brain.renderPage('brain-home', view);
+  assert.ok(view.querySelectorAll('.kpi-card').includes(card));
+  assert.match(view.children[0].textContent, /上次结果/);
+  assert.equal(card.parentElement?.inert ?? view.children[1].inert, true);
+  calls[2].respond({counts: {active: 10}, layers: []});
+  await refresh;
+  assert.equal(view.querySelectorAll('.kpi-val')[0].textContent, '10');
 });

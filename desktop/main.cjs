@@ -626,7 +626,7 @@ ipcMain.handle('chat:request', async (event, pathname, body, timeoutMs) => {
   } catch (error) { return { ok: false, status: 0, data: { error: error.message || 'Agent 连接中断。' } }; }
 });
 ipcMain.handle('chat:copy-text', (event, text) => {
-  if (!(fromChat(event) || detachedViewFromEvent(event) === 'chat')) throw new Error('请求未允许。');
+  if (!fromChatPage(event)) throw new Error('请求未允许。');
   if (typeof text !== 'string' || !text || text.length > 200000) throw new Error('没有可复制的内容。');
   clipboard.writeText(text);
   return true;

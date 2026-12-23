@@ -376,7 +376,7 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, detached
     content.append(status);
     const closeButton=veilElement('button','','Close');
     openChatDialog({title:heart?'偷看心情':'Recall Memory', content:[explanation,content],
-      dialogClass:'message-memory-dialog', dismissLabel:'Close memory details', buttons:[closeButton],
+      dialogClass:'message-memory-dialog', buttons:[closeButton],
       initialFocus:closeButton, cancelButton:closeButton, returnFocus:node});
     try{
       const result=await api('/api/message/action',{action:heart?'heart':'memory',message_id:node.dataset.messageId});
@@ -693,40 +693,32 @@ function veilElement(tag, className, text) {
 }
 
 function openChatDialog({title, content, buttons, initialFocus, cancelButton, returnFocus=document.activeElement,
-                         role='dialog', dialogClass='', buttonClass='', dismissLabel='Close', onCancel}) {
-  const layer=veilElement('div','chat-confirm-layer');
-  const backdrop=veilElement('button','chat-confirm-backdrop');
-  backdrop.type='button';
-  backdrop.tabIndex=-1;
-  backdrop.setAttribute('aria-label',dismissLabel);
-  const dialog=veilElement('section','chat-confirm-dialog'+(dialogClass?' '+dialogClass:''));
+                         role='dialog', dialogClass='', buttonClass='', onCancel}) {
+  const dialog=veilElement('dialog','chat-confirm-dialog'+(dialogClass?' '+dialogClass:''));
   dialog.setAttribute('role',role);
-  dialog.setAttribute('aria-modal','true');
   dialog.setAttribute('aria-label',title);
   const actions=veilElement('div',buttonClass);
   for(const button of buttons)button.type='button';
   actions.append(...buttons);
   dialog.append(veilElement('h2','',title),...content,actions);
-  layer.append(backdrop,dialog);
   const close=()=>{
-    if(!layer.isConnected)return;
-    layer.remove();
+    if(!dialog.open)return;
+    dialog.close();
+    dialog.remove();
     returnFocus?.focus({preventScroll:true});
   };
   const cancel=()=>{close();onCancel?.()};
-  backdrop.onclick=cancel;
   cancelButton.onclick=cancel;
-  dialog.addEventListener('keydown',event=>{
-    if(event.key==='Escape'){event.preventDefault();cancel();return}
-    if(event.key!=='Tab')return;
-    const targets=[...dialog.querySelectorAll('button:not(:disabled),textarea:not(:disabled)')];
-    const edge=event.shiftKey?targets[0]:targets.at(-1);
-    if(document.activeElement===edge){
-      event.preventDefault();
-      (event.shiftKey?targets.at(-1):targets[0])?.focus();
-    }
-  });
-  document.body.append(layer);
-  initialFocus.focus();
+  dialog.oncancel=event=>{event.preventDefault();cancel()};
+  let outsideDown=false;
+  dialog.onpointerdown=dialog.onclick=event=>{
+    const rect=dialog.getBoundingClientRect();
+    const outside=event.target===dialog&&(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom);
+    if(event.type==='pointerdown')outsideDown=outside;
+    else if(outsideDown&&outside)cancel();
+  };
+  initialFocus.autofocus=true;
+  document.body.append(dialog);
+  dialog.showModal();
   return close;
 }

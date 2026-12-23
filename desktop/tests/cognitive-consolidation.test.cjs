@@ -35,6 +35,7 @@ class Element {
   querySelector() { return null; }
   querySelectorAll() { return []; }
   scrollIntoView() {}
+  contains(node) { return this === node || this.children.some(child => child instanceof Element && child.contains(node)); }
   focus() {}
 }
 
@@ -53,7 +54,7 @@ function brainView() {
     getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
     body: new Element('body'), addEventListener() {}, removeEventListener() {},
   };
-  const window = { confirm: () => false };
+  const window = { confirm: () => false, veilDesktop: {} };
   vm.runInNewContext(brainSource, { characterName: () => 'Ghost', userName: () => 'Lan', window, document, navigator: {}, URL, URLSearchParams, Blob, TextEncoder });
   return {window, host: new Element('section')};
 }
@@ -110,7 +111,7 @@ test('Brain Home renders cognitive consolidation panel with default-off switch, 
       consolidation: {...sampleConsolidation, effective},
     })};
   };
-  await window.veilBrain.renderPage('brain-home', host, request);
+  window.veilDesktop.request = async (...args) => { const response = await request(...args); return {...response, data: await response.json()}; };  await window.veilBrain.renderPage('brain-home', host);
   assert.deepEqual(urls, ['/api/brain/overview']);
   const out = texts(host).join('\n');
   assert.match(out, /后台认知巩固（Dream）/);
@@ -151,7 +152,7 @@ test('Brain Cognition shows change evidence and the full historical experience l
       }),
     };
   };
-  await window.veilBrain.renderPage('brain-cognition', host, request);
+  window.veilDesktop.request = async (...args) => { const response = await request(...args); return {...response, data: await response.json()}; };  await window.veilBrain.renderPage('brain-cognition', host);
   assert.deepEqual(urls, ['/api/peter-page?view=cognition']);
   const out = texts(host).join('\n');
   assert.match(out, /后台认知巩固结果与演化记录/);
@@ -178,7 +179,7 @@ test('Brain Cognition still opens through an older Electron route allowlist', as
     const data = url === '/api/peter-page' ? {learned: {sections: {facts: {text: 'Legacy fixture'}}}} : {};
     return {ok: true, status: 200, json: async () => data};
   };
-  await window.veilBrain.renderPage('brain-cognition', host, request);
+  window.veilDesktop.request = async (...args) => { const response = await request(...args); return {...response, data: await response.json()}; };  await window.veilBrain.renderPage('brain-cognition', host);
   assert.deepEqual(urls, ['/api/peter-page?view=cognition', '/api/peter-page', '/api/peter-page/versions', '/api/brain/consolidation']);
   assert.match(texts(host).join('\n'), /Legacy fixture/);
 });
@@ -211,9 +212,9 @@ test('facts and growth edit where they are displayed and keep a rejected draft',
     growth: { text: 'Existing growth', updated_at: 'v2' } };
   const posts = [];
   const request = async (url, options) => {
-    if (url === '/api/peter-page' && options?.method === 'POST') {
-      const body = JSON.parse(options.body);
-      posts.push(body);
+    if (url === '/api/peter-page' && options) {
+      const body = options;
+      posts.push(structuredClone(body));
       if (body.section === 'facts') return { ok: false, json: async () => ({ error: '另一窗口又改过' }) };
       sections.growth = { text: body.text, updated_at: 'v3' };
     }
@@ -221,7 +222,7 @@ test('facts and growth edit where they are displayed and keep a rejected draft',
       { learned: { available: true, sections, relationship: { items: [] }, ongoing: { items: [] } },
         versions: [], consolidation: null } : {} };
   };
-  await window.veilBrain.renderPage('brain-cognition', host, request);
+  window.veilDesktop.request = async (...args) => { const response = await request(...args); return {...response, data: await response.json()}; };  await window.veilBrain.renderPage('brain-cognition', host);
   const edit = descendants(host, 'button').filter(b => b.textContent === '编辑');
   assert.equal(edit.length, 2);
   edit.forEach(b => b.listeners.click());
@@ -253,7 +254,7 @@ test('Brain Home distinguishes a failed growth read from an empty or dated one',
       urls.push(url);
       return {ok: true, json: async () => ({counts: {}, growth: ok ? {summary, days: []} : null})};
     };
-    await window.veilBrain.renderPage('brain-home', host, request);
+    window.veilDesktop.request = async (...args) => { const response = await request(...args); return {...response, data: await response.json()}; };    await window.veilBrain.renderPage('brain-home', host);
     assert.deepEqual(urls, ['/api/brain/overview']);
     const output = texts(host);
     assert.ok(output.includes(expected), output.join(' | '));
@@ -271,11 +272,13 @@ test('Brain Recall shows the selected turn and its model', async () => {
     }) };
   };
   const {window, host} = brainView();
-  await window.veilBrain.renderPage('brain-recall', host, request);
+  window.veilDesktop.request = async (...args) => { const response = await request(...args); return {...response, data: await response.json()}; };  await window.veilBrain.renderPage('brain-recall', host);
   assert.ok(requested.some(url => url.includes('/api/brain/recall-turns')));
   const out = texts(host).join('\n');
   assert.match(out, /真实召回标题/);
   assert.match(out, /fictional-current-model/);
+  await window.veilBrain.renderPage('brain-recall', host, 'missing-turn');
+  assert.match(texts(host).join(' '), /目标召回不在当前列表/);
 });
 
 test('Brain Health can run the first scan when no report exists yet', async () => {
@@ -286,7 +289,7 @@ test('Brain Health can run the first scan when no report exists yet', async () =
       : { report: null, settings },
   });
   const {window, host} = brainView();
-  await window.veilBrain.renderPage('brain-health', host, request);
+  window.veilDesktop.request = async (...args) => { const response = await request(...args); return {...response, data: await response.json()}; };  await window.veilBrain.renderPage('brain-health', host);
   const findButton = label => descendants(host, 'button').find(button => button.textContent === label);
   assert.match(texts(host).join('\n'), /尚未运行检查/);
   const scan = findButton('立即全面检查');
@@ -304,7 +307,7 @@ async function renderHealthPeriod(report, periodLines) {
       ? { report, period_lines: periodLines, settings: { enabled: true, schedule: 'daily_night', idle_only: true } }
       : {},
   });
-  await window.veilBrain.renderPage('brain-health', host, request);
+  window.veilDesktop.request = async (...args) => { const response = await request(...args); return {...response, data: await response.json()}; };  await window.veilBrain.renderPage('brain-health', host);
   return texts(host).join('\n');
 }
 

@@ -1,7 +1,7 @@
 'use strict';
 // Read-only recall traces and the Brain health workspace.
 window.createVeilBrainDiagnostics = function ({
-  el, pill, btn, formatTime, renderEmptyState, reqJson, copyText, downloadMarkdown, setHealthWarning,
+  el, pill, btn, formatTime, renderEmptyState, reqJson, beginWorkspaceRead, copyText, downloadMarkdown, setHealthWarning,
 }) {
   let recallRenderSeq = 0;
   const SCHEDULE_OPTIONS = [
@@ -10,9 +10,11 @@ window.createVeilBrainDiagnostics = function ({
     ['manual_only', '仅手动检查'],
   ];
 
-  async function renderRecallWorkspace(host, req, focusTurnId = null) {
+  async function renderRecallWorkspace(host, focusTurnId = null) {
     const renderSeq = ++recallRenderSeq;
-    host.replaceChildren(el('p', '', '正在读取记忆召回链路与开销快照…'));
+    const previousId = host.querySelector('.index-item[aria-current="true"]')?.dataset.turnId;
+    if (focusTurnId && focusTurnId !== previousId) host.querySelector('.reader-pane')?.replaceChildren(el('p', '', '目标召回详情尚未载入。'));
+    const loading = beginWorkspaceRead(host, '正在读取记忆召回链路与开销快照…');
     let page = 1, filterDate = '', filterPurpose = '', filterModel = '';
     const filterBar = el('div', 'inline-controls');
     const dateInp = el('input', 'veil-input');
@@ -33,7 +35,7 @@ window.createVeilBrainDiagnostics = function ({
     const detailPane = el('article', 'veil-card reader-pane');
     const pager = el('div', 'inline-controls');
     const turnsError = el('div', 'inline-controls');
-    let selectedId = focusTurnId || '';
+    let selectedId = focusTurnId || previousId || '';
     let detailSeq = 0, turnsSeq = 0;
 
     async function loadTurns() {
@@ -42,14 +44,15 @@ window.createVeilBrainDiagnostics = function ({
       if (filterDate) qs.set('date', filterDate);
       if (filterPurpose) qs.set('purpose', filterPurpose);
       if (filterModel) qs.set('model', filterModel);
-      const res = await reqJson(req, `/api/brain/recall-turns?${qs.toString()}`);
+      const res = await reqJson(`/api/brain/recall-turns?${qs.toString()}`);
       if (seq !== turnsSeq || renderSeq !== recallRenderSeq) return;
       if (!res.ok || !res.data) {
         const retry = btn('重试', 'sm');
         retry.addEventListener('click', () => loadTurns());
-        turnsError.replaceChildren(el('p', 'muted', '暂时无法读取召回轮次，已加载的内容保留。'), retry);
+        (host.children[0] === loading ? loading : turnsError).replaceChildren(el('p', 'muted', '暂时无法读取最新召回轮次，下方如有内容仍为上次结果。'), retry);
         return;
       }
+      if (host.children[0] === loading) host.replaceChildren(filterBar, turnsError, trendCard, split, pager);
       turnsError.replaceChildren();
       const items = res.data?.items || [];
       const total = res.data?.total || 0;
@@ -84,7 +87,7 @@ window.createVeilBrainDiagnostics = function ({
         detailPane.replaceChildren();
         return;
       }
-      if (!selectedId || !items.some(it => it.request_id === selectedId)) selectedId = items[0].request_id;
+      if (!selectedId || (!focusTurnId && !items.some(it => it.request_id === selectedId))) selectedId = items[0].request_id;
       for (const it of items) {
         const row = el('button', 'index-item');
         row.type = 'button';
@@ -104,8 +107,9 @@ window.createVeilBrainDiagnostics = function ({
       nextBtn.addEventListener('click', () => { page += 1; loadTurns(); });
       const covNote = res.data?.coverage_note ? ` · ${res.data.coverage_note}` : '';
       pager.append(prevBtn, el('span', 'muted', `第 ${page} 页 / 共 ${total} 轮${covNote}`), nextBtn);
-      const activeItem = items.find(it => it.request_id === selectedId) || items[0];
+      const activeItem = items.find(it => it.request_id === selectedId) || (!focusTurnId && items[0]);
       if (activeItem) await showTurn(activeItem);
+      else detailPane.replaceChildren(renderEmptyState('目标召回不在当前列表', '请调整筛选条件或选择轮次；未用其他轮次代替目标。'));
     }
 
     searchBtn.addEventListener('click', () => {
@@ -133,7 +137,7 @@ window.createVeilBrainDiagnostics = function ({
       previewBtn.hidden = true;
       let lastTurnReport = '';
       copyBtn.addEventListener('click', async () => {
-        const rep = await reqJson(req, `/api/brain/recall-report?request_id=${encodeURIComponent(tid)}`);
+        const rep = await reqJson(`/api/brain/recall-report?request_id=${encodeURIComponent(tid)}`);
         if (rep.ok && rep.data?.markdown) {
           lastTurnReport = rep.data.markdown;
           previewBtn.hidden = false;
@@ -250,7 +254,6 @@ window.createVeilBrainDiagnostics = function ({
     }
 
     split.append(listPane, detailPane);
-    host.replaceChildren(filterBar, turnsError, trendCard, split, pager);
     await loadTurns();
   }
 
@@ -260,11 +263,13 @@ window.createVeilBrainDiagnostics = function ({
       && SCHEDULE_OPTIONS.some(([value]) => value === settings.schedule));
   }
 
-  async function renderHealthWorkspace(host, req) {
-    host.replaceChildren(el('p', '', '正在加载只读健康报告与巡检设置…'));
-    const healthRes = await reqJson(req, '/api/brain/health?format=markdown');
+  async function renderHealthWorkspace(host) {
+    const loading = beginWorkspaceRead(host, '正在加载只读健康报告与巡检设置…');
+    const healthRes = await reqJson('/api/brain/health?format=markdown');
+    if (host.children[0] !== loading) return;
     if (!healthRes.ok) {
-      host.replaceChildren(renderEmptyState('暂时无法读取健康巡检', healthRes.data?.error || '请稍后重新打开本页。'));
+      const retry = btn('重试', 'sm'); retry.onclick = () => renderHealthWorkspace(host);
+      loading.replaceChildren(renderEmptyState('暂时无法读取最新健康巡检', healthRes.data?.error || '下方如有内容仍为上次结果；请稍后重新打开本页。'), retry);
       return;
     }
     let filterFrom = '', filterTo = '';
@@ -295,10 +300,7 @@ window.createVeilBrainDiagnostics = function ({
         save.disabled = true;
         try {
           const {value} = schedules.find(option => option.checked);
-          const {ok, data} = await reqJson(req, '/api/brain/health/settings', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enabled: value !== 'manual_only', schedule: value }),
-          });
+          const {ok, data} = await reqJson('/api/brain/health/settings', { enabled: value !== 'manual_only', schedule: value });
           if (ok && validHealthSettings(data?.settings)) {
             showSchedule(data.settings);
             message.textContent = '已保存';
@@ -316,6 +318,7 @@ window.createVeilBrainDiagnostics = function ({
     }
 
     function drawHealth(report, periodLines = [], markdown) {
+      if (host.children[0] !== loading && !host.children[0]?.contains(schedBar)) return;
       const sum = report.summary || { status: 'good', status_label: '尚未运行检查', total_checks: 0, good_count: 0, warn_count: 0, error_count: 0 };
       const checks = report.checks || [];
       const healthWarnFlag = Boolean(sum.warn_count || sum.error_count);
@@ -418,10 +421,7 @@ window.createVeilBrainDiagnostics = function ({
         scanBtn.disabled = rangeScanBtn.disabled = true;
         bannerMsg.textContent = '巡检中…';
         try {
-          const {ok, data} = await reqJson(req, '/api/brain/health/scan', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ from: filterFrom, to: filterTo, format: 'markdown' }),
-          });
+          const {ok, data} = await reqJson('/api/brain/health/scan', { from: filterFrom, to: filterTo, format: 'markdown' }, 120000);
           if (!ok || !data?.report) bannerMsg.textContent = data?.error || '巡检失败，请稍后重试。';
           else drawHealth(data.report, data.period_lines, data.markdown);
         } catch (error) {

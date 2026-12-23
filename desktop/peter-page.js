@@ -388,7 +388,7 @@
       const saveBtn=veilElement('button','','保存');
       const close=openChatDialog({title:'还没保存', content:[veilElement('p','','这次改动要保存吗？')],
         buttons:[cancel,discard,saveBtn], initialFocus:saveBtn, cancelButton:cancel, buttonClass:'tool-row',
-        dismissLabel:'取消', onCancel:()=>resolve('cancel')});
+        onCancel:()=>resolve('cancel')});
       discard.onclick=()=>{dirty=new Set();close();resolve('discard')};
       saveBtn.onclick=async()=>{saveBtn.disabled=true;const ok=await saveAll();close();resolve(ok?'discard':'cancel')};
     });

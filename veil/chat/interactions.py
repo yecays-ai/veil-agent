@@ -122,10 +122,6 @@ def project_message_states(chat, events=None):
                 st.pop('reactions', None)
         elif kind in ('favorite', 'unfavorite') and actor == 'character':
             st['character_favorite'] = kind == 'favorite'
-        elif actor == 'character' and kind in ('voice_listened', 'voice_replayed', 'voice_transcript_read'):
-            v = st.setdefault('voice', {'transcript_viewed': False, 'play_state': 'unplayed', 'play_count': 0})
-            field = 'character_transcript_read_count' if kind == 'voice_transcript_read' else 'character_listen_count'
-            v[field] = max(int(v.get(field, 0)), int(ev.get('read_count' if field.endswith('read_count') else 'listen_count', 1)))
         elif actor == 'user' and kind in ('voice_transcript', 'voice_played', 'voice_replayed'):
             v = st.setdefault('voice', {'transcript_viewed': False, 'play_state': 'unplayed', 'play_count': 0})
             if kind == 'voice_transcript':
@@ -194,23 +190,27 @@ def project_open_state(chat, history, events, *, include_read_receipts=False, re
 
 def interaction_activity(chat, event, row=None, *, include_partial=False):
     kind = event['kind']
-    if event.get('actor') == 'character':
+    character = event.get('actor') == 'character'
+    if kind in ('voice_listened', 'voice_played', 'voice_replayed', 'voice_transcript', 'voice_transcript_read'):
+        actor = '{character_name}' if character else '{user_name}'
+        owner = ' {user_name} 的' if character else ' {character_name} 的' if row and row.get('role') == 'assistant' else '自己的' if row else '一条'
+        transcript = kind in ('voice_transcript', 'voice_transcript_read')
+        action = '查看了' if transcript else '又听了一遍' if kind == 'voice_replayed' else (
+            '完整听了' if kind == 'voice_listened' or event.get('state') == 'played_complete' else '听了部分' if include_partial else '')
+        content = (event.get('transcript_excerpt', '') if character else row.get('content', '')) if row and not row.get('recalled') else ''
+        quote = _snippet(content)
+        when = event.get('voice_time') or (row.get('time') if row else None)
+        stamp = local_time_label(when) if when else ''
+        suffix = f'（原消息 {stamp}）' if stamp and stamp != local_time_label(event['at']) else ''
+        text = identity_text(f'{actor} {action}{owner}语音' + ('转文字' if transcript else ''), chat.cfg) if action else ''
+        if text:
+            text += (f'「{quote}」' if quote else '') + suffix
+    elif character:
         name = chat.cfg.name
         text = (f'{name} 给消息贴了 {event["emoji"]}' if kind == 'react' else
                 f'{name} 收藏了消息' if kind == 'favorite' else
                 f'{name} 正在回顾过去的聊天' + (f'（{event["period"]}）' if event.get('period') else '')
                 if kind == 'chat_review' and event.get('announce') else '')
-        if kind in ('voice_listened', 'voice_replayed', 'voice_transcript_read'):
-            reader = user_name(chat.cfg)
-            count = int(event.get('read_count' if kind == 'voice_transcript_read' else 'listen_count', 1))
-            action = 'read the transcript of' if kind == 'voice_transcript_read' else 'listened to'
-            text = f'{name} {action} {reader}\'s voice message' + (
-                f' again ({count} reads)' if count > 1 and kind == 'voice_transcript_read'
-                else f' again ({count} times)' if count > 1 else '')
-            if event.get('transcript_excerpt'):
-                text += f' “{event["transcript_excerpt"]}”'
-            if event.get('voice_time'):
-                text += f' (recorded {local_time_label(event["voice_time"])})'
         if text and row and not row.get('recalled') and (quote := _snippet(row.get('content'), 50)):
             text += f' 「{quote}」'
     else:
@@ -219,11 +219,8 @@ def interaction_activity(chat, event, row=None, *, include_partial=False):
             text = f'{reader} 输入后清空了草稿，未发送'
         else:
             owner = f' {chat.cfg.name} 的' if row and row.get('role') == 'assistant' else '自己的' if row else '一条'
-            vact = '完整听了' if event.get('state') == 'played_complete' else ('听了部分' if include_partial else '')
             action = {'react': f'给{owner}消息贴了 {event.get("emoji", "")}', 'unreact': f'取消了在{owner}消息上的表情',
-                      'favorite': f'收藏了{owner}消息', 'unfavorite': f'取消收藏了{owner}消息',
-                      'voice_transcript': f'查看了{owner}语音转文字', 'voice_replayed': f'又听了一遍{owner}语音',
-                      'voice_played': f'{vact}{owner}语音' if vact else ''}.get(kind, '')
+                      'favorite': f'收藏了{owner}消息', 'unfavorite': f'取消收藏了{owner}消息'}.get(kind, '')
             quote = f'「{_snippet(row["content"])}」' if row and not row.get('recalled') and _snippet(row['content']) else ''
             when = local_time_label(row['time']) if row and row.get('time') else ''
             suffix = f'（原消息 {when}）' if when and when != local_time_label(event['at']) else ''
@@ -339,9 +336,7 @@ def record_character_voice_listen(chat, message_id, media_id, request_id, tool_c
     try:
         event = _append_event(chat, event)
         if callable(cb := getattr(chat, 'interaction_updated', None)):
-            voice = project_message_states(chat, [*events, event]).get(mid, {}).get('voice', {})
-            cb({'kind': kind, 'message_id': mid, 'voice': voice,
-                'activity': interaction_activity(chat, event, row)})
+            cb({'kind': kind, 'message_id': mid, 'activity': interaction_activity(chat, event, row)})
     except (OSError, UserError):
         return False
     return count

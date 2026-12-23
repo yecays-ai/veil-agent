@@ -364,7 +364,7 @@ function showMessageEditDialog(node){
   const cancel=veilElement('button','','Cancel'),save=veilElement('button','','Save'),status=veilElement('p');
   status.setAttribute('role','alert');
   const close=openChatDialog({title:'Edit message', content:[input,status], buttons:[cancel,save], initialFocus:input,
-    cancelButton:cancel, returnFocus:node, dismissLabel:'Cancel edit', dialogClass:'chat-edit-dialog'});
+    cancelButton:cancel, returnFocus:node, dialogClass:'chat-edit-dialog'});
   save.onclick=async()=>{
     const content=input.value.trim();
     if(!content){status.textContent='消息不能为空。';input.focus();return}
@@ -448,7 +448,7 @@ function showMessageDeleteConfirm(node,messageIds=null){
   const cancel=veilElement('button','','Cancel'),remove=veilElement('button','danger','Delete'),status=veilElement('p');
   status.setAttribute('role','alert');
   const close=openChatDialog({title, content:[text,status], buttons:[cancel,remove], initialFocus:remove,
-    cancelButton:cancel, returnFocus:node||$('selection-delete'), dismissLabel:'Cancel delete', role:'alertdialog'});
+    cancelButton:cancel, returnFocus:node||$('selection-delete'), role:'alertdialog'});
   remove.onclick=async()=>{
     remove.disabled=true;status.textContent='';
     const error=await runMessageAction('delete',node?.dataset.messageId,messageIds?{message_ids:messageIds}:undefined);

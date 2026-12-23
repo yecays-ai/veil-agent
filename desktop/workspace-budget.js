@@ -68,6 +68,8 @@
   }
 
   window.renderWorkspaceBudget = function (host, request) {
+    const mounted = host.children[0];
+    if (mounted?.refreshBudget) return mounted.refreshBudget();
     const root = create('div', 'workspace-content budget-workspace');
 
     const summaryCard = create('article', 'veil-card');
@@ -155,13 +157,16 @@
     const experienceFields = { daily_budget_cny: expInput };
     const consolidationFields = { enabled: consEnInput, ...consInputs };
 
+    let loadRevision = 0;
     async function load() {
+      const revision = ++loadRevision;
       refresh.disabled = true;
       status.textContent = '正在读取本机账本…';
       try {
         const response = await request('/api/budget/summary');
+        if (revision !== loadRevision) return;
         if (!response.ok) throw new Error('budget unavailable');
-        const data = await response.json();
+        const data = response.data;
         if (data?.schema_version !== 1 || !data.daily || !data.monthly || !Array.isArray(data.categories)) {
           throw new Error('budget payload unavailable');
         }
@@ -326,9 +331,9 @@
           renderBreakdown();
         }
       } catch {
-        status.textContent = '暂时无法读取预算账本，请检查本机连接后重试。';
+        if (revision === loadRevision) status.textContent = '暂时无法读取预算账本，请检查本机连接后重试。';
       } finally {
-        refresh.disabled = false;
+        if (revision === loadRevision) refresh.disabled = false;
       }
     }
 
@@ -343,10 +348,8 @@
         button.disabled = true;
         note.textContent = '正在保存…';
         try {
-          const response = await request(url, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body(values)),
-          });
-          const payload = await response.json().catch(() => null);
+          const response = await request(url, body(values));
+          const payload = response.data;
           const dream = fields === consolidationFields;
           if (!response.ok || (dream && !payload?.ok)) {
             if (dream && response.status === 409) await load();
@@ -375,6 +378,7 @@
       ...(consRevision === null ? {} : { expected_revision: consRevision }),
     }), '下次巩固周期生效，无需重启。');
 
+    root.refreshBudget = () => { if (!refresh.disabled) return load(); };
     refresh.addEventListener('click', load);
     return load();
   };

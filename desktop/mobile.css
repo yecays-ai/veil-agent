@@ -119,10 +119,6 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   html.mobile #phone-tabs button[aria-current="page"] { color: var(--veil-accent); font-weight: 700; }
   html.mobile #phone-tabs button[aria-current="page"] svg { translate: 0 -2px; }
   html.mobile #phone-tabs button:active svg { scale: .92; }
-  @media (prefers-reduced-motion: no-preference) {
-    html.mobile :is(#together-view, #more-view):not([hidden]) { animation: phone-page-in 190ms cubic-bezier(.18,.76,.25,1) both; }
-    @keyframes phone-page-in { from { opacity: .65; transform: translateY(5px); } }
-  }
   @media (prefers-reduced-motion: reduce) {
     html.mobile #phone-tabs button svg { transition: none; }
   }
