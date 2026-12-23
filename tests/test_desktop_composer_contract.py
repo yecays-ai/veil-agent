@@ -9,6 +9,41 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class DesktopComposerContract(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
+    def test_composing_heartbeat_renews_lease_without_stealing_source(self):
+        js = r"""
+        const fs = require('node:fs');
+        const vm = require('node:vm');
+        const assert = require('node:assert/strict');
+        const source = fs.readFileSync('desktop/chat-composer.js', 'utf8');
+        const start = source.indexOf('  function sync(activity=false){');
+        const end = source.indexOf('  function setPanel(', start);
+        assert.ok(start >= 0 && end > start, 'extract the production sync function');
+        const timers = [];
+        const sent = [];
+        const ctx = vm.createContext({
+          enabled: true, composing: undefined, heartbeat: null, seq: 0, lease: 25000,
+          panel: null, stickerSend: null, clientId: 'desktop-client',
+          keyboard: () => true, mediaActive: () => false,
+          document: { hidden: false },
+          api: (path, payload) => { sent.push({path, ...payload}); return Promise.resolve({ok:true}); },
+          setTimeout: (fn, delay) => { const id=timers.length+1; timers.push({id,fn,delay}); return id; },
+          clearTimeout: () => {},
+        });
+        vm.runInContext(source.slice(start, end) + '\nthis.sync=sync;', ctx);
+        ctx.sync(false);
+        assert.equal(sent[0].activity, false, 'initial snapshot is not user activity');
+        ctx.sync(true);
+        assert.equal(sent[1].activity, true, 'focus/input is real user activity');
+        timers.at(-1).fn();
+        assert.equal(sent[2].composing, true);
+        assert.equal(sent[2].activity, false, 'lease renewal must not reclaim ownership');
+        ctx.sync(true);
+        assert.equal(sent[3].activity, true, 'later typing can reclaim an unchanged open composer');
+        """
+        result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,
+                                      text=True, encoding='utf-8', errors='replace', timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_busy_allows_voice_and_user_event_flushes_reveal_queue(self):
         js = r"""
         const fs = require('node:fs');

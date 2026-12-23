@@ -1422,6 +1422,41 @@ class ApprovedAppCardTests(unittest.TestCase):
             self.assertEqual(backend.apply_visual_input.call_count, 9)
             self.assertFalse((Path(directory) / 'approved.json').exists())
 
+    @unittest.skipUnless(os.name == 'nt', 'Uses Win32 SendInput')
+    def test_visual_double_click_dispatches_one_native_sequence(self):
+        import ctypes
+        events = []
+        def send(count, inputs, size):
+            if count == 4:
+                events.append([item.mouse.flags for item in inputs])
+            return count
+        with patch.object(ctypes.windll.user32, 'SendInput', Mock(side_effect=send)):
+            WindowsInteractionBackend._send_visual_input(0, 2)
+        self.assertEqual(events, [[2, 4, 2, 4]])
+        for accepted in (1, 2, 3):
+            with patch.object(ctypes.windll.user32, 'SendInput', Mock(side_effect=[accepted, 1])) as native:
+                with self.assertRaises(InteractionUncertain):
+                    WindowsInteractionBackend._send_visual_input(0, 2)
+                self.assertEqual(native.call_count, 1 + accepted % 2)
+
+    def test_visual_double_click_uses_existing_authorization(self):
+        from veil.tools.host_turn import HostWork, execution_task, host_work_scope
+        with tempfile.TemporaryDirectory() as directory:
+            tools, backend, _, _ = self.make(directory, [])
+            args = dict(app_id='fastorange', window_id=self.WID, action='visual_double_click', frame_id='0'*24, x=8, y=12)
+            meta = dict(type='ListItemControl', name='Song', automation_id='', ancestor_labels=())
+            backend.visual_click_target = lambda *a: ((), (8, 12), dict(meta))
+            backend.apply_visual_input = Mock()
+            denied = Mock(return_value='n')
+            with execution_task('fixture-double'), host_work_scope(HostWork(tools.character_id, 'select a song')):
+                self.assertEqual(tools.invoke('windows_control_action', args, denied, owner_task=True)[1], '成功')
+                self.assertEqual(backend.apply_visual_input.call_args.kwargs['clicks'], 2)
+                denied.assert_not_called()
+                meta['name'] = 'Send'
+                self.assertEqual(tools.invoke('windows_control_action', args, denied, owner_task=True)[1], '被拒绝')
+                denied.assert_called_once()
+                backend.apply_visual_input.assert_called_once()
+
     def test_visual_approval_cannot_move_to_another_risky_control(self):
         from veil.tools.host_turn import HostWork, execution_task, host_work_scope
         for change in ('none', 'before_dispatch', 'after_hover'):

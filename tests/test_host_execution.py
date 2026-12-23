@@ -1356,9 +1356,10 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
 
         img = self._make_image(self.root / 'picture.png')
         result, state, _ = self.tools.invoke('read_image', {'path': str(img)}, owner_host_turn=True)
-        ctx = TurnContext.for_tool_loop([{'role': 'user', 'content': 'Look at the image.'}], 0, 0,
-                                        self.cfg.provider, None, cfg=self.cfg,
-                                        degrade_photo=Mock(), log_tool=Mock())
+        ctx = TurnContext('Look at the image.', role='peter', cfg=self.cfg, memory=None, history=[],
+                          observed_ratio=None, opening_turn=False, autonomy=False, memory_query=None)
+        ctx.messages = [{'role': 'user', 'content': 'Look at the image.'}]
+        ctx.bind_tool_loop(degrade_photo=Mock(), log_tool=Mock())
         receipt = 'Image not sent; the model has not seen it.'
         ctx.messages.append({'role': 'tool', 'tool_call_id': 'image-1', 'content': receipt})
         ctx.limit = ctx.request_size([])

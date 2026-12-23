@@ -77,12 +77,17 @@ def chat_rows(chat):
 
 
 def _find_chat_row(chat, message_id):
-    return next((r for r in reversed(chat_rows(chat)) if r.get('message_id') == message_id), None)
+    return next(({**row, 'message_id': message_id} for row in reversed(chat.store.read_incremental(chat.path))
+                 if message_id_for(row) == message_id), None)
 
 
-def read_interactions(chat):
+def processing_records(chat, records=None):
+    return chat.store.read_incremental(f'{chat.cfg.id}/{PROCESSING_LOG}') if records is None else records
+
+
+def read_interactions(chat, records=None):
     return [{**r['interaction'], 'at': r['interaction'].get('at') or r.get('time') or ''}
-            for r in chat.store.read_incremental(f'{chat.cfg.id}/{PROCESSING_LOG}')
+            for r in processing_records(chat, records)
             if isinstance(r, dict) and isinstance(r.get('interaction'), dict) and isinstance(r['interaction'].get('kind'), str)]
 
 
@@ -141,10 +146,24 @@ def is_interaction_states_note(message):
     return message['role'] == 'user' and str(message.get('content', '')).startswith(INTERACTION_STATES_HEADER)
 
 
-def project_open_interaction_states(chat, events, *, reaction_notice=None):
-    if not events or not (states := project_message_states(chat)):
+def project_open_state(chat, history, events, *, include_read_receipts=False, reaction_notice=None):
+    if not events:
         return None
-    reader, seen_user, lines = user_name(chat.cfg), False, []
+    records = processing_records(chat)
+    receipts, reader = (read_receipts(chat, records) if include_read_receipts else {}), user_name(chat.cfg)
+    for ev, msg in reversed(list(zip(events, history))) if include_read_receipts else ():
+        if ev.get('recalled'):
+            continue
+        if ev.get('role') == 'user' or msg.get('role') == 'user':
+            break
+        if ev.get('role') == msg.get('role') == 'assistant' and ev.get('origin') == 'reply' and isinstance(msg.get('content'), str):
+            seen = receipts.get(ev.get('message_id'))
+            status = (f'Read by {reader} at {local_time_label(seen)}' if seen else
+                      f"{ev['source'].upper()} accepted; remote read status unknown" if external_chat_source(ev.get('source')) else f'Unread by {reader}')
+            msg['content'] += f'\n[{status}]'
+    if not (states := project_message_states(chat, read_interactions(chat, records))):
+        return None
+    seen_user, lines = False, []
     for pos, ev in enumerate(reversed([e for e in events if e['role'] in ('user', 'assistant')]), 1):
         if ev.get('recalled'):
             continue
@@ -197,9 +216,9 @@ def interaction_activity(chat, event, row=None, *, include_partial=False):
     return {'text': text, 'time': event['at'], 'message_id': event.get('message_id')} if text else None
 
 
-def recent_interaction_activity(chat, *, after='', exclude=None, include_partial=False, include_character=False):
+def recent_interaction_activity(chat, *, after='', exclude=None, include_partial=False, include_character=False, interaction_events=None, chat_events=None):
     cutoff, events, rx = _parse_iso(after), [], {}
-    for ev in read_interactions(chat):
+    for ev in (read_interactions(chat) if interaction_events is None else interaction_events):
         kind, actor, mid, emoji = ev['kind'], ev.get('actor'), ev.get('message_id'), ev.get('emoji')
         if actor == 'character' and include_character:
             if kind == 'unreact':
@@ -216,15 +235,15 @@ def recent_interaction_activity(chat, *, after='', exclude=None, include_partial
             events.append(ev)
     if not events:
         return []
-    rows = {r['message_id']: r for r in chat_rows(chat)}
+    rows = {message_id_for(r): r for r in (chat.store.read_incremental(chat.path) if chat_events is None else chat_events)}
     done = {e['message_id'] for e in events if e.get('state') == 'played_complete'} if include_partial else set()
     return [item for e in events[-80:] if (item := interaction_activity(chat, e, rows.get(e.get('message_id')),
                                                                         include_partial=include_partial and e.get('message_id') not in done))]
 
 
-def private_interaction_notices(chat, *, after='', exclude=None):
+def private_interaction_notices(chat, *, after='', exclude=None, chat_events=None):
     buckets = OrderedDict()
-    for item in recent_interaction_activity(chat, after=after, exclude=exclude, include_partial=True):
+    for item in recent_interaction_activity(chat, after=after, exclude=exclude, include_partial=True, chat_events=chat_events):
         dt = _parse_iso(item['time'])
         key = dt.astimezone().strftime(f'%Y-%m-%d %H:{(dt.astimezone().minute // 10) * 10:02d}') if dt else ''
         buckets.setdefault(key, []).append(item)
@@ -401,9 +420,10 @@ def attach_private_note(chat, request_id, message_ids, note):
 def message_record(chat, message_id):
     if message_id not in {r.get('message_id') for r in chat.history_events}:
         raise MessageNotFound('这条消息不在当前对话中，请重新打开菜单后再试。')
-    if (match := next(((i, r) for i, r in enumerate(chat_rows(chat)) if r['message_id'] == message_id), None)) is None:
-        raise MessageNotFound('找不到这条消息，请重新打开菜单后再试。')
-    return match
+    if match := next(((i, {**row, 'message_id': message_id}) for i, row in enumerate(chat.store.read_incremental(chat.path))
+                      if message_id_for(row) == message_id), None):
+        return match
+    raise MessageNotFound('找不到这条消息，请重新打开菜单后再试。')
 
 
 def delete_messages(chat, message_ids):
@@ -554,9 +574,9 @@ def build_self_description(cfg, budget, memory=False, capabilities=None, voice=F
     return stable + '\n' + ((live + '\n') if live else '') + changing
 
 
-def read_receipts(chat):
+def read_receipts(chat, records=None):
     receipts = {}
-    for r in chat.store.read_incremental(f'{chat.cfg.id}/{PROCESSING_LOG}'):
+    for r in processing_records(chat, records):
         for mid in r.get('viewed_message_ids', ()):
             receipts.setdefault(mid, r['time'])
     return receipts
@@ -579,18 +599,6 @@ def autonomy_message_note(message, facts):
     return f'\n[p.s. you sent this on your own during an autonomous wake{channel}{place}{since}]'
 
 
-def project_open_read_receipts(chat, history, events):
-    receipts, reader = read_receipts(chat) if events else {}, user_name(chat.cfg)
-    for ev, msg in reversed(list(zip(events, history))):
-        if ev.get('recalled'):
-            continue
-        if ev.get('role') == 'user' or msg.get('role') == 'user':
-            break
-        if ev.get('role') == msg.get('role') == 'assistant' and ev.get('origin') == 'reply' and isinstance(msg.get('content'), str):
-            seen = receipts.get(ev.get('message_id'))
-            status = (f'Read by {reader} at {local_time_label(seen)}' if seen else
-                      f"{ev['source'].upper()} accepted; remote read status unknown" if external_chat_source(ev.get('source')) else f'Unread by {reader}')
-            msg['content'] += f'\n[{status}]'
 
 
 def record_read_receipts(chat, message_ids):

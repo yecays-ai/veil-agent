@@ -150,7 +150,8 @@ def project_media(messages, *, protocol='openai', audio=True, files=True, video=
         if not isinstance(parts, list):
             changed.append(message)
             continue
-        content, strip_voice, seen_urls = [], False, set()
+        content, strip_voice = [], False
+        seen_urls = {p['file_uri'] for p in parts if isinstance(p, dict) and p.get('type') == 'video' and p.get('file_uri')}
         for part in parts:
             if not isinstance(part, dict) or part.get('type') != 'media_reference':
                 content.append(part)

@@ -245,7 +245,7 @@ class Chat:
         ], key=lambda r: timeline_time(r.get('time')))
         self.model_history_events = sorted([
             *(r for r in self.history_events if not r.get('notice_pending')),
-            *private_interaction_notices(self, after=cutoff, exclude=reaction_notice),
+            *private_interaction_notices(self, after=cutoff, exclude=reaction_notice, chat_events=events),
         ], key=lambda r: timeline_time(r.get('time')))
         model_history = model_history_messages(
             self, self.model_history_events, identity_text('[{user_name} sent a photo]', self.cfg),

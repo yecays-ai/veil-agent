@@ -444,7 +444,7 @@ async function poll(){
     const initial=after===0;
     if(pendingApproval!==s.pending)finishApproval(pendingApproval);
     pendingApproval=s.pending;
-    if(initial)syncComposing();
+    if(initial)syncComposing(false);
     for(const e of s.events){
       // One event that cannot be drawn must not look like a lost connection or stall the cursor.
       try{receiveEvent(e,initial)}catch(err){
@@ -470,8 +470,8 @@ async function poll(){
     pollTimer=setTimeout(poll,delay);
   }
 }
-imageButton.onclick=()=>{pickerOpen=true;syncComposing();imageFile.click()};
-imageFile.onchange=()=>{chooseImages(imageFile.files||[]);pickerOpen=false;setComposerPanel(null);syncComposing()};
+imageButton.onclick=()=>{pickerOpen=true;syncComposing(true);imageFile.click()};
+imageFile.onchange=()=>{chooseImages(imageFile.files||[]);pickerOpen=false;setComposerPanel(null);syncComposing(true)};
 ['dragenter','dragover'].forEach(type=>composer.addEventListener(type,e=>{e.preventDefault();composer.classList.add('image-drop-active')}));
 ['dragleave','drop'].forEach(type=>composer.addEventListener(type,e=>{e.preventDefault();if(type==='drop')chooseImages(e.dataTransfer?.files||[]);composer.classList.remove('image-drop-active')}));
 if(document.addEventListener)document.addEventListener('paste',e=>{
@@ -493,7 +493,7 @@ async function send(text,sticker=false){
   const requestId=!attached.length&&fromBox?(draftRequests.get(text)||newMessageId()):newMessageId();
   if(!attached.length&&fromBox){if(!draftRequests.has(text))draftRequests.set(text,requestId);if(!text.startsWith('/'))rememberBubbleOrigin(requestId)}
   const preview=fromBox&&!attached.length&&!text.startsWith('/');
-  const clearDraft=()=>{chatComposer.forgetDraft();box.value='';resizeBox();syncComposing();if(quote&&pendingQuote===quote)clearQuote()};
+  const clearDraft=()=>{chatComposer.forgetDraft();box.value='';resizeBox();syncComposing(false);if(quote&&pendingQuote===quote)clearQuote()};
   const restore=()=>{
     if(!preview)return false;
     if(findMessageBubble(requestId)){draftRequests.delete(text);return true}
@@ -713,7 +713,7 @@ const chatComposer=window.createVeilComposer({
   onSticker:text=>send(text,true),onChange:()=>setBusy(busy),
 });
 const {sync:syncComposing,setPanel:setComposerPanel}=chatComposer;
-imageFile.addEventListener('cancel',()=>{pickerOpen=false;setComposerPanel(null);syncComposing()});
+imageFile.addEventListener('cancel',()=>{pickerOpen=false;setComposerPanel(null);syncComposing(true)});
 log.addEventListener('scroll',()=>{composerFollowingBottom=log.scrollHeight-log.scrollTop-log.clientHeight<80});
 new ResizeObserver(()=>{if(composerFollowingBottom)requestAnimationFrame(()=>{log.scrollTop=log.scrollHeight})}).observe($('composer-footer'));
 virtualDialog.addEventListener('close',syncComposing);

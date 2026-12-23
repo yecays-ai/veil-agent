@@ -231,10 +231,8 @@ footer{flex:none;background:rgb(var(--surface-rgb)/var(--window-alpha));border-t
 .label,.muted,.section-heading>span{font-size:11px}
 .tools-card button,.appearance-card button,#runtime button{padding:6px 11px}
 .section-heading{align-items:flex-start}
-.activity-summary #last-activity-summary{color:var(--text);font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
-.activity-summary details{margin-top:10px;font-size:12px}
-.activity-summary summary,.tools-card summary{cursor:pointer;color:var(--accent)}
-.activity-summary pre,.tools-card pre{max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--panel-2);color:var(--text);font:11px/1.55 Consolas,monospace}
+.tools-card summary{cursor:pointer;color:var(--accent)}
+.tools-card pre{max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--panel-2);color:var(--text);font:11px/1.55 Consolas,monospace}
 .appearance-card,.tools-card{display:flex;flex-direction:column;gap:13px}
 .appearance-card .section-heading p{margin:3px 0 0}
 .quiet-button{flex:none;font-size:11px}
@@ -409,12 +407,6 @@ body{isolation:isolate}
 .models-card button:hover{border-color:var(--accent)}
 .models-card>button{align-self:flex-start}
 .model-list{display:grid;gap:6px}
-.model-item{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--line);padding-top:6px}
-.model-item div{min-width:0}
-.model-item strong{display:block;font-size:12px;overflow-wrap:anywhere}
-.model-item small{display:block;color:var(--muted);font-size:11px;overflow-wrap:anywhere}
-.model-item .tool-row{flex:none}
-.model-item .danger{color:#d0516b}
 .model-form{display:flex;flex-direction:column;gap:8px;border:1px dashed var(--line);border-radius:10px;padding:10px}
 .model-form[hidden]{display:none}
 .model-form label{display:flex;flex-direction:column;gap:3px;font-size:12px}

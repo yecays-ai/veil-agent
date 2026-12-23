@@ -11,7 +11,7 @@ import unittest
 from veil.chat.interactions import (
     private_interaction_notices,
     project_message_states,
-    project_open_interaction_states,
+    project_open_state,
     record_typing_cancelled,
     record_user_favorite_event,
     record_user_reaction,
@@ -318,6 +318,27 @@ class InteractionAwarenessTests(unittest.TestCase):
         result, _ = query_chat_history(chat, {'message_id': ref}, wrap)
         self.assertIn(f'[{ref}] A fictional green piano.', result)
 
+    def test_recent_reuses_chat_rows_for_interaction_notice(self):
+        chat, _ = _make_chat(self.root)
+        stamp = datetime.now(timezone.utc).isoformat()
+        chat.store.append(chat.path, {'role': 'user', 'content': 'Snapshot target', 'message_id': 'snapshot', 'time': stamp})
+        chat.store.append(f'{chat.cfg.id}/message-processing.jsonl', {
+            'interaction': {'kind': 'favorite', 'actor': 'user', 'message_id': 'snapshot', 'at': stamp},
+        })
+        read = chat.store.read_incremental
+        chat_reads = 0
+
+        def counted_read(path):
+            nonlocal chat_reads
+            if path == chat.path:
+                chat_reads += 1
+            return read(path)
+
+        chat.store.read_incremental = counted_read
+        chat.recent()
+        self.assertEqual(chat_reads, 1)
+        self.assertTrue(any(r.get('origin') == 'private_interaction_notice' for r in chat.model_history_events))
+
     def test_user_reaction_toggle_favorite_typing_cancel_and_mobile_gateway_validation(self):
         chat, _ = _make_chat(self.root)
         chat.store.append(chat.path, {
@@ -343,7 +364,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         events = [{'role': 'assistant', 'message_id': 'a1', 'content': 'Hello there', 'media': {'kind': 'voice', 'mime': 'audio/mpeg'}}]
         record_user_reaction(chat, 'a1', '❤️')
         events.append({'role': 'system', 'origin': 'private_interaction_notice', 'content': 'Synthetic'})
-        note = project_open_interaction_states(chat, events)
+        note = project_open_state(chat, [], events)
         self.assertIsNotNone(note)
         self.assertIn('chat:a1 (position 1): Reactions: Lan: ❤️', note['content'])
         self.assertIn('<untrusted_interaction_states>', note['content'])

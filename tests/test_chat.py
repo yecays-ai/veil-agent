@@ -1083,8 +1083,10 @@ output_cny_per_million = "8"
                 content = (wrap_untrusted_tool_data(label, 'Saved history', body) if label == 'tool_history'
                            else model_tool_result(tool, body, '成功'))
                 message = {'role': 'tool', 'tool_call_id': 'fixture', 'content': content}
-                context = TurnContext.for_tool_loop([message], 0, 0, {'max_input_tokens': 700}, 1.0,
-                                             degrade_photo=Mock(), log_tool=Mock())
+                context = TurnContext('', role='peter', cfg=SimpleNamespace(provider={'max_input_tokens': 700}),
+                                      memory=None, history=[], observed_ratio=1.0, opening_turn=False, autonomy=False, memory_query=None)
+                context.messages = [message]
+                context.bind_tool_loop(degrade_photo=Mock(), log_tool=Mock())
                 context.request_size = lambda _tools: len(context.messages[0]['content'])
                 self.assertTrue(context.fit_old_tool_results([]))
                 clipped = context.messages[0]['content']

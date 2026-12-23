@@ -277,6 +277,47 @@ class S3ModelBaseTests(unittest.TestCase):
         yt_proj = project_media(yt_msgs, protocol='gemini_native', video=True)
         self.assertEqual(yt_proj[0]['content'][1], {'type': 'video', 'file_uri': 'https://youtu.be/dQw4w9WgXcQ'})
 
+    def test_history_media_does_not_block_a_new_text_turn(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(TOML.replace('["text", "image", "audio", "pdf"]', '["text"]'), encoding='utf-8')
+        cfg = load_character(self.root, 'test')
+        budget = Budget(self.store)
+        chat = Chat(cfg, self.store, budget, Mock())
+        router = chat.model_router
+        candidate = router._candidates_for_role(cfg, 'peter')[0]
+        for mime, kind in (('video/mp4', 'video'), ('application/pdf', 'pdf')):
+            for default in (True, False):
+                with self.subTest(mime=mime, default=default):
+                    ref = {'type': 'media_reference', 'id': 'a' * 32, 'mime': mime,
+                           'historical': True, 'tokens': 4096}
+                    messages = [{'role': 'user', 'content': [ref]}, {'role': 'assistant', 'content': 'Saw it'},
+                                {'role': 'user', 'content': 'Hello'}]
+                    c = {**candidate, 'is_default': default}
+                    reason, prepared = router._prepare_candidate(cfg, budget, chat.model, c, 'peter', messages, None,
+                                                                   media_dir=self.store.root / 'test' / 'media')
+                    self.assertEqual(reason, '')
+                    self.assertEqual(prepared[2][-1]['content'], 'Hello')
+                    self.assertIn('omitted', prepared[2][0]['content'][0]['text'])
+                    ref['historical'] = False
+                    reason, _ = router._prepare_candidate(cfg, budget, chat.model, c, 'peter', messages, None)
+                    self.assertEqual(reason, kind + '_unsupported')
+
+    def test_youtube_is_projected_once_in_the_provider_request(self):
+        from veil.core.model_client import _to_gemini_parts
+        cfg = load_character(self.root, 'test')
+        cfg.models.use('peter', 'builtin:gemini_ch')
+        cfg = load_character(self.root, 'test')
+        budget = Budget(self.store)
+        chat = Chat(cfg, self.store, budget, Mock())
+        candidate = next(c for c in chat.model_router._candidates_for_role(cfg, 'peter') if c['id'] == 'builtin:gemini_ch')
+        url = 'https://youtu.be/dQw4w9WgXcQ'
+        messages = [{'role': 'user', 'content': f'Watch {url} {url}'}]
+        reason, prepared = chat.model_router._prepare_candidate(
+            cfg, budget, chat.model, candidate, 'peter', messages, None, media_dir=self.store.root / 'test' / 'media')
+        self.assertEqual(reason, '')
+        parts = _to_gemini_parts(prepared[2][0]['content'])
+        self.assertEqual([p['fileData']['fileUri'] for p in parts if 'fileData' in p], [url])
+
     def test_media_projection_does_not_lower_the_request_token_estimate(self):
         cfg = load_character(self.root, 'test')
         cfg.models.use('peter', 'builtin:gemini_ch')

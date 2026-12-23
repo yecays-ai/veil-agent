@@ -73,7 +73,7 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
             'Use a fresh windows_observe control_id for UIA. If UIA is unusable, activate the window once, observe with visual_fallback=force, then use the returned frame_id and original image pixels x,y. Observe again to verify. Unknown/external writes need approval; OS/security, payment, deletion and installation are blocked. Stop or human input wins.',
             {'app_id': {'type': 'string'}, 'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
              'control_id': {'type': 'string', 'description': 'Exact control_id from a fresh windows_observe result.'},
-             'action': {'type': 'string', 'enum': ['invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text', 'visual_click', 'visual_scroll']},
+             'action': {'type': 'string', 'enum': ['invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text', 'visual_click', 'visual_double_click', 'visual_scroll']},
              'text': {'type': 'string', 'description': 'Required for set_text; replaces the entire value.'},
              'frame_id': {'type': 'string', 'description': 'Screenshot frame_id for visual actions only.'},
              'x': {'type': 'integer'}, 'y': {'type': 'integer'},
@@ -671,6 +671,7 @@ class WindowsInteractionTools:
         app_id, window_id, action = (args.get(k) for k in ('app_id', 'window_id', 'action'))
         frame_id, x, y = (args.get(k) for k in ('frame_id', 'x', 'y'))
         scrolling = action == 'visual_scroll'
+        clicks = 2 if action == 'visual_double_click' else 1
         steps = args.get('steps') if scrolling else 0
         required = {'app_id', 'window_id', 'action', 'frame_id', 'x', 'y'} | ({'steps'} if scrolling else set())
         if (set(args) != required
@@ -720,7 +721,7 @@ class WindowsInteractionTools:
 
         grant = None
         scope = {'op': 'windows_visual_input', **args}
-        verb = '滚动' if scrolling else '点击'
+        verb = '滚动' if scrolling else '双击' if clicks == 2 else '点击'
         if not direct:
             label = (original.get('name') or '').strip()
             label = (label if label != app['label'] else '') or (original.get('help_text') or '').strip() or '控件用途不明'
@@ -742,7 +743,7 @@ class WindowsInteractionTools:
                     validate_control(current, current_app, fresh)
                     approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=stopped)
                 self.backend.apply_visual_input(
-                    current, current_geometry, current_point, stopped, self.input_monitor, snapshot, steps,
+                    current, current_geometry, current_point, stopped, self.input_monitor, snapshot, steps, clicks=clicks,
                     validate_control=lambda latest, meta: validate_control(latest, current_app, meta))
             self._run_action_with_input_guard(dispatch, stop, approved=grant is not None)
             return self._success({'app_id': app_id, 'window_id': window_id, 'action': action,
@@ -754,7 +755,7 @@ class WindowsInteractionTools:
 
     def _control_action(self, args, approval, should_stop, summary, *, task_access=False):
         action = args.get('action')
-        if action in ('visual_click', 'visual_scroll'):
+        if action in ('visual_click', 'visual_double_click', 'visual_scroll'):
             return self._visual_action(args, approval, should_stop, summary, task_access=task_access)
         if (set(args) - {'app_id', 'window_id', 'control_id', 'action', 'text'}
                 or not {'app_id', 'window_id', 'control_id', 'action'}.issubset(args)

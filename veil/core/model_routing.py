@@ -146,7 +146,7 @@ def required_modalities(messages):
                 mods.add('pdf')
             elif kind in ('video', 'video_url', 'media'):
                 mods.add('video')
-            elif kind == 'media_reference':
+            elif kind == 'media_reference' and not p.get('historical'):
                 mime = str(p.get('mime') or '')
                 if mime.startswith('audio/'):
                     mods.add('audio')

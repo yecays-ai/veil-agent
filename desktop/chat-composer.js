@@ -36,18 +36,18 @@ window.createVeilComposer = ({ $, input, root, api, clientId, enabled, stickers,
   function keyboard(){
     return window.veilMobile?.isEditingDraft?.() ?? (document.hasFocus() && (ime || document.activeElement===input));
   }
-  function sync(){
+  function sync(activity=false){
     if(!enabled)return;
     const active=(!document.hidden&&(keyboard()||panel!==null))||stickerSend!==null||mediaActive();
-    if(active===composing)return;
+    if(active===composing&&!activity)return;
     composing=active;
     clearTimeout(heartbeat);
     const revision=++seq, failed=()=>{if(seq===revision)composing=undefined};
-    api('/api/composing',{composing:active,client_id:clientId,seq:revision})
+    api('/api/composing',{composing:active,client_id:clientId,seq:revision,activity})
       .then(response=>{if(!response.ok)failed()}).catch(failed);
     // A lease only clears disconnected clients. A close signal releases the wait immediately.
     if(active){
-      heartbeat=setTimeout(()=>{composing=undefined;sync()},lease);
+      heartbeat=setTimeout(()=>{composing=undefined;sync(false)},lease);
       heartbeat?.unref?.();
     }
   }
@@ -62,11 +62,11 @@ window.createVeilComposer = ({ $, input, root, api, clientId, enabled, stickers,
     tray.hidden=panel!=='plus';
     stickerPanel.hidden=panel!=='stickers';
     stickerButton.setAttribute('aria-expanded',String(panel==='stickers'));
-    sync();onChange();
+    sync(true);onChange();
   }
-  const changed=()=>{sync();onChange()};
+  const changed=()=>{sync(true);onChange()};
   input.addEventListener('focus',()=>{if(panel)setPanel(null);else changed()});
-  input.addEventListener('blur',()=>{ime=false;changed()});
+  input.addEventListener('blur',()=>{ime=false;sync(false);onChange()});
   let hadDraft=false, cancelTimer;
   function forgetDraft(){
     clearTimeout(cancelTimer);
@@ -79,14 +79,14 @@ window.createVeilComposer = ({ $, input, root, api, clientId, enabled, stickers,
       cancelTimer=setTimeout(()=>api('/api/composing',{composing:false,cancelled:true,client_id:clientId}).catch(()=>{}),1200);
     }
     hadDraft=hasText;
-    sync();
+    sync(true);
   });
-  input.addEventListener('compositionstart',()=>{ime=true;sync()});
-  input.addEventListener('compositionend',()=>{ime=false;sync()});
-  document.addEventListener('visibilitychange',sync);
+  input.addEventListener('compositionstart',()=>{ime=true;sync(true)});
+  input.addEventListener('compositionend',()=>{ime=false;sync(true)});
+  document.addEventListener('visibilitychange',()=>sync(!document.hidden));
   window.addEventListener('veil:composer-visibility',changed);
-  window.addEventListener('focus',sync);
-  window.addEventListener('blur',sync);
+  window.addEventListener('focus',()=>sync(true));
+  window.addEventListener('blur',()=>sync(false));
   for(const button of [more,stickerButton,$('send')])button.addEventListener('mousedown',event=>{
     if(event.button===0&&document.activeElement===input)event.preventDefault();
   });
@@ -157,8 +157,8 @@ window.createVeilComposer = ({ $, input, root, api, clientId, enabled, stickers,
           const reason=stickerBlockReason();
           if(reason){stickerSay(reason);return}
           const send=(stickerSend||Promise.resolve()).then(()=>onSticker(`[表情包：${pack.name}/${s.name}]`)).catch(error=>stickerSay(error.message));
-          stickerSend=send;sync();
-          send.then(()=>{if(stickerSend===send){stickerSend=null;sync()}});
+          stickerSend=send;sync(true);
+          send.then(()=>{if(stickerSend===send){stickerSend=null;sync(false)}});
         };
       }
       stickerGrid.appendChild(tile);
