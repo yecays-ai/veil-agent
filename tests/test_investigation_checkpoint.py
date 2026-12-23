@@ -144,14 +144,15 @@ class InvestigationCheckpointTests(unittest.TestCase):
         self.assertIn('do not replay', guard('stickers', args, 'stickers', True))
         self.assertIsNone(guard('stickers', {'pack': 'own'}, 'stickers', False))
 
-    def test_garden_can_poll_next_wake_after_a_confirmed_poll_not_an_unknown_one(self):
-        tool = 'mcp__galatea_garden__list_notifications'
-        row = self.record_wake_receipt(tool, {}, '成功', minute=30)
-        self.assertIsNone(self.wake_guard()(tool, {}, tool, True))
-        current = [dict(row, request_id='current', call_id='current-c1')]
-        self.assertIn('do not replay', self.wake_guard(current)(tool, {}, tool, True))
-        self.record_wake_receipt(tool, {}, '结果未确认', minute=40)
-        self.assertIn('do not replay', self.wake_guard()(tool, {}, tool, True))
+    def test_can_poll_next_wake_after_a_confirmed_poll_not_an_unknown_one(self):
+        for tool, args in (('mcp__galatea_garden__list_notifications', {}), ('mcp__qq__browse', {'view': 'unread'})):
+            with self.subTest(tool=tool):
+                row = self.record_wake_receipt(tool, args, '成功', minute=30)
+                self.assertIsNone(self.wake_guard()(tool, args, tool, True))
+                current = [dict(row, request_id='current', call_id='current-c1')]
+                self.assertIn('do not replay', self.wake_guard(current)(tool, args, tool, True))
+                self.record_wake_receipt(tool, args, '结果未确认', minute=40)
+                self.assertIn('do not replay', self.wake_guard()(tool, args, tool, True))
 
     def test_existing_workspace_move_uses_destination_for_legacy_receipt_guard(self):
         from veil.autonomy.long_tasks import LongTaskStore

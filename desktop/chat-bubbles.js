@@ -547,36 +547,35 @@ function cardRelation(card){
   return semanticRole(card.sender)==='user'?`送给 ${name}`:`${name} 送来`;
 }
 function cardStatusText(card){
-  const transfer={pending:'待接收',received:'已接收',declined:'已拒绝',returned:'已退回'};
+  const transfer={pending:'待接收',received:'已接收',declined:'已退回',returned:'已退回'};
   const gift={pending:'待收下',accepted:'已收下',declined:'已退回'};
   return (card.type==='transfer'?transfer:gift)[card.status]||'虚拟';
 }
 function virtualCardActions(card){
   if(semanticRole(card.recipient)!=='user')return [];
-  if(card.type==='transfer'&&card.status==='pending')return [['收下','card_receive'],['拒绝','card_decline']];
-  if(card.type==='gift'&&card.status==='pending')return [['收下','card_accept'],['婉拒','card_decline']];
+  if(card.type==='transfer'&&card.status==='pending')return [['收下','card_receive'],['退回','card_decline']];
+  if(card.type==='gift'&&card.status==='pending')return [['收下','card_accept'],['退回','card_decline']];
   return [];
 }
-async function submitVirtualCardAction(button,action,messageId){
+async function submitVirtualCardAction(button,action,messageId,status){
   const buttons=[...button.parentElement.querySelectorAll('button')];
   buttons.forEach(item=>item.disabled=true);
   try{
     const r=await api('/api/message/action',{action,message_id:messageId});
     const data=await r.json();
-    if(!r.ok||!data||data.ok===false){
-      buttons.forEach(item=>item.disabled=false);
-      add('error',(data&&data.message)||'虚拟卡片操作失败，请重试。');
-    }
+    if(!r.ok||!data||data.ok===false)throw new Error(data?.message||'卡片操作失败，请重试。');
+    return true;
   }catch(error){
     buttons.forEach(item=>item.disabled=false);
-    add('error',error.message||'虚拟卡片操作失败，请重试。');
+    status.textContent=error.message||'卡片操作失败，请重试。';
+    return false;
   }
 }
-function virtualCardHeading(label,detail,giftIcon){
+function virtualCardHeading(label,detail,giftIcon,statusIcon){
   const head=document.createElement('header');head.className='virtual-card-head';
   const icon=document.createElement('span');icon.className='virtual-card-icon';icon.setAttribute('aria-hidden','true');
-  if(giftIcon)icon.textContent=giftIcon;
-  else{icon.dataset.lucide='wallet';icon.dataset.size='20'}
+  if(giftIcon&&!statusIcon)icon.textContent=giftIcon;
+  else{icon.dataset.lucide=statusIcon||'wallet';icon.dataset.size='20'}
   const copy=document.createElement('span');copy.className='virtual-card-heading';
   const caption=document.createElement('small');caption.textContent=detail;
   const title=document.createElement('strong');title.textContent=label;
@@ -588,36 +587,46 @@ function renderVirtualCard(node,card,result=false){
   const gift=card.type==='gift';
   const cardNode=document.createElement('section');
   cardNode.className='virtual-card'+(result?' virtual-card-event':'');
-  let label=gift?'虚拟礼物':'虚拟转账',detail=cardRelation(card);
+  cardNode.dataset.kind=card.type;cardNode.dataset.status=result?card.action:card.status;
+  let label=gift?'一份小礼物':'转账',detail=cardRelation(card);
   if(result){
-    label=gift?'礼物结果':'转账结果';
+    detail=gift?'礼物':'转账';
     const who=card.actor==='user'?'你':characterName();
     const verb=gift?(card.action==='accept'?'收下了':'退回了'):
-      ({receive:'收下了',decline:'拒绝了',return:'退回了'}[card.action]||'处理了');
-    detail=who+verb;
+      ({receive:'收下了',decline:'退回了',return:'退回了'}[card.action]||'处理了');
+    label=who+verb;
   }
-  cardNode.append(virtualCardHeading(label,detail,gift?(card.icon||'🎁'):null));
+  cardNode.append(virtualCardHeading(label,detail,gift?(card.icon||'🎁'):null,result?(['receive','accept'].includes(card.action)?'check':'rotate-ccw'):null));
   if(!gift){
     const value=document.createElement('strong');value.className='virtual-card-value';
     value.textContent='¥'+(card.amount||(result?'':'0'));
     cardNode.append(value);
   }
   const note=document.createElement('p');note.className='virtual-card-note';
-  note.textContent=gift?(card.content||''):(card.note||(result?'':'仅聊天虚拟互动'));
-  if(note.textContent){note.tabIndex=0;cardNode.append(note)}
+  note.textContent=gift?(card.content||''):(card.note||'');
+  if(note.textContent)cardNode.append(note);
   const state=document.createElement('div');state.className='virtual-card-state';
-  state.textContent=result?'仅改这张虚拟卡片':cardStatusText(card);
+  state.textContent=(result?'':cardStatusText(card)+' · ')+'虚拟'+(gift?'礼物':'转账');
   cardNode.append(state);
-  const choices=result?[]:virtualCardActions(card);
-  if(choices.length){
-    const actions=document.createElement('div');actions.className='virtual-card-actions';
-    for(const [label,action] of choices){
-      const button=document.createElement('button');button.type='button';button.textContent=label;
-      button.onclick=()=>submitVirtualCardAction(button,action,node.dataset.messageId);
-      actions.append(button);
-    }
-    cardNode.append(actions);
-  }
+  cardNode.tabIndex=0;cardNode.setAttribute('role','button');
+  const open=()=>{
+    if(multiSelect||window.getSelection?.()?.isCollapsed===false)return;
+    openWorkspaceModal(gift?'礼物详情':'转账详情','',(content,close)=>{
+      const detail=cardNode.cloneNode(true);detail.classList.add('virtual-card-detail');
+      detail.removeAttribute('role');detail.removeAttribute('tabindex');detail.lastElementChild.setAttribute('role','status');content.append(detail);
+      const choices=result?[]:virtualCardActions(card);
+      if(!choices.length)return;
+      const actions=document.createElement('div');actions.className='virtual-card-actions';
+      for(const [label,action] of choices){
+        const button=document.createElement('button');button.type='button';button.textContent=label;
+        button.onclick=async()=>{if(await submitVirtualCardAction(button,action,node.dataset.messageId,detail.lastElementChild))close()};
+        actions.append(button);
+      }
+      content.append(actions);
+    });
+  };
+  cardNode.onclick=open;
+  cardNode.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();open()}};
   const favorite=node.dataset.favorite==='true';
   const avatarHead=node.querySelector(':scope > .msg-assistant-head');
   node.replaceChildren(cardNode);

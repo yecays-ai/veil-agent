@@ -71,7 +71,7 @@ TOOL_ACCESS = {
                      'mcp__nowhere__quotes', 'mcp__nowhere__souvenir', 'mcp__nowhere__where_am_i',
                      'mcp__printer__preview_image', 'mcp__printer__preview_note', 'mcp__printer__read_print'), 'r'),
     'lab_file_digest': 'rd',
-    'mcp__galatea_garden__list_notifications': 'o',
+    **dict.fromkeys(('mcp__galatea_garden__list_notifications', 'mcp__qq__browse'), 'o'),
     'search_chat_history': 'p',
     **dict.fromkeys(('web_fetch', 'web_research', 'web_search'), 'fp'),
     **dict.fromkeys(('autonomy_history', 'desktop_icons_read', 'expand_capability',
@@ -102,7 +102,7 @@ def capability_policy_label(policy, canonical_name, cfg):
     return {
         'allow': 'Direct use',
         'desktop_read': 'Direct read-only Windows observation',
-        'desktop_control': identity_text('Windows actions inside the program allowlist; saving, sending or overwriting asks {user_name}', cfg),
+        'desktop_control': identity_text('Ordinary Windows actions in eligible apps; saving, sending or overwriting asks {user_name}', cfg),
         'ask': identity_text("Needs {user_name}'s approval where policy requires it", cfg),
         'workspace': 'Direct use anywhere in your own workspace (replaced or deleted files keep a previous version)',
         'lab': 'Preview or open workspace HTML pages',

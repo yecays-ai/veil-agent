@@ -51,7 +51,7 @@ function refreshPhotoStack(group){
     album.photoStack={photos,images,view};
   }
   const caption=photos.at(-1).querySelector('.msg-photo-caption');
-  album.lastElementChild.replaceChildren(...(caption?[caption.cloneNode(true)]:[]));
+  album.lastElementChild.replaceChildren(...(caption?caption.cloneNode(true).childNodes:[]));
   photos.forEach(node=>node.classList.add('photo-album-member'));
 }
 function detachPhotoBubble(node){
