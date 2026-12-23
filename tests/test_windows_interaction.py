@@ -1612,10 +1612,18 @@ class ApprovedAppCardTests(unittest.TestCase):
             path.write_text(json.dumps({'notepad': {'label': 'Notepad', 'process_paths': [NOTEPAD_PATH]}}), encoding='utf-8')
             tools, _, _, _ = self.make(directory, [])
             before = tools.applications['notepad'].copy()
-            self.assertEqual(list_approved_apps(path, tools.applications), [])
+            self.assertEqual(list_approved_apps(path, tools.configured_app_ids), [])
             self.assertFalse(tools.approve_open_app('notepad'))
             self.assertFalse(tools.revoke_approved_app('notepad'))
             self.assertEqual(tools.applications['notepad'], before)
+            from veil.windows.windows_interaction import _read_approved_apps, _validated_approved_apps
+            configured = _validated_approved_apps(_read_approved_apps(path))
+            identical = WindowsInteractionTools(True, configured, backend=tools.backend, platform_enabled=True,
+                                                input_monitor=FakeInputMonitor(), approved_apps_path=path)
+            self.assertEqual(list_approved_apps(path, identical.configured_app_ids), [])
+            self.assertFalse(identical.approve_open_app('notepad'))
+            self.assertFalse(identical.revoke_approved_app('notepad'))
+            self.assertEqual(identical.applications, configured)
 
     def test_settings_page_can_add_an_open_app_without_a_card(self):
         from veil.windows.windows_interaction import list_approved_apps

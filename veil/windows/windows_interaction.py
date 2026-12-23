@@ -138,11 +138,9 @@ def _validated_approved_apps(rows):
     })
 
 
-def list_approved_apps(path, applications=None):
-    rows = _read_approved_apps(path)
-    loaded = _validated_approved_apps(rows)
+def list_approved_apps(path, configured_ids=()):
     return [{'app_id': aid, 'label': str(r.get('label', aid))[:60], 'text_input': r.get('text_input') is True}
-            for aid, r in rows.items() if applications is None or applications.get(aid) == loaded[aid]]
+            for aid, r in _read_approved_apps(path).items() if aid not in configured_ids]
 
 
 def _write_approved_apps(path, rows):
@@ -204,7 +202,8 @@ class WindowsInteractionTools:
                  store=None, character_id=None, lab=None, approved_apps_path=None, cfg=None):
         self.enabled = enabled is True
         self.platform_enabled = (os.name == 'nt') if platform_enabled is None else bool(platform_enabled)
-        self.applications = applications or {}
+        self.applications = dict(applications or {})
+        self.configured_app_ids = frozenset(self.applications)
         self.discovery = discovery or WindowsAppDiscovery(
             allow_browsers=(getattr(cfg, 'web', None) or {}).get('enabled') is True)
         self.discovered_applications = {}
@@ -251,10 +250,7 @@ class WindowsInteractionTools:
 
     def revoke_approved_app(self, app_id):
         with _APPROVED_APPS_LOCK:
-            if self.approved_apps_path is None:
-                return False
-            editable = any(row['app_id'] == app_id for row in list_approved_apps(self.approved_apps_path, self.applications))
-            if not editable or not remove_approved_app(self.approved_apps_path, app_id):
+            if self.approved_apps_path is None or app_id in self.configured_app_ids or not remove_approved_app(self.approved_apps_path, app_id):
                 return False
             self.applications.pop(app_id, None)
             return True
@@ -285,10 +281,12 @@ class WindowsInteractionTools:
         return list(found.values())
 
     def approve_open_app(self, app_id):
+        if app_id in self.configured_app_ids:
+            return False
         if self.approved_apps_path is not None:
             with _APPROVED_APPS_LOCK:
                 rows = _read_approved_apps(self.approved_apps_path)
-                if app_id in rows and self.applications.get(app_id) == _validated_approved_apps(rows)[app_id]:
+                if app_id in rows:
                     rows[app_id]['text_input'] = True
                     validated = _validated_approved_apps(rows)[app_id]
                     _write_approved_apps(self.approved_apps_path, rows)
