@@ -1373,7 +1373,7 @@ class ApprovedAppCardTests(unittest.TestCase):
             self.assertEqual(tools.invoke('windows_control_action', invoke_args, approval, autonomous=True)[1], '成功')
             approval.assert_not_called()
 
-    def test_visual_click_uses_observed_control_not_model_safety_claim(self):
+    def test_visual_click_only_asks_for_risky_controls_not_names(self):
         from veil.tools.host_turn import HostWork, execution_task, host_work_scope
         with tempfile.TemporaryDirectory() as directory:
             tools, backend, _, _ = self.make(directory, [])
@@ -1387,44 +1387,63 @@ class ApprovedAppCardTests(unittest.TestCase):
                     return tools.invoke('windows_control_action', args | overrides, denied, owner_task=True)
                 self.assertEqual(call()[1], '成功')
                 self.assertEqual(call(action='visual_scroll', steps=-1)[1], '成功')
-                self.assertEqual(backend.apply_visual_input.call_count, 2)
+                for label in ('Play', '', 'Favorites', '播放全部'):
+                    meta['name'] = label
+                    self.assertEqual(call()[1], '成功')
+                meta.update(name='Favorites', ancestor_labels=('Save Your Tears',))
+                self.assertEqual(call()[1], '成功')
+                meta.update(type='SliderControl', name='Volume', ancestor_labels=())
+                self.assertEqual(call(action='visual_scroll', steps=-1)[1], '成功')
+                meta['type'] = 'ButtonControl'
+                self.assertEqual(backend.apply_visual_input.call_count, 8)
                 self.assertEqual(denied.call_count, 0)
-                for label in ('', 'Send'):
+                for label in ('Send', 'Transfer', 'Share', 'Upload'):
                     meta['name'] = label
                     self.assertEqual(call()[1], '被拒绝')
-                meta['name'] = 'Purchase'
+                meta.update(name='', ancestor_labels=('Send',))
                 self.assertEqual(call()[1], '被拒绝')
-                self.assertEqual(call(effect='ordinary')[1], '被拒绝')
-                self.assertEqual(denied.call_count, 2)
-                self.assertEqual(backend.apply_visual_input.call_count, 2)
-                for label in ('Send', 'Transfer', 'Place order', 'Confirm order', '确认订单', 'Share', 'Upload'):
+                meta.update(name='OK', ancestor_labels=('Confirmation dialog',))
+                self.assertEqual(call()[1], '被拒绝')
+                tools.applications['notepad']['actions'] = ['activate', 'invoke']
+                self.assertEqual(call(app_id='notepad', window_id=WINDOW_ID)[1], '被拒绝')
+                meta['ancestor_labels'] = ()
+                for label in ('Purchase', 'Place order', 'Confirm order', '确认订单'):
                     meta['name'] = label
-                    self.assertEqual(call(visual_purpose='playback')[1], '被拒绝')
-                meta.clear()
-                self.assertEqual(call(visual_purpose='playback')[1], '被拒绝')
-                self.assertEqual(backend.apply_visual_input.call_count, 2)
-                meta.update(type='DocumentControl', name='Fixture music player')
-                self.assertEqual(call(visual_purpose='playback')[1], '成功')
-                self.assertEqual(call()[1], '被拒绝')
-                meta.update(type='TextControl', name='Fixture track')
-                for intent in ('select', 'search', 'navigate'):
-                    meta['name'] = 'Order history' if intent == 'navigate' else 'Fixture track'
-                    self.assertEqual(call(visual_purpose=intent)[1], '成功')
-                for kind in ('ButtonControl', 'ListItemControl', 'RadioButtonControl'):
-                    meta.update(type=kind, name='Favorites')
-                    self.assertEqual(call(visual_purpose='navigate')[1], '成功')
-                meta['ancestor_labels'] = ('Send',)
-                self.assertEqual(call(visual_purpose='select')[1], '被拒绝')
-                self.assertEqual(backend.apply_visual_input.call_count, 9)
-                self.assertEqual(denied.call_count, 9)
+                    self.assertEqual(call()[1], '被拒绝')
+                self.assertEqual(call(effect='ordinary')[1], '被拒绝')
+                self.assertEqual(backend.apply_visual_input.call_count, 8)
+                self.assertEqual(denied.call_count, 6)
                 self.assertEqual(tools.invoke('windows_control_action', args, denied)[1], '被拒绝')
             tools.cfg = SimpleNamespace(tools={'host_execution': True})
             meta.update(type='ButtonControl', name='Play', automation_id='', ancestor_labels=())
             self.assertEqual(tools.invoke('windows_control_action', args, autonomous=True)[1], '成功')
             meta['name'] = 'Send'
             self.assertEqual(tools.invoke('windows_control_action', args, autonomous=True)[1], '被拒绝')
-            self.assertEqual(backend.apply_visual_input.call_count, 10)
+            self.assertEqual(backend.apply_visual_input.call_count, 9)
             self.assertFalse((Path(directory) / 'approved.json').exists())
+
+    def test_visual_approval_cannot_move_to_another_risky_control(self):
+        from veil.tools.host_turn import HostWork, execution_task, host_work_scope
+        for change in ('none', 'before_dispatch', 'after_hover'):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                tools, backend, _, _ = self.make(directory, [])
+                selected = dict(backend.windows[1], foreground=True)
+                args = dict(app_id='fastorange', window_id=self.WID, action='visual_click', frame_id='0'*24, x=8, y=12)
+                original = dict(type='ButtonControl', name='Send', automation_id='send', ancestor_labels=())
+                other = dict(original, name='Share', automation_id='share')
+                backend.visual_click_target = Mock(side_effect=[((), (8, 12), original),
+                    ((), (8, 12), other if change == 'before_dispatch' else original)])
+                sent = Mock()
+                def apply(*a, validate_control, **kw):
+                    validate_control(selected, other if change == 'after_hover' else original)
+                    sent()
+                backend.apply_visual_input = apply
+                approval = Mock(return_value='y')
+                with execution_task('fixture-send'), host_work_scope(HostWork(tools.character_id, 'fixture owner')):
+                    result, state, _ = tools.invoke('windows_control_action', args, approval, owner_task=True)
+                self.assertEqual(state == '成功', change == 'none', result)
+                self.assertEqual(sent.call_count, int(change == 'none'))
+                approval.assert_called_once()
 
     @unittest.skipUnless(os.name == 'nt', 'Uses simulated Win32 calls')
     def test_visual_pause_rechecks_live_point_without_rescanning_window(self):
@@ -1474,8 +1493,8 @@ class ApprovedAppCardTests(unittest.TestCase):
                         patch('win32process.GetWindowThreadProcessId', side_effect=lambda *_: (1, 999 if hovered and change == 'pid' else selected['pid'])), \
                         execution_task('fixture-pause'), host_work_scope(HostWork(tools.character_id, 'pause a song')):
                     result, state, _ = tools.invoke('windows_control_action', args, approval, owner_task=True)
-                self.assertEqual(state == '成功', change == 'inert', result)
-                self.assertEqual(backend._send_visual_input.call_count, int(change == 'inert'))
+                self.assertEqual(state == '成功', change in ('inert', 'unknown', 'id', 'bounds'), result)
+                self.assertEqual(backend._send_visual_input.call_count, int(change in ('inert', 'unknown', 'id', 'bounds')))
                 backend.read_controls.assert_called_once()
                 approval.assert_not_called()
 
