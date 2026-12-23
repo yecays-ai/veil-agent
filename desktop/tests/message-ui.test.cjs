@@ -94,7 +94,7 @@ test('accepted cards have no follow-up action and the mini window uses its avata
   assert.equal(cardSandbox.cardRelation({ type: 'gift', sender: 'assistant' }), 'Ghost 送来');
   assert.equal(cardSandbox.virtualCardActions({ type: 'gift', recipient: 'Mira', status: 'pending' }).length, 2);
   assert.equal(cardSandbox.virtualCardActions({ type: 'transfer', recipient: 'user', status: 'received' }).length, 0);
-  assert.deepEqual(Array.from(cardSandbox.virtualCardActions({ type: 'gift', recipient: 'user', status: 'pending' }), x => x[0]), ['收下', '婉拒']);
+  assert.deepEqual(Array.from(cardSandbox.virtualCardActions({ type: 'gift', recipient: 'user', status: 'pending' }), x => x[0]), ['收下', '退回']);
   cardSandbox.applyIdentity({character_name:'Lan',user_name:'Peter'});
   assert.equal(cardSandbox.semanticRole('Lan'), 'user');
   assert.equal(cardSandbox.semanticRole('Peter'), 'character');
@@ -217,6 +217,9 @@ test('virtual card receipts and actionable cards keep different controls in the 
       this.classList = {add() {}, toggle() {}};
     }
     setAttribute() {}
+    removeAttribute() {}
+    get lastElementChild(){return this.children.at(-1)}
+    cloneNode() { return Object.assign(new Element(), {className:this.className,children:this.children.slice(),dataset:{...this.dataset}}); }
     append(...children) { this.children.push(...children); }
     replaceChildren(...children) { this.children = children; }
     prepend(child) { this.children.unshift(child); }
@@ -224,7 +227,8 @@ test('virtual card receipts and actionable cards keep different controls in the 
   }
   const context = {
     document: {createElement: () => new Element()}, window: {veilIconify() {}},
-    characterName: () => 'Ghost', semanticRole: value => value,
+    characterName: () => 'Ghost', semanticRole: value => value, multiSelect:false,
+    openWorkspaceModal: (_title,_subtitle,build)=>build(context.detail=new Element(),()=>{}),
   };
   vm.runInNewContext(source.slice(source.indexOf('function updateFavoriteBadge(')), context);
   const bubble = new Element();
@@ -232,12 +236,16 @@ test('virtual card receipts and actionable cards keep different controls in the 
   context.renderVirtualCard(bubble, card);
   const active = bubble.children[0];
   assert.equal(active.children[1].textContent, '¥22');
-  assert.deepEqual(active.children.at(-1).children.map(button => button.textContent), ['收下', '拒绝']);
+  assert.ok(!active.children.some(child => child.className === 'virtual-card-actions'));
+  active.onclick();
+  assert.deepEqual(context.detail.children.at(-1).children.map(button => button.textContent), ['收下', '退回']);
   context.renderVirtualCard(bubble, {...card, actor: 'user', action: 'receive'}, true);
   const receipt = bubble.children[0];
   assert.match(receipt.className, /virtual-card-event/);
   assert.equal(receipt.children[1].textContent, '¥22');
-  assert.equal(receipt.children.at(-1).textContent, '仅改这张虚拟卡片');
+  assert.equal(receipt.children.at(-1).textContent, '虚拟转账');
+  receipt.onclick();
+  assert.equal(context.detail.children.length,1);
   assert.ok(!receipt.children.some(child => child.className === 'virtual-card-actions'));
 });
 

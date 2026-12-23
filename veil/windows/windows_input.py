@@ -193,8 +193,6 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         self._cancelled(stopped)
         kind = meta['type']
         if action in ('invoke', 'select'):
-            if action == 'select' and kind not in ('TabItemControl', 'ListItemControl', 'RadioButtonControl'):
-                raise ObservationError('Selection is limited to a tab, list item, or radio item.')
             pat = control.GetInvokePattern() if action == 'invoke' else control.GetSelectionItemPattern()
             if not pat:
                 raise ObservationError(f"The selected control does not expose {'InvokePattern' if action == 'invoke' else 'SelectionItemPattern'}.")

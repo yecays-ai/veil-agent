@@ -634,7 +634,11 @@ function renderWindowsApps(data){
   $('windows-apps-error')?.remove();
   const list=$('windows-apps-list');list.textContent='';
   for(const app of data.builtin||[])list.append(windowsAppRow(app,'',null));
-  for(const app of data.apps||[])list.append(windowsAppRow(app,'撤销',()=>changeWindowsApp({remove:app.app_id})));
+  for(const app of data.apps||[]){
+    const row=windowsAppRow(app,'撤销',()=>changeWindowsApp({remove:app.app_id}));
+    if(!app.text_input){const button=document.createElement('button');button.type='button';button.textContent='允许普通输入';button.onclick=()=>changeWindowsApp({add:app.app_id});row.insertBefore(button,row.lastChild)}
+    list.append(row);
+  }
   const found=$('windows-apps-candidates');found.textContent='';
   for(const app of data.candidates||[])found.append(windowsAppRow(app,'允许点击和普通输入',()=>changeWindowsApp({add:app.app_id})));
 }

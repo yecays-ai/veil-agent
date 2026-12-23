@@ -15,7 +15,7 @@ details pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:130px;overflo
 #ended,#offline{display:none;}
 #log{min-height:0;flex:1;overflow:auto;padding:12px 13px 16px;background:var(--panel-2)}
 .col{max-width:680px;margin:0 auto;display:flex;flex-direction:column;gap:8px}
-.msg{white-space:pre-wrap;word-break:break-word;}
+.msg,.chat-photo-album-caption{white-space:pre-wrap;word-break:break-word;}
 .msg.user{align-self:flex-end}
 .msg.assistant{align-self:flex-start}
 .msg.assistant.has-heart{position:relative;padding-inline-end:19px}
@@ -689,13 +689,9 @@ body{isolation:isolate}
 
 /* The upstream WeChat-like stack is the visible group; original message nodes retain receipts and actions. */
 #log .col:not(.photo-select) .photo-album-member, .photo-select .chat-photo-album { display: none; }
-.chat-photo-album { align-self: flex-end; margin-inline-end: 14px; }
-.chat-photo-album-caption:not(:empty) {
-  width: fit-content; max-width: 200px; margin: 4px 0 0 auto;
-  border-radius: 12px; padding: 4px 10px;
-  background: var(--custom-user-bubble-bg, rgb(var(--user-rgb) / var(--bubble-alpha)));
-  color: var(--custom-user-bubble-text, var(--veil-ink));
-}
+.chat-photo-album { display: flex; flex-direction: column; align-items: flex-end; align-self: stretch; gap: 8px; }
+.chat-photo-album > :first-child { margin-inline-end: 14px; }
+.chat-photo-album-caption:empty { display: none; }
 .msg-photo-caption { margin-top: 5px; }
 .photo-gallery-nav {
   position: absolute; bottom: max(14px, env(safe-area-inset-bottom));
