@@ -24,7 +24,7 @@ class Element {
   addEventListener(name, fn) { this.listeners[name] = fn; }
 }
 
-function setup(payload) {
+function setup(payload, read = () => ({ ok: true, data: payload })) {
   const document = { createElement: tag => new Element(tag), getElementById: () => null };
   const host = new Element('section');
   const requests = [];
@@ -35,7 +35,7 @@ function setup(payload) {
       bodies.push(structuredClone(options));
       return { ok: true, data: { ok: true } };
     }
-    return { ok: true, data: payload };
+    return read();
   };
   const window = { veilSettingHelp: (label, ...lines) => {
     const details = new Element('details');
@@ -203,12 +203,22 @@ test('budget shows the cost of Dream and saves its settings revision', async () 
 
 
 test('returning to budget refreshes the mounted form without discarding its draft', async () => {
-  const view = setup(budgetPayload('10', '25', '11', '26'));
+  const original = budgetPayload('10', '25', '11', '26');
+  let get = 0, resolveOld;
+  const view = setup(original, () => ++get === 2
+    ? new Promise(resolve => { resolveOld = resolve; })
+    : { ok: true, data: get === 1 ? original : budgetPayload('12.5', '25', '12.5', '25') });
   await view.render();
   const root = view.host.children[0], input = view.descendants('input')[0];
   input.value = '12.5';
-  await view.render();
+  const old = view.render();
   assert.equal(view.host.children[0], root);
   assert.equal(input.value, '12.5');
-  assert.equal(view.requests.length, 2);
+  await view.descendants('form')[0].listeners.submit({ preventDefault() {} });
+  resolveOld({ ok: true, data: original });
+  await old;
+  assert.equal(input.value, '12.5');
+  assert.match(view.descendants('div').map(node => node.textContent).join(' '), /上限 ¥12.5/);
+  await view.descendants('form')[0].listeners.submit({ preventDefault() {} });
+  assert.equal(view.bodies.length, 1);
 });

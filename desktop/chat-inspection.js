@@ -376,7 +376,7 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, detached
     content.append(status);
     const closeButton=veilElement('button','','Close');
     openChatDialog({title:heart?'偷看心情':'Recall Memory', content:[explanation,content],
-      dialogClass:'message-memory-dialog', dismissLabel:'Close memory details', buttons:[closeButton],
+      dialogClass:'message-memory-dialog', buttons:[closeButton],
       initialFocus:closeButton, cancelButton:closeButton, returnFocus:node});
     try{
       const result=await api('/api/message/action',{action:heart?'heart':'memory',message_id:node.dataset.messageId});
@@ -693,7 +693,7 @@ function veilElement(tag, className, text) {
 }
 
 function openChatDialog({title, content, buttons, initialFocus, cancelButton, returnFocus=document.activeElement,
-                         role='dialog', dialogClass='', buttonClass='', dismissLabel='Close', onCancel}) {
+                         role='dialog', dialogClass='', buttonClass='', onCancel}) {
   const dialog=veilElement('dialog','chat-confirm-dialog'+(dialogClass?' '+dialogClass:''));
   dialog.setAttribute('role',role);
   dialog.setAttribute('aria-label',title);
@@ -708,7 +708,6 @@ function openChatDialog({title, content, buttons, initialFocus, cancelButton, re
     returnFocus?.focus({preventScroll:true});
   };
   const cancel=()=>{close();onCancel?.()};
-  cancelButton.setAttribute('aria-label',dismissLabel);
   cancelButton.onclick=cancel;
   dialog.oncancel=event=>{event.preventDefault();cancel()};
   let outsideDown=false;

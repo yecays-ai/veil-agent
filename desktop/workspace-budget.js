@@ -157,11 +157,14 @@
     const experienceFields = { daily_budget_cny: expInput };
     const consolidationFields = { enabled: consEnInput, ...consInputs };
 
+    let loadRevision = 0;
     async function load() {
+      const revision = ++loadRevision;
       refresh.disabled = true;
       status.textContent = '正在读取本机账本…';
       try {
         const response = await request('/api/budget/summary');
+        if (revision !== loadRevision) return;
         if (!response.ok) throw new Error('budget unavailable');
         const data = response.data;
         if (data?.schema_version !== 1 || !data.daily || !data.monthly || !Array.isArray(data.categories)) {
@@ -328,9 +331,9 @@
           renderBreakdown();
         }
       } catch {
-        status.textContent = '暂时无法读取预算账本，请检查本机连接后重试。';
+        if (revision === loadRevision) status.textContent = '暂时无法读取预算账本，请检查本机连接后重试。';
       } finally {
-        refresh.disabled = false;
+        if (revision === loadRevision) refresh.disabled = false;
       }
     }
 
