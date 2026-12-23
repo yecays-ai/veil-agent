@@ -138,9 +138,11 @@ def _validated_approved_apps(rows):
     })
 
 
-def list_approved_apps(path):
+def list_approved_apps(path, applications=None):
+    rows = _read_approved_apps(path)
+    loaded = _validated_approved_apps(rows)
     return [{'app_id': aid, 'label': str(r.get('label', aid))[:60], 'text_input': r.get('text_input') is True}
-            for aid, r in _read_approved_apps(path).items()]
+            for aid, r in rows.items() if applications is None or applications.get(aid) == loaded[aid]]
 
 
 def _write_approved_apps(path, rows):
@@ -249,7 +251,10 @@ class WindowsInteractionTools:
 
     def revoke_approved_app(self, app_id):
         with _APPROVED_APPS_LOCK:
-            if self.approved_apps_path is None or not remove_approved_app(self.approved_apps_path, app_id):
+            if self.approved_apps_path is None:
+                return False
+            editable = any(row['app_id'] == app_id for row in list_approved_apps(self.approved_apps_path, self.applications))
+            if not editable or not remove_approved_app(self.approved_apps_path, app_id):
                 return False
             self.applications.pop(app_id, None)
             return True

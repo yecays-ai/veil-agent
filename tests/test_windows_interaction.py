@@ -1605,6 +1605,18 @@ class ApprovedAppCardTests(unittest.TestCase):
             self.assertEqual(state, '成功', result)
             self.assertEqual(backend.value, 'Sunflower')
 
+    def test_shadowed_approval_does_not_change_role_configured_app(self):
+        from veil.windows.windows_interaction import list_approved_apps
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'approved.json'
+            path.write_text(json.dumps({'notepad': {'label': 'Notepad', 'process_paths': [NOTEPAD_PATH]}}), encoding='utf-8')
+            tools, _, _, _ = self.make(directory, [])
+            before = tools.applications['notepad'].copy()
+            self.assertEqual(list_approved_apps(path, tools.applications), [])
+            self.assertFalse(tools.approve_open_app('notepad'))
+            self.assertFalse(tools.revoke_approved_app('notepad'))
+            self.assertEqual(tools.applications['notepad'], before)
+
     def test_settings_page_can_add_an_open_app_without_a_card(self):
         from veil.windows.windows_interaction import list_approved_apps
         with tempfile.TemporaryDirectory() as directory:

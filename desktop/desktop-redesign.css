@@ -56,7 +56,7 @@ body:not(.detached-window) #log{padding:28px 30px 22px}
 html:not(.mobile) body:not(.detached-window) #log{background:rgb(var(--veil-canvas-rgb)/var(--view-alpha,var(--window-alpha)))!important}
 #col{max-width:760px;gap:13px}
 .msg.assistant{max-width:78%;}
-.msg.user{max-width:76%;}
+.msg.user,.chat-photo-album .chat-photo-album-caption{max-width:76%;}
 .timestamp{margin:10px 0 4px;}
 .think-block{align-self:stretch;border:0!important;border-radius:0!important;background:transparent!important;color:var(--veil-soft)}
 .think-block summary{width:max-content;padding:6px 0!important;list-style:none}

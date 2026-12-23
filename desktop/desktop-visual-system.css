@@ -326,9 +326,9 @@ body.detached-window[data-current-page="chat"] #composer-tray{flex:1 0 100%;widt
 body.detached-window[data-current-page="chat"] #composer-tray>button{min-width:0;overflow:hidden}
 body.detached-window[data-current-page="chat"] #composer-tray>button>[data-lucide]{width:32px;height:32px;max-width:100%}
 /* Virtual cards use the same compact proportions on desktop and mobile. */
-.virtual-card{--card-hue:var(--veil-accent);width:100%;min-width:0;display:grid;border:1px solid color-mix(in srgb,var(--card-hue) 22%,var(--veil-rule));border-radius:15px;background:color-mix(in srgb,var(--card-hue) 10%,var(--veil-paper));color:var(--veil-ink);overflow:hidden}
+.virtual-card{--card-hue:var(--veil-accent);--card-fill:color-mix(in srgb,var(--card-hue) 10%,var(--veil-paper));width:100%;min-width:0;display:grid;border:1px solid color-mix(in srgb,var(--card-hue) 22%,var(--veil-rule));border-radius:15px;background:color-mix(in srgb,var(--card-fill) calc(var(--view-alpha,var(--window-alpha))*100%),transparent);color:var(--veil-ink);overflow:hidden}
 .virtual-card[data-kind=gift]{--card-hue:var(--veil-warn)}
-.virtual-card:not([data-status=pending]){background:var(--veil-paper);border-color:var(--veil-rule)}
+.virtual-card:not([data-status=pending]){--card-fill:var(--veil-paper);border-color:var(--veil-rule)}
 .virtual-card[role=button]{cursor:pointer}
 .virtual-card[role=button]:focus-visible{outline:2px solid var(--card-hue);outline-offset:2px}
 .virtual-card-head{display:flex;align-items:center;gap:10px;padding:12px 13px 5px;min-width:0}
