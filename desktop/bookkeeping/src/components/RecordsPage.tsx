@@ -1,16 +1,15 @@
+import {Segmented} from './Segmented';
 import React, { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
 import {
   availableMonths, periodMatches, currentMonthKey,
   formatCurrency,
-  getCategoryMeta,
+  getCategoryMeta, groupRecords, totals,
 } from '../ledger/ledger';
 import {
   CategoryMeta,
-  MemberId,
   RecordsFilterState,
   TransactionItem,
-  TransactionType,
 } from '../types/ledger';
 import { WarmCategoryIcon } from './HandDrawnIcons';
 
@@ -32,13 +31,14 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
 
+  const months=availableMonths();
   const monthIdx = Math.max(
     0,
-    availableMonths().findIndex((m) => m.key === (filter.monthKey.length===7?filter.monthKey:currentMonthKey()))
+    months.findIndex((m) => m.key === (filter.monthKey.length===7?filter.monthKey:currentMonthKey()))
   );
-  const currentMonth = availableMonths()[monthIdx] ?? availableMonths()[availableMonths().length - 1];
+  const currentMonth = months[monthIdx] ?? months[months.length - 1];
   const canPrevMonth = monthIdx > 0;
-  const canNextMonth = monthIdx < availableMonths().length - 1;
+  const canNextMonth = monthIdx < months.length - 1;
 
   const filteredList = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -61,46 +61,8 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
     });
   }, [categories, transactions, filter, query]);
 
-  const { totalExpense, totalIncome, groupedByDate } = useMemo(() => {
-    let exp = 0;
-    let inc = 0;
-    const map = new Map<
-      string,
-      {
-        dateKey: string;
-        label: string;
-        dayExpense: number;
-        dayIncome: number;
-        items: TransactionItem[];
-      }
-    >();
-
-    for (const tx of filteredList) {
-      if (tx.type === 'expense') exp += tx.amount;
-      else if (tx.type === 'income') inc += tx.amount;
-
-      let group = map.get(tx.dateKey);
-      if (!group) {
-        group = {
-          dateKey: tx.dateKey,
-          label: tx.dateGroupLabel,
-          dayExpense: 0,
-          dayIncome: 0,
-          items: [],
-        };
-        map.set(tx.dateKey, group);
-      }
-      if (tx.type === 'expense') group.dayExpense += tx.amount;
-      else if (tx.type === 'income') group.dayIncome += tx.amount;
-      group.items.push(tx);
-    }
-
-    return {
-      totalExpense: exp,
-      totalIncome: inc,
-      groupedByDate: Array.from(map.values()),
-    };
-  }, [filteredList]);
+  const {expense:totalExpense,income:totalIncome}=useMemo(()=>totals(filteredList),[filteredList]);
+  const groupedByDate=useMemo(()=>groupRecords(filteredList),[filteredList]);
 
   const visibleCategories = useMemo(() => {
     if (filter.type === 'all') return categories;
@@ -136,7 +98,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
                 canPrevMonth &&
                 onChangeFilter({
                   ...filter,
-                  monthKey: availableMonths()[monthIdx - 1].key,
+                  monthKey: months[monthIdx - 1].key,
                 })
               }
               aria-label="上一个月"
@@ -156,7 +118,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
                 canNextMonth &&
                 onChangeFilter({
                   ...filter,
-                  monthKey: availableMonths()[monthIdx + 1].key,
+                  monthKey: months[monthIdx + 1].key,
                 })
               }
               aria-label="下一个月"
@@ -184,78 +146,11 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
 
         {/* Row 2: Member Filter + Type Filter + Search Toggle */}
         <div className="mt-3 pt-2.5 border-t border-[#F1EAE0] flex items-center justify-between gap-2">
-          <div
-            className="inline-flex items-center p-0.5 rounded-[10px] bg-[#F3EEE6]"
-            role="tablist"
-            aria-label="按成员筛选"
-          >
-            {(
-              [
-                { id: 'all', label: '两人' },
-                { id: 'lan', label: 'Lan' },
-                { id: 'peter', label: 'Peter' },
-              ] as { id: 'all' | MemberId; label: string }[]
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                role="tab"
-                aria-selected={filter.member === opt.id}
-                onClick={() => onChangeFilter({ ...filter, member: opt.id })}
-                className={`px-2.5 py-1 text-[11px] font-medium rounded-[8px] transition-all whitespace-nowrap ${
-                  filter.member === opt.id
-                    ? 'bg-[#FFFDF9] text-[#332B25] shadow-[0_1px_2px_rgba(61,51,42,0.08)]'
-                    : 'text-[#8C8279] hover:text-[#332B25]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
+          <Segmented label="按成员筛选" value={filter.member} options={[{id:'all',label:'两人'},{id:'lan',label:'Lan'},{id:'peter',label:'Peter'}]} onChange={(member)=>onChangeFilter({...filter,member})}/>
           <div className="flex items-center gap-1.5">
-            <div
-              className="inline-flex items-center p-0.5 rounded-[10px] bg-[#F3EEE6]"
-              role="tablist"
-              aria-label="按收支筛选"
-            >
-              {(
-                [
-                  { id: 'all', label: '全部' },
-                  { id: 'expense', label: '支出' },
-                  { id: 'income', label: '收入' },
-                ] as { id: 'all' | TransactionType; label: string }[]
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={filter.type === opt.id}
-                  onClick={() => {
-                    const activeCatMeta =
-                      filter.category !== 'all'
-                        ? getCategoryMeta(categories, filter.category)
-                        : null;
-                    onChangeFilter({
-                      ...filter,
-                      type: opt.id,
-                      category:
-                        activeCatMeta && opt.id !== 'all' && activeCatMeta.type !== opt.id
-                          ? 'all'
-                          : filter.category,
-                    });
-                  }}
-                  className={`px-2 py-1 text-[11px] font-medium rounded-[8px] transition-all whitespace-nowrap ${
-                    filter.type === opt.id
-                      ? 'bg-[#FFFDF9] text-[#332B25] shadow-[0_1px_2px_rgba(61,51,42,0.08)]'
-                      : 'text-[#8C8279] hover:text-[#332B25]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-
+            <Segmented label="按收支筛选" buttonClass="px-2 py-1 text-[11px] rounded-[8px]" value={filter.type}
+              options={[{id:'all',label:'全部'},{id:'expense',label:'支出'},{id:'income',label:'收入'}]}
+              onChange={type=>onChangeFilter({...filter,type,category:type==='all'||filter.category==='all'||getCategoryMeta(categories,filter.category).type===type?filter.category:'all'})}/>
             <button
               type="button"
               onClick={() => {

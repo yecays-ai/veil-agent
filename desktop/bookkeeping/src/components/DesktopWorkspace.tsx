@@ -1,3 +1,4 @@
+import {Segmented} from './Segmented';
 import React, { useState } from 'react';
 import {
   ChevronRight,
@@ -226,35 +227,8 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
           <main className="col-span-4 xl:col-span-5 h-full flex flex-col min-h-0">
             {/* Sleek Inline Switcher */}
             <div className="shrink-0 mb-3.5 flex items-center justify-between gap-2">
-              <div
-                className="inline-flex items-center p-1 rounded-[13px] bg-[#EFE8DD]"
-                role="tablist"
-                aria-label="主视图切换"
-              >
-                {(
-                  [
-                    { id: 'overview', label: '本月总览' },
-                    { id: 'records', label: '双人流水' },
-                    { id: 'reports', label: '收支报表' },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={centerMode === tab.id}
-                    onClick={() => setCenterMode(tab.id)}
-                    className={`px-4 py-1.5 rounded-[10px] text-[12.5px] font-medium transition-all whitespace-nowrap ${
-                      centerMode === tab.id
-                        ? 'bg-[#FFFDF9] text-[#332B25] shadow-[0_1px_4px_rgba(61,51,42,0.08)]'
-                        : 'text-[#8C8279] hover:text-[#332B25]'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-
+              <Segmented<"overview"|"records"|"reports"> label="主视图切换" className="inline-flex items-center p-1 rounded-[13px] bg-[#EFE8DD]" buttonClass="px-4 py-1.5 rounded-[10px] text-[12.5px]" value={centerMode}
+                 options={[{id:'overview',label:'本月总览'},{id:'records',label:'双人流水'},{id:'reports',label:'收支报表'}]} onChange={setCenterMode}/>
               <span className="text-[11.5px] text-[#968B81] tabular-nums">{new Date().toLocaleDateString("zh-CN",{year:"numeric",month:"long"})}</span>
             </div>
 

@@ -1,3 +1,4 @@
+import {Segmented} from './Segmented';
 import {BottomSheet} from './BottomSheet';
 import React, { useEffect, useState } from 'react';
 import { Check, Pencil, Plus, Trash2, X } from 'lucide-react';
@@ -191,28 +192,8 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
           <>
             {/* Type Switcher */}
             <div className="mb-3.5 flex items-center justify-between gap-2 shrink-0">
-              <div className="inline-flex items-center p-0.5 rounded-[10px] bg-[#F3EEE6]">
-                {(
-                  [
-                    { id: 'expense', label: '支出分类' },
-                    { id: 'income', label: '收入分类' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setActiveType(opt.id)}
-                    className={`px-3 py-1.5 text-[11.5px] font-medium rounded-[8px] transition-all whitespace-nowrap ${
-                      activeType === opt.id
-                        ? 'bg-[#FFFDF9] text-[#332B25] shadow-[0_1px_2px_rgba(61,51,42,0.08)]'
-                        : 'text-[#8C8279] hover:text-[#332B25]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-
+              <Segmented<"expense"|"income"> label="分类类型" buttonClass="px-3 py-1.5 text-[11.5px] rounded-[8px]" value={activeType}
+                 options={[{id:'expense',label:'支出分类'},{id:'income',label:'收入分类'}]} onChange={setActiveType}/>
               <button
                 type="button"
                 onClick={openCreateForm}

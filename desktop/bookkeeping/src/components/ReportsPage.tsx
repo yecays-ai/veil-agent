@@ -1,3 +1,4 @@
+import {Segmented} from './Segmented';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import {
@@ -38,110 +39,32 @@ const PICKER_MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const WHEEL_ITEM_HEIGHT = 44;
 
 interface WheelColumnProps {
-  items: { value: number; label: string }[];
-  selectedValue: number;
-  onChange: (value: number) => void;
-  ariaLabel: string;
+ items:{value:number,label:string}[];
+ selectedValue:number;
+ onChange:(value:number)=>void;
+ ariaLabel:string;
 }
-
-const WheelColumn: React.FC<WheelColumnProps> = ({
-  items,
-  selectedValue,
-  onChange,
-  ariaLabel,
-}) => {
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const settleTimerRef = useRef<number | null>(null);
-  const selectedIndex = Math.max(
-    0,
-    items.findIndex((item) => item.value === selectedValue)
-  );
-
-  // Sync scroll position on mount or when mode switches
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const targetTop = selectedIndex * WHEEL_ITEM_HEIGHT;
-    if (Math.abs(el.scrollTop - targetTop) > 2) {
-      el.scrollTop = targetTop;
-    }
-  }, [selectedIndex]);
-
-  useEffect(() => {
-    return () => {
-      if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current);
-    };
-  }, []);
-
-  const handleScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const idx = Math.min(
-      items.length - 1,
-      Math.max(0, Math.round(el.scrollTop / WHEEL_ITEM_HEIGHT))
-    );
-    const nextItem = items[idx];
-    if (nextItem && nextItem.value !== selectedValue) {
-      onChange(nextItem.value);
-    }
-    if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current);
-    settleTimerRef.current = window.setTimeout(() => {
-      if (!scrollRef.current) return;
-      const snappedIdx = Math.min(
-        items.length - 1,
-        Math.max(0, Math.round(scrollRef.current.scrollTop / WHEEL_ITEM_HEIGHT))
-      );
-      scrollRef.current.scrollTo({
-        top: snappedIdx * WHEEL_ITEM_HEIGHT,
-        behavior: 'smooth',
-      });
-    }, 90);
-  };
-
-  const handleClickItem = (idx: number, value: number) => {
-    onChange(value);
-    scrollRef.current?.scrollTo({
-      top: idx * WHEEL_ITEM_HEIGHT,
-      behavior: 'smooth',
-    });
-  };
-
-  return (
-    <div
-      ref={scrollRef}
-      onScroll={handleScroll}
-      aria-label={ariaLabel}
-      className="relative z-10 h-[220px] flex-1 overflow-y-auto snap-y snap-mandatory no-scrollbar overscroll-contain"
-    >
-      {/* Top & bottom spacers so first/last item can rest inside the centered band */}
-      <div style={{ height: `${WHEEL_ITEM_HEIGHT * 2}px` }} />
-      {items.map((item, idx) => {
-        const dist = Math.abs(idx - selectedIndex);
-        const textStyle =
-          dist === 0
-            ? 'text-[20px] font-semibold text-[#332B25] opacity-100'
-            : dist === 1
-            ? 'text-[16px] font-medium text-[#7D7268] opacity-75'
-            : dist === 2
-            ? 'text-[13.5px] font-normal text-[#A89E94] opacity-55'
-            : 'text-[12px] font-normal text-[#C6BEB5] opacity-35';
-
-        return (
-          <button
-            key={item.value}
-            type="button"
-            onClick={() => handleClickItem(idx, item.value)}
-            style={{ height: `${WHEEL_ITEM_HEIGHT}px` }}
-            className={`w-full snap-center flex items-center justify-center tabular-nums transition-all duration-150 select-none ${textStyle}`}
-          >
-            {item.label}
-          </button>
-        );
-      })}
-      <div style={{ height: `${WHEEL_ITEM_HEIGHT * 2}px` }} />
-    </div>
-  );
-};
+function WheelColumn({items,selectedValue,onChange,ariaLabel}:WheelColumnProps){
+ const scroll=useRef<HTMLDivElement>(null);
+ const index=Math.max(0,items.findIndex(item=>item.value===selectedValue));
+ const initialized=useRef(false);
+ useEffect(()=>{if(!initialized.current&&scroll.current){scroll.current.scrollTop=index*WHEEL_ITEM_HEIGHT;initialized.current=true}},[index]);
+ return (
+  <div ref={scroll} aria-label={ariaLabel}
+    onScroll={event=>onChange(items[Math.max(0,Math.min(items.length-1,Math.round(event.currentTarget.scrollTop/WHEEL_ITEM_HEIGHT)))].value)}
+    className="relative z-10 h-[220px] flex-1 overflow-y-auto snap-y snap-mandatory no-scrollbar overscroll-contain">
+   <div className="h-[88px]"/>
+   {items.map((item,i)=>(
+     <button type="button" key={item.value} aria-pressed={item.value===selectedValue}
+       onClick={()=>{scroll.current?.scrollTo({top:i*WHEEL_ITEM_HEIGHT,behavior:'instant'});onChange(item.value)}}
+       className={'h-[44px] w-full snap-center flex items-center justify-center tabular-nums transition-all duration-150 select-none '+(i===index?'text-[20px] font-semibold text-[#332B25]':Math.abs(i-index)===1?'text-[16px] font-medium text-[#7D7268] opacity-75':'text-[13.5px] text-[#A89E94] opacity-55')}>
+       {item.label}
+     </button>
+   ))}
+   <div className="h-[88px]"/>
+  </div>
+ );
+}
 
 export const ReportsPage: React.FC<ReportsPageProps> = ({
   categories,
@@ -364,31 +287,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           </button>
         </div>
 
-        <div className="inline-flex items-center p-0.5 rounded-[10px] bg-[#EFE8DD]">
-          {(
-            [
-              { id: 'expense', label: '支出' },
-              { id: 'income', label: '收入' },
-            ] as const
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => {
-                setReportType(opt.id);
-                setSelectedSliceIndex(0);
-                setSelectedBarIndex(-1);
-              }}
-              className={`px-3 py-1 text-[11.5px] font-medium rounded-[8px] transition-all whitespace-nowrap ${
-                reportType === opt.id
-                  ? 'bg-[#FFFDF9] text-[#332B25] shadow-[0_1px_2px_rgba(61,51,42,0.08)]'
-                  : 'text-[#8C8279] hover:text-[#332B25]'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
+        <Segmented label="收支类型" className="inline-flex items-center p-0.5 rounded-[10px] bg-[#EFE8DD]" buttonClass="px-3 py-1 text-[11.5px] rounded-[8px]" value={reportType}
+          options={[{id:'expense',label:'支出'},{id:'income',label:'收入'}]} onChange={type=>{setReportType(type);setSelectedSliceIndex(0);setSelectedBarIndex(-1)}}/>
       </div>
 
       {/* Card 1: Period Total + Dual Person Proportion Bar */}

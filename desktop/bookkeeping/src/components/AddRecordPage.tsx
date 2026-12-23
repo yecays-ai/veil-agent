@@ -32,7 +32,7 @@ interface AddRecordPageProps {
   onOpenCategoryManager: (type: 'expense' | 'income') => void;
 }
 
-const DATE_OPTIONS = Array.from({length:3},(_,i)=>{
+const dateOptions=()=>Array.from({length:3},(_,i)=>{
   const d=new Date();d.setDate(d.getDate()-i);
   const dateLabel=d.toLocaleDateString('zh-CN',{month:'long',day:'numeric'});
   const shortLabel=i===0?'今天':i===1?'昨天':dateLabel;
@@ -59,6 +59,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
   onSaveRecord,
   onOpenCategoryManager,
 }) => {
+  const DATE_OPTIONS=dateOptions();
   const [type, setType] = useState<TransactionType>('expense');
   const [memberId, setMemberId] = useState<MemberId>(defaultMember);
   const [category, setCategory] = useState<TransactionCategory>('api_ai');
@@ -382,28 +383,9 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setIsShared(true)}
-              className={`h-8 px-3 rounded-full text-[12px] font-medium transition-all whitespace-nowrap ${
-                isShared
-                  ? 'bg-[#FAEEEE] text-[#C8645E] ring-1 ring-[#C8645E]/35'
-                  : 'bg-[#EFE8DD]/85 text-[#756A60]'
-              }`}
-            >
-              共同
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsShared(false)}
-              className={`h-8 px-3 rounded-full text-[12px] font-medium transition-all whitespace-nowrap ${
-                !isShared
-                  ? 'bg-[#EEF3F7] text-[#537391] ring-1 ring-[#537391]/35'
-                  : 'bg-[#EFE8DD]/85 text-[#756A60]'
-              }`}
-            >
-              个人
-            </button>
+            {([{shared:true,label:'共同',active:'bg-[#FAEEEE] text-[#C8645E] ring-1 ring-[#C8645E]/35'},{shared:false,label:'个人',active:'bg-[#EEF3F7] text-[#537391] ring-1 ring-[#537391]/35'}]).map(({shared,label,active})=>(
+              <button key={label} type="button" onClick={()=>setIsShared(shared)} className={'h-8 px-3 rounded-full text-[12px] font-medium transition-all whitespace-nowrap '+(isShared===shared?active:'bg-[#EFE8DD]/85 text-[#756A60]')}>{label}</button>
+            ))}
           </div>
         </div>
       </div>
@@ -411,20 +393,9 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
       {/* 5. Tactile iOS Calculator Numeric Keypad */}
       <div className="px-3 pb-3 pt-2 bg-[#F4EEE4]/80 border-t border-[#EAE0D2]">
         <div className="grid grid-cols-4 gap-2">
-          {['7', '8', '9'].map((k) => (
-            <KeyButton key={k} label={k} onClick={() => appendKey(k)} />
+          {['7','8','9','-','4','5','6','+','1','2','3'].map(key=>(
+            <KeyButton key={key} label={key==='-'?'−':key} variant={key==='-'||key==='+'?'op':undefined} onClick={()=>appendKey(key)}/>
           ))}
-          <KeyButton label="−" variant="op" onClick={() => appendKey('-')} />
-
-          {['4', '5', '6'].map((k) => (
-            <KeyButton key={k} label={k} onClick={() => appendKey(k)} />
-          ))}
-          <KeyButton label="+" variant="op" onClick={() => appendKey('+')} />
-
-          {['1', '2', '3'].map((k) => (
-            <KeyButton key={k} label={k} onClick={() => appendKey(k)} />
-          ))}
-
           <button
             type="button"
             disabled={!hasOperator && !canSave}

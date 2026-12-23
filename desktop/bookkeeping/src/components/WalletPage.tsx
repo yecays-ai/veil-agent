@@ -1,3 +1,4 @@
+import {Segmented} from './Segmented';
 import {BottomSheet,sheetPanelClass} from './BottomSheet';
 import React, { useState } from 'react';
 import {
@@ -109,41 +110,9 @@ export const WalletPage: React.FC<WalletPageProps> = ({
     <div className={embedded ? 'space-y-4' : 'px-4 pt-2 pb-6 space-y-4'}>
       {/* Top Dual Member Switcher (hidden when embedded separately on desktop) */}
       {!embedded && (
-        <div
-          className="grid grid-cols-2 p-1 rounded-[14px] bg-[#EFE8DD]"
-          role="tablist"
-          aria-label="切换钱包成员"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeMember === 'peter'}
-            onClick={() => onChangeMember('peter')}
-            className={`h-9 rounded-[11px] text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
-              activeMember === 'peter'
-                ? 'bg-[#FFFDF9] text-[#332B25] shadow-[0_1px_4px_rgba(61,51,42,0.08)]'
-                : 'text-[#8C8279] hover:text-[#332B25]'
-            }`}
-          >
-            <MinimalSpiderMark className="w-3.5 h-3.5 text-[#537391]" />
-            <span>Peter 的小钱包</span>
-          </button>
+        <Segmented label="钱包成员" className="grid grid-cols-2 gap-1 p-1 rounded-[14px] bg-[#EFE8DD]" buttonClass="h-9 rounded-[11px] text-[12.5px] inline-flex items-center justify-center gap-1.5" value={activeMember}
+          options={[{id:'peter',label:<><MinimalSpiderMark className="w-3.5 h-3.5 text-[#537391]"/>Peter 的小钱包</>},{id:'lan',label:<><SilkHeartMark className="w-3.5 h-3.5 text-[#C8645E]"/>Lan 的账户</>}]} onChange={onChangeMember}/>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeMember === 'lan'}
-            onClick={() => onChangeMember('lan')}
-            className={`h-9 rounded-[11px] text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
-              activeMember === 'lan'
-                ? 'bg-[#FFFDF9] text-[#332B25] shadow-[0_1px_4px_rgba(61,51,42,0.08)]'
-                : 'text-[#8C8279] hover:text-[#332B25]'
-            }`}
-          >
-            <SilkHeartMark className="w-3.5 h-3.5 text-[#C8645E]" />
-            <span>Lan 的账户</span>
-          </button>
-        </div>
       )}
 
       {/* === PETER'S VIRTUAL POCKET WALLET === */}

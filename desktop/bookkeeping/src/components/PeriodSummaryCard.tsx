@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { formatCurrency, localDate, periodMatches, weekStart } from '../ledger/ledger';
+import { formatCurrency, localDate, periodMatches, weekStart, totals } from '../ledger/ledger';
 import { PeriodSummaryItem, TransactionItem } from '../types/ledger';
 
 interface PeriodSummaryCardProps {
@@ -15,9 +15,7 @@ export const PeriodSummaryCard: React.FC<PeriodSummaryCardProps> = ({
   const summaries = useMemo<PeriodSummaryItem[]>(() => {
     const today=localDate();
     return ([['today','今日',today.slice(5)],['week','本周',weekStart().slice(5)+'起'],['year','本年',today.slice(0,4)+'年']] as const).map(([id,label,subLabel])=>{
-      const totals={income:0,expense:0};
-      for(const tx of transactions)if(periodMatches(tx,id))totals[tx.type]+=Math.round(tx.amount*100);
-      return {id,label,subLabel,income:totals.income/100,expense:totals.expense/100};
+      return {id,label,subLabel,...totals(transactions.filter(tx=>periodMatches(tx,id)))};
     });
   }, [transactions]);
 

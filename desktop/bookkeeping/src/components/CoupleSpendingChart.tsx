@@ -1,3 +1,4 @@
+import {Segmented} from './Segmented';
 import React, { useMemo, useState } from 'react';
 import { currentMonthKey, localDate, monthBounds, formatCurrency } from '../ledger/ledger';
 import { ChartPoint, TransactionItem } from '../types/ledger';
@@ -92,38 +93,7 @@ export const CoupleSpendingChart: React.FC<CoupleSpendingChartProps> = ({
           支出趋势
         </h2>
 
-        <div
-          className="inline-flex items-center p-0.5 rounded-[10px] bg-[#F3EEE6] shrink-0"
-          role="tablist"
-          aria-label="图表周期切换"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={range === '7d'}
-            onClick={() => handleRangeChange('7d')}
-            className={`px-2.5 py-1 text-[11px] font-medium rounded-[8px] transition-all whitespace-nowrap ${
-              range === '7d'
-                ? 'bg-[#FFFDF9] text-[#332B25] shadow-[0_1px_3px_rgba(61,51,42,0.08)]'
-                : 'text-[#8C8279] hover:text-[#332B25]'
-            }`}
-          >
-            近7天
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={range === 'month'}
-            onClick={() => handleRangeChange('month')}
-            className={`px-2.5 py-1 text-[11px] font-medium rounded-[8px] transition-all whitespace-nowrap ${
-              range === 'month'
-                ? 'bg-[#FFFDF9] text-[#332B25] shadow-[0_1px_3px_rgba(61,51,42,0.08)]'
-                : 'text-[#8C8279] hover:text-[#332B25]'
-            }`}
-          >
-            本月周
-          </button>
-        </div>
+        <Segmented label="图表周期切换" value={range} options={[{id:'7d',label:'近7天'},{id:'month',label:'本月周'}]} onChange={handleRangeChange}/>
       </div>
 
       {/* Concise Selected Point Readout */}

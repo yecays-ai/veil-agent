@@ -1,3 +1,4 @@
+import {Segmented} from './Segmented';
 import React, { useState } from 'react';
 import {
   Check,
@@ -86,131 +87,43 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           生活预算与分类
         </div>
         <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-[#F2ECE2]">
-          {/* 分类管理 */}
-          <button
-            type="button"
-            onClick={onOpenCategoryManager}
-            className="w-full min-h-[54px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#FAF6F0] active:bg-[#F3ECE2] transition-colors"
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-[10px] bg-[#FAEEEE] text-[#C8645E] flex items-center justify-center shrink-0">
-                <Tag className="w-4 h-4 stroke-[1.8]" />
+          {[
+            {icon:Tag,label:'分类管理',detail:'支出 '+expenseCount+' · 收入 '+incomeCount,theme:'bg-[#FAEEEE] text-[#C8645E]',action:onOpenCategoryManager},
+            {icon:Wallet,label:'真实账户',detail:accountCount+' 个账户',theme:'bg-[#EEF3F7] text-[#537391]',action:()=>onOpenWallet('lan')}
+          ].map(({icon:Icon,label,detail,theme,action})=>(
+            <button key={label} type="button" onClick={action} className="w-full min-h-[54px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#FAF6F0] active:bg-[#F3ECE2] transition-colors">
+              <div className="flex items-center gap-3">
+                <div className={'w-8 h-8 rounded-[10px] flex items-center justify-center shrink-0 '+theme}><Icon className="w-4 h-4 stroke-[1.8]"/></div>
+                <span className="text-[13.5px] font-medium text-[#332B25]">{label}</span>
               </div>
-              <span className="text-[13.5px] font-medium text-[#332B25]">分类管理</span>
-            </div>
-            <div className="flex items-center gap-1 text-[12px] text-[#968B81] tabular-nums">
-              <span>
-                支出 {expenseCount} · 收入 {incomeCount}
-              </span>
-              <ChevronRight className="w-4 h-4 stroke-[1.7] text-[#B4A99E]" />
-            </div>
-          </button>
-
-          {/* 账户管理 */}
-          <button
-            type="button"
-            onClick={() => onOpenWallet('lan')}
-            className="w-full min-h-[54px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#FAF6F0] active:bg-[#F3ECE2] transition-colors"
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-[10px] bg-[#EEF3F7] text-[#537391] flex items-center justify-center shrink-0">
-                <Wallet className="w-4 h-4 stroke-[1.8]" />
-              </div>
-              <span className="text-[13.5px] font-medium text-[#332B25]">真实账户</span>
-            </div>
-            <div className="flex items-center gap-1 text-[12px] text-[#968B81] tabular-nums">
-              <span>{accountCount} 个账户</span>
-              <ChevronRight className="w-4 h-4 stroke-[1.7] text-[#B4A99E]" />
-            </div>
-          </button>
-
-          {/* Lan 预算与卡面 */}
-          <div className="px-4 py-3 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-[10px] bg-[#FAEEEE] text-[#C8645E] flex items-center justify-center shrink-0">
-                <SilkHeartMark className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[13.5px] font-medium text-[#332B25]">Lan</div>
-                <div className="text-[11px] text-[#968B81] tabular-nums">
-                  月预算 ¥{formatCurrency(lanWallet.monthlyBudget)}
+              <div className="flex items-center gap-1 text-[12px] text-[#968B81] tabular-nums">{detail}<ChevronRight className="w-4 h-4 stroke-[1.7] text-[#B4A99E]"/></div>
+            </button>
+          ))}
+          {[
+            {wallet:lanWallet,Icon:SilkHeartMark,theme:'bg-[#FAEEEE] text-[#C8645E]'},
+            {wallet:peterWallet,Icon:MinimalSpiderMark,theme:'bg-[#EEF3F7] text-[#537391]'}
+          ].map(({wallet,Icon,theme})=>(
+            <div key={wallet.id} className="px-4 py-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className={'w-8 h-8 rounded-[10px] flex items-center justify-center shrink-0 '+theme}><Icon className="w-4 h-4"/></div>
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-medium text-[#332B25]">{wallet.displayName}</div>
+                  <div className="text-[11px] text-[#968B81] tabular-nums">月预算 ¥{formatCurrency(wallet.monthlyBudget)}</div>
                 </div>
               </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => onOpenBgPicker('lan')}
-                className="h-8 px-2.5 rounded-[9px] bg-[#F5EFE6] text-[#5C5249] text-[11.5px] font-medium inline-flex items-center gap-1 hover:bg-[#ECE3D6] transition-colors"
-              >
-                <ImageIcon className="w-3 h-3 stroke-[1.8]" />
-                <span>卡面</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenBudgetEditor('lan')}
-                className="h-8 px-2.5 rounded-[9px] bg-[#F5EFE6] text-[#5C5249] text-[11.5px] font-medium inline-flex items-center gap-1 hover:bg-[#ECE3D6] transition-colors"
-              >
-                <SlidersHorizontal className="w-3 h-3 stroke-[1.8]" />
-                <span>预算</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Peter 预算与卡面 */}
-          <div className="px-4 py-3 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-[10px] bg-[#EEF3F7] text-[#537391] flex items-center justify-center shrink-0">
-                <MinimalSpiderMark className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[13.5px] font-medium text-[#332B25]">Peter</div>
-                <div className="text-[11px] text-[#968B81] tabular-nums">
-                  月预算 ¥{formatCurrency(peterWallet.monthlyBudget)}
-                </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {[{Icon:ImageIcon,label:'卡面',action:onOpenBgPicker},{Icon:SlidersHorizontal,label:'预算',action:onOpenBudgetEditor}].map(({Icon,label,action})=>(
+                  <button key={label} type="button" onClick={()=>action(wallet.id)} className="h-8 px-2.5 rounded-[9px] bg-[#F5EFE6] text-[#5C5249] text-[11.5px] font-medium inline-flex items-center gap-1 hover:bg-[#ECE3D6] transition-colors">
+                    <Icon className="w-3 h-3 stroke-[1.8]"/><span>{label}</span>
+                  </button>
+                ))}
               </div>
             </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => onOpenBgPicker('peter')}
-                className="h-8 px-2.5 rounded-[9px] bg-[#F5EFE6] text-[#5C5249] text-[11.5px] font-medium inline-flex items-center gap-1 hover:bg-[#ECE3D6] transition-colors"
-              >
-                <ImageIcon className="w-3 h-3 stroke-[1.8]" />
-                <span>卡面</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenBudgetEditor('peter')}
-                className="h-8 px-2.5 rounded-[9px] bg-[#F5EFE6] text-[#5C5249] text-[11.5px] font-medium inline-flex items-center gap-1 hover:bg-[#ECE3D6] transition-colors"
-              >
-                <SlidersHorizontal className="w-3 h-3 stroke-[1.8]" />
-                <span>预算</span>
-              </button>
-            </div>
-          </div>
-
+          ))}
           {/* 月度起始日 */}
           <div className="px-4 py-3 flex items-center justify-between gap-2">
             <span className="text-[13.5px] font-medium text-[#332B25]">月度起始日</span>
-            <div className="inline-flex items-center p-0.5 rounded-[9px] bg-[#F3EEE6]">
-              {[1, 15, 25].map((day) => (
-                <button
-                  key={day}
-                  type="button"
-                  onClick={() => onChangeMonthStartDay(day)}
-                  className={`px-2.5 py-1 text-[11px] font-medium rounded-[7px] tabular-nums transition-all whitespace-nowrap ${
-                    monthStartDay === day
-                      ? 'bg-[#FFFDF9] text-[#332B25] shadow-[0_1px_2px_rgba(61,51,42,0.08)]'
-                      : 'text-[#8C8279] hover:text-[#332B25]'
-                  }`}
-                >
-                  每月{day}日
-                </button>
-              ))}
-            </div>
+            <Segmented label="月度起始日" className="inline-flex items-center p-0.5 rounded-[9px] bg-[#F3EEE6]" buttonClass="px-2.5 py-1 text-[11px] rounded-[7px] tabular-nums" value={monthStartDay} options={[1,15,25].map(id=>({id,label:'每月'+id+'日'}))} onChange={onChangeMonthStartDay}/>
           </div>
         </div>
       </section>
@@ -251,85 +164,25 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       <section aria-label="外观设置">
         <div className="px-1.5 mb-1.5 text-[11px] font-medium text-[#988E84]">外观</div>
         <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-[#F2ECE2]">
-          <div className="min-h-[52px] px-4 py-3 flex items-center justify-between gap-3">
-            <span className="text-[13.5px] font-medium text-[#332B25] shrink-0">账本名称</span>
-            {editingField === 'book' ? (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  commitEdit();
-                }}
-                className="flex items-center gap-1.5 flex-1 justify-end"
-              >
-                <input
-                  type="text"
-                  maxLength={12}
-                  value={draftValue}
-                  onChange={(e) => setDraftValue(e.target.value)}
-                  onBlur={commitEdit}
-                  autoFocus
-                  className="w-36 text-right bg-[#F5EFE6] px-2.5 py-1 rounded-[8px] text-[13px] text-[#332B25] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  onMouseDown={(e) => e.preventDefault()}
-                  aria-label="保存账本名称"
-                  className="w-7 h-7 rounded-full bg-[#3A312B] text-[#FFFDF9] flex items-center justify-center"
-                >
-                  <Check className="w-3.5 h-3.5" />
+          {([
+            {id:'book',label:'账本名称',value:bookName,length:12,width:'w-36'},
+            {id:'headline',label:'首页标语',value:homeHeadline,length:24,width:'w-44'}
+          ] as const).map(({id,label,value,length,width})=>(
+            <div key={id} className="min-h-[52px] px-4 py-3 flex items-center justify-between gap-3">
+              <span className="text-[13.5px] font-medium text-[#332B25] shrink-0">{label}</span>
+              {editingField===id?(
+                <form onSubmit={e=>{e.preventDefault();commitEdit()}} className="flex items-center gap-1.5 flex-1 justify-end">
+                  <input type="text" maxLength={length} value={draftValue} onChange={e=>setDraftValue(e.target.value)} onBlur={commitEdit} autoFocus
+                    className={width+' text-right bg-[#F5EFE6] px-2.5 py-1 rounded-[8px] text-[13px] text-[#332B25] focus:outline-none'}/>
+                  <button type="submit" onMouseDown={e=>e.preventDefault()} aria-label={'保存'+label} className="w-7 h-7 rounded-full bg-[#3A312B] text-[#FFFDF9] flex items-center justify-center"><Check className="w-3.5 h-3.5"/></button>
+                </form>
+              ):(
+                <button type="button" onClick={()=>startEditing(id)} className="flex items-center gap-1 text-[12.5px] text-[#8E8379] hover:text-[#332B25] min-w-0">
+                  <span className="truncate max-w-[175px]">{value}</span><ChevronRight className="w-4 h-4 stroke-[1.7] text-[#B4A99E] shrink-0"/>
                 </button>
-              </form>
-            ) : (
-              <button
-                type="button"
-                onClick={() => startEditing('book')}
-                className="flex items-center gap-1 text-[12.5px] text-[#8E8379] hover:text-[#332B25] truncate"
-              >
-                <span className="truncate">{bookName}</span>
-                <ChevronRight className="w-4 h-4 stroke-[1.7] text-[#B4A99E] shrink-0" />
-              </button>
-            )}
-          </div>
-
-          <div className="min-h-[52px] px-4 py-3 flex items-center justify-between gap-3">
-            <span className="text-[13.5px] font-medium text-[#332B25] shrink-0">首页标语</span>
-            {editingField === 'headline' ? (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  commitEdit();
-                }}
-                className="flex items-center gap-1.5 flex-1 justify-end"
-              >
-                <input
-                  type="text"
-                  maxLength={24}
-                  value={draftValue}
-                  onChange={(e) => setDraftValue(e.target.value)}
-                  onBlur={commitEdit}
-                  autoFocus
-                  className="w-44 text-right bg-[#F5EFE6] px-2.5 py-1 rounded-[8px] text-[13px] text-[#332B25] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  onMouseDown={(e) => e.preventDefault()}
-                  aria-label="保存首页标语"
-                  className="w-7 h-7 rounded-full bg-[#3A312B] text-[#FFFDF9] flex items-center justify-center"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                </button>
-              </form>
-            ) : (
-              <button
-                type="button"
-                onClick={() => startEditing('headline')}
-                className="flex items-center gap-1 text-[12.5px] text-[#8E8379] hover:text-[#332B25] min-w-0"
-              >
-                <span className="truncate max-w-[175px]">{homeHeadline}</span>
-                <ChevronRight className="w-4 h-4 stroke-[1.7] text-[#B4A99E] shrink-0" />
-              </button>
-            )}
-          </div>
+              )}
+            </div>
+          ))}
         </div>
       </section>
 
@@ -337,31 +190,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       <section aria-label="数据管理">
         <div className="px-1.5 mb-1.5 text-[11px] font-medium text-[#988E84]">数据</div>
         <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-[#F2ECE2]">
-          <button
-            type="button"
-            onClick={onExportData}
-            className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between text-left hover:bg-[#FAF6F0] active:bg-[#F3ECE2] transition-colors"
-          >
-            <div className="flex items-center gap-2.5">
-              <Download className="w-4 h-4 stroke-[1.8] text-[#8C8279]" />
-              <span className="text-[13.5px] font-medium text-[#332B25]">导出账本备份</span><span className="text-[10px] text-[#968B81]">零钱小票由 Peter 钱包保存</span>
-            </div>
-            <ChevronRight className="w-4 h-4 stroke-[1.7] text-[#B4A99E]" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onImportData}
-            className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between text-left hover:bg-[#FAF6F0] active:bg-[#F3ECE2] transition-colors"
-          >
-            <div className="flex items-center gap-2.5">
-              <Upload className="w-4 h-4 stroke-[1.8] text-[#8C8279]" />
-              <span className="text-[13.5px] font-medium text-[#332B25]">导入账本备份</span>
-            </div>
-            <ChevronRight className="w-4 h-4 stroke-[1.7] text-[#B4A99E]" />
-          </button>
-
-
+          {[
+            {icon:Download,label:'导出账本备份',action:onExportData,detail:'零钱小票由 Peter 钱包保存'},
+            {icon:Upload,label:'导入账本备份',action:onImportData}
+          ].map(({icon:Icon,label,action,detail})=>(
+            <button key={label} type="button" onClick={action} className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between text-left hover:bg-[#FAF6F0] active:bg-[#F3ECE2] transition-colors">
+              <div className="flex items-center gap-2.5"><Icon className="w-4 h-4 stroke-[1.8] text-[#8C8279]"/><span className="text-[13.5px] font-medium text-[#332B25]">{label}</span>{detail&&<span className="text-[10px] text-[#968B81]">{detail}</span>}</div>
+              <ChevronRight className="w-4 h-4 stroke-[1.7] text-[#B4A99E]"/>
+            </button>
+          ))}
         </div>
       </section>
 

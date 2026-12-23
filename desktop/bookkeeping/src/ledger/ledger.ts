@@ -161,3 +161,17 @@ export function categoryTotals(categories:CategoryMeta[],rows:TransactionItem[])
     return {...meta,category,count:c.count,amount:amount/100,lanAmount:c.lan/100,peterAmount:c.peter/100,percent:total?amount/total*100:0,color:meta.barColor};
   }).sort((a,b)=>b.amount-a.amount);
 }
+
+export function totals(rows:TransactionItem[]){
+ const result={income:0,expense:0};
+ for(const row of rows)result[row.type]+=Math.round(row.amount*100);
+ return {income:result.income/100,expense:result.expense/100};
+}
+export function groupRecords(rows:TransactionItem[]){
+ const groups=new Map<string,TransactionItem[]>();
+ for(const row of rows){const list=groups.get(row.dateKey)||[];list.push(row);groups.set(row.dateKey,list)}
+ return Array.from(groups,([dateKey,items])=>{
+  const {income,expense}=totals(items);
+  return {dateKey,label:items[0].dateGroupLabel,dayIncome:income,dayExpense:expense,items};
+ });
+}
