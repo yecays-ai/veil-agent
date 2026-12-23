@@ -31,151 +31,114 @@ class ChatSendUITests(unittest.TestCase):
 
     def test_wallet_on_phone_and_desktop(self):
         from playwright.sync_api import expect, sync_playwright
+        from veil.chat.delivery import create_virtual_card, act_on_virtual_card
 
         fixture = web.WebTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
+        fixture.hub.chat = web.Chat(fixture.cfg, fixture.store, web.Budget(fixture.store),
+                                    fixture.model, output=fixture.hub.output)
+        fixture.hub.ready = True
+        fixture.hub.busy = False
         token = 'fictional_phone_key_12345'
         (fixture.store.root / 'web_service.json').write_text(json.dumps({
             'port': fixture.port, 'token': web.TOKEN,
             'gateway_token': fixture.server.gateway_token,
-        }), encoding='utf-8')
-        phone = serve(create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, token, 'test'))
+        }), encoding='utf8')
 
-        def scenario(_):
-            self.assertTrue(fixture.wait(lambda: fixture.call('/api/events')[1].get('ready')))
-            def request(path, body=None):
-                status, data = fixture.call(path, body)
-                return {'ok': status == 200, 'status': status, 'data': data}
-            with phone as port, sync_playwright() as pw:
-                browser = pw.chromium.launch()
-                phone_page = browser.new_page(viewport={'width':390,'height':844},has_touch=True,is_mobile=True)
-                desktop = browser.new_page()
-                desktop.expose_function('fixtureRequest', request)
-                desktop.add_init_script("""window.veilDesktop = new Proxy({
-                    request: window.fixtureRequest, detachedViews: async () => [],
-                    getVisualTheme: async () => 'rose', getCustomCss: async () => ({}),
-                    getAvatar: async () => '', getBackground: async () => '', getPinned: async () => false
-                }, {get: (target,key) => target[key] || (async () => null)});""")
-                phone_page.goto(f'http://127.0.0.1:{port}/mobile/?t={token}')
-                desktop.goto((Path(__file__).resolve().parents[1] / 'desktop' / 'chat.html').as_uri())
-                phone_page.locator('#mobile-apps').click()
-                for page in (phone_page, desktop):
-                    page.set_default_timeout(8000)
-                    page.locator('button[data-page="life"]:visible').first.click()
-                    if page == phone_page:
-                        rect = page.locator('button[data-life-kind="wallet"]').bounding_box()
-                        self.assertGreaterEqual(rect['x'], 0)
-                        self.assertLessEqual(rect['x']+rect['width'], 390)
-                    page.locator('button[data-life-kind="wallet"]').click()
-                    expect(page.locator('#wallet-pocket')).to_have_text('¥0.00')
-                expect(phone_page.locator('#wallet-form')).to_be_hidden()
-                phone_page.locator('[data-wallet-action=reward]').click()
-                phone_page.locator('[data-wallet-amount="2"]').click()
-                expect(phone_page.locator('#wallet-amount')).to_have_value('2')
-                phone_page.locator('#wallet-amount').fill('1.01')
-                phone_page.locator('#wallet-form button[type=submit]').click()
-                expect(phone_page.locator('#wallet-pocket')).to_have_text('¥1.01')
-                desktop.evaluate('loadWallet()')
-                expect(desktop.locator('#wallet-pocket')).to_have_text('¥1.01')
-                desktop.locator('[data-wallet-action=save]').click()
-                desktop.locator('#wallet-amount').fill('0.51')
-                desktop.locator('#wallet-reason').fill('For books')
-                desktop.locator('#wallet-form button[type=submit]').click()
-                expect(desktop.locator('#wallet-pocket')).to_have_text('¥0.50')
-                expect(desktop.locator('#wallet-savings')).to_have_text('¥0.51')
-                phone_page.evaluate('loadWallet()')
-                expect(phone_page.locator('#wallet-savings')).to_have_text('¥0.51')
-                expect(phone_page.locator('#wallet-history article')).to_have_count(2)
-                self.assertEqual(fixture.call('/api/wallet')[1]['pocket_cents'], 50)
-                desktop.evaluate("""() => { const request = window.veilDesktop.request;
-                    window.veilDesktop.request = async (path, body) => {
-                        const result = await request(path, body);
-                        return path === '/api/wallet' && body ? new Promise(resolve => window.releaseWallet = () => resolve(result)) : result;
-                    } }""")
-                desktop.locator('[data-wallet-action=reward]').click()
-                expect(desktop.locator('#wallet-amount')).to_have_value('')
-                desktop.locator('[data-wallet-amount="1"]').click()
-                desktop.locator('#wallet-reason').fill('Delayed receipt')
-                desktop.locator('#wallet-form button[type=submit]').click()
-                desktop.wait_for_function("typeof window.releaseWallet === 'function'")
-                fixture.call('/api/wallet', {'action':'reward','amount_cents':200,'reason':'Newer reward','id':'newer-wallet'})
-                desktop.evaluate('loadWallet()')
-                expect(desktop.locator('#wallet-pocket')).to_have_text('¥3.50')
-                desktop.evaluate('window.releaseWallet()')
-                expect(desktop.locator('#wallet-form')).to_be_hidden()
-                expect(desktop.locator('#wallet-pocket')).to_have_text('¥3.50')
-                phone_page.locator('[data-wallet-action=expense]').click()
-                phone_page.locator('#wallet-amount').fill('5.20')
-                phone_page.locator('#wallet-reason').fill('Virtual purchase')
-                phone_page.locator('#wallet-form button[type=submit]').click()
-                expect(phone_page.locator('#wallet-pocket')).to_have_text('−¥1.70')
-                desktop.evaluate('loadWallet()')
-                expect(desktop.locator('#wallet-pocket')).to_have_text('−¥1.70')
-                # A failed latest refresh must not present the previous balance as fresh.
-                desktop.evaluate("""() => { const request = window.veilDesktop.request;
-                    window.veilDesktop.request = async (path, body) => {
-                        if (path === '/api/wallet' && !body) throw Error('offline');
-                        return request(path, body);
-                    }; window.restoreWalletRequest = () => window.veilDesktop.request = request; }""")
-                desktop.evaluate('loadWallet()')
-                expect(desktop.locator('#wallet-title')).to_contain_text('未刷新')
-                expect(desktop.locator('#wallet-pocket')).to_have_text('−¥1.70')
-                desktop.evaluate('window.restoreWalletRequest(); loadWallet()')
-                expect(desktop.locator('#wallet-title')).not_to_contain_text('未刷新')
-                # A newer refresh can still be in flight when a saved receipt arrives.
-                desktop.evaluate("""() => { const request = window.veilDesktop.request;
-                    window.veilDesktop.request = async (path, body) => {
-                        const result = await request(path, body);
-                        return path === '/api/wallet' && !body ? new Promise(resolve => window.releaseRefresh = () => resolve(result)) : result;
-                    }; }""")
-                desktop.evaluate('delete window.releaseWallet')
-                desktop.locator('[data-wallet-action=reward]').click()
-                desktop.locator('[data-wallet-amount="1"]').click()
-                desktop.locator('#wallet-reason').fill('Overlapping refresh')
-                desktop.locator('#wallet-form button[type=submit]').click()
-                desktop.wait_for_function("typeof window.releaseWallet === 'function'")
-                fixture.call('/api/wallet', {'action':'reward','amount_cents':200,'reason':'Later reward','id':'later-wallet'})
-                desktop.evaluate('void loadWallet()')
-                desktop.wait_for_function("typeof window.releaseRefresh === 'function'")
-                desktop.evaluate('window.releaseWallet()')
-                expect(desktop.locator('#wallet-form')).to_be_hidden()
-                desktop.evaluate('window.releaseRefresh()')
-                expect(desktop.locator('#wallet-pocket')).to_have_text('¥1.30')
-                phone_page.evaluate('loadWallet()')
-                expect(phone_page.locator('#wallet-pocket')).to_have_text('¥1.30')
-                wrong = phone_page.locator('#wallet-history article').filter(has_text='Virtual purchase')
-                wrong.click()
-                expect(phone_page.locator('#wallet-amount')).to_have_value('5.20')
-                phone_page.locator('#wallet-amount').fill('1')
-                phone_page.locator('#wallet-reason').fill('Corrected purchase')
-                phone_page.mouse.click(5, 5)
-                expect(phone_page.locator('#wallet-dialog')).to_be_hidden()
-                expect(phone_page.locator('#wallet-pocket')).to_have_text('¥1.30')
-                wrong.click()
-                phone_page.locator('#wallet-amount').fill('1')
-                phone_page.locator('#wallet-reason').fill('Corrected purchase')
-                phone_page.locator('#wallet-form button[type=submit]').click()
-                expect(phone_page.locator('#wallet-pocket')).to_have_text('¥5.50')
-                phone_page.locator('#wallet-history article').filter(has_text='Corrected purchase').click()
-                phone_page.locator('#wallet-delete').click()
-                expect(phone_page.locator('#wallet-pocket')).to_have_text('¥6.50')
-                expect(phone_page.locator('#wallet-history article').filter(has_text='Corrected purchase')).to_have_count(0)
-                desktop.evaluate('window.releaseRefresh = undefined; void loadWallet()')
-                desktop.wait_for_function("typeof window.releaseRefresh === 'function'")
-                desktop.evaluate('window.releaseRefresh()')
-                expect(desktop.locator('#wallet-pocket')).to_have_text('¥6.50')
-                fixture.call('/api/wallet', {'action':'withdraw','amount_cents':51,'id':'withdraw-all'})
-                fixture.call('/api/wallet', {'action':'expense','amount_cents':801,'id':'expense-screenshot'})
-                fixture.call('/api/wallet', {'action':'goal','amount_cents':279,'reason':'Stickers','id':'stickers-goal'})
-                fixture.call('/api/wallet', {'action':'owe','amount_cents':29,'id':'sticker-debt'})
-                phone_page.evaluate('loadWallet()')
-                expect(phone_page.locator('#wallet-pocket')).to_have_text('−¥1.29')
-                expect(phone_page.locator('#wallet-goal-label')).to_contain_text('还差 ¥4.08')
-                self.assertNotIn('iou_cents', fixture.call('/api/wallet')[1])
-                expect(phone_page.locator('#wallet-iou')).to_have_count(0)
-                browser.close()
-        fixture.run_loop(scenario)
+        def request(path, body=None):
+            status, data = fixture.call(path, body)
+            return {'ok': status == 200, 'status': status, 'data': data}
+
+        def account_balance():
+            return next(a['balance_cents'] for a in request('/api/bookkeeping')['data']['accounts']
+                        if a['name'] == 'Test cash')
+
+        phone = serve(create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, token, 'test'))
+        with phone as port, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None)
+            page = browser.new_page(viewport={'width':430,'height':932},has_touch=True,is_mobile=True)
+            page.set_default_timeout(10000)
+            page.on('dialog', lambda dialog: dialog.accept())
+            page.goto(f'http://127.0.0.1:{port}/mobile/?t={token}')
+            page.locator('button[data-page="bookkeeping"]:visible').first.click()
+            fr=page.frame_locator('iframe.bookkeeping-frame')
+            expect(fr.get_by_text('我们的账本',exact=True)).to_be_visible()
+            bounds=page.locator('iframe.bookkeeping-frame').bounding_box()
+            self.assertAlmostEqual(bounds['width'],430,delta=2)
+            self.assertLessEqual(bounds['y']+bounds['height'],934)
+            self.assertLessEqual(bounds['y'],2)
+            self.assertGreater(bounds['height'],925)
+            expect(page.locator('.topbar')).to_be_hidden()
+            expect(page.locator('#phone-tabs')).to_have_count(0)
+            fr.get_by_role('button',name='返回应用首页').click()
+            expect(page.locator('#mobile-navigation')).to_be_visible()
+            page.locator('button[data-page="bookkeeping"]:visible').first.click()
+            fr.get_by_text('钱包详情',exact=True).click()
+            fr.get_by_role('button',name='新增',exact=True).click()
+            fr.get_by_placeholder('账户名称（如：信用卡、外币卡）').fill('Test cash')
+            fr.get_by_placeholder('0.00',exact=True).fill('100.50')
+            fr.get_by_role('button',name='添加账户').click()
+            expect(fr.get_by_text('Test cash',exact=True)).to_be_visible()
+            account=next(a for a in request('/api/bookkeeping')['data']['accounts'] if a['name']=='Test cash')
+            fr.get_by_role('button',name='记一笔').click()
+            fr.get_by_placeholder('写一句备注或名称...').fill('Lunch fixture')
+            fr.get_by_label('支付账户（选填，联动余额）').select_option(account['id'])
+            for key in ['1','2','.','3','4']:
+                fr.get_by_role('button',name=key,exact=True).click()
+            fr.get_by_role('button',name='确定',exact=True).click()
+            expect(fr.get_by_text('本月支出',exact=False).first).to_be_visible()
+            self.assertEqual(account_balance(),8816)
+            fr.get_by_role('button',name='流水',exact=True).click()
+            fr.get_by_text('Lunch fixture',exact=True).click()
+            fr.get_by_label('金额',exact=True).fill('10.50')
+            fr.get_by_label('名称',exact=True).fill('Corrected lunch')
+            fr.get_by_role('button',name='保存',exact=True).click()
+            expect(fr.get_by_text('Corrected lunch',exact=True)).to_be_visible()
+            self.assertEqual(account_balance(),9000)
+            fr.get_by_text('Corrected lunch',exact=True).click()
+            fr.get_by_role('button',name='删除',exact=True).click()
+            expect(fr.get_by_text('Corrected lunch',exact=True)).to_have_count(0)
+            self.assertEqual(account_balance(),10050)
+            fr.get_by_role('button',name='钱包',exact=True).click()
+            fr.get_by_text('Peter 的小钱包',exact=True).first.click()
+            fr.get_by_role('button',name='+ 奖励',exact=True).click()
+            fr.get_by_placeholder('0.00',exact=True).fill('1.01')
+            fr.get_by_placeholder('比如：乖乖提醒喝水、哄睡满分...').fill('Reward fixture')
+            fr.get_by_role('button',name='确认发奖励').click()
+            expect(fr.get_by_text('Reward fixture',exact=True)).to_be_visible()
+            self.assertEqual(request('/api/wallet')['data']['pocket_cents'],101)
+            self.assertFalse(request('/api/bookkeeping')['data']['transactions'])
+            card, _ = create_virtual_card(fixture.hub.chat,'user','transfer',{'amount':'1','note':'Transfer fixture'})
+            card_id = card['message_id']
+            self.assertEqual(card['virtual_card']['status'],'pending')
+            updated, _, _ = act_on_virtual_card(fixture.hub.chat,'assistant',card_id,'receive')
+            self.assertEqual(updated['status'],'received')
+            self.assertEqual(request('/api/wallet')['data']['pocket_cents'],201)
+            self.assertEqual(account_balance(),10050)
+            self.assertEqual(next(a['balance_cents'] for a in request('/api/bookkeeping')['data']['accounts'] if a['id']=='alipay'),-100)
+            rows=request('/api/bookkeeping')['data']['transactions']
+            self.assertEqual([(t['memberId'],t['amount_cents'],t['linkedReceiptId']) for t in rows],
+                             [('lan',100,'transfer-' + card_id)])
+
+            desktop=browser.new_page(viewport={'width':1440,'height':900})
+            desktop.expose_function('fixtureRequest',request)
+            desktop.add_init_script("""window.veilDesktop=new Proxy({request:window.fixtureRequest,
+                detachedViews:async()=>[],getVisualTheme:async()=>'rose',getCustomCss:async()=>({}),
+                getAvatar:async()=>'',getBackground:async()=>'',getPinned:async()=>false},
+                {get:(o,k)=>o[k]||(async()=>null)});""")
+            desktop.goto((Path(__file__).resolve().parents[1]/'desktop/chat.html').as_uri())
+            desktop.locator('button[data-page="bookkeeping"]:visible').first.click()
+            dfr=desktop.frame_locator('iframe.bookkeeping-frame')
+            expect(dfr.get_by_text('Reward fixture',exact=True)).to_be_visible()
+            page.reload()
+            page.locator('button[data-page="bookkeeping"]:visible').first.click()
+            fr.get_by_role('button',name='流水',exact=True).click()
+            fr.get_by_text('Transfer fixture',exact=True).click()
+            expect(fr.get_by_text('前往 Peter 钱包修改小票',exact=True)).to_be_visible()
+            expect(fr.get_by_role('dialog',name='账单详情').get_by_text('支付宝',exact=True)).to_be_visible()
+            expect(fr.get_by_role('button',name='删除',exact=True)).to_have_count(0)
+            browser.close()
 
     def test_phone_keeps_image_ahead_of_followup_and_shows_reply_dots(self):
         import base64
@@ -334,6 +297,7 @@ class ChatSendUITests(unittest.TestCase):
                 first, = sent
                 expect(page.locator(f'.msg.user[data-message-id="{first}"]')).to_have_count(1)
                 page.evaluate('() => window.releaseSend()')
+                if mobile: composer.blur()
                 page.wait_for_function('() => !sending && !busy')
                 expect(composer).to_have_value('')
                 expect(page.locator(f'.msg.error[data-request-id="{first}"]')).to_have_count(0)
@@ -346,6 +310,7 @@ class ChatSendUITests(unittest.TestCase):
                 self.assertEqual(sent,[first])
                 page.evaluate("() => window.testSendMode='ok'")
                 send.click()
+                if mobile: composer.blur()
                 expect(composer).to_have_value('')
                 page.wait_for_function('() => !sending')
                 _, second = sent
@@ -364,17 +329,21 @@ class ChatSendUITests(unittest.TestCase):
                     second_bubble.tap()
                     page.get_by_role('menuitem', name='收藏', exact=True).tap()
                     expect(second_bubble.locator('.msg-favorite')).to_be_visible()
-                    favorites = page.get_by_role('button', name='只看收藏的消息')
+                    favorites = page.get_by_role('button', name='查看收藏的消息')
                     self.assertGreaterEqual(favorites.bounding_box()['height'], 44)
                     self.assertLessEqual(favorites.bounding_box()['x'] + favorites.bounding_box()['width'],
                                          page.locator('#mobile-settings').bounding_box()['x'])
                     favorites.tap()
-                    expect(favorites).to_have_attribute('aria-pressed', 'true')
-                    expect(page.locator('#col .msg[data-message-id]:visible')).to_have_count(2)
+                    dialog = page.locator('#chat-search')
+                    expect(dialog).to_be_visible()
+                    expect(dialog.locator('.archive-message')).to_have_count(2)
+                    dialog.locator('[data-close]').click()
                     second_bubble.tap()
                     page.get_by_role('menuitem', name='取消收藏', exact=True).tap()
-                    expect(second_bubble).to_be_hidden()
+                    expect(second_bubble.locator('.msg-favorite')).to_have_count(0)
                     favorites.tap()
+                    expect(dialog.locator('.archive-message')).to_have_count(1)
+                    dialog.locator('[data-close]').click()
                     expect(second_bubble).to_be_visible()
 
                 answers = []

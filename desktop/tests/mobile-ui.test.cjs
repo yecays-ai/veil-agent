@@ -290,11 +290,12 @@ test('a covered phone chat does not claim the underlying messages were seen', ()
     getBoundingClientRect: () => ({ top: 75, bottom: 95, height: 20 }) };
   const modal = { visible: false, style: {visibility: 'visible', opacity: '1'},
     getClientRects() { return this.visible ? [bounds] : []; } };
-  let nativeOpen = false, ariaModal = [modal];
+  let nativeOpen = false, launcherOpen = false, ariaModal = [modal];
   const log = {scrollHeight: 500, clientHeight: 200, scrollTop: 100, getBoundingClientRect: () => bounds};
   const context = {
     document: {
       visibilityState: 'visible', body: {dataset: {currentPage: 'chat'}},
+      documentElement:{classList:{contains:name=>name==='mobile-apps-open'&&launcherOpen}},
       querySelector: () => log,
       querySelectorAll: selector => selector === '[data-push-event]' ? [bubble, toast] :
         selector === 'dialog[open], [aria-modal="true"]' ? [...ariaModal, ...(nativeOpen ? [modal] : [])] : [],
@@ -304,6 +305,7 @@ test('a covered phone chat does not claim the underlying messages were seen', ()
   };
   vm.runInNewContext(source.slice(start, end), context);
   assert.equal(context.phoneView(), ':chat:19,20', 'hidden modal must not block actual exposure');
+  launcherOpen=true;assert.equal(context.phoneView(),':other');launcherOpen=false;
   modal.visible = true;
   assert.equal(context.phoneView(), ':chat:', 'image lightbox covers the chat without claiming a visible message');
   modal.style.visibility = 'hidden';
@@ -316,4 +318,41 @@ test('a covered phone chat does not claim the underlying messages were seen', ()
   assert.equal(context.phoneView(), ':chat:19,20', 'closing dialog restores normal receipts');
   log.scrollTop = 300;
   assert.equal(context.phoneView(), ':live:19,20', 'only the newest section can acknowledge a queued message');
+});
+
+test('bookkeeping and profile reuse the local app and its restricted API bridge', async () => {
+  const nodes=new Map();
+  const replies=[], requests=[];
+  const contentWindow={postMessage(message){replies.push(message)}};
+  const make=()=>({children:[],contentWindow,setAttribute(k,v){this[k]=v},getAttribute(k){return this[k]},replaceChildren(child){child.parentElement=this;this.children=[child]}});
+  const $=id=>{if(!nodes.has(id))nodes.set(id,make());return nodes.get(id)};
+  const body={dataset:{currentPage:'me'}};
+  let onMessage, mobile=false;
+  const context={document:{body,documentElement:{classList:{contains:()=>mobile}},createElement:make},$,getComputedStyle:()=>({getPropertyValue:name=>name==='--window-alpha'?'0.65':''}),window:{addEventListener(type,fn){assert.equal(type,'message');onMessage=fn},veilDesktop:{request:async(path)=>{requests.push(path);return {ok:true,path}}}}};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../chat-wallet.js'),'utf8'),context);
+  context.bindWallet();
+  context.openBookkeeping();
+  const frame=$('me-bookkeeping-host').children[0];
+  assert.equal(frame.src,'bookkeeping/dist/index.html?view=wallet&member=lan');
+  assert.equal(frame.referrerPolicy,'no-referrer');
+  body.dataset.currentPage='bookkeeping';context.openBookkeeping();
+  assert.equal($('ledger-bookkeeping-host').children[0],frame);
+  assert.equal(frame.src,'bookkeeping/dist/index.html?view=home');
+  frame.onload();
+  assert.equal(replies.at(-1).type,'bookkeepingRefresh');
+  assert.equal(replies.at(-1).alpha,0.65);
+  mobile=true;context.refreshBookkeeping();assert.equal(replies.at(-1).alpha,1);
+  const request=(source,path,id)=>onMessage({source,data:{type:'bookkeepingRequest',path,id}});
+  const before=replies.length;
+  await request({},'/api/bookkeeping','foreign');
+  assert.equal(replies.length,before);
+  assert.equal(requests.length,0);
+  await request(frame.contentWindow,'/api/bookkeeping','valid');
+  assert.equal(replies.at(-1).id,'valid');
+  assert.equal(replies.at(-1).result.path,'/api/bookkeeping');
+  assert.equal(replies.at(-1).type,'bookkeepingResponse');
+  await request(frame.contentWindow,'/api/send','denied');
+  assert.equal(replies.at(-1).id,'denied');
+  assert.equal(replies.at(-1).result.status,400);
+  assert.deepEqual(requests,['/api/bookkeeping']);
 });

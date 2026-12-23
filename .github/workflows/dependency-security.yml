@@ -14,7 +14,8 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     outputs:
-      dependency_inputs_unchanged: ${{ steps.filter.outputs.dependency_inputs_unchanged }}
+      python_unchanged: ${{ steps.filter.outputs.python_unchanged }}
+      node_unchanged: ${{ steps.filter.outputs.node_unchanged }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,21 +26,27 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          # PRs gate dependency changes; scheduled and manual runs audit every lock.
+          # PRs gate changes within each ecosystem; scheduled/manual audits scan all locks.
           # A missing comparison must not be treated as unchanged.
           if git diff --quiet --no-renames "$BASE...$HEAD" -- \
             ':(top,glob)**/requirements*.txt' ':(top,glob)**/constraints*.txt' \
             ':(top,glob)**/pyproject.toml' ':(top,glob)**/setup.py' ':(top,glob)**/setup.cfg' \
             ':(top,glob)**/Pipfile*' ':(top,glob)**/uv.lock' ':(top,glob)**/poetry.lock' \
-            ':(top,glob)**/package.json' ':(top,glob)**/package-lock.json' \
-            ':(top,glob)**/npm-shrinkwrap.json' ':(top,glob)**/.npmrc' ':(top,glob)**/*.whl'; then
-            echo 'dependency_inputs_unchanged=true' >> "$GITHUB_OUTPUT"
+            ':(top,glob)**/*.whl'; then
+            echo 'python_unchanged=true' >> "$GITHUB_OUTPUT"
           else
-            echo 'dependency_inputs_unchanged=false' >> "$GITHUB_OUTPUT"
+            echo 'python_unchanged=false' >> "$GITHUB_OUTPUT"
+          fi
+          if git diff --quiet --no-renames "$BASE...$HEAD" -- \
+            ':(top,glob)**/package.json' ':(top,glob)**/package-lock.json' \
+            ':(top,glob)**/npm-shrinkwrap.json' ':(top,glob)**/.npmrc'; then
+            echo 'node_unchanged=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'node_unchanged=false' >> "$GITHUB_OUTPUT"
           fi
   audit:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.dependency_inputs_unchanged != 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.python_unchanged != 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -77,18 +84,24 @@ jobs:
           test "${{ steps.fetch-audit.outcome }}" = success
   desktop-dependency-audit:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.dependency_inputs_unchanged != 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.node_unchanged != 'true') }}
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: desktop
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Audit desktop lock including Electron and packaging dependencies
-        run: npm audit --include=dev
+      - name: Audit all tracked npm locks including dev dependencies
+        shell: bash
+        run: |
+          mapfile -d '' -t manifests < <(git ls-files -z -- ':(top,glob)**/package.json')
+          test "${#manifests[@]}" -gt 0
+          for manifest in "${manifests[@]}"; do
+            dir="$(dirname "$manifest")"
+            git ls-files --error-unmatch "$dir/package-lock.json" >/dev/null 2>&1 ||
+              git ls-files --error-unmatch "$dir/npm-shrinkwrap.json" >/dev/null
+            npm audit --include=dev --prefix "$dir"
+          done
   scanner-report-smoke:
     runs-on: ubuntu-latest
     steps:

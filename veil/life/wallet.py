@@ -1,4 +1,5 @@
 """Virtual allowance only. A single role-local interaction journal is the receipt and ledger."""
+from decimal import Decimal
 import json
 import uuid
 
@@ -7,7 +8,7 @@ from veil.core.agent_types import UserError, now
 
 WALLET_TOOL = {'type': 'function', 'function': {
     'name': 'wallet',
-    'description': 'View your virtual allowance or move it between pocket and savings, set a savings goal, record a virtual expense, gift or debt/credit. Debt and credit change the same signed pocket balance; savings goal shortfall includes any overdraft. No real money. Only the owner can reward, fine or undo.',
+    'description': 'View your virtual allowance or move it between pocket and savings, set a savings goal, record a virtual expense, gift or debt/credit. Debt and credit change the same signed pocket balance; savings goal shortfall includes any overdraft. No real money. Only the owner can reward, fine, edit or delete.',
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['view', 'save', 'withdraw', 'goal', 'gift', 'expense', 'owe', 'owed']},
         'amount_cents': {'type': 'integer', 'description': 'Positive amount in cents (100 = 1 yuan).'},
@@ -79,6 +80,8 @@ def update(chat, args, *, actor, record_id=None):
             if any(previous.get(k) != v for k, v in event.items()):
                 raise UserError('This wallet request ID was already used.')
             return state
+        if action == 'gift' and record_id and record_id.startswith('transfer-'):
+            require_transfer_funds(chat, state['pocket_cents'], event['amount_cents'])
         target = None
         if action in ('edit', 'delete'):
             target = next((row for row in state['transactions'] if row['id'] == event['target_id']), None)
@@ -101,6 +104,34 @@ def update(chat, args, *, actor, record_id=None):
         chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
     publish_event(chat, event)
     return state
+
+
+def require_transfer_funds(chat, balance, amount):
+    if balance >= amount:
+        return
+    event = {'kind': 'wallet_transfer_failed', 'actor': 'character', 'at': now(),
+             'amount_cents': amount, 'available_cents': balance}
+    chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
+    publish_event(chat, event)
+    raise UserError(f'余额不足 (insufficient pocket balance): ¥{Decimal(balance)/100:.2f}; requested ¥{Decimal(amount)/100:.2f}. No money was transferred.')
+
+
+def check_transfer(chat, card):
+    if card and card.get('type') == 'transfer' and card.get('recipient') == 'user':
+        require_transfer_funds(chat, snapshot(chat)['pocket_cents'], int(Decimal(card['amount']) * 100))
+
+
+def settle_transfer(chat, card, message_id, action):
+    record_id = 'transfer-' + message_id
+    if action != 'receive':
+        if any(event['id'] == record_id for event in _rows(chat)):
+            raise UserError('This transfer was already recorded. Receive it again to finish the receipt.')
+        return
+    incoming = card['recipient'] == 'character'
+    update(chat, {'action': 'reward' if incoming else 'gift',
+                  'amount_cents': int(Decimal(card['amount']) * 100),
+                  'reason': card.get('note') or '聊天转账'},
+           actor='user' if incoming else 'character', record_id=record_id)
 
 
 def invoke(chat, args, record_id=None):

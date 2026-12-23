@@ -12,6 +12,11 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+call npm run build:bookkeeping
+if errorlevel 1 (
+  pause
+  exit /b 1
+)
 node node_modules/electron/install.js
 if errorlevel 1 (
   pause

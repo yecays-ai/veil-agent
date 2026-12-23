@@ -12,7 +12,6 @@ const lifeOneOffNote=x=>x.kind==='note'&&x.repeat!=='daily'&&x.repeat!=='weekly'
 const lifeWeeklyDue=(x,day)=>day>=x.date&&(Date.parse(day)-Date.parse(x.date))%604800000===0;
 const lifeEventOrder=(a,b)=>(a.time||'99:99').localeCompare(b.time||'99:99')||String(a.title).localeCompare(String(b.title));
 async function loadLife(){
-  if(lifeKind==='wallet')return loadWallet();
   const revision=lifeRevision,loadRevision=++lifeLoadRevision;
   try{
     const r=await api('/api/life');
@@ -368,11 +367,6 @@ function lifeDailySection(dailies,day,today,weekly=[]){
   return section
 }
 function renderLife(){
-  const wallet=lifeKind==='wallet';
-  $('wallet-panel').hidden=!wallet;
-  document.querySelector('.life-header').hidden=wallet;
-  for(const el of [$('life-records'),$('life-count').parentElement,$('life-new'),$('life-auto-record'),document.querySelector('.life-filter')])if(el)el.hidden=wallet;
-  if(wallet){$('life-detail').classList.remove('open');loadWallet();return}
   const host=$('life-records'),today=lifeToday();host.replaceChildren();if(!lifeDay)lifeDay=today;$('life-day').value=lifeDay;
   const selected=new Date(lifeDay+'T12:00:00'),selectedLabel=selected.toLocaleDateString('zh-CN',{month:'long',day:'numeric'}),ownerFilter=x=>lifeOwner==='all'||lifeActor(x)===lifeOwner;
   if(lifeKind==='sticky'){
@@ -756,7 +750,6 @@ async function openLifeRecord(id){
   if(row.date&&row.repeat!=='daily'){lifeDay=row.date;renderLife()}showLife(row)
 }
 function bindLife(){
-  bindWallet();
 window.veilDesktop.onOpenLifeRecord?.(id=>{if(typeof id==='string')openLifeRecord(id)});
 const lifeAutoToggle=document.createElement('button');
   lifeAutoToggle.id='life-auto-record';

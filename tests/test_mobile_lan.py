@@ -453,7 +453,7 @@ class MobileLanTest(TestCase):
                         ],
                     }]}))
                     page.goto(f'http://127.0.0.1:{port}/mobile/?t={KEY}')
-                    page.locator('#phone-tabs [data-page="chat"]').click()
+                    page.locator('#mobile-navigation [data-page="chat"]').click()
                     box, panel = page.locator('#box'), page.locator('#sticker-panel')
                     page.locator('#composer-more').click()
                     page.locator('#sticker-button').click()
@@ -469,7 +469,7 @@ class MobileLanTest(TestCase):
                     page.locator('#sticker-button').click()
                     page.evaluate('height=>testKeyboardHeight(height)', height)
                     expect(page.locator('.sticker-cell')).to_have_count(42)
-                    expect(page.locator('#phone-tabs')).to_be_hidden()
+                    expect(page.locator('#mobile-navigation')).to_be_hidden()
                     expect(page.locator('html.phone-keyboard-open')).to_have_count(0)
                     self.assertAlmostEqual(box.bounding_box()['y'], before, delta=2)
                     self.assertAlmostEqual(panel.bounding_box()['height'], keyboard-4, delta=1)
@@ -481,7 +481,8 @@ class MobileLanTest(TestCase):
                     expect(panel).to_be_visible()
                     page.locator('#log').click(position={'x': 4, 'y': 4})
                     expect(panel).to_be_hidden()
-                    expect(page.locator('#phone-tabs')).to_be_visible()
+                    page.locator('#mobile-apps').click()
+                    expect(page.locator('#mobile-navigation')).to_be_visible()
                     page.close()
                 browser.close()
 

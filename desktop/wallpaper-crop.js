@@ -113,6 +113,7 @@ function bindAppearance({$,notify}){
     for(const page of ['chat','activity','context','memory','mcp','more']){
       document.querySelector(`[data-page-view="${page}"]`)?.style.setProperty('--view-alpha',alpha);
     }
+    window.refreshBookkeeping?.(false);
     $('window-opacity').value=String(appearance.windowOpacity);$('window-opacity-value').value=appearance.windowOpacity+'%';
     $('bubble-opacity').value=String(appearance.bubbleOpacity);$('bubble-opacity-value').value=appearance.bubbleOpacity+'%';
     $('background-opacity').value=String(appearance.backgroundOpacity);$('background-opacity-value').value=appearance.backgroundOpacity+'%';

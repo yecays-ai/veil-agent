@@ -1,4 +1,4 @@
-#mobile-apps, #mobile-settings, .phone-chat-back, #phone-tabs, #phone-settings-tabs,
+#mobile-apps, #mobile-settings, .phone-chat-back, #phone-settings-tabs,
 #phone-general-notifications, #phone-chat-streak, #phone-home-mementos, .phone-favorites-label { display: none; }
 /* Keep the close target below iOS system controls, even for full-height screenshots. */
 html.mobile .image-lightbox {
@@ -42,12 +42,12 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   }
   html.mobile #window-background { display: none; }
   html.mobile #log.page[data-page-view="chat"] { background: transparent; }
-  html.mobile.phone-keyboard-open { --phone-composer-bottom: 6px; }
+  html.mobile.phone-keyboard-open, html.mobile:has(#composer.stickers-open) { --phone-composer-bottom: 6px; }
   html.mobile body:not(.detached-window) {
     width: 100%; height: var(--phone-viewport-height, 100dvh); min-height: 0; border: 0; border-radius: 0;
     background: transparent;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: var(--phone-header-height) minmax(0, 1fr) auto auto;
+    grid-template-rows: var(--phone-header-height) minmax(0, 1fr) auto;
   }
   html.mobile.phone-keyboard-open body:not(.detached-window) {
     position: fixed; top: var(--phone-viewport-top, 0px); left: 0;
@@ -74,8 +74,8 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   html.mobile .topbar .identity h1 { min-width: 0; margin: 0; font-size: 17px; }
   html.mobile body[data-current-page="chat"] .topbar .identity { justify-self: start; }
   html.mobile body[data-current-page="chat"] .topbar .identity h1 { font-size: 19px; }
-  html.mobile body[data-current-page="chat"] #mobile-apps .phone-chat-back { display: inline-flex; }
-  html.mobile body[data-current-page="chat"] #mobile-apps .phone-apps-icon { display: none; }
+  html.mobile:not(.mobile-apps-open) #mobile-apps .phone-chat-back { display: inline-flex; }
+  html.mobile:not(.mobile-apps-open) #mobile-apps .phone-apps-icon { display: none; }
   html.mobile .topbar .identity h1 > [data-identity-text] { font-size: inherit; font-weight: 600; color: var(--veil-ink); }
   html.mobile .topbar .identity :is(small, .topbar-crumb) { display: none; }
   html.mobile #mobile-apps, html.mobile #mobile-settings {
@@ -102,28 +102,6 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   html.mobile .phone-favorites-label { display: block; font-size: 10px; line-height: 1; }
   html.mobile body[data-current-page="chat"] #mobile-settings { grid-column: 4; }
   html.mobile body:not(.detached-window) .page { grid-column: 1; grid-row: 2; min-width: 0; }
-  html.mobile #phone-tabs {
-    grid-area: 4 / 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
-    padding: 2px env(safe-area-inset-right) var(--phone-composer-bottom) env(safe-area-inset-left);
-    background: color-mix(in srgb, var(--veil-paper) 88%, transparent);
-    border-top: 1px solid var(--veil-rule); backdrop-filter: blur(18px);
-  }
-  html.mobile #phone-tabs button {
-    display: grid; place-content: center; justify-items: center; gap: 3px;
-    min-height: 46px; padding: 3px; border: 0; background: transparent;
-    color: var(--veil-soft); font-size: 11px; line-height: 1.2;
-    -webkit-tap-highlight-color: transparent;
-  }
-  html.mobile #phone-tabs svg { width: 21px; height: 21px; }
-  html.mobile #phone-tabs button svg { transition: translate 160ms cubic-bezier(.2,.7,.2,1); }
-  html.mobile #phone-tabs button[aria-current="page"] { color: var(--veil-accent); font-weight: 700; }
-  html.mobile #phone-tabs button[aria-current="page"] svg { translate: 0 -2px; }
-  html.mobile #phone-tabs button:active svg { scale: .92; }
-  @media (prefers-reduced-motion: reduce) {
-    html.mobile #phone-tabs button svg { transition: none; }
-  }
-  html.mobile.phone-keyboard-open #phone-tabs,
-  html.mobile:has(#composer.stickers-open) #phone-tabs { display: none; }
   html.mobile #phone-settings-tabs { display: flex; gap: 8px; margin: 0 0 16px; }
   html.mobile body #phone-settings-tabs button {
     flex: 1; min-height: 44px; border: 0; border-bottom: 2px solid var(--veil-rule);
@@ -166,8 +144,8 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   }
   html.mobile #phone-home-mementos b { font-weight: 500; }
   html.mobile #phone-home-mementos svg { width: 14px; height: 14px; color: var(--veil-accent); }
-  html.mobile .workspace-jump:not(.workspace-chat-jump) { bottom: calc(57px + var(--phone-composer-bottom)); }
-  html.mobile .workspace-chat-jump { bottom: calc(101px + var(--phone-composer-bottom)); }
+  html.mobile .workspace-jump:not(.workspace-chat-jump) { bottom: calc(8px + var(--phone-composer-bottom)); }
+  html.mobile .workspace-chat-jump { bottom: calc(44px + var(--phone-composer-bottom)); }
   html.mobile .chat-emoji-picker {
     width: calc(100% - 20px); max-width: 430px;
     max-height: min(420px, calc(var(--phone-viewport-height, 100dvh) * .65));
@@ -175,7 +153,7 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   }
   html.mobile body:not(.detached-window) #composer-footer {
     grid-column: 1; grid-row: 3;
-    padding: 7px max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
+    padding: 7px max(10px, env(safe-area-inset-right)) var(--phone-composer-bottom) max(10px, env(safe-area-inset-left));
     border: 0; background: var(--phone-glass); box-shadow: none;
     -webkit-backdrop-filter: blur(18px) saturate(145%);
     backdrop-filter: blur(18px) saturate(145%);
@@ -256,6 +234,15 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
     display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
     align-content: start; gap: 22px 6px;
   }
+  html.mobile.mobile-apps-open :is(.page,#composer-footer,.workspace-jump) { visibility: hidden; }
+  html.mobile.mobile-apps-open body:not(.detached-window) .topbar { grid-template-columns: 44px minmax(0,1fr) 44px; }
+  html.mobile.mobile-apps-open .topbar .identity { justify-self: center !important; }
+  html.mobile.mobile-apps-open :is(#favorites-filter,#phone-chat-streak) { display:none !important; }
+  html.mobile.mobile-apps-open #mobile-settings { grid-column:3 !important; }
+  html.mobile:not(.mobile-apps-open) body:is([data-current-page="me"],[data-current-page="bookkeeping"]) { grid-template-rows:0 minmax(0,1fr) auto; }
+  html.mobile:not(.mobile-apps-open) body:is([data-current-page="me"],[data-current-page="bookkeeping"]) .topbar { display:none !important; }
+  html.mobile:not(.mobile-apps-open):has(body:is([data-current-page="me"],[data-current-page="bookkeeping"])), html.mobile .bookkeeping-host { background:linear-gradient(#F9F6F0 50%,#FFFDF9 50%); }
+  html.mobile .bookkeeping-host { box-sizing:border-box; padding-top:var(--phone-safe-top); padding-bottom:max(0px,calc(var(--phone-safe-bottom) - var(--phone-system-bottom,0px))); }
   html.mobile .navigation .workspace-nav-group { display: contents; }
   html.mobile.mobile-apps-open .navigation .workspace-nav-title {
     display: block !important; grid-column: 1 / -1; margin: 4px 4px -8px;
@@ -275,7 +262,6 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
     border-radius: 18px; background: var(--veil-paper); color: var(--veil-accent);
     box-shadow: 0 1px 8px #0000000d;
   }
-  html.mobile .navigation .nav-item.active > [data-lucide] { outline: 2px solid var(--veil-accent); outline-offset: -2px; }
   html.mobile .navigation .nav-item .nav-label { display: block !important; max-width: 100%; font-size: 12px; line-height: 1.2; text-align: center; }
   html.mobile .navigation .nav-item svg { width: 28px; height: 28px; }
   html.mobile .navigation #diagnostics-attention:not([hidden]) {
@@ -298,7 +284,7 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   }
 
   html.mobile :is(#exit-service, #windows-apps-card) { display: none !important; }
-  html.mobile .page:not([data-page-view="chat"]) { padding: 15px 12px; }
+  html.mobile .page:not([data-page-view="chat"]) { padding: 15px 12px max(15px,var(--phone-composer-bottom)); }
   html.mobile .workspace-content, html.mobile .setting-row { min-width: 0; }
   html.mobile .setting-row { display: flex; flex-wrap: wrap; }
   html.mobile .setting-row > * { min-width: min(100%, 180px); }

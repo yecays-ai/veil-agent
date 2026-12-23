@@ -39,3 +39,6 @@ tests/tmp*/
 
 # 仓库维护页的本地生成数据；权威副本只保存在 gh-pages
 maintenance/records/
+
+desktop/bookkeeping/node_modules/
+desktop/bookkeeping/dist/

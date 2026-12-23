@@ -1,6 +1,6 @@
 """Virtual transfers and gifts, ported from the VEIL phone chat.
 
-A card is a chat gesture. It never moves money, property, or inventory. Either person can
+A card is a chat gesture. New transfers settle virtual allowance, never real money. Either person can
 send one. Only the recipient can receive or decline a pending card.
 """
 
@@ -130,6 +130,7 @@ def build_card(kind, fields, sender):
     if kind == 'transfer':
         return {
             'type': 'transfer',
+            'wallet_linked': True,
             'amount': normalize_amount(fields.get('amount')),
             'note': normalize_note(fields.get('note', '')),
             'sender': sender,
@@ -176,7 +177,8 @@ def card_text(card, message_id, user_name, character_name):
         status = TRANSFER_STATUS[card['status']]
         note = card.get('note') or '无留言'
         return (f'[VEIL虚拟转账 {message_id}] {sender} 发给 {recipient} ¥{card["amount"]}；'
-                f'状态：{status}；留言：{note}。这是聊天里的虚拟互动，不是真实转账、余额或支付。')
+                f'状态：{status}；留言：{note}。'
+                + ('接收时记入虚拟钱包，不涉及真实资金。' if card.get('wallet_linked') else '这是聊天里的虚拟互动，不是真实转账、余额或支付。'))
     status = GIFT_STATUS[card['status']]
     quoted = json.dumps(card['content'], ensure_ascii=False)
     return (f'[VEIL虚拟礼物 {message_id}] {sender} 发给 {recipient} {card["icon"]} {quoted}；'
@@ -189,7 +191,8 @@ def event_text(card, message_id, action, actor, user_name, character_name):
         verb = {'receive': '收下了', 'decline': '拒绝了', 'return': '退回了'}[action]
         note = card.get('note') or '无留言'
         return (f'[VEIL转账结果 {message_id}] {name}{verb} ¥{card["amount"]}；留言：{note}。'
-                '只改变这张虚拟转账的状态，没有真实资金变动。')
+                + ('接收后已记入虚拟钱包，没有真实资金变动。' if card.get('wallet_linked') and action == 'receive'
+                   else '没有真实资金变动。'))
     verb = '收下了' if action == 'accept' else '退回了'
     quoted = json.dumps(card['content'], ensure_ascii=False)
     return (f'[VEIL礼物结果 {message_id}] {name}{verb} {card["icon"]} {quoted}。'
@@ -225,7 +228,7 @@ def card_context(events, character_name, user_name='用户'):
                          f'{card.get("content") or ""} from {user_name}. You may card_action accept or decline.')
     if not lines:
         return None
-    return ('VEIL virtual transfers and gifts are in-chat gestures. They are not real money, purchases, '
+    return ('VEIL virtual transfers and gifts are in-chat gestures. New transfers update virtual allowance on receipt. They are not real money, purchases, '
             f'deliveries, or inventory. Cards addressed to you ({character_name}):\n'
             + '\n'.join(lines)
             + '\nUse card_action with the exact message_id. Do not only narrate the click. '

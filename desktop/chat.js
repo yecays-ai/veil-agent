@@ -366,6 +366,7 @@ async function api(path,body,timeoutMs=30000){
   return {ok:result.ok,status:result.status,json:async()=>result.data};
 }
 bindLife();
+bindWallet();
 async function approve(card,status,answer,id){
   if(card.dataset.sending==='true'||card.classList.contains('done'))return;
   card.dataset.sending='true';
@@ -811,7 +812,7 @@ if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){
   voiceHold.title='当前环境无法录音';
 }
 setBusy(true);
-setInterval(()=>{if(document.body.dataset.currentPage==='life'&&!document.hidden)loadLife()},15000);
+setInterval(()=>{if(document.hidden)return;const page=document.body.dataset.currentPage;if(page==='life')loadLife();else if(page==='bookkeeping'||page==='me')refreshBookkeeping()},15000);
 const configOverviewRefresh=$('config-overview-refresh');
 configOverviewRefresh.onclick=async()=>{
   const status=$('config-overview-status'), rows=$('config-overview-rows');

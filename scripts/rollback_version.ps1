@@ -155,7 +155,10 @@ $py = Join-Path $root '.venv\Scripts\python.exe'
 $desktopDir = Join-Path $root 'desktop'
 $targetReq = (& git @gitArgs show ("{0}:requirements.lock.txt" -f $resolved) 2>$null)
 $reqChanged = ($LASTEXITCODE -eq 0 -and $targetReq)
-$pkgLockChanged = (& git @gitArgs diff --name-only $currentHead $resolved -- desktop/package-lock.json)
+$targetHasBookkeeping = $targetFiles -contains 'desktop/bookkeeping/package-lock.json'
+$packageLocks = @('desktop/package-lock.json')
+if ($targetHasBookkeeping) { $packageLocks += 'desktop/bookkeeping/package-lock.json' }
+$pkgLockChanged = (& git @gitArgs diff --name-only $currentHead $resolved -- @packageLocks)
 $nodeReady = ((Test-Path -LiteralPath (Join-Path $desktopDir 'node_modules\electron\package.json')) -and
               (Test-Path -LiteralPath (Join-Path $desktopDir 'node_modules\@electron\packager')))
 $needsPythonSync = $false
@@ -203,7 +206,9 @@ if (-not $SkipPackage) {
         }
         Push-Location $desktopDir
         try {
-            $cacheCheck = (& node package-desktop.cjs --check 2>&1 | Out-String).Trim()
+            $checkArgs = @('package-desktop.cjs', '--check')
+            if (-not $targetHasBookkeeping) { $checkArgs += '--skip-bookkeeping-check' }
+            $cacheCheck = (& node @checkArgs 2>&1 | Out-String).Trim()
             if ($LASTEXITCODE -ne 0) {
                 throw "Offline rollback stopped: $cacheCheck Run again with -AllowOnlineDeps to authorize the Electron download."
             }

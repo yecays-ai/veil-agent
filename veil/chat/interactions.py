@@ -99,7 +99,7 @@ def _append_event(chat, payload, *, offer_reply=False):
 
 
 def publish_event(chat, event, *, offer_reply=False):
-    if (event.get('actor') == 'user' or event.get('kind') == 'wallet') and callable(cb := getattr(chat, 'interaction_updated', None)):
+    if (event.get('actor') == 'user' or event.get('kind') in ('wallet', 'wallet_transfer_failed')) and callable(cb := getattr(chat, 'interaction_updated', None)):
         row = _find_chat_row(chat, event['message_id']) if event.get('message_id') else None
         if item := interaction_activity(chat, event, row):
             cb({'kind': 'user_activity', **item, 'offer_reply': offer_reply, 'emoji': event.get('emoji')})
@@ -195,7 +195,9 @@ def project_open_state(chat, history, events, *, include_read_receipts=False, re
 def interaction_activity(chat, event, row=None, *, include_partial=False):
     kind = event['kind']
     character = event.get('actor') == 'character'
-    if kind == 'wallet':
+    if kind == 'wallet_transfer_failed':
+        text = f"{chat.cfg.name} 转账失败：余额不足（¥{event['available_cents']/100:.2f}）"
+    elif kind == 'wallet':
         actor = chat.cfg.name if character else user_name(chat.cfg)
         action = {'reward': '奖励', 'fine': '罚款', 'save': '存入储蓄罐', 'withdraw': '取出储蓄',
                   'goal': '设置储蓄目标', 'gift': '赠送', 'expense': '支出', 'owe': '记下欠款', 'owed': '记下应收', 'edit': '修改钱包记录', 'delete': '删除钱包记录'}.get(event['action'])
@@ -249,7 +251,7 @@ def recent_interaction_activity(chat, *, after='', exclude=None, include_partial
                 if not emoji or rx.get(mid) == emoji:
                     continue
                 rx[mid] = emoji
-            elif not (kind in ('favorite', 'voice_listened', 'voice_replayed', 'voice_transcript_read', 'wallet') or (kind == 'chat_review' and ev.get('announce'))):
+            elif not (kind in ('favorite', 'voice_listened', 'voice_replayed', 'voice_transcript_read', 'wallet', 'wallet_transfer_failed') or (kind == 'chat_review' and ev.get('announce'))):
                 continue
         elif actor != 'user' or (kind == 'react' and (mid, ev['at'], emoji) == exclude):
             continue

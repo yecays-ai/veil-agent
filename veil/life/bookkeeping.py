@@ -1,0 +1,303 @@
+"""Role-local shared real ledger. Virtual allowance and API costs are separate."""
+import hashlib
+import json
+import sqlite3
+from contextlib import closing
+from datetime import date, datetime
+from uuid import uuid4
+
+from veil.core.agent_types import UserError
+
+DEFAULT_CATEGORIES = [
+    dict(id=i, label=l, type=t, iconId=icon, barColor=color, tintBg=f'bg-[{bg}]')
+    for i, l, t, icon, color, bg in [
+        ('takeout','餐饮外卖','expense','bowl','#5B9A8E','#FAF0EC'),
+        ('daily','日常开销','expense','tote','#5B7FA3','#F5EFE6'),
+        ('entertainment','休闲约会','expense','ticket','#C8645E','#FAEEEE'),
+        ('transport','交通出行','expense','metro','#C49A62','#EEF3F7'),
+        ('api_ai','Api/ai','expense','gem','#95779E','#F6EEF2'),
+        ('allowance','零花钱','expense','gift','#C8645E','#FAEEEE'),
+        ('allowance_return','零花钱返还','income','gift','#4E8A74','#EDF5F0'),
+        ('photo_income','摄影稿费','income','camera','#4E8A74','#EDF5F0'),
+        ('side_income','约稿副业','income','pen','#C96F53','#FAF1E9'),
+    ]
+]
+DEFAULT_PREFS = dict(bookName='我们的账本', homeHeadline='柴米油盐，外加一只蜘蛛',
+                     monthStartDay=1, walletPrefs={m: {'monthlyBudget_cents': 0} for m in ('lan','peter')})
+TABLES = ('accounts','categories','transactions')
+TRANSFER_TYPES = {'allowance': 'expense', 'allowance_return': 'income'}
+DEFAULT_ACCOUNT = dict(id='alipay', name='支付宝', kind='alipay', subtitle='聊天转账默认账户', accentColor='#537391', opening_cents=0)
+
+
+def require(condition, message='Invalid bookkeeping data.'):
+    if not condition:
+        raise UserError(message)
+
+
+def cents(value, positive=False):
+    require(type(value) is int and abs(value) <= 2**53-1 and (not positive or value > 0))
+    return value
+
+
+def string(value, length=240):
+    require(isinstance(value, str) and len(value) <= length)
+    return value
+
+
+def dump(obj):
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+
+
+def signed_amount(row):
+    return row['amount_cents'] * (1 if row['type'] == 'income' else -1)
+
+
+def get_state(db, wallet):
+    rows = {table: [json.loads(r[0]) for r in db.execute(f'SELECT data FROM {table} ORDER BY id')] for table in TABLES}
+    rows['prefs'] = json.loads(db.execute('SELECT data FROM prefs').fetchone()[0])
+    rows['wallet'] = wallet
+    accounts = {a['id']: a for a in rows['accounts']}
+    alipay = accounts[DEFAULT_ACCOUNT['id']]
+    # Project settled transfers once from their wallet receipts, before deriving account balances.
+    for row in wallet['transactions']:
+        if row['id'].startswith('transfer-') and row['action'] in ('reward','gift'):
+            category = 'allowance' if row['action'] == 'reward' else 'allowance_return'
+            stamp = datetime.fromisoformat(row['at']).astimezone()
+            rows['transactions'].append({
+                'id': 'wallet-transfer:' + row['id'], 'linkedReceiptId': row['id'],
+                'title': row['reason'] or '零花钱转账', 'category': category,
+                'memberId': 'lan', 'type': TRANSFER_TYPES[category], 'amount_cents': row['amount_cents'],
+                'dateKey': stamp.date().isoformat(), 'timeLabel': stamp.strftime('%H:%M'),
+                'note': '聊天转账 · 零花钱', 'accountId': alipay['id'], 'accountName': alipay['name'], 'isShared': False,
+            })
+    for a in accounts.values():
+        a['balance_cents'] = a['opening_cents']
+    for t in rows['transactions']:
+        if a := accounts.get(t.get('accountId')):
+            a['balance_cents'] += signed_amount(t)
+    for a in accounts.values():
+        cents(a['balance_cents'])
+    cents(sum(a['balance_cents'] for a in accounts.values()))
+    for kind in ('income','expense'):
+        cents(sum(t['amount_cents'] for t in rows['transactions'] if t['type'] == kind))
+    rows['transactions'].sort(key=lambda t: (t['dateKey'], t['timeLabel'], t['id']), reverse=True)
+    return rows
+
+
+def save(db, table, item):
+    db.execute(f'INSERT INTO {table} VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',
+               (item['id'], dump(item)))
+
+
+def validate_entity(table, data, state, *, importing=False):
+    require(isinstance(data, dict))
+    item = {'id': string(data.get('id') or uuid4().hex, 120)}
+    require(not item['id'].startswith('wallet-transfer:'), 'Edit this receipt in the virtual wallet.')
+    if table == 'accounts':
+        item.update(name=string(data.get('name')), subtitle=string(data.get('subtitle', '')),
+                    kind=string(data.get('kind', 'cash')), accentColor=string(data.get('accentColor', '#5B9A8E'), 60))
+        require(item['name'].strip() and item['kind'] in ('bank','wechat','alipay','cash'))
+        require(item['id'] != DEFAULT_ACCOUNT['id'] or item['kind'] == 'alipay', 'The default transfer account must be Alipay.')
+        old = next((a for a in state['accounts'] if a['id'] == item['id']), None)
+        delta = old['balance_cents'] - old['opening_cents'] if old else 0
+        item['opening_cents'] = cents(data['opening_cents'] if importing else cents(data.get('balance_cents')) - delta)
+    elif table == 'categories':
+        for key in ('label','type','iconId','barColor','tintBg'):
+            item[key] = string(data.get(key, ''))
+        require(item['label'].strip() and item['type'] in ('expense','income'))
+        require(item['type'] == TRANSFER_TYPES.get(item['id'], item['type']), 'Cannot change the transfer category type.')
+        require(not any(t.get('category') == item['id'] and t['type'] != item['type'] for t in state['transactions']),
+                'Category type is in use.')
+    else:
+        for key in ('title','category','memberId','type','dateKey','timeLabel','note'):
+            item[key] = string(data.get(key, ''))
+        require(item['title'].strip() and item['memberId'] in ('lan','peter') and
+                item['type'] in ('expense','income'))
+        require(date.fromisoformat(item['dateKey']).isoformat() == item['dateKey'])
+        require(datetime.strptime(item['timeLabel'], '%H:%M').strftime('%H:%M') == item['timeLabel'])
+        item['amount_cents'] = cents(data.get('amount_cents'), positive=True)
+        require(type(data.get('isShared', False)) is bool)
+        item['isShared'] = data.get('isShared', False)
+        item['accountId'] = data.get('accountId') or None
+        if item['accountId']:
+            string(item['accountId'],120)
+            account = next((a for a in state['accounts'] if a['id'] == item['accountId']),None)
+            previous = next((t for t in state['transactions'] if t['id'] == item['id']),None)
+            require(account is not None or importing or previous and previous.get('accountId') == item['accountId'],
+                    'Unknown account.')
+            if importing:
+                item['accountName'] = string(data.get('accountName') or (account or {}).get('name',''))
+                if account is None:
+                    item['accountId'] = None
+            elif previous and previous.get('accountId') == item['accountId']:
+                item['accountName'] = previous.get('accountName') or (account or {}).get('name','')
+            else:
+                item['accountName'] = (account or {}).get('name','')
+        else:
+            item['accountName'] = string(data.get('accountName',''))
+        require(any(c['id'] == item['category'] and c['type'] == item['type'] for c in state['categories']),
+                'Choose a matching category.')
+    return item
+
+
+def merge_prefs(existing, data):
+    require(isinstance(data, dict) and not set(data) - set(DEFAULT_PREFS))
+    result = {**existing}
+    for key in ('bookName','homeHeadline'):
+        if key in data:
+            result[key] = string(data[key])
+    if 'monthStartDay' in data:
+        require(type(data['monthStartDay']) is int and 1 <= data['monthStartDay'] <= 28)
+        result['monthStartDay'] = data['monthStartDay']
+    if 'walletPrefs' in data:
+        require(isinstance(data['walletPrefs'], dict) and not set(data['walletPrefs']) - {'lan','peter'})
+        result['walletPrefs'] = {**existing['walletPrefs']}
+        for member, fields in data['walletPrefs'].items():
+            require(isinstance(fields,dict) and not set(fields) - {'monthlyBudget_cents','background'})
+            p = {**result['walletPrefs'][member], **fields}
+            require(cents(p['monthlyBudget_cents']) >= 0)
+            if 'background' in p:
+                bg = p['background']
+                require(isinstance(bg,dict) and isinstance(bg.get('id'),str) and len(dump(bg)) <= 2_000_000)
+                if 'imageUrl' in bg:
+                    require(isinstance(bg['imageUrl'], str) and bg['imageUrl'].startswith(
+                        ('data:image/jpeg;base64,','data:image/png;base64,','data:image/webp;base64,')))
+                else:
+                    require(set(bg) == {'id'})
+            result['walletPrefs'][member] = p
+    return result
+
+
+def import_data(data, state):
+    require(isinstance(data, dict) and all(isinstance(data.get(k), list) for k in TABLES))
+    # Portable ledger import merges records and rejects conflicting IDs; never overwrites current entries.
+    result = {k: [dict(x) for x in state[k]] for k in TABLES}
+    calibration = None
+    for table in TABLES:
+        for row in data[table]:
+            require(isinstance(row, dict) and row.get('id'))
+            item = validate_entity(table, row, result, importing=True)
+            old = next((r for r in result[table] if r['id'] == item['id']), None)
+            if old:
+                if table == 'accounts' and old == {**DEFAULT_ACCOUNT, 'balance_cents': 0} and not state['transactions']:
+                    old.update(item)
+                    if 'balance_cents' in row:
+                        calibration = cents(row['balance_cents'])
+                else:
+                    require({k: old[k] for k in item} == item, 'Import conflicts with existing entry.')
+            else:
+                if table == 'accounts':
+                    item['balance_cents'] = item['opening_cents']
+                result[table].append(item)
+    if calibration is not None:
+        account = next(a for a in result['accounts'] if a['id'] == DEFAULT_ACCOUNT['id'])
+        account['opening_cents'] = cents(calibration - sum(signed_amount(t) for t in result['transactions'] if t.get('accountId') == account['id']))
+    result['prefs'] = merge_prefs(state['prefs'], data.get('prefs', {}))
+    return result
+
+
+def execute(chat, body=None, *, actor='user', record_id=None):
+    path = chat.store.root / chat.cfg.id / 'bookkeeping.sqlite3'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with chat.store.mutex, closing(sqlite3.connect(path)) as db, db:
+        for table in TABLES:
+            db.execute(f'CREATE TABLE IF NOT EXISTS {table} (id TEXT PRIMARY KEY, data TEXT NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS prefs (data TEXT NOT NULL)')
+        if not db.execute('SELECT 1 FROM prefs').fetchone():
+            db.execute('INSERT INTO prefs VALUES (?)', (dump(DEFAULT_PREFS),))
+            for category in DEFAULT_CATEGORIES:
+                save(db,'categories', category)
+        if not db.execute('SELECT 1 FROM accounts WHERE id=?', (DEFAULT_ACCOUNT['id'],)).fetchone():
+            save(db, 'accounts', DEFAULT_ACCOUNT)
+        from veil.life.wallet import snapshot
+        wallet = snapshot(chat)
+        state = get_state(db, wallet)
+        if body is None:
+            return state
+        require(isinstance(body,dict))
+        action, data = body.get('action'), body.get('data', {})
+        if actor != 'user':
+            require(action in ('add_transaction','view'), 'Only the owner may edit bookkeeping settings or history.')
+        if action == 'view':
+            return state
+        if action in ('import_preview','import_commit'):
+            merged = import_data(data,state)
+            token = hashlib.sha256(dump([state,data]).encode()).hexdigest()
+            if action == 'import_preview':
+                return dict(token=token, counts={k:len(merged[k])-len(state[k]) for k in TABLES})
+            require(body.get('token') == token, 'Ledger changed. Preview import again.')
+            for table in TABLES:
+                for item in merged[table]:
+                    if not item.get('linkedReceiptId'):
+                        save(db,table,{k:v for k,v in item.items() if k != 'balance_cents'})
+            db.execute('UPDATE prefs SET data=?',(dump(merged['prefs']),))
+        elif action == 'save_prefs':
+            db.execute('UPDATE prefs SET data=?',(dump(merge_prefs(state['prefs'],data)),))
+        elif action in ('add_transaction','edit_transaction','save_account','save_category'):
+            table = {'save_category':'categories','save_account':'accounts'}.get(action,'transactions')
+            require(isinstance(data,dict))
+            if record_id:
+                data={**data,'id':record_id}
+            item=validate_entity(table,data,state)
+            old=next((r for r in state[table] if r['id']==item['id']),None)
+            if action == 'edit_transaction':
+                require(old is not None, 'Transaction no longer exists.')
+            if action == 'add_transaction' and old:
+                require(old==item, 'Transaction ID already exists.')
+            save(db,table,item)
+        elif action in ('delete_transaction','delete_account','delete_category'):
+            table = {'delete_transaction':'transactions','delete_account':'accounts','delete_category':'categories'}[action]
+            ident=string(body.get('id'),120)
+            require(not ident.startswith('wallet-transfer:'), 'Edit this receipt in the virtual wallet.')
+            require(not (table == 'categories' and ident in TRANSFER_TYPES or table == 'accounts' and ident == DEFAULT_ACCOUNT['id']), 'This item is used by chat transfers.')
+            if table == 'accounts':
+                for t in state['transactions']:
+                    if t.get('accountId') == ident:
+                        save(db, 'transactions', {**t, 'accountId': None})
+            elif table == 'categories':
+                require(not any(t['category']==ident for t in state['transactions']), 'This item is used by transactions.')
+            db.execute(f'DELETE FROM {table} WHERE id=?',(ident,))
+        else:
+            raise UserError('Unknown bookkeeping action.')
+        return get_state(db, wallet)
+
+
+BOOKKEEPING_TOOL = {'type':'function','function':{
+    'name':'bookkeeping','description':'View the shared real expense/income ledger or record a real transaction for the owner (lan) or character (peter) when the expense or income actually occurred and its amount is known. Never enter virtual allowance or API usage here; those have their own tools/accounting.',
+    'parameters':{'type':'object','properties':{
+        'action':{'type':'string','enum':['view','add_transaction']},
+        'memberId':{'type':'string','enum':['lan','peter']},
+        'month':{'type':'string','description':'Filter view by YYYY-MM.'},
+        'offset':{'type':'integer','minimum':0},
+        'data':{'type':'object','properties':{
+            'title':{'type':'string'},'memberId':{'type':'string','enum':['lan','peter']},
+            'type':{'type':'string','enum':['expense','income']},'category':{'type':'string'},
+            'amount_cents':{'type':'integer'},'dateKey':{'type':'string'},'timeLabel':{'type':'string'},
+            'note':{'type':'string'},'accountId':{'type':'string'},
+            'isShared':{'type':'boolean'},
+        },'required':['title','memberId','type','amount_cents','dateKey','timeLabel','category'],
+        'additionalProperties':False},
+    },'required':['action'],'additionalProperties':False}
+}}
+
+
+def invoke(chat, args, record_id):
+    if isinstance(args, dict) and args.get('action') == 'add_transaction' and not record_id:
+        record_id = uuid4().hex
+    result = execute(chat, args, actor='character', record_id=record_id)
+    result.pop('wallet')
+    if args['action'] == 'add_transaction':
+        receipt = next((row for row in result['transactions'] if row['id'] == record_id), None)
+        require(receipt is not None, 'Transaction receipt unavailable.')
+        return dump({'transaction': receipt}), '成功', 'bookkeeping'
+    member, month, offset = args.get('memberId'), args.get('month'), args.get('offset', 0)
+    require(member in (None, 'lan', 'peter') and type(offset) is int and offset >= 0)
+    if month:
+        require(datetime.strptime(month, '%Y-%m').strftime('%Y-%m') == month)
+    rows = [r for r in result['transactions'] if (not member or r['memberId'] == member)
+            and (not month or r['dateKey'].startswith(month))]
+    result.pop('prefs')
+    result['transactions'] = rows[offset:offset+20]
+    result['total'] = len(rows)
+    result['next_offset'] = offset+20 if offset+20 < len(rows) else None
+    return dump(result), '成功', 'bookkeeping'

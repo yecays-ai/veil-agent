@@ -691,7 +691,7 @@ class ToolTurn:
             or (cp_name == 'subagent' and isinstance(args, dict))
         )
         classified = (True if cp_name in ('set_next_wake', 'set_wake_rhythm') else sticker_write_requested(args) if cp_name == 'stickers'
-                      else isinstance(args, dict) and args.get('action') not in ('list', 'view') if cp_name in ('life_record', 'thought', 'wallet')
+                      else isinstance(args, dict) and args.get('action') not in ('list', 'view') if cp_name in ('life_record', 'thought', 'wallet', 'bookkeeping')
                       else args.get('action') in ('start', 'stop') if bg_job else classified)
         private_print, private_thought = cp_name in PRIVATE_PRINT_TOOLS, cp_name == 'thought'
         record_inv = not (self.autonomy or private_print or private_thought or bg_job)

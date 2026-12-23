@@ -1,0 +1,176 @@
+"""The shared ledger through the authenticated HTTP and registered tool surfaces."""
+import json
+from types import SimpleNamespace
+from dataclasses import replace
+import unittest
+
+from tests import test_web as web
+from veil.chat.tool_dispatch import _execute_tool_call
+from veil.chat.tool_schemas import tool_schemas
+from veil.core.veil_agent import Budget, Chat
+
+
+class BookkeepingTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = web.WebTests()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        f = self.fixture
+        f.hub.chat = Chat(replace(f.cfg,tools={"enabled":True,"max_steps":3}), f.store, Budget(f.store), f.model, output=f.hub.output)
+        f.hub.ready = True
+
+    def api(self, action=None, data=None, status=200, **kwargs):
+        code, result = self.fixture.call('/api/bookkeeping', None if action is None else
+                                        dict(action=action, data=data or {}, **kwargs))
+        self.assertEqual(code, status, result)
+        return result
+
+    def test_shared_ledger(self):
+        initial = self.api()
+        self.assertFalse(initial['transactions'])
+        self.assertIn(('allowance_return','income'), {(c['id'],c['type']) for c in initial['categories']})
+        for id in ('cash','bank'):
+            self.api('save_account', dict(id=id,name=id,kind='cash',balance_cents=1000))
+        tx = dict(id='expense',title='Lunch',category='daily',memberId='lan',type='expense',
+                  amount_cents=200,dateKey='2026-12-24',timeLabel='05:30',note='',accountId='cash')
+        self.api('add_transaction',tx)
+        self.assertEqual(len(self.api('add_transaction',tx)['transactions']), 1)
+        tx['amount_cents'] = 300
+        self.api('edit_transaction',tx)
+        self.api('add_transaction',dict(tx,id='transfer',type='transfer'),status=400)
+        self.assertEqual({a['id']:a['balance_cents'] for a in self.api()['accounts']}, {'alipay':0,'cash':700,'bank':1000})
+        self.api('save_account',dict(id='cash',name='Cash',kind='cash',balance_cents=800))
+        result = self.api('save_prefs',dict(walletPrefs={'lan':{'monthlyBudget_cents':1234}}))
+        self.assertEqual(result['prefs']['walletPrefs']['lan']['monthlyBudget_cents'],1234)
+        token=self.api('import_preview',result)['token']
+        self.assertEqual(self.api('import_commit',result,token=token),result)
+        self.api('import_commit',result,token='stale',status=400)
+        tx['dateKey']='not-a-date'
+        self.api('edit_transaction',tx,status=400)
+        self.assertEqual(self.api(),result)
+        result=self.api('delete_transaction',id='expense')
+        self.assertEqual(next(a for a in result['accounts'] if a['id']=='cash')['balance_cents'],1100)
+        self.assertEqual(self.fixture.call('/api/wallet')[1]['pocket_cents'],0)
+        tx.update(dateKey='2026-12-24',id='old-account-bill')
+        self.api('add_transaction',tx)
+        result=self.api('delete_account',id='cash')
+        self.assertEqual((result['transactions'][0]['accountId'],result['transactions'][0]['accountName']), (None,'Cash'))
+        self.api('save_account',dict(id='cash',name='New account',kind='cash',balance_cents=500))
+        self.assertEqual(next(a['balance_cents'] for a in self.api()['accounts'] if a['id']=='cash'),500)
+        token=self.api('import_preview',result)['token']
+        imported=self.api('import_commit',result,token=token)
+        self.assertEqual(imported['transactions'][0]['accountName'],'Cash')
+        self.assertIsNone(imported['transactions'][0]['accountId'])
+
+    def test_chat_transfer_projects_each_direction_once(self):
+        from veil.life.wallet import settle_transfer, update
+        chat = self.fixture.hub.chat
+        self.api('save_account',dict(id='alipay',name='支付宝',kind='alipay',balance_cents=1000))
+        card = {'recipient':'character','amount':'1.00','note':'Test allowance'}
+        settle_transfer(chat,card,'declined','decline')
+        settle_transfer(chat,card,'accepted','receive')
+        settle_transfer(chat,card,'accepted','receive')
+        update(chat,{'action':'reward','amount_cents':200,'reason':'Ordinary reward'},actor='user')
+        result = self.api()
+        self.assertEqual(len(result['transactions']),1)
+        row = result['transactions'][0]
+        self.assertEqual((row['memberId'],row['type'],row['amount_cents'],row['accountId']),('lan','expense',100,'alipay'))
+        self.assertEqual(result['accounts'][0]['balance_cents'],900)
+        self.assertEqual(self.fixture.call('/api/wallet')[1]['pocket_cents'],300)
+        self.api('delete_transaction',id=row['id'],status=400)
+        returned = {'recipient':'user','amount':'0.40','note':'Returned allowance'}
+        settle_transfer(chat,returned,'returned','receive')
+        settle_transfer(chat,returned,'returned','receive')
+        state = self.api()
+        rows = state['transactions']
+        self.assertEqual(state['wallet'], self.fixture.call('/api/wallet')[1])
+        self.assertEqual({(r['memberId'],r['type'],r['amount_cents'],r['category']) for r in rows},
+                         {('lan','expense',100,'allowance'),('lan','income',40,'allowance_return')})
+        self.assertEqual(self.fixture.call('/api/wallet')[1]['pocket_cents'],260)
+        self.assertEqual(state['accounts'][0]['balance_cents'],940)
+        state=self.api('save_account',dict(id='alipay',name='支付宝',kind='alipay',balance_cents=800))
+        self.assertEqual((state['accounts'][0]['balance_cents'],state['accounts'][0]['opening_cents']),(800,860))
+        export={**state,'transactions':[t for t in state['transactions'] if not t.get('linkedReceiptId')]}
+        token=self.api('import_preview',export)['token']
+        self.assertEqual(self.api('import_commit',export,token=token),state)
+        self.api('delete_account',id='alipay',status=400)
+        fresh=SimpleNamespace(store=chat.store,cfg=SimpleNamespace(id='fresh'))
+        from veil.life.bookkeeping import execute
+        token=execute(fresh,{'action':'import_preview','data':export})['token']
+        imported=execute(fresh,{'action':'import_commit','data':export,'token':token})
+        self.assertEqual(imported['accounts'][0]['balance_cents'],800)
+        self.assertFalse(imported['transactions'])
+        self.api('delete_category',id='allowance_return',status=400)
+        code,_=self.fixture.call('/api/wallet',{'action':'reward','amount_cents':100,'id':'transfer-fake'})
+        self.assertEqual(code,400)
+
+    def test_wallet_edit_goal_and_request_replay(self):
+        def wallet(action, id, amount=None, **fields):
+            body = dict(action=action, id=id, **fields)
+            if amount is not None:
+                body['amount_cents'] = amount
+            code, result = self.fixture.call('/api/wallet',body)
+            self.assertEqual(code,200,result)
+            return result
+        self.assertEqual(wallet('reward','reward',100)['pocket_cents'],100)
+        self.assertEqual(wallet('reward','reward',100)['pocket_cents'],100)
+        wallet('expense','expense',270,reason='Shopping')
+        result=wallet('goal','goal',200,reason='Stickers')
+        self.assertEqual((result['pocket_cents'],result['goal_remaining_cents']),(-170,370))
+        expense=next(r for r in result['transactions'] if r['id']=='expense')
+        result=wallet('edit','edit',100,target_id=expense['id'],target_revision=expense['revision'],reason='Corrected')
+        self.assertEqual(result['pocket_cents'],0)
+        expense=next(r for r in result['transactions'] if r['id']=='expense')
+        result=wallet('delete','delete',target_id=expense['id'],target_revision=expense['revision'])
+        self.assertEqual(result['pocket_cents'],100)
+        self.assertFalse(self.api()['transactions'])
+
+    def test_character_records_through_tool(self):
+        chat = self.fixture.hub.chat
+        tx = dict(title='Gift to friend',category='daily',memberId='lan',type='expense',
+                  amount_cents=250,dateKey='2026-12-24',timeLabel='05:30',note='')
+        def tool(args, call_id, autonomy=False):
+            call = SimpleNamespace(id=call_id,function=SimpleNamespace(name='bookkeeping',arguments=json.dumps(args)))
+            return _execute_tool_call(chat,call,'request',call_id,autonomy,offered=tool_schemas(chat,full=True))
+        tool({'action':'add_transaction','data':tx},'abc')
+        tool({'action':'add_transaction','data':tx},'abc')
+        self.assertEqual(len(self.api()['transactions']),1)
+        self.assertEqual(self.api()['transactions'][0]['memberId'],'lan')
+        view=tool({'action':'view','memberId':'lan','month':'2026-12'},'view')
+        self.assertNotIn('walletPrefs',str(view))
+        self.assertNotIn('pocket_cents',str(view))
+        tool({'action':'add_transaction','data':dict(tx,memberId='peter')},'autonomous',True)
+        self.assertEqual({row['memberId'] for row in self.api()['transactions']}, {'lan','peter'})
+        self.assertEqual(self.fixture.call('/api/bookkeeping',token='bad')[0],403)
+
+    def test_disabled_tool_and_role_isolation(self):
+        from veil.life.bookkeeping import execute
+        from veil.core.agent_types import UserError
+        chat=self.fixture.hub.chat
+        chat.task_tools_enabled=False
+        self.assertNotIn('bookkeeping',[s['function']['name'] for s in tool_schemas(chat,full=True)])
+        with self.assertRaises(UserError):
+            execute(chat,{'action':'save_prefs','data':{'bookName':'Not allowed'}},actor='character')
+        self.api('save_prefs',{'bookName':'First role'})
+        other=SimpleNamespace(store=chat.store,cfg=SimpleNamespace(id='other'))
+        self.assertNotEqual(execute(other)['prefs']['bookName'],'First role')
+
+    def test_existing_backup_restores_ledger_and_transfer(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from veil.life.bookkeeping import execute
+        from veil.life.wallet import settle_transfer
+        from veil.core.veil_agent import Store
+        from veil.system.backup_restore import create_backup, restore_backup
+        root=self.fixture.store.root.parent
+        (root/'.env').write_text('',encoding='utf8')
+        self.api('save_account',dict(id='cash',name='Cash',kind='cash',balance_cents=150))
+        settle_transfer(self.fixture.hub.chat,{'recipient':'character','amount':'1','note':'Allowance'},'fixture','receive')
+        before=self.api()
+        with TemporaryDirectory() as staging:
+            destination=Path(staging)
+            backup,_=create_backup(root,destination/'backups',desktop_dir=None)
+            target=destination/'restored'
+            restore_backup(backup,target,desktop_dir=None)
+            recovered=SimpleNamespace(store=Store(target/'data'),cfg=self.fixture.cfg)
+            self.assertEqual(execute(recovered),before)

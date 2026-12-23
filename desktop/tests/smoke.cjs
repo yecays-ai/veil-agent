@@ -388,6 +388,14 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await wait(()=>instructionsWindow.isDestroyed(),'instructions window did not merge');
   await snapshotWindow.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0);true');
   await wait(()=>snapshotWindow.isDestroyed(),'context window did not merge');
+  for (const [view, expected] of [['bookkeeping','?view=home'],['me','?view=wallet&member=lan']]) {
+    assert.equal(await chat.webContents.executeJavaScript(`window.veilDesktop.detachView(${JSON.stringify(view)},{x:800,y:400})`),true);
+    let detached;
+    await wait(()=>{detached=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('view='+view));
+      return detached?.webContents.mainFrame.frames.find(f=>f.url.includes('bookkeeping/dist/index.html'+expected))?.executeJavaScript('!!document.querySelector("#root")?.children.length');},'detached ledger page did not mount: '+view);
+    await detached.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0);true');
+    await wait(()=>detached.isDestroyed(),'detached ledger page did not merge: '+view);
+  }
   await chat.webContents.executeJavaScript('window.veilWorkspace.go("chat")');
   assert.equal(await chat.webContents.executeJavaScript(`(() => {
     const input = document.querySelector('.chat-input-shell').getBoundingClientRect();
@@ -800,7 +808,9 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     await wait(() => probePosts.some(row => row.media.id === 'probe-' + mode) &&
       chat.webContents.executeJavaScript('document.querySelector("#image-preview").hidden && !document.querySelector("#box").value && !document.querySelector(".msg.user:not([data-message-id]) .msg-image")'),
       'failed photo must leave the composer');
-    assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#toasts").textContent.includes("图片存储磁盘满了")'), false, 'failed photo should disappear silently');
+    if (mode === 'storage') {
+      assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#toasts").textContent.includes("图片存储磁盘满了")'), true, 'failed photo should show storage error');
+    }
     const count = probePosts.length;
     await chat.webContents.executeJavaScript('document.querySelector("#send").click()');
     assert.equal(probePosts.length, count, 'a rejected photo must not retry automatically');
