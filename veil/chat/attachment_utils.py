@@ -168,8 +168,11 @@ def project_media(messages, *, protocol='openai', images=True, audio=True, files
             if is_voice and not audio:
                 strip_voice = True
                 if part.get('transcribed'):
-                    voice_text_ids.append(part['id'])
-                    continue
+                    transcript = part.get('transcript')
+                    if not transcript or any(m.get('role') == 'tool' and isinstance(m.get('content'), str)
+                                             and transcript in m['content'] for m in messages):
+                        voice_text_ids.append(part['id'])
+                        continue
                 if part.get('historical'):
                     if part.get('transcript'):
                         content.append({'type': 'text', 'text': '[Voice transcript] ' + str(part['transcript'])})

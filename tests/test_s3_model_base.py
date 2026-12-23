@@ -364,6 +364,14 @@ class S3ModelBaseTests(unittest.TestCase):
         self.assertEqual(prepared[2][0]['content'][1]['type'], 'input_audio')
         self.assertEqual(prepared[4], [('voice-send-' + media_id, media_id, 'tool-1', True, False)])
         self.assertNotIn('_voice_replay_id', prepared[2][0])
+        from veil.chat.attachment_utils import project_media
+        messages[0]['content'][1].update(historical=True, transcribed=True, transcript='saved voice words')
+        for tool_text in ('saved voice words', 'result clipped'):
+            projected = project_media([{'role': 'tool', 'content': tool_text}, *messages], audio=False)
+            self.assertEqual(projected[-1]['_voice_transcript_ids'], [media_id])
+            combined = str(projected[0]['content']) + str(projected[-1]['content'])
+            self.assertEqual(combined.count('saved voice words'), 1)
+
 
     def test_media_projection_does_not_lower_the_request_token_estimate(self):
         cfg = load_character(self.root, 'test')

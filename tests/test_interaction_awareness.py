@@ -357,6 +357,15 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertIn('little bakery', replay)
         self.assertEqual(replay.voice_replay['id'], 'media-1')
         self.assertEqual(replay.voice_replay['tool_call_id'], 'tool-7')
+        chat.store.append(chat.path, {'role': 'user', 'content': None, 'message_id': 'bad-voice',
+                          'media': {'id': 'bad', 'kind': 'voice', 'mime': 'audio/wav'}})
+        chat.voice_info = lambda media_id: {'transcript': 'bakery ' * 500}
+        chat.cfg.tools['max_result_bytes'] = 256
+        self.assertIn('bakery', query_chat_history(chat, {'keywords': ['bakery']}, wrap)[0])
+        clipped, _ = query_chat_history(chat, {'message_id': 'chat:voice-send-media-1'}, wrap, tool_call_id='tool-8')
+        self.assertLessEqual(len(clipped.encode('utf-8')), 256)
+        chat.voice_info = lambda media_id: {'transcript': 'we went to the little bakery'}
+
 
         updates = []
         chat.interaction_updated = updates.append

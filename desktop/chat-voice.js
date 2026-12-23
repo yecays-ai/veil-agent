@@ -28,7 +28,7 @@ function discardVoiceDraft(node){
 }
 function updateVoiceMessage(wrap,media){
   if(!wrap)return;
-  media={...(wrap.voiceMedia||{}),...media};
+  media=media.id?{character_listen_count:wrap.voiceMedia?.character_listen_count,character_transcript_read_count:wrap.voiceMedia?.character_transcript_read_count,...media}:{...wrap.voiceMedia,...media};
   wrap.voiceMedia=media;
   syncVoiceClock(wrap.querySelector('.voice-clock'),wrap.querySelector('audio'),media.duration);
   const text=wrap.querySelector('.voice-transcript'),status=wrap.querySelector('.voice-status'),actions=wrap.querySelector('.voice-actions');

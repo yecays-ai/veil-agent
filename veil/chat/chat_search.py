@@ -255,16 +255,19 @@ def query_chat_history(chat, args, wrap_untrusted_tool_data, *, tool_call_id='')
         states = project_message_states(chat)
         rows = [r for r in rows if states.get(r.get('message_id'), {}).get('character_favorite')]
     voice_info = getattr(chat, 'voice_info', None)
-    voice_index = {}
-    target_id = str(args.get('message_id', '')).removeprefix('chat:')
+    target_transcript = ''
+    target_id = str(args.get('message_id', '')).strip().removeprefix('chat:')
     target_row = next((r for r in rows if r.get('message_id') == target_id), None) if target_id else None
     voice_rows = [target_row] if target_row else rows if kw else []
     if callable(voice_info):
         for row in voice_rows:
+            if not _visible(row):
+                continue
             media = row.get('media')
             if isinstance(media, dict) and media.get('kind') == 'voice' and isinstance(mid := media.get('id'), str):
-                info = voice_index[mid] = voice_info(mid) or {}
-                transcript = info.get('transcript')
+                transcript = (voice_info(mid) or {}).get('transcript')
+                if row is target_row and isinstance(transcript, str):
+                    target_transcript = transcript.strip()
                 if isinstance(transcript, str) and transcript.strip() and transcript not in row['content']:
                     row['content'] += '\n[voice transcript] ' + transcript.strip()
     if 'message_id' in args:
@@ -273,17 +276,15 @@ def query_chat_history(chat, args, wrap_untrusted_tool_data, *, tool_call_id='')
         replay = None
         if found and isinstance(media, dict) and media.get('kind') == 'voice':
             mid = media.get('id')
-            info = voice_index.get(mid, {})
-            transcript = (info or {}).get('transcript')
-            if isinstance(transcript, str) and transcript.strip() and transcript not in res:
-                res += '\n[voice transcript] ' + transcript.strip()
+            transcript = target_transcript
             if media.get('mime') == 'audio/wav' and isinstance(mid, str):
                 if not transcript:
                     res += '\n[Voice transcript is still pending; only a native-audio route can listen to the original recording.]'
                 replay = {'id': mid, 'message_id': target_id, 'mime': 'audio/wav',
                           'filename': media.get('filename') or mid + '.wav', 'name': media.get('name') or 'voice message',
-                          'transcript': transcript.strip() if isinstance(transcript, str) else '',
+                          'transcript': _clip_result(transcript, limit),
                           'historical': True, 'tool_call_id': str(tool_call_id or '')}
+        res = _clip_result(res, limit)
         if replay:
             res = ChatHistoryResult(res, replay)
     elif fav:

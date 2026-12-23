@@ -484,7 +484,8 @@ class ModelRouter:
                     clean.append({k: v for k, v in message.items() if not k.startswith('_voice_')})
                 else:
                     clean.append(message)
-            outbound = clean
+            if clean != outbound:
+                outbound = clean
         if outbound != history:
             # Inline media loses its stored token/size metadata when projected for a provider.
             # Keep the larger estimate so a conversion can never make the request look cheaper.
@@ -624,7 +625,10 @@ class ModelRouter:
                     raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
                 if resp is not None and callable(voice_listener):
                     for message_id, media_id, call_id, replay, transcript in voice_listens:
-                        voice_listener(message_id, media_id, request_id, call_id, replay=replay, transcript=transcript)
+                        try:
+                            voice_listener(message_id, media_id, request_id, call_id, replay=replay, transcript=transcript)
+                        except (OSError, UserError, ValueError) as exc:
+                            _LOG.warning('Could not save voice receipt: %s', type(exc).__name__)
                 if attempt_msgs is not messages:
                     messages[:] = attempt_msgs
                 chat.turn.actual_model, self.turn.candidate_id = _model_info(cand), cid

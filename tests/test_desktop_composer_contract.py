@@ -120,7 +120,7 @@ class DesktopComposerContract(unittest.TestCase):
         });
         vm.runInContext([
           section('function applyRevealedEvent(', 'function add('),
-          fs.readFileSync('desktop/chat-bubbles.js', 'utf8').slice(fs.readFileSync('desktop/chat-bubbles.js', 'utf8').indexOf('function phoneComposerOpen(')).split('let messageActionLayer=')[0],
+          fs.readFileSync('desktop/chat-bubbles.js', 'utf8').slice(fs.readFileSync('desktop/chat-bubbles.js', 'utf8').indexOf('function setBusy(')).split('let messageActionLayer=')[0],
           voiceScript.slice(voiceScript.indexOf('async function startVoice('), voiceScript.indexOf('function stopVoice(')),
         ].join('\n'), ctx);
 

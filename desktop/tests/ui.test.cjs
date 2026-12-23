@@ -201,6 +201,9 @@ test('voice receipt updates preserve transcript and pending/error media state', 
   assert.equal(parts['.voice-transcript'].textContent,'we went to the bakery');
   assert.match(parts['.voice-status'].textContent,/failed/);
   assert.equal(wrap.voiceMedia.character_listen_count,2);
+  ctx.updateVoiceMessage(wrap,{id:'media-1',transcript:'recovered',transcription_pending:false});
+  assert.equal(parts['.voice-transcript'].textContent,'recovered');
+  assert.match(parts['.voice-status'].textContent,/Peter heard this 2 times/);
 });
 
 test('a deleted voice has no retry, and manual transcription never resends canonical audio', async () => {
@@ -396,13 +399,13 @@ test('accepted voice appears before transcription and canonical delivery reuses 
   let node, rendered = 0, updated = 0;
   const pendingTextBubbles = new Map();
   const ctx = {
-    displayedEventIds: new Set(), pendingTextBubbles, findVoiceBubble: () => node,
+    displayedEventIds: new Set(), pendingTextBubbles, findVoiceBubble: id => node?.dataset.mediaId === id ? node : undefined,
     scrollIfFollowing: fn => fn(), updateVoiceMessage: () => updated++,
     takePendingText: id => {const item = pendingTextBubbles.get(id); pendingTextBubbles.delete(id); return item},
     discardVoiceDraft: () => {throw new Error('canonical voice should keep its pending bubble')},
     add: (kind,text,event,pending) => {
       rendered++;
-      if (pending === true) node = {dataset:{requestId:event.request_id},querySelector:()=>({})};
+      if (pending === true) node = {dataset:{requestId:event.request_id,mediaId:event.media.id},querySelector:()=>({})};
       else {assert.equal(pending,node); node.dataset.messageId=event.message_id}
       return node;
     },
