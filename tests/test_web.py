@@ -93,7 +93,7 @@ output_cny_per_million = "8"
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def call(self, path, body=None, token=TOKEN, host=None, origin=None):
+    def call(self, path, body=None, token=TOKEN, host=None, origin=None, gateway=None):
         if path == '/api/send' and isinstance(body, dict):
             self.request_number += 1
             body.setdefault('request_id', f'test-request-{self.request_number}')
@@ -104,6 +104,8 @@ output_cny_per_million = "8"
             headers['Host'] = host
         if origin:
             headers['Origin'] = origin
+        if gateway:
+            headers['X-Veil-Gateway'] = gateway
         req = urllib.request.Request(f'http://127.0.0.1:{self.port}{path}', headers=headers,
                                      data=body if body is None or isinstance(body, bytes) else json.dumps(body).encode())
         try:
@@ -1283,6 +1285,10 @@ output_cny_per_million = "8"
                                                     'media': {'id': uploaded['media']['id']}})
                 self.assertEqual(status, 200)
                 self.assertTrue(self.wait(lambda: self.hub.snapshot(0)['transcribing_voice']))
+                events = self.hub.snapshot(0)['events']
+                preview, = [e for e in events if e['kind'] == 'voice_status' and e.get('request_id') == 'voice-send-' + uploaded['media']['id']]
+                self.assertTrue(preview['media']['delivery_pending'])
+                self.assertFalse(any(e['kind'] == 'user' for e in events))
                 release.set()
                 self.assertTrue(self.wait(lambda: any(event['kind'] == 'assistant'
                                                      for event in self.hub.snapshot(0)['events'])))
@@ -1298,8 +1304,48 @@ output_cny_per_million = "8"
         self.assertEqual(sum(row['type'] == 'dispatch' for row in costs), 1)
         self.assertEqual(sum(row['type'] == 'settle' and float(row['amount']) > 0 for row in costs), 1)
         self.assertEqual(saved['media']['kind'], 'voice')
+        events = self.hub.snapshot(0)['events']
+        canonical, = [e for e in events if e['kind'] == 'user' and e.get('media', {}).get('id') == media['id']]
+        processing, = [e for e in events if e['kind'] == 'message_processing' and e.get('message_id') == canonical['message_id']]
+        self.assertLess(canonical['id'], processing['id'])
         sent = next(item for item in self.model.call_args.args[0] if item['role'] == 'user')
         self.assertEqual(without_time(sent['content']), '[from desktop] [voice message] hello Peter')
+
+    def test_native_audio_chat_does_not_wait_for_background_transcript(self):
+        import wave
+        buffer = BytesIO()
+        with wave.open(buffer, 'wb') as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(16000)
+            audio.writeframes(b'\x00\x00' * 160)
+        raw = buffer.getvalue()
+        self.cfg = replace(self.cfg, provider={**self.cfg.provider, 'input_modalities': ['text','audio']})
+        started, release = threading.Event(), threading.Event()
+        def transcribe(*_args, **_kwargs):
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError('fixture transcript still pending')
+            return BytesIO(b'{"text":"fixture transcript"}')
+
+        def scenario(result):
+            self.assertTrue(self.wait(lambda: self.hub.ready and not self.hub.busy))
+            status, uploaded = self.call('/api/voice', {'mime': 'audio/wav', 'data': base64.b64encode(raw).decode(), 'send_first': True})
+            self.assertEqual(status, 202)
+            media = uploaded['media']
+            self.assertTrue(started.wait(2))
+            self.assertEqual(self.call('/api/send', {'text': '[voice message]', 'request_id': 'voice-send-' + media['id'],
+                                                    'media': {'id': media['id']}})[0], 200)
+            self.assertTrue(self.wait(lambda: any(e['kind'] == 'assistant' for e in self.hub.snapshot(0)['events'])))
+            self.assertFalse(self.hub.snapshot(0)['transcribing_voice'])
+            release.set()
+            self.assertTrue(self.wait(lambda: self.hub.media.info(media['id']).get('transcript') == 'fixture transcript'))
+
+        with _mock_transcription(side_effect=transcribe) as request:
+            self.run_loop(scenario)
+            request.assert_called_once()
+        saved, = [r for r in self.store.read('test/chat.jsonl') if r['role'] == 'user']
+        self.assertEqual(saved['media']['mime'], 'audio/wav')
 
     def test_voice_upload_keeps_the_existing_synchronous_web_response_by_default(self):
         raw = b'\x1a\x45\xdf\xa3fictional webm audio'
@@ -1659,6 +1705,18 @@ output_cny_per_million = "8"
         events = [e for e in self.hub.snapshot(0)['events'] if e.get('message_id') == request_id]
         self.assertEqual([e['kind'] for e in events], ['user'])
 
+    def test_failed_receipt_does_not_turn_a_saved_voice_back_into_a_draft(self):
+        request_id = 'durable-voice'
+        media = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional')
+        committed = self.hub.media.commit_media(media['id'], request_id, b'1' * 32)
+        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.store.append(self.hub.chat.path, {'role': 'user', 'content': '[voice message]',
+                                              'message_id': request_id, 'media': media})
+        self.hub.finish_media_submission(False, '[voice message]', committed, request_id, 'phone')
+        events = [e for e in self.hub.snapshot(0)['events'] if e.get('message_id') == request_id]
+        self.assertEqual([e['kind'] for e in events], ['user'])
+        self.assertFalse(self.hub.media.info(media['id']).get('delivery_pending'))
+
     def test_submission_uses_coordinator_without_exposing_queue(self):
         inputs = self.hub.input_coordinator
         self.assertFalse(hasattr(self.hub, 'inbox'))
@@ -1833,6 +1891,39 @@ output_cny_per_million = "8"
                          ['keep this message'])
         self.assertFalse(any(e['kind'] == 'assistant' for e in self.hub.events))
 
+    def test_composing_uses_authenticated_device_and_idle_heartbeat_does_not_reclaim(self):
+        desktop = f'http://127.0.0.1:{self.port}'
+        phone = self.server.gateway_token
+        post = lambda device, body: self.call(
+            '/api/composing', body, origin=desktop if device == 'desktop' else None,
+            gateway=phone if device == 'phone' else None,
+        )[0]
+        self.assertEqual(post('desktop', {'composing': True, 'client_id': 'same', 'seq': 1}), 200)
+        self.assertEqual(post('phone', {'composing': True, 'client_id': 'same', 'seq': 1}), 200)
+        self.assertEqual(self.hub.input_coordinator.composing_owner, 'phone')
+        self.assertEqual(post('desktop', {
+            'composing': True, 'client_id': 'same', 'seq': 2, 'activity': False,
+        }), 200)
+        self.assertEqual(self.hub.input_coordinator.composing_owner, 'phone')
+        self.assertEqual(post('phone', {'composing': False, 'client_id': 'same', 'seq': 2}), 200)
+        self.assertFalse(self.hub.input_coordinator.is_composing(),
+                         'idle desktop focus cannot keep a phone submission blocked')
+
+        self.assertEqual(post('desktop', {'composing': True, 'client_id': 'same', 'seq': 3}), 200)
+        self.assertTrue(self.hub.input_coordinator.is_composing(),
+                        'desktop typing after the phone closes becomes the active composer')
+        self.assertEqual(post('desktop', {'composing': False, 'client_id': 'same', 'seq': 4}), 200)
+        self.assertFalse(self.hub.input_coordinator.is_composing())
+
+        self.assertEqual(post('desktop', {'composing': True, 'client_id': 'same', 'seq': 5}), 200)
+        self.assertEqual(post('desktop', {
+            'composing': False, 'cancelled': True, 'client_id': 'same', 'seq': 6,
+        }), 200)
+        self.assertTrue(self.hub.input_coordinator.is_composing(),
+                        'draft-cancel receipt must not release a still-focused composer lease')
+        self.assertEqual(post('desktop', {'composing': False, 'client_id': 'same', 'seq': 7}), 200)
+        self.assertFalse(self.hub.input_coordinator.is_composing())
+
     def test_stop_interrupts_an_autonomous_response_while_composer_stays_open(self):
         from veil.autonomy.autonomy import AutonomyController
 
@@ -1906,11 +1997,12 @@ output_cny_per_million = "8"
 
         def scenario(_):
             self._wait_web_idle()
+            gateway = self.server.gateway_token
             self.assertEqual(self.call('/api/composing', {
                 'composing': True, 'client_id': 'phone', 'seq': 1,
-            })[0], 200)
+            }, gateway=gateway)[0], 200)
             for request_id, text in held.items():
-                self.assertEqual(self.call('/api/send', {'text': text, 'request_id': request_id})[0], 200)
+                self.assertEqual(self.call('/api/send', {'text': text, 'request_id': request_id}, gateway=gateway)[0], 200)
             self.assertEqual(self.call('/api/stop', {})[0], 200)
             self._wait_web_event(kind='error', request='held-second')
             self.model.assert_not_called()
@@ -1918,8 +2010,8 @@ output_cny_per_million = "8"
 
             self.assertEqual(self.call('/api/composing', {
                 'composing': False, 'client_id': 'phone', 'seq': 2,
-            })[0], 200)
-            self.assertEqual(self.call('/api/send', {'text': 'fresh message'})[0], 200)
+            }, gateway=gateway)[0], 200)
+            self.assertEqual(self.call('/api/send', {'text': 'fresh message'}, gateway=gateway)[0], 200)
             self._wait_web_event(kind='assistant', text='A fictional reply')
 
         self.run_loop(scenario)

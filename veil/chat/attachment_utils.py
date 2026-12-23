@@ -133,7 +133,7 @@ def extract_pdf(raw, *, max_pages=None):
     return pages, text
 
 
-def project_media(messages, *, protocol='openai', audio=True, files=True, video=False, media_dir=None, transcribe=None):
+def project_media(messages, *, protocol='openai', images=True, audio=True, files=True, video=False, media_dir=None, transcribe=None):
     """Project local media_reference parts (audio/PDF/video) and YouTube links once at dispatch."""
     changed = []
     for message in messages or ():
@@ -150,8 +150,11 @@ def project_media(messages, *, protocol='openai', audio=True, files=True, video=
         if not isinstance(parts, list):
             changed.append(message)
             continue
-        content, strip_voice, seen_urls = [], False, set()
+        content, strip_voice, voice_audio_ids, voice_text_ids = [], False, [], []
+        seen_urls = {p['file_uri'] for p in parts if isinstance(p, dict) and p.get('type') == 'video' and p.get('file_uri')}
         for part in parts:
+            if isinstance(part, dict) and part.get('type') == 'image_url' and part.get('historical'):
+                part = {k: v for k, v in part.items() if k != 'historical'} if images else {'type': 'text', 'text': '[Photo omitted on this route]'}
             if not isinstance(part, dict) or part.get('type') != 'media_reference':
                 content.append(part)
                 if protocol == 'gemini_native' and video and message.get('role') == 'user' and isinstance(part, dict) and part.get('type') == 'text':
@@ -165,9 +168,17 @@ def project_media(messages, *, protocol='openai', audio=True, files=True, video=
             if is_voice and not audio:
                 strip_voice = True
                 if part.get('transcribed'):
-                    continue
+                    transcript = part.get('transcript')
+                    if not transcript or any(m.get('role') == 'tool' and isinstance(m.get('content'), str)
+                                             and transcript in m['content'] for m in messages):
+                        voice_text_ids.append(part['id'])
+                        continue
                 if part.get('historical'):
-                    content.append({'type': 'text', 'text': '[Recording not included on this route; no transcript available.]'})
+                    if part.get('transcript'):
+                        content.append({'type': 'text', 'text': '[Voice transcript] ' + str(part['transcript'])})
+                        voice_text_ids.append(part['id'])
+                    else:
+                        content.append({'type': 'text', 'text': '[Recording not included on this route; no transcript available.]'})
                 elif transcribe is None:
                     content.append({**part, 'tokens': 0})
                 else:
@@ -175,6 +186,7 @@ def project_media(messages, *, protocol='openai', audio=True, files=True, video=
                     if not transcript:
                         raise RequestNotSent('当前模型需要这条录音的文字；请先转写，未发送。')
                     content.append({'type': 'text', 'text': transcript})
+                    voice_text_ids.append(part['id'])
                 continue
             if is_video and (protocol != 'gemini_native' or not video):
                 if not part.get('historical'):
@@ -202,6 +214,7 @@ def project_media(messages, *, protocol='openai', audio=True, files=True, video=
                     raise RequestNotSent('附件无法读取；未发送。') from exc
                 data = base64.b64encode(raw).decode('ascii')
                 if is_voice:
+                    voice_audio_ids.append(part['id'])
                     part = {'type': 'input_audio', 'input_audio': {'data': data, 'format': 'wav'}}
                 elif is_video:
                     part = {'type': 'video', 'inline_data': {'mime_type': mime, 'data': data}}
@@ -210,7 +223,9 @@ def project_media(messages, *, protocol='openai', audio=True, files=True, video=
             content.append(part)
         if strip_voice and all(isinstance(p, dict) and p.get('type') == 'text' for p in content):
             content = '\n'.join(p['text'] for p in content)
-        changed.append(message if content == parts else {**message, 'content': content})
+        changed.append(message if content == parts else {**message, 'content': content,
+                        **({'_voice_audio_ids': voice_audio_ids} if voice_audio_ids else {}),
+                        **({'_voice_transcript_ids': voice_text_ids} if voice_text_ids else {})})
     return messages if changed == messages else changed
 
 

@@ -179,6 +179,33 @@ test('windows app refresh preserves old state and discards a stale failure', asy
   assert.equal(nodes['windows-apps-error'], undefined);
 });
 
+test('voice receipt updates preserve transcript and pending/error media state', async () => {
+  const vm = require('node:vm');
+  const parts = {
+    '.voice-clock': {textContent:'',dataset:{}},
+    audio: {duration:0,paused:true,ended:false,currentTime:0},
+    '.voice-transcript': {textContent:'',hidden:true},
+    '.voice-status': {textContent:'',classList:{toggle(){}}},
+    '.voice-actions': {replaceChildren(){},append(){}},
+  };
+  const wrap = {voiceMedia:{},querySelector:key=>parts[key]};
+  const ctx = {characterName:()=> 'Peter', veilElement:(_tag,_class,text)=>({textContent:text,setAttribute(){}})};
+  vm.runInNewContext(await read('chat-voice.js'),ctx);
+  ctx.updateVoiceMessage(wrap,{transcript:'we went to the bakery',transcription_pending:true});
+  ctx.updateVoiceMessage(wrap,{character_listen_count:1});
+  assert.equal(parts['.voice-transcript'].textContent,'we went to the bakery');
+  ctx.updateVoiceMessage(wrap,{transcription_pending:false});
+  assert.match(parts['.voice-status'].textContent,/Peter heard this/);
+  ctx.updateVoiceMessage(wrap,{transcription_error:'failed'});
+  ctx.updateVoiceMessage(wrap,{character_listen_count:2});
+  assert.equal(parts['.voice-transcript'].textContent,'we went to the bakery');
+  assert.match(parts['.voice-status'].textContent,/failed/);
+  assert.equal(wrap.voiceMedia.character_listen_count,2);
+  ctx.updateVoiceMessage(wrap,{id:'media-1',transcript:'recovered',transcription_pending:false});
+  assert.equal(parts['.voice-transcript'].textContent,'recovered');
+  assert.match(parts['.voice-status'].textContent,/Peter heard this 2 times/);
+});
+
 test('a deleted voice has no retry, and manual transcription never resends canonical audio', async () => {
   const vm = require('node:vm');
   const node = () => ({dataset:{},children:[],classList:{toggle() {}},setAttribute(){},
@@ -364,4 +391,54 @@ test('the activity list distinguishes refusals, failed tools and successful call
   assert.equal(ctx.activityStatus('被拒绝', '未授权').text, '被拒绝');
   assert.equal(ctx.activityStatus('失败', '工具内部故障：读取失败').text, '工具内部故障');
   assert.equal(ctx.activityStatus('成功').className, 'success');
+});
+
+test('accepted voice appears before transcription and canonical delivery reuses the preview', async () => {
+  const vm = require('node:vm');
+  const script = await read('chat.js');
+  let node, rendered = 0, updated = 0;
+  const pendingTextBubbles = new Map();
+  const ctx = {
+    displayedEventIds: new Set(), pendingTextBubbles, findVoiceBubble: id => node?.dataset.mediaId === id ? node : undefined,
+    scrollIfFollowing: fn => fn(), updateVoiceMessage: () => updated++,
+    takePendingText: id => {const item = pendingTextBubbles.get(id); pendingTextBubbles.delete(id); return item},
+    discardVoiceDraft: () => {throw new Error('canonical voice should keep its pending bubble')},
+    add: (kind,text,event,pending) => {
+      rendered++;
+      if (pending === true) node = {dataset:{requestId:event.request_id,mediaId:event.media.id},querySelector:()=>({})};
+      else {assert.equal(pending,node); node.dataset.messageId=event.message_id}
+      return node;
+    },
+  };
+  vm.runInNewContext(script.slice(script.indexOf('function showEvent('),script.indexOf('function pendingCard(')),ctx);
+  const media={id:'voice1',kind:'voice'};
+  ctx.showEvent({kind:'voice_status',media,request_id:'voice-send-voice1'});
+  const preview=node;
+  assert.equal(pendingTextBubbles.get('voice-send-voice1'),preview);
+  ctx.showEvent({kind:'voice_status',media:{...media,transcription_pending:true}});
+  assert.equal(updated,1);
+  ctx.showEvent({kind:'voice_status',media:{...media,transcription_error:'failed'}});
+  assert.equal(pendingTextBubbles.size,0);
+  assert.equal(node,preview);
+  delete node.dataset.requestId;
+  ctx.showEvent({kind:'voice_status',media,request_id:'voice-send-voice1'});
+  assert.equal(node.dataset.requestId,'voice-send-voice1');
+  assert.equal(pendingTextBubbles.get('voice-send-voice1'),preview);
+  ctx.showEvent({kind:'user',media,request_id:'voice-send-voice1',message_id:'voice-send-voice1'});
+  assert.equal(node,preview);
+  assert.equal(rendered,2);
+  assert.equal(pendingTextBubbles.size,0);
+});
+
+test('reply dots mark a processing message read for every media type', async () => {
+  const vm = require('node:vm');
+  for(const type of ['text','voice','image']){
+    const owner={dataset:{messageId:type,processing:'true'},classList:{contains:()=>false},after(node){this.nextElementSibling=node}};
+    const ctx={col:{querySelectorAll:()=>[owner]},document:{createElement:()=>({})},
+      typing:{dataset:{kind:'reply'},children:[{},{}]},scrollIfFollowing:fn=>fn()};
+    vm.runInNewContext(await read('chat-receipts.js'),ctx);
+    ctx.syncMessageReceipt();
+    assert.equal(owner.dataset.readShown,'true');
+    assert.equal(owner.nextElementSibling.textContent,'\u5df2\u8bfb');
+  }
 });

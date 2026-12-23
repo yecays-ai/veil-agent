@@ -176,7 +176,9 @@ class VoiceOutputTests(unittest.TestCase):
         rows = self.store.read('peter/chat.jsonl')
         self.assertEqual([row['role'] for row in rows], ['user', 'assistant'])
         self.assertNotIn('media', rows[-1])
-        self.assertIn('sent as text instead', str(model.call_args.args[0]))
+        self.assertEqual(model.call_count, 1)
+        receipt = self.store.read('peter/tools.jsonl')[-1]
+        self.assertIn('sent as text instead', receipt['detail'])
         self.assertEqual(sum(str(item).startswith('Peter: ') for item in output), 1)
         voice.synthesize.assert_called_once_with('still here')
 

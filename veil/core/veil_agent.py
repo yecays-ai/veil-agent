@@ -245,7 +245,7 @@ class Chat:
         ], key=lambda r: timeline_time(r.get('time')))
         self.model_history_events = sorted([
             *(r for r in self.history_events if not r.get('notice_pending')),
-            *private_interaction_notices(self, after=cutoff, exclude=reaction_notice),
+            *private_interaction_notices(self, after=cutoff, exclude=reaction_notice, chat_events=events),
         ], key=lambda r: timeline_time(r.get('time')))
         model_history = model_history_messages(
             self, self.model_history_events, identity_text('[{user_name} sent a photo]', self.cfg),
@@ -428,7 +428,7 @@ class Chat:
                 self._photo_cache.move_to_end(key)
         except OSError as exc:
             raise UserError('图片文件无法读取，已停止；请保留 data 文件夹。') from exc
-        return [{'type': 'text', 'text': 'What do you see in this photo?' if text == '[图片]' else text}, {'type': 'image_url', 'image_url': {'url': url}}]
+        return [{'type': 'text', 'text': 'What do you see in this photo?' if text == '[图片]' else text}, {'type': 'image_url', 'image_url': {'url': url}, **({'historical': True} if historical else {})}]
 
     _user_content = user_message_content
 

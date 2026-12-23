@@ -530,6 +530,54 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         return Hub('Test', ActivityState(self.store.root / 'test/state.json'),
                    media_root=self.store.root / 'test/media')
 
+    def test_only_the_recently_active_device_blocks_until_its_composer_closes(self):
+        coordinator = self.hub().input_coordinator
+        coordinator.set_composing(True, 'desktop', 1, source='desktop')
+        coordinator.set_composing(True, 'desktop', 2, source='desktop', activity=False)
+        self.assertTrue(coordinator.is_composing())
+
+        coordinator.set_composing(True, 'phone-a', 1, source='phone')
+        coordinator.set_composing(True, 'phone-b', 1, source='phone')
+        coordinator.set_composing(True, 'desktop', 3, source='desktop', activity=False)
+        self.assertTrue(coordinator.is_composing())
+
+        coordinator.set_composing(False, 'phone-a', 2, source='phone')
+        self.assertTrue(coordinator.is_composing(), 'another phone composer is still active')
+        coordinator.set_composing(False, 'phone-b', 2, source='phone')
+        self.assertFalse(coordinator.is_composing(), 'idle desktop focus must not hold the phone queue')
+
+        coordinator.set_composing(True, 'desktop', 4, source='desktop')
+        self.assertTrue(coordinator.is_composing(), 'real typing reclaims the active source')
+        coordinator.set_composing(False, 'desktop', 5, source='desktop')
+        self.assertFalse(coordinator.is_composing())
+
+    def test_same_device_heartbeat_recovers_a_closed_lease_but_send_takes_ownership(self):
+        from veil.server.input_coordinator import ChatInput
+
+        coordinator = self.hub().input_coordinator
+        coordinator.set_composing(True, 'phone', 1, source='phone')
+        coordinator.set_composing(False, 'phone', 2, source='phone')
+        self.assertFalse(coordinator.is_composing())
+        coordinator.set_composing(True, 'phone', 3, source='phone', activity=False)
+        self.assertTrue(coordinator.is_composing(), 'same-device lease renewal can recover a transient gap')
+
+        coordinator.set_composing(False, 'phone', 4, source='phone')
+        coordinator.set_composing(True, 'desktop', 1, source='desktop')
+        coordinator.enqueue(ChatInput('sent from phone', None, message_id='phone-send', source='phone'))
+        coordinator.take(0)
+        self.assertFalse(coordinator.is_composing(include_queued=False),
+                         'an accepted phone message takes ownership from a stale desktop lease')
+
+    def test_stale_other_device_sequence_cannot_take_composer_ownership(self):
+        coordinator = self.hub().input_coordinator
+        coordinator.set_composing(True, 'phone', 4, source='phone')
+        coordinator.set_composing(True, 'desktop', 10, source='desktop', activity=False)
+        coordinator.set_composing(False, 'desktop', 9, source='desktop')
+        coordinator.set_composing(True, 'desktop', 11, source='desktop', activity=False)
+        self.assertTrue(coordinator.is_composing())
+        coordinator.set_composing(False, 'phone', 5, source='phone')
+        self.assertFalse(coordinator.is_composing(), 'a stale/heartbeat desktop lease cannot take ownership')
+
     def test_lines_sent_while_she_keeps_typing_are_read_together(self):
         import threading
         import time

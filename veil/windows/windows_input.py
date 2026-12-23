@@ -86,6 +86,10 @@ class DesktopInputMonitor:
         return self._refresh() != snapshot
 
     def idle_seconds(self):
+        if os.name == 'nt' and self._last_input_tick is self._windows_last_input_tick:
+            import ctypes
+            if ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000:
+                return 0
         last_input = self._refresh()
         return _tick_delta(self._now_tick(), last_input) / 1000
 
@@ -433,7 +437,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         return current
 
     @staticmethod
-    def _send_visual_input(steps):
+    def _send_visual_input(steps, clicks=1):
         import ctypes
         import ctypes.wintypes as wt
 
@@ -452,14 +456,16 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 raise ObservationError('Windows did not accept the scroll input.')
             return
         down, up = (Input(mouse=MouseInput(flags=flag)) for flag in (0x0002, 0x0004))
-        sent = send(2, (Input * 2)(down, up), ctypes.sizeof(Input))
-        if sent == 1:
-            send(1, ctypes.byref(up), ctypes.sizeof(Input))
+        count = 2 * clicks
+        sent = send(count, (Input * count)(*((down, up) * clicks)), ctypes.sizeof(Input))
+        if 0 < sent < count:
+            if sent % 2 and send(1, ctypes.byref(up), ctypes.sizeof(Input)) != 1:
+                raise InteractionUncertain('Mouse release was not accepted; release the left button before continuing.')
             raise InteractionUncertain('The mouse input was only partially accepted. Do not repeat automatically.')
-        if sent != 2:
+        if sent != count:
             raise ObservationError('Windows did not accept the click input.')
 
-    def apply_visual_input(self, selected, geometry, point, stopped, input_monitor, snapshot, steps, *, validate_control):
+    def apply_visual_input(self, selected, geometry, point, stopped, input_monitor, snapshot, steps, *, clicks=1, validate_control):
         import win32api
         import pywintypes
 
@@ -483,7 +489,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             if win32api.GetCursorPos() != point:
                 raise ObservationError('The mouse is not at the marked position; nothing was clicked.')
             with input_monitor.own_input():
-                self._send_visual_input(steps)
+                self._send_visual_input(steps, clicks)
 
     def apply_canvas_action(self, selected, action, params, stopped, input_monitor, snapshot):
         current = self._revalidate(selected, stopped)

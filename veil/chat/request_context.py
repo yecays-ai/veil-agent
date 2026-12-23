@@ -15,7 +15,7 @@ from veil.chat.chat_search import project_search_history
 from veil.chat.history_compaction import compacted_history_context
 from veil.chat.interactions import (
     autonomy_message_note, is_interaction_states_note, private_note_replies, private_note_sources,
-    project_open_interaction_states, project_open_read_receipts, recall_context,
+    project_open_state, recall_context,
 )
 from veil.core.agent_types import SubagentResult, TooLong, UserError, identity_names, identity_text
 from veil.core.facts import (
@@ -319,16 +319,6 @@ class TurnContext:
         self.messages, self.pending_image_messages, self.results, self.history_start, self.history_count = [], [], {}, 0, 0
         self.degrade_photo = self.log_tool = self.interaction_note = self.trim_note = None
         self.set_provider(cfg.provider, observed_ratio)
-
-    @classmethod
-    def for_tool_loop(cls, messages, history_start, history_count, provider, ratio, *, degrade_photo, log_tool, trim_note='', cfg=None):
-        ctx = cls.__new__(cls)
-        ctx.cfg, ctx.messages, ctx.history_start, ctx.history_count = cfg, list(messages), history_start, history_count
-        ctx.interaction_note = next((m for m in messages[history_start + history_count:-1] if is_interaction_states_note(m)), None)
-        ctx.degrade_photo, ctx.log_tool, ctx.trim_note = degrade_photo, log_tool, trim_note
-        ctx.pending_image_messages, ctx.results = [], {}
-        ctx.set_provider(provider, ratio)
-        return ctx
 
     def bind_tool_loop(self, *, degrade_photo, log_tool, trim_note=''):
         self.history_start, self.history_count = len(self.head), len(self.history)
@@ -750,9 +740,7 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
     hist_events = dict(zip(map(id, history), events))
     request.labels.update({mid: 'private_print_history' if row.get('private_original') else 'history' for mid, row in hist_events.items()})
     search_ev = project_search_history(history, events, tool_rows[-400:], wrap_untrusted_tool_data) if history else {}
-    if autonomy or not persist_user:
-        project_open_read_receipts(chat, history, events)
-    if note := project_open_interaction_states(chat, events, reaction_notice=reaction_notice):
+    if note := project_open_state(chat, history, events, include_read_receipts=autonomy or not persist_user, reaction_notice=reaction_notice):
         request.labels[id(note)] = 'interaction_states'
         request.auxiliary_context.append(note)
     project_recent_print(chat, history, events, wrap_untrusted_tool_data, request.labels)

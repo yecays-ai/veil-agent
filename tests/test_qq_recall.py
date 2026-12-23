@@ -111,7 +111,7 @@ class QQWithdrawalTest(QQFixture):
         with self.assertRaises(RecallRejected):
             chat_interactions.recall_message(self.chat, 'missing', role='assistant')
         self.assertFalse(self.store.read(self.chat.path)[-1].get('recalled'))
-        with patch.object(chat_interactions, 'chat_rows', side_effect=UserError('本机账本损坏')):
+        with patch.object(self.chat.store, 'read_incremental', side_effect=UserError('本机账本损坏')):
             with self.assertRaisesRegex(UserError, '账本损坏') as caught:
                 chat_interactions.check_recallable(self.chat, 'a_old', 'assistant')
         self.assertNotIsInstance(caught.exception, RecallRejected)

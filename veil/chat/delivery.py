@@ -20,7 +20,6 @@ from veil.life.virtual_cards import (
     client_action_id as normalize_client, event_payload, event_text, next_status,
 )
 
-PROCESSING_LOG = 'message-processing.jsonl'
 PROCESSING_STATES = frozenset({'pending', 'replied', 'reply_later', 'silent', 'failed'})
 _STICKER_RE = re.compile(r'^\[(?:表情包：|贴纸 )[^\]]+\]$')
 _HEART_RE = re.compile(
@@ -156,12 +155,6 @@ class TurnState:
         self.tool_stop_reason = str(reason or '')
         return True
 
-    def record_heart_note(self, note, stamp, *, request_id=None):
-        if not self._matches(request_id):
-            return False
-        self.heart_note, self.heart_note_time = note, stamp
-        return True
-
     def resolve_outcome(self, reply, *, message_ids=(), stopped=False, require_delivery=False):
         delivered = bool(self.sent_messages or self.interaction_reply_ids.intersection(message_ids) or (isinstance(reply, str) and reply.strip()))
         state = ('replied' if delivered else 'reply_later' if self.reply_later_called
@@ -243,7 +236,7 @@ def record_processing(chat, batch_id, state, *, message_ids=None, request_id=Non
               **({'request_id': request_id} if request_id is not None else {}),
               **({'reason': str(reason)[:500]} if reason else {}),
               **({'read_message_id': read_message_id} if read_message_id else {})}
-    chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', record)
+    chat.store.append(f'{chat.cfg.id}/{chat_interactions.PROCESSING_LOG}', record)
     if state == 'pending' and receipt_message_id:
         publish_message_receipt(chat, 'message_processing', receipt_message_id)
     elif read_message_id:
@@ -480,15 +473,15 @@ class SubmissionOutcome:
 
 def settle_submission(chat, request_id, committed, media, source, *, media_files):
     voice = isinstance(media, dict) and media.get('kind') == 'voice'
-    preview = isinstance(media, dict) and not voice and not external_chat_source(source)
-    if preview and not committed and chat is not None:
+    local_media = isinstance(media, dict) and not external_chat_source(source)
+    if local_media and not committed and chat is not None:
         committed = any(r.get('message_id') == request_id and r.get('role') == 'user' for r in reversed(chat.store.read_incremental(chat.path)))
     if committed:
         return SubmissionOutcome(True, media_files.finish_voice(media) if voice else media)
     media_files.return_voice_to_draft(media, request_id)
     if chat is not None and request_id:
         chat.fail_incoming([request_id], reason='submission_uncommitted')
-    return SubmissionOutcome(False, remove_preview=preview)
+    return SubmissionOutcome(False, remove_preview=local_media and not voice)
 
 
 def _incoming_rows(rows):
@@ -916,54 +909,47 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
 
 # ── Processing ledger readers ──
 
-def processing_states(chat):
+def processing_states(chat, records=None):
     return {
         row['batch_id']: row.get('state')
-        for row in chat.store.read_incremental(f'{chat.cfg.id}/{PROCESSING_LOG}')
+        for row in chat_interactions.processing_records(chat, records)
         if isinstance(row, dict) and row.get('batch_id')
     }
 
 
-def _chat_processing(chat):
+def failed_chat_batch(chat, request_id, records=None):
     users = {
         r['message_id']: r.get('request_id')
         for r in chat.history_events
         if r.get('role') == 'user' and not r.get('recalled')
     }
     latest = {}
-    for row in chat.store.read_incremental(f'{chat.cfg.id}/{PROCESSING_LOG}'):
+    for row in chat_interactions.processing_records(chat, records):
         batch = row.get('batch_id')
         if batch and not batch.startswith('reply_later:'):
             latest[batch] = {**latest.get(batch, {}), **row}
     for batch, row in reversed(latest.items()):
         mid = next((k for k in (row.get('message_ids') or [batch]) if k in users), None)
         rid = row.get('request_id')
-        if mid or (rid and rid in users.values()):
-            yield {**row, 'request_id': users.get(mid) or rid or batch}
+        if (mid or (rid and rid in users.values())) and request_id == (users.get(mid) or rid or batch) and row['state'] in ('failed', 'pending'):
+            return {**row, 'request_id': request_id}
+    return None
 
 
-def failed_chat_batch(chat, request_id):
-    return next(
-        (r for r in _chat_processing(chat)
-         if request_id and r['request_id'] == request_id and r['state'] in ('failed', 'pending')),
-        None,
-    )
-
-
-def latest_read_message_id(chat):
-    rows = chat.store.read_incremental(f'{chat.cfg.id}/{PROCESSING_LOG}')
+def latest_read_message_id(chat, records=None):
+    rows = chat_interactions.processing_records(chat, records)
     read_id = next((r.get('read_message_id') for r in reversed(rows) if r.get('read_message_id')), None)
     if read_id and any(r.get('message_id') == read_id for r in chat.history_events):
         return read_id
     return None
 
 
-def unresolved_chat_notice(chat):
+def unresolved_chat_notice(chat, records=None):
     latest = next((r for r in reversed(chat.history_events) if r.get('role') == 'user'), None)
     if not latest or latest.get('recalled'):
         return None
     rid = latest.get('request_id') or latest['message_id']
-    row = failed_chat_batch(chat, rid)
+    row = failed_chat_batch(chat, rid, records)
     if not row:
         return None
     if row['state'] == 'failed':

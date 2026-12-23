@@ -231,10 +231,8 @@ footer{flex:none;background:rgb(var(--surface-rgb)/var(--window-alpha));border-t
 .label,.muted,.section-heading>span{font-size:11px}
 .tools-card button,.appearance-card button,#runtime button{padding:6px 11px}
 .section-heading{align-items:flex-start}
-.activity-summary #last-activity-summary{color:var(--text);font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
-.activity-summary details{margin-top:10px;font-size:12px}
-.activity-summary summary,.tools-card summary{cursor:pointer;color:var(--accent)}
-.activity-summary pre,.tools-card pre{max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--panel-2);color:var(--text);font:11px/1.55 Consolas,monospace}
+.tools-card summary{cursor:pointer;color:var(--accent)}
+.tools-card pre{max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--panel-2);color:var(--text);font:11px/1.55 Consolas,monospace}
 .appearance-card,.tools-card{display:flex;flex-direction:column;gap:13px}
 .appearance-card .section-heading p{margin:3px 0 0}
 .quiet-button{flex:none;font-size:11px}
@@ -409,12 +407,6 @@ body{isolation:isolate}
 .models-card button:hover{border-color:var(--accent)}
 .models-card>button{align-self:flex-start}
 .model-list{display:grid;gap:6px}
-.model-item{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--line);padding-top:6px}
-.model-item div{min-width:0}
-.model-item strong{display:block;font-size:12px;overflow-wrap:anywhere}
-.model-item small{display:block;color:var(--muted);font-size:11px;overflow-wrap:anywhere}
-.model-item .tool-row{flex:none}
-.model-item .danger{color:#d0516b}
 .model-form{display:flex;flex-direction:column;gap:8px;border:1px dashed var(--line);border-radius:10px;padding:10px}
 .model-form[hidden]{display:none}
 .model-form label{display:flex;flex-direction:column;gap:3px;font-size:12px}
@@ -701,9 +693,9 @@ body{isolation:isolate}
 .message-receipt{align-self:flex-end;margin:-5px 2px 0;font-size:11px;line-height:1.3;color:var(--veil-soft,var(--muted));font-variant-numeric:tabular-nums}
 #typing .typing-avatar{position:absolute;top:0;left:-46px;width:var(--custom-avatar-size,36px);height:var(--custom-avatar-size,36px);min-width:36px;min-height:36px;object-fit:cover;border-radius:50%}
 .typing-indicator{display:flex;align-items:center;justify-content:center;gap:6px;min-block-size:1lh;min-inline-size:4ic}
-.typing-indicator i{width:8px;height:8px;border-radius:50%;background:#9e9ea1;animation:typing-hop 1.12s ease-in-out infinite}
+.typing-indicator i{width:8px;height:8px;border-radius:50%;background:var(--veil-soft,#9e9ea1);opacity:.5;animation:typing-hop 1.12s ease-in-out infinite}
 .typing-indicator i:nth-child(2){animation-delay:.14s}.typing-indicator i:nth-child(3){animation-delay:.28s}
-@keyframes typing-hop{0%,55%,100%{transform:translateY(0)}26%{transform:translateY(-3px)}}
+@keyframes typing-hop{0%,55%,100%{transform:translateY(0);opacity:.5}26%{transform:translateY(-3px);opacity:1}}
 @media(prefers-reduced-motion:reduce){.typing-indicator i{animation:none}}
 #send:not([data-mode=stop]) .compose-stop-icon,#send[data-mode=stop] .compose-send-icon,
 #request-reply:not([data-mode=stop]) .compose-stop-icon,#request-reply[data-mode=stop] .request-reply-icon{display:none}

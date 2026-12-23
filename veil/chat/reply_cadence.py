@@ -143,7 +143,7 @@ def pending_reply_later_context(chat, cancel=False):
     return _pending_reply_later(chat, cancel)[0]
 
 
-def reconcile_reply_later(chat):
+def reconcile_reply_later(chat, records=None):
     try:
         saved = _read_reply_later(chat)
     except UserError:
@@ -151,7 +151,7 @@ def reconcile_reply_later(chat):
     rows = [r for r in saved.get('pending', []) if isinstance(r, dict) and r.get('state') == 'claimed']
     if not rows:
         return
-    last = chat_delivery.processing_states(chat)
+    last = chat_delivery.processing_states(chat, records)
     stamp = now()
     for row in rows:
         batch = f'reply_later:{row.get("id")}'

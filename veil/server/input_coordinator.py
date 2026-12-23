@@ -40,6 +40,7 @@ class InputCoordinator:
         self._queue = deque()
         self.composing_clients = {}
         self.composing_client_seqs = {}
+        self.composing_owner = None
         self.transcribing_voice = False
         self.submission_pending = starting
         self.submissions = OrderedDict()
@@ -111,6 +112,9 @@ class InputCoordinator:
 
     def enqueue(self, item):
         with self.cond:
+            source = getattr(item, 'source', None)
+            if source in ('phone', 'desktop'):
+                self.composing_owner = source
             self._queue.append(item)
             self.cond.notify_all()
 
@@ -131,11 +135,12 @@ class InputCoordinator:
             del self.composing_clients[cid]
         return bool(self.composing_clients)
 
-    def set_composing(self, composing, client_id=None, seq=None):
+    def set_composing(self, composing, client_id=None, seq=None, *, source=None, activity=True):
         with self.cond:
             if self._is_stopping():
                 return False
-            key = str(client_id or 'default')
+            owner = source or 'local'
+            key = (owner, str(client_id or 'default'))
             if seq is not None:
                 prev = self.composing_client_seqs.get(key)
                 if prev is not None and seq <= prev:
@@ -144,6 +149,8 @@ class InputCoordinator:
             now_t = self.clock()
             if composing:
                 self.composing_clients[key] = now_t
+                if activity:
+                    self.composing_owner = owner
             else:
                 self.composing_clients.pop(key, None)
             self.prune_composing(now_t)
@@ -152,12 +159,11 @@ class InputCoordinator:
 
     def is_composing(self, *, include_queued=True):
         with self.cond:
-            return bool(
-                self.prune_composing()
-                or self.transcribing_voice
-                or self.submission_pending
-                or (include_queued and self._queue)
+            active = self.prune_composing() and self.composing_owner is not None and any(
+                source == self.composing_owner for source, _ in self.composing_clients
             )
+            return bool(active or self.transcribing_voice or self.submission_pending
+                        or (include_queued and self._queue))
 
     def wait_for_complete_expression(self, *, interruptible=False):
         with self.cond:

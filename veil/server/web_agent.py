@@ -336,6 +336,8 @@ class Hub:
         with self.cond:
             if not outcome.committed:
                 self.input_coordinator.forget_submission(request_id)
+                if isinstance(media, dict) and media.get('kind') == 'voice':
+                    self.push('voice_status', '', media=self.media.info(media['id']) or media)
             if outcome.remove_preview:
                 self.push('message_removed', '', message_id=request_id)
             elif outcome.media:
@@ -460,6 +462,8 @@ class Hub:
         complete = lambda committed: self.finish_media_submission(committed, text, media, request_id, source, received)
         if not media:
             self.push('user', text, request_id=request_id, message_id=mid or request_id, source=source, **({'time': received} if received else {}))
+        elif isinstance(media, dict) and media.get('kind') == 'voice':
+            self.push('voice_status', '', media=media, request_id=request_id, **({'time': received} if received else {}))
         self.emitted_error_requests.pop(request_id, None)
         self.input_coordinator.remember_submission(request_id, digest)
         self.input_coordinator.enqueue(ChatInput(text, media, complete, request_id, persisted=persisted, source=source))

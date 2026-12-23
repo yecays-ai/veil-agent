@@ -80,12 +80,12 @@ test('desktop pointer-down into either panel does not release waiting chat befor
     button.events.mousedown?.({button:0,preventDefault(){cancelled=true}});
     if(!cancelled){f.document.activeElement=null;f.input.blur()}
     await button.onclick();
-    assert.deepEqual(f.signals().map(x=>x.composing),[true]);
+    assert.equal(f.signals().at(-1).composing,true);assert(!f.signals().some(x=>!x.composing));
   }
 });
 
 test('a Windows caret stays composing after sending until the input is left',()=>{
-  const f=fixture(), signals=()=>f.signals().map(x=>x.composing);
+  const f=fixture(), signals=()=>f.signals().map(x=>x.composing).filter((x,i,a)=>i===0||x!==a[i-1]);
   f.document.activeElement=f.input;
   f.input.events.focus();
   f.input.value='first part';

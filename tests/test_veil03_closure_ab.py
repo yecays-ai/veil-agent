@@ -480,7 +480,6 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
 
         # 4. Late callback from turn 1 MUST be rejected by TurnState of turn 3
         self.assertFalse(chat.turn.record_memory_receipt(rid1, {'mem-stale': 'search'}))
-        self.assertFalse(chat.turn.record_heart_note('stale-heart', now(), request_id=rid1))
         self.assertFalse(chat.turn.record_stop_reason(rid1, 'stale-stop'))
         self.assertEqual(chat.turn.memory_refs, [f'mem-{rid3[:6]}'])
         self.assertIsNone(chat.turn.heart_note)

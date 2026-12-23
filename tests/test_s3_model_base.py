@@ -277,6 +277,102 @@ class S3ModelBaseTests(unittest.TestCase):
         yt_proj = project_media(yt_msgs, protocol='gemini_native', video=True)
         self.assertEqual(yt_proj[0]['content'][1], {'type': 'video', 'file_uri': 'https://youtu.be/dQw4w9WgXcQ'})
 
+    def test_history_media_does_not_block_a_new_text_turn(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(TOML.replace('["text", "image", "audio", "pdf"]', '["text"]'), encoding='utf-8')
+        cfg = load_character(self.root, 'test')
+        budget = Budget(self.store)
+        chat = Chat(cfg, self.store, budget, Mock())
+        router = chat.model_router
+        candidate = router._candidates_for_role(cfg, 'peter')[0]
+        for mime, kind in (('video/mp4', 'video'), ('application/pdf', 'pdf')):
+            for default in (True, False):
+                with self.subTest(mime=mime, default=default):
+                    ref = {'type': 'media_reference', 'id': 'a' * 32, 'mime': mime,
+                           'historical': True, 'tokens': 4096}
+                    messages = [{'role': 'user', 'content': [ref]}, {'role': 'assistant', 'content': 'Saw it'},
+                                {'role': 'user', 'content': 'Hello'}]
+                    c = {**candidate, 'is_default': default}
+                    reason, prepared = router._prepare_candidate(cfg, budget, chat.model, c, 'peter', messages, None,
+                                                                   media_dir=self.store.root / 'test' / 'media')
+                    self.assertEqual(reason, '')
+                    self.assertEqual(prepared[2][-1]['content'], 'Hello')
+                    self.assertIn('omitted', prepared[2][0]['content'][0]['text'])
+                    ref['historical'] = False
+                    reason, _ = router._prepare_candidate(cfg, budget, chat.model, c, 'peter', messages, None)
+                    self.assertEqual(reason, kind + '_unsupported')
+
+    def test_historical_photo_does_not_block_text_only_alternative(self):
+        from veil.chat.attachment_utils import project_media
+        from veil.core.model_routing import required_modalities
+        part = {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,fixture'}, 'historical': True}
+        msgs = [{'role': 'user', 'content': [{'type':'text','text':'earlier photo'}, part]},
+                {'role': 'assistant', 'content': 'Saw it'}, {'role': 'user', 'content': 'Hello'}]
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(TOML.replace('["text", "image", "audio", "pdf"]', '["text"]'), encoding='utf-8')
+        cfg = load_character(self.root, 'test')
+        budget = Budget(self.store)
+        chat = Chat(cfg, budget.store, budget, Mock())
+        router = chat.model_router
+        c = {**router._candidates_for_role(cfg, 'peter')[0], 'is_default': False}
+        self.assertNotIn('image', required_modalities(msgs))
+        reason, prepared = router._prepare_candidate(cfg, budget, chat.model, c, 'peter', msgs, None)
+        self.assertEqual(reason, '')
+        self.assertEqual(prepared[2][0]['content'][-1], {'type':'text','text':'[Photo omitted on this route]'})
+        self.assertNotIn('historical', project_media(msgs)[0]['content'][-1])
+        part.pop('historical')
+        self.assertIn('image', required_modalities(msgs))
+        self.assertEqual(router._prepare_candidate(cfg, budget, chat.model, c, 'peter', msgs, None)[0], 'image_unsupported')
+
+    def test_youtube_is_projected_once_in_the_provider_request(self):
+        from veil.core.model_client import _to_gemini_parts
+        cfg = load_character(self.root, 'test')
+        cfg.models.use('peter', 'builtin:gemini_ch')
+        cfg = load_character(self.root, 'test')
+        budget = Budget(self.store)
+        chat = Chat(cfg, self.store, budget, Mock())
+        candidate = next(c for c in chat.model_router._candidates_for_role(cfg, 'peter') if c['id'] == 'builtin:gemini_ch')
+        url = 'https://youtu.be/dQw4w9WgXcQ'
+        messages = [{'role': 'user', 'content': f'Watch {url} {url}'}]
+        reason, prepared = chat.model_router._prepare_candidate(
+            cfg, budget, chat.model, candidate, 'peter', messages, None, media_dir=self.store.root / 'test' / 'media')
+        self.assertEqual(reason, '')
+        parts = _to_gemini_parts(prepared[2][0]['content'])
+        self.assertEqual([p['fileData']['fileUri'] for p in parts if 'fileData' in p], [url])
+
+    def test_voice_listen_receipt_requires_audio_on_the_actual_route(self):
+        cfg = load_character(self.root, 'test')
+        cfg.models.use('peter', 'builtin:gemini_ch')
+        cfg = load_character(self.root, 'test')
+        chat = Chat(cfg, self.store, Budget(self.store), Mock())
+        media_dir = self.store.root / 'test' / 'media'
+        media_dir.mkdir(parents=True, exist_ok=True)
+        media_id = 'b' * 32
+        (media_dir / (media_id + '.wav')).write_bytes(b'fictional wav bytes')
+        candidate = next(c for c in chat.model_router._candidates_for_role(cfg, 'peter')
+                         if c['id'] == 'builtin:gemini_ch')
+        messages = [{'role': 'user', 'content': [
+            {'type': 'text', 'text': 'Please listen'},
+            {'type': 'media_reference', 'id': media_id, 'mime': 'audio/wav'},
+        ], '_voice_replay_id': media_id, '_voice_replay_message_id': 'voice-send-' + media_id,
+            '_voice_replay_call_id': 'tool-1'}]
+        reason, prepared = chat.model_router._prepare_candidate(
+            cfg, chat.budget, chat.model, candidate, 'peter', messages, None,
+            media_dir=media_dir,
+        )
+        self.assertEqual(reason, '')
+        self.assertEqual(prepared[2][0]['content'][1]['type'], 'input_audio')
+        self.assertEqual(prepared[4], [('voice-send-' + media_id, media_id, 'tool-1', True, False)])
+        self.assertNotIn('_voice_replay_id', prepared[2][0])
+        from veil.chat.attachment_utils import project_media
+        messages[0]['content'][1].update(historical=True, transcribed=True, transcript='saved voice words')
+        for tool_text in ('saved voice words', 'result clipped'):
+            projected = project_media([{'role': 'tool', 'content': tool_text}, *messages], audio=False)
+            self.assertEqual(projected[-1]['_voice_transcript_ids'], [media_id])
+            combined = str(projected[0]['content']) + str(projected[-1]['content'])
+            self.assertEqual(combined.count('saved voice words'), 1)
+
+
     def test_media_projection_does_not_lower_the_request_token_estimate(self):
         cfg = load_character(self.root, 'test')
         cfg.models.use('peter', 'builtin:gemini_ch')

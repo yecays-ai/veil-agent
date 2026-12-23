@@ -117,7 +117,7 @@ async function uploadImage(image){
 
 function clearSentPhotoDraft(draftText,quote,fromBox,revision){
   if(fromBox&&photoDraftRevision===revision&&pendingQuote===quote&&box.value===draftText){
-    chatComposer.forgetDraft();box.value='';resizeBox();syncComposing();
+    chatComposer.forgetDraft();box.value='';resizeBox();syncComposing(false);
     if(quote)clearQuote();
   }
 }
@@ -127,7 +127,7 @@ function mediaLabelFor(mime){return mime==='application/pdf'?'[PDF]':mime&&mime.
 async function sendPhotoGroup(images,text,quote,fromBox){
   const draftValue=box.value,revision=photoDraftRevision;
   const group=photosSendGroup(images),accepted=new Set();
-  imageUploading=true;syncComposing();
+  imageUploading=true;syncComposing(true);
   try{
     flushRevealQueue();
     scrollIfFollowing(()=>images.forEach((image,index)=>{
@@ -155,7 +155,7 @@ async function sendPhotoGroup(images,text,quote,fromBox){
       if(!accepted.has(image))takePendingText(image.photoRequestId)?.remove();
       if(selectedImages.includes(image))removeImage(image);
     }
-    refreshPhotoStack(group);imageUploading=false;syncComposing();
+    refreshPhotoStack(group);imageUploading=false;syncComposing(false);
   }
 }
 function photosSendGroup(images){
@@ -275,7 +275,7 @@ async function chooseImages(files){
   if(!list.length)return;
   const room=MAX_IMAGES-selectedImages.length;
   if(room<=0){add('error','一次最多 '+MAX_IMAGES+' 张图片');return}
-  const choice=++imageChoice;choosingImage=true;syncComposing();setBusy(busy);
+  const choice=++imageChoice;choosingImage=true;syncComposing(true);setBusy(busy);
   let problem='';
   try{
     for(const file of list.slice(0,room)){
@@ -292,7 +292,7 @@ async function chooseImages(files){
     imageFile.value='';
     if(problem)add('error',problem);
   }finally{
-    if(choice===imageChoice){choosingImage=false;syncComposing();setBusy(busy)}
+    if(choice===imageChoice){choosingImage=false;syncComposing(false);setBusy(busy)}
   }
 }
 

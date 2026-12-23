@@ -103,8 +103,13 @@ function showEvent(e,motion=false){
     return;
   }
   if(e.kind==='voice_status'&&e.media?.id){
-    const node=[...col.querySelectorAll('.msg')].find(item=>item.dataset.mediaId===e.media.id);
-    if(node)updateVoiceMessage(node,e.media);
+    let node=findVoiceBubble(e.media.id);
+    if(e.request_id&&!node)node=scrollIfFollowing(()=>add('user','[voice message]',e,true));
+    else if(node)updateVoiceMessage(node.querySelector('.msg-voice'),e.media);
+    if(node){
+      if(e.request_id&&!node.dataset.messageId){node.dataset.requestId=e.request_id;pendingTextBubbles.set(e.request_id,node)}
+      else if(!e.media.transcription_pending&&(e.media.delivery_error||e.media.transcription_error))takePendingText(node.dataset.requestId);
+    }
     return;
   }
   if(e.kind==='reset'){
@@ -113,8 +118,8 @@ function showEvent(e,motion=false){
     return;
   }
   if(e.kind==='user'&&e.media?.kind==='voice'){
-    const pending=[...col.querySelectorAll('.msg')].find(node=>node.dataset.mediaId===e.media.id);
-    if(pending)pending.remove();
+    const draft=findVoiceBubble(e.media.id);
+    if(draft&&draft!==pendingTextBubbles.get(e.request_id||e.message_id))discardVoiceDraft(draft);
   }
   if(e.kind==='trace'){scrollIfFollowing(()=>addTrace(e));return}
   if(e.kind==='notice'&&typeof e.life_id==='string'){
@@ -207,6 +212,7 @@ function flushRevealQueue(){
 function receiveEvent(e,initial){
   if(e.id&&displayedEventIds.has(e.id))return;
   if(e.kind==='error'&&e.request_id&&displayedErrorRequests.has(e.request_id))return;
+  if(e.kind==='voice_status'){if(e.request_id)flushRevealQueue();showEvent(e);return}
   if(e.kind==='message_read'||e.kind==='message_processing'||
      (e.kind==='message_updated'&&e.edited&&findMessageBubble(e.message_id))){showEvent(e);return}
   if(initial||e.history){
@@ -444,7 +450,7 @@ async function poll(){
     const initial=after===0;
     if(pendingApproval!==s.pending)finishApproval(pendingApproval);
     pendingApproval=s.pending;
-    if(initial)syncComposing();
+    if(initial)syncComposing(false);
     for(const e of s.events){
       // One event that cannot be drawn must not look like a lost connection or stall the cursor.
       try{receiveEvent(e,initial)}catch(err){
@@ -470,8 +476,8 @@ async function poll(){
     pollTimer=setTimeout(poll,delay);
   }
 }
-imageButton.onclick=()=>{pickerOpen=true;syncComposing();imageFile.click()};
-imageFile.onchange=()=>{chooseImages(imageFile.files||[]);pickerOpen=false;setComposerPanel(null);syncComposing()};
+imageButton.onclick=()=>{pickerOpen=true;syncComposing(true);imageFile.click()};
+imageFile.onchange=()=>{chooseImages(imageFile.files||[]);pickerOpen=false;setComposerPanel(null);syncComposing(true)};
 ['dragenter','dragover'].forEach(type=>composer.addEventListener(type,e=>{e.preventDefault();composer.classList.add('image-drop-active')}));
 ['dragleave','drop'].forEach(type=>composer.addEventListener(type,e=>{e.preventDefault();if(type==='drop')chooseImages(e.dataTransfer?.files||[]);composer.classList.remove('image-drop-active')}));
 if(document.addEventListener)document.addEventListener('paste',e=>{
@@ -493,7 +499,7 @@ async function send(text,sticker=false){
   const requestId=!attached.length&&fromBox?(draftRequests.get(text)||newMessageId()):newMessageId();
   if(!attached.length&&fromBox){if(!draftRequests.has(text))draftRequests.set(text,requestId);if(!text.startsWith('/'))rememberBubbleOrigin(requestId)}
   const preview=fromBox&&!attached.length&&!text.startsWith('/');
-  const clearDraft=()=>{chatComposer.forgetDraft();box.value='';resizeBox();syncComposing();if(quote&&pendingQuote===quote)clearQuote()};
+  const clearDraft=()=>{chatComposer.forgetDraft();box.value='';resizeBox();syncComposing(false);if(quote&&pendingQuote===quote)clearQuote()};
   const restore=()=>{
     if(!preview)return false;
     if(findMessageBubble(requestId)){draftRequests.delete(text);return true}
@@ -713,7 +719,7 @@ const chatComposer=window.createVeilComposer({
   onSticker:text=>send(text,true),onChange:()=>setBusy(busy),
 });
 const {sync:syncComposing,setPanel:setComposerPanel}=chatComposer;
-imageFile.addEventListener('cancel',()=>{pickerOpen=false;setComposerPanel(null);syncComposing()});
+imageFile.addEventListener('cancel',()=>{pickerOpen=false;setComposerPanel(null);syncComposing(true)});
 log.addEventListener('scroll',()=>{composerFollowingBottom=log.scrollHeight-log.scrollTop-log.clientHeight<80});
 new ResizeObserver(()=>{if(composerFollowingBottom)requestAnimationFrame(()=>{log.scrollTop=log.scrollHeight})}).observe($('composer-footer'));
 virtualDialog.addEventListener('close',syncComposing);
