@@ -1286,7 +1286,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
             ('browser_click', {'ref': 'k-e8'}, {'tag': 'a', 'href': '/payment', 'commit': True}, 'ask'),
             ('browser_click', {'ref': 'k-e12'}, {'tag': 'button', 'label': 'Show payment QR code', 'qrHandoff': True, 'commit': True}, 'allow'),
             ('browser_click', {'ref': 'k-e13'}, {'tag': 'button', 'qrHandoff': True, 'commit': True, 'submit': True}, 'ask'),
-            ('browser_click', {'ref': 'k-e14'}, {'tag': 'button', 'label': '立即支付￥2.79', 'selectedQr': True, 'commit': True, 'submit': True}, 'allow'),
+            ('browser_click', {'ref': 'k-e14'}, {'tag': 'button', 'label': '立即支付￥2.79', 'selectedQr': True, 'commit': True, 'submit': True}, 'ask'),
             ('browser_click', {'ref': 'k-e15'}, {'tag': 'button', 'label': '立即支付￥2.79', 'commit': True, 'submit': True}, 'ask'),
             ('browser_click', {'ref': 'k-e16'}, {'tag': 'button', 'prepareOrder': True, 'submit': True, 'commit': True}, 'allow'),
             ('browser_click', {'ref': 'k-e9'}, {'tag': 'button', 'search': True, 'commit': True}, 'ask'),
@@ -1309,15 +1309,41 @@ class NativeMCPPolicyTests(unittest.TestCase):
                     'point': {'x': 20, 'y': 30}}
             with patch.object(manager, '_worker_status', return_value='connected'), patch.object(manager, '_catalog', return_value={name}):
                 approval = Mock(return_value='n')
-                worker.call.side_effect = [json.dumps(info), 'clicked']
+                worker.call.side_effect = [json.dumps(info), json.dumps(info), 'clicked']
                 self.assertEqual(manager.invoke(name, {'text': 'Blue'}, approval)[1], '成功')
                 self.assertEqual(worker.call.call_args.args[:2], ('browser_click', {'x': 20, 'y': 30}))
+                approval.assert_not_called()
+                worker.call.reset_mock()
+                worker.call.side_effect = [json.dumps(info), json.dumps({**info, 'point': {'x': 99, 'y': 30}})]
+                self.assertEqual(manager.invoke(name, {'text': 'Blue'}, approval)[1], '被拒绝')
+                self.assertEqual(worker.call.call_count, 2)
                 approval.assert_not_called()
                 worker.call.reset_mock()
                 worker.call.side_effect = [json.dumps({'document': 12})]
                 self.assertEqual(manager.invoke(name, {'text': 'Missing'}, approval)[1], '被拒绝')
                 self.assertEqual(worker.call.call_count, 1)
                 approval.assert_not_called()
+
+    def test_owner_checkout_handoff_is_scoped_to_verified_merchant_stage(self):
+        from veil.integrations.mcp_policy import checkout_handoffs, tool_policy
+        grants = {'https://shop.example/item': 'entry', 'https://buy.example/confirm': 'qr_cashier'}
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = SimpleNamespace(root=tmp)
+            self.assertEqual(checkout_handoffs(cfg), {})
+            (Path(tmp) / '.env').write_text('VEIL_CHECKOUT_HANDOFFS=' + json.dumps(grants), encoding='utf-8')
+            self.assertEqual(checkout_handoffs(cfg), grants)
+        product = {'tag': 'span', 'url': 'https://shop.example/item?id=42', 'label': '立即购买', 'commit': True}
+        order = {'tag': 'button', 'url': 'https://buy.example/confirm?item=42', 'title': '确认订单',
+                 'label': '立即支付￥2.79', 'submit': True, 'commit': True}
+        for observed, scope, expected in ((product, grants, 'allow'), (order, grants, 'allow'),
+                (order, {}, 'ask'), ({**order, 'url': 'https://pay.example/confirm'}, grants, 'ask'),
+                ({**order, 'url': 'https://buy.example/immediate'}, grants, 'ask'),
+                ({**order, 'title': 'Payment account'}, grants, 'ask'),
+                ({**order, 'directFunding': True}, grants, 'ask'),
+                ({**order, 'href': 'https://pay.example/pay'}, grants, 'ask')):
+            with self.subTest(observed=observed, scope=scope):
+                worker = SimpleNamespace(call=lambda *_: json.dumps(observed))
+                self.assertEqual(tool_policy('chrome_bridge', 'browser_click', {'ref': 'k-e1'}, worker=worker, checkout_grants=scope)[0], expected)
 
     def test_browser_dialog_and_close_bind_native_tab_when_page_script_is_blocked(self):
         from veil.integrations import mcp_policy

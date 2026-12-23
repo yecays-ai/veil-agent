@@ -104,6 +104,11 @@ class InteractionAwarenessTests(unittest.TestCase):
         receipt = next(m['content'] for m in calls[1]['messages'] if m['role'] == 'tool')
         self.assertIn('pocket_cents', receipt)
         self.assertIn('First allowance', receipt)
+        update(chat, {'action': 'expense', 'amount_cents': 210, 'reason': 'Virtual purchase'}, actor='character')
+        self.assertEqual(snapshot(chat)['pocket_cents'], -170)
+        self.assertIn('pocket -¥1.70', context_line(chat))
+        with self.assertRaises(UserError):
+            update(chat, {'action': 'save', 'amount_cents': 1, 'reason': 'No money to save'}, actor='character')
 
     def test_old_voice_playback_produces_private_notice_without_consuming_rounds_and_rolls_off(self):
         def response(call_index, messages, tools):

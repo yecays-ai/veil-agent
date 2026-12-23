@@ -100,6 +100,13 @@ class ChatSendUITests(unittest.TestCase):
                 desktop.evaluate('window.releaseWallet()')
                 expect(desktop.locator('#wallet-form')).to_be_hidden()
                 expect(desktop.locator('#wallet-pocket')).to_have_text('¥3.50')
+                phone_page.locator('[data-wallet-action=expense]').click()
+                phone_page.locator('#wallet-amount').fill('5.20')
+                phone_page.locator('#wallet-reason').fill('Virtual purchase')
+                phone_page.locator('#wallet-form button[type=submit]').click()
+                expect(phone_page.locator('#wallet-pocket')).to_have_text('−¥1.70')
+                desktop.evaluate('loadWallet()')
+                expect(desktop.locator('#wallet-pocket')).to_have_text('−¥1.70')
                 browser.close()
         fixture.run_loop(scenario)
 

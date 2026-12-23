@@ -350,6 +350,7 @@ class MCPServices:
         self.config_error = None
         self.healer = self.card_renderer = None
         self.managed_env = dict(managed_env or {})
+        self.checkout_grants = mcp_policy.checkout_handoffs(cfg) if CHROME_BRIDGE_SERVICE in self.managed_env else {}
         self.github_work = (mcp_policy.github_work_scope(cfg) if any(
             s.get('managed') == GITHUB_SERVICE for s in initial_services or ()
         ) else None)
@@ -747,7 +748,7 @@ class MCPServices:
                 elif {'owner', 'repo'} <= (params.get('properties') or {}).keys():
                     description += f' Local checkout: {repo}.'
             elif service.get('managed') == CHROME_BRIDGE_SERVICE and tool.name == 'browser_click':
-                params = {**params, 'properties': {**params['properties'], 'text': {'type': 'string', 'description': 'Click unique exact visible text when no ref is available.'}}}
+                params = {**params, 'properties': {**(params.get('properties') or {}), 'text': {'type': 'string', 'description': 'Click unique exact visible text when no ref is available.'}}}
                 description += ' Prefer exact visible text for custom controls instead of JavaScript. Click already returns a new snapshot.'
             elif service.get('managed') == CHROME_BRIDGE_SERVICE and tool.name == 'browser_evaluate':
                 description += ' For custom players, target the first video with `HTMLMediaElement.prototype.play.call(document.querySelector("video"))` (also pause or audio).'
@@ -1050,7 +1051,7 @@ class MCPServices:
         read_hint = self._read_hint(svc, tool_name)
         call_args = args if isinstance(args, dict) else {}
         policy = mcp_policy.tool_policy(provider, tool_name, call_args, worker=worker, read_hint=read_hint,
-                                        github_work=self.github_work)
+                                        github_work=self.github_work, checkout_grants=self.checkout_grants)
         permission, policy_info = (svc['permission'], {}) if policy is None else policy
         if provider == CHROME_BRIDGE_SERVICE and tool_name == 'browser_click' and call_args.get('text') and not policy_info.get('point'):
             return failure('No unique, visible and unobstructed text target. Scroll or take a fresh snapshot; no click sent.')
@@ -1076,12 +1077,12 @@ class MCPServices:
                 return failure('MCP 服务已停用。')
             if self.links.get(sid) is not link or link.worker is not worker or self._worker_status(svc, link) != 'connected':
                 return failure('MCP 工具不可用。')
+        if page_bound and (policy_ask or (tool_name == 'browser_click' and (call_args.get('text') or self.checkout_grants))):
+            if should_stop and should_stop():
+                return failure('MCP 调用未发出。')
+            if mcp_policy.tool_policy(provider, tool_name, call_args, worker=worker, checkout_grants=self.checkout_grants) != (permission, policy_info):
+                return failure('浏览器页面或目标已改变，请重新观察；没有执行操作。')
         if policy_ask:
-            if page_bound:
-                if should_stop and should_stop():
-                    return failure('MCP 调用未发出。')
-                if mcp_policy.tool_policy(provider, tool_name, scope['args'], worker=worker)[1] != policy_info:
-                    return failure('浏览器页面或目标已改变，请重新观察；没有执行操作。')
             from veil.tools import approvals
             try:
                 approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=should_stop)

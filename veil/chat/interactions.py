@@ -198,7 +198,7 @@ def interaction_activity(chat, event, row=None, *, include_partial=False):
     if kind == 'wallet':
         actor = chat.cfg.name if character else user_name(chat.cfg)
         action = {'reward': '奖励', 'fine': '罚款', 'save': '存入储蓄罐', 'withdraw': '取出储蓄',
-                  'goal': '设置储蓄目标', 'gift': '赠送', 'owe': '记下欠款', 'owed': '记下应收'}.get(event['action'])
+                  'goal': '设置储蓄目标', 'gift': '赠送', 'expense': '支出', 'owe': '记下欠款', 'owed': '记下应收'}.get(event['action'])
         cents = event['amount_cents']
         text = f"{actor} {action} ¥{cents // 100}.{cents % 100:02d}（虚拟钱包）：{event['reason']}"
     elif kind in ('voice_listened', 'voice_played', 'voice_replayed', 'voice_transcript', 'voice_transcript_read'):

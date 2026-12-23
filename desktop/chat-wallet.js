@@ -1,7 +1,9 @@
-const WALLET_LABEL={reward:'奖励',fine:'罚款',save:'存入储蓄罐',withdraw:'取出储蓄',goal:'储蓄目标',gift:'赠送',owe:'欠款',owed:'应收'};
-const walletMoney=c=>'¥'+Math.floor(Math.abs(c)/100)+'.'+String(Math.abs(c)%100).padStart(2,'0');
-let walletRevision=0;
+const WALLET_LABEL={reward:'奖励',fine:'罚款',save:'存入储蓄罐',withdraw:'取出储蓄',goal:'储蓄目标',gift:'赠送',expense:'支出',owe:'欠款',owed:'应收'};
+const walletMoney=c=>(c<0?'−':'')+'¥'+Math.floor(Math.abs(c)/100)+'.'+String(Math.abs(c)%100).padStart(2,'0');
+let walletVersion=-1;
 function renderWallet(data){
+  if(data.transactions.length<walletVersion)return;
+  walletVersion=data.transactions.length;
   $('wallet-title').textContent=characterName()+' 的小钱包';
   $('wallet-pocket').textContent=walletMoney(data.pocket_cents);
   $('wallet-savings').textContent=walletMoney(data.savings_cents);
@@ -13,26 +15,25 @@ function renderWallet(data){
     $('wallet-goal-progress').value=Math.min(data.savings_cents,data.goal.amount_cents);
   }
   $('wallet-iou').hidden=!data.iou_cents;
-  $('wallet-iou').textContent=data.iou_cents?(data.iou_cents>0?'虚拟应收：':'虚拟欠款：')+walletMoney(data.iou_cents):'';
+  $('wallet-iou').textContent=data.iou_cents?(data.iou_cents>0?'虚拟应收：':'虚拟欠款：')+walletMoney(Math.abs(data.iou_cents)):'';
   const host=$('wallet-history');host.replaceChildren();
   if(!data.transactions.length){host.textContent='还没有交易记录';return}
   for(const row of [...data.transactions].reverse()){
     const entry=document.createElement('article'),left=document.createElement('div'),reason=document.createElement('p'),info=document.createElement('small'),amount=document.createElement('strong');
     reason.textContent=row.reason;
     info.className='muted';info.textContent=(row.actor==='character'?characterName():userName())+' · '+WALLET_LABEL[row.action]+' · '+new Date(row.at).toLocaleString('zh-CN');
-    amount.textContent=({reward:'+',fine:'−',gift:'−'}[row.action]||'')+walletMoney(row.amount_cents);
+    amount.textContent=({reward:'+',fine:'−',gift:'−',expense:'−'}[row.action]||'')+walletMoney(row.amount_cents);
     if(row.action==='reward')amount.className='wallet-in';
-    if(['fine','gift'].includes(row.action))amount.className='wallet-out';
+    if(['fine','gift','expense'].includes(row.action))amount.className='wallet-out';
     left.append(reason,info);entry.append(left,amount);host.append(entry);
   }
 }
 async function loadWallet(){
-  const revision=++walletRevision;
   try{
     const r=await api('/api/wallet'),data=await r.json();
     if(!r.ok)throw Error(data.error||'钱包读取失败');
-    if(revision===walletRevision)renderWallet(data);
-  }catch(e){if(revision===walletRevision)$('wallet-history').textContent=e.message}
+    renderWallet(data);
+  }catch(e){if(walletVersion<0)$('wallet-history').textContent=e.message}
 }
 function bindWallet(){
   const form=$('wallet-form'),amount=$('wallet-amount'),reason=$('wallet-reason'),submit=form.querySelector('button[type=submit]');let pending=null;
@@ -57,11 +58,10 @@ function bindWallet(){
     const key=JSON.stringify(args);
     if(pending?.key!==key)pending={key,id:newMessageId()};
     submit.disabled=true;
-    const revision=++walletRevision;
     try{
       const r=await api('/api/wallet',{...args,id:pending.id}),data=await r.json();
       if(!r.ok)throw Error(data.error||'交易未保存');
-      if(revision===walletRevision)renderWallet(data);else await loadWallet();
+      renderWallet(data);
       form.hidden=true;pending=null;
     }catch(e){notify(e.message,'error')}
     finally{submit.disabled=false}

@@ -7,9 +7,9 @@ from veil.core.agent_types import UserError, now
 
 WALLET_TOOL = {'type': 'function', 'function': {
     'name': 'wallet',
-    'description': 'View your virtual allowance or move it between pocket and savings, set a savings goal, record a virtual gift or IOU. No real money. Only the owner can reward or fine.',
+    'description': 'View your virtual allowance or move it between pocket and savings, set a savings goal, record a virtual expense, gift or IOU. Pocket balance can go negative. No real money. Only the owner can reward or fine.',
     'parameters': {'type': 'object', 'properties': {
-        'action': {'type': 'string', 'enum': ['view', 'save', 'withdraw', 'goal', 'gift', 'owe', 'owed']},
+        'action': {'type': 'string', 'enum': ['view', 'save', 'withdraw', 'goal', 'gift', 'expense', 'owe', 'owed']},
         'amount_cents': {'type': 'integer', 'description': 'Positive amount in cents (100 = 1 yuan).'},
         'reason': {'type': 'string', 'maxLength': 240, 'description': 'Reason, or the goal name.'},
         'offset': {'type': 'integer', 'minimum': 0, 'description': 'View older receipts, starting with the newest 20.'},
@@ -17,7 +17,7 @@ WALLET_TOOL = {'type': 'function', 'function': {
 }}
 
 OWNER_ACTIONS = {'reward', 'fine'}
-SHARED_ACTIONS = {'save', 'withdraw', 'goal', 'gift', 'owe', 'owed'}
+SHARED_ACTIONS = {'save', 'withdraw', 'goal', 'gift', 'expense', 'owe', 'owed'}
 MAX_CENTS = 2**53 - 1
 
 
@@ -25,7 +25,7 @@ def _apply(state, event):
     action, amount = event['action'], event['amount_cents']
     pocket, savings = {
         'reward': (amount, 0), 'fine': (-amount, 0), 'save': (-amount, amount),
-        'withdraw': (amount, -amount), 'gift': (-amount, 0),
+        'withdraw': (amount, -amount), 'gift': (-amount, 0), 'expense': (-amount, 0),
     }.get(action, (0, 0))
     state['pocket_cents'] += pocket
     state['savings_cents'] += savings
@@ -65,9 +65,9 @@ def update(chat, args, *, actor, record_id=None):
                 raise UserError('This wallet request ID was already used.')
             return state
         _apply(state, event)
-        if min(state['pocket_cents'], state['savings_cents']) < 0:
-            raise UserError('Not enough virtual money in that jar.')
-        if state['pocket_cents'] + state['savings_cents'] > MAX_CENTS or abs(state['iou_cents']) > MAX_CENTS:
+        if state['savings_cents'] < 0 or (action == 'save' and state['pocket_cents'] < 0):
+            raise UserError('Not enough virtual money to move into or out of savings.')
+        if max(abs(state['pocket_cents']), state['savings_cents'], abs(state['iou_cents']), abs(state['pocket_cents'] + state['savings_cents'])) > MAX_CENTS:
             raise UserError('Virtual balance is too large.')
         event['at'] = now()
         chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
