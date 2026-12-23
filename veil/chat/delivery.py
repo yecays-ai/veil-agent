@@ -473,15 +473,15 @@ class SubmissionOutcome:
 
 def settle_submission(chat, request_id, committed, media, source, *, media_files):
     voice = isinstance(media, dict) and media.get('kind') == 'voice'
-    preview = isinstance(media, dict) and not voice and not external_chat_source(source)
-    if preview and not committed and chat is not None:
+    local_media = isinstance(media, dict) and not external_chat_source(source)
+    if local_media and not committed and chat is not None:
         committed = any(r.get('message_id') == request_id and r.get('role') == 'user' for r in reversed(chat.store.read_incremental(chat.path)))
     if committed:
         return SubmissionOutcome(True, media_files.finish_voice(media) if voice else media)
     media_files.return_voice_to_draft(media, request_id)
     if chat is not None and request_id:
         chat.fail_incoming([request_id], reason='submission_uncommitted')
-    return SubmissionOutcome(False, remove_preview=preview)
+    return SubmissionOutcome(False, remove_preview=local_media and not voice)
 
 
 def _incoming_rows(rows):

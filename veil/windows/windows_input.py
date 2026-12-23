@@ -86,6 +86,10 @@ class DesktopInputMonitor:
         return self._refresh() != snapshot
 
     def idle_seconds(self):
+        if os.name == 'nt' and self._last_input_tick is self._windows_last_input_tick:
+            import ctypes
+            if ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000:
+                return 0
         last_input = self._refresh()
         return _tick_delta(self._now_tick(), last_input) / 1000
 
@@ -455,8 +459,8 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         count = 2 * clicks
         sent = send(count, (Input * count)(*((down, up) * clicks)), ctypes.sizeof(Input))
         if 0 < sent < count:
-            if sent % 2:
-                send(1, ctypes.byref(up), ctypes.sizeof(Input))
+            if sent % 2 and send(1, ctypes.byref(up), ctypes.sizeof(Input)) != 1:
+                raise InteractionUncertain('Mouse release was not accepted; release the left button before continuing.')
             raise InteractionUncertain('The mouse input was only partially accepted. Do not repeat automatically.')
         if sent != count:
             raise ObservationError('Windows did not accept the click input.')

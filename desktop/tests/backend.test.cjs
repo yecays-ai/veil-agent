@@ -297,3 +297,18 @@ test('a detached button opens the correct target in its own window or in the mai
     ['main', 'desktop:show-view', 'more', undefined],
   ]);
 });
+
+test('desktop chat and composing requests carry the same authenticated origin', async () => {
+  const vm = require('node:vm');
+  const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+  const start = source.indexOf("ipcMain.handle('chat:request'");
+  const end = source.indexOf("ipcMain.handle('chat:copy-text'", start);
+  const origin = 'http://127.0.0.1:12345', headers = [];
+  let handle;
+  vm.runInNewContext(source.slice(start,end), {ipcMain:{handle:(_name,fn)=>{handle=fn}},
+    detachedViewFromEvent:()=>null,fromChatPage:()=>true,allowedChatRequest:()=>true,
+    agentEndpoint:{origin,url:origin+'/?t=fixture'},URL,AbortSignal,
+    fetch:async(_url,opts)=>{headers.push(opts.headers);return {ok:true,status:200,json:async()=>({})}}});
+  for (const endpoint of ['/api/send','/api/composing']) await handle({},endpoint,{fixture:true});
+  assert.deepEqual(headers.map(h=>h.Origin),[origin,origin]);
+});

@@ -41,7 +41,7 @@ class FakeDesktop(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         assert self.headers.get('X-Token') == LOCAL_KEY
         assert self.headers.get('X-Veil-Gateway') == (
-            GATEWAY_KEY if self.path == '/api/send' else None)
+            GATEWAY_KEY if self.path in ('/api/send', '/api/composing') else None)
         self.server.calls.append((self.command, self.path, json.loads(raw) if raw else None))
         if self.path.startswith('/media/'):
             content, mime = b'<p>Example attachment</p>', 'application/octet-stream'
@@ -221,6 +221,7 @@ class MobileLanTest(TestCase):
     def test_shared_chat_actions_and_life_forward_without_a_second_backend(self):
         examples = {
             '/api/send': {'text': 'Fixture', 'request_id': 'one'},
+            '/api/composing': {'composing': True, 'activity': True, 'client_id': 'phone', 'seq': 1},
             '/api/message/action': {'action': 'create_transfer', 'card': {
                 'amount': '5', 'note': 'fixture', 'client_id': 'client-demo'}},
             '/api/models/use': {'role': 'autonomy', 'model': 'mock'},

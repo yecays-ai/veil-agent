@@ -122,6 +122,10 @@ def project_message_states(chat, events=None):
                 st.pop('reactions', None)
         elif kind in ('favorite', 'unfavorite') and actor == 'character':
             st['character_favorite'] = kind == 'favorite'
+        elif actor == 'character' and kind in ('voice_listened', 'voice_replayed', 'voice_transcript_read'):
+            v = st.setdefault('voice', {'transcript_viewed': False, 'play_state': 'unplayed', 'play_count': 0})
+            field = 'character_transcript_read_count' if kind == 'voice_transcript_read' else 'character_listen_count'
+            v[field] = max(int(v.get(field, 0)), int(ev.get('read_count' if field.endswith('read_count') else 'listen_count', 1)))
         elif actor == 'user' and kind in ('voice_transcript', 'voice_played', 'voice_replayed'):
             v = st.setdefault('voice', {'transcript_viewed': False, 'play_state': 'unplayed', 'play_count': 0})
             if kind == 'voice_transcript':
@@ -196,6 +200,17 @@ def interaction_activity(chat, event, row=None, *, include_partial=False):
                 f'{name} 收藏了消息' if kind == 'favorite' else
                 f'{name} 正在回顾过去的聊天' + (f'（{event["period"]}）' if event.get('period') else '')
                 if kind == 'chat_review' and event.get('announce') else '')
+        if kind in ('voice_listened', 'voice_replayed', 'voice_transcript_read'):
+            reader = user_name(chat.cfg)
+            count = int(event.get('read_count' if kind == 'voice_transcript_read' else 'listen_count', 1))
+            action = 'read the transcript of' if kind == 'voice_transcript_read' else 'listened to'
+            text = f'{name} {action} {reader}\'s voice message' + (
+                f' again ({count} reads)' if count > 1 and kind == 'voice_transcript_read'
+                else f' again ({count} times)' if count > 1 else '')
+            if event.get('transcript_excerpt'):
+                text += f' “{event["transcript_excerpt"]}”'
+            if event.get('voice_time'):
+                text += f' (recorded {local_time_label(event["voice_time"])})'
         if text and row and not row.get('recalled') and (quote := _snippet(row.get('content'), 50)):
             text += f' 「{quote}」'
     else:
@@ -227,7 +242,7 @@ def recent_interaction_activity(chat, *, after='', exclude=None, include_partial
                 if not emoji or rx.get(mid) == emoji:
                     continue
                 rx[mid] = emoji
-            elif not (kind == 'favorite' or (kind == 'chat_review' and ev.get('announce'))):
+            elif not (kind in ('favorite', 'voice_listened', 'voice_replayed', 'voice_transcript_read') or (kind == 'chat_review' and ev.get('announce'))):
                 continue
         elif actor != 'user' or (kind == 'react' and (mid, ev['at'], emoji) == exclude):
             continue
@@ -297,6 +312,39 @@ def record_voice_state(chat, message_id, state):
     if new_ev:
         all_ev.append(_append_event(chat, new_ev))
     return project_message_states(chat, all_ev).get(mid, {}).get('voice', {})
+
+
+
+def record_character_voice_listen(chat, message_id, media_id, request_id, tool_call_id, *, replay=False, transcript=False):
+    mid, media_id = _clean_message_id(message_id), str(media_id or '')
+    if not mid or not MESSAGE_ID_RE.fullmatch(media_id) or not isinstance(request_id, str) or not request_id or not isinstance(tool_call_id, str) or not tool_call_id:
+        return False
+    row = _find_chat_row(chat, mid)
+    media = row.get('media') if row else None
+    if row is None or row.get('role') != 'user' or row.get('recalled') or not _is_voice_row(row) or not isinstance(media, dict) or media.get('id') != media_id:
+        return False
+    kind = 'voice_transcript_read' if transcript else 'voice_replayed' if replay else 'voice_listened'
+    events = read_interactions(chat)
+    if any(e.get('actor') == 'character' and e.get('kind') == kind and e.get('message_id') == mid
+           and e.get('request_id') == request_id and e.get('tool_call_id') == tool_call_id for e in events):
+        return False
+    field = 'read_count' if transcript else 'listen_count'
+    kinds = ('voice_transcript_read',) if transcript else ('voice_listened', 'voice_replayed')
+    count = 1 + sum(e.get('actor') == 'character' and e.get('kind') in kinds and e.get('message_id') == mid for e in events)
+    info = getattr(chat, 'voice_info', lambda _id: {})(media_id) or {}
+    excerpt = _snippet(info.get('transcript'), 80)
+    event = {'kind': kind, 'actor': 'character', 'message_id': mid,
+             'request_id': request_id, 'tool_call_id': tool_call_id, field: count,
+             'voice_time': row.get('time', ''), **({'transcript_excerpt': excerpt} if excerpt else {})}
+    try:
+        event = _append_event(chat, event)
+        if callable(cb := getattr(chat, 'interaction_updated', None)):
+            voice = project_message_states(chat, [*events, event]).get(mid, {}).get('voice', {})
+            cb({'kind': kind, 'message_id': mid, 'voice': voice,
+                'activity': interaction_activity(chat, event, row)})
+    except (OSError, UserError):
+        return False
+    return count
 
 
 def record_typing_cancelled(chat):

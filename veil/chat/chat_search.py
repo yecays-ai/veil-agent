@@ -13,6 +13,13 @@ from veil.tools.tool_facts import (
 )
 
 CONTEXT_EACH_SIDE, MAX_EXCERPTS, MAX_KEYWORDS, BROWSE_MESSAGES, MESSAGE_CHARS, NEIGHBOUR_WINDOW = 2, 5, 6, 30, 200, 3
+class ChatHistoryResult(str):
+    def __new__(cls, text, voice_replay=None):
+        result = super().__new__(cls, text)
+        result.voice_replay = voice_replay
+        return result
+
+
 TOOL_NAME = 'search_chat_history'
 TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': TOOL_NAME,
@@ -230,7 +237,7 @@ def search_chat(rows, keywords, since=None, until=None, *, message_id=None, web_
     return _clip_result('\n\n'.join(pieces), limit), True
 
 
-def query_chat_history(chat, args, wrap_untrusted_tool_data) -> tuple[str, str]:
+def query_chat_history(chat, args, wrap_untrusted_tool_data, *, tool_call_id='') -> tuple[str, str]:
     if not isinstance(args, dict) or not set(args) <= {'keywords', 'since', 'until', 'tool', 'message_id', 'favorites_only'}:
         return 'Give a chat message ID, keywords, favorites_only, or a tool name; dates are optional.', '被拒绝'
     fav = args.get('favorites_only', False)
@@ -247,8 +254,38 @@ def query_chat_history(chat, args, wrap_untrusted_tool_data) -> tuple[str, str]:
     if fav:
         states = project_message_states(chat)
         rows = [r for r in rows if states.get(r.get('message_id'), {}).get('character_favorite')]
+    voice_info = getattr(chat, 'voice_info', None)
+    voice_index = {}
+    target_id = str(args.get('message_id', '')).removeprefix('chat:')
+    target_row = next((r for r in rows if r.get('message_id') == target_id), None) if target_id else None
+    voice_rows = [target_row] if target_row else rows if kw else []
+    if callable(voice_info):
+        for row in voice_rows:
+            media = row.get('media')
+            if isinstance(media, dict) and media.get('kind') == 'voice' and isinstance(mid := media.get('id'), str):
+                info = voice_index[mid] = voice_info(mid) or {}
+                transcript = info.get('transcript')
+                if isinstance(transcript, str) and transcript.strip() and transcript not in row['content']:
+                    row['content'] += '\n[voice transcript] ' + transcript.strip()
     if 'message_id' in args:
         res, found = search_chat(rows, None, message_id=args['message_id'], reader=reader, limit=limit)
+        media = target_row.get('media') if target_row else None
+        replay = None
+        if found and isinstance(media, dict) and media.get('kind') == 'voice':
+            mid = media.get('id')
+            info = voice_index.get(mid, {})
+            transcript = (info or {}).get('transcript')
+            if isinstance(transcript, str) and transcript.strip() and transcript not in res:
+                res += '\n[voice transcript] ' + transcript.strip()
+            if media.get('mime') == 'audio/wav' and isinstance(mid, str):
+                if not transcript:
+                    res += '\n[Voice transcript is still pending; only a native-audio route can listen to the original recording.]'
+                replay = {'id': mid, 'message_id': target_id, 'mime': 'audio/wav',
+                          'filename': media.get('filename') or mid + '.wav', 'name': media.get('name') or 'voice message',
+                          'transcript': transcript.strip() if isinstance(transcript, str) else '',
+                          'historical': True, 'tool_call_id': str(tool_call_id or '')}
+        if replay:
+            res = ChatHistoryResult(res, replay)
     elif fav:
         res, found = search_chat(rows, kw, since, until, reader=reader, limit=limit, favorites_only=True)
     else:

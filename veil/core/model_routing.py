@@ -129,7 +129,7 @@ def _without_reasoning(messages):
     return [{k: v for k, v in r.items() if k not in ('reasoning', 'reasoning_content')} if r.get('role') == 'assistant' else r for r in messages]
 
 
-def required_modalities(messages):
+def required_modalities(messages, *, include_historical_images=False):
     mods = set()
     for m in (messages or ()):
         if not isinstance(m, dict) or not isinstance(m.get('content'), list):
@@ -138,7 +138,7 @@ def required_modalities(messages):
             if not isinstance(p, dict):
                 continue
             kind = p.get('type')
-            if kind == 'image_url':
+            if kind == 'image_url' and (include_historical_images or not p.get('historical')):
                 mods.add('image')
             elif kind == 'input_audio':
                 mods.add('audio')
@@ -158,7 +158,7 @@ def required_modalities(messages):
 
 
 def messages_have_images(messages):
-    return 'image' in required_modalities(messages)
+    return 'image' in required_modalities(messages, include_historical_images=True)
 
 
 def is_image_input_rejection(exc):
@@ -435,6 +435,7 @@ class ModelRouter:
         proto = cfg.provider.get('protocol', 'openai')
         mod = cfg.provider.get('input_modalities')
         has_mod = isinstance(mod, list) and bool(mod)
+        allow_image = (not has_mod) or ('image' in mod)
         allow_audio = (not has_mod) or ('audio' in mod)
         allow_pdf = (not has_mod) or ('pdf' in mod)
         allow_video = proto == 'gemini_native' and ((not has_mod) or ('video' in mod))
@@ -445,7 +446,7 @@ class ModelRouter:
             for m in ('image', 'video', 'audio', 'pdf'):
                 if m in needed and m not in mod:
                     return f'{m}_unsupported', None
-        projected = project_media(history, protocol=proto, audio=allow_audio, files=allow_pdf, video=allow_video)
+        projected = project_media(history, protocol=proto, images=allow_image, audio=allow_audio, files=allow_pdf, video=allow_video)
         if projected is None:
             return 'pdf_unsupported' if 'pdf' in needed else 'video_unsupported', None
         history = projected
@@ -456,10 +457,34 @@ class ModelRouter:
             return 'context_too_long', None
         outbound = transform_messages(history) if transform_messages else history
         if media_dir is not None and not select_only:
-            outbound = project_media(outbound, protocol=proto, audio=allow_audio, files=allow_pdf, video=allow_video,
+            outbound = project_media(outbound, protocol=proto, images=allow_image, audio=allow_audio, files=allow_pdf, video=allow_video,
                                      media_dir=media_dir, transcribe=transcribe)
             if outbound is None:
                 return 'pdf_unsupported' if 'pdf' in needed else 'video_unsupported', None
+        voice_listens = []
+        if isinstance(outbound, list):
+            clean = []
+            for message in outbound:
+                deliveries, replay_id = message.get('_voice_delivery', ()), message.get('_voice_replay_id')
+                audio_ids, transcript_ids = set(message.get('_voice_audio_ids', ())), set(message.get('_voice_transcript_ids', ()))
+                if deliveries or replay_id:
+                    if message.get('role') == 'user':
+                        voice_listens.extend((message_id, media_id, 'input', False, False)
+                                             for message_id, media_id in deliveries if media_id in audio_ids)
+                        voice_listens.extend((message_id, media_id, 'input', False, True)
+                                             for message_id, media_id in deliveries if media_id in transcript_ids)
+                        if replay_id and replay_id in audio_ids:
+                            voice_listens.append((message.get('_voice_replay_message_id'), replay_id,
+                                                  message.get('_voice_replay_call_id'), True, False))
+                        elif replay_id and replay_id in transcript_ids:
+                            voice_listens.append((message.get('_voice_replay_message_id'), replay_id,
+                                                  message.get('_voice_replay_call_id'), True, True))
+                    clean.append({k: v for k, v in message.items() if not k.startswith('_voice_')})
+                elif audio_ids or transcript_ids:
+                    clean.append({k: v for k, v in message.items() if not k.startswith('_voice_')})
+                else:
+                    clean.append(message)
+            outbound = clean
         if outbound != history:
             # Inline media loses its stored token/size metadata when projected for a provider.
             # Keep the larger estimate so a conversion can never make the request look cheaper.
@@ -473,7 +498,7 @@ class ModelRouter:
                 budget.check_room(budget.estimate_reserve_amount(planned, estimated_input_tokens=tokens))
             except BudgetExceeded:
                 return 'budget_insufficient', None
-        return '', (cfg, history, outbound, tokens)
+        return '', (cfg, history, outbound, tokens, voice_listens)
 
     def alternatives(self, chat, role, messages, tools, *, wider_than=0):
         for c in self._candidates_for_role(chat.cfg, role):
@@ -516,7 +541,8 @@ class ModelRouter:
         return False
 
     def dispatch_step(self, chat, *, role, messages, tools, request_id, autonomy, tool_turn, precomputed_tokens=None,
-                      reservation=None, previous_usage=(None, None), short_receipt=False, transform_messages=None, prepare_step=None):
+                      reservation=None, previous_usage=(None, None), short_receipt=False, transform_messages=None, prepare_step=None,
+                      voice_listener=None):
         chat.budget._require_verified()
         chat.budget.totals()
         prev_id, active_id = (chat.turn.actual_model or {}).get('id'), getattr(self.turn, 'candidate_id', None)
@@ -546,7 +572,7 @@ class ModelRouter:
                 if reason:
                     failed.append((cid, reason))
                     continue
-                cand_cfg, attempt_msgs, model_msgs, tokens = prep
+                cand_cfg, attempt_msgs, model_msgs, tokens, voice_listens = prep
                 if ((not autonomy or paused_id) and chat.user_stop.is_set()) or (paused_id and chat.paused_tasks.is_paused_task_cancelled(paused_id)):
                     raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
                 if chat.wait_for_composer and not chat.wait_for_composer():
@@ -596,6 +622,9 @@ class ModelRouter:
                     continue
                 if resp is None and not autonomy and chat.user_stop.is_set():
                     raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
+                if resp is not None and callable(voice_listener):
+                    for message_id, media_id, call_id, replay, transcript in voice_listens:
+                        voice_listener(message_id, media_id, request_id, call_id, replay=replay, transcript=transcript)
                 if attempt_msgs is not messages:
                     messages[:] = attempt_msgs
                 chat.turn.actual_model, self.turn.candidate_id = _model_info(cand), cid

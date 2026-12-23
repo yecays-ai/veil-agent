@@ -339,6 +339,44 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertEqual(chat_reads, 1)
         self.assertTrue(any(r.get('origin') == 'private_interaction_notice' for r in chat.model_history_events))
 
+    def test_voice_history_search_uses_persisted_transcript_and_marks_explicit_replay(self):
+        from veil.chat.chat_search import ChatHistoryResult, query_chat_history
+
+        chat, _ = _make_chat(self.root)
+        chat.store.append(chat.path, {
+            'role': 'user', 'content': '[voice message]', 'message_id': 'voice-send-media-1',
+            'time': '2026-12-23T09:00:00+00:00', 'media': {'id': 'media-1', 'kind': 'voice', 'mime': 'audio/wav'},
+        })
+        chat.voice_info = lambda media_id: {'transcript': 'we went to the little bakery'}
+        wrap = lambda _kind, _label, value: value
+
+        searched, _ = query_chat_history(chat, {'keywords': ['bakery']}, wrap)
+        self.assertIn('little bakery', searched)
+        replay, _ = query_chat_history(chat, {'message_id': 'chat:voice-send-media-1'}, wrap, tool_call_id='tool-7')
+        self.assertIsInstance(replay, ChatHistoryResult)
+        self.assertIn('little bakery', replay)
+        self.assertEqual(replay.voice_replay['id'], 'media-1')
+        self.assertEqual(replay.voice_replay['tool_call_id'], 'tool-7')
+
+        updates = []
+        chat.interaction_updated = updates.append
+        self.assertEqual(chat_interactions.record_character_voice_listen(
+            chat, 'voice-send-media-1', 'media-1', 'request-1', 'tool-7', replay=True), 1)
+        self.assertFalse(chat_interactions.record_character_voice_listen(
+            chat, 'voice-send-media-1', 'media-1', 'request-1', 'tool-7', replay=True))
+        self.assertEqual(chat_interactions.record_character_voice_listen(
+            chat, 'voice-send-media-1', 'media-1', 'request-2', 'input', replay=False), 2)
+        self.assertEqual(chat_interactions.record_character_voice_listen(
+            chat, 'voice-send-media-1', 'media-1', 'request-3', 'input', transcript=True), 1)
+        states = project_message_states(chat)
+        self.assertEqual(states['voice-send-media-1']['voice']['character_listen_count'], 2)
+        self.assertEqual(states['voice-send-media-1']['voice']['character_transcript_read_count'], 1)
+        self.assertEqual([e['kind'] for e in chat_interactions.read_interactions(chat)][-3:],
+                         ['voice_replayed', 'voice_listened', 'voice_transcript_read'])
+        self.assertEqual(len(updates), 3)
+        self.assertIn('2 times', updates[-2]['activity']['text'])
+        self.assertIn('read the transcript', updates[-1]['activity']['text'])
+
     def test_user_reaction_toggle_favorite_typing_cancel_and_mobile_gateway_validation(self):
         chat, _ = _make_chat(self.root)
         chat.store.append(chat.path, {

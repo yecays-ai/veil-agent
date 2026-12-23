@@ -159,6 +159,9 @@ def bubble_fields(hub, row):
     if row.get('role') == 'user' and isinstance(media, dict) and media.get('kind') == 'voice':
         if updated := hub.media.info(media.get('id')):
             media = {**media, **{k: updated[k] for k in ('transcript', 'transcription_error') if k in updated}}
+    if media and isinstance(row.get('voice_state'), dict):
+        media = {**media, **{key: row['voice_state'][key] for key in ('character_listen_count', 'character_transcript_read_count')
+                             if row['voice_state'].get(key)}}
     return {**fields, 'media': media} if media else fields
 
 
@@ -204,6 +207,8 @@ def publish_interaction_update(hub, chat, payload):
             hub.push('message_updated', '', message_id=mid, reactions=payload.get('reactions') or {})
         elif kind in ('favorite', 'unfavorite'):
             hub.push('message_updated', '', message_id=mid, character_favorite=bool(payload.get('character_favorite')))
+        elif kind in ('voice_listened', 'voice_replayed', 'voice_transcript_read'):
+            hub.push('message_updated', '', message_id=mid, voice=payload.get('voice') or {})
     if activity := payload.get('activity'):
         eid = hub.push('interaction_activity', **activity)
         if kind in ('favorite', 'react') and payload.get('soft_notice'):
@@ -240,7 +245,8 @@ def restore_chat_timeline(hub, chat):
                  **({'has_heart': True} if msg['message_id'] in heart_ids else {}),
                  **({'reactions': state['reactions']} if state.get('reactions') else {}),
                  **({'character_favorite': True} if state.get('character_favorite') else {}),
-                 **({'recalled': True} if msg.get('recalled') else {}), **bubble_fields(hub, msg))
+                 **({'recalled': True} if msg.get('recalled') else {}),
+                 **bubble_fields(hub, {**msg, 'voice_state': state.get('voice')}))
     if read_id := latest_read_message_id(chat, records):
         hub.push('message_read', '', message_id=read_id)
     if unresolved := unresolved_chat_notice(chat, records):

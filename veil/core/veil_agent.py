@@ -428,7 +428,7 @@ class Chat:
                 self._photo_cache.move_to_end(key)
         except OSError as exc:
             raise UserError('图片文件无法读取，已停止；请保留 data 文件夹。') from exc
-        return [{'type': 'text', 'text': 'What do you see in this photo?' if text == '[图片]' else text}, {'type': 'image_url', 'image_url': {'url': url}}]
+        return [{'type': 'text', 'text': 'What do you see in this photo?' if text == '[图片]' else text}, {'type': 'image_url', 'image_url': {'url': url}, **({'historical': True} if historical else {})}]
 
     _user_content = user_message_content
 

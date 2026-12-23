@@ -28,11 +28,15 @@ function discardVoiceDraft(node){
 }
 function updateVoiceMessage(wrap,media){
   if(!wrap)return;
+  media={...(wrap.voiceMedia||{}),...media};
+  wrap.voiceMedia=media;
   syncVoiceClock(wrap.querySelector('.voice-clock'),wrap.querySelector('audio'),media.duration);
   const text=wrap.querySelector('.voice-transcript'),status=wrap.querySelector('.voice-status'),actions=wrap.querySelector('.voice-actions');
   text.textContent=(media.transcript||'').trim();
   const error=media.recording_missing?'录音已不存在':media.delivery_error||media.transcription_error;
-  status.textContent=media.transcription_pending?'正在转写…':error||'';
+  const count=Number(media.character_listen_count||0),reads=Number(media.character_transcript_read_count||0);
+  const receipt=count?characterName()+' heard this'+(count>1?' '+count+' times':''):reads?characterName()+' read the transcript'+(reads>1?' '+reads+' times':''):'';
+  status.textContent=media.transcription_pending?'正在转写…':error||receipt;
   status.classList.toggle('voice-error',!!error&&!media.transcription_pending);
   actions.replaceChildren();
   if(!error||media.transcription_pending)return;
@@ -131,7 +135,7 @@ async function startVoice(){
   if(voiceRecorder||voicePermissionPending||voiceSending||sending||stopping||stopped)return;
   if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){add('error','这个环境不能录音');return}
   const fromMic=document.activeElement===voiceHold;
-  voiceCancelled=false;voicePermissionPending=true;voiceChunks=[];syncComposing();setBusy(busy);
+  voiceCancelled=false;voicePermissionPending=true;voiceChunks=[];syncComposing(true);setBusy(busy);
   setComposerPanel(null);box.blur();
   try{
     const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1}});voicePermissionPending=false;
@@ -207,7 +211,7 @@ async function finishVoice(){
   const recorded=new Blob(chunks,{type:mime});
   if(!recorded.size){syncComposing();setBusy(busy);add('error','没录到声音，重试');return}
   if(recorded.size>10*1024*1024){syncComposing();setBusy(busy);add('error','录音超过 10 MB，未保存');return}
-  voiceSending=true;syncComposing();setBusy(busy);
+  voiceSending=true;syncComposing(true);setBusy(busy);
   const blob=await voiceWav(recorded);
   let media;
   try{

@@ -168,9 +168,6 @@ async function sendBubbleReads(){
 }
 
 let stopReplyPending=false, stopReplyInFlight=false;
-function phoneComposerOpen(){
-  return window.veilMobile&&chatComposer.isOpen();
-}
 function setBusy(b){
   busy=b;
   messageActionLayer?.querySelectorAll('[data-requires-idle]').forEach(button=>{button.disabled=b||sending||stopping||stopped});

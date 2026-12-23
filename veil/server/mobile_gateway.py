@@ -262,7 +262,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
         try:
             endpoint = json.loads((self.server.data_dir / 'web_service.json').read_text(encoding='utf-8'))
             headers = {'X-Token': endpoint['token']}
-            if path == '/api/send' and endpoint.get('gateway_token'):
+            if path in ('/api/send', '/api/composing') and endpoint.get('gateway_token'):
                 headers['X-Veil-Gateway'] = endpoint['gateway_token']
             if path == '/api/events' and (view := self.headers.get('X-Veil-Phone-View')) and endpoint.get('gateway_token'):
                 headers.update({'X-Veil-Gateway': endpoint['gateway_token'], 'X-Veil-Phone-View': view})

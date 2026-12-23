@@ -83,9 +83,9 @@ window.createVeilComposer = ({ $, input, root, api, clientId, enabled, stickers,
   });
   input.addEventListener('compositionstart',()=>{ime=true;sync(true)});
   input.addEventListener('compositionend',()=>{ime=false;sync(true)});
-  document.addEventListener('visibilitychange',()=>sync(!document.hidden));
+  document.addEventListener('visibilitychange',()=>sync(false));
   window.addEventListener('veil:composer-visibility',changed);
-  window.addEventListener('focus',()=>sync(true));
+  window.addEventListener('focus',()=>sync(false));
   window.addEventListener('blur',()=>sync(false));
   for(const button of [more,stickerButton,$('send')])button.addEventListener('mousedown',event=>{
     if(event.button===0&&document.activeElement===input)event.preventDefault();

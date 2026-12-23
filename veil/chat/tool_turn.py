@@ -9,10 +9,10 @@ from typing import Any
 
 from veil import prompts
 from veil.chat import (
-    delivery as chat_delivery, reply_cadence as chat_cadence,
+    delivery as chat_delivery, interactions as chat_interactions, reply_cadence as chat_cadence,
     tool_dispatch as chat_dispatch, tool_schemas as chat_tools,
 )
-from veil.chat.attachment_utils import register_tool_captures
+from veil.chat.attachment_utils import register_tool_captures, voice_recording
 from veil.chat.delivery import _filter_delivered_restatement, join_reply_continuation
 from veil.chat.request_context import (
     OMITTED_RESULT, PRIVATE_PRINT_TOOLS, assistant_retry_turn, copy_reasoning, empty_memory_notice,
@@ -105,6 +105,7 @@ class TurnHooks:
     pending_reply_later: Any
     refresh_input: Any
     confirm_delivery: Any
+    record_voice_listen: Any
     remember_trim: Any
     dispatch_step: Any
     wake_tool_route_fits: Any
@@ -161,6 +162,7 @@ def start_tool_turn(chat, context, request_id, processing_batch, checkpoint_goal
         pending_reply_later=partial(chat_cadence.pending_reply_later_context, chat),
         refresh_input=partial(_refresh_input, chat, context, processing_batch),
         confirm_delivery=partial(_confirm_delivery, chat, chat.turn, request_id),
+        record_voice_listen=partial(chat_interactions.record_character_voice_listen, chat),
         remember_trim=partial(_remember_trim, chat),
         dispatch_step=partial(chat.model_router.dispatch_step, chat),
         wake_tool_route_fits=partial(chat.model_router.wake_tool_route_fits, chat),
@@ -234,6 +236,16 @@ class ToolTurn:
             degrade_photo=hooks.degrade_photo, log_tool=self.log_tool, trim_note=spec.initial_trim_note,
         )
         self.messages = context.messages
+        current_voices = [(row.get('message_id'), row['media']['id']) for row in context.rows
+                          if isinstance(row.get('message_id'), str) and isinstance(row.get('media'), dict)
+                          and row['media'].get('kind') == 'voice' and isinstance(row['media'].get('id'), str)]
+        for message in self.messages:
+            if message.get('role') == 'user' and isinstance(content := message.get('content'), list):
+                sent = [(message_id, media_id) for message_id, media_id in current_voices
+                        if any(isinstance(part, dict) and part.get('type') == 'media_reference' and part.get('id') == media_id
+                               for part in content)]
+                if sent:
+                    message['_voice_delivery'] = sent
         self.run_cap, self.autonomy_tool_limit, self.max_steps = spec.step_limits
         self.offered = self.shown_thoughts = self.pending_steer = None
         self.active_cfg, self.final, self.continuation_prefix = context.cfg, '', ''
@@ -448,7 +460,8 @@ class ToolTurn:
                 role=self.context.role, messages=self.messages, tools=self.offered, request_id=self.request_id,
                 autonomy=self.autonomy, tool_turn=self.tools_enabled, precomputed_tokens=estimated, reservation=hold,
                 previous_usage=(self.context.measured_tokens, self.context.measured_bytes),
-                short_receipt=self.autonomy and self.text_only_recovery, transform_messages=self._transform, prepare_step=self._prepare_model_step)
+                short_receipt=self.autonomy and self.text_only_recovery, transform_messages=self._transform, prepare_step=self._prepare_model_step,
+                voice_listener=self.hooks.record_voice_listen)
         except TooLong:
             self._log_step_context(self.offered, step, estimated, sent=False, usage_status='preflight',
                                    last_actual_input_tokens=self.context.measured_tokens, last_actual_input_bytes=self.context.measured_bytes,
@@ -749,6 +762,21 @@ class ToolTurn:
             display_detail, result_state = self.context.append_tool_result(
                 call, execution, canonical_name or call.function.name, next_offered, reply_note=reply_note, private_browser=private_browser,
             )
+            if execution.state == '成功' and (replay := getattr(raw_result, 'voice_replay', None)):
+                try:
+                    recording = voice_recording(self.store.root / self.cfg.id / 'media', replay)
+                except UserError:
+                    recording = None
+                if recording is not None:
+                    self.context.pending_image_messages.append({
+                        'role': 'user', 'content': [
+                            {'type': 'text', 'text': 'Saved original recording requested via chat search.'},
+                            {**recording, 'historical': True, 'transcribed': bool(replay.get('transcript')),
+                             'transcript': replay.get('transcript', '')},
+                        ],
+                        '_voice_replay_id': replay['id'], '_voice_replay_message_id': replay['message_id'],
+                        '_voice_replay_call_id': replay['tool_call_id'],
+                    })
             self._remember_trim(self.context.trim_note)
         if private_browser:
             log_detail = display_detail = private_detail

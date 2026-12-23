@@ -1439,6 +1439,19 @@ class ApprovedAppCardTests(unittest.TestCase):
                     WindowsInteractionBackend._send_visual_input(0, 2)
                 self.assertEqual(native.call_count, 1 + accepted % 2)
 
+    @unittest.skipUnless(os.name == 'nt', 'Uses Win32 input state')
+    def test_failed_mouse_release_is_reported_and_held_button_is_not_idle(self):
+        import ctypes
+        from veil.windows.windows_interaction import DesktopInputMonitor
+        with patch.object(ctypes.windll.user32, 'SendInput', Mock(side_effect=[3, 0])):
+            with self.assertRaisesRegex(InteractionUncertain, 'release was not accepted'):
+                WindowsInteractionBackend._send_visual_input(0, 2)
+        with patch.object(DesktopInputMonitor, '_windows_last_input_tick', staticmethod(lambda: 0)), \
+                patch.object(DesktopInputMonitor, '_windows_now_tick', staticmethod(lambda: 100000)), \
+                patch.object(ctypes.windll.user32, 'GetAsyncKeyState', return_value=0x8000):
+            monitor = DesktopInputMonitor()
+            self.assertEqual(monitor.idle_seconds(), 0)
+
     def test_visual_double_click_uses_existing_authorization(self):
         from veil.tools.host_turn import HostWork, execution_task, host_work_scope
         with tempfile.TemporaryDirectory() as directory:

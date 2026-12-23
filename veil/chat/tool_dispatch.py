@@ -270,7 +270,7 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
         ), name)
     if name == 'search_chat_history':
         from veil.chat.chat_search import query_chat_history
-        return (*query_chat_history(chat, jargs(), wrap_untrusted_tool_data), name)
+        return (*query_chat_history(chat, jargs(), wrap_untrusted_tool_data, tool_call_id=tool_call_id), name)
     if chat.profile and name in ('profile_manifest', 'profile_edit', 'ongoing_update'):
         return execute_profile_tool(chat, call, autonomy=autonomy, request_id=request_id, tool_call_id=tool_call_id)
     simple = {
