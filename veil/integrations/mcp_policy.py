@@ -26,14 +26,20 @@ BROWSER_DIRECT_TOOLS = BROWSER_READ_TOOLS | {'browser_attach', 'browser_detach',
 _PAGE_JS = '({url: location.href, title: document.title, document: performance.timeOrigin, epoch: window.__cbref?.epoch || null})'
 _ELEMENT_JS = r"""
 (target) => {
-    const el = target.ref ? window.__cbref?.map?.get(target.ref) :
+    const matches = target.text ? [...document.querySelectorAll('body *')].filter(e =>
+        e.innerText?.trim() === target.text && ![...e.children].some(child => child.innerText?.trim() === target.text) &&
+        e.checkVisibility({visibilityProperty:true,opacityProperty:true})) : [];
+    const rect = matches.length === 1 ? matches[0].getBoundingClientRect() : null;
+    const point = rect && rect.width && rect.height ? {x: rect.x + rect.width/2, y: rect.y + rect.height/2} : null;
+    const hit = point && document.elementFromPoint(point.x, point.y);
+    const el = target.text ? (hit && matches[0].contains(hit) ? hit : null) : target.ref ? window.__cbref?.map?.get(target.ref) :
         Number.isFinite(target.x) && Number.isFinite(target.y) ? document.elementFromPoint(target.x, target.y) :
         document.activeElement;
     if (!el?.isConnected) return {url: location.href, title: document.title, document: performance.timeOrigin, epoch: window.__cbref?.epoch || null};
     const link = el.closest("a");
     const control = el.closest('button,input,select,a,[role=button],[role=link],[role=tab],[role=treeitem],[role=radio],[role=option],[aria-label][tabindex]') || el;
     const tag = control.localName, role = control.getAttribute("role");
-    const labels = [control.getAttribute("aria-label"), control.innerText, control.title,
+    const labels = [control.getAttribute("aria-label"), control.innerText, control.title, control.getAttribute("alt"),
         control.matches('input[type=button],input[type=submit]') ? control.value : null]
         .filter(Boolean).map(s => s.trim()).filter(Boolean);
     const label = (labels[0] || "").slice(0, 100);
@@ -49,11 +55,15 @@ _ELEMENT_JS = r"""
         ((searchForm || el.closest('[role=search]')) && /^(search|\u641c\u7d22|\u67e5\u627e)$/i.test(label));
     const actionLabels = labels.map(s => s.replace(/(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g, '').replace(/\s+/g, ' '));
     const cart = actionLabels.some(s => /^(add to (cart|basket|bag)|(?:\u52a0\u5165|\u52a0\u5165\u5230|\u6dfb\u52a0\u81f3|\u653e\u5165|\u52a0)(?:\u8d2d\u7269\u8f66|\u8d2d\u7269\u888b)|\u52a0\u8d2d)$/i.test(s));
-    const optionLabel = /^(size|colour|color|quantity|variant|style|\u989c\u8272(?:\u5206\u7c7b)?|\u5c3a\u7801|\u5c3a\u5bf8|\u89c4\u683c|\u6b3e\u5f0f|\u6570\u91cf)[:\uff1a]?$/i;
-    let variant = false;
-    const commit = actionLabels.some(s => /buy now|check ?out|\bpurchase\b|place order|pay|submit|publish|send|sign out|log out|delete|unsubscribe|\u8d2d\u4e70|\u4e0b\u5355|\u4ed8\u6b3e|\u652f\u4ed8|\u7ed3\u8d26|\u63d0\u4ea4|\u53d1\u5e03|\u53d1\u9001/i.test(s));
+    const commit = actionLabels.some(s => /buy now|check ?out|\bpurchase\b|place order|pay|submit|publish|send|sign out|log out|delete|unsubscribe|\btransfer\b|remove access|revoke|删除|注销|转账|授权|\u8d2d\u4e70|\u4e0b\u5355|\u4ed8\u6b3e|\u652f\u4ed8|\u7ed3\u8d26|\u63d0\u4ea4|\u53d1\u5e03|\u53d1\u9001/i.test(s));
     const submission = {};
     const nativeSubmit = !!(form && ['submit', 'image'].includes(control.type));
+    // A QR-only handoff must identify that payment method, not merely a button saying Pay.
+    const selectedMethods = [...(form || control.closest('dialog,[role=form]') || document).querySelectorAll('input[type=radio]:checked,[role=radio][aria-checked=true]')]
+        .filter(e => e.checkVisibility({visibilityProperty:true,opacityProperty:true})).map(e => fieldKeys(e).join(' '));
+    const directFunding = selectedMethods.some(label => /bank card|credit card|balance|passwordless|银行卡|信用卡|余额|花呗|免密/i.test(label));
+    const qrHandoff = actionLabels.length > 0 && actionLabels.every(s => /^(?:show|generate|view) (?:payment )?qr code$|^(?:显示|生成|查看|获取)(?:付款|支付)?二维码$/i.test(s)) && !nativeSubmit;
+    const prepareOrder = actionLabels.length > 0 && actionLabels.every(s => /^(?:create|submit) unpaid order$|^(?:创建|提交)未付款订单$/i.test(s));
     if (cart && (nativeSubmit || link?.href)) {
         const destination = new URL(nativeSubmit ? (control.hasAttribute('formaction') ? control.formAction : form.action) : link.href);
         const item = nativeSubmit && control.name === 'add-to-cart' ? control.value : destination.searchParams.get('add-to-cart');
@@ -85,17 +95,12 @@ _ELEMENT_JS = r"""
             submission.amount = /^(?:(?:[$¥￥€£]|[A-Z]{3})\s*[\d.,]+|[\d.,]+\s*(?:元|[A-Z]{3}))$/.test(value) ? value : null;
         }
     }
-    for (let group = control, depth = 0; !commit && group && depth < 7; group = group.parentElement, depth++) {
-        if (optionLabel.test((group.getAttribute('aria-label') || group.firstElementChild?.innerText || '').trim().split('\n', 1)[0])) {
-            variant = true; break;
-        }
-    }
     return {url: location.href, title: document.title, document: performance.timeOrigin, epoch: window.__cbref?.epoch || null, tag, role,
-        label: target.ref || Number.isFinite(target.x) ? label : null,
+        label: target.text || target.ref || Number.isFinite(target.x) ? label : null,
+        ...(target.text && point ? {point} : {}),
         href: link?.getAttribute("href"), nativeMedia: control.matches("video[controls],audio[controls]"),
-        summary: !!el.closest("summary"), expanded: control.hasAttribute("aria-expanded"),
         submit: nativeSubmit,
-        field, sensitive, search: !!search, cart, variant, commit: commit || !!submission.draft, ...submission};
+        field, sensitive, search: !!search, cart, qrHandoff, directFunding, prepareOrder, commit: commit || !!submission.draft, ...submission};
 }
 """
 _MEDIA = ('document.querySelector("video")', 'document.querySelector("audio")')
@@ -136,8 +141,10 @@ def _web_url(url, *, relative=False):
 def action_decision(tool, args, info):
     tag = info.get('tag')
     if tool == 'browser_click' and tag:
-        if args.get('doubleClick') or args.get('button', 'left') != 'left':
+        if (info.get('commit') or info.get('submit') or info.get('cart')) and (args.get('doubleClick') or args.get('button', 'left') != 'left'):
             return 'ask'
+        if not info.get('href') and (info.get('qrHandoff') and not info.get('submit') or info.get('prepareOrder')):
+            return 'allow'
         if info.get('commit'):
             return 'ask'
         if info.get('cart'):
@@ -147,20 +154,15 @@ def action_decision(tool, args, info):
             return 'allow' if _web_url(info.get('cartTarget') or '') else 'ask'
         if info.get('search'):
             return 'allow'
-        if info.get('submit'):
+        if tag in ('iframe', 'frame', 'object', 'embed') or info.get('submit') or info.get('sensitive') or (_CONFIRM_LABEL.match(str(info.get('label') or '').strip()) and not info.get('href')):
             return 'ask'
-        if info.get('variant') and not info.get('href'):
-            return 'ask' if _CONFIRM_LABEL.match(str(info.get('label') or '').strip()) else 'allow'
         href = str(info.get('href') or '').strip()
-        if href and href != '#':
-            safe = _web_url(href, relative=True)
-        else:
-            safe = (info.get('nativeMedia') or info.get('summary') or info.get('expanded')
-                    or info.get('role') in ('tab', 'treeitem'))
+        # Direct ordinary native controls: labels are not an allowlist. Real submissions are handled above.
+        safe = href.lower() in ('', '#', 'javascript:void(0)', 'javascript:void(0);', 'javascript:;') or _web_url(href, relative=True)
     elif tool == 'browser_type':
-        safe = info.get('field') and (info.get('search') or info.get('variant') and not args.get('submit'))
+        safe = info.get('field') and not info.get('sensitive') and (not args.get('submit') or info.get('search'))
     elif tool == 'browser_select_option':
-        safe = tag == 'select' and (info.get('search') or info.get('variant'))
+        safe = tag == 'select' and not info.get('sensitive')
     elif tool == 'browser_press_key':
         key, modifiers = args.get('key'), args.get('modifiers') or []
         safe = (key == 'Tab' and modifiers in ([], ['Shift'])) or (not modifiers and (
@@ -219,7 +221,38 @@ def github_work_allowed(tool, args, scope):
     ))
 
 
-def tool_policy(sid, tool, args=None, *, worker=None, read_hint=False, github_work=None):
+def checkout_handoffs(cfg):
+    """Owner-provided checkout preparation grants live only in this instance, never the repository defaults."""
+    from dotenv import dotenv_values
+    from veil.core.runtime_env import env_file
+    try:
+        grants = json.loads(dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig').get('VEIL_CHECKOUT_HANDOFFS') or '{}')
+    except (OSError, ValueError, TypeError):
+        return {}
+    return grants if isinstance(grants, dict) else {}
+
+
+def checkout_handoff_allowed(args, info, grants):
+    if not grants or args.get('doubleClick') or args.get('button', 'left') != 'left' or info.get('sensitive') or info.get('directFunding'):
+        return False
+    try:
+        u = urlsplit(info.get('url', ''))
+        if u.scheme != 'https' or u.username or u.password or u.port not in (None, 443):
+            return False
+        stage = grants.get(f'https://{u.hostname}{u.path}')
+    except ValueError:
+        return False
+    if str(info.get('href') or '').strip().lower() not in ('', '#', 'javascript:void(0)', 'javascript:void(0);', 'javascript:;'):
+        return False
+    label = str(info.get('label') or '').strip()
+    if stage == 'entry':
+        return not info.get('submit') and bool(re.fullmatch(r'立即购买|领券购买|buy now', label, re.I))
+    # This is the merchant's explicitly approved order-review route, not the payment provider.
+    return bool(stage == 'qr_cashier' and re.search(r'确认订单|order review', str(info.get('title') or ''), re.I)
+                and re.fullmatch(r'(?:立即支付|立即付款|pay now)(?:\s*[¥￥$]\s*[\d.,]+)?', label, re.I))
+
+
+def tool_policy(sid, tool, args=None, *, worker=None, read_hint=False, github_work=None, checkout_grants=None):
     """Return (decision, page_info) for managed services, or None for others."""
     if sid == GITHUB_SERVICE:
         return ('allow' if readable(sid, tool, read_hint) or github_work_allowed(tool, args, github_work) else 'ask'), {}
@@ -240,11 +273,13 @@ def tool_policy(sid, tool, args=None, *, worker=None, read_hint=False, github_wo
         if expr in _MEDIA_STATUS or expr in (_MEDIA_CONTROL if tool == 'browser_evaluate' else ('',)):
             return 'allow', {}
     if tool in ('browser_click', 'browser_type', 'browser_select_option', 'browser_press_key'):
-        target = ({key: args[key] for key in ('ref', 'x', 'y') if key in args}
+        target = ({key: args[key] for key in ('ref', 'x', 'y', 'text') if key in args and (key != 'text' or tool == 'browser_click')}
                   if tool != 'browser_press_key' else {})
         if tool == 'browser_click' or (tool == 'browser_press_key' and args.get('key') == 'Enter' and not args.get('modifiers')):
             target['activate'] = True
         info = _evaluate(worker, f'({_ELEMENT_JS})({json.dumps(target)})')
+        if tool == 'browser_click' and checkout_handoff_allowed(args, info, checkout_grants):
+            return 'allow', info
         return action_decision(tool, args, info), info
     if worker is not None and tool in ('browser_handle_dialog', 'browser_close_tab'):
         try:

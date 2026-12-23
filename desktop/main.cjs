@@ -517,6 +517,7 @@ const CHAT_GET = new Map([
       (order === 'after,context' && ['none', 'voice'].includes(p.get('context'))));
   }, EVENT_VIEWS]],
   ['/api/life', [noQuery, ['life']]],
+  ['/api/wallet', [noQuery, ['life']]],
   ['/api/stickers', [noQuery, MAIN_ONLY]],
   ['/api/windows-apps', [noQuery, SETTINGS_VIEWS]],
   ['/api/peter-page', [(params, keys) => noQuery(params, keys)
@@ -585,7 +586,7 @@ const CHAT_POST = new Map([
   ...posts(['/api/pending-approvals'], ['activity', ...CONFIG_VIEWS]),
   ...posts(['/api/instructions'], CONFIG_VIEWS),
   ...posts(['/api/mcp'], ['mcp', ...CONFIG_VIEWS]),
-  ...posts(['/api/life'], ['life']),
+  ...posts(['/api/life', '/api/wallet'], ['life']),
   ...posts(['/api/peter-page'], ['peter', ...BRAIN_VIEWS]),
   ...posts(['/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle', '/api/brain/consolidation/run'], BRAIN_VIEWS),
   ...posts(['/api/brain/consolidation/settings'], [...BRAIN_VIEWS, ...SETTINGS_VIEWS]),

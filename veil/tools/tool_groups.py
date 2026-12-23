@@ -41,7 +41,7 @@ GROUP_TOOL_NAMES = {
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
     'lab': frozenset({'move_lab_file', 'subagent', 'mcp_local'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
-    'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing', 'generate_image'}),
+    'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing', 'generate_image', 'wallet'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
         'get_thread', 'list_threads', 'create_thread', 'create_reply', 'delete_reply', 'list_notifications',
         'list_activity', 'get_self', 'get_tool_schema')),
@@ -59,11 +59,11 @@ GROUP_TOOL_PREFIXES = {
     'nowhere': ('mcp__nowhere__',),
 }
 GITHUB_GROUPS = frozenset({'github', 'github_write'})
-BROWSER_ADVANCED = frozenset(('browser_hover', 'browser_upload', 'browser_wait_for', 'browser_evaluate',
+BROWSER_ADVANCED = frozenset(('browser_hover', 'browser_upload', 'browser_evaluate',
                               'browser_console', 'browser_cdp', 'browser_handle_dialog', 'browser_close_tab'))
 GROUP_SUMMARIES = {
-    'web': 'signed-in Chrome and public web; if closed, use desktop_control to discover and launch Chrome',
-    'web_advanced': 'browser scripts, upload, hover, wait, dialogs, console, debug and close tab',
+    'web': 'signed-in Chrome: click refs or exact visible text, scroll, search, screenshot; click/navigation already return fresh snapshots; if closed launch via desktop_control',
+    'web_advanced': 'browser scripts, upload, hover, dialogs, console, debug and close tab',
     'github': 'GitHub read-only: repositories, issues, PRs, commits, and CI',
     'github_write': 'GitHub writes: commit and open a PR on your own branch; other changes may require approval',
     'desktop_control': 'window actions and image tools',
@@ -75,7 +75,7 @@ GROUP_SUMMARIES = {
     'nowhere': 'Nowhere travel',
     'other': 'newer abilities that are not sorted into a group yet',
     'lab': 'Lab files and delegated work',
-    'self': 'wake rhythm, virtual cards, image generation and ability history',
+    'self': 'wake rhythm, virtual cards, virtual wallet, image generation and ability history',
     'social': 'the Galatea garden forum and drift bottle, Nowhere travel',
 }
 # A role may still choose the combined social group instead of its parts.

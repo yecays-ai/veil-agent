@@ -29,6 +29,116 @@ class ChatSendUITests(unittest.TestCase):
     def test_phone_gateway_receipt_and_retry(self):
         self.check_delivery(mobile=True)
 
+    def test_wallet_on_phone_and_desktop(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        fixture = web.WebTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        token = 'fictional_phone_key_12345'
+        (fixture.store.root / 'web_service.json').write_text(json.dumps({
+            'port': fixture.port, 'token': web.TOKEN,
+            'gateway_token': fixture.server.gateway_token,
+        }), encoding='utf-8')
+        phone = serve(create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, token, 'test'))
+
+        def scenario(_):
+            self.assertTrue(fixture.wait(lambda: fixture.call('/api/events')[1].get('ready')))
+            def request(path, body=None):
+                status, data = fixture.call(path, body)
+                return {'ok': status == 200, 'status': status, 'data': data}
+            with phone as port, sync_playwright() as pw:
+                browser = pw.chromium.launch()
+                phone_page = browser.new_page(viewport={'width':390,'height':844},has_touch=True,is_mobile=True)
+                desktop = browser.new_page()
+                desktop.expose_function('fixtureRequest', request)
+                desktop.add_init_script("""window.veilDesktop = new Proxy({
+                    request: window.fixtureRequest, detachedViews: async () => [],
+                    getVisualTheme: async () => 'rose', getCustomCss: async () => ({}),
+                    getAvatar: async () => '', getBackground: async () => '', getPinned: async () => false
+                }, {get: (target,key) => target[key] || (async () => null)});""")
+                phone_page.goto(f'http://127.0.0.1:{port}/mobile/?t={token}')
+                desktop.goto((Path(__file__).resolve().parents[1] / 'desktop' / 'chat.html').as_uri())
+                phone_page.locator('#mobile-apps').click()
+                for page in (phone_page, desktop):
+                    page.set_default_timeout(8000)
+                    page.locator('button[data-page="life"]:visible').first.click()
+                    page.locator('button[data-life-kind="wallet"]').click()
+                    expect(page.locator('#wallet-pocket')).to_have_text('¥0.00')
+                expect(phone_page.locator('#wallet-form')).to_be_hidden()
+                phone_page.locator('[data-wallet-action=reward]').click()
+                phone_page.locator('[data-wallet-amount="2"]').click()
+                expect(phone_page.locator('#wallet-amount')).to_have_value('2')
+                phone_page.locator('#wallet-amount').fill('1.01')
+                phone_page.locator('#wallet-reason').fill('First allowance')
+                phone_page.locator('#wallet-form button[type=submit]').click()
+                expect(phone_page.locator('#wallet-pocket')).to_have_text('¥1.01')
+                desktop.evaluate('loadWallet()')
+                expect(desktop.locator('#wallet-pocket')).to_have_text('¥1.01')
+                desktop.locator('[data-wallet-action=save]').click()
+                desktop.locator('#wallet-amount').fill('0.51')
+                desktop.locator('#wallet-reason').fill('For books')
+                desktop.locator('#wallet-form button[type=submit]').click()
+                expect(desktop.locator('#wallet-pocket')).to_have_text('¥0.50')
+                expect(desktop.locator('#wallet-savings')).to_have_text('¥0.51')
+                phone_page.evaluate('loadWallet()')
+                expect(phone_page.locator('#wallet-savings')).to_have_text('¥0.51')
+                expect(phone_page.locator('#wallet-history article')).to_have_count(2)
+                self.assertEqual(fixture.call('/api/wallet')[1]['pocket_cents'], 50)
+                desktop.evaluate("""() => { const request = window.veilDesktop.request;
+                    window.veilDesktop.request = async (path, body) => {
+                        const result = await request(path, body);
+                        return path === '/api/wallet' && body ? new Promise(resolve => window.releaseWallet = () => resolve(result)) : result;
+                    } }""")
+                desktop.locator('[data-wallet-action=reward]').click()
+                desktop.locator('#wallet-reason').fill('Delayed receipt')
+                desktop.locator('#wallet-form button[type=submit]').click()
+                desktop.wait_for_function("typeof window.releaseWallet === 'function'")
+                fixture.call('/api/wallet', {'action':'reward','amount_cents':200,'reason':'Newer reward','id':'newer-wallet'})
+                desktop.evaluate('loadWallet()')
+                expect(desktop.locator('#wallet-pocket')).to_have_text('¥3.50')
+                desktop.evaluate('window.releaseWallet()')
+                expect(desktop.locator('#wallet-form')).to_be_hidden()
+                expect(desktop.locator('#wallet-pocket')).to_have_text('¥3.50')
+                phone_page.locator('[data-wallet-action=expense]').click()
+                phone_page.locator('#wallet-amount').fill('5.20')
+                phone_page.locator('#wallet-reason').fill('Virtual purchase')
+                phone_page.locator('#wallet-form button[type=submit]').click()
+                expect(phone_page.locator('#wallet-pocket')).to_have_text('−¥1.70')
+                desktop.evaluate('loadWallet()')
+                expect(desktop.locator('#wallet-pocket')).to_have_text('−¥1.70')
+                # A failed latest refresh must not present the previous balance as fresh.
+                desktop.evaluate("""() => { const request = window.veilDesktop.request;
+                    window.veilDesktop.request = async (path, body) => {
+                        if (path === '/api/wallet' && !body) throw Error('offline');
+                        return request(path, body);
+                    }; window.restoreWalletRequest = () => window.veilDesktop.request = request; }""")
+                desktop.evaluate('loadWallet()')
+                expect(desktop.locator('#wallet-title')).to_contain_text('未刷新')
+                expect(desktop.locator('#wallet-pocket')).to_have_text('−¥1.70')
+                desktop.evaluate('window.restoreWalletRequest(); loadWallet()')
+                expect(desktop.locator('#wallet-title')).not_to_contain_text('未刷新')
+                # A newer refresh can still be in flight when a saved receipt arrives.
+                desktop.evaluate("""() => { const request = window.veilDesktop.request;
+                    window.veilDesktop.request = async (path, body) => {
+                        const result = await request(path, body);
+                        return path === '/api/wallet' && !body ? new Promise(resolve => window.releaseRefresh = () => resolve(result)) : result;
+                    }; }""")
+                desktop.evaluate('delete window.releaseWallet')
+                desktop.locator('[data-wallet-action=reward]').click()
+                desktop.locator('#wallet-reason').fill('Overlapping refresh')
+                desktop.locator('#wallet-form button[type=submit]').click()
+                desktop.wait_for_function("typeof window.releaseWallet === 'function'")
+                fixture.call('/api/wallet', {'action':'reward','amount_cents':200,'reason':'Later reward','id':'later-wallet'})
+                desktop.evaluate('void loadWallet()')
+                desktop.wait_for_function("typeof window.releaseRefresh === 'function'")
+                desktop.evaluate('window.releaseWallet()')
+                expect(desktop.locator('#wallet-form')).to_be_hidden()
+                desktop.evaluate('window.releaseRefresh()')
+                expect(desktop.locator('#wallet-pocket')).to_have_text('¥1.30')
+                browser.close()
+        fixture.run_loop(scenario)
+
     def test_phone_keeps_image_ahead_of_followup_and_shows_reply_dots(self):
         import base64
         from threading import Event

@@ -56,6 +56,60 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
+    def test_wallet_uses_one_journal_across_actor_operations_and_model_context(self):
+        from veil.core.agent_types import UserError
+        from veil.life.wallet import context_line, snapshot, update
+
+        def response(index, messages, tools):
+            if index > 1:
+                return SimpleNamespace(content='All set.', tool_calls=[]), 20, 5, 0, 'stop'
+            self.assertTrue(any(t['function']['name'] == 'wallet' for t in tools))
+            call = SimpleNamespace(id='wallet-view', function=SimpleNamespace(name='wallet', arguments='{"action":"view"}'))
+            message = SimpleNamespace(content='', tool_calls=[call], model_dump=lambda **_: {
+                'role': 'assistant', 'content': '', 'tool_calls': [{'id': call.id, 'type': 'function',
+                    'function': {'name': 'wallet', 'arguments': call.function.arguments}}]})
+            return message, 20, 5, 0, 'tool_calls'
+        chat, calls = _make_chat(self.root, model_reply=response)
+        events = []
+        chat.interaction_updated = events.append
+        reward = {'action': 'reward', 'amount_cents': 101, 'reason': 'First allowance'}
+        self.assertEqual(snapshot(chat)['transactions'], [])
+        update(chat, reward, actor='user', record_id='reward-1')
+        update(chat, reward, actor='user', record_id='reward-1')
+        with self.assertRaises(UserError):
+            update(chat, reward, actor='character')
+        with self.assertRaises(UserError):
+            update(chat, {**reward, 'amount_cents': 102}, actor='user', record_id='reward-1')
+        with self.assertRaises(UserError):
+            update(chat, {'action': 'save', 'amount_cents': 102, 'reason': 'Too much'}, actor='character')
+        update(chat, {'action': 'goal', 'amount_cents': 100, 'reason': 'Books'}, actor='character')
+        update(chat, {'action': 'save', 'amount_cents': 51, 'reason': 'For books'}, actor='character')
+        update(chat, {'action': 'withdraw', 'amount_cents': 1, 'reason': 'Change'}, actor='character')
+        update(chat, {'action': 'fine', 'amount_cents': 1, 'reason': 'Oops'}, actor='user')
+        update(chat, {'action': 'gift', 'amount_cents': 10, 'reason': 'Treat'}, actor='character')
+        update(chat, {'action': 'owe', 'amount_cents': 12, 'reason': 'Virtual debt'}, actor='character')
+        state = snapshot(chat)
+        self.assertEqual((state['pocket_cents'], state['savings_cents'], state['iou_cents']), (40, 50, -12))
+        self.assertEqual(len(state['transactions']), 7)
+        self.assertEqual(len(events), 7)
+        self.assertIn('First allowance', events[0]['text'])
+        self.assertTrue(all(event['kind'] == 'user_activity' for event in events))
+        self.assertEqual(len(chat_interactions.recent_interaction_activity(chat, include_character=True)), 7)
+        self.assertIn('First allowance', str(private_interaction_notices(chat)))
+        self.assertIn('pocket ¥0.40', context_line(chat))
+        chat.history, chat.rounds = chat.recent()
+        chat.send('What is in your wallet?')
+        self.assertIn('pocket ¥0.40', str(calls[0]['messages']))
+        self.assertEqual(snapshot(chat), state)
+        receipt = next(m['content'] for m in calls[1]['messages'] if m['role'] == 'tool')
+        self.assertIn('pocket_cents', receipt)
+        self.assertIn('First allowance', receipt)
+        update(chat, {'action': 'expense', 'amount_cents': 210, 'reason': 'Virtual purchase'}, actor='character')
+        self.assertEqual(snapshot(chat)['pocket_cents'], -170)
+        self.assertIn('pocket -¥1.70', context_line(chat))
+        with self.assertRaises(UserError):
+            update(chat, {'action': 'save', 'amount_cents': 1, 'reason': 'No money to save'}, actor='character')
+
     def test_old_voice_playback_produces_private_notice_without_consuming_rounds_and_rolls_off(self):
         def response(call_index, messages, tools):
             if call_index > 1:

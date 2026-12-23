@@ -289,6 +289,7 @@ def _raw_routes_get():
         '/api/diagnostics/memory-review': lambda h, u, q, b: h._get_memory_review(),
         '/api/stickers': lambda h, u, q, b: h._get_stickers(q),
         '/api/life': lambda h, u, q, b: h._get_life(q),
+        '/api/wallet': lambda h, u, q, b: h._wallet(q=q),
         '/api/windows-apps': lambda h, u, q, b: h._get_windows_apps(q),
         '/api/peter-page': lambda h, u, q, b: h._get_peter_page(q),
         '/api/instructions': lambda h, u, q, b: h._get_instructions(q),
@@ -308,6 +309,7 @@ def _raw_routes_post():
         '/api/screen-pop/claim': (lambda h, u, b: h._post_screen_pop(u, b), 'raw_screen_pop'),
         '/api/screen-pop/event': (lambda h, u, b: h._post_screen_pop(u, b), 'raw_screen_pop'),
         '/api/life': (lambda h, u, b: h._post_life(b), 'raw_life'),
+        '/api/wallet': (lambda h, u, b: h._wallet(body=b), 'json'),
         '/api/stickers/upload': (lambda h, u, b: h._post_sticker_upload(b), 'raw_sticker'),
         '/api/media': (lambda h, u, b: h._post_upload(b, voice=False), 'raw_media'),
         '/api/voice': (lambda h, u, b: h._post_upload(b, voice=True), 'raw_voice'),
@@ -584,6 +586,18 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         except OSError:
             return http_response(500, {'error': '表情包没能保存到本机。'})
         return http_response(200, {'ok': True, **library.snapshot()})
+
+    def _wallet(self, body=None, q=None):
+        from veil.life.wallet import snapshot, update
+        if self.hub.chat is None:
+            return http_response(503, {'error': '服务尚未就绪。'})
+        if q or body is not None and (not isinstance(body, dict) or not isinstance(body.get('id'), str) or not body['id']):
+            return http_response(400, {'error': 'Invalid wallet request.'})
+        try:
+            return http_response(200, snapshot(self.hub.chat) if body is None else
+                                 update(self.hub.chat, body, actor='user', record_id=body['id']))
+        except UserError as exc:
+            return http_response(400, {'error': str(exc)})
 
     def _get_life(self, _query):
         if self.hub.chat is None:
