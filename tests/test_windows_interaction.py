@@ -619,7 +619,7 @@ class WindowsInteractionTests(unittest.TestCase):
 
     def test_native_uia_large_tree_uses_two_lookups_and_live_selection(self):
         from veil.windows.windows_observer import _control_identity
-        for action, index, change in (('invoke', 0, ''), ('select', 160, ''), ('select', 160, 'unselected'),
+        for action, index, change in (('invoke', 0, ''), ('select', 160, ''), ('select', 160, 'unselected'), ('select', 160, 'custom'),
                                       ('invoke', 0, 'payment'), ('invoke', 0, 'changed'), ('invoke', 0, 'stop'),
                                       ('invoke', 0, 'password')):
             with self.subTest(action=action, index=index, change=change):
@@ -660,7 +660,7 @@ class WindowsInteractionTests(unittest.TestCase):
                 if index == 0:
                     children[-1] = trailing = TrailingNode()
                 target = children[index]
-                target.ControlTypeName = 'ButtonControl' if action == 'invoke' else 'ListItemControl'
+                target.ControlTypeName = 'ButtonControl' if action == 'invoke' else ('CustomControl' if change == 'custom' else 'ListItemControl')
                 target.Name, target.IsEnabled, target.IsOffscreen = 'Play', True, False
                 target.GetInvokePattern = lambda: SimpleNamespace(Invoke=dispatched) if action == 'invoke' else None
                 target.GetSelectionItemPattern = lambda: selection if action == 'select' else None
@@ -695,7 +695,7 @@ class WindowsInteractionTests(unittest.TestCase):
                         self.assertIn('protected security content', result)
                     else:
                         self.assertEqual(trailing.GetChildren.call_count, 2)
-                self.assertEqual(dispatched.call_count, int(change in ('', 'unselected')))
+                self.assertEqual(dispatched.call_count, int(change in ('', 'unselected', 'custom')))
                 if change in ('payment', 'changed', 'stop', 'unselected', 'password'):
                     self.assertNotEqual(state, '成功', result)
                 else:
@@ -1587,14 +1587,43 @@ class ApprovedAppCardTests(unittest.TestCase):
             self.assertEqual(list_approved_apps(path), [])
             self.assertEqual(list_approved_apps(Path(directory) / 'missing.json'), [])
 
-    def test_existing_app_approval_does_not_gain_text_input_on_upgrade(self):
+    def test_legacy_app_text_input_requires_owner_settings_upgrade(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'approved.json'
             path.write_text(json.dumps({'fastorange': {
-                'label': 'Fast Orange', 'process_paths': [r'C:\Apps\FastOrange.exe']}}), encoding='utf-8')
+                'label': 'Fast Orange', 'process_paths': [self.PATH]}}), encoding='utf-8')
             tools, _, _, _ = self.make(directory, [])
             self.assertIn('invoke', tools.applications['fastorange']['actions'])
             self.assertNotIn('set_text', tools.applications['fastorange']['actions'])
+            self.assertTrue(tools.approve_open_app('fastorange'))
+            tools, backend, _, _ = self.make(directory, [])
+            self.assertIn('set_text', tools.applications['fastorange']['actions'])
+            result, state, _ = tools.invoke('windows_control_action', {
+                'app_id': 'fastorange', 'window_id': self.WID, 'control_id': CONTROL_ID,
+                'action': 'set_text', 'text': 'Sunflower',
+            }, Mock(side_effect=AssertionError('ordinary input must not ask')))
+            self.assertEqual(state, '成功', result)
+            self.assertEqual(backend.value, 'Sunflower')
+
+    def test_shadowed_approval_does_not_change_role_configured_app(self):
+        from veil.windows.windows_interaction import list_approved_apps
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'approved.json'
+            path.write_text(json.dumps({'notepad': {'label': 'Notepad', 'process_paths': [NOTEPAD_PATH]}}), encoding='utf-8')
+            tools, _, _, _ = self.make(directory, [])
+            before = tools.applications['notepad'].copy()
+            self.assertEqual(list_approved_apps(path, tools.configured_app_ids), [])
+            self.assertFalse(tools.approve_open_app('notepad'))
+            self.assertFalse(tools.revoke_approved_app('notepad'))
+            self.assertEqual(tools.applications['notepad'], before)
+            from veil.windows.windows_interaction import _read_approved_apps, _validated_approved_apps
+            configured = _validated_approved_apps(_read_approved_apps(path))
+            identical = WindowsInteractionTools(True, configured, backend=tools.backend, platform_enabled=True,
+                                                input_monitor=FakeInputMonitor(), approved_apps_path=path)
+            self.assertEqual(list_approved_apps(path, identical.configured_app_ids), [])
+            self.assertFalse(identical.approve_open_app('notepad'))
+            self.assertFalse(identical.revoke_approved_app('notepad'))
+            self.assertEqual(identical.applications, configured)
 
     def test_settings_page_can_add_an_open_app_without_a_card(self):
         from veil.windows.windows_interaction import list_approved_apps

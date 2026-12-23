@@ -289,7 +289,7 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   html.mobile #log :is(.msg-assistant-head .msg-avatar-trigger, #typing .typing-avatar) {
     left: calc(-1 * var(--phone-avatar-column));
   }
-  html.mobile #log .msg:is(.assistant, .user):not(.sticker-msg, .virtual-card-message) {
+  html.mobile #log :is(.msg:is(.assistant, .user):not(.sticker-msg, .virtual-card-message), .chat-photo-album-caption) {
     max-width: min(34rem, calc(100% - 52px));
     overflow-wrap: anywhere;
   }

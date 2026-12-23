@@ -826,7 +826,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
 
     def _windows_apps_view(self, path, interaction):
         from veil.windows.windows_interaction import list_approved_apps
-        approved = list_approved_apps(path) if path else []
+        approved = list_approved_apps(path, interaction.configured_app_ids if interaction else ()) if path else []
         ids = {row['app_id'] for row in approved}
         builtin, candidates = [], []
         if interaction is not None:

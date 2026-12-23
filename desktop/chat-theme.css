@@ -191,7 +191,7 @@ body .msg-assistant-head .msg-avatar-trigger img {
   border-radius: 50%;
 }
 
-body .msg {
+body .msg, body .chat-photo-album-caption {
   position: relative;
   width: fit-content;
   max-width: var(--custom-bubble-max-width, min(74%, 600px));
@@ -212,7 +212,7 @@ body .msg.assistant {
   background: var(--custom-assistant-bubble-bg, rgb(var(--bubble-rgb) / var(--bubble-alpha)));
   color: var(--custom-assistant-bubble-text, var(--veil-ink));
 }
-body .msg.user {
+body .msg.user, body .chat-photo-album-caption {
   margin-right: 6px;
   background: var(--custom-user-bubble-bg, rgb(var(--user-rgb) / var(--bubble-alpha)));
   color: var(--custom-user-bubble-text, var(--veil-ink));
@@ -413,7 +413,7 @@ body.detached-window #composer > :is(#composer-more, #request-reply, #send) {
 body.detached-window[data-current-page="chat"] #log .col {
   padding: 12px 12px 20px;
 }
-body.detached-window[data-current-page="chat"] #log .msg {
+body.detached-window[data-current-page="chat"] #log :is(.msg,.chat-photo-album-caption) {
   max-width: 88%;
 }
 
