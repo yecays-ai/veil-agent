@@ -172,6 +172,7 @@ class ChatSendUITests(unittest.TestCase):
                 phone_page.evaluate('loadWallet()')
                 expect(phone_page.locator('#wallet-pocket')).to_have_text('−¥1.29')
                 expect(phone_page.locator('#wallet-goal-label')).to_contain_text('还差 ¥4.08')
+                self.assertNotIn('iou_cents', fixture.call('/api/wallet')[1])
                 expect(phone_page.locator('#wallet-iou')).to_have_count(0)
                 browser.close()
         fixture.run_loop(scenario)
