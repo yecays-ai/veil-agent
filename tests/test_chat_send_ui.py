@@ -85,6 +85,21 @@ class ChatSendUITests(unittest.TestCase):
                 expect(phone_page.locator('#wallet-savings')).to_have_text('¥0.51')
                 expect(phone_page.locator('#wallet-history article')).to_have_count(2)
                 self.assertEqual(fixture.call('/api/wallet')[1]['pocket_cents'], 50)
+                desktop.evaluate("""() => { const request = window.veilDesktop.request;
+                    window.veilDesktop.request = async (path, body) => {
+                        const result = await request(path, body);
+                        return path === '/api/wallet' && body ? new Promise(resolve => window.releaseWallet = () => resolve(result)) : result;
+                    } }""")
+                desktop.locator('[data-wallet-action=reward]').click()
+                desktop.locator('#wallet-reason').fill('Delayed receipt')
+                desktop.locator('#wallet-form button[type=submit]').click()
+                desktop.wait_for_function("typeof window.releaseWallet === 'function'")
+                fixture.call('/api/wallet', {'action':'reward','amount_cents':200,'reason':'Newer reward','id':'newer-wallet'})
+                desktop.evaluate('loadWallet()')
+                expect(desktop.locator('#wallet-pocket')).to_have_text('¥3.50')
+                desktop.evaluate('window.releaseWallet()')
+                expect(desktop.locator('#wallet-form')).to_be_hidden()
+                expect(desktop.locator('#wallet-pocket')).to_have_text('¥3.50')
                 browser.close()
         fixture.run_loop(scenario)
 

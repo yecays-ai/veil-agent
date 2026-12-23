@@ -62,7 +62,7 @@ GITHUB_GROUPS = frozenset({'github', 'github_write'})
 BROWSER_ADVANCED = frozenset(('browser_hover', 'browser_upload', 'browser_evaluate',
                               'browser_console', 'browser_cdp', 'browser_handle_dialog', 'browser_close_tab'))
 GROUP_SUMMARIES = {
-    'web': 'signed-in Chrome: navigate, wait for text, full-page screenshot and normal controls; if closed, launch via desktop_control',
+    'web': 'signed-in Chrome: click refs or exact visible text, scroll, search, screenshot; click/navigation already return fresh snapshots; if closed launch via desktop_control',
     'web_advanced': 'browser scripts, upload, hover, dialogs, console, debug and close tab',
     'github': 'GitHub read-only: repositories, issues, PRs, commits, and CI',
     'github_write': 'GitHub writes: commit and open a PR on your own branch; other changes may require approval',

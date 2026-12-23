@@ -1250,7 +1250,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
                                ({'tag': 'a', 'href': '/search?q=delete'}, 'allow'),
                                ({'tag': 'summary', 'summary': True}, 'allow'),
                                ({'tag': 'button', 'submit': True, 'expanded': True}, 'ask'),
-                               ({'tag': 'button'}, 'ask'), ({}, 'ask')):
+                               ({'tag': 'button'}, 'allow'), ({}, 'ask')):
             with self.subTest(element=info):
                 calls = []
                 def call(name, args):
@@ -1274,22 +1274,50 @@ class NativeMCPPolicyTests(unittest.TestCase):
              {'tag': 'textarea'}, 'ask'),
             ('browser_click', {'ref': 'k-e2'}, {'tag': 'button', 'search': True, 'submit': True}, 'allow'),
             ('browser_click', {'x': 20, 'y': 40}, {'tag': 'div', 'variant': True, 'onclick': True}, 'allow'),
-            ('browser_click', {'ref': 'k-e10'}, {'tag': 'button', 'label': '确定', 'variant': True}, 'ask'),
-            ('browser_click', {'ref': 'k-e11'}, {'tag': 'button', 'label': 'Confirm', 'variant': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e10'}, {'tag': 'button', 'label': '确定', 'confirmation': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e11'}, {'tag': 'button', 'label': 'Confirm', 'confirmation': True}, 'ask'),
             ('browser_click', {'ref': 'k-e3'}, {'tag': 'button', 'cart': True, 'onclick': True}, 'allow'),
             ('browser_select_option', {'ref': 'k-e4', 'values': ['blue']},
              {'tag': 'select', 'variant': True}, 'allow'),
             ('browser_type', {'ref': 'k-e5', 'text': '2', 'submit': True},
              {'tag': 'input', 'field': True, 'variant': True}, 'ask'),
             ('browser_click', {'ref': 'k-e6'}, {'tag': 'button', 'submit': True}, 'ask'),
-            ('browser_click', {'ref': 'k-e7'}, {'tag': 'button', 'onclick': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e7'}, {'tag': 'button', 'onclick': True}, 'allow'),
             ('browser_click', {'ref': 'k-e8'}, {'tag': 'a', 'href': '/payment', 'commit': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e12'}, {'tag': 'button', 'label': 'Show payment QR code', 'qrHandoff': True, 'commit': True}, 'allow'),
+            ('browser_click', {'ref': 'k-e13'}, {'tag': 'button', 'qrHandoff': True, 'commit': True, 'submit': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e14'}, {'tag': 'button', 'label': '立即支付￥2.79', 'selectedQr': True, 'commit': True, 'submit': True}, 'allow'),
+            ('browser_click', {'ref': 'k-e15'}, {'tag': 'button', 'label': '立即支付￥2.79', 'commit': True, 'submit': True}, 'ask'),
+            ('browser_click', {'ref': 'k-e16'}, {'tag': 'button', 'prepareOrder': True, 'submit': True, 'commit': True}, 'allow'),
             ('browser_click', {'ref': 'k-e9'}, {'tag': 'button', 'search': True, 'commit': True}, 'ask'),
         )
         for name, args, info, expected in cases:
             with self.subTest(name=name, args=args):
                 worker = SimpleNamespace(call=lambda *_: json.dumps(info))
                 self.assertEqual(mcp_policy.tool_policy('chrome_bridge', name, args, worker=worker)[0], expected)
+
+    def test_visible_text_click_uses_same_policy_and_native_coordinates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = MCPServices(Path(tmp) / 'mcp.json', initial_services=[self.managed('chrome_bridge')],
+                                  cfg=SimpleNamespace(web={'enabled': True}), host_execution_allowed=lambda: True)
+            self.addCleanup(manager.close)
+            name = 'mcp__chrome_bridge__browser_click'
+            worker = SimpleNamespace(call=Mock(), retired=False)
+            manager._link('chrome_bridge').worker = worker
+            self.addCleanup(setattr, manager._link('chrome_bridge'), 'worker', None)
+            info = {'url': 'https://example.test/shop', 'document': 12, 'tag': 'span', 'label': 'Blue',
+                    'point': {'x': 20, 'y': 30}}
+            with patch.object(manager, '_worker_status', return_value='connected'), patch.object(manager, '_catalog', return_value={name}):
+                approval = Mock(return_value='n')
+                worker.call.side_effect = [json.dumps(info), 'clicked']
+                self.assertEqual(manager.invoke(name, {'text': 'Blue'}, approval)[1], '成功')
+                self.assertEqual(worker.call.call_args.args[:2], ('browser_click', {'x': 20, 'y': 30}))
+                approval.assert_not_called()
+                worker.call.reset_mock()
+                worker.call.side_effect = [json.dumps({'document': 12})]
+                self.assertEqual(manager.invoke(name, {'text': 'Missing'}, approval)[1], '被拒绝')
+                self.assertEqual(worker.call.call_count, 1)
+                approval.assert_not_called()
 
     def test_browser_dialog_and_close_bind_native_tab_when_page_script_is_blocked(self):
         from veil.integrations import mcp_policy

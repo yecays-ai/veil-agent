@@ -57,11 +57,12 @@ function bindWallet(){
     const key=JSON.stringify(args);
     if(pending?.key!==key)pending={key,id:newMessageId()};
     submit.disabled=true;
-    ++walletRevision;
+    const revision=++walletRevision;
     try{
       const r=await api('/api/wallet',{...args,id:pending.id}),data=await r.json();
       if(!r.ok)throw Error(data.error||'交易未保存');
-      ++walletRevision;renderWallet(data);form.hidden=true;pending=null;
+      if(revision===walletRevision)renderWallet(data);else await loadWallet();
+      form.hidden=true;pending=null;
     }catch(e){notify(e.message,'error')}
     finally{submit.disabled=false}
   });

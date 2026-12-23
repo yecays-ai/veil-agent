@@ -746,6 +746,9 @@ class MCPServices:
                         description += ' Use that branch as head; leave merging to the owner.'
                 elif {'owner', 'repo'} <= (params.get('properties') or {}).keys():
                     description += f' Local checkout: {repo}.'
+            elif service.get('managed') == CHROME_BRIDGE_SERVICE and tool.name == 'browser_click':
+                params = {**params, 'properties': {**params['properties'], 'text': {'type': 'string', 'description': 'Click unique exact visible text when no ref is available.'}}}
+                description += ' Prefer exact visible text for custom controls instead of JavaScript. Click already returns a new snapshot.'
             elif service.get('managed') == CHROME_BRIDGE_SERVICE and tool.name == 'browser_evaluate':
                 description += ' For custom players, target the first video with `HTMLMediaElement.prototype.play.call(document.querySelector("video"))` (also pause or audio).'
             yield name, (description, params)
@@ -1049,6 +1052,8 @@ class MCPServices:
         policy = mcp_policy.tool_policy(provider, tool_name, call_args, worker=worker, read_hint=read_hint,
                                         github_work=self.github_work)
         permission, policy_info = (svc['permission'], {}) if policy is None else policy
+        if provider == CHROME_BRIDGE_SERVICE and tool_name == 'browser_click' and call_args.get('text') and not policy_info.get('point'):
+            return failure('No unique, visible and unobstructed text target. Scroll or take a fresh snapshot; no click sent.')
         policy_ask = permission == 'ask'
         page_bound = provider == CHROME_BRIDGE_SERVICE and tool_name != 'browser_new_tab'
         if policy_ask:
@@ -1085,6 +1090,8 @@ class MCPServices:
                 return failure(identity_text('{user_name} 没有批准这次 MCP 调用。', self.cfg),
                                detail='已停止，未发出浏览器调用。' if stopped else '浏览器操作未获一次性批准，未发出。')
         forward, capture, floor = args, False, None
+        if provider == CHROME_BRIDGE_SERVICE and tool_name == 'browser_click' and call_args.get('text'):
+            forward = {**{k: v for k, v in call_args.items() if k not in ('text', 'ref', 'x', 'y')}, **policy_info['point']}
         if sid == 'galatea_garden' and tool_name == 'get_thread' and isinstance(args, dict):
             forward, capture, floor, err = self._garden_capture_args(args)
             if err:
