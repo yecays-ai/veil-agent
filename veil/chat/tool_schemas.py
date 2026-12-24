@@ -303,15 +303,17 @@ def expand_capability(chat, arguments):
     catalogs.intersection_update(opened)
     choices = {(name if len(catalogs) > 1 else name.split('__', 2)[2]): s
                for g in opened if g in catalogs for name, s in entries[g].items()}
-    selected = args.get('tools', [])
-    if 'tools' in args and (not isinstance(selected, list) or not 1 <= len(selected) <= 3
-                            or any(not isinstance(t, str) or t not in choices for t in selected)):
-        return 'Choose up to 3 exact names shown in the selected directory.', '被拒绝', 'expand_capability'
-    if len(selected) > 1 and sum(schema_bytes(choices[t]) for t in selected) > BUDGET['group']:
-        return 'These definitions exceed the group budget. Choose fewer exact names.', '被拒绝', 'expand_capability'
+    selected = args.get('tools', []) if catalogs else []
+    lookup = {**choices, **{s['function']['name']: s for s in choices.values()}}
+    if catalogs and 'tools' in args and (not isinstance(selected, list) or not selected
+                                        or any(not isinstance(t, str) or t not in lookup for t in selected)):
+        return 'Choose exact names from this directory: ' + ', '.join(choices), '被拒绝', 'expand_capability'
+    selected = {lookup[t]['function']['name']: lookup[t] for t in selected}
+    if len(selected) > 1 and sum(map(schema_bytes, selected.values())) > BUDGET['group']:
+        return 'These definitions exceed the group byte budget. Choose fewer exact names.', '被拒绝', 'expand_capability'
     if selected:
         chat.expanded_groups = {g: ttl for g, ttl in chat.expanded_groups.items() if not g.startswith('mcp__')}
-        chat.expanded_groups.update((choices[t]['function']['name'], 1) for t in selected)
+        chat.expanded_groups.update(dict.fromkeys(selected, 1))
     for g in opened:
         if g not in catalogs:
             chat.expanded_groups[g] = 1 if chat.turn.autonomy else CHAT_WARM_REQUESTS + 1

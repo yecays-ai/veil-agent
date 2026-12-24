@@ -121,7 +121,7 @@ tool_groups = ["web", "github"]
                 name=name, arguments=json.dumps(arguments)))
             return chat_dispatch._execute_tool_call(self.chat, call, 'req', f'step:{step}', False, chat_tools.tool_schemas(self.chat))
 
-        self.assertEqual(dispatch('expand_capability', {'groups': ['web']}, 0).state, '成功')
+        self.assertEqual(dispatch('expand_capability', {'groups': ['web'], 'tools': ['web_search']}, 0).state, '成功')
         self.assertIn('web_search', self.names())
         self.assertNotIn('mcp__github__get_me', self.names())
         self.assertEqual(dispatch('mcp__github__get_me', {}, 1).state, '被拒绝')

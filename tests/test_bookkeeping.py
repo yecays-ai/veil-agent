@@ -220,6 +220,43 @@ class BookkeepingTests(unittest.TestCase):
         self.assertEqual({row['memberId'] for row in self.api()['transactions']}, {'lan','peter'})
         self.assertEqual(self.fixture.call('/api/bookkeeping',token='bad')[0],403)
 
+    def test_tool_rejection_does_not_end_chat_service(self):
+        f = self.fixture
+        f.cfg = replace(f.cfg, tools={"enabled":True,"max_steps":5})
+        tx = dict(title='Lunch',category='side_income',memberId='lan',type='expense',
+                  amount_cents=250,dateKey='2026-12-24',timeLabel='05:30',note='')
+        def calls(*items):
+            wire = [{'id': f'c{i}-{name}', 'type': 'function', 'function': {'name': name,
+                     'arguments': json.dumps(args)}} for i,(name,args) in enumerate(items)]
+            return (SimpleNamespace(content=None,tool_calls=[SimpleNamespace(id=c['id'],
+                    function=SimpleNamespace(**c['function'])) for c in wire],
+                    model_dump=lambda **_: {'role':'assistant','content':None,'tool_calls':wire}),
+                    20,5,0,'tool_calls')
+        def model(messages, **kwargs):
+            step = f.model.call_count
+            if step == 1:
+                self.assertIn('bookkeeping', {t['function']['name'] for t in kwargs['tools']})
+                return calls(('bookkeeping',{'action':'add_transaction','data':tx}),
+                             ('wallet',{'action':'save','amount_cents':100}))
+            if step == 2:
+                self.assertIn('Choose a matching category. Valid IDs:', str(messages))
+                self.assertIn('Not enough virtual money', str(messages))
+                self.assertEqual(self.api()['transactions'], [])
+                return calls(('bookkeeping',{'action':'add_transaction','data':dict(tx,category='daily')}))
+            return SimpleNamespace(content='First reply' if step == 3 else 'Still here',tool_calls=[]),20,5,0,'stop'
+        f.model.side_effect = model
+        def scenario(_):
+            f._wait_web_idle()
+            self.assertEqual(f.call('/api/send',{'text':'Record lunch and save allowance'})[0],200)
+            f._wait_web_event(kind='assistant',text='First reply')
+            f._wait_web_idle()
+            self.assertEqual(len(self.api()['transactions']),1)
+            self.assertEqual(f.call('/api/wallet')[1]['pocket_cents'],0)
+            self.assertEqual(f.call('/api/health')[0],200)
+            self.assertEqual(f.call('/api/send',{'text':'Are you here?'})[0],200)
+            f._wait_web_event(kind='assistant',text='Still here')
+        f.run_loop(scenario)
+
     def test_character_view_totals_use_the_full_billing_cycle_not_page(self):
         from datetime import date
         from unittest.mock import patch

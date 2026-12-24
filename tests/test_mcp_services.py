@@ -142,12 +142,16 @@ asyncio.run(run())
         directory, state, _ = expand_capability(chat, json.dumps(group))
         self.assertEqual((state, len(self.manager.schemas()), plugin_tools()), ('成功', 64, []))
         self.assertIn('item_63', directory)
-        self.assertEqual(expand_capability(chat, json.dumps({**group, 'tools': ['item_63']}))[1], '成功')
-        chosen, = plugin_tools()
-        self.assertEqual(invoke_mcp(chat, chosen, {}, 'fixture-request', 'call-last-item', False)[:2], ('item_63', '成功'))
+        selected = ['item_60', 'item_61', 'item_62', 'mcp__echo__item_63']
+        self.assertEqual(expand_capability(chat, json.dumps({**group, 'tools': selected}))[1], '成功')
+        chosen = plugin_tools()
+        self.assertEqual(set(chosen), {f'mcp__echo__item_{i}' for i in range(60, 64)})
+        self.assertEqual(invoke_mcp(chat, 'mcp__echo__item_63', {}, 'fixture-request', 'call-last-item', False)[:2], ('item_63', '成功'))
+        self.assertEqual(expand_capability(chat, json.dumps({**group, 'tools': [f'item_{i}' for i in range(64)]}))[1], '被拒绝')
+        self.assertEqual(plugin_tools(), chosen)
         children = _build_subagent_tools(None, self.manager, mode='full', host_access=True, has_host_jobs=False,
                                          mcp_visibility=(chat.tool_groups, chat.expanded_groups))
-        self.assertEqual([s['function']['name'] for s in children], [chosen])
+        self.assertEqual({s['function']['name'] for s in children}, set(chosen))
 
     def test_discovery_call_and_switches(self):
         self.manager.save(self.config())
