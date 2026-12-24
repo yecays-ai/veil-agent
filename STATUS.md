@@ -7,6 +7,8 @@
 
 ## 当前进度
 
+- **滚动历史摘要（本地候选，未合并部署）**：只生成、注入最新已退出原文窗口的一个20轮摘要块，停止旧块回填；原始聊天、已有记忆与搜索保持不变。正式最新请求12块摘要16,061字符，最新一块1,624字符；该模块减约90%，不是整轮token减90%。105项隔离回归通过。
+
 - **共同账本（[#695](https://github.com/yecays-ai/veil-agent/pull/695)、[#696](https://github.com/yecays-ai/veil-agent/pull/696)，已部署）**：统一双人账本、现有虚拟零钱、手机入口、默认支付宝账面转账投影、独立 API 费用预算展示；不涉及实际支付，不重复记账或扣虚拟零钱。账户指定收支联动余额，手动校准不改变流水，取消真实账户间转账。#696 修复预算页、翻转和手机贴纸/输入；沿用 Studio 的账本 UI 和共用 HTTP 身份验证，旧预算 JS/CSS 退役。正式账本未导入旧流水。12-24 用户发现新收支未绑定账户及遗留独立预算入口；候选统一为记账内预算入口，新增收支默认支付宝并可选择其他账户，历史未关联记录由用户指定；普通收支写入原互动时间线，不唤醒，用户奖励零钱立即走原系统通知唤醒队列，待合并部署与自然使用验收。旧 ezBookkeeping 预览零流水，服务和自动启动停用，数据保留。独立新版聊天前端尚在本机设计/验收，未合并部署；先完成电脑版，再移植手机版。
 - **聊天与媒体（[#680](https://github.com/yecays-ai/veil-agent/pull/680)、[#688](https://github.com/yecays-ai/veil-agent/pull/688)、[#690](https://github.com/yecays-ai/veil-agent/pull/690)、[#691](https://github.com/yecays-ai/veil-agent/pull/691)，已部署）**：收敛消息处理读取、输入归属、语音即时显示与交互回执；统一 OpenAI 兼容和 Gemini 原生协议、原音优先、后台转写、PDF/视频/YouTube、可选生图及脸部参考。工作区共用页面、删重叠 CSS，#691 生产净减 223 行。真实原音与重听已签收，剩余模型线路、双端布局、通知边界随实际使用验收。
 - **执行平台（[#684](https://github.com/yecays-ai/veil-agent/pull/684)、[#687](https://github.com/yecays-ai/veil-agent/pull/687)、[#689](https://github.com/yecays-ai/veil-agent/pull/689)、[#692](https://github.com/yecays-ai/veil-agent/pull/692)、[#694](https://github.com/yecays-ai/veil-agent/pull/694)，已部署）**：真实 Chrome Bridge 21 项、官方 GitHub MCP 91 项按需发现、通用桌面控制与原生普通输入；旧浏览器、Guest、只读 GitHub、旧小红书侧车、Lab Docker Python 已移除。#694 原生输入、UIA 选择、QQ 已确认未读轮询、图片附言与转账/礼物体验已随主线部署，不是本地候选。普通操作按授权直接执行；敏感写入、真实付款、主线合并保留原边界。已真实操作网易云、VPN、浏览器、GitHub 读取，剩余细分场景见验收清单。
