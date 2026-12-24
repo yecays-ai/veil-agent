@@ -134,7 +134,18 @@ def autonomy_message_facts(rows, id_for=None):
 
 def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
     history, previous = [], None
-    for msg in events:
+    # Retain the two neighboring user batches; older pictures remain addressable by chat ID.
+    photo_start, batches, in_user = 0, 0, False
+    for i in range(len(events) - 1, -1, -1):
+        row = events[i]
+        if row.get('role') == 'assistant' and row.get('origin') in (None, 'reply'):
+            in_user = False
+        elif row.get('role') == 'user' and not row.get('recalled') and not in_user:
+            batches, in_user = batches + 1, True
+            if batches > 2:
+                photo_start = i + 1
+                break
+    for i, msg in enumerate(events):
         role, content = msg['role'], msg['content']
         if msg.get('recalled'):
             content = '[Message recalled]'
@@ -159,12 +170,23 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
                 if parts:
                     content = (content + '\n' if content.strip() else '') + '[Shared captured image: ' + parts + ']'
             elif role == 'user' and isinstance(msg.get('media'), dict):
+                is_photo = str(msg['media'].get('mime', '')).startswith('image/')
+                if is_photo:
+                    count = 1 + len(msg['media'].get('album') or [])
+                    ref = f'{photo_placeholder} [chat:{msg["message_id"]}]'
+                    if count > 1:
+                        ref += f' ({count} pictures)'
+                    content = ref + ('\n' + content if content != '[图片]' else '')
                 try:
-                    content = chat._photo_content(content, msg['media'], historical=True)
+                    if not is_photo or i >= photo_start:
+                        content = chat._photo_content(content, msg['media'], historical=True)
                 except UserError:
                     kind = msg['media'].get('kind')
                     placeholder = '[Voice recording unavailable]' if kind == 'voice' else '[Video unavailable]' if kind == 'video' else photo_placeholder
-                    content = placeholder + ('\n' + content if content not in ('[图片]', '[视频]', '[PDF]') else '')
+                    if is_photo:
+                        content += '\n[Original photo unavailable.]'
+                    else:
+                        content = placeholder + ('\n' + content if content not in ('[图片]', '[视频]', '[PDF]') else '')
             if note := autonomy_message_note(msg, autonomy_facts):
                 content += note
             if role == 'user':
@@ -580,6 +602,8 @@ class TurnContext:
     def _without_tool_image(self, raw, name):
         if name in PRIVATE_PRINT_TOOLS:
             return PRINT_PROOF_OMITTED
+        if name == 'search_chat_history':
+            return IMAGE_OMITTED_RESULT + '\n' + raw
         warn = 'Screenshot was not sent to the model'
         return identity_text(warn + ' (the current request input limit was reached); {character_name} has not seen it.\n', self.cfg) + raw
 

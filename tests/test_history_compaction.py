@@ -1,4 +1,4 @@
-"""End-to-end tests for immutable 20-round rolling history chunk compaction."""
+"""End-to-end tests for the rolling 20-round transition summary."""
 from veil.chat import interactions as chat_interactions
 from dataclasses import replace
 import json
@@ -72,7 +72,7 @@ class HistoryCompactionTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
-    def test_chunks_wait_for_20_dropped_rounds_and_stay_immutable_without_fixed_count(self):
+    def test_latest_chunk_replaces_previous_without_backfilling_or_erasing_history(self):
         bg_calls = []
 
         def fake_bg(messages, **_kwargs):
@@ -81,7 +81,7 @@ class HistoryCompactionTests(unittest.TestCase):
             return f'Summary chunk #{idx} covering key plans [chat:u_r0].', 100, 30, 0, 'stop'
 
         # Keep 4 recent rounds; seed 19 + 4 = 23 rounds -> only 19 dropped (< 20), so no chunk yet.
-        chat, _ = _make_chat(self.root, history_rounds=4, bg_model=fake_bg)
+        chat, chat_calls = _make_chat(self.root, history_rounds=4, bg_model=fake_bg)
         _seed_rounds(chat, CHUNK_ROUNDS - 1 + 4)
         self.assertEqual(compact_pending_chunks(chat, sync=True), [])
         self.assertEqual(len(bg_calls), 0)
@@ -98,11 +98,18 @@ class HistoryCompactionTests(unittest.TestCase):
         self.assertEqual(len(bg_calls), 1)
 
         _seed_rounds(chat, CHUNK_ROUNDS * 6, start_time=datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc), prefix='more')
-        self.assertEqual(len(compact_pending_chunks(chat, sync=True)), 6)
+        self.assertEqual(compacted_history_context(chat, schedule=False), [])
+        self.assertEqual(len(compact_pending_chunks(chat, sync=True)), 1)
+        self.assertEqual(len(bg_calls), 2)
         blocks = compacted_history_context(chat, schedule=False)
-        self.assertEqual(len(blocks), 7)
-        self.assertIn('Summary chunk #7', blocks[0])
-        self.assertIn('Summary chunk #1', blocks[-1])
+        self.assertEqual(len(blocks), 1)
+        self.assertIn('Summary chunk #2', blocks[0])
+        self.assertEqual(len(chat.store.read_incremental(f'{chat.cfg.id}/chat-chunks.jsonl')), 2)
+        self.assertTrue(any(row.get('message_id') == 'u_r0' for row in chat.store.read_incremental(chat.path)))
+        chat.send('Continue our conversation.')
+        sent = str(chat_calls[-1]['messages'])
+        self.assertIn('Summary chunk #2', sent)
+        self.assertNotIn('Summary chunk #1', sent)
 
     def test_summary_follows_background_route_capacity(self):
         bg_calls = []
@@ -165,7 +172,7 @@ class HistoryCompactionTests(unittest.TestCase):
         self.assertNotIn('oversized end', calls[0])
         self.assertIn('[chat:u_r18]', saved['summary'])
 
-    def test_foreground_schedule_backfills_previous_missing_chunks(self):
+    def test_foreground_schedule_only_summarizes_latest_dropped_chunk(self):
         class InlineThread:
             def __init__(self, *, target, **kwargs):
                 self.target = target
@@ -186,8 +193,9 @@ class HistoryCompactionTests(unittest.TestCase):
             self.assertEqual(compacted_history_context(chat), [])
             self.assertIn('newest', compacted_history_context(chat)[0])
             blocks = compacted_history_context(chat)
-        self.assertEqual(calls, ['newest', 'older'])
-        self.assertIn('older', blocks[1])
+        self.assertEqual(calls, ['newest'])
+        self.assertEqual(len(blocks), 1)
+        self.assertIn('newest', blocks[0])
 
     def test_actual_80_round_window_summarizes_first_drop(self):
         calls = []

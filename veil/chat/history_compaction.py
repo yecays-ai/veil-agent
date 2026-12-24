@@ -1,4 +1,4 @@
-"""Immutable 20-round chunk compaction for chat turns that rolled out of the active window."""
+"""One rolling 20-round transition summary outside the active chat window."""
 import hashlib
 import json
 import logging
@@ -70,19 +70,17 @@ def _saved_chunks(chat):
             if isinstance(r, dict) and isinstance(r.get('chunk_id'), str) and isinstance(r.get('summary'), str)}
 
 
-def _eligible_chunks(chat, groups=None):
+def _latest_chunk(chat, groups=None):
     chunk_count = (getattr(chat, 'history_window', None) or {}).get('dropped_rounds', 0) // CHUNK_ROUNDS
     if not chunk_count:
-        return []
+        return None
     groups = conversation_groups(chat.store.read_incremental(chat.path), chat.session_start) if groups is None else groups
-    conv_key, result = f'conversation:{chat.session_start}', []
-    for idx in range(chunk_count):
-        raw = groups[idx * CHUNK_ROUNDS:(idx + 1) * CHUNK_ROUNDS]
-        if len(raw) == CHUNK_ROUNDS:
-            vis = [[r for r in g if not r.get('recalled') and not is_replaced_reply(chat, r)] for g in raw]
-            if any(vis):
-                result.append((idx, _chunk_id(conv_key, idx, vis), vis))
-    return result
+    idx = chunk_count - 1
+    raw = groups[idx * CHUNK_ROUNDS:(idx + 1) * CHUNK_ROUNDS]
+    if len(raw) != CHUNK_ROUNDS:
+        return None
+    vis = [[r for r in g if not r.get('recalled') and not is_replaced_reply(chat, r)] for g in raw]
+    return (idx, _chunk_id(f'conversation:{chat.session_start}', idx, vis), vis) if any(vis) else None
 
 
 def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
@@ -116,15 +114,14 @@ def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
     return record
 
 
-def compact_pending_chunks(chat, *, sync=False, eligible=None, saved=None):
-    saved = _saved_chunks(chat) if saved is None else saved
-    eligible = _eligible_chunks(chat) if eligible is None else eligible
-    missing = [(i, cid, grp) for i, cid, grp in eligible if cid not in saved]
-    if not missing:
+def compact_pending_chunks(chat, *, sync=False, chunk=None, saved=None):
+    if (chunk := chunk or _latest_chunk(chat)) is None:
+        return []
+    idx, cid, grp = chunk
+    if cid in (_saved_chunks(chat) if saved is None else saved):
         return []
     if sync:
-        return [rec for i, cid, grp in missing if (rec := _summarize_one(chat, cid, i, grp)) and rec['summary']]
-    idx, cid, grp = missing[-1]
+        return [rec] if (rec := _summarize_one(chat, cid, idx, grp)) and rec['summary'] else []
     key = (str(chat.store.root), chat.cfg.id)
     with _LOCK:
         if key in _IN_FLIGHT or time.monotonic() < getattr(chat, '_compaction_retry_at', 0):
@@ -150,10 +147,10 @@ def compact_pending_chunks(chat, *, sync=False, eligible=None, saved=None):
 
 
 def compacted_history_context(chat, *, schedule=True, groups=None):
-    if (chat.history_window or {}).get('dropped_rounds', 0) < CHUNK_ROUNDS:
+    if (chunk := _latest_chunk(chat, groups)) is None:
         return []
-    saved, eligible = _saved_chunks(chat), _eligible_chunks(chat, groups)
-    if schedule and any(cid not in saved for _, cid, _ in eligible):
-        compact_pending_chunks(chat, eligible=eligible, saved=saved)
-    return [(f"- {rec['span']}: " if rec.get('span') else '- ') + rec['summary'].removeprefix('- ')
-            for _, cid, _ in reversed(eligible) if (rec := saved.get(cid)) and rec['summary']]
+    _, cid, _ = chunk
+    saved = _saved_chunks(chat)
+    if schedule and cid not in saved:
+        compact_pending_chunks(chat, chunk=chunk, saved=saved)
+    return [(f"- {rec['span']}: " if rec.get('span') else '- ') + rec['summary'].removeprefix('- ')] if (rec := saved.get(cid)) and rec['summary'] else []

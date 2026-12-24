@@ -1072,9 +1072,14 @@ output_cny_per_million = "8"
         self.assertEqual(saved['media']['id'], media['id'])
         self.assertEqual(saved['content'], '[图片]')
         self.assertNotIn('base64', json.dumps(saved))
-        sent_user = next(item for item in self.model.call_args.args[0] if item['role'] == 'user')
+        sent_user = next(item for call in self.model.call_args_list for item in call.args[0]
+                         if item['role'] == 'user' and isinstance(item['content'], list)
+                         and any(part.get('type') == 'image_url' for part in item['content']))
         self.assertIsInstance(sent_user['content'], list)
-        self.assertEqual(timeline_texts(sent_user['content'])[0], '[from desktop] What do you see in this photo?')
+        self.assertIn(timeline_texts(sent_user['content'])[0], (
+            '[from desktop] What do you see in this photo?',
+            '[from desktop] [Lan sent a photo] [chat:test-request-1]',
+        ))
         self.assertEqual(sent_user['content'][-1], {
             'type': 'image_url', 'image_url': {
                 'url': 'data:image/png;base64,' + base64.b64encode(png).decode()}})
@@ -1083,7 +1088,9 @@ output_cny_per_million = "8"
                              if row['role'] == 'user')['media']['id'], media['id'])
         reopened_user = next(row for row in reversed(reopened_chat.history) if row['role'] == 'user')
         self.assertIsInstance(reopened_user['content'], list)
-        self.assertEqual(reopened_user['content'][1], sent_user['content'][1])
+        self.assertEqual(timeline_texts(reopened_user['content'])[0],
+                         '[from desktop] [Lan sent a photo] [chat:test-request-1]')
+        self.assertEqual(reopened_user['content'][-1]['image_url'], sent_user['content'][-1]['image_url'])
         reopened = Hub('Test', ActivityState(self.store.root / 'test' / 'other-state.json'),
                        media_root=self.store.root / 'test' / 'media')
         self.assertEqual(reopened.media.media_for_request('test-request-1')['id'], media['id'])
@@ -1095,7 +1102,7 @@ output_cny_per_million = "8"
         (self.store.root / 'test' / 'media' / media['filename']).unlink()
         degraded = Chat(self.cfg, self.store, Budget(self.store), self.model)
         degraded_user = next(row for row in reversed(degraded.history) if row['role'] == 'user')
-        self.assertEqual(without_time(degraded_user['content']), '[from desktop] [Lan sent a photo]')
+        self.assertEqual(without_time(degraded_user['content']), '[from desktop] [Lan sent a photo] [chat:test-request-1]\n[Original photo unavailable.]')
 
     def test_phone_upload_retry_reuses_full_slot_and_expiry_releases_it(self):
         png = b'\x89PNG\r\n\x1a\nfictional'
