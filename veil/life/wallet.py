@@ -3,7 +3,7 @@ from decimal import Decimal
 import json
 import uuid
 
-from veil.chat.interactions import PROCESSING_LOG, publish_event, read_interactions
+from veil.chat.interactions import PROCESSING_LOG, interaction_activity, publish_event, read_interactions
 from veil.core.agent_types import UserError, now
 
 WALLET_TOOL = {'type': 'function', 'function': {
@@ -103,6 +103,9 @@ def update(chat, args, *, actor, record_id=None):
             raise UserError('Virtual balance is too large.')
         chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
     publish_event(chat, event)
+    if actor == 'user' and action == 'reward' and not event['id'].startswith('transfer-'):
+        chat.user_notices.add(interaction_activity(chat, event)['text'], kind='wallet_reward',
+                              notice_id='wallet-' + event['id'])
     return state
 
 

@@ -180,7 +180,7 @@
     }
     if (detachedView && otherWindow) return false;
     const previous = document.body.dataset.currentPage, previousContext = dashboardContext();
-    if (previous === page && !target) { window.veilMobile?.closeApps?.(); return true; }
+    if (previous === page && !target) { if (page === 'bookkeeping') openBookkeeping(); window.veilMobile?.closeApps?.(); return true; }
     if (previous === 'peter' && page !== 'peter' && await window.peterLeaveGuard?.() === 'cancel') return false;
     if (previous && previous !== page) window.veilBrain?.leavePage?.(previous);
     document.body.dataset.currentPage = page;

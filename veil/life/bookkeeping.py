@@ -119,11 +119,12 @@ def validate_entity(table, data, state, *, importing=False):
         require(type(data.get('isShared', False)) is bool)
         item['isShared'] = data.get('isShared', False)
         item['accountId'] = data.get('accountId') or None
+        require(importing or item['accountId'], 'Choose an account.')
         if item['accountId']:
             string(item['accountId'],120)
             account = next((a for a in state['accounts'] if a['id'] == item['accountId']),None)
             previous = next((t for t in state['transactions'] if t['id'] == item['id']),None)
-            require(account is not None or importing or previous and previous.get('accountId') == item['accountId'],
+            require(account is not None or importing,
                     'Unknown account.')
             if importing:
                 item['accountName'] = string(data.get('accountName') or (account or {}).get('name',''))
@@ -199,6 +200,7 @@ def import_data(data, state):
 def execute(chat, body=None, *, actor='user', record_id=None):
     path = chat.store.root / chat.cfg.id / 'bookkeeping.sqlite3'
     path.parent.mkdir(parents=True, exist_ok=True)
+    notice = None
     with chat.store.mutex, closing(sqlite3.connect(path)) as db, db:
         for table in TABLES:
             db.execute(f'CREATE TABLE IF NOT EXISTS {table} (id TEXT PRIMARY KEY, data TEXT NOT NULL)')
@@ -247,6 +249,8 @@ def execute(chat, body=None, *, actor='user', record_id=None):
             if action == 'add_transaction' and old:
                 require(old==item, 'Transaction ID already exists.')
             save(db,table,item)
+            if table == 'transactions' and item != old:
+                notice = item
         elif action in ('delete_transaction','delete_account','delete_category'):
             table = {'delete_transaction':'transactions','delete_account':'accounts','delete_category':'categories'}[action]
             ident=string(body.get('id'),120)
@@ -258,10 +262,17 @@ def execute(chat, body=None, *, actor='user', record_id=None):
                         save(db, 'transactions', {**t, 'accountId': None})
             elif table == 'categories':
                 require(not any(t['category']==ident for t in state['transactions']), 'This item is used by transactions.')
+            if table == 'transactions':
+                notice = next((t for t in state['transactions'] if t['id'] == ident), None)
             db.execute(f'DELETE FROM {table} WHERE id=?',(ident,))
         else:
             raise UserError('Unknown bookkeeping action.')
-        return get_state(db, wallet)
+        result = get_state(db, wallet)
+    if notice:
+        from veil.chat.interactions import _append_event
+        _append_event(chat, {'kind': 'bookkeeping', 'actor': actor, 'action': action,
+                             **{key: notice[key] for key in ('memberId', 'type', 'amount_cents', 'title')}})
+    return result
 
 
 BOOKKEEPING_TOOL = {'type':'function','function':{

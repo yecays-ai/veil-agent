@@ -99,7 +99,7 @@ def _append_event(chat, payload, *, offer_reply=False):
 
 
 def publish_event(chat, event, *, offer_reply=False):
-    if (event.get('actor') == 'user' or event.get('kind') in ('wallet', 'wallet_transfer_failed')) and callable(cb := getattr(chat, 'interaction_updated', None)):
+    if (event.get('actor') == 'user' or event.get('kind') in ('wallet', 'wallet_transfer_failed', 'bookkeeping')) and callable(cb := getattr(chat, 'interaction_updated', None)):
         row = _find_chat_row(chat, event['message_id']) if event.get('message_id') else None
         if item := interaction_activity(chat, event, row):
             cb({'kind': 'user_activity', **item, 'offer_reply': offer_reply, 'emoji': event.get('emoji')})
@@ -197,6 +197,14 @@ def interaction_activity(chat, event, row=None, *, include_partial=False):
     character = event.get('actor') == 'character'
     if kind == 'wallet_transfer_failed':
         text = f"{chat.cfg.name} 转账失败：余额不足（¥{event['available_cents']/100:.2f}）"
+    elif kind == 'bookkeeping':
+        actor = chat.cfg.name if character else user_name(chat.cfg)
+        member = chat.cfg.name if event['memberId'] == 'peter' else user_name(chat.cfg)
+        action = {'add_transaction': '记录', 'edit_transaction': '修改', 'delete_transaction': '删除'}[event['action']]
+        direction = '收入' if event['type'] == 'income' else '支出'
+        cents = event['amount_cents']
+        owner = f" {member} 的" if actor != member else "一笔"
+        text = f"{actor} {action}了{owner}{direction} ¥{cents // 100}.{cents % 100:02d}：{event['title']}"
     elif kind == 'wallet':
         actor = chat.cfg.name if character else user_name(chat.cfg)
         action = {'reward': '奖励', 'fine': '罚款', 'save': '存入储蓄罐', 'withdraw': '取出储蓄',
@@ -251,7 +259,7 @@ def recent_interaction_activity(chat, *, after='', exclude=None, include_partial
                 if not emoji or rx.get(mid) == emoji:
                     continue
                 rx[mid] = emoji
-            elif not (kind in ('favorite', 'voice_listened', 'voice_replayed', 'voice_transcript_read', 'wallet', 'wallet_transfer_failed') or (kind == 'chat_review' and ev.get('announce'))):
+            elif not (kind in ('favorite', 'voice_listened', 'voice_replayed', 'voice_transcript_read', 'wallet', 'wallet_transfer_failed', 'bookkeeping') or (kind == 'chat_review' and ev.get('announce'))):
                 continue
         elif actor != 'user' or (kind == 'react' and (mid, ev['at'], emoji) == exclude):
             continue
