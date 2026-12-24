@@ -371,6 +371,7 @@ def deliver(chat, payload, output):
         delivery.emit_reply_bubbles(chat, output)
     finally:
         if ids:
+            chat.user_notices._publishing.difference_update(ids)
             chat.history, chat.rounds = chat.recent()
 
 

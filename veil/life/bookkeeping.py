@@ -1,6 +1,7 @@
 """Role-local shared real ledger. Virtual allowance and API costs are separate."""
 import hashlib
 import json
+import logging
 import sqlite3
 from contextlib import closing
 from datetime import date, datetime
@@ -270,8 +271,11 @@ def execute(chat, body=None, *, actor='user', record_id=None):
         result = get_state(db, wallet)
     if notice:
         from veil.chat.interactions import _append_event
-        _append_event(chat, {'kind': 'bookkeeping', 'actor': actor, 'action': action,
-                             **{key: notice[key] for key in ('memberId', 'type', 'amount_cents', 'title')}})
+        try:
+            _append_event(chat, {'kind': 'bookkeeping', 'actor': actor, 'action': action,
+                                 **{key: notice[key] for key in ('memberId', 'type', 'amount_cents', 'title')}})
+        except Exception as exc:  # The ledger has already committed.
+            logging.getLogger(__name__).warning('Bookkeeping saved but its notice failed (%s)', type(exc).__name__)
     return result
 
 

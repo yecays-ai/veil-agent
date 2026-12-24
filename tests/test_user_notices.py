@@ -86,6 +86,16 @@ class NoticeFixture(unittest.TestCase):
 
 
 class UserNoticeTests(NoticeFixture):
+    def test_reward_unexpected_failure_releases_wake_claim(self):
+        notices = self.chat.user_notices
+        item = notices.add('Surprise allowance', kind='wallet_reward')
+        with patch.object(self.chat, 'send', side_effect=RuntimeError('unexpected')):
+            with self.assertRaises(RuntimeError):
+                user_notices.deliver(self.chat, notices.claim_wake(), Mock())
+        self.assertFalse(notices._publishing)
+        self.assertIn('Surprise allowance', notices.chat_context())
+        self.assertEqual(notices.claim_wake(), ('', ()))
+
     def test_background_notices_from_distinct_tasks_are_not_merged(self):
         notices = self.chat.user_notices
         first = notices.add('first completed', kind='host_job', execution_task_id='first')

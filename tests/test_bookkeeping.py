@@ -117,6 +117,23 @@ class BookkeepingTests(unittest.TestCase):
         restore_chat_timeline(hub,chat)
         self.assertEqual(activities(),original)
 
+    def test_committed_record_notice_failure_and_reward_replay(self):
+        from unittest.mock import patch
+        chat = self.fixture.hub.chat
+        with patch('veil.chat.interactions._append_event', side_effect=OSError('notice unavailable')), self.assertLogs('veil.life.bookkeeping', 'WARNING'):
+            state = self.api('add_transaction', dict(id='saved', title='Lunch', category='daily',
+                memberId='lan', type='expense', amount_cents=100, dateKey='2026-12-24', timeLabel='11:10', note=''))
+        self.assertEqual(state['accounts'][0]['balance_cents'], -100)
+        self.assertEqual(self.api()['transactions'][0]['id'], 'saved')
+        reward = dict(action='reward', id='retry-reward', amount_cents=100, reason='Surprise')
+        from veil.life.wallet import update
+        with patch.object(chat.user_notices, 'add', side_effect=OSError('notice unavailable')):
+            with self.assertRaises(OSError):
+                update(chat, reward, actor='user', record_id=reward['id'])
+        self.assertEqual(self.fixture.call('/api/wallet',reward)[1]['pocket_cents'],100)
+        self.assertEqual(self.fixture.call('/api/wallet',reward)[1]['pocket_cents'],100)
+        self.assertEqual(len(chat.user_notices.claim_wake()[1]),1)
+
     def test_chat_transfer_projects_each_direction_once(self):
         from veil.life.wallet import settle_transfer, update
         chat = self.fixture.hub.chat
