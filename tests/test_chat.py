@@ -1232,7 +1232,8 @@ output_cny_per_million = "8"
         self.store.append(self.chat.path, {'role': 'user', 'content': 'caption', 'media': media})
         reopened = Chat(self.cfg, self.store, self.budget, self.model)
         self.assertEqual(without_time(reopened.history[-1]['content']),
-                         f'[{self.cfg.user_name} sent a photo]\ncaption')
+                         f'[{self.cfg.user_name} sent a photo] [chat:{chat_interactions.message_id_for(self.store.read(self.chat.path)[-1])}]'
+                         '\ncaption\n[Original photo unavailable.]')
         # Simulate a file growing between stat and read.
         with patch.object(Path, 'stat', return_value=SimpleNamespace(st_size=1)):
             with self.assertRaises(UserError):

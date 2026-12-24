@@ -8,7 +8,7 @@ from dataclasses import replace
 from unittest.mock import Mock
 
 import test_chat
-from tests.test_free_reply import _model_script
+from tests.test_free_reply import _model_script, _tool_message, _text_message
 from veil.autonomy.autonomy import GlanceController
 from veil.brain.recent_experiences import (
     begin_glance,
@@ -115,12 +115,12 @@ class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
             'media': {'filename': filename, 'mime': 'image/png', 'kind': 'image'},
         })
 
-    def test_multiple_photo_batches_survive_many_turns_and_restart_with_order(self):
+    def test_older_photos_roll_out_and_exact_chat_search_delivers_original(self):
         # Batch A: 2 photos with distinct captions
         self._add_photo('batch-a1.png', 'batch A first photo', 'a1')
         self._add_photo('batch-a2.png', 'batch A second photo', 'a2')
         self.store.append(self.chat.path, {'role': 'assistant', 'content': 'saw batch A', 'message_id': 'r1'})
-        # 4 intermediate text turns (exceeds old HISTORY_PHOTO_TURNS = 3)
+        # 4 intermediate text turns move batch A outside the nearby window.
         for i in range(4):
             self.store.append(self.chat.path, {'role': 'user', 'content': f'text turn {i}', 'message_id': f'u{i}'})
             self.store.append(self.chat.path, {'role': 'assistant', 'content': f'reply {i}', 'message_id': f'ar{i}'})
@@ -129,19 +129,26 @@ class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
         self.store.append(self.chat.path, {'role': 'assistant', 'content': 'saw batch B', 'message_id': 'r2'})
 
         wide = replace(self.cfg, provider={**self.cfg.provider, 'model': 'deepseek-chat', 'max_input_tokens': 60000})
-        model = Mock(return_value=('Comparing batch A and batch B.', 200, 30, 0))
-        reopened = Chat(wide, Store(self.store.root), self.budget, model)
+        model, sent = _model_script(
+            _tool_message(('old-photo', 'search_chat_history', {'message_id': 'chat:a1'})),
+            _text_message('Compared the original with the recent photo.'))
+        reopened = Chat(replace(wide, tools={'enabled': True, 'max_steps': 3}),
+                        Store(self.store.root), self.budget, model,
+                        tools=test_chat._tool_fixture(invoke=Mock()), output=lambda _: None)
         reopened.send('compare batch A first photo with batch B')
 
-        sent = model.call_args.args[0]
-        photo_captions = []
-        for msg in sent[:-1]:
-            if msg.get('role') == 'user' and isinstance(msg.get('content'), list):
-                has_img = any(p.get('type') == 'image_url' for p in msg['content'])
-                texts = [p.get('text', '') for p in msg['content'] if p.get('type') == 'text']
-                if has_img:
-                    photo_captions.append(test_chat.without_time(' '.join(texts)).strip())
-        self.assertEqual(photo_captions, ['batch A first photo', 'batch A second photo', 'batch B new photo'])
+        first, final = sent[0][0], sent[-1][0]
+        photos = lambda rows: [m for m in rows if isinstance(m.get('content'), list)
+                               and any(p.get('type') == 'image_url' for p in m['content'])]
+        self.assertEqual(len(photos(first)), 1)
+        self.assertIn('chat:b1', str(photos(first)[0]))
+        for mid, caption in [('a1', 'batch A first photo'), ('a2', 'batch A second photo')]:
+            self.assertIn('chat:' + mid, str(first))
+            self.assertIn(caption, str(first))
+        self.assertEqual(len(photos(final)), 2)
+        self.assertIn(TINY_DATA_URI, str(photos(final)[-1]))
+        self.assertIn('Photo 1/1 of chat:a1', str(final))
+        self.assertEqual((self.store.root / self.cfg.id / 'media' / 'batch-a1.png').read_bytes(), TINY_PNG)
 
     def test_tight_budget_degrades_oldest_photo_before_dropping_text_or_newer_photo(self):
         self._add_photo('old.png', 'older cat photo', 'old1')
@@ -160,10 +167,39 @@ class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
                       and any(p.get('type') == 'image_url' for p in m['content'])]
         self.assertEqual(len(image_msgs), 1)
         self.assertIn('newer dog photo', json.dumps(image_msgs[0], ensure_ascii=False))
-        # Older photo degraded to placeholder while keeping its caption!
+        # Older photo degraded to placeholder while keeping its caption and lookup ID!
         joined = '\n'.join(str(m.get('content')) for m in sent)
         self.assertIn(f'[{tight.user_name} sent a photo]', joined)
         self.assertIn('older cat photo', joined)
+        self.assertIn('chat:old1', joined)
+
+    def test_album_exact_index_recalled_and_missing_original(self):
+        from veil.chat.chat_search import query_chat_history
+        from veil.windows.windows_observer import observation_image_message
+
+        folder = self.store.root / self.cfg.id / 'media'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'first.png').write_bytes(TINY_PNG)
+        gif = base64.b64decode('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7')
+        (folder / 'second.gif').write_bytes(gif)
+        row = {'role': 'user', 'content': 'album', 'message_id': 'album1',
+               'media': {'filename': 'first.png', 'mime': 'image/png', 'kind': 'image',
+                         'album': [{'filename': 'second.gif', 'mime': 'image/gif'}]}}
+        self.store.append(self.chat.path, row)
+        self.store.append(self.chat.path, {**row, 'message_id': 'withdrawn', 'recalled': True})
+        wrap = lambda _kind, _label, value: value
+        query = lambda **args: query_chat_history(self.chat, args, wrap)[0]
+        self.assertIn('Photo 1/2', query(message_id='album1'))
+        selected = query(message_id='album1', image_index=2)
+        self.assertIn('Photo 2/2', selected)
+        image = observation_image_message(selected)['content'][-1]['image_url']['url']
+        self.assertEqual(base64.b64decode(image.split(',')[1]), gif)
+        self.assertIsNone(observation_image_message(query(message_id='withdrawn')))
+        self.assertIsNone(observation_image_message(query(message_id='album1', image_index=3)))
+        (folder / 'second.gif').unlink()
+        missing = query(message_id='album1', image_index=2)
+        self.assertIn('Original photo unavailable', missing)
+        self.assertIsNone(observation_image_message(missing))
 
     def test_non_vision_model_reports_image_rejection_in_history_and_new_upload(self):
         self._add_photo('old.png', 'old pic', 'old1')
