@@ -7,7 +7,7 @@ from contextlib import closing
 from datetime import date, datetime
 from uuid import uuid4
 
-from veil.core.agent_types import ToolRejected
+from veil.core.agent_types import ToolRejected, UserError
 
 DEFAULT_CATEGORIES = [
     dict(id=i, label=l, type=t, iconId=icon, barColor=color, tintBg=f'bg-[{bg}]')
@@ -215,7 +215,10 @@ def execute(chat, body=None, *, actor='user', record_id=None):
             save(db, 'accounts', DEFAULT_ACCOUNT)
         from veil.life.wallet import snapshot
         wallet = snapshot(chat)
-        state = get_state(db, wallet)
+        try:
+            state = get_state(db, wallet)
+        except ToolRejected as exc:
+            raise UserError('Stored bookkeeping balances are invalid; keep the data folder intact.') from exc
         if body is None:
             return state
         require(isinstance(body,dict))

@@ -257,6 +257,30 @@ class BookkeepingTests(unittest.TestCase):
             f._wait_web_event(kind='assistant',text='Still here')
         f.run_loop(scenario)
 
+    def test_uncommitted_balance_overflow_refuses_but_persisted_corruption_stops(self):
+        import sqlite3
+        from veil.core.agent_types import UserError, ToolRejected
+        chat = self.fixture.hub.chat
+        limit = 2**53-1
+        self.api('save_account',dict(id='alipay',name='Alipay',kind='alipay',balance_cents=limit))
+        tx = dict(title='Income',category='side_income',memberId='lan',type='income',
+                  amount_cents=1,dateKey='2026-12-24',timeLabel='05:30')
+        def call(args):
+            invoke = SimpleNamespace(id='probe',function=SimpleNamespace(name='bookkeeping',arguments=json.dumps(args)))
+            return _execute_tool_call(chat,invoke,'request','probe',False,offered=tool_schemas(chat,full=True))
+        self.assertEqual(call({'action':'add_transaction','data':tx}).state,'被拒绝')
+        self.assertEqual(self.api()['transactions'],[])
+        self.assertEqual(self.api()['accounts'][0]['balance_cents'],limit)
+        path = chat.store.root / chat.cfg.id / 'bookkeeping.sqlite3'
+        with sqlite3.connect(path) as db:
+            data = json.loads(db.execute("SELECT data FROM accounts WHERE id='alipay'").fetchone()[0])
+            data['opening_cents'] = limit+1
+            db.execute("UPDATE accounts SET data=? WHERE id='alipay'",(json.dumps(data),))
+        db.close()
+        with self.assertRaises(UserError) as error:
+            call({'action':'view'})
+        self.assertNotIsInstance(error.exception,ToolRejected)
+
     def test_character_view_totals_use_the_full_billing_cycle_not_page(self):
         from datetime import date
         from unittest.mock import patch
