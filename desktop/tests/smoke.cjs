@@ -1,6 +1,6 @@
 'use strict';
 // Windows Electron smoke: exercise local desktop UI with fictional Agent APIs and media.
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, Tray } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -85,7 +85,9 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
       res.setHeader('Content-Type', item.type); res.end(item.bytes); return;
     }
     assert.equal(req.headers['x-token'], token, 'Agent API requests must keep the auth header');
-    if (url.pathname === '/api/events') {
+    if (url.pathname === '/api/exit' && req.method === 'POST') {
+      json(res, {ok:true});
+    } else if (url.pathname === '/api/events') {
       json(res, { name: 'Ghost', character_name: 'Ghost', user_name: 'Mira', activity_enabled:activitySwitches['/api/activity'], glance_enabled:activitySwitches['/api/glance'],
         quiet_enabled:activitySwitches['/api/quiet-hours'], quiet_hours:'23:00–07:00', events: events.filter(e => e.id > Number(url.searchParams.get('after') || 0)),
         busy: false, ready: true, stopped: false, stopping: false, pending, models:modelFixture,
@@ -311,6 +313,9 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   const backend = require('../backend.cjs');
   backend.connect = async () => ({ url: `${origin}/?t=${token}`, origin, name:'Ghost', character_name:'Ghost', user_name:'Mira' });
   backend.validRoot = async () => true;
+  let trayMenu;
+  const setContextMenu = Tray.prototype.setContextMenu;
+  Tray.prototype.setContextMenu = function(menu) { trayMenu = menu; return setContextMenu.call(this, menu); };
   mediaPermission = require('../main.cjs');
   app.setPath('userData', temp);
   app.setPath('sessionData', path.join(temp, 'session'));
@@ -318,16 +323,20 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   const output = path.join(__dirname, '../test-output');
   await fs.mkdir(output, {recursive:true});
   const screenshot = async (window, name) => fs.writeFile(path.join(output, name), (await window.webContents.capturePage()).toPNG());
-  let pet;
-  await wait(() => { pet = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('pet.html')); return pet?.isVisible(); }, 'pet not visible');
-  assert.equal(pet.getBounds().width, 320);
-  const prefs = pet.webContents.getLastWebPreferences();
-  assert.equal(prefs.contextIsolation, true); assert.equal(prefs.sandbox, true); assert.equal(prefs.nodeIntegration, false);
-  await wait(() => pet.webContents.executeJavaScript('document.querySelector("img").complete && document.querySelector("img").naturalWidth > 0'), 'Peter image missing');
-  const toggle = () => pet.webContents.executeJavaScript('document.querySelector("#pet-toggle").dispatchEvent(new KeyboardEvent("keydown", {key:"Enter",bubbles:true}))');
-  await toggle();
   let chat;
-  await wait(() => { chat = BrowserWindow.getAllWindows().find(w => w !== pet); return chat?.isVisible(); }, 'chat not visible');
+  await wait(() => { chat = BrowserWindow.getAllWindows().find(w => /chat\.html$/.test(w.webContents.getURL())); return chat?.isVisible(); }, 'chat not visible');
+  Tray.prototype.setContextMenu = setContextMenu;
+  assert.ok(trayMenu, 'native tray menu not installed');
+  const trayAction = label => {
+    const item = trayMenu.items.find(entry => entry.label === label);
+    assert.ok(item, 'missing tray action: ' + label);
+    item.click(item, chat, {});
+  };
+  assert.equal(BrowserWindow.getAllWindows().length, 1);
+  assert.equal(chat.isAlwaysOnTop(), false);
+  assert.equal(chat.isMinimizable(), true);
+  const prefs = chat.webContents.getLastWebPreferences();
+  assert.equal(prefs.contextIsolation, true); assert.equal(prefs.sandbox, true); assert.equal(prefs.nodeIntegration, false);
   chat.webContents.on('console-message', (_event, level, message, line, sourceId) => console.log(`CHAT CONSOLE level=${level} ${sourceId}:${line} ${message}`));
   chat.webContents.on('render-process-gone', (_event, details) => console.error('CHAT RENDER PROCESS GONE', JSON.stringify(details)));
   await wait(async () => {
@@ -335,7 +344,6 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     catch { return false; }
   }, 'history missing');
   assert.equal(await chat.webContents.executeJavaScript('document.title'), 'Ghost');
-  assert.equal(await pet.webContents.executeJavaScript('document.querySelector("img").alt'), 'Ghost');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("[data-life-owner=character]").textContent'), 'Ghost');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("[data-life-owner=user]").textContent'), 'Mira');
   if (process.env.VEIL_WORKSPACE_PREVIEW === '1') {
@@ -415,7 +423,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.equal(await chat.webContents.executeJavaScript('!document.querySelector(".veil-select-menu.open")'),true,'custom dropdown must close with Escape');
   assert.equal(await chat.webContents.executeJavaScript('window.veilDesktop.detachView("chat",{x:800,y:400})'),true,'chat should detach');
   let detachedChat;
-  await wait(()=>{detachedChat=BrowserWindow.getAllWindows().find(w=>w!==pet&&w!==chat&&w.webContents.getURL().includes('view=chat'));return detachedChat?.isVisible()},'detached chat window missing');
+  await wait(()=>{detachedChat=BrowserWindow.getAllWindows().find(w=>w!==chat&&w.webContents.getURL().includes('view=chat'));return detachedChat?.isVisible()},'detached chat window missing');
   await wait(()=>detachedChat.webContents.executeJavaScript('document.querySelector("#detached-title").textContent === "Ghost · 聊天"'),'detached chat title did not update to the configured identity');
   detachedChat.setSize(360,460);
   await wait(()=>detachedChat.webContents.executeJavaScript('document.body.classList.contains("detached-window") && document.querySelector("#voice-hold").getBoundingClientRect().width>0'),'narrow detached chat did not finish rendering');
@@ -581,7 +589,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     wait.reason = detail;
     return false;
   }, () => `sidebar drag, rail sync, or context detach failed: ${wait.reason || 'no detail'}`);
-  const contextWindow = () => BrowserWindow.getAllWindows().find(w => w !== pet && w !== chat && w.webContents.getURL().includes('view=context'));
+  const contextWindow = () => BrowserWindow.getAllWindows().find(w => w !== chat && w.webContents.getURL().includes('view=context'));
   await wait(() => { const win = contextWindow(); return win && !win.webContents.isLoading(); }, 'context tab did not finish loading after detach');
   const detachedContext = contextWindow();
   detachedContext.close();
@@ -778,11 +786,15 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await chat.webContents.executeJavaScript(`document.querySelector('.chat-message-actions .chat-action-item').click()`);
   assert.equal(await chat.webContents.executeJavaScript('!document.querySelector(".msg[data-media-id=fictional-voice] .voice-transcript").hidden'),true,'transcription should appear only after choosing the menu item');
   await wait(() => chat.webContents.executeJavaScript('document.querySelector(".msg-image").complete && document.querySelector(".msg-image").naturalWidth > 0'), 'restored image did not decode');
-  await screenshot(pet, 'pet.png');
   await screenshot(chat, 'chat.png');
 
-  chat.close(); assert.equal(chat.isDestroyed(), false); assert.equal(chat.isVisible(), false);
-  await toggle(); await wait(() => chat.isVisible(), 'chat did not reopen');
+  chat.close(); assert.equal(chat.isDestroyed(), false);
+  await wait(() => chat.isMinimized(), 'close must minimize to taskbar');
+  trayAction('打开聊天'); await wait(() => chat.isVisible() && !chat.isMinimized(), 'tray did not reopen chat');
+  await chat.webContents.executeJavaScript('document.querySelector("#collapse").click()');
+  await wait(() => chat.isMinimized(), 'collapse did not minimize');
+  app.emit('second-instance'); await wait(() => chat.isVisible() && !chat.isMinimized(), 'second instance did not reopen chat');
+  assert.equal(BrowserWindow.getAllWindows().length, 1);
   assert.equal(sends, 4); assert.equal(approvals, 1);
   const loadProbePhotos = async (...names) => {
     await chat.webContents.executeJavaScript(`(async () => {
@@ -829,17 +841,11 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.deepEqual(probeUploads, ['probe-offline','probe-storage','probe-first','probe-last']);
   assert.deepEqual(probePosts.slice(-2).map(row => row.text), ['[图片]', 'send the remaining photos']);
   assert.ok(probePosts.every(row => /^photo-[a-z0-9-]+_[a-z0-9-]+$/.test(row.request_id)));
-  await pet.webContents.executeJavaScript('window.companion.menu()');
-  let menuWindow;
-  await wait(() => { menuWindow = BrowserWindow.getAllWindows().find(w => w !== pet && w !== chat); return menuWindow?.isVisible(); }, 'pet menu missing');
-  const menuText = await menuWindow.webContents.executeJavaScript('document.body.textContent');
-  assert.match(menuText, /展开 \/ 收起聊天/); assert.match(menuText, /外观设置/); assert.match(menuText, /查看自主活动/);
-  assert.doesNotMatch(menuText, /Coming Soon/);
-  await menuWindow.webContents.executeJavaScript('document.querySelector("[data-action=appearance]").click()');
-  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#more-view").hidden'), 'appearance settings did not open');
+  trayAction('外观设置');
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#more-view").hidden'), 'tray appearance settings did not open');
   assert.equal(await chat.webContents.executeJavaScript('window.veilDesktop.detachView("mcp",{x:400,y:200})'),true);
   let detachedMCP;
-  await wait(()=>{detachedMCP=BrowserWindow.getAllWindows().find(w=>w!==pet&&w!==chat&&w.webContents.getURL().includes('view=mcp'));return detachedMCP?.isVisible()},'MCP detached window missing');
+  await wait(()=>{detachedMCP=BrowserWindow.getAllWindows().find(w=>w!==chat&&w.webContents.getURL().includes('view=mcp'));return detachedMCP?.isVisible()},'MCP detached window missing');
   await wait(()=>detachedMCP.webContents.executeJavaScript('document.querySelector("#offline").style.display==="none"'),'detached MCP window lost Agent events');
   await wait(()=>detachedMCP.webContents.executeJavaScript('document.querySelector("#mcp-list").textContent.includes("echo")'),'detached MCP service list missing');
   assert.equal(await detachedMCP.webContents.executeJavaScript('!document.querySelector(".msg-voice audio[src], .msg-image[src], .msg-file-image[src], .msg-sticker[src]")'),true,'non-chat detached pages must not load hidden chat media');
@@ -964,7 +970,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await chat.webContents.executeJavaScript('document.querySelector("#favorites-filter").click()');
   await wait(() => chat.webContents.executeJavaScript('document.querySelector("#chat-search").open && document.querySelector("#chat-search-results").textContent.includes("Previously saved message")'), 'favorites must load persisted archive results');
   await chat.webContents.executeJavaScript('document.querySelector("#chat-search").close()');
-  await chat.webContents.executeJavaScript('document.querySelector("[data-page=activity]").click()');
+  trayAction('查看自主活动');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#activity-view").hidden && document.querySelectorAll("#activity-view .settings-group").length===1 && document.querySelectorAll("#activity-view .settings-group [role=switch]").length===3 && document.querySelectorAll("#activity-view .workspace-activity-aside").length===0'), 'activity switches must share one settings group');
 
   await chat.webContents.executeJavaScript('document.querySelector(\'[aria-label="自动翻译的说明"]\').scrollIntoView({block:"center"}); void 0');
@@ -1075,7 +1081,15 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   })()`);
   assert.deepEqual(albumView, [1,2,false,'Literal QQ','A reply'],
     'QQ messages render as ordinary bubbles without a source label or changing literal text');
-  console.log('SMOKE PASS: local dark chat, history, audio-only permissions, >5 MB image compression and decode, automatic-language dictation, send-first voice with hidden transcript and appearance settings, right-click menu, audio loading, activity controls, hide/reopen, sandbox');
-  clearTimeout(failSafe);
-  server.close(); app.exit(0);
+  app.once('will-quit', () => {
+    clearTimeout(failSafe);
+    server.close();
+    if (requests.filter(route => route === '/api/exit').length !== 1) {
+      console.error('Tray quit did not issue exactly one backend exit request');
+      app.exit(1);
+      return;
+    }
+    console.log('SMOKE PASS: chat, history, media, activity, native tray menu, minimize/restore, authenticated complete exit');
+  });
+  trayAction('完全退出（含后台 Agent）');
 })().catch(error => { console.error(error); clearTimeout(failSafe); server?.close(); app.exit(1); });
