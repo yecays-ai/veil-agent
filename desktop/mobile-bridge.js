@@ -200,7 +200,6 @@ if (!window.veilDesktop) {
     clearBackground: async () => (await request('/api/mobile/background', { clear: true })).ok,
     getBackground: async () => (await request('/api/mobile/background')).data.dataUrl || null,
     // Mobile custom CSS uses the shared browser storage, not a desktop file.
-    petSize: () => Promise.resolve(null), setPetSize: no,
     getVisualTheme: async () => ({visualTheme: localStorage.getItem('veil-mobile-visual-theme')}),
     saveTheme: async visualTheme => localStorage.setItem('veil-mobile-visual-theme', visualTheme),
     getAvatar: () => Promise.resolve(''), saveAvatar: no, clearAvatar: no,
