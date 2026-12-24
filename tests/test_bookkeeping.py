@@ -62,6 +62,20 @@ class BookkeepingTests(unittest.TestCase):
         self.assertEqual(imported['transactions'][0]['accountName'],'Cash')
         self.assertIsNone(imported['transactions'][0]['accountId'])
 
+    def test_default_account_and_balance_calibration(self):
+        self.api('save_account', dict(id='alipay', name='支付宝', kind='alipay', balance_cents=4100))
+        tx = dict(id='ordinary', title='Lunch', category='daily', memberId='lan', type='expense',
+                  amount_cents=1730, dateKey='2026-12-24', timeLabel='11:10', note='')
+        result = self.api('add_transaction', tx)
+        self.assertEqual((result['transactions'][0]['accountId'], result['accounts'][0]['balance_cents']), ('alipay', 2370))
+        self.api('add_transaction', tx)
+        result = self.api('save_account', dict(id='alipay', name='支付宝', kind='alipay', balance_cents=3000))
+        self.assertEqual(result['transactions'][0]['amount_cents'], 1730)
+        result = self.api('edit_transaction', dict(tx, accountId='alipay', amount_cents=1000))
+        self.assertEqual(result['accounts'][0]['balance_cents'], 3730)
+        result = self.api('delete_transaction', id='ordinary')
+        self.assertEqual(result['accounts'][0]['balance_cents'], 4730)
+
     def test_chat_transfer_projects_each_direction_once(self):
         from veil.life.wallet import settle_transfer, update
         chat = self.fixture.hub.chat

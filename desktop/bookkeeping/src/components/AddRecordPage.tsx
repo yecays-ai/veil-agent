@@ -63,7 +63,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
   const [type, setType] = useState<TransactionType>('expense');
   const [memberId, setMemberId] = useState<MemberId>(defaultMember);
   const [category, setCategory] = useState<TransactionCategory>('api_ai');
-  const [accountId,setAccountId]=useState("");
+  const [accountId,setAccountId]=useState("alipay");
   const [saving,setSaving]=useState(false);
   const pending=useRef<{key:string,item:TransactionItem}|null>(null);
   const [exprStr, setExprStr] = useState<string>('');
@@ -132,7 +132,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
   };
 
   const computedAmount = evaluateExpression(exprStr);
-  const canSave = !saving && Number.isFinite(computedAmount) && computedAmount > 0;
+  const canSave = !saving && accounts.some(a=>a.id===accountId) && Number.isFinite(computedAmount) && computedAmount > 0;
   const activeCatMeta = getCategoryMeta(categories, category);
 
   const handleConfirmPress = async () => {
@@ -169,7 +169,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
       timeLabel: `${hh}:${mm}`,
       isShared,
       note: trimmedNote,
-      accountId:accountId||undefined,
+      accountId,
       accountName:accounts.find(a=>a.id===accountId)?.name,
     };
 
@@ -308,7 +308,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
             <ChevronRight className="w-4 h-4 text-[#B4A99E] shrink-0" />
           </button>
 
-          <div className="min-h-[50px] px-4 py-2.5 flex items-center gap-3 text-[13px]"><Wallet className="w-4 h-4 text-[#9E9388]"/><span className="text-[#8E8379] shrink-0 w-9">账户</span><select aria-label="支付账户（选填，联动余额）" className="flex-1 bg-transparent" value={accountId} onChange={e=>setAccountId(e.target.value)}><option value="">不指定</option>{accounts.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select></div>
+          <div className="min-h-[50px] px-4 py-2.5 flex items-center gap-3 text-[13px]"><Wallet className="w-4 h-4 text-[#9E9388]"/><span className="text-[#8E8379] shrink-0 w-9">账户</span><select aria-label="支付账户" className="flex-1 bg-transparent" value={accountId} onChange={e=>setAccountId(e.target.value)}>{accounts.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select></div>
           {/* Row C: Time / Date Selector */}
           <div className="min-h-[50px] px-4 py-2.5 flex items-center justify-between gap-2">
             <div className="flex items-center gap-3 min-w-0">

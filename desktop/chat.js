@@ -813,7 +813,7 @@ if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){
   voiceHold.title='当前环境无法录音';
 }
 setBusy(true);
-setInterval(()=>{if(document.hidden)return;const page=document.body.dataset.currentPage;if(page==='life')loadLife();else if(page==='bookkeeping'||page==='me'||page==='workspace-budget')refreshBookkeeping()},15000);
+setInterval(()=>{if(document.hidden)return;const page=document.body.dataset.currentPage;if(page==='life')loadLife();else if(page==='bookkeeping'||page==='me')refreshBookkeeping()},15000);
 const configOverviewRefresh=$('config-overview-refresh');
 configOverviewRefresh.onclick=async()=>{
   const status=$('config-overview-status'), rows=$('config-overview-rows');

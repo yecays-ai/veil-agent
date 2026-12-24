@@ -14,9 +14,9 @@ function refreshBookkeeping(refresh=true){
   const alpha=document.documentElement.classList.contains('mobile') ? 1 : Number(style.getPropertyValue('--view-alpha').trim() || style.getPropertyValue('--window-alpha').trim() || 1);
   bookkeepingFrame.contentWindow.postMessage({type:'bookkeepingRefresh',alpha,refresh:refresh!==false},'*');
 }
-function openBookkeeping(){
+function openBookkeeping(target){
   const page=document.body.dataset.currentPage;
-  const host=$({'me':'me-bookkeeping-host','workspace-budget':'budget-bookkeeping-host'}[page]||'ledger-bookkeeping-host');
+  const host=$(page==='me'?'me-bookkeeping-host':'ledger-bookkeeping-host');
   if(!bookkeepingFrame){
     bookkeepingFrame=document.createElement('iframe');
     bookkeepingFrame.className='bookkeeping-frame';
@@ -25,7 +25,7 @@ function openBookkeeping(){
     bookkeepingFrame.referrerPolicy='no-referrer';
     bookkeepingFrame.onload=refreshBookkeeping;
   }
-  const src='bookkeeping/dist/index.html'+(page==='me'?'?view=wallet&member=lan':page==='workspace-budget'?'?view=api_budget':'?view=home')+(window.veilMobile?'&phone=1':'');
+  const src='bookkeeping/dist/index.html'+(page==='me'?'?view=wallet&member=lan':target==='api_budget'?'?view=api_budget':'?view=home')+(window.veilMobile?'&phone=1':'');
   if(bookkeepingFrame.getAttribute('src')!==src)bookkeepingFrame.src=src;
   else refreshBookkeeping();
   if(bookkeepingFrame.parentElement!==host)host.replaceChildren(bookkeepingFrame);

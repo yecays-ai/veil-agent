@@ -224,7 +224,7 @@
     }
     if (page === 'peter') window.peterLoadPage?.();
     if (page === 'life' && !target) window.loadLife?.();
-    if (['bookkeeping', 'me', 'workspace-budget'].includes(page)) openBookkeeping();
+    if (['bookkeeping', 'me'].includes(page)) openBookkeeping(target);
     if (page === 'together') window.veilChatArchive.loadTogether();
     if (page === 'mcp') loadMCP();
     if (target && page === 'instructions') window.veilOpenSnapshot?.(target);
@@ -392,7 +392,7 @@
     document.body.classList.add('detached-window');
     $('detached-header').hidden = false;
     const shortTitle = {chat:'聊天',activity:'活动记录',context:'实时上下文',instructions:'指令',memory:'记忆',
-      life:'生活',mcp:'MCP',more:'设置',peter:'角色档案',diagnostics:'诊断',bookkeeping:'记账',me:'我的主页','workspace-budget':'账本预算'}[detachedView];
+      life:'生活',mcp:'MCP',more:'设置',peter:'角色档案',diagnostics:'诊断',bookkeeping:'记账',me:'我的主页'}[detachedView];
     if (shortTitle) $('detached-title').append(' · ' + shortTitle);
     else $('detached-title').textContent = pageView(detachedView).querySelector('h2').textContent;
     void go(detachedView, null, true);

@@ -15,7 +15,6 @@ let screenPopPollTimer = null, screenPopPolling = false, quitFlushStarted = fals
 const VIEW_NAMES = new Set([
   'chat', 'peter', 'activity', 'context', 'memory', 'life', 'mcp', 'more', 'bookkeeping', 'me',
   'brain-home', 'brain-health', 'brain-recall', 'brain-cognition', 'workspace-events',
-  'workspace-budget',
   'diagnostics', 'instructions',
 ]);
 const settings = { size: 320, theme: 'light', visualTheme: 'rose' };
@@ -499,7 +498,7 @@ const MEMORY_POSTS = ['/api/memory/edit', '/api/memory/delete', '/api/memory/ver
   '/api/memory/archive', '/api/memory/unarchive', '/api/memory/lock', '/api/memory/seen',
   '/api/memory/event/split', '/api/memory/event/move', '/api/work-checkpoint'];
 const BRAIN_VIEWS = ['brain-home', 'brain-health', 'brain-recall', 'brain-cognition', 'workspace-events'];
-const CONFIG_VIEWS = ['workspace-budget', 'diagnostics', 'instructions'];
+const CONFIG_VIEWS = ['diagnostics', 'instructions'];
 const noQuery = (_params, keys) => keys.length === 0;
 const onlyKeys = (...allowed) => (_params, keys) => keys.every(key => allowed.includes(key));
 const optional = (params, key, pattern) => !params.has(key) || pattern.test(params.get(key));
@@ -517,8 +516,8 @@ const CHAT_GET = new Map([
       (order === 'after,context' && ['none', 'voice'].includes(p.get('context'))));
   }, EVENT_VIEWS]],
   ['/api/life', [noQuery, ['life']]],
-  ['/api/wallet', [noQuery, ['bookkeeping', 'me', 'workspace-budget']]],
-  ['/api/bookkeeping', [noQuery, ['bookkeeping', 'me', 'workspace-budget']]],
+  ['/api/wallet', [noQuery, ['bookkeeping', 'me']]],
+  ['/api/bookkeeping', [noQuery, ['bookkeeping', 'me']]],
   ['/api/stickers', [noQuery, MAIN_ONLY]],
   ['/api/windows-apps', [noQuery, SETTINGS_VIEWS]],
   ['/api/peter-page', [(params, keys) => noQuery(params, keys)
@@ -588,7 +587,7 @@ const CHAT_POST = new Map([
   ...posts(['/api/instructions'], CONFIG_VIEWS),
   ...posts(['/api/mcp'], ['mcp', ...CONFIG_VIEWS]),
   ...posts(['/api/life'], ['life']),
-  ...posts(['/api/wallet', '/api/bookkeeping'], ['bookkeeping', 'me', 'workspace-budget']),
+  ...posts(['/api/wallet', '/api/bookkeeping'], ['bookkeeping', 'me']),
   ...posts(['/api/peter-page'], ['peter', ...BRAIN_VIEWS]),
   ...posts(['/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle', '/api/brain/consolidation/run'], BRAIN_VIEWS),
   ...posts(['/api/brain/consolidation/settings'], [...BRAIN_VIEWS, ...SETTINGS_VIEWS, 'bookkeeping', 'me']),
@@ -934,7 +933,7 @@ ipcMain.handle('approval:open', event => fromChatPage(event) ? openApprovals() :
 ipcMain.handle('approval:notify', (event, item) => fromChatPage(event) ? notifyApproval(item) : false);
 ipcMain.handle('view:focus', (event, view, target) => {
   if (!fromChatPage(event) || !VIEW_NAMES.has(view)) return false;
-  if (target !== undefined && (!['memory', 'workspace-events', 'brain-recall', 'instructions'].includes(view) ||
+  if (target !== undefined && (view === 'bookkeeping' ? target !== 'api_budget' : !['memory', 'workspace-events', 'brain-recall', 'instructions'].includes(view) ||
       typeof target !== 'string' || !target || target.length > 200)) return false;
   const detached = detachedWindows.get(view);
   const win = detached && !detached.isDestroyed() ? detached : chat;

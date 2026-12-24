@@ -238,6 +238,8 @@ def execute(chat, body=None, *, actor='user', record_id=None):
             require(isinstance(data,dict))
             if record_id:
                 data={**data,'id':record_id}
+            if action == 'add_transaction' and not data.get('accountId'):
+                data = {**data, 'accountId': DEFAULT_ACCOUNT['id']}
             item=validate_entity(table,data,state)
             old=next((r for r in state[table] if r['id']==item['id']),None)
             if action == 'edit_transaction':
@@ -273,7 +275,7 @@ BOOKKEEPING_TOOL = {'type':'function','function':{
             'title':{'type':'string'},'memberId':{'type':'string','enum':['lan','peter']},
             'type':{'type':'string','enum':['expense','income']},'category':{'type':'string'},
             'amount_cents':{'type':'integer'},'dateKey':{'type':'string'},'timeLabel':{'type':'string'},
-            'note':{'type':'string'},'accountId':{'type':'string'},
+            'note':{'type':'string'},'accountId':{'type':'string','description':'Actual payment account ID; defaults to Alipay if omitted.'},
             'isShared':{'type':'boolean'},
         },'required':['title','memberId','type','amount_cents','dateKey','timeLabel','category'],
         'additionalProperties':False},

@@ -390,12 +390,11 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await wait(()=>instructionsWindow.isDestroyed(),'instructions window did not merge');
   await snapshotWindow.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0);true');
   await wait(()=>snapshotWindow.isDestroyed(),'context window did not merge');
-  for (const [view, expected] of [['bookkeeping','?view=home'],['me','?view=wallet&member=lan'],['workspace-budget','?view=api_budget']]) {
+  for (const [view, expected] of [['bookkeeping','?view=home'],['me','?view=wallet&member=lan']]) {
     assert.equal(await chat.webContents.executeJavaScript(`window.veilDesktop.detachView(${JSON.stringify(view)},{x:800,y:400})`),true);
     let detached;
     await wait(()=>{detached=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('view='+view));
       return detached?.webContents.mainFrame.frames.find(f=>f.url.includes('bookkeeping/dist/index.html'+expected))?.executeJavaScript('!!document.querySelector("#root")?.children.length');},'detached ledger page did not mount: '+view);
-    if(view==='workspace-budget')await wait(()=>detached.webContents.mainFrame.frames.find(f=>f.url.includes(expected))?.executeJavaScript('document.body.textContent.includes("29.82")'),'detached budget summary not authorized');
     await detached.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0);true');
     await wait(()=>detached.isDestroyed(),'detached ledger page did not merge: '+view);
   }
@@ -896,10 +895,11 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await wait(() => relationshipRows[1].text === 'An edit while confirmation is saving' &&
     chat.webContents.executeJavaScript('!window.peterPageDirty()'), 'relationship draft did not save');
   assert.equal(relationshipRows[0].status, 'confirmed', 'saving a newer draft rolled back an accepted confirmation');
-  await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=workspace-budget]").click()');
+  await chat.webContents.executeJavaScript('window.veilWorkspace.go("bookkeeping","api_budget")');
   const budgetFrame=()=>chat.webContents.mainFrame.frames.find(f=>f.url.includes('bookkeeping/dist/index.html?view=api_budget'));
   await wait(()=>budgetFrame()?.executeJavaScript(`!!document.querySelector('[aria-label="今日与本月 API 消耗"]') && document.body.textContent.includes('29.82')`),'native ledger API budget did not render real summary');
   assert.equal(await budgetFrame().executeJavaScript('[...document.querySelectorAll("button")].some(b=>b.textContent.includes("调上限"))'),true,'budget limit editor missing');
+  assert.equal(await chat.webContents.executeJavaScript(`!document.querySelector('[data-page-view="workspace-budget"]') && Math.abs(document.querySelector('#ledger-bookkeeping-host').clientWidth-document.querySelector('#bookkeeping-view').clientWidth)<=2`),true,'retired budget page or constrained ledger host');
   assert.equal(await chat.webContents.executeJavaScript('!!document.querySelector("#brain-health-view input[type=radio]") && !document.querySelector("#diag-cost")'),true,'health or diagnostics entry regressed');
   await chat.webContents.executeJavaScript('window.veilWorkspace.go("diagnostics")');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#diagnostics-view")?.hidden'), 'diagnostics did not open');
@@ -940,7 +940,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=more]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#more-view").hidden && (document.querySelector("#more-view .settings-section")?.getBoundingClientRect().width || 0) >= 500'), 'settings card collapsed narrow');
   assert.equal(await chat.webContents.executeJavaScript('!!document.querySelector("#model-advanced-body") && !!document.querySelector("#model-advanced-headers") && !!document.querySelector("#model-preset-chips") && !!document.querySelector("#endpoint-list") && !!document.querySelector("#builtin-model-max-output")'), true, 'model controls missing');
-  await chat.webContents.executeJavaScript('document.querySelector("[data-setting-page=workspace-budget]").click()');
+  await chat.webContents.executeJavaScript('document.querySelector("#open-budget-settings").click()');
   await wait(() => budgetFrame()?.executeJavaScript('document.body.textContent.includes("29.82")'), 'settings budget shortcut did not open native ledger page');
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=more]").click()');
   await chat.webContents.executeJavaScript('document.querySelector("[data-setting-page=brain-home]").click()');

@@ -53,6 +53,23 @@ class BookkeepingBudgetUiTest(TestCase):
                     page.goto(f'http://127.0.0.1:{port}/mobile/?t={KEY}')
                     page.locator('#mobile-navigation [data-page="bookkeeping"]').click()
                     frame = page.frame_locator('#ledger-bookkeeping-host iframe')
+                    self.assertEqual(page.locator('[data-page-view=workspace-budget]').count(), 0)
+                    self.assertEqual(fixture.call('/api/bookkeeping', {'action':'save_account','data':{
+                        'id':'alipay','name':'支付宝','kind':'alipay','balance_cents':4100}})[0], 200)
+                    page.reload()
+                    page.locator('#mobile-navigation [data-page="bookkeeping"]').click()
+                    expect(frame.get_by_role('region',name='双人共享钱包卡')).to_contain_text('41.00')
+                    host = page.locator('#ledger-bookkeeping-host')
+                    self.assertLessEqual(abs(host.evaluate('el=>el.clientWidth-el.parentElement.clientWidth')), 2)
+                    frame.get_by_role('button',name='记一笔',exact=False).first.click()
+                    expect(frame.get_by_role('combobox',name='支付账户')).to_have_value('alipay')
+                    for digit in ('1','7','.','3'):
+                        frame.get_by_role('button',name=digit,exact=True).click()
+                    frame.get_by_role('button',name='确定',exact=True).click()
+                    expect(frame.get_by_role('region',name='双人共享钱包卡')).to_contain_text('23.70')
+                    state=fixture.call('/api/bookkeeping')[1]
+                    self.assertEqual((state['accounts'][0]['balance_cents'],state['transactions'][0]['accountId']), (2370,'alipay'))
+                    fixture.call('/api/bookkeeping',{'action':'delete_transaction','id':state['transactions'][0]['id']})
                     frame.get_by_role('button', name='查看 Peter 每日 API 费用与预算详情' if width<500 else '今日 API', exact=False).first.click()
                     overview = frame.get_by_role('region', name='今日与本月 API 消耗')
                     expect(overview).to_contain_text('1.250001')
