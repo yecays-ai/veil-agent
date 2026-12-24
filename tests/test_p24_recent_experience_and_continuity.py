@@ -106,18 +106,19 @@ class P24TimeAndCrossDayTests(unittest.TestCase):
 class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
     setUp = test_chat.ChatTests.setUp
 
-    def _add_photo(self, filename, caption, msg_id):
+    def _add_photo(self, filename, caption, msg_id, data=TINY_PNG):
         folder = self.store.root / self.cfg.id / 'media'
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / filename).write_bytes(TINY_PNG)
+        (folder / filename).write_bytes(data)
         self.store.append(self.chat.path, {
             'role': 'user', 'content': caption, 'message_id': msg_id, 'request_id': msg_id,
             'media': {'filename': filename, 'mime': 'image/png', 'kind': 'image'},
         })
 
     def test_older_photos_roll_out_and_exact_chat_search_delivers_original(self):
-        # Batch A: 2 photos with distinct captions
-        self._add_photo('batch-a1.png', 'batch A first photo', 'a1')
+        # The recalled file must have different bytes from every other fixture.
+        a1 = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC')
+        self._add_photo('batch-a1.png', 'batch A first photo', 'a1', a1)
         self._add_photo('batch-a2.png', 'batch A second photo', 'a2')
         self.store.append(self.chat.path, {'role': 'assistant', 'content': 'saw batch A', 'message_id': 'r1'})
         # 4 intermediate text turns move batch A outside the nearby window.
@@ -146,9 +147,9 @@ class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
             self.assertIn('chat:' + mid, str(first))
             self.assertIn(caption, str(first))
         self.assertEqual(len(photos(final)), 2)
-        self.assertIn(TINY_DATA_URI, str(photos(final)[-1]))
+        self.assertIn('data:image/png;base64,' + base64.b64encode(a1).decode(), str(photos(final)[-1]))
         self.assertIn('Photo 1/1 of chat:a1', str(final))
-        self.assertEqual((self.store.root / self.cfg.id / 'media' / 'batch-a1.png').read_bytes(), TINY_PNG)
+        self.assertEqual((self.store.root / self.cfg.id / 'media' / 'batch-a1.png').read_bytes(), a1)
 
     def test_tight_budget_degrades_oldest_photo_before_dropping_text_or_newer_photo(self):
         self._add_photo('old.png', 'older cat photo', 'old1')
