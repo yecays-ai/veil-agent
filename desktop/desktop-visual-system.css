@@ -262,12 +262,15 @@ body:not(.detached-window) .life-nav{border:0;border-radius:0;background:transpa
 #log::-webkit-scrollbar,.page::-webkit-scrollbar{display:none;width:0;height:0}
 
 /* Keep the mobile composer order: input row first, one tray below it. */
-body .composer{position:relative;width:min(100%,820px);max-width:none;display:flex;flex-wrap:wrap;margin:0 auto}
+body .composer{position:relative;width:min(100%,820px);max-width:none;display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 auto;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none}
+body .composer:focus-within{border:0;box-shadow:none}
 body .composer #composer-more,body .composer #send{position:static;display:grid;flex:0 0 40px;place-items:center;width:40px;height:40px;min-width:40px;margin:0;padding:0;border:0;border-radius:50%;background:transparent;color:var(--veil-soft);box-shadow:none}
-body .composer .chat-input-shell{position:relative}
-body .composer #box{color:var(--veil-ink);font:14px/1.45 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;outline:0}
+body .composer .chat-input-shell{position:relative;display:flex;flex:1 1 180px;align-items:center;min-width:0;min-height:42px;border:1px solid var(--veil-rule-strong);border-radius:24px;background:rgb(var(--surface-rgb)/var(--view-alpha,var(--window-alpha)))}
+body .composer .chat-input-shell:focus-within{border-color:var(--veil-accent)}
+body .composer #box{width:100%;min-width:0;min-height:40px;max-height:116px;padding:9px 44px 9px 14px;border:0;border-radius:24px;background:transparent;color:var(--veil-ink);font:14px/1.45 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;outline:0}
+body .composer #box:focus{border:0}
 body .composer-tray[hidden]{display:none!important}
-body .composer-tray{display:grid;flex:1 0 100%;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;min-width:0;max-height:min(40vh,320px);overflow-y:auto;overflow-x:hidden;padding:10px 0 2px;background:transparent;scrollbar-width:none}
+body .composer-tray{display:grid;flex:1 0 100%;order:5;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;min-width:0;max-height:min(40vh,320px);overflow-y:auto;overflow-x:hidden;padding:10px 0 2px;background:transparent;scrollbar-width:none}
 body .composer-tray::-webkit-scrollbar{display:none;width:0;height:0}
 body .composer-tray>button{position:static;display:flex;
   flex-direction:column;align-items:center;justify-content:center;gap:4px;
@@ -299,10 +302,11 @@ body #sticker-status[hidden]{display:none}
 body .sticker-tools{max-height:min(40vh,320px);overflow-y:auto;overflow-x:hidden}
 body .voice-record-status{position:static;flex:1 1 auto;min-width:0;max-width:100%;padding:0 12px 0 4px;border:0;border-radius:0;background:transparent;box-shadow:none}
 body .voice-record-status[hidden]{display:none!important}
-@media(max-width:700px){body .composer-tray>button{min-height:62px}}
+@media(max-width:700px){body .composer-tray{grid-template-columns:repeat(4,minmax(0,1fr))}body .composer-tray>button{min-height:62px}body .composer .chat-input-shell{flex-basis:120px}}
+@media(max-width:420px){body .composer{gap:6px}body .composer #composer-more,body .composer #send{flex:0 0 36px;width:36px;height:36px;min-width:36px}body .composer .chat-input-shell{flex:1 1 0;min-width:0}}
 body:not(.detached-window) .sticker-tray,body.detached-window[data-current-page="chat"] .sticker-tray{display:flex;flex-direction:column;grid-column:auto;grid-row:auto;margin:0;padding:10px 0 2px;border:0;border-radius:0;background:transparent;box-shadow:none}
 body:not(.detached-window) .composer .chat-input-shell #voice-hold,
-body.detached-window[data-current-page="chat"] .composer .chat-input-shell #voice-hold{display:grid;place-items:center;padding:0;border:0;border-radius:50%;background:transparent;color:var(--veil-soft);box-shadow:none}
+body.detached-window[data-current-page="chat"] .composer .chat-input-shell #voice-hold{position:absolute;inset:auto 4px 3px auto;display:grid;place-items:center;width:34px;height:34px;min-width:34px;margin:0;padding:0;border:0;border-radius:50%;background:transparent;color:var(--veil-soft);box-shadow:none}
 body:not(.detached-window) .composer .chat-input-shell #voice-hold:hover,body.detached-window[data-current-page="chat"] .composer .chat-input-shell #voice-hold:hover{background:var(--veil-accent-soft);color:var(--veil-accent)}
 body:not(.detached-window) .composer .chat-input-shell #voice-hold[aria-pressed="true"],body.detached-window[data-current-page="chat"] .composer .chat-input-shell #voice-hold[aria-pressed="true"]{background:var(--veil-accent-soft);color:var(--veil-accent)}
 body:not(.detached-window) .composer>#request-reply,

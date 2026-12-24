@@ -76,6 +76,11 @@ class BookkeepingTests(unittest.TestCase):
         row = result['transactions'][0]
         self.assertEqual((row['memberId'],row['type'],row['amount_cents'],row['accountId']),('lan','expense',100,'alipay'))
         self.assertEqual(result['accounts'][0]['balance_cents'],900)
+        from veil.life.bookkeeping import invoke
+        self.api('save_prefs',dict(walletPrefs={'lan':{'monthlyBudget_cents':1000}}))
+        summary=json.loads(invoke(chat,{'action':'view','month':'current','memberId':'lan'},'budget-view')[0])['summary']
+        self.assertEqual(summary['current_month_budgets']['lan']['remaining_cents'],900)
+        self.assertEqual(summary['expense_cents'],100) # ordinary reward is not a real-account transfer
         self.assertEqual(self.fixture.call('/api/wallet')[1]['pocket_cents'],300)
         self.api('delete_transaction',id=row['id'],status=400)
         returned = {'recipient':'user','amount':'0.40','note':'Returned allowance'}

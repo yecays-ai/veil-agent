@@ -328,7 +328,7 @@ test('bookkeeping and profile reuse the local app and its restricted API bridge'
   const $=id=>{if(!nodes.has(id))nodes.set(id,make());return nodes.get(id)};
   const body={dataset:{currentPage:'me'}};
   let onMessage, mobile=false;
-  const context={document:{body,documentElement:{classList:{contains:()=>mobile}},createElement:make},$,getComputedStyle:()=>({getPropertyValue:name=>name==='--window-alpha'?'0.65':''}),window:{addEventListener(type,fn){assert.equal(type,'message');onMessage=fn},veilDesktop:{request:async(path)=>{requests.push(path);return {ok:true,path}}}}};
+  const context={document:{body,documentElement:{classList:{contains:()=>mobile}},createElement:make},$,getComputedStyle:()=>({getPropertyValue:name=>name==='--window-alpha'?'0.65':''}),window:{addEventListener(type,fn){assert.equal(type,'message');onMessage=fn},veilDesktop:{request:async(path,body)=>{requests.push([path,body===undefined?null:JSON.parse(JSON.stringify(body))]);return {ok:true,path}}}}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../chat-wallet.js'),'utf8'),context);
   context.bindWallet();
   context.openBookkeeping();
@@ -361,5 +361,5 @@ test('bookkeeping and profile reuse the local app and its restricted API bridge'
   assert.equal(replies.at(-1).result.ok,true);
   await request(frame.contentWindow,'/api/models','unrelated',{use:{peter:'other'}});
   assert.equal(replies.at(-1).result.status,400);
-  assert.deepEqual(requests,['/api/bookkeeping','/api/models']);
+  assert.deepEqual(requests,[['/api/bookkeeping',null],['/api/models',{limits:{daily_cny:'5'}}]]);
 });

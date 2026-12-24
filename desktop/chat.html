@@ -45,9 +45,9 @@
       <button type="button" class="subnav-tab" data-subnav-page="diagnostics" data-subnav-group="config">系统诊断</button>
     </div></nav></div>
     <div class="header-status" aria-label="角色 状态" data-identity-aria-label="{character_name} 状态">
-      <button id="header-activity-toggle" type="button" class="header-status-item" aria-label="自主活动" aria-pressed="false" disabled><i id="autonomy-indicator" class="status-dot is-pending"></i><span><span class="header-autonomy-label">自主活动：</span><b id="header-autonomy-status">读取中</b></span></button>
+      <span class="header-status-item"><i id="autonomy-indicator" class="status-dot is-pending"></i><span>自主活动：<b id="header-autonomy-status">读取中</b></span></span>
       <span class="header-wake"><span data-lucide="clock" data-size="14"></span><span>下次唤醒</span><b id="header-next-wake">读取中…</b></span>
-      <div class="header-model"><span id="chat-current-model" hidden></span><div id="chat-model-chips" role="group" aria-label="聊天模型">读取中…</div><select id="chat-provider-select" aria-label="浏览中转站" disabled><option>读取中…</option></select></div>
+      <label class="header-model" title="下一句生效"><span data-lucide="cpu" data-size="14"></span><select data-model-picker id="model-switch" aria-label="角色 用的模型" disabled data-identity-aria-label="{character_name} 用的模型"><option>读取中…</option></select></label>
       <div class="theme-pills" role="group" aria-label="主题色板"><button type="button" class="theme-pill-btn t-rose" data-visual-theme-pick="rose" aria-pressed="true" aria-label="烟粉珍珠白" title="烟粉珍珠白"></button><button type="button" class="theme-pill-btn t-gold" data-visual-theme-pick="gold" aria-pressed="false" aria-label="香槟奶油白" title="香槟奶油白"></button><button type="button" class="theme-pill-btn t-blue" data-visual-theme-pick="blue" aria-pressed="false" aria-label="雾蓝银灰" title="雾蓝银灰"></button><button type="button" class="theme-pill-btn t-night" data-visual-theme-pick="night" aria-pressed="false" aria-label="深色夜幕" title="深色夜幕"></button></div>
     </div>
     <div class="top-actions"><button id="favorites-filter" type="button" aria-haspopup="dialog" aria-label="查看收藏的消息" title="查看收藏的消息"><span data-lucide="star"></span><span class="phone-favorites-label" aria-hidden="true">收藏</span></button><button id="rail-toggle" type="button" aria-label="显示今日与 角色 的活动" aria-pressed="false" title="显示今日与 角色 的活动" data-identity-aria-label="显示今日与 {character_name} 的活动" data-identity-title="显示今日与 {character_name} 的活动"><span data-lucide="panel-right-open"></span></button><button id="expand" aria-label="铺满桌面，再点恢复小窗" title="铺满桌面，再点恢复小窗"><span data-lucide="maximize-2"></span></button><button id="collapse" aria-label="收起聊天窗口" title="收起"><span data-lucide="minimize-2"></span></button></div>
@@ -59,7 +59,6 @@
     <div class="workspace-nav-group">
       <div class="workspace-nav-title">日常</div>
       <button class="nav-item active" data-page="chat" aria-current="page" title="拖出成独立窗口"><span data-lucide="message-square"></span><span class="nav-label">聊天</span></button>
-      <button class="nav-item" type="button" id="chat-favorites-nav" title="收藏"><span data-lucide="star"></span><span class="nav-label">收藏</span></button>
       <button class="nav-item" data-page="life" title="拖出成独立窗口"><span data-lucide="calendar-heart"></span><span class="nav-label">生活记录</span></button>
       <button class="nav-item" type="button" data-page="bookkeeping"><span data-lucide="wallet"></span><span class="nav-label">记账</span></button>
       <button class="nav-item" type="button" data-page="me"><span data-lucide="user"></span><span class="nav-label">我的主页</span></button>
@@ -134,7 +133,6 @@
   <dialog id="chat-search" aria-labelledby="chat-search-heading">
     <header><h2 id="chat-search-heading">查找聊天记录</h2><button type="button" data-close aria-label="关闭">×</button></header>
     <form><input type="search" maxlength="200" placeholder="搜一句话或关键词" aria-label="关键词"><button type="submit">搜索</button></form>
-    <div id="chat-favorites-owner" role="group" aria-label="收藏的人" hidden><button type="button" data-favorite-owner="user" aria-pressed="true"><span data-identity-text="{user_name} 的收藏">你的收藏</span></button><button type="button" data-favorite-owner="character" aria-pressed="false"><span data-identity-text="{character_name} 的收藏">角色的收藏</span></button></div>
     <p role="status"></p><div id="chat-search-results"></div><button type="button" id="chat-search-more" hidden>更多结果</button>
   </dialog>
 
@@ -429,8 +427,6 @@
       <button id="composer-more" type="button" aria-label="添加内容" aria-expanded="false" title="添加内容"><span data-lucide="plus"></span></button>
       <input id="image-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp,application/pdf,video/mp4,video/webm,video/quicktime" multiple hidden>
       <div class="chat-input-shell"><textarea id="box" rows="1" placeholder="和 角色 说点什么…" data-identity-placeholder="和 {character_name} 说点什么…"></textarea><button id="voice-hold" type="button" aria-label="录制语音消息" title="录制语音消息"><span data-lucide="mic"></span></button><div id="voice-record-status" class="voice-record-status" hidden><button id="voice-record-cancel" type="button" aria-label="取消录音">取消</button><span id="voice-record-label" role="status">录音中</span><time id="voice-record-clock" role="timer">0:00</time></div></div>
-      <button id="chat-translate-quick" type="button" aria-label="双语译文" aria-pressed="false" title="双语译文"><span data-lucide="languages"></span><span>译文</span></button>
-      <label id="chat-reasoning-quick" hidden><span data-lucide="brain"></span><select id="chat-reasoning-level" aria-label="聊天模型推理强度"></select></label>
       <button id="request-reply" type="button" aria-label="请求回复" title="请求回复"><span class="request-reply-icon" data-lucide="sparkles"></span><span class="compose-stop-icon" data-lucide="stop"></span></button>
       <button id="send" aria-label="发送"><span class="compose-send-icon" data-lucide="send"></span><span class="compose-stop-icon" data-lucide="stop"></span></button>
       <section id="composer-tray" class="composer-tray" aria-label="添加内容" hidden>

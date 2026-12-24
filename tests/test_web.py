@@ -340,21 +340,6 @@ output_cny_per_million = "8"
                          [('answer-1', False, True), ('lan-1', True, False)])
         self.assertEqual([row['id'] for row in self.call('/api/chat/search?favorites=1&offset=1')[1]['items']],
                          ['lan-1'])
-        from veil.chat.interactions import execute_message_interact
-        def favorites(owner, **args):
-            return self.call('/api/chat/search?' + urlencode({'favorites':'1','favorite_owner':owner,**args}))[1]['items']
-        self.assertNotIn('character_favorite_reason', favorites('character')[0])
-        def interact(favorite, **reason):
-            return execute_message_interact(self.hub.chat, json.dumps({'action':'favorite','message_id':'lan-1','favorite':favorite,**reason}))
-        self.assertEqual(interact(True, reason='I want to keep this moment.')[1], '成功')
-        self.assertEqual(interact(True, reason='Invented afterwards')[1], '成功')
-        self.assertEqual([r['id'] for r in favorites('user')], ['lan-1'])
-        self.assertEqual([r['id'] for r in favorites('character', offset=1)], ['lan-1'])
-        self.assertEqual(favorites('character', offset=1)[0]['character_favorite_reason'], 'I want to keep this moment.')
-        self.assertEqual(interact(False)[1], '成功')
-        self.assertEqual(interact(True)[1], '成功')
-        self.assertNotIn('character_favorite_reason', favorites('character', offset=1)[0])
-        self.assertEqual(self.call('/api/chat/search?favorites=1&favorite_owner=bad')[0],400)
         search = '/api/chat/search?' + urlencode({'q': '邮局'})
         self.assertEqual(self.call(search, token='wrong')[0], 403)
         self.assertEqual([row['id'] for row in self.call(search)[1]['items']], ['lan-1'])
@@ -372,22 +357,6 @@ output_cny_per_million = "8"
         self.assertEqual(result['activity'][yesterday.date().isoformat()], 2)
         self.assertEqual(result['keepsakes'], [{'id': 'lan-1', 'text': '一起去邮局'}])
         self.model.assert_not_called()
-
-    def test_favorite_owner_filter_precedes_pagination(self):
-        from veil.chat.interactions import PROCESSING_LOG
-        stamp = datetime.now(timezone.utc).isoformat()
-        for i in range(35):
-            self.store.append('test/chat.jsonl', {'role':'user','message_id':f'peter-{i}','content':'Peter saved','time':stamp})
-            self.store.append(f'test/{PROCESSING_LOG}', {'interaction': {
-                'kind':'favorite','actor':'character','message_id':f'peter-{i}','reason':f'moment {i}'}})
-            self.store.append('test/chat.jsonl', {'role':'assistant','message_id':f'lan-{i}','content':'Lan saved',
-                                                 'time':stamp,'favorite':True})
-        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
-        path = '/api/chat/search?favorites=1&favorite_owner=character'
-        first, last = self.call(path)[1], self.call(path + '&offset=30')[1]
-        self.assertEqual((len(first['items']),first['more'],len(last['items']),last['more']),(30,True,5,False))
-        self.assertEqual([r['id'] for r in first['items']+last['items']],[f'peter-{i}' for i in reversed(range(35))])
-        self.assertEqual(last['items'][-1]['character_favorite_reason'],'moment 0')
 
     def test_context_snapshots_report_readiness_missing_and_real_sent_steps(self):
         from veil.system import request_snapshots
@@ -821,7 +790,7 @@ output_cny_per_million = "8"
     def test_seven_withdrawals_report_success_only_when_they_land(self):
         from tests.test_free_reply import _text_message, _tool_message
 
-        cfg = replace(self.cfg, tools={'enabled': True,'max_steps': 8})
+        cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 12000}, tools={'enabled': True,'max_steps': 8})
         seen = []
 
         def model(messages, **kwargs):

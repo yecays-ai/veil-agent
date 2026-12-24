@@ -390,11 +390,12 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await wait(()=>instructionsWindow.isDestroyed(),'instructions window did not merge');
   await snapshotWindow.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0);true');
   await wait(()=>snapshotWindow.isDestroyed(),'context window did not merge');
-  for (const [view, expected] of [['bookkeeping','?view=home'],['me','?view=wallet&member=lan']]) {
+  for (const [view, expected] of [['bookkeeping','?view=home'],['me','?view=wallet&member=lan'],['workspace-budget','?view=api_budget']]) {
     assert.equal(await chat.webContents.executeJavaScript(`window.veilDesktop.detachView(${JSON.stringify(view)},{x:800,y:400})`),true);
     let detached;
     await wait(()=>{detached=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('view='+view));
       return detached?.webContents.mainFrame.frames.find(f=>f.url.includes('bookkeeping/dist/index.html'+expected))?.executeJavaScript('!!document.querySelector("#root")?.children.length');},'detached ledger page did not mount: '+view);
+    if(view==='workspace-budget')await wait(()=>detached.webContents.mainFrame.frames.find(f=>f.url.includes(expected))?.executeJavaScript('document.body.textContent.includes("29.82")'),'detached budget summary not authorized');
     await detached.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0);true');
     await wait(()=>detached.isDestroyed(),'detached ledger page did not merge: '+view);
   }
@@ -420,7 +421,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await wait(()=>detachedChat.webContents.executeJavaScript('document.body.classList.contains("detached-window") && document.querySelector("#voice-hold").getBoundingClientRect().width>0'),'narrow detached chat did not finish rendering');
   assert.equal(await detachedChat.webContents.executeJavaScript('(()=>{const composer=document.querySelector(".composer").getBoundingClientRect(),shell=document.querySelector(".chat-input-shell").getBoundingClientRect(),mic=document.querySelector("#voice-hold").getBoundingClientRect(),send=document.querySelector("#send").getBoundingClientRect();return shell.width>100&&mic.left>=shell.left&&mic.right<=shell.right&&send.right<=composer.right&&Math.abs(mic.top+mic.bottom-shell.top-shell.bottom)<=2})()'),true,'narrow detached composer must keep the voice control inside its input');
   await detachedChat.webContents.executeJavaScript('document.querySelector("#composer-more").click()');
-  assert.equal(await detachedChat.webContents.executeJavaScript('(()=>{const trayEl=document.querySelector("#composer-tray"),tray=trayEl.getBoundingClientRect(),shell=document.querySelector(".chat-input-shell").getBoundingClientRect(),mic=document.querySelector("#voice-hold").getBoundingClientRect(),reply=document.querySelector("#request-reply").getBoundingClientRect();const ok=tray.top>=reply.bottom&&mic.right<=shell.right&&reply.top>=shell.bottom&&trayEl.scrollWidth<=trayEl.clientWidth;if(ok)return true;return JSON.stringify({trayTop:Math.round(tray.top),shellBottom:Math.round(shell.bottom),micRight:Math.round(mic.right),shellRight:Math.round(shell.right),replyTop:Math.round(reply.top),scrollWidth:trayEl.scrollWidth,clientWidth:trayEl.clientWidth,hidden:trayEl.hidden});})()'),true,'narrow detached composer must keep the tray below the input and reply outside it');
+  assert.equal(await detachedChat.webContents.executeJavaScript('(()=>{const trayEl=document.querySelector("#composer-tray"),tray=trayEl.getBoundingClientRect(),shell=document.querySelector(".chat-input-shell").getBoundingClientRect(),mic=document.querySelector("#voice-hold").getBoundingClientRect(),reply=document.querySelector("#request-reply").getBoundingClientRect();const ok=tray.top>=shell.bottom&&mic.right<=shell.right&&reply.left>=shell.right&&trayEl.scrollWidth<=trayEl.clientWidth;if(ok)return true;return JSON.stringify({trayTop:Math.round(tray.top),shellBottom:Math.round(shell.bottom),micRight:Math.round(mic.right),shellRight:Math.round(shell.right),replyLeft:Math.round(reply.left),scrollWidth:trayEl.scrollWidth,clientWidth:trayEl.clientWidth,hidden:trayEl.hidden,replyPos:getComputedStyle(reply).position});})()'),true,'narrow detached composer must keep the tray below the input and reply outside it');
   await detachedChat.webContents.executeJavaScript('document.querySelector("#composer-more").click()');
   // Detached windows start pinned (settings default), so the first click unpins and the second re-pins.
   await wait(() => detachedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").getAttribute("aria-pressed")==="true"'), 'detached pin should start pinned');
@@ -626,7 +627,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     const tray = $('composer-tray'), plus = $('composer-more'), stickers = $('sticker-panel');
     plus.click();
     if (tray.hidden || plus.getAttribute('aria-expanded') !== 'true') throw new Error('tools tray did not open');
-    $('box').focus();
+    $('box').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true})); $('box').focus();
     if (!tray.hidden || plus.getAttribute('aria-expanded') !== 'false') throw new Error('focus did not close the tools tray');
     plus.click();
     $('sticker-button').click();

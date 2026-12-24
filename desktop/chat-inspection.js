@@ -667,8 +667,6 @@ function renderDashboard(s){
     renderModels(s.models);
     $('activity-toggle').checked=activityEnabled;
     $('activity-toggle').disabled=stopping||stopped||exiting;
-    $('header-activity-toggle').disabled=$('activity-toggle').disabled;
-    $('header-activity-toggle').setAttribute('aria-pressed',String(activityEnabled));
     $('wakes-today').textContent=Number.isInteger(s.wakes_today)&&Number.isInteger(s.daily_max_runs)?s.wakes_today+' / '+s.daily_max_runs+' 次':'未提供';
     $('quiet-status').textContent=s.quiet_hours||'未配置';
     $('quiet-toggle').checked=s.quiet_enabled===true;

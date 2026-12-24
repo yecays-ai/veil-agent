@@ -2,16 +2,12 @@
 const bubbleTranslationRequests=new Map(),bubbleTranslationKey='veil-chat-auto-translate';
 const bubbleTranslationToggle=document.getElementById('chat-auto-translate');
 const bubbleTranslationStatus=document.getElementById('chat-translation-status');
-const bubbleTranslationQuick=document.getElementById('chat-translate-quick');
 let bubbleTranslationEnabled=false,bubbleTranslationRevision=0;
 let bubbleTranslationRunning=0,bubbleTranslationObserver;
 try{bubbleTranslationEnabled=localStorage.getItem(bubbleTranslationKey)==='on'}catch(_){}
 if(bubbleTranslationToggle)bubbleTranslationToggle.checked=bubbleTranslationEnabled;
-bubbleTranslationQuick?.setAttribute('aria-pressed',String(bubbleTranslationEnabled));
-bubbleTranslationQuick?.addEventListener('click',()=>bubbleTranslationToggle?.click());
 function setBubbleTranslationEnabled(enabled){
   if(bubbleTranslationToggle)bubbleTranslationToggle.checked=enabled;
-  bubbleTranslationQuick?.setAttribute('aria-pressed',String(enabled));
   if(bubbleTranslationEnabled===enabled)return;
   bubbleTranslationEnabled=enabled;
   if(bubbleTranslationStatus)bubbleTranslationStatus.hidden=true;

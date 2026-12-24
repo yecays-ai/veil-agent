@@ -279,11 +279,36 @@ class ChatSendUITests(unittest.TestCase):
                         getBackground: async () => '', getPinned: async () => false,
                     }, {get: (target,key) => target[key] || (async () => null)});
                     """
+                if mobile:
+                    page.add_init_script("""let fakeHeight;
+                        Object.defineProperty(visualViewport, 'height', {get: () => fakeHeight ?? innerHeight});
+                        window.testKeyboardHeight = h => {fakeHeight = h; visualViewport.dispatchEvent(new Event('resize'))};
+                    """)
                 page.add_init_script(f"(() => {{const inject={LATE_RESULT}; window.testSendMode='late'; {transport}}})()")
                 page.set_default_timeout(8000)
                 page.goto(f'http://127.0.0.1:{port}{suffix}' if mobile else url)
                 if mobile:
                     page.locator('button[data-page="chat"]:visible').first.click()
+                    draft = page.locator('#box')
+                    draft.focus()
+                    page.evaluate('testKeyboardHeight(534)')
+                    page.wait_for_function("document.documentElement.style.getPropertyValue('--phone-keyboard-height') === '310px'")
+                    draft.blur()
+                    page.evaluate('testKeyboardHeight(844)')
+                    page.locator('#composer-more').click()
+                    page.locator('#transfer-button').click()
+                    page.locator('#virtual-card-amount').focus()
+                    page.evaluate('testKeyboardHeight(280)')
+                    expect(page.locator('html.phone-keyboard-open')).to_have_count(1)
+                    page.wait_for_function("document.documentElement.style.getPropertyValue('--phone-viewport-height') === '280px'")
+                    self.assertEqual(page.evaluate("document.documentElement.style.getPropertyValue('--phone-keyboard-height')"), '310px')
+                    page.locator('#virtual-card-close').click()
+                    page.evaluate('testKeyboardHeight(844)')
+                    page.locator('#composer-more').click()
+                    page.locator('#sticker-button').click()
+                    expect(page.locator('#sticker-panel')).to_be_visible()
+                    self.assertAlmostEqual(page.locator('#sticker-panel').bounding_box()['height'], 306, delta=2)
+                    page.locator('#composer-more').click()
                 else:
                     tray = page.locator('#composer-tray')
                     self.assertTrue(tray.is_hidden())
@@ -336,18 +361,12 @@ class ChatSendUITests(unittest.TestCase):
                     favorites.tap()
                     dialog = page.locator('#chat-search')
                     expect(dialog).to_be_visible()
-                    expect(dialog.locator('.archive-message')).to_have_count(1)
-                    dialog.locator('[data-favorite-owner="character"]').click()
-                    expect(dialog.locator('.archive-message')).to_have_count(1)
-                    dialog.locator('[data-favorite-owner="user"]').click()
-                    expect(dialog.locator('.archive-message')).to_have_count(1)
+                    expect(dialog.locator('.archive-message')).to_have_count(2)
                     dialog.locator('[data-close]').click()
                     second_bubble.tap()
                     page.get_by_role('menuitem', name='取消收藏', exact=True).tap()
                     expect(second_bubble.locator('.msg-favorite')).to_have_count(0)
                     favorites.tap()
-                    expect(dialog.locator('.archive-message')).to_have_count(0)
-                    dialog.locator('[data-favorite-owner="character"]').click()
                     expect(dialog.locator('.archive-message')).to_have_count(1)
                     dialog.locator('[data-close]').click()
                     expect(second_bubble).to_be_visible()

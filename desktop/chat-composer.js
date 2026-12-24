@@ -66,6 +66,7 @@ window.createVeilComposer = ({ $, input, root, api, clientId, enabled, stickers,
   }
   const changed=()=>{sync(true);onChange()};
   input.addEventListener('focus',()=>{if(panel)setPanel(null);else changed()});
+  input.addEventListener('pointerdown',()=>{if(panel)setPanel(null)});
   input.addEventListener('blur',()=>{ime=false;sync(false);onChange()});
   let hadDraft=false, cancelTimer;
   function forgetDraft(){

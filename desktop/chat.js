@@ -585,7 +585,6 @@ function bindActivitySwitch(id,path,status,apply){
 bindActivitySwitch('activity-toggle','/api/activity','activity-status',enabled=>{
   activityEnabled=enabled;$('activity-status').textContent=enabled?'已开启':'已暂停';
 });
-$('header-activity-toggle').onclick=()=>$('activity-toggle').click();
 bindActivitySwitch('quiet-toggle','/api/quiet-hours','quiet-status');
 bindActivitySwitch('glance-toggle','/api/glance','glance-status',enabled=>{$('glance-status').textContent=enabled?'已开启':'已暂停'});
 $('exit-service').onclick=async()=>{

@@ -7,46 +7,9 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
   const modelPrice=m=>m.billing==='call'
     ? (m.cny_per_call!=null?`每次 ¥${m.cny_per_call}`:'')
     : (m.input_cny_per_million!=null||m.output_cny_per_million!=null?`输入 ¥${m.input_cny_per_million??0} / 输出 ¥${m.output_cny_per_million??0}`:'');
-  const roleSelectors={peter:['use-peter'],autonomy:['use-autonomy'],delegate:['use-delegate'],
+  const roleSelectors={peter:['model-switch','use-peter'],autonomy:['use-autonomy'],delegate:['use-delegate'],
     background:['use-background'],glance:['use-glance'],image_gen:['use-image-gen']};
   const customModels=()=>modelsView.models.filter(m=>!m.builtin);
-  const quickReasoning=$('chat-reasoning-level');
-  quickReasoning.replaceChildren(...Array.from($('model-advanced-reasoning').options,o=>o.cloneNode(true)));
-  function syncQuickReasoning(view){
-    const model=view?.models.find(m=>m.id===view.use.peter);
-    $('chat-reasoning-quick').hidden=!model?.thinking||model.protocol==='gemini_native';
-    quickReasoning.value=view?.request_options?.peter?.reasoning_effort||'';
-    quickReasoning.disabled=modelsSaving||isStopping();syncVeilSelect(quickReasoning);
-  }
-  quickReasoning.onchange=async()=>{
-    const values={},effort=quickReasoning.value,previous=modelsView.request_options?.peter||{};
-    for(const key of ['temperature','top_p','max_tokens'])if(Object.hasOwn(previous,key))values[key]=previous[key];
-    if(effort)values.reasoning_effort=effort;else delete values.reasoning_effort;
-    await saveModels({request_parameters:{role:'peter',values}},'推理强度已保存，下次请求生效。');
-    syncQuickReasoning(modelsView);
-  };
-  const provider=$('chat-provider-select'),chips=$('chat-model-chips'),currentLabel=$('chat-current-model');
-  let lastChatModel=null;
-  const modelGroup=m=>m.builtin?'builtin':m.endpoint;
-  provider.onchange=()=>renderModelChips(modelsView);
-  function renderModelChips(view){
-    const active=view?.use.peter,models=view?.models||[],current=models.find(m=>m.id===active);
-    const groups=new Map(models.map(m=>[modelGroup(m),m.builtin?'内置':m.endpoint_name]));
-    let group=provider.value;
-    if(active!==lastChatModel||!groups.has(group))group=current?modelGroup(current):groups.keys().next().value||'';
-    lastChatModel=active;
-    provider.replaceChildren(...Array.from(groups,([id,name])=>modelOption(id,name)));
-    provider.value=group;provider.disabled=!groups.size;syncVeilSelect(provider);
-    currentLabel.hidden=!current||modelGroup(current)===group;
-    currentLabel.textContent=current?'当前 '+(current.label||current.model):'';currentLabel.title=current?modelName(current):'';
-    chips.replaceChildren(...models.filter(m=>modelGroup(m)===group).map(m=>{
-      const chip=actionBtn(m.label||m.model,()=>useModel('peter',m.id));
-      chip.dataset.modelId=m.id;chip.setAttribute('aria-pressed',String(m.id===active));chip.title=modelName(m)+(m.key_set?'':'（未配置 Key）');
-      chip.disabled=modelsSaving||isStopping()||!m.key_set;return chip;
-    }));
-    if(!groups.size)chips.textContent='未配置模型';
-  }
-  function syncModelChips(){for(const chip of chips.children)chip.disabled=modelsSaving||isStopping()||!modelsView?.models.find(m=>m.id===chip.dataset.modelId)?.key_set}
   function modelOption(value,label){const o=document.createElement('option');o.value=value;o.textContent=label;return o}
   function actionBtn(label,onClick,danger=false){
     const b=document.createElement('button');b.type='button';b.textContent=label;
@@ -115,12 +78,12 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     }
   }
   function renderModels(view){
-    const card=$('models-card');
-    if(!view){card.hidden=true;renderModelChips(null);syncQuickReasoning(null);return}
-    card.hidden=false;syncModelChips();syncQuickReasoning(view);
+    const card=$('models-card'),sw=$('model-switch');
+    if(!view){card.hidden=true;sw.disabled=true;return}
+    card.hidden=false;sw.disabled=modelsSaving||isStopping();
     const signature=JSON.stringify(view);
     if(signature===modelsSignature)return;
-    modelsSignature=signature;modelsView=view;renderModelChips(view);
+    modelsSignature=signature;modelsView=view;
     for(const [role,ids] of Object.entries(roleSelectors)){
       for(const id of ids)fillModelSelect($(id),view,(role==='delegate'||role==='image_gen')?(view.use[role]||''):view.use[role],role);
     }
@@ -233,17 +196,17 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
   async function saveModels(change,done){
     if(!modelsView)return false;
     if(modelsSaving){showModelsError('保存中，稍后再点');return false}
-    modelsSaving=true;syncModelChips();showModelsError('');
+    modelsSaving=true;showModelsError('');
     try{
       const r=await api('/api/models',change);const data=await r.json();
       if(!r.ok){if(data?.models)renderModels(data.models);const msg=(data&&(data.message||data.error))||'保存失败，检查 Agent 连接';showModelsError(msg);add('error',msg);return false}
       modelsSignature='';renderModels(data.models);if(done)add('notice',done);return true;
     }catch{const msg='保存失败，检查 Agent 连接';showModelsError(msg);add('error',msg);return false}
-    finally{modelsSaving=false;syncModelChips();syncQuickReasoning(modelsView);renderFallbacks()}
+    finally{modelsSaving=false;$('model-switch').disabled=isStopping();renderFallbacks()}
   }
   async function useModel(role,id){
     if(!modelsView||modelsSaving||id===modelsView.use[role])return;
-    modelsSaving=true;syncModelChips();
+    modelsSaving=true;
     try{
       const r=await api('/api/models/use',{role,model:id});const data=await r.json();
       if(!r.ok){add('error',(data&&data.message)||'切换失败，重试');modelsSignature='';renderModels(data?.models||modelsView);return}
@@ -252,8 +215,8 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
       if(role==='image_gen'){add('notice',!id?'生图模型已关闭。':'生图模型已设为 '+modelName(m)+'，下次请求生效。');return}
       if(role==='glance'||role==='autonomy'||role==='delegate'){const lbl={glance:'瞄一眼',autonomy:'自主活动',delegate:'子 Agent'}[role];add('notice',lbl+(id==='follow-chat'||!id?'已改为跟随聊天模型。':'改用 '+modelName(m)+'，下次运行生效。'));return}
       add('notice',role==='peter'?('下一句起，'+characterName()+' 用 '+modelName(m)+'。'):'记忆后台改成 '+modelName(m)+'，重启后生效');
-    }catch{modelsSignature='';renderModels(modelsView);add('error','切换失败，检查 Agent 连接')}
-    finally{modelsSaving=false;syncModelChips();syncQuickReasoning(modelsView);renderFallbacks()}
+    }catch{add('error','切换失败，检查 Agent 连接')}
+    finally{modelsSaving=false;$('model-switch').disabled=isStopping();renderFallbacks()}
   }
   for(const [role,ids] of Object.entries(roleSelectors))for(const id of ids){const el=$(id);if(el)el.onchange=e=>useModel(role,e.target.value)}
   function openEndpointForm(e){

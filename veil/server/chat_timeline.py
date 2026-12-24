@@ -203,8 +203,7 @@ def publish_interaction_update(hub, chat, payload):
         elif kind in ('react', 'unreact'):
             hub.push('message_updated', '', message_id=mid, reactions=payload.get('reactions') or {})
         elif kind in ('favorite', 'unfavorite'):
-            hub.push('message_updated', '', message_id=mid, character_favorite=bool(payload.get('character_favorite')),
-                     character_favorite_reason=payload.get('character_favorite_reason'))
+            hub.push('message_updated', '', message_id=mid, character_favorite=bool(payload.get('character_favorite')))
     if activity := payload.get('activity'):
         eid = hub.push('interaction_activity', **activity)
         if kind in ('favorite', 'react') and payload.get('soft_notice'):
@@ -241,7 +240,6 @@ def restore_chat_timeline(hub, chat):
                  **({'has_heart': True} if msg['message_id'] in heart_ids else {}),
                  **({'reactions': state['reactions']} if state.get('reactions') else {}),
                  **({'character_favorite': True} if state.get('character_favorite') else {}),
-                 **({'character_favorite_reason': state['character_favorite_reason']} if state.get('character_favorite_reason') else {}),
                  **({'recalled': True} if msg.get('recalled') else {}),
                  **bubble_fields(hub, msg))
     if read_id := latest_read_message_id(chat, records):
@@ -358,10 +356,7 @@ def archive_search(chat, query):
         rows = _archive_rows(chat)
         idx = next((i for i, r in enumerate(rows) if r['message_id'] == target), None)
         return (200, {'items': [_row_view(r) for r in rows[max(0, idx - 5):idx + 6]]}) if idx is not None else (404, {'error': '这条消息已经不在聊天记录里。'})
-    owner = query.get('favorite_owner', [''])[0]
-    if owner not in ('', 'user', 'character'):
-        return 400, {'error': '无效的收藏筛选。'}
-    term, fav = query.get('q', [''])[0].strip().casefold(), bool(owner or query.get('favorites') == ['1'])
+    term, fav = query.get('q', [''])[0].strip().casefold(), query.get('favorites') == ['1']
     try:
         offset, day = max(0, int(query.get('offset', ['0'])[0])), date.fromisoformat(query['day'][0]) if 'day' in query else None
     except ValueError:
@@ -370,11 +365,9 @@ def archive_search(chat, query):
         return 200, {'items': [], 'more': False}
     stars = chat_interactions.project_message_states(chat) if fav else {}
     matches = [r for r in reversed(_archive_rows(chat)) if (day is None or _row_day(r) == day) and term in (r.get('content') or '').casefold()
-               and (not fav or owner != 'character' and r.get('favorite')
-                    or owner != 'user' and stars.get(r['message_id'], {}).get('character_favorite'))]
+               and (not fav or r.get('favorite') or stars.get(r['message_id'], {}).get('character_favorite'))]
     return 200, {'items': [{**_row_view(r), 'favorite': bool(r.get('favorite')),
-                            'character_favorite': bool(stars.get(r['message_id'], {}).get('character_favorite')),
-                            **({'character_favorite_reason': reason} if (reason := stars.get(r['message_id'], {}).get('character_favorite_reason')) else {})}
+                            'character_favorite': bool(stars.get(r['message_id'], {}).get('character_favorite'))}
                            for r in matches[offset:offset + 30]], 'more': len(matches) > offset + 30}
 
 

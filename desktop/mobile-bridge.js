@@ -318,7 +318,7 @@ if (!window.veilDesktop) {
         const followingBottom = log && log.clientHeight > 0 &&
           log.scrollHeight - log.scrollTop - log.clientHeight < 80;
         if (keyboard) {
-          root.style.setProperty('--phone-keyboard-height', Math.round(restingHeight - viewport.height) + 'px');
+          if (focused) root.style.setProperty('--phone-keyboard-height', Math.round(restingHeight - viewport.height) + 'px');
           root.style.setProperty('--phone-viewport-height', Math.round(viewport.height) + 'px');
           root.style.setProperty('--phone-viewport-top', Math.round(Math.max(0, viewport.offsetTop)) + 'px');
         } else {
