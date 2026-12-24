@@ -37,6 +37,7 @@ class BookkeepingTests(unittest.TestCase):
         self.assertEqual(len(self.api('add_transaction',tx)['transactions']), 1)
         tx['amount_cents'] = 300
         self.api('edit_transaction',tx)
+        self.api('edit_transaction',dict(tx,accountId=None),status=400)
         self.api('add_transaction',dict(tx,id='transfer',type='transfer'),status=400)
         self.assertEqual({a['id']:a['balance_cents'] for a in self.api()['accounts']}, {'alipay':0,'cash':700,'bank':1000})
         self.api('save_account',dict(id='cash',name='Cash',kind='cash',balance_cents=800))
@@ -61,6 +62,77 @@ class BookkeepingTests(unittest.TestCase):
         imported=self.api('import_commit',result,token=token)
         self.assertEqual(imported['transactions'][0]['accountName'],'Cash')
         self.assertIsNone(imported['transactions'][0]['accountId'])
+
+    def test_default_account_and_balance_calibration(self):
+        self.api('save_account', dict(id='alipay', name='支付宝', kind='alipay', balance_cents=4100))
+        tx = dict(id='ordinary', title='Lunch', category='daily', memberId='lan', type='expense',
+                  amount_cents=1730, dateKey='2026-12-24', timeLabel='11:10', note='')
+        result = self.api('add_transaction', tx)
+        self.assertEqual((result['transactions'][0]['accountId'], result['accounts'][0]['balance_cents']), ('alipay', 2370))
+        self.api('add_transaction', tx)
+        result = self.api('save_account', dict(id='alipay', name='支付宝', kind='alipay', balance_cents=3000))
+        self.assertEqual(result['transactions'][0]['amount_cents'], 1730)
+        result = self.api('edit_transaction', dict(tx, accountId='alipay', amount_cents=1000))
+        self.assertEqual(result['accounts'][0]['balance_cents'], 3730)
+        result = self.api('delete_transaction', id='ordinary')
+        self.assertEqual(result['accounts'][0]['balance_cents'], 4730)
+
+    def test_ledger_notification_is_silent_but_reward_wakes_once(self):
+        from veil.server.chat_timeline import restore_chat_timeline
+        from veil.chat.interactions import private_interaction_notices
+        from veil.tools.user_notices import deliver
+        chat, hub = self.fixture.hub.chat, self.fixture.hub
+        restore_chat_timeline(hub, chat)
+        tx = dict(id='quiet-bill', title='Quiet lunch', category='daily', memberId='lan', type='expense',
+                  amount_cents=1730, dateKey='2026-12-24', timeLabel='11:10', note='')
+        self.api('add_transaction',tx)
+        self.api('add_transaction',tx)
+        self.api('edit_transaction',dict(tx, accountId='alipay', amount_cents=1500))
+        self.api('delete_transaction',id='quiet-bill')
+        self.api('delete_transaction',id='quiet-bill')
+        activities = lambda: [e['text'] for e in hub.events if e['kind']=='interaction_activity']
+        self.assertEqual(len(activities()),3)
+        self.assertIn('Quiet lunch', activities()[0])
+        self.assertIn('17.30', activities()[0])
+        self.assertIn('Quiet lunch', str(private_interaction_notices(chat)))
+        self.assertEqual(chat.user_notices.claim_wake(),('',()))
+        self.fixture.model.assert_not_called()
+        reward = dict(action='reward', id='surprise', amount_cents=100, reason='Surprise allowance')
+        self.assertEqual(self.fixture.call('/api/wallet',reward)[0],200)
+        self.assertEqual(self.fixture.call('/api/wallet',reward)[0],200)
+        self.assertEqual(len(activities()),4)
+        self.assertIn('Surprise allowance',activities()[-1])
+        self.assertEqual(len(chat.user_notices.claim_wake()[1]),1)
+        self.fixture.model.return_value = (SimpleNamespace(content='Thanks!', tool_calls=[]), 20, 5, 0, 'stop')
+        action = hub.input_fn()
+        self.assertEqual(action.action,'system_notice')
+        deliver(chat,action.payload,hub.output)
+        self.assertIn('Surprise allowance',str(self.fixture.model.call_args))
+        self.assertEqual(chat.user_notices.claim_wake(),('',()))
+        self.assertEqual(len(activities()),4)
+        self.assertFalse(any(e['kind']=='system' and 'Surprise allowance' in e['text'] for e in hub.events))
+        original = activities()
+        chat.history, chat.rounds = chat.recent()
+        hub.events.clear()
+        restore_chat_timeline(hub,chat)
+        self.assertEqual(activities(),original)
+
+    def test_committed_record_notice_failure_and_reward_replay(self):
+        from unittest.mock import patch
+        chat = self.fixture.hub.chat
+        with patch('veil.chat.interactions._append_event', side_effect=OSError('notice unavailable')), self.assertLogs('veil.life.bookkeeping', 'WARNING'):
+            state = self.api('add_transaction', dict(id='saved', title='Lunch', category='daily',
+                memberId='lan', type='expense', amount_cents=100, dateKey='2026-12-24', timeLabel='11:10', note=''))
+        self.assertEqual(state['accounts'][0]['balance_cents'], -100)
+        self.assertEqual(self.api()['transactions'][0]['id'], 'saved')
+        reward = dict(action='reward', id='retry-reward', amount_cents=100, reason='Surprise')
+        from veil.life.wallet import update
+        with patch.object(chat.user_notices, 'add', side_effect=OSError('notice unavailable')):
+            with self.assertRaises(OSError):
+                update(chat, reward, actor='user', record_id=reward['id'])
+        self.assertEqual(self.fixture.call('/api/wallet',reward)[1]['pocket_cents'],100)
+        self.assertEqual(self.fixture.call('/api/wallet',reward)[1]['pocket_cents'],100)
+        self.assertEqual(len(chat.user_notices.claim_wake()[1]),1)
 
     def test_chat_transfer_projects_each_direction_once(self):
         from veil.life.wallet import settle_transfer, update

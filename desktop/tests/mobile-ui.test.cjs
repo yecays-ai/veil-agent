@@ -354,8 +354,8 @@ test('bookkeeping and profile reuse the local app and its restricted API bridge'
   await request(frame.contentWindow,'/api/send','denied');
   assert.equal(replies.at(-1).id,'denied');
   assert.equal(replies.at(-1).result.status,400);
-  body.dataset.currentPage='workspace-budget';context.openBookkeeping();
-  assert.equal($('budget-bookkeeping-host').children[0],frame);
+  body.dataset.currentPage='bookkeeping';context.openBookkeeping('api_budget');
+  assert.equal($('ledger-bookkeeping-host').children[0],frame);
   assert.equal(frame.src,'bookkeeping/dist/index.html?view=api_budget');
   await request(frame.contentWindow,'/api/models','budget',{limits:{daily_cny:'5'}});
   assert.equal(replies.at(-1).result.ok,true);

@@ -3,7 +3,7 @@ from decimal import Decimal
 import json
 import uuid
 
-from veil.chat.interactions import PROCESSING_LOG, publish_event, read_interactions
+from veil.chat.interactions import PROCESSING_LOG, interaction_activity, publish_event, read_interactions
 from veil.core.agent_types import UserError, now
 
 WALLET_TOOL = {'type': 'function', 'function': {
@@ -79,6 +79,7 @@ def update(chat, args, *, actor, record_id=None):
         if record_id and (previous := next((row for row in rows if row['id'] == record_id), None)):
             if any(previous.get(k) != v for k, v in event.items()):
                 raise UserError('This wallet request ID was already used.')
+            queue_reward_wake(chat, previous)
             return state
         if action == 'gift' and record_id and record_id.startswith('transfer-'):
             require_transfer_funds(chat, state['pocket_cents'], event['amount_cents'])
@@ -103,7 +104,14 @@ def update(chat, args, *, actor, record_id=None):
             raise UserError('Virtual balance is too large.')
         chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
     publish_event(chat, event)
+    queue_reward_wake(chat, event)
     return state
+
+
+def queue_reward_wake(chat, event):
+    if event['actor'] == 'user' and event['action'] == 'reward' and not event['id'].startswith('transfer-'):
+        chat.user_notices.add(interaction_activity(chat, event)['text'], kind='wallet_reward',
+                              notice_id='wallet-' + event['id'])
 
 
 def require_transfer_funds(chat, balance, amount):

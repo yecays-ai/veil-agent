@@ -70,7 +70,7 @@ window.createVeilMemoryEditors = function ({
     });
     sub.append(head, summaryLine, group('div', 'workspace-links', runBtn,
       action('查看巩固结果与演化', () => window.veilWorkspace?.go('brain-cognition')),
-      action('去预算页编辑巩固设置', () => window.veilWorkspace?.go('workspace-budget'))), statusLine);
+      action('去预算页编辑巩固设置', () => window.veilWorkspace?.go('bookkeeping','api_budget'))), statusLine);
     return sub;
   }
 

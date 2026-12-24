@@ -1071,4 +1071,4 @@ body:not(.detached-window) .sidebar-person input {
 .veil-card details.layer-item summary::-webkit-details-marker { display: none; }
 
 body :is(#me-view,#bookkeeping-view).page:not([hidden]){padding:0!important;overflow:hidden}
-body:not(.detached-window) :is(#me-view,#bookkeeping-view).page:not([hidden])>.bookkeeping-host{max-width:none!important;width:100%;height:100%;margin:0!important}
+body :is(#me-view,#bookkeeping-view).page:not([hidden])>.bookkeeping-host{max-width:none!important;width:100%;height:100%;margin:0!important}

@@ -123,7 +123,7 @@ function bindAppearance({$,notify}){
     if(event.key===APPEARANCE_KEY){appearance=loadAppearance();applyAppearance()}
     if(event.key===`${APPEARANCE_KEY}-css`){try{$('custom-css').value=event.newValue||'';applyCustomCSS(event.newValue||'')}catch{}}
   });
-  $('open-budget-settings').onclick=()=>window.veilWorkspace.go('workspace-budget');
+  $('open-budget-settings').onclick=()=>window.veilWorkspace.go('bookkeeping','api_budget');
   $('window-opacity').oninput=()=>{appearance.windowOpacity=clampSetting($('window-opacity').value,20,100,88);applyAppearance();storeAppearance()};
   $('bubble-opacity').oninput=()=>{appearance.bubbleOpacity=clampSetting($('bubble-opacity').value,55,100,90);applyAppearance();storeAppearance()};
   $('background-opacity').oninput=()=>{appearance.backgroundOpacity=clampSetting($('background-opacity').value,0,100,100);applyAppearance();storeAppearance()};

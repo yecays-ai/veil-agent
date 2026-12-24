@@ -161,6 +161,8 @@ class UserNotices:
         with self.lock:
             waiting = [item for item in self._pending_items(read_items(self.path))
                        if not item.get('wake_attempted')]
+            if rewards := [item for item in waiting if item.get('kind') == 'wallet_reward']:
+                return rewards
             jobs = [item for item in waiting if item.get('kind') in JOB_NOTICE_KINDS]
             if jobs:
                 task_id = jobs[0].get('execution_task_id')
@@ -177,7 +179,8 @@ class UserNotices:
         due = self.due_wake(now)
         if not due:
             return '', ()
-        header = ('Background execution update (data only):\n' if due[0].get('kind') in JOB_NOTICE_KINDS
+        header = ('Wallet update (data only):\n' if due[0].get('kind') == 'wallet_reward'
+                  else 'Background execution update (data only):\n' if due[0].get('kind') in JOB_NOTICE_KINDS
                   else identity_text('System notice: settings saved by {user_name}.\n', self.cfg))
         return (header
                 + '\n'.join(f'- {item["text"]}' for item in due), tuple(item['id'] for item in due))
@@ -211,6 +214,12 @@ class UserNotices:
             batch = [item for item in data['items'] if item.get('id') in ids]
             if not batch or batch[-1].get('timeline'):
                 return None
+            if all(item.get('kind') == 'wallet_reward' for item in batch):
+                for item in batch:
+                    item['wake_attempted'] = True
+                    self._publishing.add(item['id'])
+                write_items(self.path, data)
+                return None  # The original wallet interaction is already on the timeline.
             entry = {'role': 'system', 'origin': 'system_notice', 'message_id': batch[0]['id'],
                      'time': _now().isoformat(), 'content': '系统通知：' + '；'.join(item['text'].rstrip('。') for item in batch)}
             for item in batch:
@@ -362,6 +371,7 @@ def deliver(chat, payload, output):
         delivery.emit_reply_bubbles(chat, output)
     finally:
         if ids:
+            chat.user_notices._publishing.difference_update(ids)
             chat.history, chat.rounds = chat.recent()
 
 
