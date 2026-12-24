@@ -146,7 +146,7 @@ async function showChat() {
     const chatHeight = Math.min(area.height, Math.max(minimum.height, Math.round(requested.height)));
     const chatBounds = { ...clampPosition(requested.x ?? area.x, requested.y ?? area.y, chatWidth, chatHeight, area), width: chatWidth, height: chatHeight };
     chat = new BrowserWindow({ ...chatBounds, minWidth: minimum.width, minHeight: minimum.height,
-      frame: false, backgroundColor: '#fbf8f3', resizable: true,
+      frame: false, transparent: true, backgroundColor: '#00000000', resizable: true,
       hasShadow: true, alwaysOnTop: false, skipTaskbar: false,
       title: ('VEIL · '+characterName()), show: false,
       webPreferences: { preload: path.join(__dirname, 'desktop-preload.cjs'),
