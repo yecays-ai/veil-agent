@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, screen, shell, clipboard, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, shell, clipboard, Notification, Tray, Menu, nativeImage } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
@@ -7,8 +7,8 @@ const { pathToFileURL } = require('node:url');
 const { connect, validRoot, readEndpoint } = require('./backend.cjs');
 
 function characterName(){return agentEndpoint?.character_name||agentEndpoint?.name||'角色'}
-function publishIdentity(){if(pet&&!pet.isDestroyed())pet.webContents.send('pet:identity',{character_name:characterName()})}
-let pet, chat, menu, connecting = false, quitting = false, drag, petResize, agentEndpoint, saveTimer, saveChain = Promise.resolve();
+function publishIdentity(){tray?.setToolTip('VEIL · '+characterName())}
+let chat, tray, connecting = false, quitting = false, agentEndpoint, saveTimer, saveChain = Promise.resolve();
 const detachedWindows = new Map(), mergingViews = new Set();
 const screenPopWindows = new Map(), screenPopInFlight = new Set();
 let screenPopPollTimer = null, screenPopPolling = false, quitFlushStarted = false, lastEndpointRetry = 0;
@@ -17,12 +17,10 @@ const VIEW_NAMES = new Set([
   'brain-home', 'brain-health', 'brain-recall', 'brain-cognition', 'workspace-events',
   'diagnostics', 'instructions',
 ]);
-const settings = { size: 320, theme: 'light', visualTheme: 'rose' };
-const petURL = pathToFileURL(path.join(__dirname, 'pet.html')).href;
+const settings = { theme: 'light', visualTheme: 'rose' };
 const chatURL = pathToFileURL(path.join(__dirname, 'chat.html')).href;
 const screenPopURL = pathToFileURL(path.join(__dirname, 'screen-pop.html')).href;
 const viewURL = view => `${chatURL}?view=${view}&detached=1`;
-const menuURL = pathToFileURL(path.join(__dirname, 'menu.html')).href;
 function isChatMediaAllowed(contents, permission, details, currentChat = chat) {
   const detached = detachedWindows.get('chat');
   const match = (win, url) => win && !win.isDestroyed() && contents === win.webContents && details?.requestingUrl === url;
@@ -46,7 +44,6 @@ function agentRoot() { return settings.root || process.env.VEIL_AGENT_ROOT || ''
 
 async function save() {
   const write = saveChain.then(async () => {
-    if (pet && !pet.isDestroyed()) Object.assign(settings, pet.getBounds());
     await fs.mkdir(app.getPath('userData'), { recursive: true });
     await fs.writeFile(settingsPath(), JSON.stringify(settings), 'utf8');
   });
@@ -67,21 +64,6 @@ function workAreaAt(x, y) { return screen.getDisplayNearestPoint({ x, y }).workA
 function clampPosition(x, y, width, height, area) {
   return { x: Math.round(Math.max(area.x, Math.min(x, area.x + area.width - width))),
     y: Math.round(Math.max(area.y, Math.min(y, area.y + area.height - height))) };
-}
-function visibleBounds(size, position = settings) {
-  const area = workAreaAt(Number.isFinite(position.x) ? position.x : 0, Number.isFinite(position.y) ? position.y : 0);
-  const x = position.x ?? area.x + area.width - size - 24;
-  const y = position.y ?? area.y + area.height - size - 24;
-  return { ...clampPosition(x, y, size, size, area), width: size, height: size };
-}
-function positionChat() {
-  if (!pet || pet.isDestroyed() || !chat || chat.isDestroyed()) return;
-  const p = pet.getBounds(); const c = chat.getBounds(); const area = workAreaAt(p.x, p.y);
-  const right = p.x + p.width + 12;
-  const left = p.x - c.width - 12;
-  const x = right + c.width <= area.x + area.width ? right : Math.max(area.x, left);
-  const y = Math.max(area.y, Math.min(p.y + p.height / 2 - c.height / 2, area.y + area.height - c.height));
-  chat.setPosition(...Object.values(clampPosition(x, y, c.width, c.height, area)));
 }
 function detachedViewNames() {
   return [...detachedWindows].filter(([, win]) => win && !win.isDestroyed()).map(([view]) => view);
@@ -139,34 +121,14 @@ async function mergeDetachedWindow(view) {
   }
   return true;
 }
-function createPet(size = settings.size) {
-  size = Number.isFinite(size) ? Math.max(160, Math.min(720, Math.round(size))) : 320;
-  const old = pet; const previous = old && !old.isDestroyed() ? old.getBounds() : settings;
-  const bounds = visibleBounds(size, previous);
-  settings.size = size;
-  pet = new BrowserWindow({ ...bounds, frame: false, transparent: true, backgroundColor: '#00000000', resizable: false,
-    maximizable: false, minimizable: false, hasShadow: false, alwaysOnTop: true,
-    skipTaskbar: true, show: false, webPreferences: { preload: path.join(__dirname, 'preload.cjs'),
-      contextIsolation: true, nodeIntegration: false, sandbox: true } });
-  const current = pet; safeContents(current, url => url === petURL);
-  current.once('ready-to-show', () => {
-    publishIdentity(); current.showInactive(); if (old && !old.isDestroyed()) old.destroy();
-    if (!old && chat && !chat.isDestroyed()) positionChat(); save().catch(() => {});
-  });
-  current.on('move', saveSoon);
-  current.on('resize', () => {
-    const [width] = current.getSize(); settings.size = width; saveSoon();
-  });
-  current.loadURL(petURL); current.on('closed', () => { if (pet === current) pet = null; });
-}
 async function selectRoot() {
   const choice = await dialog.showOpenDialog({ title: '选择已有的 VEIL Agent 文件夹（里面有 start-web.bat）', properties: ['openDirectory'] });
   if (choice.canceled) return null;
   if (!await validRoot(choice.filePaths[0])) throw new Error('此文件夹尚未安装 Agent。请先在原 Agent 文件夹运行 setup.bat。');
   settings.root = choice.filePaths[0]; await save().catch(() => {}); return settings.root;
 }
-async function toggleChat() {
-  if (chat && !chat.isDestroyed()) { if (chat.isVisible()) chat.hide(); else { chat.show(); chat.focus(); } return; }
+async function showChat() {
+  if (chat && !chat.isDestroyed()) { if (chat.isMinimized()) chat.restore(); chat.show(); chat.focus(); return; }
   if (connecting) return; connecting = true;
   try {
     let root = agentRoot();
@@ -176,7 +138,7 @@ async function toggleChat() {
     agentEndpoint = await connect(root); if (quitting) return;
     publishIdentity();
     const restored = settings.chatBounds && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(settings.chatBounds[key]));
-    const anchor = restored ? settings.chatBounds : pet && !pet.isDestroyed() ? pet.getBounds() : { x: 0, y: 0 };
+    const anchor = restored ? settings.chatBounds : screen.getCursorScreenPoint();
     const area = workAreaAt(anchor.x ?? 0, anchor.y ?? 0);
     const minimum = { width: Math.min(1180, area.width), height: Math.min(760, area.height) };
     const requested = restored ? settings.chatBounds : { x: area.x, y: area.y, width: 1440, height: 900 };
@@ -184,19 +146,19 @@ async function toggleChat() {
     const chatHeight = Math.min(area.height, Math.max(minimum.height, Math.round(requested.height)));
     const chatBounds = { ...clampPosition(requested.x ?? area.x, requested.y ?? area.y, chatWidth, chatHeight, area), width: chatWidth, height: chatHeight };
     chat = new BrowserWindow({ ...chatBounds, minWidth: minimum.width, minHeight: minimum.height,
-      frame: false, transparent: true, backgroundColor: '#00000000', resizable: true,
-      hasShadow: true, alwaysOnTop: true, skipTaskbar: true,
+      frame: false, backgroundColor: '#fbf8f3', resizable: true,
+      hasShadow: true, alwaysOnTop: false, skipTaskbar: false,
       title: ('VEIL · '+characterName()), show: false,
       webPreferences: { preload: path.join(__dirname, 'desktop-preload.cjs'),
         contextIsolation: true, nodeIntegration: false, sandbox: true } });
     const current = chat; safeContents(current, url => url === chatURL);
-    current.on('close', event => { if (!quitting) { event.preventDefault(); current.hide(); } });
+    current.on('close', event => { if (!quitting) { event.preventDefault(); current.minimize(); } });
     current.on('closed', () => { if (chat === current) chat = null; });
     await current.loadURL(chatURL);
-    if (!restored) positionChat();
     settings.chatBounds = current.getBounds(); saveSoon();
-    current.on('move', () => { settings.chatBounds = current.getBounds(); saveSoon(); });
-    current.on('resize', () => { settings.chatBounds = current.getBounds(); saveSoon(); });
+    const rememberBounds = () => { if (!current.isMinimized()) { settings.chatBounds = current.getNormalBounds(); saveSoon(); } };
+    current.on('move', rememberBounds);
+    current.on('resize', rememberBounds);
     if (!quitting) { current.show(); current.focus(); }
     notifyDetachedViews();
     for (const view of (Array.isArray(settings.detachedViews) ? settings.detachedViews : []).filter(view => VIEW_NAMES.has(view)))
@@ -209,18 +171,18 @@ async function toggleChat() {
 async function showDesktopView(view, channel) {
   const detached = detachedWindows.get(view);
   if (detached && !detached.isDestroyed()) { detached.show(); detached.focus(); return; }
-  if (!chat || chat.isDestroyed()) await toggleChat();
+  await showChat();
   const restored = detachedWindows.get(view);
   if (restored && !restored.isDestroyed()) { restored.show(); restored.focus(); return; }
-  if (chat && !chat.isDestroyed() && !chat.isVisible()) { chat.show(); chat.focus(); }
   if (chat && !chat.isDestroyed()) chat.webContents.send(channel);
 }
 const showActivity = () => showDesktopView('activity', 'desktop:show-activity');
 async function openApprovals() {
-  if (!chat || chat.isDestroyed()) await toggleChat();
+  if (!chat || chat.isDestroyed()) await showChat();
   const detached = detachedWindows.get('chat');
   const win = detached && !detached.isDestroyed() ? detached : chat;
   if (!win || win.isDestroyed()) return false;
+  if (win.isMinimized()) win.restore();
   win.show(); win.focus();
   win.webContents.send('desktop:open-approvals');
   return true;
@@ -243,24 +205,8 @@ async function reconnectChat(event) {
   if (chat && !chat.isDestroyed()) chat.destroy();
   chat = null;
   agentEndpoint = null;
-  await toggleChat();
+  await showChat();
   return !!chat && !chat.isDestroyed();
-}
-function hideMenu() { if (menu && !menu.isDestroyed()) menu.hide(); }
-function showMenu() {
-  const point = screen.getCursorScreenPoint(); const area = workAreaAt(point.x, point.y);
-  const bounds = clampPosition(point.x, point.y, 254, 226, area);
-  if (!menu || menu.isDestroyed()) {
-    menu = new BrowserWindow({ ...bounds, width: 254, height: 226, frame: false, transparent: true,
-      resizable: false, show: false, skipTaskbar: true, alwaysOnTop: true,
-      webPreferences: { preload: path.join(__dirname, 'menu-preload.cjs'), contextIsolation: true,
-        nodeIntegration: false, sandbox: true } });
-    safeContents(menu, url => url === menuURL); menu.on('blur', hideMenu);
-    menu.on('closed', () => { menu = null; });
-    menu.once('ready-to-show', () => { if (menu && !menu.isDestroyed()) { menu.webContents.send('menu:theme', settings.theme, characterName()); menu.show(); menu.focus(); } });
-    menu.loadURL(menuURL);
-  } else { menu.setBounds({ ...bounds, width: 254, height: 226 }); }
-  if (!menu.webContents.isLoading()) { menu.webContents.send('menu:theme', settings.theme, characterName()); menu.show(); menu.focus(); }
 }
 async function endpointRequest(pathname, method = 'GET', body) {
   if (!agentEndpoint) throw new Error('Agent 尚未连接。');
@@ -486,7 +432,6 @@ async function flushScreenPopWindows() {
     suppressAndCloseScreenPop(record);
   }));
 }
-const fromPet = event => pet && !pet.isDestroyed() && event.sender === pet.webContents && event.senderFrame?.url === petURL;
 const fromChat = event => chat && !chat.isDestroyed() && event.sender === chat.webContents && event.senderFrame?.url === chatURL;
 function detachedViewFromEvent(event) {
   for (const [view, win] of detachedWindows) if (win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame?.url === viewURL(view)) return view;
@@ -891,7 +836,6 @@ ipcMain.handle('chat:open-custom-css', async event => {
   return target;
 });
 
-ipcMain.handle('chat:pet-size', event => fromChatPage(event) && pet && !pet.isDestroyed() ? pet.getBounds().width : settings.size);
 ipcMain.handle('chat:save-theme', (event, theme) => {
   if (!fromChatPage(event) || !['light', 'dark', 'rose', 'gold', 'blue', 'night'].includes(theme)) return false;
   if (['rose', 'gold', 'blue', 'night'].includes(theme)) {
@@ -902,17 +846,10 @@ ipcMain.handle('chat:save-theme', (event, theme) => {
     settings.visualTheme = theme === 'dark' ? 'night' : (settings.visualTheme === 'night' ? 'rose' : (settings.visualTheme || 'rose'));
   }
   saveSoon();
-  if (menu && !menu.isDestroyed() && !menu.webContents.isLoading()) menu.webContents.send('menu:theme', settings.theme, characterName());
   broadcastChannel('theme:changed', { theme: settings.theme, visualTheme: settings.visualTheme });
   return true;
 });
 ipcMain.handle('chat:get-visual-theme', event => fromChatPage(event) ? { theme: settings.theme || 'light', visualTheme: settings.visualTheme || 'rose' } : null);
-ipcMain.handle('chat:set-pet-size', (event, value) => {
-  if (!(fromChat(event) || detachedViewFromEvent(event) === 'more') || !Number.isFinite(value)) return false;
-  createPet(Math.max(160, Math.min(720, Math.round(value))));
-  saveSoon();
-  return true;
-});
 ipcMain.handle('chat:open-nowhere', async (event, address) => {
   if (!(fromChat(event) || detachedViewFromEvent(event) === 'mcp') || typeof address !== 'string') return false;
   let url;
@@ -975,89 +912,46 @@ ipcMain.handle('view:open-instruction', (event, id) => {
   target.show(); target.focus(); target.webContents.send('desktop:open-instruction', id); return true;
 });
 ipcMain.handle('view:states', event => fromChatPage(event) ? detachedViewNames() : []);
-ipcMain.on('desktop:collapse', () => { if (chat) chat.hide(); });
+ipcMain.on('desktop:collapse', event => { if (fromChat(event)) chat.minimize(); });
 ipcMain.handle('chat:reconnect', event => reconnectChat(event));
-let chatExpandedFrom = null;
 ipcMain.on('desktop:expand', event => {
-  if (!fromChat(event) || !chat || chat.isDestroyed()) return;
-  if (chat.isMaximized() || chat.isFullScreen()) {
-    chat.setFullScreen(false); chat.unmaximize();
-    if (!chatExpandedFrom) { settings.chatBounds = chat.getBounds(); saveSoon(); return; }
-  }
-  const bounds = chat.getBounds();
-  const area = workAreaAt(bounds.x + Math.floor(bounds.width / 2), bounds.y + Math.floor(bounds.height / 2));
-  const filled = Math.abs(bounds.x - area.x) <= 2 && Math.abs(bounds.y - area.y) <= 2 &&
-    Math.abs(bounds.width - area.width) <= 2 && Math.abs(bounds.height - area.height) <= 2;
-  if (!chatExpandedFrom && filled) chatExpandedFrom = { x: area.x + Math.floor((area.width - 1280) / 2), y: area.y + Math.floor((area.height - 820) / 2), width: Math.min(1280, area.width), height: Math.min(820, area.height) };
-  if (chatExpandedFrom) {
-    // Second click: go back to the size the window had before it was expanded.
-    const saved = chatExpandedFrom; chatExpandedFrom = null;
-    const width = Math.max(430, Math.min(saved.width, area.width)), height = Math.max(480, Math.min(saved.height, area.height));
-    const position = clampPosition(saved.x, saved.y, width, height, area);
-    chat.setBounds({ ...position, width, height });
-  } else {
-    chatExpandedFrom = bounds;
-    chat.setBounds({ x: area.x, y: area.y, width: area.width, height: area.height });
-  }
-  settings.chatBounds = chat.getBounds(); saveSoon();
+  if (!fromChat(event)) return;
+  if (chat.isMaximized()) chat.unmaximize(); else chat.maximize();
 });
-ipcMain.on('pet:toggle', event => { if (fromPet(event)) toggleChat(); });
-ipcMain.on('pet:menu', event => { if (fromPet(event)) showMenu(); });
-ipcMain.on('pet:drag-start', event => { if (fromPet(event)) drag = { cursor: screen.getCursorScreenPoint(), bounds: pet.getBounds() }; });
-ipcMain.on('pet:drag-move', event => {
-  if (!fromPet(event) || !drag) return;
-  const cursor = screen.getCursorScreenPoint(); pet.setPosition(drag.bounds.x + cursor.x - drag.cursor.x, drag.bounds.y + cursor.y - drag.cursor.y);
-});
-ipcMain.on('pet:drag-end', event => { if (fromPet(event)) { drag = null; save().catch(() => {}); } });
-ipcMain.on('pet:resize-start', (event, corner) => {
-  if (fromPet(event) && ['nw', 'ne', 'sw', 'se'].includes(corner)) {
-    petResize = { cursor: screen.getCursorScreenPoint(), bounds: pet.getBounds(), corner };
-  }
-});
-ipcMain.on('pet:resize-move', event => {
-  if (!fromPet(event) || !petResize) return;
-  const point = screen.getCursorScreenPoint(), { bounds, corner, cursor } = petResize;
-  const dx = point.x - cursor.x, dy = point.y - cursor.y;
-  const widthDelta = corner.includes('e') ? dx : -dx;
-  const heightDelta = corner.includes('s') ? dy : -dy;
-  const size = Math.max(160, Math.min(720, Math.round(bounds.width + Math.max(widthDelta, heightDelta))));
-  const x = corner.includes('w') ? bounds.x + bounds.width - size : bounds.x;
-  const y = corner.includes('n') ? bounds.y + bounds.height - size : bounds.y;
-  const area = workAreaAt(point.x, point.y);
-  pet.setBounds({ ...clampPosition(x, y, size, size, area), width: size, height: size });
-  settings.size = size;
-});
-ipcMain.on('pet:resize-end', event => { if (fromPet(event)) { petResize = null; save().catch(() => {}); } });
-ipcMain.on('pet:hit', (event, opaque) => { if (fromPet(event) && !drag) pet.setIgnoreMouseEvents(!opaque, { forward: true }); });
-ipcMain.on('menu:action', async (event, action, value) => {
-  if (!menu || event.sender !== menu.webContents) return;
-  hideMenu();
-  if (action === 'chat') toggleChat();
-  else if (action === 'appearance') showAppearance();
-  else if (action === 'activity') showActivity();
-  else if (action === 'quit-agent') {
-    if (quitting) return;
-    quitting = true;
-    try {
-      await flushScreenPopWindows();
-      if (!agentEndpoint) {
-        const root = agentRoot() || adjacentAgentRoot();
-        agentEndpoint = await readEndpoint(root);
-      }
-      if (agentEndpoint) await endpointRequest('/api/exit', 'POST', {});
-    } catch (error) {
-      // The Agent may already have stopped, or its exit response may be lost.
-      // Never trap the user in the desktop shell when they explicitly chose exit.
-      console.warn('VEIL Agent exit request failed; closing desktop shell:', error?.name || 'Error', error?.message || 'unknown error');
-    } finally {
-      app.quit();
+async function quitAgent() {
+  if (quitting) return;
+  quitting = true;
+  try {
+    await flushScreenPopWindows();
+    if (!agentEndpoint) {
+      const root = agentRoot() || adjacentAgentRoot();
+      agentEndpoint = await readEndpoint(root);
     }
+    if (agentEndpoint) await endpointRequest('/api/exit', 'POST', {});
+  } catch (error) {
+    // The Agent may already have stopped, or its exit response may be lost.
+    // Never trap the user in the desktop shell when they explicitly chose exit.
+    console.warn('VEIL Agent exit request failed; closing desktop shell:', error?.name || 'Error', error?.message || 'unknown error');
+  } finally {
+    app.quit();
   }
-});
+}
+function createTray() {
+  tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'assets/pep.png')).resize({ width: 16, height: 16 }));
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '打开聊天', click: showChat },
+    { label: '查看自主活动', click: showActivity },
+    { label: '外观设置', click: showAppearance },
+    { type: 'separator' },
+    { label: '完全退出（含后台 Agent）', click: quitAgent },
+  ]));
+  tray.on('click', showChat);
+  publishIdentity();
+}
 
 if (!process.env.VEIL_DESKTOP_TEST && !app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { if (pet) pet.showInactive(); });
+  app.on('second-instance', () => { if (app.isReady()) void showChat(); });
   app.whenReady().then(async () => {
     let needsSave = false;
     try { Object.assign(settings, JSON.parse(await fs.readFile(settingsPath(), 'utf8'))); }
@@ -1077,7 +971,8 @@ else {
       callback(canRequestChatMedia(contents, permission, details)));
     session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) =>
       canCheckChatMedia(contents, permission, details));
-    createPet();
+    createTray();
+    await showChat();
     startScreenPopPolling();
   });
   app.on('before-quit', event => {

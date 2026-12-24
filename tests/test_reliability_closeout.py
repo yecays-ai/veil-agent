@@ -142,7 +142,10 @@ class WebAgentElectronCloseoutTests(unittest.TestCase):
             calls = []
 
             def offline_model(messages, **_kwargs):
-                text = messages[-1]["content"]
+                text = next(message["content"] for message in reversed(messages) if message["role"] == "user")
+                text = text.rsplit("[from desktop] ", 1)[-1]
+                if text.startswith("Decide whether ") and "future appointment" in text:
+                    return SimpleNamespace(tool_calls=[], content='{"action":"none"}'), 40, 8, 0
                 calls.append(text)
                 if text == "temporary provider failure":
                     raise ConnectionError("fictional loopback provider failure")

@@ -9,8 +9,6 @@ contextBridge.exposeInMainWorld('veilDesktop', {
   stickerUrl: filename => ipcRenderer.invoke('chat:sticker-url', filename),
   attachmentText: id => ipcRenderer.invoke('chat:attachment-text', id),
   openAttachment: id => ipcRenderer.invoke('chat:open-attachment', id),
-  petSize: () => ipcRenderer.invoke('chat:pet-size'),
-  setPetSize: size => ipcRenderer.invoke('chat:set-pet-size', size),
   saveTheme: theme => ipcRenderer.invoke('chat:save-theme', theme),
   getVisualTheme: () => ipcRenderer.invoke('chat:get-visual-theme'),
   onThemeChanged: callback => ipcRenderer.on('theme:changed', (_event, payload) => callback(payload)),

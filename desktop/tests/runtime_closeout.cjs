@@ -27,18 +27,9 @@ const wait = async (predicate, message) => {
   require('../main.cjs');
   await app.whenReady();
 
-  let pet;
-  await wait(() => {
-    pet = BrowserWindow.getAllWindows().find(window =>
-      window.webContents.getURL().endsWith('pet.html'));
-    return pet && pet.isVisible();
-  }, 'fictional pet window did not open');
-
-  await pet.webContents.executeJavaScript(
-    'document.querySelector("#pet").dispatchEvent(new KeyboardEvent("keydown", {key:"Enter",bubbles:true}))');
   let chat;
   await wait(() => {
-    chat = BrowserWindow.getAllWindows().find(window => window !== pet);
+    chat = BrowserWindow.getAllWindows().find(window => /chat\.html$/.test(window.webContents.getURL()));
     return chat && chat.isVisible();
   }, 'real Web Agent chat window did not open');
   await wait(() => chat.webContents.executeJavaScript(
@@ -48,8 +39,12 @@ const wait = async (predicate, message) => {
   await chat.webContents.executeJavaScript(
     'document.querySelector("#box").value="temporary provider failure";document.querySelector("#send").click()');
   await wait(() => chat.webContents.executeJavaScript(
+    'Array.from(document.querySelectorAll(".msg.user[data-message-id]")).some(node => node.textContent.includes("temporary provider failure"))'),
+    'user send did not receive a canonical message id');
+  await chat.webContents.executeJavaScript('document.querySelector("#box").blur()');
+  await wait(() => chat.webContents.executeJavaScript(
     'Array.from(document.querySelectorAll(".error")).some(node => node.textContent.includes("未自动重试"))'),
-    'provider failure was not shown as a single non-retried error');
+    async () => 'provider failure was not shown; DOM=' + await chat.webContents.executeJavaScript('document.querySelector("#col").innerText') + '; events=' + JSON.stringify(await fetch(origin + '/api/events?after=0', {headers: {'X-Token': token}}).then(r => r.json())));
 
   let state = await fetch(origin + '/api/events?after=0', {
     headers: { 'X-Token': token }
@@ -63,6 +58,10 @@ const wait = async (predicate, message) => {
     'chat did not recover after the provider failure');
   await chat.webContents.executeJavaScript(
     'document.querySelector("#box").value="continue after recovery";document.querySelector("#send").click()');
+  await wait(() => chat.webContents.executeJavaScript(
+    'Array.from(document.querySelectorAll(".msg.user[data-message-id]")).some(node => node.textContent.includes("continue after recovery"))'),
+    'recovery send did not receive a canonical message id');
+  await chat.webContents.executeJavaScript('document.querySelector("#box").blur()');
   await wait(() => chat.webContents.executeJavaScript(
     'Array.from(document.querySelectorAll(".msg.assistant")).some(node => node.textContent.includes("Fictional recovery reply."))'),
     async () => 'recovered reply did not reach Electron; DOM=' + await chat.webContents.executeJavaScript('document.querySelector(\"#col\" ).innerText') + '; events=' + JSON.stringify(await fetch(origin + '/api/events?after=0', {headers: {'X-Token': token}}).then(response => response.json())));
