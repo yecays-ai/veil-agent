@@ -263,11 +263,11 @@ def execute(chat, body=None, *, actor='user', record_id=None):
 
 
 BOOKKEEPING_TOOL = {'type':'function','function':{
-    'name':'bookkeeping','description':'View the shared real expense/income ledger or record a real transaction for the owner (lan) or character (peter) when the expense or income actually occurred and its amount is known. Never enter virtual allowance or API usage here; those have their own tools/accounting.',
+    'name':'bookkeeping','description':'View the shared real ledger, complete filtered totals, account balances and current billing-cycle budgets, or record a real transaction for the owner (lan) or character (peter) when the expense or income actually occurred and its amount is known. Never enter virtual allowance or API usage here; those have their own tools/accounting.',
     'parameters':{'type':'object','properties':{
         'action':{'type':'string','enum':['view','add_transaction']},
         'memberId':{'type':'string','enum':['lan','peter']},
-        'month':{'type':'string','description':'Filter view by YYYY-MM.'},
+        'month':{'type':'string','description':'Filter view by billing cycle YYYY-MM or current. Omit for all history.'},
         'offset':{'type':'integer','minimum':0},
         'data':{'type':'object','properties':{
             'title':{'type':'string'},'memberId':{'type':'string','enum':['lan','peter']},
@@ -292,11 +292,33 @@ def invoke(chat, args, record_id):
         return dump({'transaction': receipt}), '成功', 'bookkeeping'
     member, month, offset = args.get('memberId'), args.get('month'), args.get('offset', 0)
     require(member in (None, 'lan', 'peter') and type(offset) is int and offset >= 0)
+    prefs = result.pop('prefs')
+    start_day = prefs['monthStartDay']
+
+    def period_key(key):
+        year, month_number, day = map(int, key.split('-'))
+        if day < start_day:
+            year -= month_number == 1
+            month_number = month_number - 1 or 12
+        return f'{year:04d}-{month_number:02d}'
+
+    current = period_key(date.today().isoformat())
+    month = current if month == 'current' else month
     if month:
         require(datetime.strptime(month, '%Y-%m').strftime('%Y-%m') == month)
     rows = [r for r in result['transactions'] if (not member or r['memberId'] == member)
-            and (not month or r['dateKey'].startswith(month))]
-    result.pop('prefs')
+            and (not month or period_key(r['dateKey']) == month)]
+    income = sum(r['amount_cents'] for r in rows if r['type'] == 'income')
+    expense = sum(r['amount_cents'] for r in rows if r['type'] == 'expense')
+    budgets = {}
+    for who in (member,) if member else ('lan', 'peter'):
+        budget = prefs['walletPrefs'][who]['monthlyBudget_cents'] if month == current else 0
+        budgets[who] = {'budget_cents': budget or None,
+                        'remaining_cents': budget - sum(r['amount_cents'] for r in rows if r['type'] == 'expense' and r['memberId'] == who) if budget else None}
+    result['summary'] = {'memberId': member, 'month': month or None, 'current_month': current, 'month_start_day': start_day,
+                         'income_cents': income, 'expense_cents': expense, 'net_cents': income-expense,
+                         'real_accounts_total_balance_cents': sum(a['balance_cents'] for a in result['accounts']),
+                         'current_month_budgets': budgets}
     result['transactions'] = rows[offset:offset+20]
     result['total'] = len(rows)
     result['next_offset'] = offset+20 if offset+20 < len(rows) else None

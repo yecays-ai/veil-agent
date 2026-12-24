@@ -328,7 +328,6 @@ body.detached-window[data-current-page="chat"] #composer-tray>button>[data-lucid
 /* Virtual cards use the same compact proportions on desktop and mobile. */
 .virtual-card{--card-hue:var(--veil-accent);--card-fill:color-mix(in srgb,var(--card-hue) 10%,var(--veil-paper));width:100%;min-width:0;display:grid;border:1px solid color-mix(in srgb,var(--card-hue) 22%,var(--veil-rule));border-radius:15px;background:color-mix(in srgb,var(--card-fill) calc(var(--view-alpha,var(--window-alpha))*100%),transparent);color:var(--veil-ink);overflow:hidden}
 .virtual-card[data-kind=gift]{--card-hue:var(--veil-warn)}
-.virtual-card:not([data-status=pending]){--card-fill:var(--veil-paper);border-color:var(--veil-rule)}
 .virtual-card[role=button]{cursor:pointer}
 .virtual-card[role=button]:focus-visible{outline:2px solid var(--card-hue);outline-offset:2px}
 .virtual-card-head{display:flex;align-items:center;gap:10px;padding:12px 13px 5px;min-width:0}
@@ -340,7 +339,7 @@ body.detached-window[data-current-page="chat"] #composer-tray>button>[data-lucid
 .virtual-card-event .virtual-card-value{font-size:1.25em}
 .virtual-card-note{margin:0 13px 10px 57px;color:var(--veil-ink);font-size:.9em;line-height:1.45;overflow-wrap:anywhere;white-space:pre-wrap;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .virtual-card-detail .virtual-card-note{display:block;overflow:visible}
-.virtual-card-state{padding:7px 13px;border-top:1px solid var(--veil-rule);color:var(--veil-soft);font-size:.78em}
+.virtual-card-state{padding:7px 13px;border-top:1px solid var(--veil-rule);color:var(--card-hue);font-size:.78em}
 .virtual-card[role=button] .virtual-card-state::after{content:'›';float:right;font-size:1.1em}
 .virtual-card-actions{display:flex;gap:8px;padding-top:10px}
 .virtual-card-actions button{flex:1;min-height:44px;padding:0 12px;border:1px solid var(--veil-rule);border-radius:10px;background:var(--veil-paper);color:var(--veil-ink);font:inherit}

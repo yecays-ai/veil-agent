@@ -76,6 +76,11 @@ class BookkeepingTests(unittest.TestCase):
         row = result['transactions'][0]
         self.assertEqual((row['memberId'],row['type'],row['amount_cents'],row['accountId']),('lan','expense',100,'alipay'))
         self.assertEqual(result['accounts'][0]['balance_cents'],900)
+        from veil.life.bookkeeping import invoke
+        self.api('save_prefs',dict(walletPrefs={'lan':{'monthlyBudget_cents':1000}}))
+        summary=json.loads(invoke(chat,{'action':'view','month':'current','memberId':'lan'},'budget-view')[0])['summary']
+        self.assertEqual(summary['current_month_budgets']['lan']['remaining_cents'],900)
+        self.assertEqual(summary['expense_cents'],100) # ordinary reward is not a real-account transfer
         self.assertEqual(self.fixture.call('/api/wallet')[1]['pocket_cents'],300)
         self.api('delete_transaction',id=row['id'],status=400)
         returned = {'recipient':'user','amount':'0.40','note':'Returned allowance'}
@@ -142,6 +147,50 @@ class BookkeepingTests(unittest.TestCase):
         tool({'action':'add_transaction','data':dict(tx,memberId='peter')},'autonomous',True)
         self.assertEqual({row['memberId'] for row in self.api()['transactions']}, {'lan','peter'})
         self.assertEqual(self.fixture.call('/api/bookkeeping',token='bad')[0],403)
+
+    def test_character_view_totals_use_the_full_billing_cycle_not_page(self):
+        from datetime import date
+        from unittest.mock import patch
+        chat = self.fixture.hub.chat
+        self.api('save_account',dict(id='cash',name='Cash',kind='cash',balance_cents=10000))
+        self.api('save_prefs',dict(monthStartDay=15,walletPrefs={'lan':{'monthlyBudget_cents':2000}}))
+        tx = dict(title='Known expense',category='daily',memberId='lan',type='expense',
+                  amount_cents=100,dateKey='2026-11-15',timeLabel='05:30',note='',accountId='cash')
+        for i in range(21):
+            self.api('add_transaction',dict(tx,id=f'bill-{i}'))
+        for x in (dict(tx,id='last-day',dateKey='2026-12-14',amount_cents=300),
+                  dict(tx,id='next-cycle',dateKey='2026-12-15',amount_cents=40),
+                  dict(tx,id='previous-cycle',dateKey='2026-11-14',amount_cents=50),
+                  dict(tx,id='income',type='income',category='side_income',dateKey='2026-12-01',amount_cents=500),
+                  dict(tx,id='peter',memberId='peter',amount_cents=25)):
+            self.api('add_transaction',x)
+        self.fixture.call('/api/wallet',{'action':'reward','id':'virtual','amount_cents':999})
+        def view(**args):
+            call = SimpleNamespace(id='view',function=SimpleNamespace(name='bookkeeping',arguments=json.dumps({'action':'view',**args})))
+            output = _execute_tool_call(chat,call,'request','view',True,offered=tool_schemas(chat,full=True))
+            return json.loads(output.result)
+        with patch('veil.life.bookkeeping.date', wraps=date) as clock:
+            clock.today.return_value = date(2026,12,14)
+            first = view(memberId='lan',month='current')
+            last = view(memberId='lan',month='2026-11',offset=20)
+            self.assertEqual((len(first['transactions']),first['total'],first['next_offset']), (20,23,20))
+            self.assertEqual((len(last['transactions']),last['next_offset']), (3,None))
+            self.assertEqual(first['summary'],last['summary'])
+            summary=first['summary']
+            self.assertEqual((summary['month'],summary['current_month'],summary['month_start_day']),('2026-11','2026-11',15))
+            self.assertEqual((summary['income_cents'],summary['expense_cents'],summary['net_cents']),(500,2400,-1900))
+            self.assertEqual(summary['real_accounts_total_balance_cents'],7985)
+            self.assertEqual(summary['current_month_budgets'],{'lan':{'budget_cents':2000,'remaining_cents':-400}})
+            self.assertEqual(view(memberId='peter',month='current')['summary']['current_month_budgets']['peter'],{'budget_cents':None,'remaining_cents':None})
+            self.assertEqual(view(memberId='lan',month='2026-10')['summary']['current_month_budgets']['lan']['budget_cents'],None)
+            all_history=view()
+            self.assertEqual(all_history['summary']['expense_cents'],2515)
+            self.assertIsNone(all_history['summary']['month'])
+            self.assertNotIn('prefs',first)
+            self.assertNotIn('wallet',first)
+            clock.today.return_value = date(2027,1,14)
+            rollover = view(memberId='lan',month='current')['summary']
+            self.assertEqual((rollover['month'],rollover['expense_cents'],rollover['current_month_budgets']['lan']['remaining_cents']),('2026-12',40,1960))
 
     def test_disabled_tool_and_role_isolation(self):
         from veil.life.bookkeeping import execute

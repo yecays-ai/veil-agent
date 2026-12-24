@@ -110,9 +110,8 @@
     <div class="workspace-heading"><p class="workspace-kicker">VEIL Brain · 健康中心</p><h2>只读记忆健康检查</h2></div>
     <div class="workspace-content"></div>
   </section>
-  <section id="workspace-budget-view" class="page workspace-view" data-page-view="workspace-budget" data-crumb="管理 · 账本预算" hidden>
-    <div class="workspace-heading"><p class="workspace-kicker">管理 · 账本预算</p><h2>实时费用与分类预算</h2><button type="button" id="bookkeeping-budget-back">返回记账</button></div>
-    <div class="workspace-content"></div>
+  <section id="workspace-budget-view" class="page" data-page-view="workspace-budget" data-crumb="管理 · 账本预算" hidden>
+    <div id="budget-bookkeeping-host" class="bookkeeping-host"></div>
   </section>
 
   <section id="together-view" class="page" data-page-view="together" data-crumb="日常 · 一起的日子" hidden>
@@ -433,7 +432,7 @@
       <section id="composer-tray" class="composer-tray" aria-label="添加内容" hidden>
         <button id="sticker-button" type="button"><span data-lucide="smile"></span><span>表情包</span></button>
         <button id="image-button" type="button"><span data-lucide="image-plus"></span><span>媒体 / 文件</span></button>
-        <button id="transfer-button" type="button"><span data-lucide="wallet"></span><span>虚拟转账</span></button>
+        <button id="transfer-button" type="button"><span data-lucide="wallet"></span><span>转账</span></button>
         <button id="gift-button" type="button"><span data-lucide="gift"></span><span>礼物</span></button>
       </section>
       <section id="sticker-panel" class="composer-tray sticker-tray" hidden aria-label="表情包">
@@ -457,11 +456,11 @@
   <dialog id="virtual-card-dialog" class="virtual-card-dialog">
     <form id="virtual-card-form">
       <header><strong id="virtual-card-title"></strong><button type="button" id="virtual-card-close" aria-label="关闭">×</button></header>
-      <label id="virtual-card-amount-label">金额（仅虚拟）<input id="virtual-card-amount" type="number" min="0.01" max="1000000000000" step="0.01" inputmode="decimal"></label>
+      <label id="virtual-card-amount-label">金额<input id="virtual-card-amount" type="number" min="0.01" max="1000000000000" step="0.01" inputmode="decimal"></label>
       <label id="virtual-card-note-label">留言<input id="virtual-card-note" maxlength="240" placeholder="写一句话"></label>
       <label id="virtual-card-icon-label" hidden>图标（表情或记号）<input id="virtual-card-icon" maxlength="24" value="🎁" placeholder="🎁"></label>
       <label id="virtual-card-gift-label" hidden>礼物内容<textarea id="virtual-card-content" minlength="1" maxlength="500" rows="3" placeholder="写下礼物内容"></textarea></label>
-      <p>仅虚拟互动</p>
+      <p id="virtual-card-payment-note">记入零花钱账户（不直接付款）</p>
       <p id="virtual-card-error" role="alert"></p>
       <footer><button type="submit" id="virtual-card-submit"></button></footer>
     </form>
@@ -511,7 +510,6 @@
   <script src="peter-page.js"></script>
   <script src="diagnostics-page.js"></script>
   <script src="fold-settings.js"></script>
-  <script src="workspace-budget.js"></script>
   <script src="workspace-memory-editors.js"></script>
   <script src="workspace-brain-diagnostics.js"></script>
   <script src="workspace-brain.js"></script>

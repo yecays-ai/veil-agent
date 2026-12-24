@@ -17,10 +17,6 @@ export async function request(path:string,data?:unknown):Promise<any>{
   if(!result?.ok)throw new Error(result?.data?.error||result?.data?.message||'账本请求失败');
   return result.data;
 }
-export function openBudget(){
-  try{if(typeof (window.parent as any).openBookkeepingBudget==='function'){(window.parent as any).openBookkeepingBudget();return}}catch{}
-  window.parent.postMessage({type:'bookkeepingBudget'},'*');
-}
 export function snapshotToView(raw:any) {
   configurePeriod(raw.prefs.monthStartDay);
   const accounts=raw.accounts.map((a:any)=>({...a,balance:a.balance_cents/100}));

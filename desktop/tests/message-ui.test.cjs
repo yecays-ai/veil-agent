@@ -243,7 +243,7 @@ test('virtual card receipts and actionable cards keep different controls in the 
   const receipt = bubble.children[0];
   assert.match(receipt.className, /virtual-card-event/);
   assert.equal(receipt.children[1].textContent, '¥22');
-  assert.equal(receipt.children.at(-1).textContent, '虚拟转账');
+  assert.equal(receipt.children.at(-1).textContent, '转账');
   receipt.onclick();
   assert.equal(context.detail.children.length,1);
   assert.ok(!receipt.children.some(child => child.className === 'virtual-card-actions'));

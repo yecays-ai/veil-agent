@@ -328,7 +328,7 @@ test('bookkeeping and profile reuse the local app and its restricted API bridge'
   const $=id=>{if(!nodes.has(id))nodes.set(id,make());return nodes.get(id)};
   const body={dataset:{currentPage:'me'}};
   let onMessage, mobile=false;
-  const context={document:{body,documentElement:{classList:{contains:()=>mobile}},createElement:make},$,getComputedStyle:()=>({getPropertyValue:name=>name==='--window-alpha'?'0.65':''}),window:{addEventListener(type,fn){assert.equal(type,'message');onMessage=fn},veilDesktop:{request:async(path)=>{requests.push(path);return {ok:true,path}}}}};
+  const context={document:{body,documentElement:{classList:{contains:()=>mobile}},createElement:make},$,getComputedStyle:()=>({getPropertyValue:name=>name==='--window-alpha'?'0.65':''}),window:{addEventListener(type,fn){assert.equal(type,'message');onMessage=fn},veilDesktop:{request:async(path,body)=>{requests.push([path,body===undefined?null:JSON.parse(JSON.stringify(body))]);return {ok:true,path}}}}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../chat-wallet.js'),'utf8'),context);
   context.bindWallet();
   context.openBookkeeping();
@@ -342,7 +342,7 @@ test('bookkeeping and profile reuse the local app and its restricted API bridge'
   assert.equal(replies.at(-1).type,'bookkeepingRefresh');
   assert.equal(replies.at(-1).alpha,0.65);
   mobile=true;context.refreshBookkeeping();assert.equal(replies.at(-1).alpha,1);
-  const request=(source,path,id)=>onMessage({source,data:{type:'bookkeepingRequest',path,id}});
+  const request=(source,path,id,body)=>onMessage({source,data:{type:'bookkeepingRequest',path,id,body}});
   const before=replies.length;
   await request({},'/api/bookkeeping','foreign');
   assert.equal(replies.length,before);
@@ -354,5 +354,12 @@ test('bookkeeping and profile reuse the local app and its restricted API bridge'
   await request(frame.contentWindow,'/api/send','denied');
   assert.equal(replies.at(-1).id,'denied');
   assert.equal(replies.at(-1).result.status,400);
-  assert.deepEqual(requests,['/api/bookkeeping']);
+  body.dataset.currentPage='workspace-budget';context.openBookkeeping();
+  assert.equal($('budget-bookkeeping-host').children[0],frame);
+  assert.equal(frame.src,'bookkeeping/dist/index.html?view=api_budget');
+  await request(frame.contentWindow,'/api/models','budget',{limits:{daily_cny:'5'}});
+  assert.equal(replies.at(-1).result.ok,true);
+  await request(frame.contentWindow,'/api/models','unrelated',{use:{peter:'other'}});
+  assert.equal(replies.at(-1).result.status,400);
+  assert.deepEqual(requests,[['/api/bookkeeping',null],['/api/models',{limits:{daily_cny:'5'}}]]);
 });

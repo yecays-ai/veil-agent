@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, Monitor, Settings } from 'lucide-react';
 import { AddRecordPage } from './components/AddRecordPage';
+import { ApiBudgetPage,type BudgetSummary } from './components/ApiBudgetPage';
 import { BackgroundPickerSheet } from './components/BackgroundPickerSheet';
 import { BottomTabBar } from './components/BottomTabBar';
 import { BudgetEditSheet } from './components/BudgetEditSheet';
@@ -29,7 +30,7 @@ import {
   WalletProfile,
 } from './types/ledger';
 
-import { snapshotToView, walletToView, request, openBudget } from './ledger/backend';
+import { snapshotToView, walletToView, request } from './ledger/backend';
 export default function App() {
   const phoneShell=new URLSearchParams(location.search).get('phone')==='1';
   const [isWideScreen, setIsWideScreen] = useState<boolean>(() =>
@@ -37,7 +38,9 @@ export default function App() {
   );
   const [forcePhonePreview, setForcePhonePreview] = useState<boolean>(false);
 
-  const [activeTab, setActiveTab] = useState<AppTab>(()=>new URLSearchParams(location.search).get('view')==='wallet'?'wallet':'home');
+  const initialView=new URLSearchParams(location.search).get('view');
+  const [activeTab, setActiveTab] = useState<AppTab>(()=>initialView==='wallet'?'wallet':initialView==='api_budget'?'api_budget':'home');
+  const [budgetReturn,setBudgetReturn]=useState<AppTab>('home');
   const [returnTab, setReturnTab] = useState<AppTab>('home');
   const [bookName, setBookName] = useState<string>('我们的账本');
   const [homeHeadline, setHomeHeadline] = useState<string>('柴米油盐，外加一只蜘蛛');
@@ -50,7 +53,7 @@ export default function App() {
   );
   const [walletActiveMember, setWalletActiveMember] = useState<MemberId>(()=>new URLSearchParams(location.search).get('member')==='lan'?'lan':'peter');
 
-  const [apiBudget,setApiBudget]=useState({todaySpend:NaN,dailyLimit:NaN});
+  const [apiBudget,setApiBudget]=useState<BudgetSummary|null>(null);
   const [ready,setReady] = useState(false);
   const [loadError,setLoadError] = useState("");
 
@@ -131,12 +134,14 @@ export default function App() {
     setBookName(p.bookName);setHomeHeadline(p.homeHeadline);setMonthStartDay(p.monthStartDay);
     setWalletPrefs(p.walletPrefs);
   };
+  const budgetVersion=useRef(0);
+  const refreshBudget=async()=>{const version=++budgetVersion.current;const data=await request('/api/budget/summary');if(data?.schema_version!==1||!data.daily||!data.monthly||!Array.isArray(data.categories))throw Error('预算账本不可用');if(version===budgetVersion.current)setApiBudget(data);return data};
   const refresh = async () => {
+    void refreshBudget().catch(()=>{});
     const version=++requestVersion.current;
     try {
-      const [raw,budget] = await Promise.all([request('/api/bookkeeping'),request('/api/budget/summary').catch(()=>null)]);
+      const raw = await request('/api/bookkeeping');
       if(version!==requestVersion.current)return;applySnapshot(raw);
-      setApiBudget({todaySpend:Number(budget?.daily?.spent_cny??NaN),dailyLimit:Number(budget?.daily?.limit_cny??NaN)});
       setReady(true);setLoadError("");
     } catch(e) {if(version===requestVersion.current)setLoadError(String(e));}
   };
@@ -156,7 +161,8 @@ export default function App() {
     const id=pendingWallet.current.get(key)||newId();pendingWallet.current.set(key,id);
     try{applyWallet(await request('/api/wallet',{...data,id}));pendingWallet.current.delete(key);void refresh();return true;}catch(e){showToast(String(e));return false;}
   };
-  const todayApiCost=apiBudget.todaySpend;
+  const todayApiCost=Number(apiBudget?.daily.spent_cny??NaN);
+  const dailyApiLimit=Number(apiBudget?.daily.limit_cny??NaN);
   const wallets = useMemo<Record<MemberId, WalletProfile>>(() => {
     const totals: Record<MemberId, { income: number; expense: number }> = {
       lan: { income: 0, expense: 0 },
@@ -208,8 +214,9 @@ export default function App() {
     setActiveTab('settings');
   };
 
+  const openBudget=()=>{setBudgetReturn(activeTab);setActiveTab('api_budget')};
   const handleBackFromSubpage = () => {
-
+    if(activeTab==='api_budget'){setActiveTab(budgetReturn);return;}
     setActiveTab(returnTab === 'settings' ? 'home' : returnTab);
   };
 
@@ -286,7 +293,7 @@ export default function App() {
 
   const showDesktopView = isWideScreen && !forcePhonePreview && new URLSearchParams(location.search).get('view')!=='wallet';
 
-  const isSubPage = activeTab === 'settings';
+  const isSubPage = activeTab === 'settings' || activeTab === 'api_budget';
 
   const pageTitleMap: Record<AppTab, string> = {
     home: bookName,
@@ -295,6 +302,7 @@ export default function App() {
     reports: '报表',
     wallet: '钱包',
     settings: '设置',
+    api_budget:'API 费用与预算',
   };
 
   const sharedOverlays = (
@@ -363,7 +371,10 @@ export default function App() {
           accounts={accounts}
           peterWalletState={peterWalletState}
           recordsFilter={recordsFilter}
-          dailyApiLimit={apiBudget.dailyLimit}
+          dailyApiLimit={dailyApiLimit}
+          apiBudget={apiBudget}
+          refreshBudget={refreshBudget}
+          initialBudget={initialView==='api_budget'}
           todayApiCost={todayApiCost}
           onChangeBookName={(bookName)=>savePrefs({bookName})}
           onChangeHomeHeadline={(homeHeadline)=>savePrefs({homeHeadline})}
@@ -466,7 +477,7 @@ export default function App() {
               categories={categories}
               transactions={transactions}
               todayApiCost={todayApiCost}
-              dailyApiLimit={apiBudget.dailyLimit}
+              dailyApiLimit={dailyApiLimit}
               onFlipCard={handleFlipCard}
               onSelectCardSide={setActiveCardSide}
               onOpenBgPicker={(side) => setBgPickerTarget(side)}
@@ -517,7 +528,7 @@ export default function App() {
               accounts={accounts}
               peterWalletState={peterWalletState}
               todayApiCost={todayApiCost}
-              dailyApiLimit={apiBudget.dailyLimit}
+              dailyApiLimit={dailyApiLimit}
               onPeterAction={handlePeterAction}
               onEditPeterReceipt={handleEditPeterReceipt}
               onDeletePeterReceipt={handleDeletePeterReceipt}
@@ -527,6 +538,7 @@ export default function App() {
             />
           )}
 
+          <div hidden={activeTab !== 'api_budget'}><ApiBudgetPage data={apiBudget} onRefresh={refreshBudget}/></div>
           {activeTab === 'settings' && (
             <SettingsPage
               bookName={bookName}
@@ -536,7 +548,7 @@ export default function App() {
               lanWallet={wallets.lan}
               peterWallet={wallets.peter}
               todayApiCost={todayApiCost}
-              dailyApiLimit={apiBudget.dailyLimit}
+              dailyApiLimit={dailyApiLimit}
               accountCount={accounts.length}
               onChangeBookName={(bookName)=>savePrefs({bookName})}
               onChangeHomeHeadline={(homeHeadline)=>savePrefs({homeHeadline})}

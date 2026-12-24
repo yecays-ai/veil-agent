@@ -549,7 +549,7 @@ function cardRelation(card){
 function cardStatusText(card){
   const transfer={pending:'待接收',received:'已接收',declined:'已退回',returned:'已退回'};
   const gift={pending:'待收下',accepted:'已收下',declined:'已退回'};
-  return (card.type==='transfer'?transfer:gift)[card.status]||'虚拟';
+  return (card.type==='transfer'?transfer:gift)[card.status]||'状态未知';
 }
 function virtualCardActions(card){
   if(semanticRole(card.recipient)!=='user')return [];
@@ -606,7 +606,7 @@ function renderVirtualCard(node,card,result=false){
   note.textContent=gift?(card.content||''):(card.note||'');
   if(note.textContent)cardNode.append(note);
   const state=document.createElement('div');state.className='virtual-card-state';
-  state.textContent=(result?'':cardStatusText(card)+' · ')+'虚拟'+(gift?'礼物':'转账');
+  state.textContent=(result?'':cardStatusText(card)+' · ')+(gift?'礼物':'转账');
   cardNode.append(state);
   cardNode.tabIndex=0;cardNode.setAttribute('role','button');
   const open=()=>{

@@ -46,29 +46,27 @@
   box-shadow: 0 2px 14px rgba(61, 51, 42, 0.035);
 }
 
-/* 3D Wallet Card Flip */
+/* Rotate only the visible card: no stacked back face for Safari to composite. */
 .wallet-perspective {
   perspective: 1200px;
 }
 
-.wallet-card-inner {
-  position: relative;
-  width: 100%;
-  transform-style: preserve-3d;
-  transition: transform 0.64s cubic-bezier(0.22, 1, 0.36, 1);
+.wallet-card-face[data-side="lan"] {
+  animation: walletTurnLan 0.5s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.wallet-card-inner.is-flipped {
-  transform: rotateY(180deg);
+.wallet-card-face[data-side="peter"] {
+  animation: walletTurnPeter 0.5s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.wallet-card-face {
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
+@keyframes walletTurnLan {
+  from { transform: rotateY(-85deg); }
+  to { transform: rotateY(0); }
 }
 
-.wallet-card-back {
-  transform: rotateY(180deg);
+@keyframes walletTurnPeter {
+  from { transform: rotateY(85deg); }
+  to { transform: rotateY(0); }
 }
 
 /* Modal / Bottom Sheet Transitions */
@@ -109,10 +107,16 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .wallet-card-inner,
+  .wallet-card-face[data-side],
   .animate-sheet-up,
   .animate-backdrop {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
   }
+}
+
+/* iOS zooms focused inputs smaller than 16px. Keep native pinch zoom available. */
+@media (hover: none) and (pointer: coarse) {
+  input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]),textarea,select {font-size: max(16px, 1em)}
+  .bookkeeping-sheet > * {max-height: 100%; overflow-y: auto; overscroll-behavior: contain;}
 }

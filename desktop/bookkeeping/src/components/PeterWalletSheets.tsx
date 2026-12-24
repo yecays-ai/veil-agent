@@ -41,7 +41,7 @@ const MODE_META: Record<
 > = {
   reward: {
     heading: '给 Peter 发奖励',
-    subtitle: '将计入 Peter 口袋零花钱与小票（虚拟金额）',
+    subtitle: '将计入 Peter 口袋零花钱与小票，不直接付款',
     amountLabel: '奖励金额',
     placeholder: '比如：乖乖提醒喝水、哄睡满分...',
     defaultTitle: 'Lan 的小奖励',

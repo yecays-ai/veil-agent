@@ -8,7 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import {EditableHeadline} from './EditableHeadline';
-import {openBudget} from '../ledger/backend';
+import {ApiBudgetPage,type BudgetSummary} from './ApiBudgetPage';
 import { formatCurrency, currentMonthKey } from '../ledger/ledger';
 import {
   CategoryMeta,
@@ -33,7 +33,7 @@ import { ReportsPage } from './ReportsPage';
 import { SettingsPage } from './SettingsPage';
 import { WalletPage } from './WalletPage';
 
-export type DesktopDrawerType = null | 'add' | 'settings';
+export type DesktopDrawerType = null | 'add' | 'settings' | 'api_budget';
 
 interface DesktopWorkspaceProps {
   bookName: string;
@@ -48,6 +48,9 @@ interface DesktopWorkspaceProps {
   peterWalletState: PeterWalletState;
   recordsFilter: RecordsFilterState;
   dailyApiLimit:number;
+  apiBudget:BudgetSummary|null;
+  refreshBudget:()=>Promise<unknown>;
+  initialBudget:boolean;
   todayApiCost: number;
   onChangeBookName: (name: string) => Promise<boolean>;
   onChangeHomeHeadline: (next: string) => Promise<boolean>;
@@ -87,6 +90,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
   peterWalletState,
   recordsFilter,
   dailyApiLimit,
+  apiBudget,refreshBudget,initialBudget,
   todayApiCost,
   onChangeBookName,
   onChangeHomeHeadline,
@@ -109,7 +113,10 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
   onSwitchToPhonePreview,
 }) => {
   const [centerMode, setCenterMode] = useState<'overview' | 'records' | 'reports'>('overview');
-  const [drawer, setDrawer] = useState<DesktopDrawerType>(null);
+  const [drawer, setDrawer] = useState<DesktopDrawerType>(initialBudget?'api_budget':null);
+  const [budgetReturn,setBudgetReturn]=useState<DesktopDrawerType>(null);
+  const openBudget=()=>{setBudgetReturn(drawer);setDrawer('api_budget')};
+  const closeDrawer=()=>setDrawer(drawer==='api_budget'?budgetReturn:null);
 
   const handleDrillDownCategory = (
     category: TransactionCategory,
@@ -280,8 +287,8 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
       </div>
 
       {/* === RIGHT SLIDE-OVER DRAWER FOR ADD RECORD / SETTINGS / API BUDGET === */}
-      {drawer && (
         <div
+          style={{display:drawer?undefined:'none'}}
           className="absolute inset-0 z-40 flex justify-end"
           role="dialog"
           aria-modal="true"
@@ -295,7 +302,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
         >
           <div
             className="absolute inset-0 bg-[#231D19]/30 backdrop-blur-[2px] animate-backdrop"
-            onClick={() => setDrawer(null)}
+            onClick={closeDrawer}
           />
 
           <div className="relative z-10 w-[430px] max-w-full h-full bookkeeping-page border-l border-[#E6DDD0] shadow-2xl flex flex-col overflow-hidden">
@@ -310,7 +317,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               </h2>
               <button
                 type="button"
-                onClick={() => setDrawer(null)}
+                onClick={closeDrawer}
                 aria-label="关闭抽屉"
                 className="w-9 h-9 rounded-full flex items-center justify-center text-[#7D7268] hover:bg-[#EFE8DD] transition-colors"
               >
@@ -332,6 +339,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                 />
               )}
 
+              <div hidden={drawer !== 'api_budget'}><ApiBudgetPage data={apiBudget} onRefresh={refreshBudget}/></div>
               {drawer === 'settings' && (
                 <SettingsPage
                   bookName={bookName}
@@ -358,7 +366,6 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
             </div>
           </div>
         </div>
-      )}
     </div>
   );
 };

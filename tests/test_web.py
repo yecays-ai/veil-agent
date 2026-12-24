@@ -790,7 +790,7 @@ output_cny_per_million = "8"
     def test_seven_withdrawals_report_success_only_when_they_land(self):
         from tests.test_free_reply import _text_message, _tool_message
 
-        cfg = replace(self.cfg, tools={'enabled': True,'max_steps': 8})
+        cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 12000}, tools={'enabled': True,'max_steps': 8})
         seen = []
 
         def model(messages, **kwargs):

@@ -202,7 +202,7 @@ def interaction_activity(chat, event, row=None, *, include_partial=False):
         action = {'reward': '奖励', 'fine': '罚款', 'save': '存入储蓄罐', 'withdraw': '取出储蓄',
                   'goal': '设置储蓄目标', 'gift': '赠送', 'expense': '支出', 'owe': '记下欠款', 'owed': '记下应收', 'edit': '修改钱包记录', 'delete': '删除钱包记录'}.get(event['action'])
         cents = event['amount_cents']
-        text = f"{actor} {action} ¥{cents // 100}.{cents % 100:02d}（虚拟钱包）" + (f"：{event['reason']}" if event['reason'] else '')
+        text = f"{actor} {action} ¥{cents // 100}.{cents % 100:02d}（零花钱账户）" + (f"：{event['reason']}" if event['reason'] else '')
     elif kind in ('voice_listened', 'voice_played', 'voice_replayed', 'voice_transcript', 'voice_transcript_read'):
         actor = '{character_name}' if character else '{user_name}'
         owner = ' {user_name} 的' if character else ' {character_name} 的' if row and row.get('role') == 'assistant' else '自己的' if row else '一条'

@@ -180,7 +180,7 @@ daily_budget_cny = "2"
     def test_empty_wake_can_originate_an_idea_then_continue_and_deliver_it(self):
         from test_free_reply import _text_message, _tool_message
 
-        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5, 'max_output_tokens': 50})
+        cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 12000}, tools={'enabled': True, 'max_steps': 5, 'max_output_tokens': 50})
         self.chat = Chat(cfg, self.store, self.budget, self.model)
         self.controller = AutonomyController(self.chat, self.hub)
         idea = 'Build a riddle around a bent paper star'
@@ -217,7 +217,7 @@ daily_budget_cny = "2"
     def test_wake_releases_its_feeling_even_when_its_message_is_recalled(self):
         from test_free_reply import _text_message, _tool_message
 
-        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 12000}, tools={'enabled': True, 'max_steps': 5})
         self.chat = Chat(cfg, self.store, self.budget, self.model)
         self.controller = AutonomyController(self.chat, self.hub)
         self.activity.set(True)

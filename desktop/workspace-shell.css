@@ -407,7 +407,6 @@ body:not(.detached-window) .topbar {
 }
 
 .budget-meter { height: 10px; border-radius: 999px; background: var(--surface-muted); overflow: hidden; display: flex; margin: 8px 0; }
-.budget-seg-mem { background: var(--veil-accent); height: 100%; }
 
 /* Health Center */
 .health-summary-banner {
@@ -782,35 +781,6 @@ body:not(.detached-window) .page:not([data-page-view="chat"]):not([data-page-vie
   padding: 4px 0;
 }
 .diag-fold > summary:hover { color: var(--veil-accent); }
-.budget-kpi-grid {
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)) !important;
-  margin-bottom: 14px;
-}
-.budget-edit-box {
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--surface-muted);
-  border: 1px solid var(--veil-rule);
-  gap: 10px 14px;
-}
-.budget-field {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--veil-ink);
-}
-.budget-save-note {
-  color: var(--veil-soft);
-  font-size: 12px;
-}
-.budget-subnote {
-  margin: 0 0 8px;
-  font-size: 12.5px;
-  color: var(--veil-soft);
-  font-variant-numeric: tabular-nums;
-}
-
 #mcp-view .mcp-master,
 #mcp-view .mcp-card,
 .page[data-page-view="mcp"] .surface {

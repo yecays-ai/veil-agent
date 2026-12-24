@@ -18,8 +18,6 @@ interface DualWalletCardProps {
 interface SingleCardFaceProps {
   wallet: WalletProfile;
   otherName: string;
-  isBack?: boolean;
-  isActive: boolean;
   onFlip: () => void;
   onOpenBgPicker: () => void;
   onOpenBudgetEditor: () => void;
@@ -29,8 +27,6 @@ interface SingleCardFaceProps {
 const SingleCardFace: React.FC<SingleCardFaceProps> = ({
   wallet,
   otherName,
-  isBack = false,
-  isActive,
   onFlip,
   onOpenBgPicker,
   onOpenBudgetEditor,
@@ -63,13 +59,8 @@ const SingleCardFace: React.FC<SingleCardFaceProps> = ({
 
   return (
     <div
-      aria-hidden={!isActive}
-      inert={!isActive}
-      className={`wallet-card-face ${
-        isBack ? 'wallet-card-back absolute inset-0' : 'relative'
-      } ${
-        isActive ? 'pointer-events-auto' : 'pointer-events-none'
-      } w-full min-h-[224px] rounded-[26px] overflow-hidden shadow-[0_16px_34px_-14px_rgba(58,45,35,0.28)] select-none`}
+      data-side={wallet.id}
+      className="wallet-card-face relative w-full min-h-[224px] rounded-[26px] overflow-hidden shadow-[0_16px_34px_-14px_rgba(58,45,35,0.28)] select-none"
     >
       {/* Background Layer */}
       <div className={`absolute inset-0 bg-gradient-to-br ${fallbackGradient}`}>
@@ -245,6 +236,8 @@ export const DualWalletCard: React.FC<DualWalletCardProps> = ({
   onOpenBudgetEditor,
   onOpenWalletDetail,
 }) => {
+  const wallet = activeSide === 'lan' ? lanWallet : peterWallet;
+  const otherWallet = activeSide === 'lan' ? peterWallet : lanWallet;
   const touchStartX = useRef<number | null>(null);
 
   const handleTouchStart = (e: React.TouchEvent) => {
@@ -267,32 +260,14 @@ export const DualWalletCard: React.FC<DualWalletCardProps> = ({
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
       >
-        <div
-          className={`wallet-card-inner ${activeSide === 'peter' ? 'is-flipped' : ''}`}
-        >
-          {/* Front: Lan */}
-          <SingleCardFace
-            wallet={lanWallet}
-            otherName={peterWallet.displayName}
-            isActive={activeSide === 'lan'}
-            onFlip={onFlip}
-            onOpenBgPicker={() => onOpenBgPicker('lan')}
-            onOpenBudgetEditor={() => onOpenBudgetEditor('lan')}
-            onOpenWalletDetail={() => onOpenWalletDetail('lan')}
-          />
-
-          {/* Back: Peter */}
-          <SingleCardFace
-            wallet={peterWallet}
-            otherName={lanWallet.displayName}
-            isBack
-            isActive={activeSide === 'peter'}
-            onFlip={onFlip}
-            onOpenBgPicker={() => onOpenBgPicker('peter')}
-            onOpenBudgetEditor={() => onOpenBudgetEditor('peter')}
-            onOpenWalletDetail={() => onOpenWalletDetail('peter')}
-          />
-        </div>
+        <SingleCardFace
+          wallet={wallet}
+          otherName={otherWallet.displayName}
+          onFlip={onFlip}
+          onOpenBgPicker={() => onOpenBgPicker(activeSide)}
+          onOpenBudgetEditor={() => onOpenBudgetEditor(activeSide)}
+          onOpenWalletDetail={() => onOpenWalletDetail(activeSide)}
+        />
       </div>
 
       {/* Concise dual-face selector beneath card */}
