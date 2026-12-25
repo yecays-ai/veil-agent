@@ -230,7 +230,6 @@ class InlineProseTests(unittest.TestCase):
 
 class ToolRowTests(unittest.TestCase):
     def make_chat(self, tmp, description):
-        from dataclasses import replace
         from types import SimpleNamespace
         from unittest.mock import Mock
         from tests.test_subagents import _make_role
