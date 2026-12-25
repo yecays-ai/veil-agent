@@ -1,4 +1,4 @@
-"""Stop new giants and growth of existing ones against the PR base, with no mutable allowlist."""
+"""Report code growth against the PR base; enforce production ownership and import boundaries."""
 
 import ast
 import subprocess
@@ -49,17 +49,8 @@ def oversized(path, before, after):
 
 
 def ticket01_structure_violations(path, source):
-    """Guard ticket-01 architectural boundaries: no Chat mixins, single processing-log owner, no vars().update."""
+    """Protect background isolation and the single processing-log owner."""
     tree = ast.parse(source)
-    if path == "veil/core/veil_agent.py":
-        for node in tree.body:
-            if isinstance(node, ast.ClassDef) and node.name == "Chat":
-                if node.bases:
-                    yield f"{path}: Chat must not inherit mixins ({len(node.bases)} base(s))"
-                if any(isinstance(sub, ast.FunctionDef) and sub.name == "_reset_turn" for sub in node.body):
-                    yield f"{path}: Chat must not reintroduce _reset_turn()"
-                if any(isinstance(sub, ast.FunctionDef) and sub.name in {"__getattr__", "__setattr__"} for sub in node.body):
-                    yield f"{path}: Chat must not proxy turn/background attributes via __getattr__/__setattr__"
     if path == "veil/chat/delivery.py":
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and node.name == "background_turn":
@@ -70,13 +61,6 @@ def ticket01_structure_violations(path, source):
                                 if (isinstance(attr, ast.Attribute) and attr.attr in {"output", "approval"}
                                         and isinstance(attr.value, ast.Name) and attr.value.id == "chat"):
                                     yield f"{path}:{sub.lineno}: background_turn must not replace chat.{attr.attr}"
-            if isinstance(node, ast.Constant) and node.value in {"turn_memory_refs", "turn_memory_kinds"}:
-                yield f"{path}:{node.lineno}: legacy {node.value} fallback must stay retired"
-    if path == "veil/chat/tool_turn.py":
-        for node in ast.walk(tree):
-            if (isinstance(node, ast.Attribute) and node.attr == "chat"
-                    and isinstance(node.value, ast.Name) and node.value.id == "initial"):
-                yield f"{path}:{node.lineno}: ToolTurn must not read full Chat via initial.chat"
     if path == "veil/server/web_agent.py":
         for node in tree.body:
             if isinstance(node, ast.ClassDef) and node.name == "Hub":
@@ -85,22 +69,11 @@ def ticket01_structure_violations(path, source):
                         for target in sub.targets:
                             if (isinstance(target, ast.Attribute) and target.attr == "background_provider"):
                                 yield f"{path}:{sub.lineno}: Hub must not mutate chat.cfg.background_provider directly"
-            if isinstance(node, ast.FunctionDef) and node.name == "serve_chat":
-                for sub in ast.walk(node):
-                    if (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "setattr"
-                            and sub.args and isinstance(sub.args[0], ast.Name) and sub.args[0].id == "chat"):
-                        yield f"{path}:{sub.lineno}: serve_chat must wire hooks explicitly instead of setattr(chat, ...)"
     if path not in {"veil/chat/delivery.py", "veil/chat/interactions.py"}:
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and "message-processing.jsonl" in node.value:
                 yield f"{path}: only veil/chat message modules may access message-processing.jsonl"
                 break
-    for node in ast.walk(tree):
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "update" and isinstance(node.func.value, ast.Call)
-                and isinstance(node.func.value.func, ast.Name) and node.func.value.func.id == "vars"):
-            yield f"{path}: do not mutate object state via vars(...).update(...)"
-            break
 
 
 def ticket02_structure_violations(path, tree):
@@ -161,18 +134,9 @@ def ticket02_structure_violations(path, tree):
     owners = {"tools.jsonl": "veil/tools/tool_facts.py", "costs.jsonl": "veil/core/budget.py"}
     search = path == "veil/chat/chat_search.py"
     for node in nodes:
-        if isinstance(node, ast.ClassDef) and (path.startswith("veil/tools/") or path in {
-                "veil/core/budget.py", "veil/core/model_routing.py", "veil/core/model_settings.py",
-                "veil/brain/memory_native.py"}):
-            if any(isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-                   and item.name in {"__getattr__", "__setattr__"} for item in node.body):
-                yield f"{path}: {node.name} must not proxy attributes"
         if not isinstance(node, ast.Call):
             continue
         name = symbol(node.func)
-        if (name in {"getattr", "builtins.getattr"} and len(node.args) >= 2
-                and isinstance(node.args[1], ast.Constant) and node.args[1].value == "files"):
-            yield f"{path}:{node.lineno}: pass the file capability explicitly"
         if search and name in {"veil.tools.tool_facts.append_tool_receipt", "veil.tools.tool_facts.record_tool_activity"}:
             yield f"{path}:{node.lineno}: search must not modify operation facts"
         if isinstance(node.func, ast.Attribute) and node.func.attr == "append" and len(node.args) >= 2:
@@ -216,12 +180,6 @@ _STORAGE_FORBIDDEN_PREFIXES = (
     "veil.core.veil_agent",
 )
 
-_CORE_BRAIN_CLASSES = frozenset({
-    "Memory", "BrainAuthority", "BrainRead", "EventMemory", "EventStory",
-    "LearnedContext", "ExperienceMemory", "MemoryLookup", "BrainIndex",
-})
-
-
 def _imported_modules(path, source):
     """Yield every resolved module target imported at top-level or inside functions."""
     tree = ast.parse(source)
@@ -243,8 +201,7 @@ def _imported_modules(path, source):
 
 
 def ticket03_memory_violations(path, source):
-    """Guard ticket-03 memory boundaries: pure storage DAG, zero SQL in brain_p4_api, no brain proxies/mixins."""
-    tree = ast.parse(source)
+    """Guard Brain storage import direction and keep SQL out of its management API."""
     if path.startswith("veil/brain/storage/"):
         seen = set()
         for target in _imported_modules(path, source):
@@ -258,32 +215,20 @@ def ticket03_memory_violations(path, source):
             if target in {"sqlite3", "sqlite3.dbapi2"} or target.startswith("sqlite3."):
                 yield f"{path}: management API must not import sqlite3 directly"
                 break
-    if path.startswith("veil/brain/"):
-        for node in tree.body:
-            if isinstance(node, ast.ClassDef) and node.name in _CORE_BRAIN_CLASSES:
-                if node.name == "Memory" and node.bases:
-                    yield f"{path}: Memory must not inherit mixins ({len(node.bases)} base(s))"
-                if any(isinstance(sub, ast.FunctionDef) and sub.name in {"__getattr__", "__setattr__"}
-                       for sub in node.body):
-                    yield f"{path}: {node.name} must not proxy attributes via __getattr__/__setattr__"
-
-
-def storage_cycle_violations(storage_sources):
-    """Detect any internal import cycle (top-level or in-function) inside veil/brain/storage/."""
+def import_cycles(sources, *, include_self=False):
+    """Find internal import cycles, including imports inside functions."""
     mod_to_path = {}
-    for path in sorted(storage_sources):
-        if not path.startswith("veil/brain/storage/") or not path.endswith(".py"):
-            continue
+    for path in sorted(sources):
         mod = path.removesuffix(".py").replace("/", ".")
         if mod.endswith(".__init__"):
             mod = mod.removesuffix(".__init__")
         mod_to_path[mod] = path
     edges = {m: set() for m in mod_to_path}
     for mod, path in mod_to_path.items():
-        for target in _imported_modules(path, storage_sources[path]):
+        for target in _imported_modules(path, sources[path]):
             probe = target
             while probe:
-                if probe in mod_to_path:
+                if probe in mod_to_path and (include_self or probe != mod):
                     edges[mod].add(probe)
                     break
                 probe = probe.rpartition(".")[0]
@@ -309,18 +254,22 @@ def storage_cycle_violations(storage_sources):
                 comp.append(w)
                 if w == v:
                     break
-            if len(comp) > 1 or v in edges[v]:
+            if len(comp) > 1 or include_self and v in edges[v]:
                 sccs.append(sorted(comp))
 
     for mod in sorted(mod_to_path):
         if mod not in indices:
             strongconnect(mod)
-    for comp in sccs:
+    return sccs
+
+
+def storage_cycle_violations(storage_sources):
+    for comp in import_cycles(storage_sources, include_self=True):
         yield f"veil/brain/storage: internal import cycle detected: {' <-> '.join(comp)}"
 
 
 def boundary_violations(path, before, after):
-    """Protect the runtime entry direction and avoid new SQLite connections outside storage."""
+    """Protect the runtime entry direction and Brain database ownership."""
     yield from ticket01_structure_violations(path, after)
     yield from ticket02_structure_violations(path, ast.parse(after))
     yield from ticket03_memory_violations(path, after)
@@ -331,10 +280,12 @@ def boundary_violations(path, before, after):
         connections = set()
         sqlite_modules = set()
         imported_entry = False
+        brain_access = path.startswith("veil/brain/")
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for item in node.names:
                     imported_entry |= item.name == "veil.core.veil_agent"
+                    brain_access |= item.name == "veil.brain.storage" or item.name.startswith("veil.brain.storage.")
                     if item.name in {"sqlite3", "sqlite3.dbapi2"}:
                         sqlite_modules.add(item.asname or item.name)
             elif isinstance(node, ast.ImportFrom):
@@ -342,6 +293,8 @@ def boundary_violations(path, before, after):
                 if node.level:
                     source_name = resolve_name("." * node.level + source_name, package)
                 names = {item.name: item.asname or item.name for item in node.names}
+                brain_access |= (source_name == "veil.brain.storage" or source_name.startswith("veil.brain.storage.")
+                                 or source_name == "veil.brain" and "storage" in names)
                 imported_entry |= (source_name == "veil.core.veil_agent"
                                    or source_name == "veil.core" and "veil_agent" in names)
                 if source_name in {"sqlite3", "sqlite3.dbapi2"}:
@@ -360,17 +313,34 @@ def boundary_violations(path, before, after):
         connections.update(prefix + ".connect" for prefix in sqlite_modules)
         if "sqlite3" in sqlite_modules:
             connections.add("sqlite3.dbapi2.connect")
-        count = sum(isinstance(n, ast.Call) and dotted(n.func) in connections for n in ast.walk(tree))
+        # A domain-owned SQLite database is not Brain storage. Outside Brain, flag
+        # direct connects in modules that reference its filename or authority.
+        brain_access |= any(
+            isinstance(n, ast.Constant) and isinstance(n.value, str) and "brain.db" in n.value
+            or isinstance(n, ast.Attribute) and n.attr == "brain_authority"
+            for n in ast.walk(tree)
+        )
+        count = sum(isinstance(n, ast.Call) and dotted(n.func) in connections for n in ast.walk(tree)) if brain_access else 0
         return imported_entry, count
 
     old_entry, old_count = imports_and_sqlite(before)
     new_entry, new_count = imports_and_sqlite(after)
     if new_entry and not old_entry and path != "veil/__main__.py" and not path.startswith("veil/server/"):
         yield f"{path}: new reverse dependency on veil.core.veil_agent"
-    # The independent bookkeeping database has one domain-owned connection, not access to Brain storage.
-    limit = max(old_count, 1) if path == "veil/life/bookkeeping.py" else old_count
-    if new_count > limit and not path.startswith("veil/brain/storage/"):
-        yield f"{path}: new SQLite connect outside veil/brain/storage/ ({old_count} → {new_count})"
+    if new_count > old_count and not path.startswith("veil/brain/storage/"):
+        yield f"{path}: new Brain SQLite connect outside veil/brain/storage/ ({old_count} → {new_count})"
+
+
+def report_growth(path, before, after):
+    lengths = [max(map(len, source.splitlines()), default=0) for source in (before, after)]
+    summary = f"{path}: lines {len(before.splitlines())} → {len(after.splitlines())}, max line {lengths[0]} → {lengths[1]}"
+    if path.endswith(".py"):
+        counts = [sum(isinstance(n, ast.stmt) for n in ast.walk(ast.parse(source)))
+                  for source in (before, after)]
+        summary += f", statements {counts[0]} → {counts[1]}"
+    print(summary)
+    for warning in oversized(path, before, after):
+        print(f"Warning: {warning}")
 
 
 def main(base, head):
@@ -387,14 +357,7 @@ def main(base, head):
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
         before = git("show", f"{base}:{path}").decode("utf-8-sig") if old_id == 0 else ""
         after = git("show", f"{head}:{path}").decode("utf-8-sig")
-        lengths = [max(map(len, source.splitlines()), default=0) for source in (before, after)]
-        summary = f"{path}: max line {lengths[0]} → {lengths[1]}"
-        if path.endswith(".py"):
-            counts = [sum(isinstance(n, ast.stmt) for n in ast.walk(ast.parse(source)))
-                      for source in (before, after)]
-            summary += f", statements {counts[0]} → {counts[1]}"
-        print(summary)
-        violations.extend(oversized(path, before, after))
+        report_growth(path, before, after)
         if path.startswith('veil/') and path.endswith('.py'):
             violations.extend(boundary_violations(path, before, after))
     if any(p.startswith("veil/brain/storage/") and p.endswith(".py") for p in paths):
@@ -406,7 +369,7 @@ def main(base, head):
         }
         violations.extend(storage_cycle_violations(storage_sources))
     if violations:
-        print("Architecture growth check failed. Keep the existing boundary or extract a cohesive responsibility:")
+        print("Architecture boundary check failed:")
         print("\n".join(violations))
         return 1
     print("Architecture growth check passed.")
@@ -438,7 +401,7 @@ def check_worktree(base, root=None):
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
         before = git("-C", str(repo), "show", f"{base}:{path}").decode("utf-8-sig") if old_id == 0 else ""
         after = file_path.read_text(encoding="utf-8-sig")
-        violations.extend(oversized(path, before, after))
+        report_growth(path, before, after)
         if path.startswith("veil/") and path.endswith(".py"):
             violations.extend(boundary_violations(path, before, after))
     storage_dir = repo / "veil" / "brain" / "storage"

@@ -23,6 +23,7 @@ from veil.paths import atomic_write_bytes, file_identity, is_reparse_or_link
 
 MAX_ATTACHMENT_BYTES = MAX_PHOTO_BYTES = 5 * 1024 * 1024
 MAX_DOCUMENT_TEXT = 500_000
+MAX_ACTIVE_VOICE_TRANSCRIPTIONS = 4
 MAX_VOICE_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_VIDEO_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_PENDING_MEDIA, PENDING_MEDIA_TTL = 32, 3600
@@ -471,6 +472,12 @@ def read_attachment(root, row):
         return None
 
 
+def media_ids(*items):
+    return [item['id'] for root in items if isinstance(root, dict)
+            for item in [root, *(root.get('album') or [])]
+            if isinstance(item, dict) and isinstance(item.get('id'), str)]
+
+
 class MediaFiles:
     """Per-instance upload staging, durable media index, and crash recovery."""
 
@@ -479,6 +486,7 @@ class MediaFiles:
         self.index, self.startup_media_ids = {}, set()
         self.pending_media, self.pending_media_times = OrderedDict(), {}
         self.lock = threading.RLock()
+        self.voice_jobs = {}
         if not self.root:
             return
         for directory, err in ((self.root, '附件目录被重定向，已停止；请保留 data 文件夹。'),
@@ -653,6 +661,39 @@ class MediaFiles:
                 marker.unlink(missing_ok=True)
                 raise
         return dict(row)
+
+    def start_voice_transcription(self, config_root, media_id):
+        from veil.chat import voice_output
+        with self.lock:
+            if current := self.voice_jobs.get(media_id):
+                return current
+            media = self.index.get(media_id)
+            done = threading.Event()
+            if not media or media.get('kind') != 'voice' or media.get('transcript'):
+                done.set()
+                return done
+            if len(self.voice_jobs) >= MAX_ACTIVE_VOICE_TRANSCRIPTIONS:
+                self.record_voice_result(media_id, '', '语音识别任务较多，录音已保留；可以稍后重试识别。')
+                return None
+            path, mime, name = self.root / media['filename'], media['mime'], media['filename']
+            self.voice_jobs[media_id] = done
+
+        def run():
+            try:
+                try:
+                    raw = path.read_bytes()
+                except OSError:
+                    transcript, err = None, '录音文件无法读取，录音已保留；可以重试识别。'
+                else:
+                    transcript, err = voice_output.transcribe_voice(config_root, raw, mime, name)
+                self.record_voice_result(media_id, transcript or '', err or '')
+            finally:
+                with self.lock:
+                    self.voice_jobs.pop(media_id, None)
+                    done.set()
+
+        threading.Thread(target=run, name='voice-transcription', daemon=True).start()
+        return done
 
     def record_voice_result(self, media_id, transcript, error):
         with self.lock:

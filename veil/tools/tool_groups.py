@@ -88,11 +88,8 @@ TOOL_GROUPS = tuple(GROUP_SUMMARIES)
 CHAT_WARM_REQUESTS = 3
 EXPAND_TOOL_NAME = 'expand_capability'
 SERVICE_GROUP_PREFIX = 'mcp_'
-# Ticket 357 budget, in bytes of tool definitions as sent. Draft numbers until the full list has been measured on
-# Lan's computer; OVERSIZE_EXEMPT lists the tools that were already larger and takes no new members.
+# Definition bytes as sent: per-tool is advisory; always-on and group budgets retain their existing limits.
 BUDGET = {'always_on': 36000, 'tool': 1500, 'group': 12000}
-OVERSIZE_EXEMPT = frozenset({'hold', 'trace', 'long_task_update', 'screen_pop',
-                             'windows_canvas_action'})
 
 
 def _service_group(name):

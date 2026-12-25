@@ -321,6 +321,33 @@ asyncio.run(run())
                 finally:
                     manager.close()
 
+    def test_managed_collision_canonicalizes_role_separators_and_truncated_suffixes(self):
+        cases = [
+            ('foo-', [], 'foo_github'),
+            ('foo_', [], 'foo_github'),
+            ('foo__bar', ['foo_bar_github'], 'foo_bar_github_2'),
+            ('9foo--_bar', [], 'veil_9foo_bar_github'),
+            ('a' * 31 + '-x', [], 'a' * 31),
+            ('a' * 29 + '-b', ['a' * 29 + '_b', 'a' * 29 + '_2'], 'a' * 29 + '_3'),
+        ]
+        for role, occupied, expected in cases:
+            with self.subTest(role=role):
+                path = Path(self.tmp.name) / 'collision.json'
+                existing = {**self.config()['services'][0], 'enabled': False, 'id': 'github'}
+                rows = [existing, *[{**existing, 'id': sid} for sid in occupied]]
+                path.write_text(json.dumps({'enabled': False, 'services': rows}), encoding='utf8')
+                managed = {**existing, 'managed': 'github'}
+                for _ in range(2):
+                    manager = MCPServices(path, initial_services=[managed], cfg=SimpleNamespace(id=role))
+                    try:
+                        view = manager.view()
+                        self.assertIsNone(view['error'])
+                        self.assertEqual([row['id'] for row in view['services']], ['github', *occupied, expected])
+                        self.assertEqual(view['services'][-1]['managed'], 'github')
+                        self.assertEqual(json.loads(path.read_text(encoding='utf8'))['services'][-1]['id'], expected)
+                    finally:
+                        manager.close()
+
     def test_managed_stdio_keeps_permission_and_private_environment_across_restart(self):
         path = Path(self.tmp.name) / 'managed.json'
         service = self.managed_nowhere('--worker-identity')

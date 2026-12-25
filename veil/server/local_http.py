@@ -767,11 +767,11 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         if not voice:
             return http_response(201, {'ok': True, 'media': media})
         if body.get('send_first') is True:
-            self.hub.start_voice_transcription(media['id'])
+            self.hub.media.start_voice_transcription(self.hub.config_root, media['id'])
             media = self.hub.media.info(media['id'])
             return http_response(202, {'ok': True, 'media': media})
         else:
-            transcript, error = self.hub.transcribe_voice(media['id'])
+            transcript, error = self.hub.retry_voice_transcription(media['id'])
             media = self.hub.media.info(media['id'])
             return http_response(200, {'ok': True, 'media': media, 'transcript': transcript,
                              'transcription_error': error})

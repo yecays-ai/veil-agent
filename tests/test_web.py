@@ -1037,6 +1037,30 @@ output_cny_per_million = "8"
         recalled = next(r for r in self.store.read(chat.path) if r.get('message_id') == 'recall')
         self.assertEqual(recalled['attachments'], [])
 
+    def test_album_cleanup_keeps_only_still_referenced_media(self):
+        stamp = datetime.now(timezone.utc).isoformat()
+        albums = {}
+        for action in ('delete', 'recall'):
+            uploads = [self.hub.media.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional', f'{action}-{i}.png')
+                       for i in range(3)]
+            album = self.hub.media.commit_uploads([m['id'] for m in uploads], action, b'1' * 32)
+            albums[action] = album
+            self.store.append('test/chat.jsonl', {
+                'role': 'user', 'content': action, 'time': stamp,
+                'request_id': action, 'message_id': action, 'media': album,
+            })
+            self.store.append('test/chat.jsonl', {
+                'role': 'user', 'content': 'keep shared image', 'time': stamp,
+                'request_id': action + '-keep', 'message_id': action + '-keep', 'media': album['album'][1],
+            })
+        self._attach_chat(Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output))
+        self.hub.busy = False
+        for action, album in albums.items():
+            self.assertEqual(self.call('/api/message/action', {'action': action, 'message_id': action})[0], 200)
+            for item, retained in [(album, False), (album['album'][0], False), (album['album'][1], True)]:
+                self.assertEqual(self.hub.media.info(item['id']) is not None, retained)
+                self.assertEqual((self.hub.media.root / item['filename']).exists(), retained)
+
     def test_edit_and_favorite_actions_update_row_and_publish_event(self):
         stamp = datetime.now(timezone.utc).isoformat()
         self.store.append('test/chat.jsonl', {
@@ -1534,7 +1558,7 @@ output_cny_per_million = "8"
         raw = b'\x1a\x45\xdf\xa3fictional webm audio'
         media = self.hub.media.save_voice('audio/webm', raw, 'voice.webm')
         with _mock_transcription(side_effect=urllib.error.URLError(socket.gaierror(11001, 'getaddrinfo failed'))):
-            transcript, error = self.hub.transcribe_voice(media['id'])
+            transcript, error = self.hub.retry_voice_transcription(media['id'])
         self.assertIsNone(transcript)
         self.assertIn('DNS', error)
         self.assertIn('socket.gaierror', error)
@@ -1577,7 +1601,7 @@ output_cny_per_million = "8"
                 raise TimeoutError('fictional transcription gate timed out')
             return BytesIO(b'{"text":"one transcription only"}')
         with _mock_transcription(side_effect=transcribe) as request:
-            self.hub.start_voice_transcription(media['id'])
+            self.hub.media.start_voice_transcription(self.hub.config_root, media['id'])
             self.assertTrue(started.wait(2), 'background transcription did not start')
             def retry():
                 retry_started.set()
@@ -1605,10 +1629,18 @@ output_cny_per_million = "8"
                 raise TimeoutError('fictional transcription gate timed out')
             return BytesIO(b'{"text":"bounded worker result"}')
         with _mock_transcription(side_effect=transcribe) as request:
-            jobs = [self.hub.start_voice_transcription(media['id']) for media in medias[:4]]
+            jobs = [self.hub.media.start_voice_transcription(self.hub.config_root, media['id']) for media in medias[:4]]
             self.assertTrue(all_started.wait(5), 'four background workers did not start')
-            rejected = self.hub.start_voice_transcription(medias[4]['id'])
+            rejected = self.hub.media.start_voice_transcription(self.hub.config_root, medias[4]['id'])
             self.assertIsNone(rejected, 'excess work must be deferred for explicit retry')
+            # The legacy synchronous upload must share the very same worker limit.
+            status, result = self.call('/api/voice', {
+                'mime': 'audio/webm', 'name': 'legacy.webm',
+                'data': base64.b64encode(b'\x1a\x45\xdf\xa3fictional legacy upload').decode(),
+            })
+            self.assertEqual(status, 200)
+            self.assertIsNone(result['transcript'])
+            self.assertTrue(result['transcription_error'])
             release.set()
             self.assertTrue(all(job.wait(5) for job in jobs), 'background worker did not finish')
             self.assertEqual(request.call_count, 4)

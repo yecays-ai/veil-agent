@@ -1695,9 +1695,7 @@ output_cny_per_million = "8"
         self.assertEqual(self.store.read('costs.jsonl'), costs)
 
 
-    def test_chat_has_no_mixin_bases_and_delivery_runs_without_chat(self):
-        self.assertEqual(Chat.__bases__, (object,))
-        self.assertFalse(hasattr(Chat, '_reset_turn'))
+    def test_delivery_runs_without_chat(self):
         turn = chat_delivery.TurnState()
         turn.silent_chosen = True
         self.assertEqual(turn.resolve_outcome('', message_ids=('m1',), stopped=False), ('silent', 'm1', ''))

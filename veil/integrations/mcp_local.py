@@ -137,9 +137,9 @@ def validate_config(raw):
     return {'enabled': raw['enabled'], 'services': result}
 
 def _unique_id(base, taken, limit=32):
-    candidate, suffix = base[:limit], 2
+    candidate, suffix = base[:limit].rstrip('_'), 2
     while candidate in taken:
-        candidate = base[:limit - len(f'_{suffix}')] + f'_{suffix}'
+        candidate = base[:limit - len(f'_{suffix}')].rstrip('_') + f'_{suffix}'
         suffix += 1
     return candidate
 
@@ -186,7 +186,7 @@ def registry_config(path, initial_services, character_id):
             continue
         sid = item['id']
         if sid in rows:
-            prefix = 'veil' if item.get('builtin') else re.sub(r'[^a-z0-9_]', '_', character_id.lower())
+            prefix = 'veil' if item.get('builtin') else re.sub(r'[^a-z0-9]+', '_', character_id.lower()).strip('_')
             sid = _unique_id(f"{prefix if prefix[:1].isalpha() else 'veil_' + prefix}_{sid}", rows)
         rows[sid] = {**item, 'id': sid}
     services = list(rows.values())

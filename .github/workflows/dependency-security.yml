@@ -16,6 +16,7 @@ jobs:
     outputs:
       python_unchanged: ${{ steps.filter.outputs.python_unchanged }}
       node_unchanged: ${{ steps.filter.outputs.node_unchanged }}
+      scanner_unchanged: ${{ steps.filter.outputs.scanner_unchanged }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,6 +44,9 @@ jobs:
             echo 'node_unchanged=true' >> "$GITHUB_OUTPUT"
           else
             echo 'node_unchanged=false' >> "$GITHUB_OUTPUT"
+          fi
+          if git diff --quiet --no-renames "$BASE...$HEAD" -- .github/workflows/dependency-security.yml tests/fixtures/vulnerable-requirements.txt; then
+            echo 'scanner_unchanged=true' >> "$GITHUB_OUTPUT"
           fi
   audit:
     needs: changes
@@ -103,6 +107,8 @@ jobs:
             npm audit --include=dev --prefix "$dir"
           done
   scanner-report-smoke:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.python_unchanged != 'true' || needs.changes.outputs.scanner_unchanged != 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

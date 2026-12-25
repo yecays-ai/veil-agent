@@ -360,7 +360,7 @@ class ChatSendUITests(unittest.TestCase):
               const silence=c.createConstantSource();silence.offset.value=0;silence.connect(dest);silence.start();
               return dest.stream;
             };""")
-            fixture.hub.start_voice_transcription = lambda _: None  # No external STT request.
+            fixture.hub.media.start_voice_transcription = lambda *_: None  # No external STT request.
             page.route('**/api/send', lambda route: route.fulfill(status=409, json={'error': 'fixture refused'}))
             page.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=chat')
             mic = page.get_by_test_id('ar_mic')
