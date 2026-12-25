@@ -935,6 +935,22 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(facts('id 11-250')['dates'], [])
         self.assertIn('11月25日', facts('11月25日一起喝了咖啡')['dates'])
 
+    def test_paragraphs_reach_searchable_story_without_changing_stage_identity(self):
+        from veil.brain.event_memory import EventMemory
+
+        events = EventMemory(self.memory, settings={'enabled': True})
+        flat = events.record('I remembered the lantern. We laughed.', 'Lantern', at='2026-12-25')
+        retry = events.record('I remembered the lantern.\n\nWe laughed.', 'Lantern', at='2026-12-25')
+        self.assertTrue(retry['duplicate'])
+        self.assertEqual(flat['stage_id'], retry['stage_id'])
+        body = 'I kept the ticket.\n\nIt made me smile.'
+        fresh = events.record(body, 'Museum ticket', at='2026-12-25')
+        self.assertEqual(events.stages(fresh['event_id'])[0]['text'], body)
+        self.assertEqual(self.memory.content_for(fresh['memory_id']), body)
+        revised = 'I found the ticket again.\n\nI still smiled.'
+        self.assertEqual(events.revise(fresh['event_id'], revised), 'revised')
+        self.assertEqual(self.memory.content_for(fresh['memory_id']), revised)
+
     def test_duplicate_stage_can_add_a_new_interpretation(self):
         when = '2026-11-20T10:00:00+08:00'
         text = 'She wrote meh on the charcoal note.'
