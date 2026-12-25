@@ -168,7 +168,7 @@ ENTRIES = (
     _text('memory.opening.empty', 'memory', '没有开场记忆时的说明',
           '新对话第一次请求', max_bytes=800),
     _text('memory.judge.prompt', 'memory', '想起判官的提示词（聊天）',
-          '旁路请求：判断哪些记忆和这句话直接相关', max_bytes=2000, note='可改关联标准；保留 JSON 输出格式。'),
+          '旁路请求：判断当前情境中自然浮现的记忆', max_bytes=2000, note='可改关联标准；保留 JSON 输出格式。'),
     _text('memory.judge.wake', 'memory', '想起判官的提示词（自主活动）',
           '旁路请求：判断哪些记忆和这次醒来相关', max_bytes=2000, note='可改关联标准；保留 JSON 输出格式。'),
     _text('memory.experience.prompt', 'memory', '经历记忆整理的提示词',

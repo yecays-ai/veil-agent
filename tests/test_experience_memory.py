@@ -559,7 +559,7 @@ class WritingTests(Fixture):
             self.feature.run_if_due()
         self.assertEqual(self.ombre.items, {})
         status = self.feature.status()
-        self.assertIn('思考用完了字数', status['last']['detail'])
+        self.assertIn('输出字数用完', status['last']['detail'])
         self.assertEqual(status['retry_at'], f'{DAY1}T12:30+08:00')
         rows = self.failure_rows()
         self.assertEqual([r.get('thinking') for r in rows], [None, 'prefer_disabled'])
@@ -587,6 +587,81 @@ class WritingTests(Fixture):
         self.clock[0] = '2026-11-13T00:01:00+08:00'
         self.tidy('skipped')
         self.assertIsNone(self.feature.status()['retry_at'])   # a finished run starts the count again
+
+    def test_small_output_cap_shrinks_failed_batch_and_drains_tail_after_restart(self):
+        self.cfg.provider['max_output_tokens'] = 1024
+        messages = [row(DAY1, '10:00', 'user', f'fictional message {i:02d} ' + 'detail ' * 8, i)
+                    for i in range(58)]
+        self.add(messages)
+        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.replies += [('', 'length'), ('', 'length')]
+        with self.assertRaises(UserError):
+            self.feature.run_if_due()
+        initial = len(self.sent(0)['messages'])
+        self.assertLess(initial, 58)
+        self.assertEqual(len(self.feature.pending()), 58)
+        self.assertEqual(len(self.sent(1)['messages']), initial)
+        self.assertEqual(self.feature._events()[-1]['next_batch_limit'], initial // 2)
+
+        self.feature = self.make()
+        self.clock[0] = f'{DAY1}T12:31:00+08:00'
+        self.tidy('written', [{'title': 'A memory', 'text': 'I remembered our fictional conversation.'}])
+        self.assertLessEqual(len(self.sent()['messages']), initial // 2)
+        self.assertEqual(len(self.feature.pending()), 58 - len(self.sent()['messages']))
+        self.feature = self.make()
+        for _ in range(58):
+            if not self.feature.pending():
+                break
+            self.tidy('skipped')
+        self.assertEqual(self.feature.pending(), [])
+        processed = [m['text'] for request in self.requests[2:]
+                     for m in json.loads(request[-1]['content'])['messages']]
+        self.assertEqual(processed, [m['content'].strip() for m in messages])
+        self.assertNotIn('next_batch_limit', self.feature._events()[-1])
+
+    def test_cutoff_survives_budget_blocked_retry(self):
+        self.due_conversation()
+        request = Mock(side_effect=[('', 'length', 1024), BudgetExceeded('repair budget used')])
+        with mock.patch.object(self.feature, '_request', request), self.assertRaises(UserError):
+            self.feature.run_if_due()
+        count = len(self.feature.pending())
+        self.assertEqual(count, 40)
+        self.assertEqual(self.feature._events()[-1]['next_batch_limit'], count // 2)
+        self.feature = self.make()
+        self.clock[0] = f'{DAY1}T12:31:00+08:00'
+        self.tidy('skipped')
+        self.assertLess(len(self.sent()['messages']), count)
+        self.assertTrue(self.feature.pending())
+
+    def test_one_message_below_normal_chunk_size_can_shrink_and_resume_exactly(self):
+        self.cfg.provider['max_output_tokens'] = 256
+        body = '0123456789' * 119
+        self.add([row(DAY1, '10:00', 'user', body, 'long')])
+        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.replies += [('', 'length'), ('', 'length')]
+        with self.assertRaises(UserError):
+            self.feature.run_if_due(force=True)
+        original = len(self.sent(0)['messages'][0]['text'])
+        self.assertLess(original, len(body))
+        self.assertEqual(self.feature.pending()[0]['text'], body)
+        self.assertEqual(self.feature._events()[-1]['next_batch_chars'], original // 2)
+        self.feature = self.make()
+        self.clock[0] = f'{DAY1}T12:31:00+08:00'
+        self.tidy('written', [{'title': 'Part one', 'text': 'Fictional beginning.'}])
+        progress = self.feature._events()[-1]['progress']
+        self.assertEqual(progress['offset'], original // 2)
+        self.feature = self.make()
+        self.assertEqual(self.feature.pending()[0]['text'], body[progress['offset']:])
+        for i in range(20):
+            if not self.feature.pending():
+                break
+            self.tidy('written', [{'title': f'Part {i + 2}', 'text': f'Fictional part {i + 2}.'}])
+        self.assertEqual(self.feature.pending(), [])
+        covered = ''.join(m['text'] for req in self.requests[2:]
+                          for m in json.loads(req[-1]['content'])['messages'])
+        self.assertEqual(covered, body)
+        self.assertEqual(len(self.stages), len(self.requests) - 2)
+        self.assertNotIn('next_batch_chars', self.feature._events()[-1])
 
     def test_truncation_retries_once_then_keeps_sensitive_drafts_local(self):
         self.due_conversation()

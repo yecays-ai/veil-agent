@@ -247,6 +247,19 @@ class BrainIndex:
                     stopwords_enabled=self.stopwords_enabled, candidate_k=int(limit))
         return result
 
+    def association_candidate(self, rng, excluded):
+        """Offer one non-search memory from the same visible, revision-checked index."""
+        with self.lock:
+            self.refresh()
+            choices = [row for row in self.rows if row[0] not in excluded]
+            if not choices:
+                return []
+            row = rng.choice(choices)
+        if not (content := self._winner_content([row])).get(row[0]):
+            return []
+        title, body = content[row[0]]
+        return [(row[0], format_hit({'id': row[0], 'title': title, 'body': body}))]
+
     def vector_candidates(self, query_vector, *, model='', limit=8, excluded=(), diagnostics=None, _retry=True):
         diag = diagnostics if isinstance(diagnostics, dict) else {}
         diag.update(skipped_dim=0, skipped_model=False)

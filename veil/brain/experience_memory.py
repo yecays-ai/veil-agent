@@ -47,6 +47,10 @@ BACKFILL = timedelta(days=3)
 CONTEXT_HEADING = prompts.text('memory.experience.heading')
 
 
+class ExperienceCutOff(UserError):
+    pass
+
+
 class ExperienceMemory(ExperienceRecoveryMixin):
     def __init__(self, cfg, store, budget, model, chat_path, memory, settings):
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
@@ -180,8 +184,11 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         start, progress, out = self._cursor(rows, events), self._chunk_progress(events), []
         for item in self._visible(rows, start):
             chunks = self._message_chunks(item)
-            skip = max(0, int(progress.get('next_chunk') or 0)) if (progress and item.get('id') and progress.get('message_id') == item['id']) else 0
-            out.extend(chunks[skip:])
+            if progress and item.get('id') and progress.get('message_id') == item['id']:
+                chunks = chunks[max(0, int(progress.get('next_chunk') or 0)):]
+                if chunks and 0 < (offset := int(progress.get('offset') or 0)) < len(chunks[0]['text']):
+                    chunks[0] = dict(chunks[0], text=chunks[0]['text'][offset:], offset=offset)
+            out.extend(chunks)
         return out
 
     def _chunk_progress(self, events):
@@ -215,13 +222,20 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             return [dict(item, chunk=0, chunks=1)]
         return [{**item, 'text': part, 'chunk': i, 'chunks': len(parts)} for i, part in enumerate(parts)]
 
-    def due(self, pending=None):
-        pending = self.pending() if pending is None else pending
+    @staticmethod
+    def _batch_resume(events):
+        return next((e for e in reversed(events)
+                     if e.get('kind') in ('checkpoint', 'start') or 'next_batch_limit' in e), {})
+
+    def due(self, pending=None, *, continuation=0):
+        if pending is None:
+            events = self._events()
+            pending, continuation = self.pending(events), self._batch_resume(events).get('next_batch_limit', 0)
         if not pending:
             return ''
         now, chars, idle = self._now(), sum(len(it['text']) for it in pending), self._now() - pending[-1]['time']
-        if chars >= self.settings['min_chars'] and idle >= timedelta(minutes=self.settings['idle_minutes']):
-            return 'volume'
+        if (chars >= self.settings['min_chars'] or continuation) and idle >= timedelta(minutes=self.settings['idle_minutes']):
+            return 'volume' if chars >= self.settings['min_chars'] else 'continuation'
         if chars < self.settings['floor_chars']:
             return ''
         end = datetime.strptime(self.settings['day_end'], '%H:%M').time()
@@ -281,19 +295,32 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             events, self._failure_context = self._events(), None
             recovery = self._recover_pending(force=force, rows=events)
             pending = self.pending(events)
-            reason = 'forced' if force and pending else self.due(pending)
+            resume = self._batch_resume(events)
+            continuation = resume.get('next_batch_limit', 0)
+            reason = 'forced' if force and pending else self.due(pending, continuation=continuation)
             if not reason:
                 return 'written' if recovery.get('written') else 'not_due'
             if not force and (retry_at := self.retry_at(events)) is not None and self._now() < retry_at:
                 return 'waiting'
+            cap = min(MAX_OUTPUT_TOKENS, self._request_cfg().max_output_tokens)
+            # Small output windows need smaller input batches, even when messages are individually short.
+            char_limit = min(resume.get('next_batch_chars', REQUEST_CHARS),
+                             max(1, REQUEST_CHARS * cap // MAX_OUTPUT_TOKENS))
+            limit = min(continuation or len(pending), max(1, cap // 64))
             batch, used = [], 0
-            for item in pending:
-                if batch and used + len(item['text']) > REQUEST_CHARS:
+            for item in pending[:limit]:
+                if used + len(item['text']) > char_limit:
+                    if not batch:
+                        # Keep the original chunk index; its partial progress is a character offset.
+                        batch.append(dict(item, text=item['text'][:char_limit], partial=True)
+                                     if item.get('id') else dict(item))
                     break
-                batch.append({**item})
+                batch.append(dict(item))
                 used += len(item['text'])
+            more = len(batch) < len(pending) or batch[-1].get('partial')
             try:
-                return self._digest(batch, reason, self._events() if recovery['written'] else events)
+                return self._digest(batch, reason, self._events() if recovery['written'] else events,
+                                    resume={'next_batch_limit': limit, 'next_batch_chars': char_limit} if more else {})
             finally:
                 self._failure_context = None
 
@@ -401,11 +428,11 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                 parts.pop(-2)
         return parts
 
-    def _retry_unusable_reply(self, messages, stage):
+    def _retry_unusable_reply(self, messages, stage, *, cut=False):
         try:
             return self._request(messages, stage, thinking='prefer_disabled')
         except BudgetExceeded as exc:
-            raise UserError('整理返回的内容不可用，剩余额度不足以重试；聊天记录不受影响。') from exc
+            raise (ExperienceCutOff if cut else UserError)('整理返回的内容不可用，剩余额度不足以重试；聊天记录不受影响。') from exc
 
     def _call_model(self, messages):
         usable = lambda text: isinstance(p := parse_json_object(text), dict) and bool({'entries', 'updates'} & p.keys())
@@ -419,14 +446,15 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             self._retried = 1
         else:
             messages = self._format_repair_messages(messages, output)
-        output, finish, used = self._retry_unusable_reply(messages, 'first')
+        output, finish, used = self._retry_unusable_reply(messages, 'first', cut=cut)
         if usable(output):
             return output
-        self._record_failure('first', 'cut_off' if cut and finish == 'length' else 'unreadable',
+        self._record_failure('first', 'cut_off' if finish == 'length' else 'unreadable',
                              thinking='prefer_disabled', finish_reason=finish, completion_tokens=used,
                              output=output if isinstance(output, str) else '', **({} if cut else {'format_retried': 1}))
-        raise UserError('经历整理被截断：思考用完了字数，关掉思考重试也没写出结果；聊天记录不受影响。' if cut
-                        else '经历整理返回的格式仍不可用；聊天记录不受影响，稍后重试。')
+        if cut or finish == 'length':
+            raise ExperienceCutOff('经历整理被截断：输出字数用完，保留聊天记录，缩小批次后重试。')
+        raise UserError('经历整理返回的格式仍不可用；聊天记录不受影响，稍后重试。')
 
     @staticmethod
     def _chat_source(batch, refs=None):
@@ -556,7 +584,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                                       **({'source_key': source_key} if source_key or event_id else {})})
         return True
 
-    def _digest(self, batch, reason, events):
+    def _digest(self, batch, reason, events, *, resume):
         last, candidates = batch[-1], self._candidates(events)
         if self._daily_cap() > self.spent_today():
             candidates += self._library(batch, {c['id'] for c in candidates})
@@ -581,20 +609,28 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         candidates.sort(key=lambda c: c.get('written') or '', reverse=True)
         candidates = self._fit_candidates(candidates, build)
         messages, self._retried = build(candidates), 0
-        complete = [it for it in batch if int(it.get('chunk') or 0) == int(it.get('chunks') or 1) - 1]
+        complete = [it for it in batch if not it.get('partial') and it['chunk'] == it['chunks'] - 1]
         mark = ({'through_message_id': complete[-1]['id'], 'through_position': complete[-1]['position'] + 1,
                  'through_anchors': [it['id'] for it in complete[-8:] if it.get('id')]} if complete
                 else {'through_message_id': None, 'through_position': batch[0]['position'], 'next_message_id': batch[0]['id']})
         mark.update(messages=len(batch), chars=sum(len(it['text']) for it in batch), reason=reason,
                     covers={'from': batch[0]['time'].isoformat(), 'to': last['time'].isoformat()})
         tail = batch[-1]
-        progress = ({'message_id': tail['id'], 'next_chunk': int(tail.get('chunk') or 0) + 1}
-                    if int(tail.get('chunks') or 1) > 1 and int(tail.get('chunk') or 0) < int(tail.get('chunks') or 1) - 1 else None)
+        progress = ({'message_id': tail['id'], 'next_chunk': tail['chunk'] + 1}
+                    if tail['chunk'] < tail['chunks'] - 1 else None)
+        if tail.get('partial'):
+            progress = {'message_id': tail['id'], 'next_chunk': tail['chunk'],
+                        'offset': tail.get('offset', 0) + len(tail['text'])}
         span = [batch[0]['time'].isoformat(timespec='minutes'), last['time'].isoformat(timespec='minutes')]
         source = self._chat_source(batch)
         message_ids = source['message_ids']
-        bits = [it['id'] if int(it.get('chunks') or 1) == 1 else f"{it['id']}#{int(it.get('chunk') or 0)}"
-                for it in batch if isinstance(it.get('id'), str) and it['id']]
+        bits = []
+        for it in batch:
+            if isinstance(it.get('id'), str) and it['id']:
+                key = it['id'] if it['chunks'] == 1 else f"{it['id']}#{it['chunk']}"
+                if it.get('partial') or it.get('offset'):
+                    key += f"@{it.get('offset', 0)}+{len(it['text'])}"
+                bits.append(key)
         source_key = ('chat:' + '|'.join(bits)) if bits else ('chat:' + ':'.join(span))
         self._failure_context = {'source_key': source_key, 'covers': span, 'message_ids': message_ids}
         written = updated = deferred = 0
@@ -637,12 +673,16 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             self.store.append(self.path, {'kind': 'error', 'reason': type(exc).__name__,
                                           'detail': str(exc)[:300] if isinstance(exc, UserError) else '',
                                           'written': written, 'updated': updated, 'time': self.budget.clock(),
-                                          **({'retried_without_thinking': self._retried} if self._retried else {})})
+                                          **({'retried_without_thinking': self._retried} if self._retried else {}),
+                                           **({'next_batch_limit': max(1, len(batch) // 2),
+                                                'next_batch_chars': max(1, mark['chars'] // 2)}
+                                               if isinstance(exc, ExperienceCutOff) else {})})
             if not isinstance(exc, UserError):
                 self._record_failure('save', 'error', error=type(exc).__name__, detail=str(exc)[:300])
             raise
         self.store.append(self.path, {'kind': 'checkpoint', **mark, 'written': written, 'updated': updated, 'dropped': dropped,
                                       'time': self.budget.clock(), **({'progress': progress} if progress else {}),
+                                       **resume,
                                       **({'unfixed': failed} if failed else {}), **({'rejected': rejected} if rejected else {}),
                                       **({'deferred': deferred} if deferred else {}),
                                       **({'retried_without_thinking': self._retried} if self._retried else {})})

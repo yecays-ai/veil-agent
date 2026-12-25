@@ -119,8 +119,8 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         prefetched.set_exception(TimeoutError())
         calls = []
 
-        def choose(query, pool, future, *, wake, candidate_limit, recent, excluded, embedding_wait_expired):
-            calls.append((query, future, wake, candidate_limit, recent, excluded, embedding_wait_expired, pool))
+        def choose(query, pool, future, *, wake, candidate_limit, recent, excluded, associate, embedding_wait_expired):
+            calls.append((query, future, wake, candidate_limit, recent, excluded, embedding_wait_expired, pool, associate))
             return [(key, body) for key, body in pool if key == 'garden']
 
         memory.judge = SimpleNamespace(active=lambda: True, prefetch=lambda _: prefetched, choose=choose,
@@ -132,6 +132,7 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(calls[0][:5], ('roses', prefetched, False, 10, recent))
         self.assertFalse(calls[0][5])
         self.assertTrue(calls[0][6])
+        self.assertFalse(calls[0][8])
         self.assertIn('garden roses planted together in spring', dict(calls[0][7])['garden'])
         self.assertFalse(memory.last_recall_debug['failure'])
         self.assertEqual(memory.last_recall_debug['retrieval']['embedding_failure'], 'TimeoutError')

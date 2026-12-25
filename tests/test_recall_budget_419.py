@@ -13,7 +13,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.brain.memory_native import NativeMemoryTools
 
@@ -174,6 +174,57 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         # must still be on the card list the judge sees.
         self.assertEqual(9, memory.last_recall_debug['judge']['candidates'])
         self.assertEqual(['assoc'], memory.last_context_refs)
+
+    def test_short_chat_can_surface_a_non_search_memory_without_forcing_recall(self):
+        rows = {f'fixed{i}': {'content': f'Fictional project review {i}.', 'importance': 9,
+                              'title': f'Project note {i}'} for i in range(8)}
+        rows['fixed0']['content'] += ' 哈哈 嘿嘿'
+        rows.update(old={'content': 'A tiny paper boat got stuck in the sink and we made it into a joke.',
+                         'title': 'Paper boat', 'importance': 3},
+                    deleted={'content': 'Deleted private fiction', 'title': 'Never surface', 'deleted': True},
+                    archived={'content': 'Archived private fiction', 'title': 'Never surface archive', 'type': 'archived'})
+        memory = self.memory(rows, recall={'association_enabled': True, 'dedup': False})
+        model = FakeJudgeModel(pick=['Paper boat'])
+        memory.attach_recall_judge(memory.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
+        memory.judge.make_embedder = lambda: FakeEmbedder()
+        memory.judge._vector_candidates = lambda query_vector, taken: []
+        memory.context('哈哈', include_opening=False)
+        self.assertEqual(['old'], memory.last_context_refs)
+        self.assertNotIn('old', memory.last_recall_debug['ombre'])
+        self.assertEqual(['old'], memory.last_recall_debug['association']['sampled'])
+        self.assertEqual(1, len(model.calls))
+        request = model.calls[0][0][1]['content']
+        self.assertIn('Natural association: enabled', request)
+        self.assertIn('Paper boat', request)
+        self.assertNotIn('Never surface', request)
+        # A successful empty response is still a choice, not a mandatory random memory.
+        model.pick = []
+        memory.context('嘿嘿', include_opening=False)
+        self.assertEqual([], memory.last_context_refs)
+        self.assertEqual(2, len(model.calls))
+        # The existing switch disables independent associative candidates, not direct retrieval.
+        memory.set_association_enabled(False)
+        model.pick = ['Paper boat']
+        memory.context('哈哈', include_opening=False)
+        self.assertEqual([], memory.last_context_refs)
+        self.assertNotIn('Paper boat', model.calls[-1][0][1]['content'])
+        self.assertIn('Natural association: disabled', model.calls[-1][0][1]['content'])
+
+
+    def test_natural_sampling_dependency_failure_preserves_direct_recall(self):
+        from veil.brain.recall.brain_retrieval import BrainIndex
+        memory = self.memory({'lamp': {'content': 'We found a brass lamp.', 'title': 'Brass lamp'}},
+                             recall={'association_enabled': True, 'dedup': False})
+        model = FakeJudgeModel(pick=['Brass lamp'])
+        memory.attach_recall_judge(memory.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
+        memory.judge.make_embedder = lambda: FakeEmbedder()
+        memory.judge._vector_candidates = lambda query_vector, taken: []
+        with patch.object(BrainIndex, 'association_candidate', side_effect=ImportError('rank_bm25')):
+            memory.context('brass lamp', include_opening=False)
+        self.assertEqual(['lamp'], memory.last_context_refs)
+        self.assertEqual(1, len(model.calls))
+
+
 
 def message_text(messages):
     return '\n'.join(row['content'] for row in messages if isinstance(row.get('content'), str))
