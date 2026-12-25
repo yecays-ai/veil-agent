@@ -547,12 +547,23 @@ class WritingTests(Fixture):
         self.assertEqual(self.feature.retry_at().isoformat(), f'{DAY1}T12:30:00+08:00')
         self.assertEqual(self.ombre.items, {})
 
+    def test_generic_context_leaves_output_room_for_experience_digest(self):
+        self.cfg.provider['max_input_tokens'] = 32768
+        build = lambda items: [{'role': 'user', 'content': json.dumps(items)}]
+        fitted = self.feature._fit_candidates([{'text': 'a' * 100000, 'whole': True}], build)
+        self.assertFalse(fitted[0]['whole'])
+        messages = build(fitted)
+        self.assertLessEqual(self.budget.input_tokens(self.feature._request_cfg(), messages), 24768)
+        self.reply()
+        self.feature._request(messages, 'test')
+        self.assertEqual(self.kwargs[-1]['max_tokens'], 8000)
+
     def test_format_repair_drops_the_invalid_reply_if_it_would_exceed_the_model_limit(self):
         from veil.core.facts import estimate_request_tokens
 
         messages = [{'role': 'user', 'content': '{"messages": []}'}]
         repair = self.feature._format_repair_messages(messages, '')
-        limit = estimate_request_tokens(repair)
+        limit = estimate_request_tokens(repair) + 32
         self.cfg.provider['max_input_tokens'] = limit
         self.replies.append('unusable draft. ' * 130)
         self.reply()

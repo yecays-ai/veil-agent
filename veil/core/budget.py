@@ -585,20 +585,20 @@ class Budget:
             highest = ratio if highest is None else max(highest, ratio)
         return highest
 
-    def fit_background(self, cfg, messages, category, category_daily=None, *, input_tokens=None):
+    def fit_background(self, cfg, messages, category, category_daily=None, *, input_tokens=None, context_window=None):
         _, window = native_token_limits(cfg.provider)
         room = None
         if category_daily is not None and (cap := category_daily() if callable(category_daily) else category_daily) is not None:
             room = Decimal(str(cap)) - sum(self.category_totals(cfg.id, category=category))
         tokens = self.fit_output(cfg, cfg.max_output_tokens, messages=messages, tools=None,
-                                 context_window=window, wake_room=room, estimated_input_tokens=input_tokens)
+                                 context_window=window or context_window, wake_room=room, estimated_input_tokens=input_tokens)
         if tokens < 1:
             raise BudgetExceeded('后台请求超过模型窗口或可用预算，未发送。')
         return replace(cfg, max_output_tokens=tokens)
 
-    def request_model(self, cfg, model, messages, *, category, accounting, category_daily=None, role='peter', **options):
+    def request_model(self, cfg, model, messages, *, category, accounting, category_daily=None, role='peter', context_window=None, **options):
         in_tok = self.input_tokens(cfg, messages)
-        cfg = self.fit_background(cfg, messages, category, category_daily, input_tokens=in_tok)
+        cfg = self.fit_background(cfg, messages, category, category_daily, input_tokens=in_tok, context_window=context_window)
         req_id, _ = self.reserve(cfg, estimated_input_tokens=in_tok, category=category, accounting=accounting, category_daily=category_daily)
         return self.dispatch_reserved_model(req_id, cfg, model, messages, accounting=accounting, role=role, **options)[0]
 

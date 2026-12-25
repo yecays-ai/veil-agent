@@ -21,7 +21,7 @@ from veil.brain.storage.brain_read import BrainRead, aware_record_time
 from veil.brain.storage.brain_writer import WriteConflict
 from veil.brain.storage.primitives import load_json_dict, parse_json_object
 from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError, character_chat_text, character_name, format_cny, message_id_for, user_name
-from veil.core.facts import estimate_request_tokens
+from veil.core.facts import conservative_token_ratio, estimate_request_tokens, native_token_limits
 from veil.core.model_settings import request_config
 
 __all__ = ['COST_CATEGORY', 'ExperienceMemory', 'experience_cap', 'load_settings']
@@ -372,16 +372,20 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         return result
 
     def _fit_candidates(self, candidates, build):
-        limit, fitted = int((self.cfg.provider or {}).get('max_input_tokens') or 30000), []
+        cfg = self._request_cfg()
+        input_limit = cfg.provider['max_input_tokens']
+        _, window = native_token_limits(cfg.provider)
+        calibration = conservative_token_ratio(self.budget.input_token_ratio(cfg))
+        limit, fitted = min(input_limit, max(0, (window or input_limit) - cfg.max_output_tokens)), []
         for item in candidates:
-            if estimate_request_tokens(build(fitted + [item])) > limit:
+            if estimate_request_tokens(build(fitted + [item]), calibration=calibration) > limit:
                 body = item['text']
                 item = dict(item, whole=False, text_truncated=True)
                 low, high = 0, len(body)
                 while low < high:
                     mid = (low + high + 1) // 2
                     item['text'] = preview(body, mid)
-                    if estimate_request_tokens(build(fitted + [item])) <= limit:
+                    if estimate_request_tokens(build(fitted + [item]), calibration=calibration) <= limit:
                         low = mid
                     else:
                         high = mid - 1
@@ -406,8 +410,10 @@ class ExperienceMemory(ExperienceRecoveryMixin):
 
     def _request(self, messages, stage, thinking=None):
         try:
+            cfg = self._request_cfg()
             result = self.budget.request_model(
-                self._request_cfg(), self.model, messages, accounting=COST_ACCOUNTING, category=COST_CATEGORY,
+                cfg, self.model, messages, accounting=COST_ACCOUNTING, category=COST_CATEGORY,
+                context_window=cfg.provider['max_input_tokens'],
                 category_daily=self._daily_cap, detail=True, **({'thinking': thinking} if thinking else {}))
             return result[0], result[4] if len(result) > 4 else None, result[2]
         except BudgetExceeded:
