@@ -1,0 +1,182 @@
+/*
+ * VEIL Phone Shell — Design Tokens
+ * 与 VEIL 桌面端 desktop/ui/src/index.css 保持完全一致的四套主题语义：
+ * mist (晨雾灰白) / parchment (暖羊皮纸) / rose (暮玫瑰) / midnight (午夜浓缩)
+ */
+
+:root,
+[data-theme="mist"] {
+  --veil-outer-bg: #dce3eb;
+  --veil-canvas-bg: #eef0f3;
+  --veil-surface: rgba(255, 255, 255, 0.78);
+  --veil-surface-strong: rgba(255, 255, 255, 0.92);
+  --veil-surface-muted: rgba(232, 236, 241, 0.72);
+
+  --veil-glass: rgba(255, 255, 255, 0.62);
+  --veil-glass-strong: rgba(255, 255, 255, 0.84);
+  --veil-glass-dock: rgba(255, 255, 255, 0.66);
+  --veil-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.86);
+
+  --veil-border: rgba(88, 108, 130, 0.14);
+  --veil-border-strong: rgba(88, 108, 130, 0.24);
+  --veil-hairline: rgba(88, 108, 130, 0.1);
+
+  --veil-ink: #1f2833;
+  --veil-ink-secondary: #536375;
+  --veil-ink-muted: #7f8fa2;
+  --veil-ink-faint: #a6b4c4;
+
+  --veil-accent: #547292;
+  --veil-accent-soft: rgba(84, 114, 146, 0.13);
+  --veil-accent-ink: #fdfeff;
+
+  --veil-imessage-blue: #007aff;
+  --veil-imessage-bubble-in: rgba(233, 235, 239, 0.94);
+  --veil-imessage-bubble-in-ink: #1c1c1e;
+
+  --veil-icon-bg: rgba(255, 255, 255, 0.88);
+  --veil-icon-bg-alt: rgba(214, 219, 226, 0.78);
+  --veil-icon-fg: #2b3440;
+  --veil-label-color: #2b3440;
+  --veil-label-shadow: 0 1px 3px rgba(255, 255, 255, 0.65);
+
+  --veil-shadow-card: 0 10px 28px -12px rgba(32, 49, 68, 0.16), 0 2px 6px -2px rgba(32, 49, 68, 0.06);
+  --veil-shadow-icon: 0 6px 18px -8px rgba(32, 49, 68, 0.18), 0 1px 3px rgba(32, 49, 68, 0.06);
+  --veil-wallpaper:
+    radial-gradient(circle at 18% 14%, rgba(255, 255, 255, 0.85), transparent 48%),
+    radial-gradient(circle at 82% 28%, rgba(214, 222, 232, 0.55), transparent 52%),
+    radial-gradient(circle at 50% 88%, rgba(255, 255, 255, 0.75), transparent 55%),
+    linear-gradient(168deg, #eceef1 0%, #dfe3e8 52%, #e8eaee 100%);
+}
+
+[data-theme="parchment"] {
+  --veil-outer-bg: #e7dfd1;
+  --veil-canvas-bg: #f6f2e9;
+  --veil-surface: rgba(255, 253, 249, 0.8);
+  --veil-surface-strong: rgba(255, 254, 250, 0.94);
+  --veil-surface-muted: rgba(236, 229, 217, 0.72);
+
+  --veil-glass: rgba(255, 253, 249, 0.66);
+  --veil-glass-strong: rgba(255, 254, 251, 0.86);
+  --veil-glass-dock: rgba(255, 253, 249, 0.72);
+  --veil-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.82);
+
+  --veil-border: rgba(138, 121, 98, 0.15);
+  --veil-border-strong: rgba(138, 121, 98, 0.26);
+  --veil-hairline: rgba(120, 104, 84, 0.11);
+
+  --veil-ink: #2b251f;
+  --veil-ink-secondary: #685d51;
+  --veil-ink-muted: #938677;
+  --veil-ink-faint: #b4a899;
+
+  --veil-accent: #9a7d4f;
+  --veil-accent-soft: rgba(154, 125, 79, 0.14);
+  --veil-accent-ink: #fffdf9;
+
+  --veil-imessage-blue: #9a7d4f;
+  --veil-imessage-bubble-in: rgba(242, 236, 226, 0.95);
+  --veil-imessage-bubble-in-ink: #2b251f;
+
+  --veil-icon-bg: rgba(255, 253, 249, 0.9);
+  --veil-icon-bg-alt: rgba(234, 225, 210, 0.84);
+  --veil-icon-fg: #3b3229;
+  --veil-label-color: #362e26;
+  --veil-label-shadow: 0 1px 3px rgba(255, 252, 246, 0.7);
+
+  --veil-shadow-card: 0 10px 28px -12px rgba(68, 54, 38, 0.16), 0 2px 6px -2px rgba(68, 54, 38, 0.06);
+  --veil-shadow-icon: 0 6px 18px -8px rgba(68, 54, 38, 0.18), 0 1px 3px rgba(68, 54, 38, 0.06);
+  --veil-wallpaper:
+    radial-gradient(circle at 20% 16%, rgba(255, 250, 241, 0.88), transparent 46%),
+    radial-gradient(circle at 80% 34%, rgba(226, 206, 176, 0.42), transparent 52%),
+    radial-gradient(circle at 46% 86%, rgba(255, 252, 246, 0.76), transparent 54%),
+    linear-gradient(168deg, #f3ede2 0%, #e8dfd0 54%, #f0eae0 100%);
+}
+
+[data-theme="rose"] {
+  --veil-outer-bg: #ecdbe0;
+  --veil-canvas-bg: #f9f1f4;
+  --veil-surface: rgba(255, 252, 253, 0.82);
+  --veil-surface-strong: rgba(255, 253, 254, 0.94);
+  --veil-surface-muted: rgba(242, 228, 233, 0.72);
+
+  --veil-glass: rgba(255, 252, 253, 0.66);
+  --veil-glass-strong: rgba(255, 253, 254, 0.86);
+  --veil-glass-dock: rgba(255, 252, 253, 0.72);
+  --veil-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+
+  --veil-border: rgba(164, 108, 125, 0.15);
+  --veil-border-strong: rgba(164, 108, 125, 0.26);
+  --veil-hairline: rgba(150, 98, 114, 0.11);
+
+  --veil-ink: #322227;
+  --veil-ink-secondary: #745861;
+  --veil-ink-muted: #9f818a;
+  --veil-ink-faint: #bfa4ac;
+
+  --veil-accent: #b85d77;
+  --veil-accent-soft: rgba(184, 93, 119, 0.13);
+  --veil-accent-ink: #fffcfd;
+
+  --veil-imessage-blue: #b85d77;
+  --veil-imessage-bubble-in: rgba(247, 237, 240, 0.96);
+  --veil-imessage-bubble-in-ink: #322227;
+
+  --veil-icon-bg: rgba(255, 252, 253, 0.9);
+  --veil-icon-bg-alt: rgba(240, 224, 230, 0.85);
+  --veil-icon-fg: #442c33;
+  --veil-label-color: #3d282e;
+  --veil-label-shadow: 0 1px 3px rgba(255, 250, 252, 0.75);
+
+  --veil-shadow-card: 0 10px 28px -12px rgba(96, 48, 63, 0.15), 0 2px 6px -2px rgba(96, 48, 63, 0.06);
+  --veil-shadow-icon: 0 6px 18px -8px rgba(96, 48, 63, 0.16), 0 1px 3px rgba(96, 48, 63, 0.05);
+  --veil-wallpaper:
+    radial-gradient(circle at 22% 14%, rgba(255, 250, 252, 0.88), transparent 46%),
+    radial-gradient(circle at 80% 30%, rgba(230, 186, 200, 0.36), transparent 52%),
+    radial-gradient(circle at 48% 88%, rgba(255, 251, 253, 0.78), transparent 54%),
+    linear-gradient(168deg, #f7eef1 0%, #ede0e5 55%, #f5ecee 100%);
+}
+
+[data-theme="midnight"] {
+  --veil-outer-bg: #100e0c;
+  --veil-canvas-bg: #161310;
+  --veil-surface: rgba(36, 31, 27, 0.78);
+  --veil-surface-strong: rgba(44, 38, 33, 0.92);
+  --veil-surface-muted: rgba(54, 46, 39, 0.72);
+
+  --veil-glass: rgba(38, 33, 28, 0.68);
+  --veil-glass-strong: rgba(48, 42, 36, 0.86);
+  --veil-glass-dock: rgba(42, 36, 31, 0.72);
+  --veil-glass-rim: inset 0 1px 0 rgba(255, 244, 224, 0.12);
+
+  --veil-border: rgba(224, 206, 179, 0.14);
+  --veil-border-strong: rgba(224, 206, 179, 0.24);
+  --veil-hairline: rgba(224, 206, 179, 0.1);
+
+  --veil-ink: #efe9df;
+  --veil-ink-secondary: #b6aa9c;
+  --veil-ink-muted: #8a7f72;
+  --veil-ink-faint: #635a50;
+
+  --veil-accent: #c5a46d;
+  --veil-accent-soft: rgba(197, 164, 109, 0.18);
+  --veil-accent-ink: #1a1510;
+
+  --veil-imessage-blue: #c5a46d;
+  --veil-imessage-bubble-in: rgba(50, 43, 37, 0.94);
+  --veil-imessage-bubble-in-ink: #efe9df;
+
+  --veil-icon-bg: rgba(48, 42, 36, 0.84);
+  --veil-icon-bg-alt: rgba(68, 59, 50, 0.78);
+  --veil-icon-fg: #efe9df;
+  --veil-label-color: #f2ece2;
+  --veil-label-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+
+  --veil-shadow-card: 0 14px 36px -12px rgba(0, 0, 0, 0.52), 0 2px 10px -2px rgba(0, 0, 0, 0.34);
+  --veil-shadow-icon: 0 8px 20px -8px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --veil-wallpaper:
+    radial-gradient(circle at 20% 15%, rgba(176, 142, 92, 0.18), transparent 46%),
+    radial-gradient(circle at 82% 35%, rgba(112, 88, 60, 0.16), transparent 50%),
+    radial-gradient(circle at 50% 88%, rgba(74, 61, 48, 0.22), transparent 55%),
+    linear-gradient(170deg, #1b1714 0%, #13100e 56%, #181411 100%);
+}
