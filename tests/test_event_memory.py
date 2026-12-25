@@ -947,9 +947,11 @@ class EventMemoryTests(unittest.TestCase):
         fresh = events.record(body, 'Museum ticket', at='2026-12-25')
         self.assertEqual(events.stages(fresh['event_id'])[0]['text'], body)
         self.assertEqual(self.memory.content_for(fresh['memory_id']), body)
+        self.assertIn(fresh['memory_id'], {row['id'] for row in self.memory.search('made me smile', use_vectors=False)})
         revised = 'I found the ticket again.\n\nI still smiled.'
         self.assertEqual(events.revise(fresh['event_id'], revised), 'revised')
         self.assertEqual(self.memory.content_for(fresh['memory_id']), revised)
+        self.assertIn(fresh['memory_id'], {row['id'] for row in self.memory.search('still smiled', use_vectors=False)})
 
     def test_duplicate_stage_can_add_a_new_interpretation(self):
         when = '2026-11-20T10:00:00+08:00'

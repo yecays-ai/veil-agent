@@ -92,7 +92,9 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
         model.side_effect = respond
         chat.send('Tell me the full observatory story', message_id='read')
         self.assertEqual(2, model.call_count)
-        self.assertEqual(' '.join(STORY.split()), memory.content_for('observatory'))
+        expected = '\n\n'.join((START, QUOTE, MIDDLE, ('Details of each old argument. ' * 140).strip(),
+                                 UNDERSTANDING, RESULT))
+        self.assertEqual(expected, memory.content_for('observatory'))
 
     def test_short_story_and_flattened_projection_are_one_memory(self):
         story = '\n\n'.join((START, UNDERSTANDING, RESULT))
