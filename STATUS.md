@@ -3,15 +3,15 @@
 ## 正式运行
 
 - **2026-12-25 22:27 部署**：正式运行版本为 `685d3bb7`（[#710](https://github.com/yecays-ai/veil-agent/pull/710)），包含 #703、#704、#706–#710。更新前冷备校验 4,395 个文件；桌面构建与正式源码一致，后端 ready，手机 HTTPS 入口及新版 JS 资产返回 200。2026-12-26 07:21 只读核对本机正式源码仍为该提交、工作区干净，最新正式聊天有 07:20 的回复。没有为此次文档更新重启 Peter 或改写正式数据。
-- **用户签收**：12-26 Lan 实际查看新版电脑与手机界面并提供真实截图，确认新版视觉方向。此前实体打印、QQ 基本私聊与说说、原生听音和重听通知、网易云播放、VPN 连接、淘宝到扫码待付款订单、跨日心境延续均有真实反馈；完整验收边界见 [验收清单](docs/ACCEPTANCE.md)。
+- **用户签收**：12-26 Lan 实际查看新版电脑与手机界面并提供真实截图，确认新版视觉方向；07:27 Lan 确认新版聊天正常、悄悄话需 Peter 主动打开才能查看正文、账本正常。此前实体打印、QQ 基本私聊与说说、原生听音和重听通知、网易云播放、VPN 连接、淘宝到扫码待付款订单、跨日心境延续均有真实反馈；完整验收边界见 [验收清单](docs/ACCEPTANCE.md)。
 
 ## 当前进度
 
-- **双端前端（[#702](https://github.com/yecays-ai/veil-agent/pull/702)、[#706](https://github.com/yecays-ai/veil-agent/pull/706)、[#710](https://github.com/yecays-ai/veil-agent/pull/710)，已部署）**：桌面与手机共享聊天及业务底座；手机桌面、Dock、壁纸、小组件和安全区独立，账本通过原 API 接入。旧聊天 HTML、重复 CSS 和被替代的前端路径退役。工具/已读回执、引用、重生成、批量删除、双向拍一拍、备注、签名、拉黑、收藏、悄悄话、语音及通知均接入；真实双端使用分功能签收，不以自动测试代替体验。
-- **记忆（[#704](https://github.com/yecays-ai/veil-agent/pull/704)、[#707](https://github.com/yecays-ai/veil-agent/pull/707)、[#708](https://github.com/yecays-ai/veil-agent/pull/708)，已部署）**：恢复自然联想，自动经历整理不再受普通聊天输出上限约束，截断可缩批恢复；保留自然段及同一事件连续性，诊断区分 embedding 等待与请求未发送原因。12-29 随正常使用复查正文、证据、召回、积压及 Dream，不额外消耗付费额度。
+- **双端前端（[#702](https://github.com/yecays-ai/veil-agent/pull/702)、[#706](https://github.com/yecays-ai/veil-agent/pull/706)、[#710](https://github.com/yecays-ai/veil-agent/pull/710)，已部署）**：桌面与手机共享聊天及业务底座；手机桌面、Dock、壁纸、小组件和安全区独立，账本通过原 API 接入。旧聊天 HTML、重复 CSS 和被替代的前端路径退役。工具/已读回执、引用、重生成、批量删除、双向拍一拍、备注、签名、拉黑、收藏、悄悄话、语音及通知均接入；新版聊天和悄悄话已由 Lan 签收，其余细分边界周五整理，不以自动测试代替体验。
+- **记忆（[#704](https://github.com/yecays-ai/veil-agent/pull/704)、[#707](https://github.com/yecays-ai/veil-agent/pull/707)、[#708](https://github.com/yecays-ai/veil-agent/pull/708)，已部署）**：恢复自然联想，自动经历整理不再受普通聊天输出上限约束，截断可缩批恢复；保留自然段及同一事件连续性，诊断区分 embedding 等待与请求未发送原因。2027-01-01 周五随正常使用复查正文、证据、召回、积压及 Dream，不额外消耗付费额度。
 - **工具（[#701](https://github.com/yecays-ai/veil-agent/pull/701)、[#703](https://github.com/yecays-ai/veil-agent/pull/703)、[#709](https://github.com/yecays-ai/veil-agent/pull/709)，已部署）**：普通组直接展开，大目录按定义预算选择；MCP 生命周期、Hub 相册清理与语音并发归一；Peter 自选内置真实工具名，取消运行时别名层。旧记录读取与副作用防重放兼容保留，权限与分组不变。
 - **普通窗口与上下文（[#699](https://github.com/yecays-ai/veil-agent/pull/699)、[#700](https://github.com/yecays-ai/veil-agent/pull/700)，已部署）**：退役常驻 PNG 桌宠；保留 Electron 普通窗口、任务栏、最小化、通知区。滚动摘要不再累积，旧图以聊天 ID 供回查；同模型正式观察输入与费用各约减 39%，模型等待约减 51%，缓存随后恢复。
-- **共同账本（[#698](https://github.com/yecays-ai/veil-agent/pull/698) 及新版前端，已部署）**：收支与选择的账户余额联动，手动校准不改流水；普通记账静默投影，零钱奖励触发既有通知唤醒。API 消耗只读原费用记录，不重复计费，不涉及真实支付；实际账目与余额变动继续日常验收。
+- **共同账本（[#698](https://github.com/yecays-ai/veil-agent/pull/698) 及新版前端，已部署）**：收支与选择的账户余额联动，手动校准不改流水；普通记账静默投影，零钱奖励触发既有通知唤醒。API 消耗只读原费用记录，不重复计费，不涉及真实支付；Lan 已确认新版账本正常，特殊边界随实际使用观察。
 - **执行平台与媒体**：Chrome Bridge、官方 GitHub MCP、Windows 通用控制、原音优先与后台转写已部署；真实使用与未验边界集中在验收清单。小红书自动浏览按 Lan 当前决定暂停。语音唤醒及未来 3D 桌宠是后续方向，尚未施工。
 
 ## 历史
