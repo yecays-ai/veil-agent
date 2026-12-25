@@ -698,8 +698,16 @@ class MediaFiles:
     def record_voice_result(self, media_id, transcript, error):
         with self.lock:
             if row := self.index.get(media_id):
+                previous = dict(row)
                 row['transcript'], row['transcription_error'] = transcript, error
-                self.rewrite_index()
+                try:
+                    self.rewrite_index()
+                except OSError:
+                    row.clear()
+                    row.update(previous)
+                    if not row.get('transcript'):
+                        row['transcription_error'] = '语音识别结果未能保存；录音已保留，可以稍后重试识别。'
+                    logger.warning('Voice transcription result could not be saved: %s', media_id)
 
     def commit_uploads(self, ids, request_id, digest):
         if not isinstance(ids, list):

@@ -184,7 +184,7 @@ def _imported_modules(path, source):
     """Yield every resolved module target imported at top-level or inside functions."""
     tree = ast.parse(source)
     module = path.removesuffix(".py").replace("/", ".")
-    package = module if path.endswith("/__init__.py") else module.rpartition(".")[0]
+    package = module.rpartition(".")[0]
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for item in node.names:
@@ -193,7 +193,8 @@ def _imported_modules(path, source):
             base = node.module or ""
             if node.level:
                 base = resolve_name("." * node.level + base, package)
-            if base:
+            # An initializer importing a named child does not import itself.
+            if base and not (path.endswith("/__init__.py") and base == package and node.names[0].name != "*"):
                 yield base
             for item in node.names:
                 if item.name != "*":
@@ -276,7 +277,7 @@ def boundary_violations(path, before, after):
     def imports_and_sqlite(source):
         tree = ast.parse(source)
         module = path.removesuffix(".py").replace("/", ".")
-        package = module if path.endswith("/__init__.py") else module.rpartition(".")[0]
+        package = module.rpartition(".")[0]
         connections = set()
         sqlite_modules = set()
         imported_entry = False

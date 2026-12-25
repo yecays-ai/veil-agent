@@ -1554,6 +1554,40 @@ output_cny_per_million = "8"
         self.assertEqual(result['media']['transcript'], 'web transcript')
         self.assertEqual(self.store.read('costs.jsonl'), [])
 
+    def test_voice_transcript_write_failure_is_not_synchronous_success_and_can_retry(self):
+        raw = b'\x1a\x45\xdf\xa3fictional voice'
+        rewrite = self.hub.media.rewrite_index
+
+        def fail_transcript_write(*args, **kwargs):
+            if any(row.get('transcript') == 'fictional transcript' for row in self.hub.media.index.values()):
+                raise OSError('fictional index write failure')
+            return rewrite(*args, **kwargs)
+
+        with _mock_transcription(return_value=BytesIO(b'{"text":"fictional transcript"}')), \
+                patch.object(self.hub.media, 'rewrite_index', side_effect=fail_transcript_write):
+            status, result = self.call('/api/voice', {
+                'mime': 'audio/webm', 'name': 'voice.webm', 'data': base64.b64encode(raw).decode(),
+            })
+        self.assertEqual(status, 200)
+        self.assertIsNone(result['transcript'])
+        self.assertIn('\u4fdd\u5b58', result['transcription_error'])
+        media = result['media']
+        self.assertFalse(media['transcript'])
+        self.assertFalse(self.hub.media.info(media['id'])['transcript'])
+        reopened = Hub('Test', ActivityState(self.store.root / 'test' / 'reopened-voice-state.json'),
+                       media_root=self.hub.media.root)
+        self.assertFalse(reopened.media.info(media['id'])['transcript'])
+        self.assertEqual((reopened.media.root / media['filename']).read_bytes(), raw)
+
+        with _mock_transcription(return_value=BytesIO(b'{"text":"retry succeeded"}')):
+            status, retried = self.call('/api/voice/retry', {'media_id': media['id']})
+        self.assertEqual(status, 200)
+        self.assertEqual(retried['transcript'], 'retry succeeded')
+        self.assertEqual(retried['media']['transcription_error'], '')
+        reopened = Hub('Test', ActivityState(self.store.root / 'test' / 'reopened-voice-state.json'),
+                       media_root=self.hub.media.root)
+        self.assertEqual(reopened.media.info(media['id'])['transcript'], 'retry succeeded')
+
     def test_failed_voice_transcription_is_durable_and_retryable_without_sending(self):
         raw = b'\x1a\x45\xdf\xa3fictional webm audio'
         media = self.hub.media.save_voice('audio/webm', raw, 'voice.webm')

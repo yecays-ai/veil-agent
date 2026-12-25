@@ -69,6 +69,22 @@ class BrainArchitectureGateTests(unittest.TestCase):
         self.assertIn('veil.brain.storage.b', hits[0])
         self.assertEqual(arch.import_cycles(cyclic), [['veil.brain.storage.a', 'veil.brain.storage.b']])
 
+    def test_gate_resolves_relative_imports_from_package_initializers(self):
+        initializer = 'veil/brain/storage/__init__.py'
+        child = 'veil/brain/storage/a.py'
+        for import_line in ('from . import a', 'from .a import name'):
+            with self.subTest(import_line=import_line):
+                sources = {initializer: import_line + '\n', child: 'name = 1\n'}
+                self.assertEqual(arch.import_cycles(sources), [])
+                self.assertEqual(list(arch.storage_cycle_violations(sources)), [])
+                sources[child] = 'def f():\n    from . import exported\n'
+                expected = [['veil.brain.storage', 'veil.brain.storage.a']]
+                self.assertEqual(arch.import_cycles(sources), expected)
+                self.assertEqual(list(arch.storage_cycle_violations(sources)), [
+                    'veil/brain/storage: internal import cycle detected: veil.brain.storage <-> veil.brain.storage.a'
+                ])
+        self.assertTrue(list(arch.storage_cycle_violations({initializer: 'from . import *\n'})))
+
     def test_gate_rejects_management_api_sqlite(self):
         api_sql = "import sqlite3\ndef f():\n    return sqlite3.connect(':memory:')\n"
         self.assertTrue(list(arch.ticket03_memory_violations('veil/brain/brain_p4_api.py', api_sql)))
