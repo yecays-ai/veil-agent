@@ -1,7 +1,7 @@
 import {Segmented} from './Segmented';
-import {BottomSheet} from './BottomSheet';
+import {BottomSheet,SheetClose} from './BottomSheet';
 import React, { useState, useRef } from 'react';
-import { Check, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { Check, Pencil, Plus, Trash2 } from 'lucide-react';
 import {newId, CATEGORY_COLOR_SWATCHES } from '../ledger/ledger';
 import { CategoryIconId, CategoryMeta } from '../types/ledger';
 import { CATEGORY_ICON_OPTIONS, WarmCategoryIcon } from './HandDrawnIcons';
@@ -74,14 +74,7 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
               ? '编辑分类'
               : '分类管理'}
           </h3>
-          <button
-            type="button"
-            onClick={editingId ? () => setEditingId(null) : onClose}
-            aria-label="关闭"
-            className="w-9 h-9 -mr-1.5 flex items-center justify-center rounded-full text-ledger-ink-muted hover:bg-ledger-surface-muted transition-colors"
-          >
-            <X className="w-4.5 h-4.5 stroke-[1.8]" />
-          </button>
+          <SheetClose onClose={editingId ? () => setEditingId(null) : onClose} />
         </div>
 
         {/* Mode 1: Create / Edit Category Form */}

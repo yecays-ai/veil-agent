@@ -1,11 +1,10 @@
-import {BottomSheet,sheetPanelClass} from './BottomSheet';
-import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import {BottomSheet,sheetPanelClass,SheetClose} from './BottomSheet';
+import React, { useState } from 'react';
 import { formatCurrency } from '../ledger/ledger';
 import { WalletProfile } from '../types/ledger';
 
 interface BudgetEditSheetProps {
-  wallet: WalletProfile | null;
+  wallet: WalletProfile;
   onClose: () => void;
   onSaveBudget: (newBudget: number) => Promise<boolean>;
 }
@@ -15,15 +14,7 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
   onClose,
   onSaveBudget,
 }) => {
-  const [inputValue, setInputValue] = useState('');
-
-  useEffect(() => {
-    if (wallet) {
-      setInputValue(String(wallet.monthlyBudget));
-    }
-  }, [wallet]);
-
-  if (!wallet) return null;
+  const [inputValue, setInputValue] = useState(() => String(wallet.monthlyBudget));
 
   const handleInputChange = (raw: string) => {
     // Allow any digits and at most one decimal point with up to 2 decimal places
@@ -41,18 +32,7 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
     parsedValue >= 0 &&
     parsedValue <= 9999999;
 
-  const quickPresets =
-    wallet.id === 'lan'
-      ? [
-          { label: '¥200', value: 200 },
-          { label: '¥450', value: 450 },
-          { label: '¥1000', value: 1000 },
-        ]
-      : [
-          { label: '¥600', value: 600 },
-          { label: '¥1000', value: 1000 },
-          { label: '¥2000', value: 2000 },
-        ];
+  const quickPresets = wallet.id === 'lan' ? [200,450,1000] : [600,1000,2000];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,14 +59,7 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
               本月已支出 ¥{formatCurrency(wallet.monthlyExpense)}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭"
-            className="w-9 h-9 -mr-1.5 flex items-center justify-center rounded-full text-ledger-ink-muted hover:bg-ledger-surface-muted transition-colors"
-          >
-            <X className="w-4.5 h-4.5 stroke-[1.8]" />
-          </button>
+          <SheetClose onClose={onClose} />
         </div>
 
         <div className="flex items-center rounded-[14px] bg-ledger-surface-muted px-3.5 h-12 border border-[#E7DDD0] focus-within:ring-2 focus-within:ring-[#C8645E]/25">
@@ -102,18 +75,18 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
         </div>
 
         <div className="mt-3 flex items-center gap-2">
-          {quickPresets.map((item) => (
+          {quickPresets.map((amount) => (
             <button
-              key={item.value}
+              key={amount}
               type="button"
-              onClick={() => setInputValue(String(item.value))}
+              onClick={() => setInputValue(String(amount))}
               className={`flex-1 h-9 rounded-[10px] text-[11.5px] font-medium transition-colors whitespace-nowrap ${
-                Number(inputValue) === item.value
+                Number(inputValue) === amount
                   ? 'bg-ledger-ink text-ledger-surface-strong'
                   : 'bg-ledger-surface-muted text-ledger-ink-secondary hover:bg-ledger-border'
               }`}
             >
-              {item.label}
+              ¥{amount}
             </button>
           ))}
         </div>

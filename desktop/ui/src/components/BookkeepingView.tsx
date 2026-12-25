@@ -10,16 +10,13 @@ const FRAME_ORIGIN = file ? "null" : location.origin;
 const TARGET_ORIGIN = file ? "*" : FRAME_ORIGIN;
 const paletteKeys = [
   "shell-solid",
-  "outer-bg",
   "surface-strong",
   "surface-muted",
-  "surface-hover",
   "ink",
   "ink-secondary",
   "ink-muted",
   "ink-faint",
   "border",
-  "hairline",
 ] as const;
 
 function bookkeepingRequest(path: unknown, body: unknown) {
@@ -57,8 +54,6 @@ export function BookkeepingView({
   phoneShell?: boolean;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const themeRef = useRef(theme);
-  themeRef.current = theme;
   const phoneShellRef = useRef(phoneShell);
   phoneShellRef.current = phoneShell;
   const exitRef = useRef(onExit);
@@ -71,7 +66,6 @@ export function BookkeepingView({
     target.postMessage(
       {
         type: "bookkeepingTheme",
-        theme: themeRef.current,
         palette,
       },
       TARGET_ORIGIN,

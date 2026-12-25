@@ -95,10 +95,8 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
 
   const handleTypeSwitch = (nextType: TransactionType) => {
     setType(nextType);
-    const nextList = categories.filter((c) => c.type === nextType);
-    if (nextList.length > 0) {
-      setCategory(nextList[0].id);
-    }
+    const nextCategory = categories.find((c) => c.type === nextType);
+    if (nextCategory) setCategory(nextCategory.id);
     setIsShared(nextType === 'expense');
   };
 
@@ -138,9 +136,8 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
   const handleConfirmPress = async () => {
     if(saving)return;
     if (hasOperator) {
-      const res = evaluateExpression(exprStr);
-      if (Number.isFinite(res) && res > 0) {
-        setExprStr(String(res));
+      if (Number.isFinite(computedAmount) && computedAmount > 0) {
+        setExprStr(String(computedAmount));
       } else {
         setExprStr('');
       }
@@ -160,13 +157,12 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
       category: activeCatMeta.id,
       memberId,
       type,
-      amount: Math.round(computedAmount * 100) / 100,
+      amount: computedAmount,
       dateKey,
       timeLabel: `${hh}:${mm}`,
       isShared,
       note: trimmedNote,
       accountId,
-      accountName:accounts.find(a=>a.id===accountId)?.name,
     };
 
     const key=JSON.stringify({...newItem,id:undefined,timeLabel:undefined});

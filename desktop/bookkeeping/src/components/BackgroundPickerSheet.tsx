@@ -1,11 +1,11 @@
-import {BottomSheet,sheetPanelClass} from './BottomSheet';
+import {BottomSheet,sheetPanelClass,SheetClose} from './BottomSheet';
 import React, { useRef } from 'react';
-import { Check, Upload, X } from 'lucide-react';
+import { Check, Upload } from 'lucide-react';
 import { CARD_BACKGROUND_PRESETS } from '../ledger/ledger';
 import { CardBackgroundPreset, WalletProfile } from '../types/ledger';
 
 interface BackgroundPickerSheetProps {
-  wallet: WalletProfile | null;
+  wallet: WalletProfile;
   onClose: () => void;
   onSelectBackground: (bg: CardBackgroundPreset) => Promise<boolean>;
 }
@@ -16,8 +16,6 @@ export const BackgroundPickerSheet: React.FC<BackgroundPickerSheetProps> = ({
   onSelectBackground,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  if (!wallet) return null;
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -55,14 +53,7 @@ export const BackgroundPickerSheet: React.FC<BackgroundPickerSheetProps> = ({
               仅修改 {wallet.displayName} 这一面，另一面会保持原样
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭"
-            className="w-9 h-9 -mr-1.5 flex items-center justify-center rounded-full text-ledger-ink-muted hover:bg-ledger-surface-muted transition-colors"
-          >
-            <X className="w-4.5 h-4.5 stroke-[1.8]" />
-          </button>
+          <SheetClose onClose={onClose} />
         </div>
 
         {/* Upload Local Image */}

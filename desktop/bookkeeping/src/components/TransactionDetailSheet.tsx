@@ -1,8 +1,7 @@
-import {BottomSheet,sheetPanelClass} from './BottomSheet';
+import {BottomSheet,sheetPanelClass,SheetClose} from './BottomSheet';
 import React, {useState} from 'react';
-import { X } from 'lucide-react';
 import { getCategoryMeta } from '../ledger/ledger';
-import { CategoryMeta, RealAccount, TransactionItem } from '../types/ledger';
+import { CategoryMeta, RealAccount, TransactionDraft, TransactionItem } from '../types/ledger';
 import { WarmCategoryIcon } from './HandDrawnIcons';
 import { MinimalSpiderMark, SilkHeartMark } from './SpiderMotifs';
 
@@ -11,7 +10,7 @@ interface TransactionDetailSheetProps {
   accounts:RealAccount[];
   transaction: TransactionItem | null;
   onClose: () => void;
-  onSave:(t:TransactionItem)=>void;
+  onSave:(t:TransactionDraft)=>void;
   onDelete:(id:string)=>void;
   onOpenWallet:()=>void;
 }
@@ -62,14 +61,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭"
-            className="w-9 h-9 -mr-1.5 -mt-1 flex items-center justify-center rounded-full text-ledger-ink-muted hover:bg-ledger-surface-muted transition-colors"
-          >
-            <X className="w-4.5 h-4.5 stroke-[1.8]" />
-          </button>
+          <SheetClose onClose={onClose} raised />
         </div>
 
         <div className="mt-4 py-4 border-y border-ledger-surface-muted flex items-baseline justify-between">
@@ -118,7 +110,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
           </div>
         </div>
 
-        {transaction.linkedReceiptId?<div className="mt-4 text-sm"><p className="mb-3 text-ledger-ink-muted">该笔已领取转账来自 Peter 钱包。计入你的{isIncome?'收入':'支出'}，支付宝账面余额同步{isIncome?'增加':'减少'}。</p><button className="w-full rounded-[14px] p-3 bg-ledger-ink text-ledger-surface-strong" onClick={onOpenWallet}>前往 Peter 钱包修改小票</button></div>:<div className="flex gap-2 mt-4"><button type="button" className="flex-1 p-3 rounded-[14px] bg-[#FAEEEE] text-[#C8645E]" onClick={()=>{if(confirm('删除此账单？'))onDelete(transaction.id)}}>删除</button><button type="button" className="flex-1 p-3 rounded-[14px] bg-ledger-ink text-ledger-surface-strong" disabled={!accounts.some(a=>a.id===accountId)||!Number.isFinite(Number(amount))||Number(amount)<=0||!title.trim()} onClick={()=>onSave({...transaction,amount:Number(amount),title:title.trim(),note,accountId:accountId||undefined,accountName:accounts.find(a=>a.id===accountId)?.name||(accountId===transaction.accountId?transaction.accountName:undefined)})}>保存</button></div>}
+        {transaction.linkedReceiptId?<div className="mt-4 text-sm"><p className="mb-3 text-ledger-ink-muted">该笔已领取转账来自 Peter 钱包。计入你的{isIncome?'收入':'支出'}，支付宝账面余额同步{isIncome?'增加':'减少'}。</p><button className="w-full rounded-[14px] p-3 bg-ledger-ink text-ledger-surface-strong" onClick={onOpenWallet}>前往 Peter 钱包修改小票</button></div>:<div className="flex gap-2 mt-4"><button type="button" className="flex-1 p-3 rounded-[14px] bg-[#FAEEEE] text-[#C8645E]" onClick={()=>{if(confirm('删除此账单？'))onDelete(transaction.id)}}>删除</button><button type="button" className="flex-1 p-3 rounded-[14px] bg-ledger-ink text-ledger-surface-strong" disabled={!accounts.some(a=>a.id===accountId)||!Number.isFinite(Number(amount))||Number(amount)<=0||!title.trim()} onClick={()=>onSave({...transaction,amount:Number(amount),title:title.trim(),note,accountId:accountId||undefined})}>保存</button></div>}
         <button
           type="button"
           onClick={onClose}

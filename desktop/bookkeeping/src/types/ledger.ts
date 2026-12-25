@@ -88,7 +88,7 @@ export interface TransactionItem {
   linkedReceiptId?: string;
 }
 
-export type TransactionDraft = Omit<TransactionItem, 'memberName' | 'monthKey' | 'dateGroupLabel' | 'dateLabel'>;
+export type TransactionDraft = Omit<TransactionItem, 'memberName' | 'monthKey' | 'dateGroupLabel' | 'dateLabel' | 'accountName'>;
 
 export interface ChartPoint {
   id: string;

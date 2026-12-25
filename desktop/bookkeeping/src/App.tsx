@@ -43,33 +43,14 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>(()=>initialView==='wallet'?'wallet':initialView==='api_budget'?'api_budget':'home');
   const [budgetReturn,setBudgetReturn]=useState<AppTab>('home');
   const [returnTab, setReturnTab] = useState<AppTab>('home');
-  const [bookName, setBookName] = useState<string>('我们的账本');
-  const [homeHeadline, setHomeHeadline] = useState<string>('柴米油盐，外加一只蜘蛛');
-  const [monthStartDay, setMonthStartDay] = useState<number>(1);
-  const [categories, setCategories] = useState<CategoryMeta[]>([]);
-  const [transactions, setTransactions] = useState<TransactionItem[]>([]);
-  const [accounts, setAccounts] = useState<RealAccount[]>([]);
+  const [snapshot, setSnapshot] = useState<ReturnType<typeof snapshotToView> | null>(null);
   const [peterWalletState, setPeterWalletState] = useState<PeterWalletState>(
     {pocketBalance:0,piggyBalance:0,goalTitle:"",goalAmount:0,goalRemaining:0,receipts:[]}
   );
   const [walletActiveMember, setWalletActiveMember] = useState<MemberId>(()=>new URLSearchParams(location.search).get('member')==='lan'?'lan':'peter');
 
   const [apiBudget,setApiBudget]=useState<BudgetSummary|null>(null);
-  const [ready,setReady] = useState(false);
   const [loadError,setLoadError] = useState("");
-
-  const [walletPrefs, setWalletPrefs] = useState<
-    Record<MemberId, { monthlyBudget: number; background: CardBackgroundPreset }>
-  >({
-    lan: {
-      monthlyBudget: INITIAL_WALLETS.lan.monthlyBudget,
-      background: INITIAL_WALLETS.lan.background,
-    },
-    peter: {
-      monthlyBudget: INITIAL_WALLETS.peter.monthlyBudget,
-      background: INITIAL_WALLETS.peter.background,
-    },
-  });
 
   const [activeCardSide, setActiveCardSide] = useState<MemberId>('lan');
   const [bgPickerTarget, setBgPickerTarget] = useState<MemberId | null>(null);
@@ -127,10 +108,7 @@ export default function App() {
     const view = snapshotToView(raw);
     applyWallet(raw.wallet);
     if(previousMonth!==currentMonthKey())setRecordsFilter(f=>f.monthKey===previousMonth?{...f,monthKey:currentMonthKey()}:f);
-    setTransactions(view.transactions);setAccounts(view.accounts);setCategories(view.categories);
-    const p = view.prefs;
-    setBookName(p.bookName);setHomeHeadline(p.homeHeadline);setMonthStartDay(p.monthStartDay);
-    setWalletPrefs(p.walletPrefs);
+    setSnapshot(view);
   };
   const budgetVersion=useRef(0);
   const refreshBudget=async()=>{const version=++budgetVersion.current;const data=await request('/api/budget/summary');if(data?.schema_version!==1||!data.daily||!data.monthly||!Array.isArray(data.categories))throw Error('预算账本不可用');if(version===budgetVersion.current)setApiBudget(data);return data};
@@ -140,7 +118,7 @@ export default function App() {
     try {
       const raw = await request('/api/bookkeeping');
       if(version!==requestVersion.current)return;applySnapshot(raw);
-      setReady(true);setLoadError("");
+      setLoadError("");
     } catch(e) {if(version===requestVersion.current)setLoadError(String(e));}
   };
   useEffect(()=>{
@@ -178,13 +156,15 @@ export default function App() {
   };
   const todayApiCost=Number(apiBudget?.daily.spent_cny??NaN);
   const dailyApiLimit=Number(apiBudget?.daily.limit_cny??NaN);
+  const month = currentMonthKey();
   const wallets = useMemo<Record<MemberId, WalletProfile>>(() => {
+    if (!snapshot) return INITIAL_WALLETS;
+    const {transactions, accounts, prefs: {walletPrefs}} = snapshot;
     const totals: Record<MemberId, { income: number; expense: number }> = {
       lan: { income: 0, expense: 0 },
       peter: { income: 0, expense: 0 },
     };
 
-    const month = currentMonthKey();
     for (const tx of transactions) {
       if (tx.monthKey !== month) continue;
       if (tx.type === 'income') totals[tx.memberId].income += tx.amount;
@@ -217,7 +197,10 @@ export default function App() {
       lan: buildWallet('lan'),
       peter: buildWallet('peter'),
     };
-  }, [transactions, accounts, peterWalletState.pocketBalance, walletPrefs]);
+  }, [snapshot, peterWalletState.pocketBalance, month]);
+
+  if (!snapshot) return <div className="p-5 text-sm">{loadError?<><p>{loadError}</p><button onClick={refresh}>重试</button></>:"正在加载账本…"}</div>;
+  const {accounts, transactions, categories, prefs: {bookName, homeHeadline, monthStartDay}} = snapshot;
 
   const handleFlipCard = () => {
     setActiveCardSide((prev) => (prev === 'lan' ? 'peter' : 'lan'));
@@ -262,13 +245,13 @@ export default function App() {
     input.onchange=async()=>{try{const file=input.files?.[0];if(!file)return;const data=JSON.parse(await file.text());const preview=await request('/api/bookkeeping',{action:'import_preview',data});
     if(window.confirm('导入账本备份？\n新增账单 '+preview.counts.transactions+' 笔、账户 '+preview.counts.accounts+' 个、分类 '+preview.counts.categories+' 个；聊天转账小票由 Peter 钱包保留，不在此重复导入。'))await mutate('import_commit',data,undefined,preview.token);}catch(e){showToast(String(e));}};input.click();
   };
-  const recordData=(t:TransactionDraft)=>({id:t.id,title:t.title,category:t.category,memberId:t.memberId,type:t.type,amount_cents:Math.round(t.amount*100),dateKey:t.dateKey,timeLabel:t.timeLabel,note:t.note,accountId:t.accountId,accountName:t.accountName,isShared:t.isShared});
+  const recordData=(t:TransactionDraft)=>({id:t.id,title:t.title,category:t.category,memberId:t.memberId,type:t.type,amount_cents:Math.round(t.amount*100),dateKey:t.dateKey,timeLabel:t.timeLabel,note:t.note,accountId:t.accountId,isShared:t.isShared});
   const handleAddRecord=async(t:TransactionDraft)=>{
     if(!await mutate('add_transaction',recordData(t)))return false;
     setActiveCardSide(t.memberId);if(!isWideScreen||forcePhonePreview)setActiveTab('home');
     showToast('已记账 · ¥'+formatCurrency(t.amount));return true;
   };
-  const handleEditTransaction=async(t:TransactionItem)=>{if(await mutate('edit_transaction',recordData(t)))setSelectedTransaction(null);};
+  const handleEditTransaction=async(t:TransactionDraft)=>{if(await mutate('edit_transaction',recordData(t)))setSelectedTransaction(null);};
   const handleDeleteTransaction=async(id:string)=>{if(await mutate('delete_transaction',undefined,id))setSelectedTransaction(null);};
   const openRecords = (monthKey = currentMonthKey(), category: TransactionCategory = 'all', type: RecordsFilterState['type'] = 'all') => {
     setRecordsFilter({monthKey, member: 'all', type, category});
@@ -312,7 +295,7 @@ export default function App() {
 
   const sharedOverlays = (
     <>
-      {loadError && ready && <button onClick={refresh} className="absolute z-[70] top-2 left-2 rounded-lg p-2 text-xs bg-[#FAEEEE] text-[#C8645E]">账本未刷新 · 重试</button>}
+      {loadError && <button onClick={refresh} className="absolute z-[70] top-2 left-2 rounded-lg p-2 text-xs bg-[#FAEEEE] text-[#C8645E]">账本未刷新 · 重试</button>}
       {toastText && (
         <div
           role="status"
@@ -323,17 +306,19 @@ export default function App() {
         </div>
       )}
 
-      <BackgroundPickerSheet
-        wallet={bgPickerTarget ? wallets[bgPickerTarget] : null}
+      {bgPickerTarget && <BackgroundPickerSheet
+        key={bgPickerTarget}
+        wallet={wallets[bgPickerTarget]}
         onClose={() => setBgPickerTarget(null)}
-        onSelectBackground={(bg)=>bgPickerTarget?handleUpdateBackground(bgPickerTarget,bg):Promise.resolve(false)}
-      />
+        onSelectBackground={(bg)=>handleUpdateBackground(bgPickerTarget,bg)}
+      />}
 
-      <BudgetEditSheet
-        wallet={budgetEditorTarget ? wallets[budgetEditorTarget] : null}
+      {budgetEditorTarget && <BudgetEditSheet
+        key={budgetEditorTarget}
+        wallet={wallets[budgetEditorTarget]}
         onClose={() => setBudgetEditorTarget(null)}
-        onSaveBudget={(amount)=>budgetEditorTarget?handleSaveBudget(budgetEditorTarget,amount):Promise.resolve(false)}
-      />
+        onSaveBudget={(amount)=>handleSaveBudget(budgetEditorTarget,amount)}
+      />}
 
       {categoryManagerType && <CategoryManagerSheet
         initialType={categoryManagerType}
@@ -355,8 +340,6 @@ export default function App() {
       />
     </>
   );
-
-  if(!ready) return <div className="p-5 text-sm">{loadError?<><p>{loadError}</p><button onClick={refresh}>重试</button></>:"正在加载账本…"}</div>;
 
   // === DESKTOP SINGLE-PAGE PANORAMIC VIEW (>= 1024px) ===
   if (showDesktopView) {
