@@ -1,6 +1,7 @@
 """Shared types and errors used across the Agent's core modules."""
 import json
 import re
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -18,8 +19,21 @@ def character_can_read_chat(row):
     return not row.get('deleted') and not (row.get('role') == 'user' and row.get('delivery_rejected'))
 
 
+MESSAGE_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,100}$')
+QQ_CHANNEL_TAG = '[Lan sent this on QQ; she is away from the computer.]\n'
+
+
+def message_id_for(event):
+    if isinstance(existing := event.get('message_id'), str) and MESSAGE_ID_RE.fullmatch(existing):
+        return existing
+    return 'legacy-' + uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(',', ':'))).hex
+
+
 def whisper_payload(text):
-    if not isinstance(text, str) or not text.startswith('[悄悄话]'):
+    if not isinstance(text, str):
+        return None
+    text = text.removeprefix(QQ_CHANNEL_TAG)
+    if not text.startswith('[悄悄话]'):
         return None
     try:
         data = json.loads(text[len('[悄悄话]'):])

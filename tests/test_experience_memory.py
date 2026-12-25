@@ -220,6 +220,22 @@ class TriggerTests(Fixture):
                     self.assertNotIn('12-old', pending)
 
 class InputTests(Fixture):
+    def test_experience_digest_never_exposes_sealed_whispers_from_either_speaker(self):
+        from veil.core.agent_types import QQ_CHANNEL_TAG, message_id_for
+        self.add(long_talk(DAY1))
+        incoming = {'time': f'{DAY1}T10:50:00+08:00', 'role': 'user',
+                    'content': QQ_CHANNEL_TAG + '[悄悄话]' + json.dumps({'secret': 'inbound-secret', 'hint': 'paper'})}
+        outgoing = row(DAY1, '10:51', 'assistant', '[悄悄话]' + json.dumps({'secret': 'outbound-secret', 'hint': 'ink'}), 'whisper')
+        self.add([incoming, outgoing])
+        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.reply()
+        self.feature.run_if_due()
+        text = json.dumps(self.sent(), ensure_ascii=False)
+        self.assertNotIn('inbound-secret', text)
+        self.assertNotIn('outbound-secret', text)
+        self.assertIn('chat:' + message_id_for(incoming), text)
+        self.assertIn('chat:' + outgoing['message_id'], text)
+
     def test_digest_waits_for_quiet_or_day_end_and_consumes_only_new_messages(self):
         day2 = '2026-11-13'
         self.add(long_talk('2026-11-01'))

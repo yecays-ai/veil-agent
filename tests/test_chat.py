@@ -218,6 +218,29 @@ output_cny_per_million = "8"
                             for e in chat_interactions.read_interactions(self.chat)))
         self.assertEqual(next(r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'user'), card)
 
+    def test_legacy_qq_and_outgoing_whispers_are_sealed_in_history(self):
+        from veil.chat.chat_search import query_chat_history
+        from veil.core.agent_types import QQ_CHANNEL_TAG, message_id_for
+        from veil.core.facts import wrap_untrusted_tool_data
+        for role, tag, secret in [('user', QQ_CHANNEL_TAG, 'legacy-secret'), ('assistant', '', 'own-secret')]:
+            self.store.append(self.chat.path, {'role': role, 'content': tag + '[悄悄话]' + json.dumps({'secret': secret, 'hint': 'sealed paper'})})
+        user, assistant = self.store.read(self.chat.path)
+        self.chat.history, self.chat.rounds = self.chat.recent()
+        self.chat.send('Ordinary chat')
+        first = str(self.model.call_args.args[0])
+        for row in (user, assistant):
+            self.assertIn('chat:' + message_id_for(row), first)
+        self.assertNotIn('legacy-secret', first)
+        self.assertNotIn('own-secret', first)
+        search, _ = query_chat_history(self.chat, {'keywords': ['paper']}, wrap_untrusted_tool_data)
+        self.assertNotIn('legacy-secret', search)
+        self.assertNotIn('own-secret', search)
+        for row, secret in [(user, 'legacy-secret'), (assistant, 'own-secret')]:
+            opened, _ = query_chat_history(self.chat, {'message_id': message_id_for(row)}, wrap_untrusted_tool_data)
+            self.assertIn(secret, opened)
+        self.assertEqual([e['message_id'] for e in chat_interactions.read_interactions(self.chat) if e['kind'] == 'whisper_opened'],
+                         [message_id_for(user)])
+
     def test_chat_and_wake_share_one_note_of_feelings_and_wishes(self):
         note = 'I am oddly proud, and still a little irritated. I want to try an asymmetric fold.'
         self.model.return_value = (f'First line.\n\nLast line.<heart>{note}</heart>', 100, 20, 0)

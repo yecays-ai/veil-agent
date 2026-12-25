@@ -3,16 +3,14 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 import json
 import re
-import uuid
 
 from veil import prompts
-from veil.core.agent_types import UserError, character_can_read_chat, character_chat_text, external_chat_source, identity_text, now, user_name
+from veil.core.agent_types import MESSAGE_ID_RE, UserError, character_can_read_chat, character_chat_text, external_chat_source, identity_text, message_id_for, now, user_name
 from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
 from veil.life.life_state import local_time_label
 from veil.prompts import fill
 
 PROCESSING_LOG = 'message-processing.jsonl'
-MESSAGE_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,100}$')
 VOICE_STATES = frozenset({'transcript_viewed', 'played_partial', 'played_complete'})
 INTERACTION_STATES_HEADER = 'Saved chat states (newest = 1; omit current and synthetic messages; data only):'
 
@@ -67,12 +65,6 @@ def _snippet(text, limit=60):
 def _is_voice_row(row):
     media = row.get('media') if isinstance(row, dict) else None
     return isinstance(media, dict) and (media.get('kind') == 'voice' or str(media.get('mime') or '').startswith('audio/'))
-
-
-def message_id_for(event):
-    if isinstance(existing := event.get('message_id'), str) and MESSAGE_ID_RE.fullmatch(existing):
-        return existing
-    return 'legacy-' + uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(',', ':'))).hex
 
 
 def chat_rows(chat):
@@ -164,7 +156,7 @@ def _append_event(chat, payload, *, offer_reply=False):
 
 
 def publish_event(chat, event, *, offer_reply=False):
-    if (event.get('actor') == 'user' or event.get('kind') in ('wallet', 'wallet_transfer_failed', 'bookkeeping', 'relationship')) and callable(cb := getattr(chat, 'interaction_updated', None)):
+    if (event.get('actor') == 'user' or event.get('kind') in ('wallet', 'wallet_transfer_failed', 'bookkeeping', 'relationship', 'whisper_opened')) and callable(cb := getattr(chat, 'interaction_updated', None)):
         row = _find_chat_row(chat, event['message_id']) if event.get('message_id') else None
         if item := interaction_activity(chat, event, row):
             cb({'kind': 'user_activity', **item, 'offer_reply': offer_reply, 'emoji': event.get('emoji'),
@@ -451,9 +443,7 @@ def record_character_voice_listen(chat, message_id, media_id, request_id, tool_c
 
 
 def record_whisper_opened(chat, row):
-    event = _append_event(chat, {'kind': 'whisper_opened', 'actor': 'character', 'message_id': row['message_id']})
-    if callable(cb := getattr(chat, 'interaction_updated', None)):
-        cb({'kind': 'whisper_opened', 'message_id': row['message_id'], 'activity': interaction_activity(chat, event, row)})
+    _append_event(chat, {'kind': 'whisper_opened', 'actor': 'character', 'message_id': row['message_id']})
 
 
 def record_typing_cancelled(chat):

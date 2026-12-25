@@ -17,7 +17,7 @@ from veil.chat.interactions import (
     autonomy_message_note, is_interaction_states_note, private_note_replies, private_note_sources,
     project_open_state, recall_context,
 )
-from veil.core.agent_types import SubagentResult, TooLong, UserError, character_chat_batch_text, character_chat_text, identity_names, identity_text
+from veil.core.agent_types import QQ_CHANNEL_TAG, SubagentResult, TooLong, UserError, character_chat_batch_text, character_chat_text, identity_names, identity_text
 from veil.core.facts import (
     MIN_PLAUSIBLE_USAGE_RATIO, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio,
     estimate_message_tokens, estimate_request_tokens, image_tokens_for_provider,
@@ -33,7 +33,6 @@ PRIVATE_HEART_PREFIX = 'Where I left off emotionally:'
 OMITTED_RESULT = 'Tool result exceeded this request input limit and was omitted.'
 IMAGE_OMITTED_RESULT = 'Image not sent; the model has not seen it.'
 OMITTED_DISPLAY = 'The tool result exceeded this request limit and was omitted from the model context.'
-QQ_CHANNEL_TAG = '[Lan sent this on QQ; she is away from the computer.]\n'
 _UNTRUSTED_END = re.compile(
     r'</(untrusted_(?:mcp|browser|xiaohongshu|desktop_file|windows_desktop|host_output|web_history|tool_history|subagent)'
     r'(?:_[1-9][0-9]*)?)>\s*$')
@@ -146,7 +145,7 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
                 photo_start = i + 1
                 break
     for i, msg in enumerate(events):
-        role, content = msg['role'], character_chat_text(msg['content'], msg.get('message_id')) if msg['role'] == 'user' else msg['content']
+        role, content = msg['role'], character_chat_text(msg['content'], msg.get('message_id'))
         if msg.get('recalled'):
             content = '[Message recalled]'
         else:
