@@ -384,7 +384,7 @@ class Memory:
                     sample = index.association_candidate(self.rng, excluded)
                     association += sample
                     self.last_recall_debug['association']['sampled'] = [k for k, _ in sample]
-                except (OSError, sqlite3.Error, ValueError) as exc:
+                except (OSError, sqlite3.Error, ValueError, ImportError) as exc:
                     self.retrieval_failure('natural_association', exc)
             pool, cold, visible = self._recall_pool(normal, association)
             breath_blocks = [(k, b) for k, b in breath_blocks if k not in cold]

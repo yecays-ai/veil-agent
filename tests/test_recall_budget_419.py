@@ -13,7 +13,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.brain.memory_native import NativeMemoryTools
 
@@ -209,6 +209,20 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         self.assertEqual([], memory.last_context_refs)
         self.assertNotIn('Paper boat', model.calls[-1][0][1]['content'])
         self.assertIn('Natural association: disabled', model.calls[-1][0][1]['content'])
+
+
+    def test_natural_sampling_dependency_failure_preserves_direct_recall(self):
+        from veil.brain.recall.brain_retrieval import BrainIndex
+        memory = self.memory({'lamp': {'content': 'We found a brass lamp.', 'title': 'Brass lamp'}},
+                             recall={'association_enabled': True, 'dedup': False})
+        model = FakeJudgeModel(pick=['Brass lamp'])
+        memory.attach_recall_judge(memory.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
+        memory.judge.make_embedder = lambda: FakeEmbedder()
+        memory.judge._vector_candidates = lambda query_vector, taken: []
+        with patch.object(BrainIndex, 'association_candidate', side_effect=ImportError('rank_bm25')):
+            memory.context('brass lamp', include_opening=False)
+        self.assertEqual(['lamp'], memory.last_context_refs)
+        self.assertEqual(1, len(model.calls))
 
 
 

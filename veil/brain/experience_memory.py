@@ -47,6 +47,10 @@ BACKFILL = timedelta(days=3)
 CONTEXT_HEADING = prompts.text('memory.experience.heading')
 
 
+class ExperienceCutOff(UserError):
+    pass
+
+
 class ExperienceMemory(ExperienceRecoveryMixin):
     def __init__(self, cfg, store, budget, model, chat_path, memory, settings):
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
@@ -215,13 +219,20 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             return [dict(item, chunk=0, chunks=1)]
         return [{**item, 'text': part, 'chunk': i, 'chunks': len(parts)} for i, part in enumerate(parts)]
 
-    def due(self, pending=None):
-        pending = self.pending() if pending is None else pending
+    @staticmethod
+    def _next_batch_limit(events):
+        return next((e.get('next_batch_limit', 0) for e in reversed(events)
+                     if e.get('kind') in ('checkpoint', 'start') or 'next_batch_limit' in e), 0)
+
+    def due(self, pending=None, *, continuation=0):
+        if pending is None:
+            events = self._events()
+            pending, continuation = self.pending(events), self._next_batch_limit(events)
         if not pending:
             return ''
         now, chars, idle = self._now(), sum(len(it['text']) for it in pending), self._now() - pending[-1]['time']
-        if chars >= self.settings['min_chars'] and idle >= timedelta(minutes=self.settings['idle_minutes']):
-            return 'volume'
+        if (chars >= self.settings['min_chars'] or continuation) and idle >= timedelta(minutes=self.settings['idle_minutes']):
+            return 'volume' if chars >= self.settings['min_chars'] else 'continuation'
         if chars < self.settings['floor_chars']:
             return ''
         end = datetime.strptime(self.settings['day_end'], '%H:%M').time()
@@ -281,19 +292,25 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             events, self._failure_context = self._events(), None
             recovery = self._recover_pending(force=force, rows=events)
             pending = self.pending(events)
-            reason = 'forced' if force and pending else self.due(pending)
+            continuation = self._next_batch_limit(events)
+            reason = 'forced' if force and pending else self.due(pending, continuation=continuation)
             if not reason:
                 return 'written' if recovery.get('written') else 'not_due'
             if not force and (retry_at := self.retry_at(events)) is not None and self._now() < retry_at:
                 return 'waiting'
+            cap = min(MAX_OUTPUT_TOKENS, self._request_cfg().max_output_tokens)
+            # Small output windows need smaller input batches, even when messages are individually short.
+            char_limit = max(MESSAGE_CHARS, REQUEST_CHARS * cap // MAX_OUTPUT_TOKENS)
+            limit = min(continuation or len(pending), max(1, cap // 64))
             batch, used = [], 0
-            for item in pending:
-                if batch and used + len(item['text']) > REQUEST_CHARS:
+            for item in pending[:limit]:
+                if batch and used + len(item['text']) > char_limit:
                     break
                 batch.append({**item})
                 used += len(item['text'])
             try:
-                return self._digest(batch, reason, self._events() if recovery['written'] else events)
+                return self._digest(batch, reason, self._events() if recovery['written'] else events,
+                                    next_batch_limit=limit if len(batch) < len(pending) else 0)
             finally:
                 self._failure_context = None
 
@@ -422,11 +439,12 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         output, finish, used = self._retry_unusable_reply(messages, 'first')
         if usable(output):
             return output
-        self._record_failure('first', 'cut_off' if cut and finish == 'length' else 'unreadable',
+        self._record_failure('first', 'cut_off' if finish == 'length' else 'unreadable',
                              thinking='prefer_disabled', finish_reason=finish, completion_tokens=used,
                              output=output if isinstance(output, str) else '', **({} if cut else {'format_retried': 1}))
-        raise UserError('经历整理被截断：思考用完了字数，关掉思考重试也没写出结果；聊天记录不受影响。' if cut
-                        else '经历整理返回的格式仍不可用；聊天记录不受影响，稍后重试。')
+        if cut or finish == 'length':
+            raise ExperienceCutOff('经历整理被截断：输出字数用完，保留聊天记录，缩小批次后重试。')
+        raise UserError('经历整理返回的格式仍不可用；聊天记录不受影响，稍后重试。')
 
     @staticmethod
     def _chat_source(batch, refs=None):
@@ -556,7 +574,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                                       **({'source_key': source_key} if source_key or event_id else {})})
         return True
 
-    def _digest(self, batch, reason, events):
+    def _digest(self, batch, reason, events, *, next_batch_limit=0):
         last, candidates = batch[-1], self._candidates(events)
         if self._daily_cap() > self.spent_today():
             candidates += self._library(batch, {c['id'] for c in candidates})
@@ -637,12 +655,14 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             self.store.append(self.path, {'kind': 'error', 'reason': type(exc).__name__,
                                           'detail': str(exc)[:300] if isinstance(exc, UserError) else '',
                                           'written': written, 'updated': updated, 'time': self.budget.clock(),
-                                          **({'retried_without_thinking': self._retried} if self._retried else {})})
+                                          **({'retried_without_thinking': self._retried} if self._retried else {}),
+                                           **({'next_batch_limit': max(1, len(batch) // 2)} if isinstance(exc, ExperienceCutOff) else {})})
             if not isinstance(exc, UserError):
                 self._record_failure('save', 'error', error=type(exc).__name__, detail=str(exc)[:300])
             raise
         self.store.append(self.path, {'kind': 'checkpoint', **mark, 'written': written, 'updated': updated, 'dropped': dropped,
                                       'time': self.budget.clock(), **({'progress': progress} if progress else {}),
+                                       **({'next_batch_limit': next_batch_limit} if next_batch_limit else {}),
                                       **({'unfixed': failed} if failed else {}), **({'rejected': rejected} if rejected else {}),
                                       **({'deferred': deferred} if deferred else {}),
                                       **({'retried_without_thinking': self._retried} if self._retried else {})})
