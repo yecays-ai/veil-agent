@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { AudioRecorder, useAudioRecorder } from "./vendor/audio-recorder";
 import "./voice-recorder-theme.css";
-import { ChevronDown, Plus, X } from "lucide-react";
+import { ChevronDown, Plus, Sparkles, Square, X } from "lucide-react";
 import type { ChatMessage, ReasoningEffort } from "../types/veil";
 import { RequestReplyStarIcon, SendSoftIcon, TranslateSoftIcon } from "./icons/VeilIcons";
 import { prepareChatFile } from "./LiveMedia";
-import { ComposerDrawer, type DrawerActions, type TrayTab } from "./ComposerDrawer";
+import { ComposerDrawer, type DrawerActions, type MobileModelPickerProps, type TrayTab } from "./ComposerDrawer";
 import { errorMessage, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
 
 interface ChatComposerProps extends DrawerActions {
@@ -22,8 +22,11 @@ interface ChatComposerProps extends DrawerActions {
   quotedMessage: ChatMessage | null;
   onClearQuote: () => void;
   disabled?: boolean;
+  isBusy?: boolean;
   compactMobile?: boolean;
   peterName?: string;
+  modelPicker?: MobileModelPickerProps;
+  onOpenChatSettings?: () => void;
 }
 
 const effortLabel = (effort: ReasoningEffort) => effort || "默认";
@@ -60,8 +63,11 @@ export function ChatComposer({
   quotedMessage,
   onClearQuote,
   disabled,
+  isBusy = false,
   compactMobile = false,
   peterName = "Peter",
+  modelPicker,
+  onOpenChatSettings,
   ...drawerActions
 }: ChatComposerProps) {
   const [text, setText] = useState("");
@@ -119,22 +125,30 @@ export function ChatComposer({
     el.style.height = `${Math.max(compactMobile ? 24 : 44, Math.min(el.scrollHeight, compactMobile ? 104 : 152))}px`;
   }, [text, compactMobile, voiceActive]);
 
+  // Match #701 mobile-bridge.js: sync tray/composing BEFORE blur so switching keyboard -> panel never triggers premature reply.
   const setTrayState = (nextOpen: boolean, nextTab: TrayTab = "main") => {
-    if (nextOpen && compactMobile) textareaRef.current?.blur();
+    onTrayOpenChange(nextOpen);
     setTrayOpen(nextOpen);
     if (nextOpen) setTrayTab(nextTab);
     else window.setTimeout(() => setTrayTab("main"), 240);
-    onTrayOpenChange(nextOpen);
+    if (nextOpen && compactMobile) textareaRef.current?.blur();
   };
 
+  // Keep iOS soft keyboard open when tapping composer buttons while editing draft (#701 keepDraftFocus).
+  const keepDraftFocus = (e: React.PointerEvent | React.MouseEvent) => {
+    if (compactMobile && e.button === 0 && document.activeElement === textareaRef.current) e.preventDefault();
+  };
+  const focusGuard = { onPointerDown: keepDraftFocus, onMouseDown: keepDraftFocus };
+
   useEffect(() => {
+    if (!depthMenuOpen && !trayOpen) return;
     const handleOutside = (e: MouseEvent) => {
       if (depthRef.current && !depthRef.current.contains(e.target as Node)) setDepthMenuOpen(false);
       if (trayOpen && composerRef.current && !composerRef.current.contains(e.target as Node)) setTrayState(false);
     };
     document.addEventListener("pointerdown", handleOutside);
     return () => document.removeEventListener("pointerdown", handleOutside);
-  }, [trayOpen, onTrayOpenChange]);
+  }, [depthMenuOpen, trayOpen, onTrayOpenChange]);
 
   const submit = async () => {
     if (voiceActive) return;
@@ -223,10 +237,11 @@ export function ChatComposer({
   const trayButton = (
     <button
       type="button"
+      {...focusGuard}
       onClick={() => setTrayState(!trayOpen, "main")}
       disabled={voiceActive}
       aria-expanded={trayOpen}
-      className="w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors hover:bg-black/[0.04]"
+      className="w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer transition-all active:scale-92 hover:bg-black/[0.04]"
       style={{ backgroundColor: trayOpen ? "var(--veil-accent-soft)" : "transparent", color: trayOpen ? "var(--veil-accent)" : "var(--veil-ink-secondary)" }}
       aria-label={compactMobile ? "更多功能" : trayOpen ? "收起面板" : "展开面板"}
     >
@@ -237,6 +252,7 @@ export function ChatComposer({
   const replyButton = (
     <button
       type="button"
+      {...focusGuard}
       onClick={() => { if (trayOpen) setTrayState(false); onRequestReply(); }}
       disabled={disabled}
       className="relative w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 transition-all active:scale-95 hover:bg-black/[0.04]"
@@ -248,20 +264,23 @@ export function ChatComposer({
     </button>
   );
 
+  const showStopMode = isBusy && !text.trim() && files.length === 0 && !voiceActive && !disabled;
   const sendButton = (
     <button
       type="button"
-      onPointerDown={(e) => { if (compactMobile && document.activeElement === textareaRef.current) e.preventDefault(); }}
-      onClick={submit}
-      disabled={!canSend}
+      {...focusGuard}
+      onClick={showStopMode ? onRequestReply : submit}
+      disabled={!showStopMode && !canSend}
+      data-mode={showStopMode ? "stop" : "send"}
       className="w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 transition-all duration-150 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed hover:brightness-105 active:scale-95"
       style={{
         ...VEIL_ACCENT_STYLE,
-        boxShadow: canSend && !compactMobile ? "0 4px 12px -4px color-mix(in srgb, var(--veil-accent) 60%, transparent)" : "none",
+        boxShadow: (canSend || showStopMode) && !compactMobile ? "0 4px 12px -4px color-mix(in srgb, var(--veil-accent) 60%, transparent)" : "none",
       }}
-      aria-label={compactMobile ? "发送" : "发送消息"}
+      aria-label={showStopMode ? "停止回复" : compactMobile ? "发送" : "发送消息"}
+      title={showStopMode ? "停止回复" : "发送消息"}
     >
-      <SendSoftIcon className="w-4 h-4" />
+      {showStopMode ? <Square className="w-3.5 h-3.5 fill-current" /> : <SendSoftIcon className="w-4 h-4" />}
     </button>
   );
 
@@ -275,7 +294,7 @@ export function ChatComposer({
       title="双语译文"
     >
       <TranslateSoftIcon className="w-[15px] h-[15px] shrink-0" />
-      <span className={compactMobile ? "inline leading-none" : "hidden sm:inline leading-none"}>双语译文</span>
+      <span className="hidden sm:inline leading-none">双语译文</span>
     </button>
   );
 
@@ -316,7 +335,6 @@ export function ChatComposer({
 
   const draftInput = (
     <textarea
-      hidden={compactMobile && voiceActive}
       data-chat-draft
       ref={textareaRef}
       onPaste={(e) => {
@@ -346,19 +364,22 @@ export function ChatComposer({
         <div
           className={
             compactMobile
-              ? "veil-card-strong mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-2xl text-[11.5px]"
+              ? "veil-card-strong mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-2xl text-[12px]"
               : "flex items-center justify-between gap-3 px-4 pt-3 pb-2 text-[12px]"
           }
           style={{ ...(compactMobile ? {} : { borderBottom: "1px solid var(--veil-hairline)" }), color: "var(--veil-ink-secondary)" }}
         >
-          <div className="chat-quote-preview flex-1 min-w-0">
-              <strong>{quotedMessage.sender === "peter" ? peterName : "我"}</strong>
-              <span>{quotedMessage.content}</span>
+          <div className="min-w-0 flex-1 pl-2.5 py-0.5 border-l-[3px] rounded-r-md" style={{ borderColor: "var(--veil-accent)", backgroundColor: "color-mix(in srgb, var(--veil-accent) 7%, transparent)" }}>
+            <div className="text-[11px] font-semibold truncate" style={{ color: "var(--veil-ink)" }}>
+              {quotedMessage.sender === "peter" ? peterName : "我"}
             </div>
+            <div className="truncate opacity-80">{quotedMessage.content.replace(/^> [^\n]+：\n(?:>[^\n]*(?:\n|$))+\n?/, "")}</div>
+          </div>
           <button
             type="button"
+            onPointerDown={keepDraftFocus}
             onClick={onClearQuote}
-            className={(compactMobile ? "w-5 h-5" : "w-6 h-6 hover:bg-black/5") + " rounded-full flex items-center justify-center shrink-0"}
+            className={(compactMobile ? "w-7 h-7" : "w-6 h-6 hover:bg-black/5") + " rounded-full flex items-center justify-center shrink-0 cursor-pointer"}
             style={VEIL_MUTED}
             aria-label="取消引用"
           >
@@ -382,20 +403,52 @@ export function ChatComposer({
     </>
   );
 
+  const panelHeight = compactMobile
+    ? "min(var(--phone-keyboard-height, 310px), calc(var(--phone-viewport-height,100lvh) - 110px))"
+    : "216px";
+  const panelMaxHeight = !trayOpen || (compactMobile && keyboardVisible)
+    ? "0px"
+    : compactMobile && trayTab === "main" ? "340px" : panelHeight;
+
+  const activeModel = modelPicker?.models.find((m) => m.id === modelPicker.activeModelId);
+  const compactModelLabel =
+    activeModel?.shortName?.replace(/^\[[^\]]+\]\s*/, "").trim() || activeModel?.shortName || "选择模型";
+  const mobileModelButton =
+    compactMobile && modelPicker && modelPicker.models.length > 0 ? (
+      <button
+        type="button"
+        disabled={voiceActive}
+        {...focusGuard}
+        onClick={() => setTrayState(!(trayOpen && trayTab === "models"), "models")}
+        className="h-8 max-w-[205px] px-2.5 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer transition-all active:scale-95 min-w-0"
+        style={{
+          backgroundColor: trayOpen && trayTab === "models" ? "var(--veil-accent-soft)" : "var(--veil-surface-muted)",
+          color: trayOpen && trayTab === "models" ? "var(--veil-accent)" : "var(--veil-ink-secondary)",
+          border: trayOpen && trayTab === "models" ? "1px solid var(--veil-accent)" : "1px solid var(--veil-hairline)",
+        }}
+        aria-label="切换模型"
+      >
+        <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--veil-accent)" }} />
+        <span className="truncate font-medium" style={{ color: trayOpen && trayTab === "models" ? "var(--veil-accent)" : "var(--veil-ink)" }}>
+          {compactModelLabel}
+        </span>
+        {reasoningEffort && <span className="text-[10.5px] opacity-75 shrink-0 font-mono-num">{reasoningEffort}</span>}
+      </button>
+    ) : null;
+
   const drawerRegion = (
     <div
-      className={`overflow-hidden transition-[height,opacity] duration-250 ease-out ${compactMobile ? "" : "rounded-b-[24px]"}`}
+      className={`overflow-hidden transition-[max-height,opacity] duration-220 ease-out ${compactMobile ? "rounded-b-[26px]" : "rounded-b-[24px]"}`}
       inert={!trayOpen}
       aria-hidden={!trayOpen}
       style={{
-        height: trayOpen
-          ? compactMobile
-            ? keyboardVisible ? "0px" : "min(var(--phone-keyboard-height, 300px), calc(var(--phone-viewport-height,100dvh) - 64px))"
-            : "216px"
-          : "0px",
+        height: trayOpen && (!compactMobile || (trayTab !== "main" && !keyboardVisible))
+          ? panelHeight
+          : undefined,
+        maxHeight: panelMaxHeight,
         opacity: trayOpen ? 1 : 0,
         borderTop: trayOpen ? "1px solid var(--veil-hairline)" : "none",
-        backgroundColor: compactMobile ? undefined : "var(--veil-surface)",
+        backgroundColor: compactMobile ? "transparent" : "var(--veil-surface)",
       }}
     >
       <ComposerDrawer
@@ -405,8 +458,14 @@ export function ChatComposer({
         onChooseFiles={(picked) => void chooseFiles(picked)}
         compactMobile={compactMobile}
         peterName={peterName}
-        translationControl={translationControl}
-        depthControl={depthControl}
+        reasoningEffort={reasoningEffort}
+        reasoningEffortOptions={reasoningEffortOptions}
+        onChangeReasoningEffort={onChangeReasoningEffort}
+        modelPicker={modelPicker}
+        onOpenChatSettings={onOpenChatSettings && (() => {
+          setTrayState(false);
+          onOpenChatSettings();
+        })}
       />
     </div>
   );
@@ -415,64 +474,59 @@ export function ChatComposer({
     <div
       ref={composerRef}
       onDragOver={(e) => { if (!compactMobile && e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
-      onDrop={(e) => { if (!compactMobile && e.dataTransfer.files.length) { e.preventDefault(); if (!disabled && !voiceActive) void chooseFiles(Array.from(e.dataTransfer.files)); } }}
-      className={compactMobile ? "shrink-0" : "shrink-0 px-4 sm:px-8 pb-4 pt-1.5"}
-      style={
-        compactMobile
-          ? {
-              backgroundColor: "var(--veil-glass-dock)",
-              borderTop: "1px solid var(--veil-border)",
-              backdropFilter: "blur(24px) saturate(160%)",
-              WebkitBackdropFilter: "blur(24px) saturate(160%)",
-              boxShadow: "var(--veil-glass-rim)",
-            }
-          : undefined
-      }
+      onDrop={(e) => {
+        if (compactMobile || !e.dataTransfer.files.length) return;
+        e.preventDefault();
+        if (!disabled && !voiceActive) void chooseFiles(Array.from(e.dataTransfer.files));
+      }}
+      className={compactMobile ? "shrink-0 bg-transparent" : "shrink-0 px-4 sm:px-8 pb-4 pt-1.5"}
     >
-      <div className={compactMobile ? undefined : "max-w-[820px] mx-auto"}>
+      <div className={compactMobile ? `px-3 pt-1 ${keyboardVisible ? "pb-1" : "pb-2"}` : "max-w-[820px] mx-auto"}>
+        {compactMobile && noticesAndPreviews}
         <div
           className={
             compactMobile
-              ? undefined
+              ? "rounded-[26px] overflow-hidden transition-shadow duration-200"
               : "veil-glass-strong veil-focus-ring relative z-20 rounded-[24px] transition-all duration-200 focus-within:ring-2 overflow-visible"
           }
+          style={
+            compactMobile
+              ? {
+                  backgroundColor: "color-mix(in srgb, var(--veil-glass-strong) 86%, transparent)",
+                  border: "1px solid var(--veil-border)",
+                  backdropFilter: "blur(26px) saturate(165%)",
+                  WebkitBackdropFilter: "blur(26px) saturate(165%)",
+                  boxShadow: "var(--veil-glass-rim), var(--veil-shadow-float)",
+                }
+              : undefined
+          }
         >
-          {compactMobile ? (
-            <div className="px-3 py-2.5">
-              {noticesAndPreviews}
-              <div className="flex items-center gap-1.5 min-w-0">
-                {!voiceActive && trayButton}
-                <div className="veil-card-strong flex-1 min-w-0 flex items-center gap-1 pl-3.5 pr-1.5 py-1.5 rounded-[22px]">
-                  {draftInput}
-                  {voiceRecorder}
-                </div>
-                {!voiceActive && replyButton}
-                {!voiceActive && sendButton}
+          {!compactMobile && noticesAndPreviews}
+          <div className={compactMobile ? "px-4 pt-3 pb-1 flex items-center" : "px-4.5 pt-3.5 pb-1.5"} hidden={voiceActive}>
+            {draftInput}
+          </div>
+          <div className={`flex items-center justify-between min-w-0 ${compactMobile ? "gap-1 px-2.5 pb-2 pt-0.5" : "gap-1.5 px-3 pb-2.5 pt-1"}`}>
+            {!voiceActive && (
+              <div className="flex items-center gap-1 min-w-0">
+                {trayButton}
+                {compactMobile ? mobileModelButton : translationControl}
               </div>
+            )}
+            <div className={[
+              "flex items-center",
+              compactMobile ? "gap-0.5" : "gap-1 sm:gap-1.5",
+              voiceActive ? "flex-1 min-w-0" : "shrink-0",
+              voiceActive && compactMobile ? "py-1 px-1" : "",
+            ].join(" ")}>
+              {!compactMobile && !voiceActive && depthControl}
+              {voiceRecorder}
+              {!voiceActive && replyButton}
+              {!voiceActive && sendButton}
             </div>
-          ) : (
-            <>
-              {noticesAndPreviews}
-              <div className="px-4.5 pt-3.5 pb-1.5" hidden={voiceActive}>{draftInput}</div>
-              <div className="flex items-center justify-between gap-1.5 px-3 pb-2.5 pt-1 min-w-0">
-                {!voiceActive && (
-                  <div className="flex items-center gap-1 min-w-0">
-                    {trayButton}
-                    {translationControl}
-                  </div>
-                )}
-                <div className={`flex items-center gap-1 sm:gap-1.5 ${voiceActive ? "flex-1 min-w-0" : "shrink-0"}`}>
-                  {!voiceActive && depthControl}
-                  {voiceRecorder}
-                  {!voiceActive && replyButton}
-                  {!voiceActive && sendButton}
-                </div>
-              </div>
-            </>
-          )}
+          </div>
           {drawerRegion}
-          {compactMobile && <div className="veil-safe-bottom" />}
         </div>
+        {compactMobile && <div className="veil-safe-bottom" />}
       </div>
     </div>
   );

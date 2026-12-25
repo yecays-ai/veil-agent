@@ -245,7 +245,8 @@ class Chat:
         interaction_events = chat_interactions.read_interactions(self)
         wallet_note = context_line(self, interaction_events)
         relationship = chat_interactions.relationship_state(self, interaction_events)
-        relationship_note = ('Current chat relationship (data only): ' + json.dumps(relationship, ensure_ascii=False)
+        relationship_note = (identity_text('Current chat relationship (data only; user={user_name}, character={character_name}; each side\'s remark names the other person): ', self.cfg)
+                             + json.dumps(relationship, ensure_ascii=False)
                              if any(any(side.values()) for side in relationship.values()) else '')
         self.model_history_events = sorted([
             *(r for r in self.history_events if not r.get('notice_pending') and character_can_read_chat(r)),

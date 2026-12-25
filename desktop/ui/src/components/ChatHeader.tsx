@@ -51,22 +51,28 @@ export function ChatHeader({
   useDismiss(sparkOpen, () => setSparkOpen(false), sparkRef);
 
   return (
-    <div className="relative flex items-center justify-between px-3 sm:px-8 pt-3 pb-2 shrink-0">
-      <div className="flex items-center gap-2.5 min-w-0">
+    <div className="relative flex items-center justify-between px-3 sm:px-8 pt-1.5 pb-1.5 sm:pt-3 sm:pb-2 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
         {compactMobile && onBackMobile && (
-          <button type="button" aria-label="返回主页" onClick={onBackMobile} className="shrink-0">
-            <ChevronLeft size={22} />
+          <button
+            type="button"
+            aria-label="返回主页"
+            onClick={onBackMobile}
+            className="w-9 h-9 -ml-1.5 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer active:scale-92 transition-transform"
+            style={{ color: "var(--veil-ink-secondary)" }}
+          >
+            <ChevronLeft size={22} strokeWidth={2.1} />
           </button>
         )}
-        <div className="flex items-center gap-2 text-[12.5px] whitespace-nowrap relative" ref={sparkRef}>
+        <div className="flex items-center gap-2 text-[13px] whitespace-nowrap relative" ref={sparkRef}>
           <button
             type="button"
             onClick={onOpenPeterProfile}
-            className="inline-flex items-center gap-2 cursor-pointer group focus-visible:outline-none"
+            className="inline-flex items-center gap-2 cursor-pointer group focus-visible:outline-none active:opacity-75 transition-opacity"
             title={`查看 ${peterName} 主页`}
           >
-            <PeterAvatar src={peterAvatarUrl} name={peterName} className="w-6 h-6 rounded-full transition-transform group-hover:scale-105" />
-            <span className="font-semibold group-hover:opacity-75 transition-opacity">{peterName}</span>
+            <PeterAvatar src={peterAvatarUrl} name={peterName} className="w-7 h-7 rounded-full transition-transform group-hover:scale-105" />
+            <span className="font-semibold text-[15px] tracking-[-0.01em] group-hover:opacity-75 transition-opacity">{peterName}</span>
           </button>
           {isBlocked && (
             <span className="px-1.5 py-0.5 rounded-full text-[10.5px] font-medium" style={{ backgroundColor: "rgba(184, 75, 67, 0.12)", color: "#B84B43" }}>
@@ -76,15 +82,12 @@ export function ChatHeader({
           <button
             type="button"
             onClick={() => setSparkOpen((v) => !v)}
-            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full font-mono-num text-[11.5px] font-medium cursor-pointer transition-transform hover:scale-105 active:scale-95"
-            style={{
-              backgroundColor: streakLitToday ? "var(--veil-accent-soft)" : "var(--veil-surface-muted)",
-              color: streakLitToday ? "var(--veil-accent)" : "var(--veil-ink-muted)",
-            }}
-            title={`火花 · 连续 ${streakDays} 天（点击查看）`}
+            className="veil-streak-pill inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full font-mono-num text-[11.5px] font-semibold cursor-pointer transition-transform hover:scale-105 active:scale-95"
+            data-lit={streakLitToday ? "true" : "false"}
+            title={`火花 · 连续 ${streakDays} 天（${streakLitToday ? "今日已点亮" : "今日待点亮"}）`}
             aria-label={`火花连续 ${streakDays} 天`}
           >
-            <SparkFlameIcon className="w-3 h-3" active={streakLitToday} />
+            <SparkFlameIcon className="w-3.5 h-3.5 shrink-0" active={streakLitToday} />
             <span>{streakDays}</span>
           </button>
 
@@ -95,13 +98,19 @@ export function ChatHeader({
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  <SparkFlameIcon className="w-4 h-4" active={streakLitToday} />
+                  <SparkFlameIcon className="w-4 h-4 shrink-0" active={streakLitToday} />
                   <span className="text-[13px] font-semibold">火花 · {streakDays} 天</span>
                 </div>
-                <span className="text-[11px]" style={{ color: "var(--veil-accent)" }}>{streakLitToday ? "今日已点亮" : "待点亮"}</span>
+                <span className="text-[11px] font-medium" style={{ color: streakLitToday ? "#E25320" : "var(--veil-ink-muted)" }}>
+                  {streakLitToday ? "今日已点亮" : "待点亮"}
+                </span>
               </div>
               <p className="text-[11.5px] mt-1.5 leading-relaxed whitespace-normal" style={VEIL_MUTED}>
-                今天已经聊了 <span className="font-mono-num font-medium" style={{ color: "var(--veil-ink)" }}>{todayMessageCount}</span> 条消息，热力色块已同步落进生活记录日历里。
+                {streakLitToday ? (
+                  <>今天已经聊了 <span className="font-mono-num font-medium" style={{ color: "var(--veil-ink)" }}>{todayMessageCount}</span> 条消息，热力色块已同步落进生活记录日历里。</>
+                ) : (
+                  <>过零点后火花暂为灰色，今天双方互发消息后会立刻重新点亮。</>
+                )}
               </p>
               {onOpenJournal && (
                 <button

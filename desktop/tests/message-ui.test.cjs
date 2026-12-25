@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {projectEvents,decorateChatMessage}=require('../ui/src/liveChat.ts');
+const {projectEvents,decorateChatMessage,previewChatText}=require('../ui/src/liveChat.ts');
 const time='2026-12-24T10:00:00Z';
 const event=(id,kind,fields={})=>({id,kind,time,text:'',...fields});
 
@@ -40,4 +40,21 @@ test('historical sticker file wins over a current same-name replacement',()=>{
   assert.equal(decorateChatMessage(m,[current],{[tag]:'historical.png'}).sticker.file,'historical.png');
   assert.equal(decorateChatMessage(m,[current],{[tag]:'current.png'}).sticker.file,undefined);
   assert.equal(decorateChatMessage(m,[],{[tag]:'historical.png'}).sticker.file,'historical.png');
+});
+
+test('all whisper preview paths seal quoted and sticker-wrapped text, including legal JSON whitespace',()=>{
+  const whisper='[悄悄话] \n {"secret":"private fixture","hint":"paper hint"}';
+  const inline='> Test：\n> '+whisper.replaceAll('\n','\n> ')+'\n\nReply';
+  const sticker='[表情包：pack/sticker]\n'+whisper;
+  const rows=projectEvents([], [
+    event(1,'assistant',{message_id:'one',text:whisper}),
+    event(2,'assistant',{message_id:'two',reply_to:'unloaded',quote_text:inline,text:'answer'}),
+    event(3,'assistant',{message_id:'three',text:sticker}),
+  ]);
+  assert.equal(decorateChatMessage(rows[0],[],{}).whisper.secret,'private fixture');
+  assert.equal(previewChatText(rows[0].content),'paper hint');
+  assert.match(rows[1].quote.preview,/paper hint/);
+  assert.ok(!rows[1].quote.preview.includes('private fixture'));
+  assert.equal(decorateChatMessage(rows[2],[],{}).sticker.caption,'paper hint');
+  assert.equal(previewChatText(rows[2].content),'[表情包：pack/sticker]\npaper hint');
 });

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Calendar, ChevronRight, Copy, FileText, Gift, Image as ImageIcon, Link2, Search, User, X } from "lucide-react";
-import { copyText, decorateChatMessage, fetchArchivePage, getStickerCatalog } from "../liveChat";
+import { copyText, decorateChatMessage, fetchArchivePage, getStickerCatalog, previewChatText } from "../liveChat";
 import type { ChatMessage } from "../types/veil";
 import { ArchiveMedia } from "./ChatRichCards";
 import { CalendarMonth, dateKey } from "./CalendarMonth";
@@ -30,7 +30,7 @@ const cardSummary = (msg: ChatMessage) =>
           ? `${msg.decision.question} · ${msg.decision.result}`
           : msg.music
             ? msg.music.title
-            : msg.content;
+            : previewChatText(msg.content);
 
 export function ChatSearchModal({
   open,
@@ -134,7 +134,13 @@ export function ChatSearchModal({
           boxShadow: mobile ? "none" : "var(--veil-shadow-shell)",
         }}
       >
-        <header className="shrink-0 px-5 pt-4 pb-3" style={{ borderBottom: "1px solid var(--veil-hairline)" }}>
+        <header
+          className={`shrink-0 ${mobile ? "px-4 pb-2.5" : "px-5 pt-4 pb-3"}`}
+          style={{
+            borderBottom: "1px solid var(--veil-hairline)",
+            ...(mobile ? { paddingTop: "var(--phone-nav-top, env(safe-area-inset-top, 0px))" } : {}),
+          }}
+        >
           <div className="flex items-center gap-2.5">
             <div className="veil-card-strong flex-1 h-10 px-3.5 rounded-full flex items-center gap-2">
               <Search size={16} style={VEIL_MUTED} />
@@ -186,7 +192,10 @@ export function ChatSearchModal({
             </button>
           </div>
         </header>
-        <div className="flex-1 overflow-y-auto veil-scroll px-5 py-4 space-y-3">
+        <div
+          className={`flex-1 overflow-y-auto veil-scroll ${mobile ? "px-4 py-3.5" : "px-5 py-4"} space-y-3`}
+          style={mobile ? { paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)" } : undefined}
+        >
           {tab === "date" && (
             <div className="veil-card-strong rounded-[22px] p-4">
               <CalendarMonth selected={day} onSelect={setDay} activity={activity} />

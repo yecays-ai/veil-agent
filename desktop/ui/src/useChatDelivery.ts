@@ -69,6 +69,7 @@ export function useChatDelivery({
     sendingRequests = useRef(new Map<string, boolean>()),
     localUrls = useRef(new Map<string, string>()),
     stickerTail = useRef<Promise<unknown> | null>(null);
+  const captionRequests = useRef(new Map<string, string>());
   const fileRequests = useRef(
     new WeakMap<File, { uploadId: string; requestId: string; mediaId?: string; sent?: boolean }>(),
   );
@@ -172,11 +173,16 @@ export function useChatDelivery({
   }
   async function sendFiles(files: File[], caption: string) {
     if (lock.current || !files.length) return false;
+    const trimmedCaption = caption.trim();
+    const captionText = trimmedCaption ? quoted(trimmedCaption) : "";
+    if (captionText.trimStart().startsWith("/")) {
+      setError("带附件的消息不能执行命令");
+      return false;
+    }
     beginSend();
     syncComposing(true);
     const group = crypto.randomUUID();
-    const captionText = quoted(caption.trim());
-    const requests = files.map((file, index) => {
+    const requests = files.map((file) => {
       const kind = mediaKind(file.type);
       let row = fileRequests.current.get(file);
       if (!row) {
@@ -187,7 +193,7 @@ export function useChatDelivery({
         };
         fileRequests.current.set(file, row);
       }
-      const text = (index === files.length - 1 && captionText) || { image: "[图片]", video: "[视频]", file: "[PDF]" }[kind];
+      const text = { image: "[图片]", video: "[视频]", file: "[PDF]" }[kind];
       return { file, row, kind, text };
     });
     for (const { file, row, kind, text } of requests)
@@ -200,6 +206,12 @@ export function useChatDelivery({
           { id: row.requestId, localUrl: url, mime: file.type, kind, name: file.name },
         );
       }
+    const captionKey = JSON.stringify([requests.map(({ row }) => row.requestId), captionText]);
+    const textRequestId = captionText ? captionRequests.current.get(captionKey) || crypto.randomUUID() : "";
+    if (captionText) {
+      captionRequests.current.set(captionKey, textRequestId);
+      optimistic(textRequestId, captionText);
+    }
     try {
       for (const { file, row, text } of requests) {
         if (row.sent) continue;
@@ -215,10 +227,15 @@ export function useChatDelivery({
         await deliver({ text, request_id: row.requestId, media: { id: row.mediaId } });
         row.sent = true;
       }
+      if (captionText) {
+        await deliver({ text: captionText, request_id: textRequestId });
+        captionRequests.current.delete(captionKey);
+      }
       setQuote(null);
       return true;
     } catch (e) {
       for (const { row } of requests) if (!row.sent) removeOptimistic(row.requestId);
+      if (captionText && textRequestId) removeOptimistic(textRequestId);
       fail(e);
       return false;
     } finally {

@@ -403,11 +403,14 @@ export const TranslateSoftIcon = decorativeIcon(() => (
 
 export function SparkFlameIcon({ className = 'w-3.5 h-3.5', active = true }: IconProps) {
   return (
-    <svg viewBox="0 0 18 18" fill="none" className={className} aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
       <path
-        d="M9 1.6C9.8 5.6 12.4 8.2 16.4 9C12.4 9.8 9.8 12.4 9 16.4C8.2 12.4 5.6 9.8 1.6 9C5.6 8.2 8.2 5.6 9 1.6Z"
-        fill="currentColor"
-        fillOpacity={active ? '0.92' : '0.28'}
+        d="M12 2c.8 3 3.8 4.5 5.5 7 .6-.6.8-1.4.9-2.1C20.4 9.4 21 11.5 21 14a9 8 0 0 1-18 0c0-2.6 1.2-4.9 3.4-7.1 0 1.6.5 2.5 1.2 3C8 7.2 11 5.3 12 2Z"
+        fill={active ? '#FF5A24' : '#9B9BA3'}
+      />
+      <path
+        d="M12.1 12c1.1 2.3 4 3.5 4 5.8a4.1 4.1 0 0 1-8.2 0c0-2.1 2.7-3.6 4.2-5.8Z"
+        fill={active ? '#FFC95C' : '#D0D0D6'}
       />
     </svg>
   );

@@ -361,7 +361,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
                 className={`h-8 px-3 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
                   memberId === m.id
                     ? 'bg-ledger-ink text-ledger-surface-strong shadow-xs'
-                    : 'bg-ledger-surface-muted/85 text-ledger-ink-secondary hover:bg-[#E7DED0]'
+                    : 'bg-ledger-surface-muted/85 text-ledger-ink-secondary hover:bg-ledger-surface-muted'
                 }`}
               >
                 <span
@@ -382,7 +382,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
       </div>
 
       {/* 5. Tactile iOS Calculator Numeric Keypad */}
-      <div className="px-3 pb-3 pt-2 bg-[#F4EEE4]/80 border-t border-ledger-border">
+      <div className="px-3 pb-3 pt-2 bookkeeping-linen border-t border-ledger-border">
         <div className="grid grid-cols-4 gap-2">
           {['7','8','9','-','4','5','6','+','1','2','3'].map(key=>(
             <KeyButton key={key} label={key==='-'?'−':key} variant={key==='-'||key==='+'?'op':undefined} onClick={()=>appendKey(key)}/>
@@ -398,7 +398,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
                 ? type === 'income'
                   ? 'bg-[#4E8A74] text-[#FFFDF9] hover:bg-[#427864]'
                   : 'bg-[#C8645E] text-[#FFFDF9] hover:bg-[#B45650]'
-                : 'bg-[#E3D9CB] text-[#A49A90] cursor-not-allowed'
+                : 'bg-ledger-surface-muted text-ledger-ink-faint cursor-not-allowed'
             }`}
           >
             {hasOperator ? '=' : '确定'}
@@ -410,7 +410,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
             type="button"
             onClick={() => appendKey('del')}
             aria-label="退格删除"
-            className="h-[48px] rounded-[13px] bg-ledger-surface-strong border border-[#E8DED0] shadow-[0_1px_2px_rgba(61,51,42,0.04)] flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-shell-solid active:scale-[0.96] active:bg-ledger-surface-muted transition-all select-none"
+            className="h-[48px] rounded-[13px] bg-ledger-surface-strong border border-ledger-border shadow-[0_1px_2px_rgba(61,51,42,0.04)] flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-shell-solid active:scale-[0.96] active:bg-ledger-surface-muted transition-all select-none"
           >
             <Delete className="w-[19px] h-[19px] stroke-[1.8]" />
           </button>

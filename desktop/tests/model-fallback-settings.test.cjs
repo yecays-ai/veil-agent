@@ -66,7 +66,7 @@ function fixture(name, api, props = {}, globals = {}) {
     const exports = {},
       module = { exports };
     const source = readFileSync(
-      path.join(__dirname, "../ui/src/components", moduleName + ".tsx"),
+      [".tsx", ".ts"].map(ext => path.join(__dirname, "../ui/src/components", moduleName + ext)).find(existsSync),
       "utf8",
     );
     const code = transformSync(source, {
@@ -87,7 +87,11 @@ function fixture(name, api, props = {}, globals = {}) {
               ? liveChat
               : id === "lucide-react"
                 ? new Proxy({}, { get: (_, id) => String(id) })
-                : id === "./MemoryReviewDialog"
+                : id === "react-easy-crop"
+                  ? { default: "cropper" }
+                  : id === "react-easy-crop/react-easy-crop.css"
+                    ? {}
+                    : id === "./MemoryReviewDialog"
                     ? { MemoryReviewDialog: "memory-review-dialog" }
                     : [
                           "./MemoryCognitionPanel",
@@ -96,7 +100,7 @@ function fixture(name, api, props = {}, globals = {}) {
                         ].includes(id)
                       ? { [id.slice(2)]: id.slice(2) }
                       : /^\.\/[A-Za-z]+$/.test(id) &&
-                          existsSync(path.join(__dirname, "../ui/src/components", id.slice(2) + ".tsx"))
+                          [".tsx", ".ts"].some(ext => existsSync(path.join(__dirname, "../ui/src/components", id.slice(2) + ext)))
                         ? load(id.slice(2))
                         : assert.fail("unexpected import " + id),
       window: { confirm: () => true, ...globals.window },

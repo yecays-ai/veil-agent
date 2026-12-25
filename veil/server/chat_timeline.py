@@ -261,7 +261,7 @@ def restore_chat_timeline(hub, chat):
     traces = {}
     for row in chat.store.read_incremental(f'{chat.cfg.id}/tools.jsonl'):
         linked = user_ids.intersection(row.get('chat_message_ids') or ()) or (
-            not row.get('autonomy_run_id') and row.get('request_id') in request_ids)
+            not row.get('autonomy_run_id') and row.get('source') != '自主活动' and row.get('request_id') in request_ids)
         if not linked or not row.get('call_id') or row.get('state') == '进行中':
             continue
         state, name = row.get('result_state') or row['state'], recorded_tool_name(row)

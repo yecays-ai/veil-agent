@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ExternalLink, Pin, PinOff } from "lucide-react";
 import { NavId, ThemeId } from "../types/veil";
-import { THEME_OPTIONS } from "../constants/settingsData";
+import { THEME_OPTIONS } from "./VeilWallpaperLayer";
 import { formatCurrency } from "./uiPrimitives";
 import {
   ActivityPulseSoftIcon,

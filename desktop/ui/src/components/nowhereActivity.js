@@ -1,4 +1,4 @@
-export function toolKind(name) {
+function toolKind(name) {
     const match = /^mcp(?:__|_)nowhere(?:__|_)(say|quotes|bury)$/i.exec(String(name || ''));
     return match ? match[1].toLowerCase() : null;
   }

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { previewChatText } from "../liveChat";
 import type { ChatMessage, NavId } from "../types/veil";
 import { FavoritesSoftIcon } from "./icons/VeilIcons";
 import { ArchiveMedia } from "./ChatRichCards";
@@ -28,7 +29,7 @@ export function FavoritesPanelContent({
   };
 
   const needle = query.trim().toLowerCase();
-  const filtered = favorites[favOwner].filter((m) => [m.content, m.peterBookmarkNote, m.media?.transcript, m.media?.name, m.media?.filename, ...(m.attachments || []).flatMap((a) => [a.name, a.filename])].some((s) => s?.toLowerCase().includes(needle)));
+  const filtered = favorites[favOwner].filter((m) => [previewChatText(m.content), m.peterBookmarkNote, m.media?.transcript, m.media?.name, m.media?.filename, ...(m.attachments || []).flatMap((a) => [a.name, a.filename])].some((s) => s?.toLowerCase().includes(needle)));
   return (
     <>
       <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索收藏" aria-label="搜索收藏" className="veil-card-strong w-full rounded-2xl px-3 py-2 mb-3 text-sm outline-none" />

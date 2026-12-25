@@ -402,7 +402,7 @@ window.veilDesktop = new Proxy({
         for path in ('/api/diagnostics/overview?failures=1','/api/diagnostics/issues?failures=1&hours=720'):
             self.assertNotIn(target,json.dumps(rpc(path)['data']))
 
-        phone.locator('.desktop-page a[href*="view=diagnostics"]').click()
+        phone.locator('[data-app-id="diagnostics"]').click()
         phone.get_by_role('tab',name='系统诊断').click()
         expect(phone.get_by_text('Fictional read failure',exact=True)).to_be_visible()
         expect(phone.get_by_text(target,exact=True)).to_have_count(0)
@@ -474,7 +474,7 @@ window.veilDesktop = new Proxy({
         finish('A',library('A'))
         page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
         expect(page.get_by_role('heading',name='B',exact=True)).to_be_visible()
-        page.get_by_role('button',name='返回',exact=True).click()
+        page.get_by_role('button',name='返回列表',exact=True).click()
         search=page.get_by_role('textbox',name='搜索记忆')
         search.fill('old')
         search.press('Enter')

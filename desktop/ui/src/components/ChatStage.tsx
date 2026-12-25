@@ -2,11 +2,12 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, Check, CircleAlert, Info, Heart, Star } from "lucide-react";
 import { ChatMessage } from "../types/veil";
 import { LiveMedia, LiveAttachments, PhotoAlbum, photoGroup, useVoiceTranscripts } from "./LiveMedia";
-import { api, copyText } from "../liveChat";
+import { api, copyText, previewChatText, splitInlineQuote } from "../liveChat";
 import { PeterAvatar, ProfileSoftIcon } from "./icons/VeilIcons";
 import { ChatHeader, type ChatHeaderProps } from "./ChatHeader";
 import {
   ArchiveMedia,
+  StickerBubble,
   GiftRevealModal,
   ToolReasoningBlock,
   TransferReceiptModal,
@@ -35,7 +36,7 @@ const mediaCaption = (message: ChatMessage) =>
   message.media?.kind !== "voice" &&
   !message.media?.mime?.startsWith("audio/") &&
   !/^\[(?:图片|视频|PDF|文件|voice message)\]$/i.test(message.content.trim())
-    ? message.content
+    ? previewChatText(message.content)
     : "";
 
 const bubbleCorner = (isUser: boolean, first: boolean, last: boolean) =>
@@ -43,8 +44,20 @@ const bubbleCorner = (isUser: boolean, first: boolean, last: boolean) =>
     ? first && last ? "rounded-[20px] rounded-br-[6px]" : first ? "rounded-[20px] rounded-br-[8px]" : last ? "rounded-[20px] rounded-tr-[8px] rounded-br-[6px]" : "rounded-[20px] rounded-r-[8px]"
     : first && last ? "rounded-[20px] rounded-bl-[6px]" : first ? "rounded-[20px] rounded-bl-[8px]" : last ? "rounded-[20px] rounded-tl-[8px] rounded-bl-[6px]" : "rounded-[20px] rounded-l-[8px]";
 
+const BUBBLE_GLASS_STYLE = {
+  backdropFilter: "blur(8px)",
+  WebkitBackdropFilter: "blur(8px)",
+  boxShadow: "0 1px 4px rgba(0, 0, 0, 0.045)",
+} as const;
+
+function findLastMessage(messages: ChatMessage[], predicate: (m: ChatMessage) => boolean) {
+  for (let i = messages.length - 1; i >= 0; i--) if (predicate(messages[i])) return messages[i];
+  return undefined;
+}
+
 interface ChatStageProps extends ChatHeaderProps {
   messages: ChatMessage[];
+  arrivalReady: boolean;
   approvalSlot?: React.ReactNode;
   onOpenMemoryReview?: () => void;
   showTranslation: boolean;
@@ -74,6 +87,7 @@ interface ChatStageProps extends ChatHeaderProps {
 
 export function ChatStage({
   messages,
+  arrivalReady,
   approvalSlot,
   onOpenMemoryReview,
   showTranslation,
@@ -107,7 +121,7 @@ export function ChatStage({
   onOpenPeterProfile,
   ...headerProps
 }: ChatStageProps) {
-  const latestUserId = messages.filter((m) => m.sender === "user").at(-1)?.id;
+  const latestUserId = findLastMessage(messages, (m) => m.sender === "user")?.id;
   const [answering, setAnswering] = useState<number | null>(null);
   const translations = useRef(new Map<string, string>());
   const translating = useRef(new Set<string>());
@@ -116,14 +130,14 @@ export function ChatStage({
   const [nudgedMsgId, setNudgedMsgId] = useState<string | null>(null);
   const [activePat, setActivePat] = useState<string | null>(null);
   const tappedAvatar = useRef<string | null>(null);
-  const latestPat = messages.slice().reverse().find((m) => m.pat && !m.pat.history);
+  const latestPat = findLastMessage(messages, (m) => Boolean(m.pat && !m.pat.history));
   const seenPat = useRef(latestPat?.id);
   useEffect(() => {
     if (!latestPat || seenPat.current === latestPat.id) return;
     seenPat.current = latestPat.id;
     setActivePat(latestPat.id);
     if (latestPat.pat?.actor === "user") {
-      setNudgedMsgId(tappedAvatar.current || messages.slice().reverse().find((m) => m.sender === "peter")?.id || null);
+      setNudgedMsgId(tappedAvatar.current || findLastMessage(messages, (m) => m.sender === "peter")?.id || null);
       tappedAvatar.current = null;
     }
     const timer = window.setTimeout(() => { setNudgedMsgId(null); setActivePat(null); }, 520);
@@ -160,6 +174,12 @@ export function ChatStage({
   }, []);
   const followBottom = useRef(true);
   const viewed = useRef(new Set<string>());
+  const arrivals = useRef<Map<string, number> | null>(null);
+  if (!arrivalReady) arrivals.current = null;
+  else {
+    const prior = arrivals.current, until = Date.now() + 450;
+    arrivals.current = new Map(messages.map(m => [m.id, prior ? prior.get(m.id) ?? until : 0]));
+  }
 
   useEffect(() => {
     if (showTranslation && failedTranslations.current.size) {
@@ -317,14 +337,43 @@ export function ChatStage({
   const openMenu = (message: ChatMessage, event: React.MouseEvent, anchor: HTMLElement) => {
     event.preventDefault();
     event.stopPropagation();
+    if (compactMobile && document.activeElement instanceof HTMLElement && document.activeElement.matches("[data-chat-draft]")) {
+      document.activeElement.blur();
+    }
     menuAnchor.current = anchor;
     setMenuMessageId(message.id);
   };
   const toggleSelectId = (id: string) =>
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+  const bubbleClick = (msg: ChatMessage, ignore: string, mainBubble = false) => {
+    if (!compactMobile && !(mainBubble && selectMode)) return;
+    return (e: React.MouseEvent<HTMLElement>) => {
+      if ((e.target as HTMLElement | null)?.closest(ignore)) return;
+      if (selectMode) return toggleSelectId(msg.id);
+      if (mainBubble && window.getSelection?.()?.toString().trim()) return;
+      openMenu(msg, e, e.currentTarget);
+    };
+  };
+  const renderQuote = ({ id, author, preview }: { id?: string; author: string; preview: string }) => {
+    const inner = <><strong>{author}</strong><span>{preview}</span></>;
+    return id ? (
+      <button
+        type="button"
+        className="veil-quote-block cursor-pointer"
+        onClick={(e) => {
+          e.stopPropagation();
+          onLocateArchive?.(id);
+        }}
+      >
+        {inner}
+      </button>
+    ) : (
+      <span className="veil-quote-block">{inner}</span>
+    );
+  };
 
   const liveMenuMsg = messages.find((m) => m.id === menuMessageId);
-  const latestTurn = messages.filter((m) => m.sender !== "system" && !m.recalled && !m.transfer && !m.gift).at(-1);
+  const latestTurn = findLastMessage(messages, (m) => m.sender !== "system" && !m.recalled && !m.transfer && !m.gift);
   const canRegenerate = latestTurn?.sender === "peter" && liveMenuMsg?.sender === "peter" &&
     !!latestTurn.requestId && latestTurn.requestId === liveMenuMsg.requestId && !liveMenuMsg.recalled &&
     !liveMenuMsg.deliveryRejected && !liveMenuMsg.transfer && !liveMenuMsg.gift;
@@ -357,8 +406,9 @@ export function ChatStage({
               }} className="cursor-pointer" style={VEIL_MUTED}>全选</button>
               <button
                 type="button"
+                disabled={selectedIds.length === 0}
                 onClick={() => { selectedIds.filter((id) => messages.some((m) => m.id === id && !m.recalled && !m.bookmarkedByUser)).forEach((id) => onToggleBookmark(id, true)); setSelectMode(false); setSelectedIds([]); }}
-                className="font-medium cursor-pointer"
+                className="font-medium cursor-pointer disabled:opacity-40"
                 style={{ color: "var(--veil-accent)" }}
               >
                 批量收藏
@@ -379,7 +429,7 @@ export function ChatStage({
         onScroll={() => {
           const el = scrollContainerRef.current;
           if (!el) return;
-          followBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 240;
+          followBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 120;
           setShowScrollBottom(!followBottom.current);
         }}
         data-chat-scroll
@@ -397,7 +447,7 @@ export function ChatStage({
 
             if (msg.reasoningSteps?.length)
               return (
-                <div key={msg.id} className="pl-10 my-2">
+                <div key={msg.id} className="pl-11 mt-2 -mb-0.5">
                   <ToolReasoningBlock steps={msg.reasoningSteps} durationSec={msg.reasoningDurationSec} />
                 </div>
               );
@@ -450,9 +500,11 @@ export function ChatStage({
             }
 
             const prev = messages[index - 1], next = messages[end];
+            const prevIsReasoning = Boolean(prev?.reasoningSteps?.length);
             const isFirst = !prev || prev.sender !== msg.sender;
             const isLast = !next || next.sender !== msg.sender;
             const isUser = msg.sender === "user";
+            const isFreshLive = (arrivals.current?.get(msg.id) || 0) > Date.now();
             const isSelected = selectedIds.includes(msg.id);
             const isHighlighted = highlightedMsgId === msg.id || !!albumMessages?.some((p) => p.id === highlightedMsgId);
             const hasReactions = Boolean(msg.reactions?.length);
@@ -460,6 +512,23 @@ export function ChatStage({
             const translated = !isUser && !msg.recalled && showTranslation ? translations.current.get(msg.content) : undefined;
             const isRead = receiptMessage.read || (isPeterTyping && receiptMessage.processing);
 
+            const bubbleStyle = {
+              backgroundColor: isUser ? "var(--veil-bubble-user)" : "var(--veil-bubble-ai)",
+              color: isUser ? "var(--veil-bubble-user-ink)" : "var(--veil-ink)",
+              ...BUBBLE_GLASS_STYLE,
+            };
+            const renderCaption = (caption: string, photo?: ChatMessage, sticker = false) => {
+              if (!caption) return null;
+              const parsed = sticker ? { body: caption, quote: undefined } : splitInlineQuote(caption);
+              return (
+                <div key={photo?.id} onContextMenu={photo ? e => openMenu(photo, e, e.currentTarget) : undefined}
+                  className={["relative px-4 py-2.5", photo ? (isUser ? "self-end mt-1" : "self-start mt-1") : "", bubbleCorner(isUser, true, true), isUser ? "veil-bubble-user" : "veil-bubble-ai"].join(" ")}
+                  style={bubbleStyle}>
+                  {parsed.quote && renderQuote(parsed.quote)}
+                  <p className="text-[14.5px] leading-[1.6] whitespace-pre-wrap break-words">{parsed.body}</p>
+                </div>
+              );
+            };
             const heartMessage = msg.hasHeart ? msg : albumMessages?.find((photo) => photo.hasHeart);
             const moodButton = !isUser && heartMessage && (
               <button
@@ -478,7 +547,7 @@ export function ChatStage({
                 data-message-id={msg.id}
                 data-push-event={msg.timelineId}
                 data-read-message={msg.sender === "peter" && msg.timelineId && !msg.recalled ? msg.id : undefined}
-                className={`group flex flex-col rounded-[24px] transition-all duration-300 ${isUser ? "items-end" : "items-start"} ${isFirst ? "mt-5 first:mt-0" : hasReactions ? "mt-3" : "mt-1.5"} ${isHighlighted ? "px-2.5 py-2 -mx-2.5" : ""}`}
+                className={`group flex flex-col rounded-[24px] transition-all duration-300 ${isUser ? "items-end" : "items-start"} ${prevIsReasoning ? "mt-1" : isFirst ? "mt-5 first:mt-0" : hasReactions ? "mt-3" : "mt-1.5"} ${isFreshLive ? (isUser ? "veil-bubble-enter-user" : "veil-bubble-enter-ai") : ""} ${isHighlighted ? "px-2.5 py-2 -mx-2.5" : ""}`}
                 style={isHighlighted ? { backgroundColor: "var(--veil-accent-soft)", boxShadow: "0 0 0 1.5px var(--veil-accent)" } : undefined}
               >
                 <div className={`flex items-start gap-3 max-w-[92%] sm:max-w-[80%] ${isUser ? "flex-row-reverse" : "flex-row"}`}>
@@ -518,23 +587,31 @@ export function ChatStage({
 
                   <div className={`flex flex-col ${isUser ? "items-end" : "items-start"} min-w-0`}>
                     <div className="relative flex items-center gap-1.5">
-                      <div className="relative inline-flex" data-message-bubble onContextMenu={handleOpenMenu}>
+                      <div
+                        className="relative inline-flex"
+                        data-message-bubble
+                        onContextMenu={handleOpenMenu}
+                        onClick={bubbleClick(msg, "button, a, audio, video, input, textarea, [data-no-bubble-menu]", true)}
+                      >
                         {hasReactions && msg.reactions && (
                           <div
                             className={`veil-card-strong absolute -top-3 ${isUser ? "-left-2.5" : "-right-2.5"} z-10 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full`}
                             style={{ boxShadow: "0 0 0 2px var(--veil-shell-bg), 0 4px 10px -2px rgba(42, 33, 24, 0.16)" }}
                           >
-                            {[...new Set(msg.reactions)].map((emoji) => (
-                              <button
-                                key={emoji}
-                                type="button"
-                                onClick={(e) => { e.stopPropagation(); onReactMessage(msg.id, msg.userReaction === emoji ? "" : emoji); }}
-                                className="px-0.5 text-[12.5px] leading-none cursor-pointer transition-transform hover:scale-120 active:scale-90"
-                                title="轻点取消此贴纸回应"
-                              >
-                                {emoji}{msg.reactions!.filter((r) => r === emoji).length > 1 && <small> {msg.reactions!.filter((r) => r === emoji).length}</small>}
-                              </button>
-                            ))}
+                            {[...new Set(msg.reactions)].map((emoji) => {
+                              const count = msg.reactions!.filter((r) => r === emoji).length;
+                              return (
+                                <button
+                                  key={emoji}
+                                  type="button"
+                                  onClick={(e) => { e.stopPropagation(); onReactMessage(msg.id, msg.userReaction === emoji ? "" : emoji); }}
+                                  className="px-0.5 text-[12.5px] leading-none cursor-pointer transition-transform hover:scale-120 active:scale-90"
+                                  title="轻点取消此贴纸回应"
+                                >
+                                  {emoji}{count > 1 && <small> {count}</small>}
+                                </button>
+                              );
+                            })}
                           </div>
                         )}
 
@@ -555,51 +632,47 @@ export function ChatStage({
                                 data-read-message={photo.sender === "peter" && photo.timelineId ? photo.id : undefined}
                               />
                             ))}
-                            {albumMessages.filter(mediaCaption).map((photo) => (
-                              <p key={photo.id} className="text-sm whitespace-pre-wrap break-words px-1" onContextMenu={(e) => openMenu(photo, e, e.currentTarget)}>
-                                {mediaCaption(photo)}
-                              </p>
-                            ))}
+                            {albumMessages.map(photo => renderCaption(mediaCaption(photo), photo))}
                           </div>
                         ) : msg.media && (msg.media.filename || msg.media.localUrl) ? (
-                          <div className="flex flex-col gap-1">
+                          <div className={`flex flex-col ${isUser ? "items-end" : "items-start"} gap-1.5`}>
                             <LiveMedia message={msg} showTranscript={transcripts.open.has(msg.id)} transcriptStatus={transcripts.status[msg.id]} />
-                            {mediaCaption(msg) && <p className="text-sm whitespace-pre-wrap break-words px-1">{mediaCaption(msg)}</p>}
+                            {renderCaption(mediaCaption(msg))}
                           </div>
-                        ) : msg.transfer || msg.gift || msg.sticker || msg.music || msg.whisper || msg.decision ? (
+                        ) : msg.transfer || msg.gift || msg.music || msg.whisper || msg.decision ? (
                           <ArchiveMedia message={msg} peterName={peterName}
                             onOpenOriginal={() => setActiveCard({ id: msg.id, kind: msg.transfer ? "transfer" : "gift" })}
                             onReveal={() => onRevealWhisper(msg.id)} />
-                        ) : msg.attachments?.length && !msg.content.trim() ? null : (
-                          <div
-                            data-translation-text={!isUser && !msg.recalled && showTranslation && isBubbleTranslationText(msg.content) ? msg.content : undefined}
-                            className={`relative px-4 py-2.5 sm:px-4.5 sm:py-3 ${bubbleCorner(isUser, isFirst, isLast)} ${isUser ? "veil-bubble-user" : "veil-bubble-ai"} transition-all duration-150`}
-                            style={{
-                              backgroundColor: isUser ? "var(--veil-bubble-user)" : "var(--veil-bubble-ai)",
-                              color: isUser ? "var(--veil-bubble-user-ink)" : "var(--veil-ink)",
-                              backdropFilter: "blur(8px)",
-                              WebkitBackdropFilter: "blur(8px)",
-                              boxShadow: "0 1px 4px rgba(0, 0, 0, 0.045)",
-                            }}
-                          >
-                            {msg.quote && (
-                              <button
-                                type="button"
-                                onClick={() => msg.quote?.id && onLocateArchive?.(msg.quote.id)}
-                                className="chat-quote-preview"
-                                >
-                                  <strong>{msg.quote.sender === "peter" ? peterName : userName}</strong>
-                                  <span>{msg.quote.preview}</span>
-                              </button>
-                            )}
-                            <div className={`chat-bubble-content text-[14.5px] leading-[1.6] whitespace-pre-wrap break-words ${heartMessage && !translated ? "pr-4" : "pr-1"}`}>{formatBubble(msg.content)}</div>
-                            {translated && (
-                              <div className={`veil-bubble-translation mt-2 pt-2 text-[13px] leading-[1.6] ${heartMessage ? "pr-4" : "pr-1"}`} style={{ borderTop: "1px solid var(--veil-hairline)", color: "var(--veil-ink-secondary)" }}>
-                                {translated}
-                              </div>
-                            )}
+                        ) : msg.sticker ? (
+                          <div className={`flex flex-col ${isUser ? "items-end" : "items-start"} gap-1.5`}>
+                            <StickerBubble sticker={msg.sticker} />
+                            {renderCaption(msg.sticker.caption || "", undefined, true)}
                           </div>
-                        )}
+                        ) : msg.attachments?.length && !msg.content.trim() ? null : (() => {
+                          const parsed = splitInlineQuote(msg.content);
+                          const structuredQuote = msg.quote
+                            ? {
+                                id: msg.quote.id,
+                                author: msg.quote.sender === "peter" ? peterName : userName,
+                                preview: msg.quote.preview,
+                              }
+                            : parsed.quote;
+                          return (
+                            <div
+                              data-translation-text={!isUser && !msg.recalled && showTranslation && isBubbleTranslationText(msg.content) ? msg.content : undefined}
+                              className={`relative px-4 py-2.5 sm:px-4.5 sm:py-3 ${bubbleCorner(isUser, isFirst, isLast)} ${isUser ? "veil-bubble-user" : "veil-bubble-ai"} transition-all duration-150`}
+                              style={bubbleStyle}
+                            >
+                              {structuredQuote && renderQuote(structuredQuote)}
+                              <div className={`chat-bubble-content text-[14.5px] leading-[1.6] whitespace-pre-wrap break-words ${heartMessage && !translated ? "pr-4" : "pr-1"}`}>{formatBubble(parsed.body)}</div>
+                              {translated && (
+                                <div className={`veil-bubble-translation mt-2 pt-2 text-[13px] leading-[1.6] ${heartMessage ? "pr-4" : "pr-1"}`} style={{ borderTop: "1px solid var(--veil-hairline)", color: "var(--veil-ink-secondary)" }}>
+                                  {translated}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                         {!(msg.attachments?.length && !msg.content.trim()) && moodButton}
                       </div>
                       {(msg.bookmarkedByUser || msg.bookmarkedByPeter) && (
@@ -612,7 +685,12 @@ export function ChatStage({
                     </div>
 
                     {!!msg.attachments?.length && (
-                      <div className="relative" data-message-bubble onContextMenu={handleOpenMenu}>
+                      <div
+                        className="relative"
+                        data-message-bubble
+                        onContextMenu={handleOpenMenu}
+                        onClick={bubbleClick(msg, "button, a, summary")}
+                      >
                         <LiveAttachments message={msg} />
                         {!msg.content.trim() && moodButton}
                       </div>
@@ -636,15 +714,19 @@ export function ChatStage({
           })}
 
           {isPeterTyping && (
-            <div className="mt-5 flex items-center gap-3 veil-stage-enter">
+            <div className="mt-4 flex items-center gap-3 veil-bubble-enter-ai">
               <PeterAvatar src={peterAvatarUrl} name={peterName} className="w-8 h-8 rounded-full shrink-0" />
               <div
-                className="px-4 py-2.5 rounded-[20px] rounded-bl-[6px] flex items-center gap-2.5"
-                style={{ backgroundColor: "var(--veil-bubble-ai)", backdropFilter: "blur(8px)", WebkitBackdropFilter: "blur(8px)", boxShadow: "0 1px 4px rgba(0, 0, 0, 0.045)" }}
+                className="px-3.5 py-2.5 rounded-[20px] rounded-bl-[6px] inline-flex items-center justify-center"
+                style={{ backgroundColor: "var(--veil-bubble-ai)", ...BUBBLE_GLASS_STYLE }}
                 role="status"
                 aria-label="正在回复"
               >
-                <span className="typing-indicator" aria-hidden="true"><i /><i /><i /></span>
+                <span className="veil-typing-dots typing-indicator" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
               </div>
             </div>
           )}
@@ -684,7 +766,7 @@ export function ChatStage({
           onClose={() => setMenuMessageId(null)}
           onReact={onReactMessage}
           onCopy={(msg) => {
-            void copyText(msg.content).then(() => showToast("已复制到剪贴板")).catch(() => showToast("复制失败"));
+            void copyText(msg.whisper?.revealed ? msg.whisper.secret : previewChatText(msg.content)).then(() => showToast("已复制到剪贴板")).catch(() => showToast("复制失败"));
           }}
           onQuote={onQuoteMessage}
           onToggleBookmark={onToggleBookmark}

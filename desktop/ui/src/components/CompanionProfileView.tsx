@@ -1,11 +1,11 @@
 import type { Relationship } from "../types/veil";
-import { useEffect, useState, type ComponentPropsWithoutRef } from "react";
-import { api, patWording } from "../liveChat";
-import { SparkFlameIcon } from "./icons/VeilIcons";
+import { useEffect, useRef, useState, type ComponentPropsWithoutRef } from "react";
+import { Camera } from "lucide-react";
+import { api } from "../liveChat";
+import { PeterAvatar, SparkFlameIcon } from "./icons/VeilIcons";
 import { PROFILE_COVER } from "./VeilWallpaperLayer";
-import { ImageFilePicker, loadImage, resizeImageToDataUrl, squareImage } from "./ImagePicker";
+import { ImageFilePicker, useImageCrop } from "./ImagePicker";
 import {
-  UnderlineTabs,
   VEIL_ACCENT_STYLE,
   VEIL_MUTED,
   VEIL_PANEL_STYLE,
@@ -22,9 +22,9 @@ type PersonaPage = {
   user_persona?: PageSection | null;
   identity_reference?: { description: string; has_image: boolean; data_uri?: string };
 };
-type EditKind = "persona" | "background" | "user_persona" | "remark" | "signature" | "pat_text" | "identity_reference";
+type EditKind = "persona" | "background" | "user_persona" | "identity_reference";
 
-export interface LiveProfileProps {
+interface LiveProfileProps {
   userName: string;
   peterName: string;
   peterAvatarUrl?: string | null;
@@ -33,7 +33,6 @@ export interface LiveProfileProps {
   streakLitToday?: boolean;
   onAvatarChange?: (url: string | null) => void;
   relationship: Relationship | null;
-  onRelationshipChange: (next: Relationship) => void;
   onOpenChat?: () => void;
   onOpenFavorites?: () => void;
   onOpenMemoryCognition?: () => void;
@@ -51,7 +50,6 @@ const ACTION_STYLES = {
   plain: undefined,
   danger: { ...SURFACE_STYLE, color: "var(--veil-danger)" },
 };
-const CHARACTER_TABS = [["persona", "角色设定"], ["chat-settings", "聊天设置"]] as const;
 const HISTORY_LABELS = { persona: "人设", background: "背景资料", user_persona: "关于我" } as const;
 
 function ProfileAction({
@@ -71,7 +69,6 @@ export function LiveProfileView({
   streakLitToday = false,
   onAvatarChange,
   relationship,
-  onRelationshipChange,
   onOpenChat,
   onOpenFavorites,
   onOpenMemoryCognition,
@@ -79,12 +76,13 @@ export function LiveProfileView({
   const [page, setPage] = useState<PersonaPage | null>(null);
   const [localAvatar, setLocalAvatar] = useState(peterAvatarUrl);
   useEffect(() => setLocalAvatar(peterAvatarUrl), [peterAvatarUrl]);
+  const [userAvatar, setUserAvatar] = useStoredString("veil.profile.user.avatar");
   const [coverPhoto, setCoverPhoto] = useStoredString(`veil.profile.cover.${member}`);
+  const avatarFileInputRef = useRef<HTMLInputElement>(null);
+  const crop = useImageCrop();
   const [loadError, setLoadError] = useState("");
   const [edit, setEdit] = useState<EditKind | null>(null);
   const [draft, setDraft] = useState("");
-  const [confirmBlock, setConfirmBlock] = useState(false);
-  const [tab, setTab] = useState<"persona" | "chat-settings">("persona");
   const task = useAsyncTask(true);
 
   useEffect(() => {
@@ -105,6 +103,8 @@ export function LiveProfileView({
   }, []);
 
   const side = relationship?.[member];
+  const canChangeAvatar = member === "user" || !!window.veilDesktop.saveAvatar;
+  const canResetAvatar = member === "user" ? !!userAvatar : !!localAvatar && !!window.veilDesktop.clearAvatar;
   const name = member === "user" ? userName : peterName;
   const displayName = member === "character" ? relationship?.user.remark || name : name;
   const otherName = member === "user" ? peterName : userName;
@@ -115,30 +115,17 @@ export function LiveProfileView({
     setEdit(kind);
   };
 
-  const changeRelationship = async (body: Record<string, unknown>) => {
-    const result = await api<{ relationship: Relationship }>("/api/message/action", body);
-    onRelationshipChange(result.relationship);
-  };
   const changePage = async (body: Record<string, unknown>) => setPage(await api<PersonaPage>("/api/peter-page", body));
   const updatePage = (body: Record<string, unknown>) => task.run(() => changePage(body));
-  const updateRelationship = (body: Record<string, unknown>) =>
-    task.run(async () => {
-      await changeRelationship(body);
-      setConfirmBlock(false);
-    });
 
   function save() {
     if (!edit) return;
     return task.run(async () => {
-      if (edit === "remark" || edit === "signature" || edit === "pat_text") {
-        await changeRelationship({ action: edit, value: draft });
-      } else {
-        await changePage(
-          edit === "identity_reference"
-            ? { action: "save_identity_reference", description: draft }
-            : { action: `save_${edit}`, text: draft },
-        );
-      }
+      await changePage(
+        edit === "identity_reference"
+          ? { action: "save_identity_reference", description: draft }
+          : { action: `save_${edit}`, text: draft },
+      );
       setEdit(null);
     });
   }
@@ -156,25 +143,21 @@ export function LiveProfileView({
   }
 
   function chooseAvatar(file: File) {
-    if (!window.veilDesktop.saveAvatar) return task.setError("当前窗口暂不支持修改头像");
-    void task.run(async () => {
-      let source: Awaited<ReturnType<typeof loadImage>> | undefined;
-      try {
-        source = await loadImage(file, 8);
-        const { image } = source;
-        const size = Math.min(image.naturalWidth, image.naturalHeight);
-        const data = squareImage(image, image.naturalWidth / 2, image.naturalHeight / 2, size, "image/png", 256);
-        await window.veilDesktop.saveAvatar!(data);
-        setLocalAvatar(data);
-        onAvatarChange?.(data);
-      } finally {
-        if (source) URL.revokeObjectURL(source.url);
-      }
-    });
+    void crop.choose(file, {title:"调整头像", png:true, outputSize:256, maxMB:8, onSave: async data => {
+      if (member === "user") { setUserAvatar(data); return; }
+      if (!window.veilDesktop.saveAvatar) throw Error("当前窗口暂不支持修改头像");
+      await window.veilDesktop.saveAvatar(data);
+      setLocalAvatar(data);
+      onAvatarChange?.(data);
+    }});
   }
 
   function resetAvatar() {
     void task.run(async () => {
+      if (member === "user") {
+        setUserAvatar(null);
+        return;
+      }
       if (!(await window.veilDesktop.clearAvatar?.())) throw Error("头像没有恢复");
       setLocalAvatar(null);
       onAvatarChange?.(null);
@@ -256,9 +239,13 @@ export function LiveProfileView({
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto veil-scroll relative z-10">
-      <div className="max-w-[900px] mx-auto px-8 pb-16 pt-4">
+      {crop.dialog}
+      <div
+        className="max-w-[900px] mx-auto px-4 sm:px-8 pt-3 sm:pt-4"
+        style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 48px)" }}
+      >
         <div
-          className="relative w-full h-[176px] rounded-[26px] overflow-hidden"
+          className="relative w-full h-[168px] sm:h-[176px] rounded-[24px] sm:rounded-[26px] overflow-hidden"
           style={coverPhoto ? { backgroundImage: `url("${coverPhoto}")`, backgroundSize: "cover", backgroundPosition: "center" } : { background: PROFILE_COVER }}
         >
           <div
@@ -271,7 +258,7 @@ export function LiveProfileView({
               style={{ ...COVER_CHIP_STYLE, color: "var(--veil-ink)" }}
               label="上传封面"
               accept="image/*"
-              onChoose={(file) => void resizeImageToDataUrl(file, 8, 1400, 0.86).then(setCoverPhoto).catch(() => {})}
+              onChoose={(file) => void crop.choose(file, {shape:"wide", title:"调整封面", maxMB:8, useOriginal:true, onSave:setCoverPhoto})}
             />
             {coverPhoto && (
               <button
@@ -286,21 +273,57 @@ export function LiveProfileView({
           </div>
         </div>
 
-        <div className="px-5 -mt-10 relative">
-          <div className="flex items-end justify-between gap-4">
-            {member === "character" && localAvatar ? (
-              <img src={localAvatar} alt="" className="w-20 h-20 rounded-[24px] object-cover" style={{ border: "4px solid var(--veil-shell-solid)" }} />
-            ) : (
-              <div className="w-20 h-20 rounded-[24px] grid place-items-center text-[24px]" style={{ ...SURFACE_STYLE, border: "4px solid var(--veil-shell-solid)" }}>
-                {name.slice(0, 1)}
+        <div className="px-2 sm:px-5 -mt-10 relative">
+          <input
+            ref={avatarFileInputRef}
+            disabled={!canChangeAvatar}
+            aria-label="更换头像"
+            type="file"
+            accept="image/*"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) chooseAvatar(file);
+            }}
+          />
+          <div className="flex items-end justify-between gap-3">
+            <button
+              type="button"
+              disabled={task.busy || !canChangeAvatar}
+              onClick={() => avatarFileInputRef.current?.click()}
+              aria-label={canChangeAvatar ? "点击更换头像" : "头像"}
+              title={canChangeAvatar ? "点击更换头像" : undefined}
+              className="relative group shrink-0 rounded-[24px] cursor-pointer active:scale-95 transition-transform focus-visible:outline-none"
+            >
+              <div
+                className="w-20 h-20 rounded-[24px] overflow-hidden grid place-items-center text-[24px] font-semibold"
+                style={{ ...(member === "user" && !userAvatar ? SURFACE_STYLE : {}), border: "4px solid var(--veil-shell-solid)" }}
+              >
+                {member === "character" ? (
+                  <PeterAvatar src={localAvatar} name={name} className="w-full h-full object-cover" />
+                ) : userAvatar ? (
+                  <img src={userAvatar} alt={name} className="w-full h-full object-cover" />
+                ) : (
+                  name.slice(0, 1)
+                )}
               </div>
-            )}
-            <div className="flex gap-2">
-              {member === "character" && window.veilDesktop.saveAvatar && (
-                <ImageFilePicker className={ACTION_CLASS} style={SURFACE_STYLE} label="更换头像" disabled={task.busy} accept="image/*" onChoose={chooseAvatar} />
-              )}
-              {member === "character" && localAvatar && window.veilDesktop.clearAvatar && (
-                <ProfileAction disabled={task.busy} onClick={resetAvatar}>恢复默认头像</ProfileAction>
+              {canChangeAvatar && <span
+                className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full flex items-center justify-center shadow-md"
+                style={{
+                  backgroundColor: "var(--veil-ink)",
+                  color: "var(--veil-shell-solid)",
+                  border: "2px solid var(--veil-shell-solid)",
+                }}
+              >
+                <Camera className="w-3.5 h-3.5" />
+              </span>}
+            </button>
+
+            <div className="flex flex-wrap justify-end gap-2">
+              {canChangeAvatar && <ProfileAction disabled={task.busy} onClick={() => avatarFileInputRef.current?.click()}>更换头像</ProfileAction>}
+              {canResetAvatar && (
+                <ProfileAction disabled={task.busy} onClick={resetAvatar}>恢复默认</ProfileAction>
               )}
               {member === "character" && onOpenChat && <ProfileAction variant="accent" onClick={onOpenChat}>发消息</ProfileAction>}
               {member === "user" && onOpenFavorites && <ProfileAction onClick={onOpenFavorites}>收藏</ProfileAction>}
@@ -321,20 +344,14 @@ export function LiveProfileView({
           </p>
         </div>
 
-        {member === "character" && (
-          <div className="px-5 mt-7" style={{ borderBottom: "1px solid var(--veil-hairline)" }}>
-            <UnderlineTabs tabs={CHARACTER_TABS} active={tab} onSelect={setTab} className="flex gap-7" />
-          </div>
-        )}
-
         {(loadError || task.error) && (
-          <p role="alert" className="px-5 mt-4 text-[12px]" style={{ color: "var(--veil-danger)" }}>
+          <p role="alert" className="px-2 sm:px-5 mt-4 text-[12px]" style={{ color: "var(--veil-danger)" }}>
             {[loadError, task.error].filter(Boolean).join(" · ")}
           </p>
         )}
 
-        <div className="px-5 pt-8 space-y-9">
-          {member === "character" && tab === "persona" && page && (
+        <div className="px-2 sm:px-5 pt-6 space-y-8">
+          {member === "character" && page && (
             <>
               {editable("个性", "persona", page.persona?.text || "")}
               {editable("背景资料", "background", page.background?.text || "")}
@@ -372,53 +389,8 @@ export function LiveProfileView({
             </>
           )}
 
-          {relationship && member === "user" && (
-            <>
-              {editable("我的签名", "signature", relationship.user.signature, false)}
-              {editable("我的拍一拍", "pat_text", relationship.user.pat_text, false)}
-              <p className="text-[12px]" style={VEIL_MUTED}>收到：{peterName}{patWording(edit === "pat_text" ? draft : relationship.user.pat_text, peterName, userName)} · 不填写发起者，{"{name}"} 是我的名字。</p>
-              {relationship.character.remark && (
-                <p className="text-[12px]" style={VEIL_MUTED}>{otherName} 给我的备注：{relationship.character.remark}</p>
-              )}
-            </>
-          )}
-
-          {relationship && member === "character" && tab === "chat-settings" && (
-            <>
-              {editable("备注名", "remark", relationship.user.remark, false)}
-              <section className="space-y-3">
-                <h2 className="text-[15.5px] font-semibold">拍一拍</h2>
-                <p className="text-[13px]" style={VEIL_MUTED}>预览：你{patWording(relationship.character.pat_text, userName, name)}</p>
-                <ProfileAction disabled={task.busy} onClick={() => void updateRelationship({ action: "pat" })}>
-                  拍一拍 {displayName}
-                </ProfileAction>
-              </section>
-              <section className="space-y-3">
-                <h2 className="text-[15.5px] font-semibold">拉黑</h2>
-                {relationship.character.blocked && (
-                  <p className="text-[13px]" style={VEIL_MUTED}>对方已将你拉黑，发送的消息会被拒收。</p>
-                )}
-                {confirmBlock ? (
-                  <div className="flex gap-2">
-                    <ProfileAction variant="plain" onClick={() => setConfirmBlock(false)}>取消</ProfileAction>
-                    <ProfileAction variant="danger" disabled={task.busy} onClick={() => void updateRelationship({ action: "block", blocked: true })}>
-                      确认拉黑
-                    </ProfileAction>
-                  </div>
-                ) : (
-                  <ProfileAction
-                    disabled={task.busy}
-                    onClick={() =>
-                      relationship.user.blocked
-                        ? void updateRelationship({ action: "block", blocked: false })
-                        : setConfirmBlock(true)
-                    }
-                  >
-                    {relationship.user.blocked ? "解除拉黑" : "拉黑"}
-                  </ProfileAction>
-                )}
-              </section>
-            </>
+          {relationship && member === "user" && relationship.character.remark && (
+            <p className="text-[12px]" style={VEIL_MUTED}>{otherName} 给我的备注：{relationship.character.remark}</p>
           )}
 
           {!page && !loadError && <p className="text-[13px]" style={VEIL_MUTED}>正在读取…</p>}

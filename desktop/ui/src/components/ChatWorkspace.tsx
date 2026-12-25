@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import type { ChatMessage, NavId, ReasoningEffort, StickerCatalog } from "../types/veil";
+import type { MobilePushState } from "../mobileTransport";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 import type { TimelineSignals, useLiveTimeline } from "../useLiveTimeline";
-import { api, projectEvents, decorateChatMessage, fetchArchive, fetchStickerCatalog } from "../liveChat";
+import { api, projectEvents, decorateChatMessage, previewChatText, fetchArchive, fetchStickerCatalog } from "../liveChat";
 import { encodeFile, useChatDelivery } from "../useChatDelivery";
 import { TopModelIsland } from "./TopModelIsland";
 import { ChatStage } from "./ChatStage";
@@ -10,6 +11,7 @@ import { ChatComposer } from "./ChatComposer";
 import { ChatSettingsDrawer } from "./ChatSettingsDrawer";
 import { PendingApprovalCards, type usePendingApprovals } from "./AutonomousActivityView";
 import { ModalShell } from "./OverlayShells";
+import { useStoredString } from "./uiPrimitives";
 
 export type ChatIntentPayload =
   | { type: "date"; day: string }
@@ -43,6 +45,8 @@ interface ChatWorkspaceProps {
   onNavigate: (id: NavId) => void;
   onOpenMemoryReview: () => void;
   onToggleFavorite: (id: string, favorite?: boolean) => void;
+  phonePush?: MobilePushState | null;
+  onPhonePush?: (enabled: boolean) => void;
   fail: (e: unknown) => void;
   setError: (v: string) => void;
 }
@@ -72,6 +76,8 @@ export function ChatWorkspace({
   onNavigate,
   onOpenMemoryReview,
   onToggleFavorite,
+  phonePush,
+  onPhonePush,
   fail,
   setError,
 }: ChatWorkspaceProps) {
@@ -84,13 +90,16 @@ export function ChatWorkspace({
   const [jumpTo, setJumpTo] = useState<string | null>(null);
   const [approvalTarget, setApprovalTarget] = useState<string | null>(null);
   const [quote, setQuote] = useState<ChatMessage | null>(null);
-  const [translation, setTranslation] = useState(false);
+  const [translationRaw, setTranslationRaw] = useStoredString("veil.chat.translation");
+  const translation = translationRaw === "1";
+  const toggleTranslation = () => setTranslationRaw(translation ? "0" : "1");
   const [sending, setSending] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<string[] | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
   const [confirmNew, setConfirmNew] = useState(false);
-  const [showInteraction, setShowInteraction] = useState(() => localStorage.getItem("veil-show-interaction-activity") === "true");
+  const [showInteractionRaw, setShowInteractionRaw] = useStoredString("veil-show-interaction-activity");
+  const showInteraction = showInteractionRaw === "true";
 
   const tray = useRef(false);
   const lock = useRef(false);
@@ -288,7 +297,6 @@ export function ChatWorkspace({
     <div
       className="flex-1 flex flex-col min-w-0 min-h-0 veil-stage-enter"
     >
-      {mobile && modelIsland.models.length > 0 && <TopModelIsland mobile {...modelIsland} />}
       {archiveContext && (
         <button
           type="button"
@@ -302,6 +310,7 @@ export function ChatWorkspace({
       <ChatStage
         onBackMobile={onBackMobile}
         messages={visibleMessages}
+        arrivalReady={!!snapshot && !archiveContext}
         onOpenMemoryReview={onOpenMemoryReview}
         approvalSlot={
           !archiveContext ? (
@@ -331,7 +340,7 @@ export function ChatWorkspace({
             fail(e);
           }
         }}
-        onQuoteMessage={(message) => { ++locateSeq.current; setQuote(message); setArchiveContext(null); setJumpTo(null); }}
+        onQuoteMessage={(message) => { ++locateSeq.current; setQuote({ ...message, content: previewChatText(message.content) }); setArchiveContext(null); setJumpTo(null); }}
         onReactMessage={(id, emoji) => void action("react", id, { emoji })}
         onEditMessage={(id, content) => action("edit", id, { content })}
         onDeleteMessage={(ids) => setDeleteTarget(Array.isArray(ids) ? ids : [ids])}
@@ -396,14 +405,17 @@ export function ChatWorkspace({
             syncComposing(composerPresence(), true);
           }}
           compactMobile={mobile}
+          modelPicker={mobile ? modelIsland : undefined}
+          onOpenChatSettings={mobile ? () => setChatSettingsOpen(true) : undefined}
           showTranslation={translation}
-          onToggleTranslation={() => setTranslation((v) => !v)}
+          onToggleTranslation={toggleTranslation}
           reasoningEffort={reasoningEffort}
           reasoningEffortOptions={effortOptions}
           onChangeReasoningEffort={onChangeEffort}
           quotedMessage={quote}
           onClearQuote={() => setQuote(null)}
           disabled={!snapshot?.ready || sending}
+          isBusy={!!snapshot?.busy}
           peterName={displayName}
         />
       )}
@@ -434,10 +446,11 @@ export function ChatWorkspace({
       </ModalShell>
       <ChatSettingsDrawer
         showInteraction={showInteraction}
-        onToggleInteraction={(enabled) => { setShowInteraction(enabled); localStorage.setItem("veil-show-interaction-activity", String(enabled)); }}
+        onToggleInteraction={(enabled) => setShowInteractionRaw(String(enabled))}
         onNewConversation={() => setConfirmNew(true)}
         newConversationDisabled={newConversationDisabled}
         open={chatSettingsOpen}
+        mobile={mobile}
         onClose={() => setChatSettingsOpen(false)}
         peterName={characterName}
         userName={userName}
@@ -447,6 +460,10 @@ export function ChatWorkspace({
         onChangeAppearance={onChangeAppearance}
         chatWallpaperUrl={chatWallpaperUrl}
         onChangeChatWallpaper={onChangeChatWallpaper}
+        showTranslation={translation}
+        onToggleTranslation={toggleTranslation}
+        phonePush={phonePush}
+        onPhonePush={onPhonePush}
       />
     </div>
   );

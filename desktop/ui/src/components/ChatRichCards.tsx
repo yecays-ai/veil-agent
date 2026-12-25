@@ -16,9 +16,11 @@ import type {
 
 export function StickerBubble({
   sticker,
+  compact = false,
   onContextMenu,
 }: {
   sticker: StickerPayload;
+  compact?: boolean;
   onContextMenu?: (e: React.MouseEvent) => void;
 }) {
   const [historicalUrl, setHistoricalUrl] = useState("");
@@ -29,24 +31,35 @@ export function StickerBubble({
     return () => { current = false; };
   }, [sticker.file]);
   const src = historicalUrl || sticker.url;
+  const isSvg = Boolean(src && /\.svg(?:$|\?)/i.test(src));
+  const imgClass = compact
+    ? "w-[104px] h-[104px] object-contain drop-shadow-sm"
+    : isSvg
+      ? "w-[156px] max-w-[160px] max-h-[160px] h-auto object-contain drop-shadow-sm"
+      : "max-w-[160px] max-h-[160px] min-w-[124px] min-h-[124px] w-auto h-auto object-contain drop-shadow-sm";
   return (
     <div onContextMenu={onContextMenu} className="relative p-1 select-none transition-transform duration-150 hover:scale-[1.03] cursor-pointer" title={sticker.label}>
-      {src ? <img src={src} alt={sticker.label} loading="lazy" className="w-[96px] h-[96px] object-contain drop-shadow-sm" /> : <span>{sticker.label}</span>}
+      {src ? <img src={src} alt={sticker.label} loading="lazy" className={imgClass} /> : <span>{sticker.label}</span>}
     </div>
   );
 }
 
 export function ArchiveMedia({ message, fallback, peterName, onOpenOriginal, onReveal }: { message: ChatMessage; fallback?: React.ReactNode; peterName?: string; onOpenOriginal?: () => void; onReveal?: () => void }) {
-  return message.transfer && onOpenOriginal ? <TransferCard transfer={message.transfer} peterName={peterName} onClick={onOpenOriginal} /> : message.gift && onOpenOriginal ? <GiftCard gift={message.gift} peterName={peterName} onClick={onOpenOriginal} /> : message.whisper ? <WhisperCard whisper={message.whisper} onReveal={onReveal} /> : message.decision ? <DecisionCard decision={message.decision} /> : message.music ? <MusicCard music={message.music} /> : message.sticker ? (
-    <StickerBubble sticker={message.sticker} onContextMenu={(e) => e.preventDefault()} />
-  ) : message.media && (!fallback || message.media.filename) ? (
-    <LiveMedia message={message} compact />
-  ) : message.attachments?.length ? (
-    <LiveAttachments message={message} />
-  ) : fallback || null;
+  if (message.transfer && onOpenOriginal)
+    return <TransferCard transfer={message.transfer} peterName={peterName} onClick={onOpenOriginal} />;
+  if (message.gift && onOpenOriginal)
+    return <GiftCard gift={message.gift} peterName={peterName} onClick={onOpenOriginal} />;
+  if (message.whisper) return <WhisperCard whisper={message.whisper} onReveal={onReveal} />;
+  if (message.decision) return <DecisionCard decision={message.decision} />;
+  if (message.music) return <MusicCard music={message.music} />;
+  if (message.sticker)
+    return <StickerBubble sticker={message.sticker} compact onContextMenu={(e) => e.preventDefault()} />;
+  if (message.media && (!fallback || message.media.filename)) return <LiveMedia message={message} compact />;
+  if (message.attachments?.length) return <LiveAttachments message={message} />;
+  return fallback || null;
 }
 
-export function TransferCard({ transfer, peterName = "Peter", onClick }: { transfer: TransferPayload; peterName?: string; onClick: () => void }) {
+function TransferCard({ transfer, peterName = "Peter", onClick }: { transfer: TransferPayload; peterName?: string; onClick: () => void }) {
   const isReceived = transfer.status === "received";
   const isReturned = transfer.status === "declined" || transfer.status === "returned";
   const statusSubtitle = isReturned
@@ -73,11 +86,7 @@ export function TransferCard({ transfer, peterName = "Peter", onClick }: { trans
       <div className="relative px-4 pt-3.5 pb-3 flex items-center gap-3.5">
         <div
           className="pointer-events-none absolute -right-5 -top-6 w-24 h-24 rounded-full"
-          style={{
-            background: isReceived
-              ? "radial-gradient(circle, rgba(255,255,255,0.16) 0%, transparent 70%)"
-              : "radial-gradient(circle, rgba(255,245,225,0.22) 0%, transparent 70%)",
-          }}
+          style={{ background: `radial-gradient(circle, ${isReceived ? "rgba(255,255,255,0.16)" : "rgba(255,245,225,0.22)"} 0%, transparent 70%)` }}
           aria-hidden="true"
         />
         <div
@@ -228,7 +237,7 @@ export function TransferReceiptModal({
   );
 }
 
-export function GiftCard({ gift, peterName = "Peter", onClick }: { gift: GiftPayload; peterName?: string; onClick: () => void }) {
+function GiftCard({ gift, peterName = "Peter", onClick }: { gift: GiftPayload; peterName?: string; onClick: () => void }) {
   return (
     <button
       type="button"
@@ -329,7 +338,7 @@ export function GiftRevealModal({
   );
 }
 
-export function MusicCard({ music }: { music: MusicPayload }) {
+function MusicCard({ music }: { music: MusicPayload }) {
   return (
     <div className="veil-card-strong w-[268px] rounded-[20px] p-3.5 flex items-center gap-3">
       <div className="w-12 h-12 rounded-full grid place-items-center shrink-0" style={{ background: "var(--veil-accent-soft)", color: "var(--veil-accent)" }}>
@@ -345,7 +354,7 @@ export function MusicCard({ music }: { music: MusicPayload }) {
   );
 }
 
-export function WhisperCard({ whisper, onReveal }: { whisper: WhisperPayload; onReveal?: () => void }) {
+function WhisperCard({ whisper, onReveal }: { whisper: WhisperPayload; onReveal?: () => void }) {
   const [localRevealed, setLocalRevealed] = useState(false);
   const revealed = onReveal ? whisper.revealed : localRevealed;
   return (
@@ -371,7 +380,7 @@ export function WhisperCard({ whisper, onReveal }: { whisper: WhisperPayload; on
         )}
       </div>
       <p className={`text-[13.5px] leading-[1.65] transition-all duration-300 ${revealed ? "blur-0 opacity-100" : "blur-[5px] opacity-65 select-none"}`}>
-        {whisper.secret}
+        {revealed ? whisper.secret : "•••• •••• ••••"}
       </p>
       {!revealed && whisper.hint && (
         <div className="mt-2 pt-2 text-[11.5px]" style={{ borderTop: "1px solid var(--veil-hairline)", color: "var(--veil-ink-muted)" }}>
@@ -382,7 +391,7 @@ export function WhisperCard({ whisper, onReveal }: { whisper: WhisperPayload; on
   );
 }
 
-export function DecisionCard({ decision }: { decision: DecisionPayload }) {
+function DecisionCard({ decision }: { decision: DecisionPayload }) {
   return (
     <div className="veil-card-strong w-[258px] sm:w-[276px] rounded-[20px] overflow-hidden" style={{ boxShadow: "var(--veil-shadow-bubble)" }}>
       <div className="px-4 pt-3.5 pb-3">
@@ -405,17 +414,20 @@ export function ToolReasoningBlock({ steps, durationSec }: { steps: ReasoningSte
   const [open, setOpen] = useState(false);
   const thought = steps.some((s) => s.type === "thought");
   const toolCount = steps.filter((s) => s.type === "tool").length;
+  const secs = durationSec && durationSec > 0 ? Math.max(1, Math.round(durationSec)) : 0;
   const label = thought
-    ? `思考了 ${Math.max(1, Math.round(durationSec || 0))} 秒${toolCount ? ` · 用了 ${toolCount} 个工具` : ""}`
-    : toolCount ? `用了 ${toolCount} 个工具` : "思考过程";
+    ? `${secs ? `思考了 ${secs} 秒` : "思考过程"}${toolCount ? ` · 用了 ${toolCount} 个工具` : ""}`
+    : toolCount
+      ? `用了 ${toolCount} 个工具${secs ? ` · ${secs} 秒` : ""}`
+      : "思考过程";
 
   return (
-    <div className="mb-1.5 max-w-[540px]">
+    <div className="max-w-[calc(100vw-68px)] sm:max-w-[540px]">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] transition-colors cursor-pointer hover:bg-black/[0.04]"
+        className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] transition-colors cursor-pointer hover:bg-black/[0.04]"
         style={{
           backgroundColor: open ? "var(--veil-accent-soft)" : "var(--veil-surface-muted)",
           color: open ? "var(--veil-accent)" : "var(--veil-ink-muted)",
@@ -423,11 +435,11 @@ export function ToolReasoningBlock({ steps, durationSec }: { steps: ReasoningSte
       >
         <Sparkles className="w-3 h-3 shrink-0" />
         <span>{label}</span>
-        <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
+        <ChevronDown className={`w-3 h-3 transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
       </button>
 
       {open && (
-        <div className="veil-pop-enter veil-card mt-2 px-3.5 py-3 rounded-[18px] max-h-[260px] overflow-y-auto veil-scroll">
+        <div className="veil-pop-enter veil-card mt-1.5 px-3 py-2.5 rounded-[16px] max-h-[260px] overflow-y-auto veil-scroll">
           <div className="relative pl-4 space-y-2.5">
             <div className="absolute left-[5px] top-1.5 bottom-1.5 w-px" style={{ backgroundColor: "var(--veil-hairline)" }} aria-hidden="true" />
             {steps.map((step) => {

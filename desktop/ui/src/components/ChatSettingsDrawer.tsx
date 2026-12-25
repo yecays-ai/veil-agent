@@ -3,10 +3,12 @@ import { Check } from "lucide-react";
 import type { Relationship } from "../types/veil";
 import { api, patWording } from "../liveChat";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
+import type { MobilePushState } from "../mobileTransport";
 import { DrawerShell } from "./OverlayShells";
 import {
   CustomCssSection,
   HairlineSwitch,
+  RangeSliders,
   useAsyncTask,
   VEIL_ACCENT_STYLE,
   VEIL_CARD_STYLE,
@@ -17,6 +19,7 @@ import {
 
 interface ChatSettingsDrawerProps {
   open: boolean;
+  mobile?: boolean;
   onClose: () => void;
   showInteraction: boolean;
   onToggleInteraction: (enabled: boolean) => void;
@@ -30,6 +33,10 @@ interface ChatSettingsDrawerProps {
   onChangeAppearance: (next: DesktopAppearance) => void;
   chatWallpaperUrl: string | null;
   onChangeChatWallpaper: (dataUrl: string | null) => void;
+  showTranslation?: boolean;
+  onToggleTranslation?: () => void;
+  phonePush?: MobilePushState | null;
+  onPhonePush?: (enabled: boolean) => void;
 }
 
 const CHAT_CSS_PRESETS: readonly (readonly [string, string])[] = [
@@ -58,6 +65,7 @@ function SettingInputRow({
       <label className="text-[12px]" style={VEIL_MUTED}>{label}</label>
       <div className="flex gap-2">
         <input
+          aria-label={label}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
@@ -80,6 +88,7 @@ function SettingInputRow({
 
 export function ChatSettingsDrawer({
   open,
+  mobile = false,
   onClose,
   showInteraction,
   onToggleInteraction,
@@ -93,6 +102,10 @@ export function ChatSettingsDrawer({
   onChangeAppearance,
   chatWallpaperUrl,
   onChangeChatWallpaper,
+  showTranslation,
+  onToggleTranslation,
+  phonePush,
+  onPhonePush,
 }: ChatSettingsDrawerProps) {
   const [remark, setRemark] = useState("");
   const [signature, setSignature] = useState("");
@@ -110,6 +123,7 @@ export function ChatSettingsDrawer({
   }, [open, !!relationship, setError]);
 
   const blocked = !!relationship?.user.blocked;
+  const patchAppearance = (next: Partial<DesktopAppearance>) => onChangeAppearance({ ...appearance, ...next });
   const updateRelation = (payload: Record<string, unknown>, okText: string) =>
     void run(async () => {
       setNotice("");
@@ -119,7 +133,14 @@ export function ChatSettingsDrawer({
     });
 
   return (
-    <DrawerShell open={open} onClose={onClose} title="聊天设置" subtitle={`仅作用于与 ${peterName} 的当前聊天`} ariaLabel="聊天设置">
+    <DrawerShell
+      open={open}
+      mobileFullPage={mobile}
+      onClose={onClose}
+      title="聊天设置"
+      subtitle={`与 ${peterName} 的聊天设置`}
+      ariaLabel="聊天设置"
+    >
       <div className="space-y-4">
         {error && <p role="alert" className="text-[12.5px] px-1" style={{ color: "var(--veil-danger)" }}>{error}</p>}
         {notice && (
@@ -127,6 +148,41 @@ export function ChatSettingsDrawer({
             <Check className="w-3.5 h-3.5" />
             <span>{notice}</span>
           </p>
+        )}
+
+        {(onToggleTranslation || phonePush) && (
+          <section className="rounded-[20px] p-4 space-y-3.5" style={VEIL_CARD_STYLE}>
+            <h3 className="text-[13.5px] font-semibold">翻译与手机通知</h3>
+            {onToggleTranslation && (
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-medium">双语译文</div>
+                  <p className="text-[11.5px] mt-0.5" style={VEIL_MUTED}>在英文回复下方自动显示中文译文</p>
+                </div>
+                <HairlineSwitch
+                  checked={!!showTranslation}
+                  ariaLabel="双语译文"
+                  onChange={onToggleTranslation}
+                />
+              </div>
+            )}
+            {phonePush && (
+              <div className="flex items-center justify-between gap-3 pt-2.5" style={{ borderTop: onToggleTranslation ? "1px solid var(--veil-hairline)" : undefined }}>
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium">手机消息通知</div>
+                  <p className="text-[11.5px] mt-0.5" style={VEIL_MUTED}>
+                    {phonePush.message || (phonePush.enabled ? "已开启锁屏与后台推送通知" : "开启后可收到消息和审批通知")}
+                  </p>
+                </div>
+                <HairlineSwitch
+                  checked={phonePush.enabled}
+                  disabled={phonePush.busy || !phonePush.available}
+                  ariaLabel="手机消息通知"
+                  onChange={() => onPhonePush?.(!phonePush.enabled)}
+                />
+              </div>
+            )}
+          </section>
         )}
 
         <section className="rounded-[20px] p-4 space-y-3.5" style={VEIL_CARD_STYLE}>
@@ -174,20 +230,43 @@ export function ChatSettingsDrawer({
 
         <WallpaperPickerCard
           title="聊天专属背景"
-          description="仅覆盖聊天页；未设置时跟随全局"
+          description="图片仅覆盖聊天页；模糊程度与全局共享"
           imageUrl={chatWallpaperUrl}
           onChange={onChangeChatWallpaper}
+          blur={appearance.wallpaperBlur}
+          onBlur={(wallpaperBlur) => patchAppearance({ wallpaperBlur })}
           uploadLabel="上传"
           replaceLabel="更换"
           clearLabel="恢复全局"
           previewHeight="h-[88px]"
         />
 
+        <section className="rounded-[20px] p-4 space-y-3" style={VEIL_CARD_STYLE}>
+          <h3 className="text-[13.5px] font-semibold">背景模糊与透明度（全局共享）</h3>
+          <RangeSliders
+            mutedLabel
+            items={[
+              [
+                "背景模糊度", `${Math.round(appearance.wallpaperBlur)} px`, 0, 24,
+                appearance.wallpaperBlur, (wallpaperBlur) => patchAppearance({ wallpaperBlur }),
+              ],
+              [
+                "背景显示浓度", `${Math.round(appearance.wallpaperOpacity * 100)}%`, 10, 95,
+                Math.round(appearance.wallpaperOpacity * 100), (v) => patchAppearance({ wallpaperOpacity: v / 100 }),
+              ],
+              [
+                "消息气泡不透明度", `${Math.round(appearance.bubbleOpacity * 100)}%`, 55, 100,
+                Math.round(appearance.bubbleOpacity * 100), (v) => patchAppearance({ bubbleOpacity: v / 100 }),
+              ],
+            ]}
+          />
+        </section>
+
         <CustomCssSection
           title="聊天专属 CSS"
           description="仅作用于聊天页，自动覆盖全局自定义 CSS"
           value={appearance.chatCustomCss}
-          onChange={(chatCustomCss) => onChangeAppearance({ ...appearance, chatCustomCss })}
+          onChange={(chatCustomCss) => patchAppearance({ chatCustomCss })}
           presets={CHAT_CSS_PRESETS}
           placeholder={"/* 仅影响聊天室，覆盖全局样式 */\n.veil-bubble-user {\n  /* border-radius: 24px; */\n}"}
         />

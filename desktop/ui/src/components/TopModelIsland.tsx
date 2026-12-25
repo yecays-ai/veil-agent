@@ -9,7 +9,6 @@ interface TopModelIslandProps {
   providers: { id: string; name: string }[];
   activeModelId: string;
   onSelectModel: (id: string) => void;
-  mobile?: boolean;
   selectedProvider: string | null;
   onSelectProvider: (id: string) => void;
 }
@@ -19,7 +18,6 @@ export function TopModelIsland({
   providers,
   activeModelId,
   onSelectModel,
-  mobile,
   selectedProvider,
   onSelectProvider,
 }: TopModelIslandProps) {
@@ -33,34 +31,6 @@ export function TopModelIsland({
   const barModels = models.filter((m) => m.providerId === providerId);
 
   useDismiss(open, () => setOpen(false), container);
-
-  if (mobile) {
-    return (
-      <div className="flex gap-2 px-3 pt-1" style={VEIL_MUTED}>
-        <select
-          aria-label="选择中转站"
-          className="min-w-0 max-w-[40%] text-[12px] rounded-lg bg-transparent"
-          value={providerId ?? ""}
-          onChange={(e) => onSelectProvider(e.target.value)}
-        >
-          {providers.map((p) => (
-            <option key={p.id} value={p.id}>{p.name}</option>
-          ))}
-        </select>
-        <select
-          aria-label="选择模型"
-          className="min-w-0 flex-1 text-[12px] rounded-lg bg-transparent"
-          value={activeModelId}
-          onChange={(e) => onSelectModel(e.target.value)}
-        >
-          <option value="" disabled>选择模型</option>
-          {barModels.map((m) => (
-            <option key={m.id} value={m.id}>{m.shortName}</option>
-          ))}
-        </select>
-      </div>
-    );
-  }
 
   return (
     <div className="relative z-30 flex justify-center min-w-0 pointer-events-none">

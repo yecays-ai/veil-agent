@@ -512,13 +512,16 @@ class MobileLanTest(TestCase):
                         ],
                     }]}))
                     page.goto(f'http://127.0.0.1:{port}/mobile/?t={KEY}')
-                    page.locator('.desktop-dock a[href*="view=chat"]').first.click()
+                    page.locator('.dock-bar .app-tile').first.tap()
+                    page.locator('.imsg-pinned-card').first.tap()
                     box = page.locator('textarea')
                     more = page.get_by_role('button', name='更多功能')
                     expect(box).to_be_visible()
                     box.click()
                     page.evaluate('height=>testKeyboardHeight(height)', height-keyboard)
                     expect(page.locator('html.phone-keyboard-open')).to_have_count(1)
+                    # Compare keyboard and tray positions after the unrelated 5px chat-page entrance animation.
+                    box.evaluate("async el => { await Promise.all(el.closest('.veil-stage-enter').getAnimations().map(a => a.finished)); }")
                     before = box.bounding_box()['y']
                     more.click()
                     # While the native keyboard is closing, the replacement tray must not stack on top of it.
@@ -556,7 +559,7 @@ class MobileLanTest(TestCase):
                     page.evaluate('height=>testKeyboardHeight(height)', height)
                     expect(page.locator('html.phone-keyboard-open')).to_have_count(0)
                     page.get_by_role('button', name='返回主页').click()
-                    expect(page.locator('.desktop-dock a[href*="view=chat"]').first).to_be_visible()
+                    expect(page.locator('.dock-bar .app-tile').first).to_be_visible()
                     page.close()
                 browser.close()
 

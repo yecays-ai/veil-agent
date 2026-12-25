@@ -162,6 +162,52 @@ export function messageStamp(date: Date) {
     : { timestamp: localTime.format(date), dateKey: localDay.format(date) };
 }
 
+const WHISPER_PREFIX = /^(?:\[Lan sent this on QQ; she is away from the computer\.\]\r?\n)?\[悄悄话\]\s*(?=\{)/;
+function whisperCard(text: string) {
+  const prefix = WHISPER_PREFIX.exec(text);
+  if (!prefix) return null;
+  try {
+    const { hint, secret } = JSON.parse(text.slice(prefix[0].length));
+    if (typeof secret === "string") return { hint: typeof hint === "string" ? hint : "", secret };
+  } catch { /* Archive quotes can end halfway through a whisper. */ }
+  return { hint: "", secret: "" };
+}
+
+const STICKER_RE = /^\[表情包：([^\[\]\/\n]{1,30})\/([^\[\]\n]{1,40})\]\n?([\s\S]*)$/;
+
+export function previewChatText(text: string): string {
+  const card = whisperCard(text);
+  if (card) return card.hint || "悄悄话";
+  const sticker = STICKER_RE.exec(text);
+  if (sticker?.[3]) {
+    const caption = sticker[3].trim();
+    const safe = previewChatText(caption);
+    if (safe !== caption) return `[表情包：${sticker[1]}/${sticker[2]}]\n${safe}`;
+  }
+  return sealQuotedText(text);
+}
+
+const INLINE_QUOTE_RE = /^> ([^\n]{1,100})：\n((?:>[^\n]*(?:\n|$))+)(?:\n)?([\s\S]*)$/;
+export function splitInlineQuote(text: string): { quote?: { author: string; preview: string }; body: string } {
+  const match = INLINE_QUOTE_RE.exec(text);
+  if (!match) return { body: text };
+  const preview = match[2]
+    .split("\n")
+    .filter((line) => line.startsWith(">"))
+    .map((line) => line.slice(1).replace(/^ /, ""))
+    .join("\n")
+    .trim();
+  return { quote: { author: match[1].trim(), preview }, body: match[3] };
+}
+
+function sealQuotedText(text: string): string {
+  if (!text.startsWith("> ") || !text.includes("[悄悄话]")) return text;
+  const { quote, body } = splitInlineQuote(text);
+  if (!quote) return text;
+  const preview = previewChatText(quote.preview);
+  return preview === quote.preview ? text : "> " + quote.author + "：\n> " + preview.split("\n").join("\n> ") + "\n\n" + body;
+}
+
 // Single authoritative message decorator for live chat, search archives, and favorites.
 export function decorateChatMessage(
   message: ChatMessage,
@@ -169,26 +215,27 @@ export function decorateChatMessage(
   stickerHistory: Record<string, string>,
   revealedWhispers?: Set<string>,
 ): ChatMessage {
-  const rich = /^\[(一起听|悄悄话|小决定)\](\{[\s\S]*\})$/.exec(message.content);
+  const card = whisperCard(message.content);
+  if (card) return { ...message, kind: "whisper", whisper: { ...card, revealed: !!revealedWhispers?.has(message.id) } };
+  const rich = /^\[(一起听|小决定)\](\{[\s\S]*\})$/.exec(message.content);
   if (rich) {
     try {
       const data = JSON.parse(rich[2]);
       if (rich[1] === "一起听" && typeof data.title === "string" && typeof data.url === "string" && /^https?:\/\//i.test(data.url))
         return { ...message, kind: "music", music: { title: data.title, artist: typeof data.artist === "string" ? data.artist : "", url: data.url } };
-      if (rich[1] === "悄悄话" && typeof data.secret === "string")
-        return { ...message, kind: "whisper", whisper: { hint: typeof data.hint === "string" ? data.hint : "", secret: data.secret, revealed: !!revealedWhispers?.has(message.id) } };
       if (rich[1] === "小决定" && typeof data.question === "string" && Array.isArray(data.options) && data.options.every((o: unknown) => typeof o === "string") && data.options.includes(data.result))
         return { ...message, kind: "decision", decision: { question: data.question, options: data.options, result: data.result } };
     } catch {}
   }
-  const match = /^\[表情包：([^\[\]\/\n]{1,30})\/([^\[\]\n]{1,40})\]/.exec(message.content);
+  const match = STICKER_RE.exec(message.content);
   if (!match) return message;
-  const sticker = stickers.find((s) => s.sendText?.toLowerCase() === match[0].toLowerCase());
-  const file = stickerHistory[match[0]];
+  const tag = `[表情包：${match[1]}/${match[2]}]`;
+  const caption = match[3]?.trim() ? previewChatText(match[3].trim()) : undefined;
+  const sticker = stickers.find((s) => s.sendText?.toLowerCase() === tag.toLowerCase());
   return {
     ...message,
     kind: "sticker",
-    sticker: { id: sticker?.id || message.id, label: match[2], url: sticker?.url, file: sticker?.url && sticker.file === file ? undefined : file },
+    sticker: { id: sticker?.id || message.id, label: match[2], url: sticker?.url, file: sticker?.url && sticker.file === stickerHistory[tag] ? undefined : stickerHistory[tag], caption },
   };
 }
 
@@ -224,7 +271,7 @@ export function deriveModelCatalog(view: Snapshot["models"]) {
   return { models, providers, activeModelId, reasoningEffort, effortOptions };
 }
 
-export type StickerApiResult = {
+type StickerApiResult = {
   packs: { id: string; name: string; stickers: { id: string; name: string; file: string }[] }[];
   history?: Record<string, string>;
   pack?: { id: string };
@@ -371,8 +418,11 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       msg.pendingVoice = false;
       msg.requestId = e.request_id;
       msg.content = e.text || "";
+    } else if (e.kind === "assistant" && e.request_id) {
+      msg.requestId = e.request_id;
     }
     if (e.edited) msg.content = e.text;
+    msg.content = sealQuotedText(msg.content);
     if (e.has_heart !== undefined) msg.hasHeart = e.has_heart;
     if (e.kind === "approval") msg.approvalId = e.id;
     if (e.delivery_rejected === "blocked") {
@@ -385,7 +435,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       msg.quote = {
         id: e.reply_to,
         sender: quote?.sender === "peter" ? "peter" : "user",
-        preview: (quote?.content || e.quote_text || "原消息不可用").slice(0, 200),
+        preview: previewChatText(quote?.content || e.quote_text || "原消息不可用").slice(0, 200),
       };
     }
     if (e.favorite !== undefined) msg.bookmarkedByUser = e.favorite;

@@ -3,6 +3,8 @@
   inset: 0;
   z-index: 80;
   pointer-events: none;
+  touch-action: none;
+  overscroll-behavior: none;
 }
 
 .chat-action-backdrop {
@@ -13,6 +15,8 @@
   height: 100%;
   border: 0;
   pointer-events: auto;
+  touch-action: none;
+  overscroll-behavior: none;
   background: color-mix(in srgb, var(--veil-shell-solid) 36%, rgba(20, 16, 14, 0.22));
   backdrop-filter: blur(22px) saturate(118%);
   -webkit-backdrop-filter: blur(22px) saturate(118%);
@@ -48,6 +52,8 @@
   gap: 8px 4px;
   border-radius: 24px;
   box-shadow: var(--veil-glass-rim), var(--veil-shadow-shell);
+  touch-action: pan-y;
+  overscroll-behavior: contain;
 }
 
 .chat-message-actions::-webkit-scrollbar {
@@ -133,6 +139,7 @@
   border-radius: 999px;
   box-shadow: var(--veil-glass-rim), var(--veil-shadow-float);
   overscroll-behavior-x: contain;
+  touch-action: pan-x;
 }
 
 .chat-reaction-choice {

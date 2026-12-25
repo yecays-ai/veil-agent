@@ -191,6 +191,13 @@ export function MemoryEngineView({
     revision,
   );
 
+  const locked = busy || loading;
+  const clearTurn = (nextTurn: Turn | null = null) => {
+    reportSeq.invalidate();
+    setTurn(nextTurn);
+    setReport("");
+  };
+
   const runDream = () => {
     if (restricted || busy) return;
     setNotice("");
@@ -208,7 +215,7 @@ export function MemoryEngineView({
     });
   };
   const healthScan = (range = false) => {
-    if (restricted || busy || loading) return;
+    if (restricted || locked) return;
     if (range && (!from || !to || from > to)) return setError("请选择有效的起止日期");
     void run(async () => {
       const res = await api<Health>("/api/brain/health/scan", { from: range ? from : "", to: range ? to : "", format: "markdown" });
@@ -218,7 +225,7 @@ export function MemoryEngineView({
     });
   };
   const saveSchedule = () => {
-    if (restricted || busy || loading) return;
+    if (restricted || locked) return;
     void run(async () => {
       const data = await api<{ settings: Health["settings"] }>("/api/brain/health/settings", { enabled: schedule !== "manual_only", schedule });
       if (!data.settings) throw Error("未返回巡检配置");
@@ -287,7 +294,7 @@ export function MemoryEngineView({
               </p>
             </div>
           </div>
-          <MemoryButton active disabled={busy || loading} onClick={() => healthScan()}>立即检查</MemoryButton>
+          <MemoryButton active disabled={locked} onClick={() => healthScan()}>立即检查</MemoryButton>
         </div>
 
         {issueChecks.length > 0 ? (
@@ -346,16 +353,16 @@ export function MemoryEngineView({
                   className={field}
                   style={surface}
                   aria-label="检查频率"
-                  disabled={busy || loading}
+                  disabled={locked}
                   value={schedule}
-                  onChange={(e) => { if (!busy && !loading) setSchedule(e.target.value); }}
+                  onChange={(e) => { if (!locked) setSchedule(e.target.value); }}
                 >
                   <option value="daily_night">每日夜间</option>
                   <option value="every_6h">每 6 小时</option>
                   <option value="manual_only">仅手动</option>
                 </select>
               </label>
-              <MemoryButton disabled={busy || loading} onClick={saveSchedule}>保存</MemoryButton>
+              <MemoryButton disabled={locked} onClick={saveSchedule}>保存</MemoryButton>
             </div>
           )}
           <details className="rounded-[18px] p-4 text-[13px]" style={surface}>
@@ -364,7 +371,7 @@ export function MemoryEngineView({
               <input type="date" className={field} style={surface} aria-label="巡检开始日期" value={from} onChange={(e) => setFrom(e.target.value)} />
               <span className="text-xs" style={muted}>至</span>
               <input type="date" className={field} style={surface} aria-label="巡检结束日期" value={to} onChange={(e) => setTo(e.target.value)} />
-              <MemoryButton active disabled={busy || loading} onClick={() => healthScan(true)}>检查日期范围</MemoryButton>
+              <MemoryButton active disabled={locked} onClick={() => healthScan(true)}>检查日期范围</MemoryButton>
             </div>
           </details>
         </div>
@@ -398,12 +405,10 @@ export function MemoryEngineView({
         notice={notice}
         onSelectTab={(key) => {
           if (busy) return;
-          reportSeq.invalidate();
+          clearTurn();
           setTab(key);
           setError("");
           setNotice("");
-          setTurn(null);
-          setReport("");
         }}
         rightAction={
           onOpenVault && (
@@ -414,10 +419,13 @@ export function MemoryEngineView({
         }
       />
 
-      <div className="flex-1 min-h-0 overflow-y-auto pb-10 veil-scroll">
+      <div
+        className="flex-1 min-h-0 overflow-y-auto pb-10 veil-scroll"
+        style={mode === "mobile" ? { paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 32px)" } : undefined}
+      >
         {loading && <p className="text-xs" style={muted}>读取中…</p>}
         {error && (
-          <MemoryButton disabled={busy || loading} onClick={() => { if (!busy && !loading) reload(); }}>
+          <MemoryButton disabled={locked} onClick={() => { if (!locked) reload(); }}>
             <RefreshCw size={14} className="inline mr-1" />重试
           </MemoryButton>
         )}
@@ -516,9 +524,7 @@ export function MemoryEngineView({
               onSubmit={(e) => {
                 e.preventDefault();
                 setPage(1);
-                setTurn(null);
-                reportSeq.invalidate();
-                setReport("");
+                clearTurn();
                 setFilters({ date, purpose, model, status: recallStatus });
                 reload();
               }}
@@ -551,7 +557,7 @@ export function MemoryEngineView({
                       key={t.request_id}
                       className="w-full text-left rounded-[18px] p-4"
                       style={surface}
-                      onClick={() => { reportSeq.invalidate(); setTurn(t); setReport(""); }}
+                      onClick={() => clearTurn(t)}
                     >
                       <span className="text-sm">{t.summary || "对话轮次"}</span>
                       <span className="block text-xs mt-1" style={muted}>{stamp(t.time)} · {t.model || "—"}</span>
@@ -561,8 +567,8 @@ export function MemoryEngineView({
                   <MemoryPagination
                     canPrev={page > 1}
                     canNext={page * 20 < total}
-                    onPrev={() => { reportSeq.invalidate(); setTurn(null); setReport(""); setPage((p) => Math.max(1, p - 1)); }}
-                    onNext={() => { reportSeq.invalidate(); setTurn(null); setReport(""); setPage((p) => p + 1); }}
+                    onPrev={() => { clearTurn(); setPage((p) => Math.max(1, p - 1)); }}
+                    onNext={() => { clearTurn(); setPage((p) => p + 1); }}
                     label={`${page} / ${Math.max(1, Math.ceil(total / 20))}`}
                   />
                 </>

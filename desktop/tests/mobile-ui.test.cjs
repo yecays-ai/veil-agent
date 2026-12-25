@@ -12,7 +12,7 @@ test('phone transport measures the real viewport, preserves replacement height a
   global.document=doc; global.window=new EventTarget();window.visualViewport=viewport;window.scrollTo=()=>{};
   Object.defineProperty(global,'navigator',{configurable:true,value:{serviceWorker:new EventTarget()}});
   global.location=new URL('https://fixture.local/?t=fixture-token&from_push=approval=live-20');global.history={replaceState(){}};
-  global.innerWidth=430;global.innerHeight=932;global.scrollY=0;global.isSecureContext=true;
+  global.innerWidth=430;global.innerHeight=932;global.scrollY=0;global.isSecureContext=true;global.matchMedia=()=>({matches:false});
   global.requestAnimationFrame=callback=>{frames.push(callback);return frames.length};
   const flush=()=>{while(frames.length)frames.shift()()};
   global.fetch=async(path,options)=>{calls.push({path,options});return {ok:true,status:200,json:async()=>({started_at:123,text:'fixture attachment'})}};

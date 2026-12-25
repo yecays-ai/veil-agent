@@ -1,5 +1,5 @@
 /** Browser counterpart to Electron preload. All requests still pass through the phone gateway. */
-export type MobilePushRoute = "chat" | "approval" | `approval=${string}`;
+type MobilePushRoute = "chat" | "approval" | `approval=${string}`;
 export type MobilePushState = { enabled: boolean; busy: boolean; available: boolean; message: string };
 type PushListener = (state: MobilePushState) => void;
 type MobileTransport = {
@@ -16,7 +16,9 @@ export function installMobileTransport(): MobileTransport | null {
   if (installed || window.veilDesktop) return installed;
   const root = document.documentElement;
   const token = new URLSearchParams(location.search).get("t") || "";
-  const standalone = (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  const standalone =
+    (navigator as Navigator & { standalone?: boolean }).standalone === true ||
+    matchMedia("(display-mode: standalone)").matches;
   root.classList.add("mobile");
   root.style.setProperty("--phone-safe-top", "env(safe-area-inset-top, 0px)");
   root.style.setProperty("--phone-safe-bottom", "env(safe-area-inset-bottom, 0px)");
@@ -96,6 +98,19 @@ export function installMobileTransport(): MobileTransport | null {
     if (typeof name !== "string" || name.includes("..") || !pattern.test(name)) throw new Error("无效的文件名。");
     return "/" + kind + "/" + encodeURIComponent(name) + "?t=" + encodeURIComponent(token);
   };
+  const AVATAR_KEY = "veil.mobile.character.avatar.v1";
+  const avatarListeners = new Set<(url: string | null) => void>();
+  const readStoredAvatar = (): string | null => {
+    try {
+      return localStorage.getItem(AVATAR_KEY) || null;
+    } catch {
+      return null;
+    }
+  };
+  const emitAvatar = (url: string | null) => {
+    avatarListeners.forEach((fn) => fn(url));
+  };
+
   window.veilDesktop = {
     request,
     mediaUrl: (name) => fileUrl("media", name, /^[A-Za-z0-9_.-]{1,180}$/),
@@ -148,7 +163,21 @@ export function installMobileTransport(): MobileTransport | null {
     saveTheme: async (theme) => {
       localStorage.setItem("veil-mobile-visual-theme", theme);
     },
-    getAvatar: async () => null,
+    getAvatar: async () => readStoredAvatar(),
+    saveAvatar: async (dataUrl: string) => {
+      localStorage.setItem(AVATAR_KEY, dataUrl);
+      emitAvatar(dataUrl);
+      return true;
+    },
+    clearAvatar: async () => {
+      localStorage.removeItem(AVATAR_KEY);
+      emitAvatar(null);
+      return true;
+    },
+    onAvatarChanged: (listener) => {
+      avatarListeners.add(listener);
+      return () => avatarListeners.delete(listener);
+    },
     getBackground: async () => {
       const response = await request("/api/mobile/background");
       return response.ok ? response.data.dataUrl || null : null;
@@ -230,9 +259,21 @@ export function installMobileTransport(): MobileTransport | null {
         if (following && scroll && (wasOpen || keyboard)) scroll.scrollTop = scroll.scrollHeight;
       });
     };
+    const onOrientationChange = () => {
+      layoutWidth = innerWidth;
+      restingHeight = innerHeight;
+      root.style.removeProperty("--phone-keyboard-height");
+      syncViewport();
+    };
+    const onForeground = () => {
+      if (document.visibilityState === "visible") syncViewport();
+    };
     viewport.addEventListener("resize", syncViewport);
     viewport.addEventListener("scroll", syncViewport, { passive: true });
     window.addEventListener("resize", syncViewport);
+    window.addEventListener("orientationchange", onOrientationChange);
+    window.addEventListener("pageshow", syncViewport);
+    document.addEventListener("visibilitychange", onForeground);
     document.addEventListener("focusin", syncViewport);
     document.addEventListener("focusout", syncViewport);
     syncViewport();
