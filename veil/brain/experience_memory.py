@@ -402,7 +402,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         return out
 
     def _request_cfg(self):
-        return request_config(self.cfg, 'peter', MAX_OUTPUT_TOKENS)
+        return request_config(self.cfg, 'peter', MAX_OUTPUT_TOKENS, chat_limit=False)
 
     def _request(self, messages, stage, thinking=None):
         try:

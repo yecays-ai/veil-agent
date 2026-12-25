@@ -782,6 +782,22 @@ output_cny_per_million = "2"
         self.assertEqual(restarted.max_output_tokens, 500)
         self.assertEqual(hub.chat.cfg.max_output_tokens, restarted.max_output_tokens)
 
+    def test_experience_request_uses_model_capacity_not_chat_bubble_limit(self):
+        from veil.brain.experience_memory import ExperienceMemory, load_settings
+        cfg = load_character(self.root, 'test')
+        cfg.models.save({'output_limits': {'chat': 1024, 'tools': 40960},
+                         'builtin_overrides': {'fake': {'max_output_tokens': 4000}}})
+        cfg = load_character(self.root, 'test')
+        seen = []
+        with _capture_model_requests(seen):
+            clients, model = make_model(self.root, cfg)
+            with clients:
+                model([{'role': 'user', 'content': 'chat'}])
+                store = Store(self.root / 'data')
+                feature = ExperienceMemory(cfg, store, Budget(store), model, 'test/chat.jsonl', None, load_settings(None))
+                feature._request([{'role': 'user', 'content': 'tidy'}], 'test')
+        self.assertEqual([_request_payload(r)['max_tokens'] for r in seen], [1024, 4000])
+
     def test_advanced_options_reach_the_selected_purpose_request(self):
         from veil.brain.experience_memory import ExperienceMemory, load_settings
         cfg = load_character(self.root, 'test')
