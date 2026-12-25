@@ -13,7 +13,7 @@ import time
 from veil import prompts
 from veil.brain.recall.brain_retrieval import QueryEmbedder, RecallVector, get_index, load_settings as load_retrieval_settings
 from veil.brain.storage.primitives import load_json_dict
-from veil.core.agent_types import character_name, identity_text, user_name
+from veil.core.agent_types import RequestNotSent, character_name, identity_text, user_name
 from veil.core.model_client import CONNECTION_WARM_TIMEOUT_SECONDS
 from veil.core.model_settings import request_config
 
@@ -98,6 +98,16 @@ def parse_choice(text, letters, max_picks=None):
     if ids and not picked:
         raise JudgeFailed('bad_format', 'none of the letters was offered')
     return picked
+
+
+def _not_sent_detail(exc):
+    msg = str(exc or '')
+    for needle, code in (('未能建立', 'connect_failed'), ('正在更新', 'settings_updating'), ('保存未完成', 'settings_updating'),
+                         ('已停止', 'stopped'), ('Stopped', 'stopped'),
+                         ('API Key', 'missing_key'), ('可用的 API 模型', 'model_unconfigured')):
+        if needle in msg:
+            return f'RequestNotSent:{code}'
+    return 'RequestNotSent'
 
 
 class RecallJudge:
@@ -267,9 +277,11 @@ class RecallJudge:
         try:
             pool = list(pool)[:eff_limit]
             try:
+                already_done = prefetched.done()
                 wait = 0 if embedding_wait_expired else max(0.05, embed_deadline - self.clock())
                 query_vector = prefetched.result(timeout=wait)
-                timings['embedding_seconds'] = round(self.clock() - started, 3)
+                if not already_done:
+                    timings['embedding_seconds'] = round(self.clock() - started, 3)
             except FutureTimeout as exc:
                 timings['embedding_seconds'] = round(self.clock() - started, 3)
                 raise JudgeFailed('timeout', 'embedding') from exc
@@ -307,6 +319,8 @@ class RecallJudge:
             except FutureTimeout as exc:
                 timings['model_seconds'] = round(self.clock() - model_started, 3)
                 raise JudgeFailed('timeout', 'model') from exc
+            except RequestNotSent as exc:
+                raise JudgeFailed('request_error', _not_sent_detail(exc)) from exc
             except Exception as exc:
                 raise JudgeFailed('request_error', type(exc).__name__) from exc
             keys = parse_choice(text, letters, max_picks=max_picks)
