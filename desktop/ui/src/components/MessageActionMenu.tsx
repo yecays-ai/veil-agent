@@ -10,6 +10,7 @@ import {
   Star,
   Trash2,
   Undo,
+  RefreshCw,
   Download,
   FileText,
   X,
@@ -37,6 +38,7 @@ interface MessageActionMenuProps {
   onToggleBookmark: (id: string) => void;
   onDelete: (id: string) => void;
   onRecall?: (id: string) => void;
+  onRegenerate?: (id: string) => void;
   onToggleTranscript?: (id: string) => void;
   onToggleSelectMode: (id: string) => void;
   onOpenInspector: (message: ChatMessage, kind: MessageInspectorKind) => void;
@@ -53,6 +55,7 @@ export function MessageActionMenu({
   onToggleBookmark,
   onDelete,
   onRecall,
+  onRegenerate,
   onToggleTranscript,
   onToggleSelectMode,
   onOpenInspector,
@@ -143,6 +146,7 @@ export function MessageActionMenu({
       ];
 
   if (!message.recalled && !user) actions.splice(2, 0, item("偷看心情", Eye, inspect("mood")));
+  if (onRegenerate) actions.splice(actions.length - 1, 0, item("重新生成", RefreshCw, () => onRegenerate(message.id)));
   if (!message.recalled && user && onRecall) actions.splice(actions.length - 1, 0, item("撤回", Undo, () => onRecall(message.id), !recallAllowed));
 
   return createPortal(

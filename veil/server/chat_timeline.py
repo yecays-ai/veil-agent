@@ -255,10 +255,14 @@ def restore_chat_timeline(hub, chat):
                   for i in chat_interactions.recent_interaction_activity(chat, after=cutoff, include_character=True,
                                                                         interaction_events=interaction_events)]
     heart_ids = _heart_ids(chat, chat.history_events)
-    user_ids = {row['message_id'] for row in chat.history_events if row['role'] == 'user' and not row.get('recalled')}
+    visible = [row for row in chat.history_events if not row.get('recalled') and not row.get('delivery_rejected')]
+    user_ids = {row['message_id'] for row in visible if row['role'] == 'user'}
+    request_ids = {row['request_id'] for row in visible if row['role'] in ('user', 'assistant') and row.get('request_id')}
     traces = {}
     for row in chat.store.read_incremental(f'{chat.cfg.id}/tools.jsonl'):
-        if not user_ids.intersection(row.get('chat_message_ids') or ()) or not row.get('call_id') or row.get('state') == '进行中':
+        linked = user_ids.intersection(row.get('chat_message_ids') or ()) or (
+            not row.get('autonomy_run_id') and row.get('request_id') in request_ids)
+        if not linked or not row.get('call_id') or row.get('state') == '进行中':
             continue
         state, name = row.get('result_state') or row['state'], row['tool']
         if state == '成功' and (row.get('canonical_name') or name) in ('send_message', 'stay_silent', 'reply_later', 'message_interact'):

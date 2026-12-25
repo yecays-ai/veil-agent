@@ -355,6 +355,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
           timelineId: e.id,
           sender,
           sentAt: e.time,
+          requestId: e.request_id,
           content: e.text || "",
           ...messageStamp(new Date(e.time)),
           kind: system ? "system" : "text",

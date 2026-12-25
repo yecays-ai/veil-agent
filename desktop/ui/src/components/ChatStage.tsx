@@ -51,8 +51,9 @@ interface ChatStageProps extends ChatHeaderProps {
   onQuoteMessage: (message: ChatMessage) => void;
   onReactMessage: (messageId: string, emoji: string) => void;
   onEditMessage: (messageId: string, nextContent: string) => Promise<boolean>;
-  onDeleteMessage: (messageId: string) => void;
+  onDeleteMessage: (messageId: string | string[]) => void;
   onRecallMessage?: (messageId: string) => void;
+  onRegenerateMessage?: (messageId: string) => void;
   onAcceptTransfer: (messageId: string) => void;
   onOpenGift: (messageId: string) => void;
   onRevealWhisper: (messageId: string) => void;
@@ -83,6 +84,7 @@ export function ChatStage({
   onEditMessage,
   onDeleteMessage,
   onRecallMessage,
+  onRegenerateMessage,
   onAcceptTransfer,
   onOpenGift,
   onRevealWhisper,
@@ -129,6 +131,14 @@ export function ChatStage({
   const [activeCard, setActiveCard] = useState<{ id: string; kind: "transfer" | "gift" } | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  useEffect(() => {
+    if (!selectMode || !selectedIds.length) return;
+    const remaining = selectedIds.filter((id) => messages.some((m) => m.id === id));
+    if (remaining.length !== selectedIds.length) {
+      setSelectedIds(remaining);
+      if (!remaining.length) setSelectMode(false);
+    }
+  }, [messages, selectMode, selectedIds]);
   const [toastText, setToastText] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
@@ -310,6 +320,11 @@ export function ChatStage({
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
 
   const liveMenuMsg = messages.find((m) => m.id === menuMessageId);
+  const latestTurn = messages.filter((m) => m.sender !== "system" && !m.recalled && !m.transfer && !m.gift).at(-1);
+  const canRegenerate = latestTurn?.sender === "peter" && liveMenuMsg?.sender === "peter" &&
+    !!latestTurn.requestId && latestTurn.requestId === liveMenuMsg.requestId && !liveMenuMsg.recalled &&
+    !liveMenuMsg.deliveryRejected && !liveMenuMsg.transfer && !liveMenuMsg.gift &&
+    messages.some((m) => m.sender === "user" && m.requestId === latestTurn.requestId && !m.recalled && !m.deliveryRejected);
   const liveInspectorMsg = messages.find((m) => m.id === inspector?.id);
   const liveCard = messages.find((m) => m.id === activeCard?.id);
 
@@ -339,6 +354,9 @@ export function ChatStage({
                 style={{ color: "var(--veil-accent)" }}
               >
                 批量收藏
+              </button>
+              <button type="button" disabled={!selectedIds.length || selectedIds.length > 100 || selectedIds.some((id) => messages.some((m) => m.id === id && m.pending))} onClick={() => onDeleteMessage(selectedIds)} className="font-medium cursor-pointer disabled:opacity-40" style={{ color: "var(--veil-danger)" }}>
+                批量删除
               </button>
               <button type="button" onClick={() => { setSelectMode(false); setSelectedIds([]); }} className="cursor-pointer" style={VEIL_MUTED}>
                 完成
@@ -568,10 +586,10 @@ export function ChatStage({
                               <button
                                 type="button"
                                 onClick={() => msg.quote?.id && onLocateArchive?.(msg.quote.id)}
-                                className="block mb-2 px-2.5 py-1.5 rounded-xl text-[12px] truncate max-w-[320px] cursor-pointer"
-                                style={{ backgroundColor: "var(--veil-surface-muted)", color: "var(--veil-ink-secondary)" }}
-                              >
-                                回复 {msg.quote.sender === "peter" ? peterName : userName}：{msg.quote.preview}
+                                className="chat-quote-preview"
+                                >
+                                  <strong>{msg.quote.sender === "peter" ? peterName : userName}</strong>
+                                  <span>{msg.quote.preview}</span>
                               </button>
                             )}
                             <p className={`text-[14.5px] leading-[1.6] whitespace-pre-wrap break-words ${heartMessage && !translated ? "pr-4" : "pr-1"}`}>{msg.content}</p>
@@ -620,12 +638,7 @@ export function ChatStage({
                 role="status"
                 aria-label="正在回复"
               >
-                <span className="text-[12.5px]" style={VEIL_MUTED}>{peterName} 正在输入</span>
-                <span className="typing-indicator flex items-center gap-1" aria-hidden="true">
-                  {[0, 150, 300].map((delay) => (
-                    <i key={delay} className="w-1.5 h-1.5 rounded-full animate-bounce" style={{ backgroundColor: "var(--veil-accent)", animationDelay: `${delay}ms` }} />
-                  ))}
-                </span>
+                <span className="typing-indicator" aria-hidden="true"><i /><i /><i /></span>
               </div>
             </div>
           )}
@@ -672,6 +685,7 @@ export function ChatStage({
           onToggleBookmark={onToggleBookmark}
           onDelete={onDeleteMessage}
           onRecall={onRecallMessage}
+          onRegenerate={canRegenerate ? onRegenerateMessage : undefined}
           onToggleTranscript={(id) => void transcripts.toggle(id)}
           onToggleSelectMode={(id) => { setSelectMode(true); setSelectedIds([id]); }}
           onOpenInspector={(m, kind) => setInspector({ id: m.id, kind })}

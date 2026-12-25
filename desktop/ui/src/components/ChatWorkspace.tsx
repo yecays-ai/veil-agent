@@ -85,7 +85,7 @@ export function ChatWorkspace({
   const [quote, setQuote] = useState<ChatMessage | null>(null);
   const [translation, setTranslation] = useState(false);
   const [sending, setSending] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<string[] | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
 
@@ -237,16 +237,16 @@ export function ChatWorkspace({
   };
 
   async function deleteMessage() {
-    const id = deleteTarget;
-    if (!id || deleting) return;
+    const ids = deleteTarget;
+    if (!ids?.length || deleting) return;
     setDeleting(true);
-    const target = (archiveContext || messages).find((m) => m.id === id);
+    const target = ids.length === 1 ? (archiveContext || messages).find((m) => m.id === ids[0]) : undefined;
     try {
       if (target?.pendingVoice && target.media?.localUrl) delivery.discardLocal(target.id);
       else if (target?.pendingVoice && target.media?.id) await api("/api/message/action", { action: "delete", media_id: target.media.id });
-      else if (!(await action("delete", id))) return;
-      setMessages((old) => old.filter((m) => m.id !== id));
-      setArchiveContext((old) => old?.filter((m) => m.id !== id) || null);
+      else await api("/api/message/action", { action: "delete", ...(ids.length === 1 ? { message_id: ids[0] } : { message_ids: ids }) });
+      setMessages((old) => old.filter((m) => !ids.includes(m.id)));
+      setArchiveContext((old) => old?.filter((m) => !ids.includes(m.id)) || null);
       setDeleteTarget(null);
     } catch (e) {
       fail(e);
@@ -323,8 +323,9 @@ export function ChatWorkspace({
         onQuoteMessage={(message) => { ++locateSeq.current; setQuote(message); setArchiveContext(null); setJumpTo(null); }}
         onReactMessage={(id, emoji) => void action("react", id, { emoji })}
         onEditMessage={(id, content) => action("edit", id, { content })}
-        onDeleteMessage={setDeleteTarget}
+        onDeleteMessage={(ids) => setDeleteTarget(Array.isArray(ids) ? ids : [ids])}
         onRecallMessage={(id) => void action("recall", id)}
+        onRegenerateMessage={archiveContext || snapshot?.busy || queuedReplies ? undefined : (id) => void action("regenerate", id)}
         onAcceptTransfer={(id) => void action("card_receive", id)}
         onOpenGift={(id) => void action("card_accept", id)}
         onDeclineCard={(id) => void action("card_decline", id)}
@@ -396,7 +397,7 @@ export function ChatWorkspace({
         />
       )}
       <ModalShell open={Boolean(deleteTarget)} onClose={() => !deleting && setDeleteTarget(null)} ariaLabel="删除消息" maxWidth="max-w-[320px]" zIndex="z-[90]" role="alertdialog">
-        <h2 className="text-base font-medium">删除这条消息？</h2>
+        <h2 className="text-base font-medium">{deleteTarget?.length === 1 ? "删除这条消息？" : "删除所选 " + deleteTarget?.length + " 条消息？"}</h2>
         <div className="flex justify-end gap-2 mt-5">
           <button type="button" className="px-4 py-2 rounded-full text-sm cursor-pointer" disabled={deleting} onClick={() => setDeleteTarget(null)}>
             取消

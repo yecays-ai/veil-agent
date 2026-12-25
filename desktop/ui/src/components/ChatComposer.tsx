@@ -351,7 +351,10 @@ export function ChatComposer({
           }
           style={{ ...(compactMobile ? {} : { borderBottom: "1px solid var(--veil-hairline)" }), color: "var(--veil-ink-secondary)" }}
         >
-          <span className="truncate">引用 {quotedMessage.sender === "peter" ? peterName : "我"}：{quotedMessage.content}</span>
+          <div className="chat-quote-preview flex-1 min-w-0">
+              <strong>{quotedMessage.sender === "peter" ? peterName : "我"}</strong>
+              <span>{quotedMessage.content}</span>
+            </div>
           <button
             type="button"
             onClick={onClearQuote}
