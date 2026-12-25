@@ -1,6 +1,6 @@
 import { WIDGETS, WIDGET_SPAN, DOCK_MAX, type GridItemPosition, type WidgetInstance, type DesktopState, type LayoutPresetId, type ThemeId, type BuiltinAppId } from "./types";
 import { APP_REGISTRY, isFolderId } from "./apps";
-import { readLegacyTheme, readPhoto, readPresetList, resolvePhoto, savePresetList, type Slot } from "../lib/image-upload";
+import { imageSource, readLegacyTheme, readPhoto, readPresetList, resolvePhoto, savePresetList, type Slot } from "../lib/image-upload";
 
 const PRESETS: Record<LayoutPresetId, Omit<DesktopState, "theme" | "preset" | "pageCount" | "folders">> = {
   minimal: {
@@ -73,9 +73,9 @@ export function importLegacyLayout(defaultTheme: ThemeId, old = readLegacyTheme(
     )
   ) {
     next.icons = old.iconLayout
-      .filter((i: GridItemPosition) => i.id in APP_REGISTRY)
+      .filter((i: GridItemPosition) => Object.hasOwn(APP_REGISTRY, i.id))
       .map((i: GridItemPosition) => ({ ...i, page: i.page - 1 }));
-    next.dock = old.dockLayout.filter((id: BuiltinAppId) => id in APP_REGISTRY).slice(0, DOCK_MAX);
+    next.dock = old.dockLayout.filter((id: BuiltinAppId) => Object.hasOwn(APP_REGISTRY, id)).slice(0, DOCK_MAX);
     next.widgets = old.widgets
       .filter((w: { type: string }) => w.type === "here-there" || w.type === "clock")
       .map(({ id, type, size, page, row, col }: WidgetInstance & { type: string }) => ({
@@ -89,7 +89,7 @@ export function importLegacyLayout(defaultTheme: ThemeId, old = readLegacyTheme(
   // Store the old image asset references without duplicating large blobs in localStorage.
   if (old.profile?.icons) {
     next.iconImages = Object.fromEntries(
-      Object.entries(old.profile.icons).filter(([id, source]) => id in APP_REGISTRY && typeof source === "string"),
+      Object.entries(old.profile.icons).filter(([id, source]) => Object.hasOwn(APP_REGISTRY, id) && typeof source === "string"),
     );
   }
   if (old.profile) next.legacyDecoration = legacyDecoration(old.profile);
@@ -104,19 +104,6 @@ const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const knownApp = (id: unknown): id is BuiltinAppId => typeof id === "string" && Object.hasOwn(APP_REGISTRY, id);
 const validTheme = (theme: unknown): theme is ThemeId => ["mist", "parchment", "rose", "midnight"].includes(theme as string);
-const imageSource = (value: unknown) => {
-  if (value == null || value === "") return null;
-  if (typeof value === "string" && value.length <= 5_000_000 &&
-    (/^data:image\/(png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(value) || /^appearance-asset:[a-f0-9]{64}$/.test(value))) return value;
-  if (typeof value === "string" && value.length <= 5000) {
-    try {
-      const url = new URL(value);
-      if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password) return url.href;
-    } catch {}
-  }
-  throw Error("主题含有无效图片地址。");
-};
-
 // Keep unsupported v1 decoration as portable data, never as executable CSS.
 function legacyDecoration(raw: unknown) {
   const p = record(raw), colors = record(p.colors), dock = record(p.dock), text = record(p.text), css = record(p.cssOverrides), wallpaper = record(p.wallpaper);
@@ -151,10 +138,8 @@ export function legacyThemeColors(decoration: unknown) {
   return style;
 }
 
-async function validateSnapshot(value: unknown): Promise<ThemeSnapshot> {
-  const { layout: rawLayout, photos: rawPhotos } = record(value);
-  const layout = record(rawLayout), photos = record(rawPhotos);
-  if (!rawPhotos || typeof rawPhotos !== "object" || Array.isArray(rawPhotos)) throw Error("主题图片格式不正确。");
+export function validateLayout(value: unknown): DesktopState {
+  const layout = record(value);
   const { theme, preset, pageCount, icons, widgets, dock, folders } = layout;
   if (!validTheme(theme) || (preset !== "minimal" && preset !== "rich") ||
       typeof pageCount !== "number" || !Number.isInteger(pageCount) || pageCount < 1 || pageCount > 32 ||
@@ -195,20 +180,38 @@ async function validateSnapshot(value: unknown): Promise<ThemeSnapshot> {
     if (!knownApp(id) && !(isFolderId(id) && Object.hasOwn(safeFolders, id))) throw Error("主题应用不存在。");
     return { ...placed, id };
   });
-  const safePhotos = {} as ThemeSnapshot["photos"];
-  for (const slot of slots) {
-    if (!Object.hasOwn(photos, slot)) throw Error("主题图片项不完整。");
-    safePhotos[slot] = await resolvePhoto(imageSource(photos[slot]));
-  }
   const decoration = layout.legacyDecoration ? legacyDecoration(layout.legacyDecoration) : undefined;
-  if (decoration) decoration.dock.image = await resolvePhoto(decoration.dock.image);
-  return { layout: {
+  const iconImages: DesktopState["iconImages"] = {};
+  for (const [id, value] of Object.entries(record(layout.iconImages))) {
+    const source = imageSource(value);
+    if (knownApp(id) && source) iconImages[id] = source;
+  }
+  return {
     theme, preset, pageCount, icons: safeIcons, widgets: safeWidgets, dock, folders: safeFolders,
     wallpaperBlur: typeof layout.wallpaperBlur === "number" ? Math.max(0, Math.min(24, layout.wallpaperBlur)) : 6,
     wallpaperScrim: typeof layout.wallpaperScrim === "number" ? Math.max(0, Math.min(85, layout.wallpaperScrim)) : 38,
     wallpaperFit: layout.wallpaperFit === "contain" ? "contain" : "cover",
+    ...(Object.keys(iconImages).length ? { iconImages } : {}),
     ...(decoration ? { legacyDecoration: decoration } : {}),
-  }, photos: safePhotos };
+  };
+}
+
+async function validateSnapshot(value: unknown): Promise<ThemeSnapshot> {
+  const { layout: rawLayout, photos: rawPhotos } = record(value);
+  const layout = validateLayout(rawLayout);
+  delete layout.iconImages; // Snapshot images already have their own authoritative slots.
+  const photos = record(rawPhotos), safePhotos = {} as ThemeSnapshot["photos"];
+  for (const slot of slots) {
+    if (!Object.hasOwn(photos, slot)) throw Error("主题图片项不完整。");
+    const source = imageSource(photos[slot]);
+    if (photos[slot] && !source) throw Error("主题含有无效图片地址。");
+    safePhotos[slot] = await resolvePhoto(source);
+  }
+  const dock = layout.legacyDecoration?.dock;
+  if (dock && typeof dock === "object" && "image" in dock) {
+    dock.image = await resolvePhoto(dock.image);
+  }
+  return { layout, photos: safePhotos };
 }
 
 async function convertLegacy(value: unknown, theme: ThemeId) {
@@ -233,10 +236,16 @@ export async function loadNamedPresets(theme: ThemeId): Promise<NamedPreset[]> {
   if (stored) return stored;
   const old = readLegacyTheme()?.presets;
   if (!Array.isArray(old)) return [];
-  const migrated = await Promise.all(old.slice(0, 10).map(async p => ({
-    id: typeof p.id === "string" ? p.id : crypto.randomUUID(), name: String(p.name || "旧主题").slice(0, 60),
-    snapshot: await convertLegacy(p.snapshot, theme),
-  })));
+  const migrated: NamedPreset[] = [];
+  for (const p of old.slice(0, 10)) {
+    try {
+      migrated.push({
+        id: typeof p.id === "string" ? p.id : crypto.randomUUID(),
+        name: String(p.name || "旧主题").slice(0, 60),
+        snapshot: await convertLegacy(p.snapshot, theme),
+      });
+    } catch { /* One damaged legacy preset must not discard the rest. */ }
+  }
   await savePresetList(migrated);
   return migrated;
 }

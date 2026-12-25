@@ -98,11 +98,11 @@ class InteractionAwarenessTests(unittest.TestCase):
         def response(index, messages, tools):
             if index > 1:
                 return SimpleNamespace(content='All set.', tool_calls=[]), 20, 5, 0, 'stop'
-            self.assertTrue(any(t['function']['name'] == 'wallet' for t in tools))
-            call = SimpleNamespace(id='wallet-view', function=SimpleNamespace(name='wallet', arguments='{"action":"view"}'))
+            self.assertTrue(any(t['function']['name'] == 'pocket' for t in tools))
+            call = SimpleNamespace(id='wallet-view', function=SimpleNamespace(name='pocket', arguments='{"action":"view"}'))
             message = SimpleNamespace(content='', tool_calls=[call], model_dump=lambda **_: {
                 'role': 'assistant', 'content': '', 'tool_calls': [{'id': call.id, 'type': 'function',
-                    'function': {'name': 'wallet', 'arguments': call.function.arguments}}]})
+                    'function': {'name': 'pocket', 'arguments': call.function.arguments}}]})
             return message, 20, 5, 0, 'tool_calls'
         chat, calls = _make_chat(self.root, model_reply=response)
         events = []
@@ -132,6 +132,8 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertEqual(len(chat_interactions.recent_interaction_activity(chat, include_character=True)), 7)
         self.assertIn('First allowance', str(private_interaction_notices(chat)))
         self.assertIn('pocket ¥0.28', context_line(chat))
+        self.assertIn('use pocket to see history', context_line(chat))
+        self.assertNotIn('use wallet to see history', context_line(chat))
         chat.history, chat.rounds = chat.recent()
         chat.send('What is in your wallet?')
         self.assertIn('pocket ¥0.28', str(calls[0]['messages']))
@@ -149,7 +151,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         def response(call_index, messages, tools):
             if call_index > 1:
                 return SimpleNamespace(content='Okay.', tool_calls=[]), 20, 5, 0, 'stop'
-            search = next(t['function'] for t in tools if t['function']['name'] == 'search_chat_history')
+            search = next(t['function'] for t in tools if t['function']['name'] == 'dig_back')
             self.assertIn('message_id', search['parameters']['properties'])
             request = '\n'.join(str(m['content']) for m in messages)
             ref = re.search(r'完整听了[^\n]+\[(chat:[^\]]+)\]', request).group(1)
@@ -249,14 +251,14 @@ class InteractionAwarenessTests(unittest.TestCase):
                 prompt = '\n'.join(str(m['content']) for m in messages)
                 ref = re.search(r'Current user message IDs in order[^\n]+?(chat:[\w-]+)', prompt).group(1)
                 bookmarked.append(ref)
-                name, args = 'message_interact', {'action': 'favorite', 'message_id': ref, 'favorite': True}
+                name, args = 'nudge', {'action': 'favorite', 'message_id': ref, 'favorite': True}
             elif index == 5:
                 self.assertNotIn(original, [m.get('content') for m in messages])
-                name = 'search_chat_history'
+                name = 'dig_back'
                 self.assertIn('favorites_only', available[name]['parameters']['properties'])
                 args = {'favorites_only': True}
             elif index in (6, 7):
-                name = 'search_chat_history'
+                name = 'dig_back'
                 result = [m['content'] for m in messages if m['role'] == 'tool'][-1]
                 queried.append(result)
                 if index == 6:
@@ -301,7 +303,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         def fake_turn(call_index, messages, tools):
             if call_index in (1, 3):
                 tool_names = {t['function']['name'] for t in (tools or [])}
-                self.assertIn('message_interact', tool_names)
+                self.assertIn('nudge', tool_names)
                 # Extract the user message ID from what the model actually sees.
                 quote_block = next(
                     m['content'] for m in messages
@@ -313,7 +315,7 @@ class InteractionAwarenessTests(unittest.TestCase):
                 tc = SimpleNamespace(
                     id='call_react_1',
                     function=SimpleNamespace(
-                        name='message_interact',
+                        name='nudge',
                         arguments=json.dumps({'action': 'react', 'message_id': f'chat:{mid}', 'emoji': '❤️'}),
                     ),
                 )

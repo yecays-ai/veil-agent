@@ -55,7 +55,7 @@ class BookkeepingBudgetUiTest(TestCase):
                     page.add_init_script("localStorage.setItem('veil-show-interaction-activity','true')")
                     home_url = f'http://127.0.0.1:{port}/mobile/?t={KEY}'
                     page.goto(home_url)
-                    ledger_link = page.locator('.desktop-dock a[href*="view=bookkeeping"],.desktop-page a[href*="view=bookkeeping"]').first
+                    ledger_link = page.locator('[data-app-id="bookkeeping"]').first
                     ledger_link.click()
                     frame = page.frame_locator('iframe[title="我们的账本"]')
                     self.assertEqual(fixture.call('/api/bookkeeping', {'action':'save_account','data':{
@@ -88,7 +88,8 @@ class BookkeepingBudgetUiTest(TestCase):
                         frame.get_by_role('button',name='返回应用首页').click()
                     else:
                         page.goto(home_url)
-                    page.locator('.desktop-dock a[href*="view=chat"]').first.click()
+                    page.locator('[data-app-id="messages"]').first.click()
+                    page.locator('.imsg-pinned-card').first.click()
                     expect(page.locator('[data-chat-scroll]').get_by_text('记录了一笔支出 ¥17.30',exact=False).last).to_be_visible()
                     fixture.model.assert_not_called()
                     if width<500:

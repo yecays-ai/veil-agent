@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, RefreshCw, Square, Terminal } from "lucide-react";
-import { api } from "../liveChat";
+import { api, messageStamp } from "../liveChat";
 import { parse as parseNowhere } from "./nowhereActivity.js";
 import {
   HairlineSwitch,
@@ -417,11 +417,10 @@ export function AutonomousActivityView({
 
   const mobileGroups = useMemo(() => {
     if (!compact) return [];
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = messageStamp(new Date()).dateKey;
     const map = new Map<string, { dayKey: string; label: string; isToday: boolean; items: ToolActivity[] }>();
     for (const row of visible) {
-      const iso = (row.started_at || row.finished_at || "").slice(0, 10);
-      const dayKey = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : "recent";
+      const dayKey = messageStamp(new Date(row.started_at || row.finished_at || "")).dateKey || "recent";
       let bucket = map.get(dayKey);
       if (!bucket) {
         const isToday = dayKey === todayIso;

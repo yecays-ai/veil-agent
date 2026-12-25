@@ -62,13 +62,13 @@ class DenialTests(Base):
             {'id': 'a1', 'run_id': 'wake-1', 'tool': 'browser', 'status': 'pending', 'created_at': iso(5)}]})
         write_rows(self.role_root / 'tools.jsonl', [
             self.tool_row(autonomy_run_id='wake-1', detail='Permission denied at fixture path.'),
-            self.tool_row(autonomy_run_id='wake-1', tool='write_file', detail=''),
+            self.tool_row(autonomy_run_id='wake-1', tool='scribble', detail=''),
         ])
         result = overview(self.root, self.role)
         denial = {row['title']: row['detail'] for row in result['issues'] if row['kind'] == 'denial'}
         self.assertEqual(denial, {
             'peek_screen 被拒绝': 'Permission denied at fixture path.',
-            'write_file 被拒绝': '这条记录没有保留拒绝原因。',
+            'scribble 被拒绝': '这条记录没有保留拒绝原因。',
         })
         self.assertNotIn('recovery', result)
 
@@ -146,7 +146,7 @@ class IssueTests(Base):
     def test_unknown_side_effect_requires_a_human_check(self):
         write_json((self.role_root / 'investigation-checkpoint.json'), {
             'id': 'c', 'goal': 'g', 'request_id': 'r', 'status': 'active', 'updated_at': iso(10),
-            'evidence': [{'time': iso(8), 'tool': 'write_file', 'call': 'x', 'state': '结果未知',
+            'evidence': [{'time': iso(8), 'tool': 'scribble', 'call': 'x', 'state': '结果未知',
                           'source': 's', 'evidence': 'e', 'read_only': False}]})
         rows = recent_issues(self.root, self.role, hours=72)
         row = next(item for item in rows if item['kind'] == 'unknown_side_effect')
@@ -156,7 +156,7 @@ class IssueTests(Base):
         write_rows(self.role_root / 'tools.jsonl', [
             self.tool_row(state='出错', time=iso(10), detail='Fictional tool failure'),
             self.tool_row(state='被拒绝', time=iso(7), detail='Fictional permission check'),
-            self.tool_row(tool='run_command', state='出错', time=iso(5), foreground_unknown=True,
+            self.tool_row(tool='shell', state='出错', time=iso(5), foreground_unknown=True,
                           side_effect=True, detail='Fixture transport disconnected'),
         ])
         projected = next(item for item in recent_issues(self.root, self.role, limit=1))
@@ -178,15 +178,17 @@ class IssueTests(Base):
         write_json(self.role_root / 'investigation-checkpoint.json', {
             'evidence': [{**unknown, 'request_id': 'known', 'call_id': 'same'},
                          {**unknown, 'request_id': 'other', 'call_id': 'same'},
+                         {**unknown, 'request_id': 'different-tool', 'call_id': 'same'},
                          {**unknown, 'request_id': 'read-only', 'call_id': 'read', 'read_only': True}]})
-        original = {'time': iso(8), 'tool': 'write_file', 'request_id': 'known', 'call_id': 'same'}
+        original = {'time': iso(8), 'tool': 'scribble', 'request_id': 'known', 'call_id': 'same'}
         write_rows(self.role_root / 'tools.jsonl', [
             {**original, 'state': '进行中'}, {**original, 'state': '结果未确认'},
-            {**original, 'state': '已核实未执行'}])
+            {**original, 'state': '已核实未执行'},
+            {**original, 'request_id': 'different-tool', 'tool': 'shell', 'state': '已核实未执行'}])
         for data in (overview(self.root, self.role), overview(self.root, self.role, hub=SimpleNamespace())):
             waiting = [item for item in data['issues'] if item['kind'] == 'unknown_side_effect']
-            self.assertEqual([item['request_id'] for item in waiting], ['other'])
-        self.assertEqual(report_text(self.root, self.role).count('write_file 的结果没有确认'), 1)
+            self.assertEqual([item['request_id'] for item in waiting], ['other', 'different-tool'])
+        self.assertEqual(report_text(self.root, self.role).count('scribble 的结果没有确认'), 2)
 
 
 class ReportTests(Base):
@@ -324,6 +326,14 @@ class ReviewFixTests(Base):
         self.assertNotIn('abcd1234', text)
         self.assertNotIn('user:pass', text)
         self.assertIn('[已隐藏]', text)
+
+    def test_trace_survives_malformed_historical_tool_name(self):
+        write_rows(self.role_root / 'tools.jsonl', [
+            {'time': iso(5), 'request_id': 'req-A', 'tool': ['broken'], 'state': '成功'},
+            {'time': iso(4), 'request_id': 'req-A', 'tool': 'legacy', 'canonical_name': {'bad': 1}},
+            {'time': iso(3), 'request_id': 'req-A', 'tool': 'write_file', 'state': '成功'}])
+        chain = diagnostics.trace(self.root, self.role, request_id='req-A')
+        self.assertEqual([r['tool'] for r in chain['tools']], ['', '', 'scribble'])
 
     def test_missing_or_unrelated_ids_do_not_confirm_a_trace(self):
         write_rows(self.role_root / 'tools.jsonl', [
@@ -571,12 +581,12 @@ class S2MaintenanceClosureTests(Base):
         ])
         # 2. Pending approval with private prompt text: prompt must NEVER appear in report or manual_actions.
         write_rows((self.role_root / 'tools.jsonl'), [
-            {'time': iso(3), 'tool': 'write_file', 'state': '被拒绝', 'autonomy_run_id': 'wake-appr',
+            {'time': iso(3), 'tool': 'scribble', 'state': '被拒绝', 'autonomy_run_id': 'wake-appr',
              'detail': 'needs approval'},
         ])
         write_json((self.role_root / 'pending-approvals.json'), {
             'version': 1, 'items': [{
-                'id': 'a1', 'run_id': 'wake-appr', 'tool': 'write_file', 'status': 'pending',
+                'id': 'a1', 'run_id': 'wake-appr', 'tool': 'scribble', 'status': 'pending',
                 'prompt': 'PRIVATE-APPROVAL-PROMPT-TEXT', 'created_at': iso(3),
             }],
         })

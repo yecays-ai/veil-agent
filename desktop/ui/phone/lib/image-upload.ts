@@ -44,20 +44,45 @@ export async function readPhoto(slot: Slot, fallback?: string) {
   // Each editable slot owns one row; replacing a photo never leaves an orphan blob.
   const saved = await readAsset("phone:" + slot);
   if (saved) return saved.value ?? null; // An explicitly cleared slot must not resurrect old photos.
-  let source: unknown = fallback;
   if (slot === "wallpaper" || slot === "polaroid") {
-    source = localStorage.getItem(legacyKeys[slot]);
-    if (slot === "wallpaper" && source === null) {
-      source = readLegacyTheme()?.current?.profile?.wallpaper?.source;
-    }
+    const source = localStorage.getItem(legacyKeys[slot]);
+    if (source === "") return null; // The old UI explicitly cleared this photo.
+    const image = await resolvePhoto(source).catch(() => null);
+    if (image || slot === "polaroid") return image;
+    return resolvePhoto(readLegacyTheme()?.current?.profile?.wallpaper?.source);
   }
-  return resolvePhoto(source);
+  return resolvePhoto(fallback);
 }
 
-export async function resolvePhoto(source: unknown) {
-  if (typeof source !== "string" || !source) return null;
-  if (/^(data:image\/(png|jpeg|webp|gif);base64,|https?:\/\/)/i.test(source)) return source;
-  if (!/^appearance-asset:[a-f0-9]{64}$/.test(source)) return null;
+export function imageSource(value: unknown): string | null {
+  if (typeof value !== "string" || !value) return null;
+  if (/^appearance-asset:[a-f0-9]{64}$/.test(value)) return value;
+  const data = /^data:image\/(png|jpeg|webp|gif);base64,([a-z0-9+/]+={0,2})$/i.exec(value);
+  if (data && value.length <= 5_000_000) {
+    try {
+      const bytes = atob(data[2]);
+      const valid = {
+        png: bytes.startsWith("\x89PNG\r\n\x1a\n"),
+        jpeg: bytes.startsWith("\xff\xd8"),
+        webp: bytes.startsWith("RIFF") && bytes.slice(8, 12) === "WEBP",
+        gif: bytes.startsWith("GIF87a") || bytes.startsWith("GIF89a"),
+      };
+      if (valid[data[1].toLowerCase() as keyof typeof valid]) return value;
+    } catch {}
+  }
+  if (/^https?:\/\//i.test(value) && value.length <= 5000) {
+    try {
+      const url = new URL(value);
+      if (url.hostname && !url.username && !url.password) return url.href;
+    } catch {}
+  }
+  return null;
+}
+
+export async function resolvePhoto(value: unknown) {
+  const source = imageSource(value);
+  if (!source) return null;
+  if (!source.startsWith("appearance-asset:")) return source;
   const blob = (await readAsset(source.slice(17)))?.blob;
   if (!blob) throw Error("旧主题图片未找到，无法完整恢复。");
   return new Promise<string>((resolve, reject) => {
@@ -95,18 +120,35 @@ export async function savePresetList<T>(presets: T) {
   return writeAssets({ "phone:theme-presets": presets });
 }
 
-async function writeAssets(values: Record<string, unknown>) {
+async function writeAssets(values: Record<string, unknown>, onlyMissing = false) {
   try {
     const db = await openAssets();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction("assets", "readwrite");
       tx.oncomplete = () => resolve();
       tx.onabort = tx.onerror = () => reject(tx.error);
-      for (const [id, value] of Object.entries(values)) tx.objectStore("assets").put({ id, value });
+      const store = tx.objectStore("assets");
+      for (const [id, value] of Object.entries(values)) {
+        if (!onlyMissing) store.put({ id, value });
+        else {
+          const req = store.get(id);
+          req.onsuccess = () => { if (!req.result) store.put({ id, value }); };
+        }
+      }
     });
   } catch {
     throw Error("图片未保存，请检查浏览器的可用存储空间后重试。");
   }
+}
+
+// Move legacy icon data into its editable slots without overwriting newer photos or explicit clears.
+export async function migrateIconImages(images: Partial<Record<BuiltinAppId, string>>) {
+  const photos: Record<string, string> = {};
+  for (const [id, source] of Object.entries(images)) {
+    const photo = await resolvePhoto(source).catch(() => null);
+    if (photo) photos["phone:icon:" + id] = photo;
+  }
+  await writeAssets(photos, true);
 }
 
 export async function savePhotos(photos: Partial<Record<Slot, string | null>>) {

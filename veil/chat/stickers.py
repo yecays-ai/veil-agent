@@ -501,7 +501,7 @@ def tool_schema(library):
     return {'type': 'function', 'function': {
         'name': TOOL_NAME,
         'description': (
-            packs + 'List by pack; look shows a named sticker. Send with send_message sticker=pack/name. '
+            packs + 'List by pack; look shows a named sticker. Send with bubble_up sticker=pack/name. '
             'To add, supply pack, a short sticker name in add, and svg or Lab file. New pack names create packs. '
             'Rename/delete only your own stickers, or packs you made containing only yours. Past messages stay.'),
         'parameters': {'type': 'object', 'properties': {
@@ -550,7 +550,7 @@ def _manage(library, pack_ref, args, action, author):
         return 'Removed the sticker from your library. Past chat pictures are unchanged.'
 
 
-def run_tool(library, args, lab_reader=None, *, send_tool='send_message', author='character'):
+def run_tool(library, args, lab_reader=None, *, send_tool='bubble_up', author='character'):
     if library is None:
         return 'The sticker library is not available.', '被拒绝'
     if not isinstance(args, dict) or not set(args) <= {'pack', 'look', 'add', 'svg', 'file', 'offset', 'name', *_MANAGE}:

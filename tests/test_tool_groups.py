@@ -30,7 +30,7 @@ tool_groups = ["web", "github"]
 ''')
         store = Store(root / 'data')
         self.tools = SimpleNamespace(begin_request=lambda autonomy=False: None,
-            tools=[tool('read_text_file'), tool('web_search')],
+            tools=[tool('read_notes'), tool('rabbit_hole')],
             capability_event=None, capability_event_model=None, description='Tools. ',
             preview_summary=Mock(return_value='x'), invoke=Mock(return_value=('ok', '成功', 'x')))
         self.chat = Chat(self.cfg, store, Budget(store), Mock(), tools=self.tools, output=lambda *_: None)
@@ -90,16 +90,16 @@ tool_groups = ["web", "github"]
         chat = Chat(self.cfg, store, Budget(store), Mock(), **file_tool_options(FilesystemTools(root, self.cfg, store)))
         chat.host_turn.owner_host_turn = True
         names = lambda: {item['function']['name'] for item in chat_tools.tool_schemas(chat)}
-        self.assertNotIn('subagent', names())
-        self.assertIn('subagent', chat_tools.expand_capability(chat, '{"groups":["lab"]}')[0])
-        self.assertIn('subagent', names())
+        self.assertNotIn('minime', names())
+        self.assertIn('minime', chat_tools.expand_capability(chat, '{"groups":["lab"]}')[0])
+        self.assertIn('minime', names())
         self.assertNotIn('delegate', names())
         chat.tool_groups = ('web', 'github')
         # Discovery no longer depends on the Lab group existing in role config.
-        self.assertIn('subagent', names())
+        self.assertIn('minime', names())
         chat.tool_groups = ('lab',)
         chat.cfg.tools['enabled'] = False
-        self.assertNotIn('subagent', names())
+        self.assertNotIn('minime', names())
         _, state, _ = chat_dispatch._invoke_subagent_tool(chat, {'action': 'start', 'task': 'Inspect'}, autonomy=False)
         self.assertEqual(state, '被拒绝')
 
@@ -110,8 +110,8 @@ tool_groups = ["web", "github"]
         def groups():
             return group_schema()['parameters']['properties']['groups']['items']['enum']
 
-        self.assertIn('read_text_file', self.names())
-        self.assertNotIn('web_search', self.names())
+        self.assertIn('read_notes', self.names())
+        self.assertNotIn('rabbit_hole', self.names())
         self.assertNotIn('mcp__github__get_me', self.names())
         self.assertEqual(groups(), ['web', 'github'])
         self.assertIn('web (', group_schema()['description'])
@@ -121,8 +121,8 @@ tool_groups = ["web", "github"]
                 name=name, arguments=json.dumps(arguments)))
             return chat_dispatch._execute_tool_call(self.chat, call, 'req', f'step:{step}', False, chat_tools.tool_schemas(self.chat))
 
-        self.assertEqual(dispatch('expand_capability', {'groups': ['web'], 'tools': ['web_search']}, 0).state, '成功')
-        self.assertIn('web_search', self.names())
+        self.assertEqual(dispatch('expand_capability', {'groups': ['web'], 'tools': ['rabbit_hole']}, 0).state, '成功')
+        self.assertIn('rabbit_hole', self.names())
         self.assertNotIn('mcp__github__get_me', self.names())
         self.assertEqual(dispatch('mcp__github__get_me', {}, 1).state, '被拒绝')
         self.tools.invoke.assert_not_called()
@@ -139,36 +139,36 @@ tool_groups = ["web", "github"]
                           '{"groups": ["web"], "extra": 1}', '[]'):
             result, state, _ = chat_tools.expand_capability(self.chat, arguments)
             self.assertEqual(state, '被拒绝', arguments)
-        self.assertNotIn('web_search', self.names())
+        self.assertNotIn('rabbit_hole', self.names())
 
     def test_chat_groups_age_out_and_a_wake_starts_closed(self):
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web']}))
         for _ in range(CHAT_WARM_REQUESTS):
             chat_tools._tick_expanded_groups(self.chat, False)
-            self.assertIn('web_search', self.names())
+            self.assertIn('rabbit_hole', self.names())
         chat_tools._tick_expanded_groups(self.chat, False)
-        self.assertNotIn('web_search', self.names())
+        self.assertNotIn('rabbit_hole', self.names())
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web']}))
         chat_tools._tick_expanded_groups(self.chat, True)
-        self.assertNotIn('web_search', self.names())
+        self.assertNotIn('rabbit_hole', self.names())
 
     def test_a_group_opened_in_a_wake_closes_when_the_next_request_starts(self):
-        self.tools.tools.append(tool('web_research'))
+        self.tools.tools.append(tool('dig_deep'))
         self.chat.turn.autonomy = True
-        self.assertNotIn('web_research', self.names())
+        self.assertNotIn('dig_deep', self.names())
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web']}))
-        self.assertIn('web_research', self.names())
-        self.assertIn('web_research', self.names())  # still open on later steps of the same wake
+        self.assertIn('dig_deep', self.names())
+        self.assertIn('dig_deep', self.names())  # still open on later steps of the same wake
         chat_tools._tick_expanded_groups(self.chat, False)
-        self.assertNotIn('web_research', self.names())
-        self.assertIn('web_search', self.names())  # wake lookup does not depend on the open group
+        self.assertNotIn('dig_deep', self.names())
+        self.assertIn('rabbit_hole', self.names())  # wake lookup does not depend on the open group
 
     def test_role_without_groups_offers_everything(self):
         store = Store(Path(self.tmp.name) / 'data2')
         cfg = replace(self.cfg, tools={**self.cfg.tools, 'tool_groups': ()})
         chat = Chat(cfg, store, Budget(store), Mock(), tools=self.tools, output=lambda *_: None)
         names = {schema['function']['name'] for schema in chat_tools.tool_schemas(chat)}
-        self.assertIn('web_search', names)
+        self.assertIn('rabbit_hole', names)
         self.assertNotIn('expand_capability', names)
 
     def test_unknown_group_in_config_is_refused(self):

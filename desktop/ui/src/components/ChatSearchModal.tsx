@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Calendar, ChevronRight, Copy, FileText, Gift, Image as ImageIcon, Link2, Search, User, X } from "lucide-react";
-import { copyText, decorateChatMessage, fetchArchivePage, getStickerCatalog } from "../liveChat";
+import { copyText, decorateChatMessage, fetchArchivePage, getStickerCatalog, previewChatText } from "../liveChat";
 import type { ChatMessage } from "../types/veil";
 import { ArchiveMedia } from "./ChatRichCards";
 import { CalendarMonth, dateKey } from "./CalendarMonth";
@@ -30,7 +30,7 @@ const cardSummary = (msg: ChatMessage) =>
           ? `${msg.decision.question} · ${msg.decision.result}`
           : msg.music
             ? msg.music.title
-            : msg.content;
+            : previewChatText(msg.content);
 
 export function ChatSearchModal({
   open,

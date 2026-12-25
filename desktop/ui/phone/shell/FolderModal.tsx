@@ -33,6 +33,7 @@ export function FolderModal({
         className="folder-title-input"
         value={folder.name}
         maxLength={20}
+        readOnly={!editMode}
         onChange={(e) => onRename(e.target.value)}
         aria-label="文件夹名称"
       />
@@ -42,12 +43,12 @@ export function FolderModal({
           const app = APP_REGISTRY[appId];
           return (
             <div key={appId} className="relative">
-              <div className="app-tile" onClick={() => { if (!editMode) { onClose(); onOpenApp(appId); } }}>
+              <button type="button" className="app-tile" disabled={editMode} onClick={() => { onClose(); onOpenApp(appId); }}>
                 <div className={`app-icon-box ${app.tone === "alt" ? "tone-alt" : ""}`}>
                   <AppIconGraphic id={appId} source={iconImages?.[appId]} />
                 </div>
                 <span className="app-icon-label">{app.name}</span>
-              </div>
+              </button>
               {editMode && (
                 <button
                   type="button"

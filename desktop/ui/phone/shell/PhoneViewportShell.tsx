@@ -55,7 +55,7 @@ export function PhoneWallpaperBackdrop({
       <div
         aria-hidden="true"
         className="absolute z-0 bg-cover bg-center pointer-events-none"
-        style={{ inset, backgroundSize: wallpaperFit, backgroundRepeat: "no-repeat", backgroundImage: `url(${wallpaperUrl})`, filter: `blur(${wallpaperBlur}px)`, transform: "scale(1.04)" }}
+        style={{ inset, backgroundSize: wallpaperFit, backgroundRepeat: "no-repeat", backgroundImage: `url("${wallpaperUrl}")`, filter: `blur(${wallpaperBlur}px)`, transform: "scale(1.04)" }}
       />
       <div
         aria-hidden="true"

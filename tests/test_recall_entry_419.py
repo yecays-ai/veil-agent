@@ -15,12 +15,11 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
     def test_a_large_tool_result_does_not_push_out_the_memory_or_the_recent_exchange(self):
         self.seed_history()
         chat, model, memory = self.build(9000)
-        chat.tool_aliases = {'memory_read': 'open_card'}
-        first = _tool_message(('call-1', 'lab_file_digest', {'path': 'lab/x.txt'}))
+        first = _tool_message(('call-1', 'file_hash', {'path': 'lab/x.txt'}))
         final = _text_message('Done with the fictional file.')
         model.side_effect = [(first, 100, 20, 0), (final, 120, 5, 0)]
         from veil.tools.tool_access import ToolBinding, ToolDirectory
-        schema = SimpleNamespace(name='lab_file_digest', description='Read one lab file.',
+        schema = SimpleNamespace(name='file_hash', description='Read one lab file.',
                                  inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}}})
         chat.tools = ToolDirectory([ToolBinding(
             lambda: [schema], lambda *args: ('BIG-RESULT ' + 'Z' * 30000, '成功', 'lab/x.txt'),
@@ -127,7 +126,7 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertIn('she explained she had gone to buy a carrier', second_request)
         self.assertEqual(memory.last_context_refs, ['s2'])
         ref = memory.last_context_refs[0]
-        exact, state, _ = native.invoke('memory_read', {'memory_id': ref})
+        exact, state, _ = native.invoke('read_memory', {'memory_id': ref})
         self.assertEqual(state, '成功', exact)
         self.assertIn(self.rows[ref]['content'], exact)
 
@@ -157,10 +156,10 @@ class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
         self.store = Store(self.root / 'data')
         chat2, _, memory2 = self.build(9000, cooldown=3, seed=False)
         native = NativeMemoryTools(memory2)
-        found, state, _ = native.invoke('breath_search', {'query': 'silverleaf'})
+        found, state, _ = native.invoke('recall', {'query': 'silverleaf'})
         self.assertEqual(state, '成功', found)
         self.assertIn(f'[Memory ID: {memory_id} |', found)
-        exact, state, _ = native.invoke('memory_read', {'memory_id': memory_id})
+        exact, state, _ = native.invoke('read_memory', {'memory_id': memory_id})
         self.assertEqual(state, '成功', exact)
         self.assertIn(body, exact)
         chat2.send('还记得 video night 那次吗', message_id='seq-5')

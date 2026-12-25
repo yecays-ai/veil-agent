@@ -45,6 +45,8 @@ export function BookkeepingView({
   phoneShell?: boolean;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
   const phoneShellRef = useRef(phoneShell);
   phoneShellRef.current = phoneShell;
   const exitRef = useRef(onExit);
@@ -69,7 +71,7 @@ export function BookkeepingView({
     const style = getComputedStyle(document.documentElement);
     const palette = Object.fromEntries(paletteKeys.map((key) => [key, style.getPropertyValue("--veil-" + key).trim()]));
     const { safeTop, safeBottom } = readSafeInsets();
-    target.postMessage({ type: "bookkeepingTheme", palette, safeTop, safeBottom }, TARGET_ORIGIN);
+    target.postMessage({ type: "bookkeepingTheme", theme: themeRef.current, palette, safeTop, safeBottom }, TARGET_ORIGIN);
     target.postMessage({ type: "bookkeepingRefresh", alpha: 0.78, refresh: false }, TARGET_ORIGIN);
   };
 

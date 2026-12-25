@@ -132,7 +132,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
                for kind in denied},
         }
         memory = self.memory(rows=rows)
-        hits = memory.call('breath_search', {'query': QUERY}, search_rows=True)
+        hits = memory.call('recall', {'query': QUERY}, search_rows=True)
         self.assertTrue(hits)
         self.assertFalse({hit['id'] for hit in hits} & {*denied, 'plan', 'gone'})
         self.recall(memory)

@@ -145,7 +145,7 @@ class OriginalPhoneHome(unittest.TestCase):
                         folder.click()
                         panel = page.locator(".folder-panel")
                         expect(panel).to_be_visible()
-                        panel.get_by_role("button").first.click()
+                        panel.get_by_title("移出文件夹").first.click()
                         expect(folder).to_have_count(0)
                         page.reload()
                         expect(source).to_be_visible()
@@ -186,10 +186,55 @@ class OriginalPhoneHome(unittest.TestCase):
             page.goto(f"http://127.0.0.1:{port}/mobile/?t={token}")
             expect(page.locator('[data-app-id="activity"] img')).to_have_attribute("src", image)
             expect(page.locator('[data-has-wallpaper="true"]')).to_be_visible()
+            page.wait_for_function("localStorage.getItem('veil.phone.desktop.layout.v2') !== null")
             migrated = page.evaluate("JSON.parse(localStorage.getItem('veil.phone.desktop.layout.v2'))")
+            self.assertNotIn("iconImages", migrated)
             self.assertEqual(migrated["icons"], [{"id":"activity","page":0,"row":2,"col":3}])
             self.assertEqual(migrated["wallpaperBlur"], 7)
             self.assertIsNotNone(page.evaluate("localStorage.getItem('companion-phone.appearance.v1')"))
+            context.close()
+
+            # Guard picker page cap and use keyboard to open the surviving app.
+            context = browser.new_context(viewport={"width": 430, "height": 932}, is_mobile=True, has_touch=True)
+            page = context.new_page()
+            full = {"theme":"mist","preset":"minimal","pageCount":5,"icons":[],"dock":["messages"],"folders":{},
+                    "widgets":[{"id":f"w{p}-{r}","kind":"cassette","size":"4x2","page":p,"row":r,"col":1}
+                               for p in range(5) for r in (1,3,5)]}
+            page.add_init_script("if (!localStorage.getItem('veil.phone.desktop.layout.v2')) "
+                                 "localStorage.setItem('veil.phone.desktop.layout.v2', " + json.dumps(json.dumps(full)) + ")")
+            page.goto(start)
+            page.get_by_role("button", name="信息", exact=True).focus()
+            page.keyboard.press("Enter")
+            expect(page.locator(".imsg-large-title")).to_have_text("信息")
+            page.get_by_role("button", name="桌面", exact=True).click()
+            tape = page.locator(".wf-cassette").first.bounding_box()
+            page.mouse.move(tape["x"] + tape["width"]/2, tape["y"] + tape["height"]/2)
+            page.mouse.down()
+            page.wait_for_timeout(450)
+            page.mouse.up()
+            page.get_by_role("button", name="小组件与风格").click()
+            picker = page.get_by_role("dialog", name="桌面与小组件")
+            picker.get_by_role("button", name="自主活动", exact=True).click()
+            expect(picker.get_by_role("alert")).to_contain_text("桌面已满")
+            picker.get_by_role("button", name=re.compile("旋转黑胶唱片")).click()
+            expect(picker.get_by_role("alert")).to_contain_text("桌面已满")
+            self.assertEqual(page.locator(".page-dot").count(), 5)
+            picker.get_by_role("button", name="关闭").click()
+            page.locator(".widget-tile").first.get_by_role("button", name="移除小组件").click()
+            page.get_by_role("button", name="切换到第 5 页").click()
+            page.get_by_role("button", name="小组件与风格").click()
+            picker.get_by_role("button", name=re.compile("旋转黑胶唱片")).click()
+            expect(page.locator(".page-dot.active")).to_have_attribute("aria-label", "切换到第 1 页")
+            expect(page.locator(".wf-vinyl")).to_have_count(1)
+            self.assertEqual(page.locator(".page-dot").count(), 5)
+            page.evaluate("""() => {
+              localStorage.setItem('veil.phone.desktop.layout.v2', JSON.stringify({
+                theme:'mist', preset:'minimal', pageCount:1000000, icons:[], widgets:[], dock:['toString'], folders:{}
+              }));
+            }""")
+            page.reload()
+            expect(page.locator(".page-dot")).to_have_count(2)
+            expect(page.locator("[data-app-id='messages']").first).to_be_visible()
             context.close()
 
             # Both genuine history projection and the phone launcher must honor sealed cards.

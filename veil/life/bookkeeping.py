@@ -284,7 +284,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
 
 
 BOOKKEEPING_TOOL = {'type':'function','function':{
-    'name':'bookkeeping','description':'View the shared real ledger, complete filtered totals, account balances and current billing-cycle budgets, or record a real transaction for the owner (lan) or character (peter) when the expense or income actually occurred and its amount is known. Never enter virtual allowance or API usage here; those have their own tools/accounting.',
+    'name':'ledger','description':'View the shared real ledger, complete filtered totals, account balances and current billing-cycle budgets, or record a real transaction for the owner (lan) or character (peter) when the expense or income actually occurred and its amount is known. Never enter virtual allowance or API usage here; those have their own tools/accounting.',
     'parameters':{'type':'object','properties':{
         'action':{'type':'string','enum':['view','add_transaction']},
         'memberId':{'type':'string','enum':['lan','peter']},
@@ -311,7 +311,7 @@ def invoke(chat, args, record_id):
         receipt = next((row for row in result['transactions'] if row['id'] == record_id), None)
         if receipt is None:
             raise RuntimeError('Transaction receipt unavailable.')
-        return dump({'transaction': receipt}), '成功', 'bookkeeping'
+        return dump({'transaction': receipt}), '成功', 'ledger'
     member, month, offset = args.get('memberId'), args.get('month'), args.get('offset', 0)
     require(member in (None, 'lan', 'peter') and type(offset) is int and offset >= 0)
     prefs = result.pop('prefs')
@@ -344,4 +344,4 @@ def invoke(chat, args, record_id):
     result['transactions'] = rows[offset:offset+20]
     result['total'] = len(rows)
     result['next_offset'] = offset+20 if offset+20 < len(rows) else None
-    return dump(result), '成功', 'bookkeeping'
+    return dump(result), '成功', 'ledger'

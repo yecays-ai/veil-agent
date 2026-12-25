@@ -103,6 +103,8 @@ export function LiveProfileView({
   }, []);
 
   const side = relationship?.[member];
+  const canChangeAvatar = member === "user" || !!window.veilDesktop.saveAvatar;
+  const canResetAvatar = member === "user" ? !!userAvatar : !!localAvatar && !!window.veilDesktop.clearAvatar;
   const name = member === "user" ? userName : peterName;
   const displayName = member === "character" ? relationship?.user.remark || name : name;
   const otherName = member === "user" ? peterName : userName;
@@ -274,6 +276,7 @@ export function LiveProfileView({
         <div className="px-2 sm:px-5 -mt-10 relative">
           <input
             ref={avatarFileInputRef}
+            disabled={!canChangeAvatar}
             aria-label="更换头像"
             type="file"
             accept="image/*"
@@ -287,10 +290,10 @@ export function LiveProfileView({
           <div className="flex items-end justify-between gap-3">
             <button
               type="button"
-              disabled={task.busy}
+              disabled={task.busy || !canChangeAvatar}
               onClick={() => avatarFileInputRef.current?.click()}
-              aria-label="点击更换头像"
-              title="点击更换头像"
+              aria-label={canChangeAvatar ? "点击更换头像" : "头像"}
+              title={canChangeAvatar ? "点击更换头像" : undefined}
               className="relative group shrink-0 rounded-[24px] cursor-pointer active:scale-95 transition-transform focus-visible:outline-none"
             >
               <div
@@ -305,7 +308,7 @@ export function LiveProfileView({
                   name.slice(0, 1)
                 )}
               </div>
-              <span
+              {canChangeAvatar && <span
                 className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full flex items-center justify-center shadow-md"
                 style={{
                   backgroundColor: "var(--veil-ink)",
@@ -314,12 +317,12 @@ export function LiveProfileView({
                 }}
               >
                 <Camera className="w-3.5 h-3.5" />
-              </span>
+              </span>}
             </button>
 
             <div className="flex flex-wrap justify-end gap-2">
-              <ProfileAction disabled={task.busy} onClick={() => avatarFileInputRef.current?.click()}>更换头像</ProfileAction>
-              {((member === "character" && localAvatar) || (member === "user" && userAvatar)) && (
+              {canChangeAvatar && <ProfileAction disabled={task.busy} onClick={() => avatarFileInputRef.current?.click()}>更换头像</ProfileAction>}
+              {canResetAvatar && (
                 <ProfileAction disabled={task.busy} onClick={resetAvatar}>恢复默认</ProfileAction>
               )}
               {member === "character" && onOpenChat && <ProfileAction variant="accent" onClick={onOpenChat}>发消息</ProfileAction>}

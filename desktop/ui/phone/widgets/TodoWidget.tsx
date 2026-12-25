@@ -16,7 +16,16 @@ export function TodoWidget({ revision }: { revision: number }) {
     setTodoError("");
   }
   useEffect(() => {
-    void reloadTodos().catch(() => setTodoError("待办未同步"));
+    let day = today();
+    const reload = () => void reloadTodos().catch(() => setTodoError("待办未同步"));
+    const checkDay = () => {
+      const next = today();
+      if (day !== next) { day = next; reload(); }
+    };
+    reload();
+    const timer = window.setInterval(checkDay, 15000);
+    document.addEventListener("visibilitychange", checkDay);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", checkDay); };
   }, [revision]);
 
   async function toggleTodo(row: Row) {
@@ -50,6 +59,7 @@ export function TodoWidget({ revision }: { revision: number }) {
               key={item.id}
               type="button"
               className="wf-todo-row"
+              aria-pressed={done}
               disabled={
                 todoBusy || item.read_only || ["expired", "cancelled"].includes(item.state) ||
                 (recurring(item) && !due(item, today()))

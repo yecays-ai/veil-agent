@@ -43,34 +43,31 @@ def _tool_rows(chat):
     except Exception:
         return rows
     overrides = prompts.tool_overrides()
-    canonical_names = {alias: name for name, alias in getattr(schemas, 'aliases', {}).items()}
     for schema in schemas:
         function = schema.get('function') if isinstance(schema, dict) else None
         if not isinstance(function, dict):
             continue
         label = function.get('name')
-        canonical = canonical_names.get(label, label)
-        if not isinstance(canonical, str) or not canonical:
+        if not isinstance(label, str) or not label:
             continue
-        if canonical in registry.TEXT_TOOL_IDS:
+        if label in registry.TEXT_TOOL_IDS:
             continue  # already listed as its own text entry
-        key = label if isinstance(label, str) and label else canonical
         description = function.get('description') or ''
-        overridden = key in overrides
+        overridden = label in overrides
         rows.append({
-            'id': TOOL_ID_PREFIX + key,
+            'id': TOOL_ID_PREFIX + label,
             'category': 'tools',
-            'title': label if label != canonical else canonical,
+            'title': label,
             'kind': 'text',
             'kind_label': '工具说明',
-            'site': '工具定义里；' + ('每轮都带' if canonical in _always_on() else '打开对应组时带'),
+            'site': '工具定义里；' + ('每轮都带' if label in _always_on() else '打开对应组时带'),
             'editable': True,
             'overridden': overridden,
             'default_changed': False,
             'note': '保存后，下一次请求里的工具说明就是这一版。',
             'text': description,
             'bytes': len(description.encode('utf-8')),
-            'source': ('persona/instructions/' + TOOL_ID_PREFIX + key + '.md' if overridden
+            'source': ('persona/instructions/ 中保存的自定义说明' if overridden
                        else '工具定义（代码默认）'),
         })
     rows.sort(key=lambda row: row['title'].lower())

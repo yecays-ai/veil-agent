@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { useRef, useState, type CSSProperties } from "react";
 import { ImageCropDialog, type CropShape } from "./ImageCropDialog";
 import { encodeStoredImage } from "./imageProcessing";
 
@@ -39,7 +39,9 @@ type CropOptions = { shape?: CropShape; title?: string; alt?: string; outputSize
 export function useImageCrop() {
   const [draft, setDraft] = useState<(CropOptions & {source: string}) | null>(null);
   const [error, setError] = useState("");
+  const selection = useRef(0);
   const choose = async (file: File, options: CropOptions) => {
+    const request = ++selection.current;
     setError("");
     try {
       const {image, url} = await loadImage(file, options.maxMB ?? 20);
@@ -49,9 +51,9 @@ export function useImageCrop() {
         const ctx = canvas.getContext("2d"); if (!ctx) throw Error("无法处理图片");
         ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
         const source = await encodeStoredImage(canvas, file.type === "image/png" ? "image/png" : "image/jpeg");
-        setDraft({...options, source});
+        if (request === selection.current) setDraft({...options, source});
       } finally { URL.revokeObjectURL(url); }
-    } catch(e) { setError(e instanceof Error ? e.message : "图片读取失败"); }
+    } catch(e) { if (request === selection.current) setError(e instanceof Error ? e.message : "图片读取失败"); }
   };
   const save = async (data: string, blur?: number) => {
     if (!draft) return;

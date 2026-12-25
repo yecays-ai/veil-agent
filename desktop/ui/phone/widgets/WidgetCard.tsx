@@ -40,17 +40,17 @@ function RecordWidget({ vinyl }: { vinyl: boolean }) {
   };
   if (vinyl) {
     return (
-      <div className="widget-card-inner widget-surface wf-vinyl" onClick={toggle}>
+      <button type="button" aria-label="黑胶动画" aria-pressed={playing} className="widget-card-inner widget-surface wf-vinyl" onClick={toggle}>
         <div className={`wf-vinyl-arm ${playing ? "playing" : ""}`} />
         <div className={`wf-vinyl-disc ${playing ? "playing" : ""}`}><div className="wf-vinyl-hole" /></div>
         <div className="text-[10.5px] font-semibold" style={{ color: "var(--veil-ink-secondary)" }}>
           {playing ? "正在旋转 · 轻触暂停" : "已暂停 · 轻触旋转"}
         </div>
-      </div>
+      </button>
     );
   }
   return (
-    <div className="widget-card-inner widget-surface wf-cassette" onClick={toggle}>
+    <button type="button" aria-label="磁带动画" aria-pressed={playing} className="widget-card-inner widget-surface wf-cassette text-left" onClick={toggle}>
       <div className="wf-tape-body">
         <div className="wf-tape-screws"><span className="wf-tape-screw" /><span className="wf-tape-screw" /></div>
         <div className="wf-tape-label">
@@ -76,7 +76,7 @@ function RecordWidget({ vinyl }: { vinyl: boolean }) {
           <Equalizer playing={playing} />
         </div>
       </div>
-    </div>
+    </button>
   );
 }
 
@@ -85,7 +85,7 @@ function QuoteWidget({ summary }: { summary: LivePhoneSummary }) {
   const quotes = summary.quotes;
   const index = quoteIdx % Math.max(1, quotes.length);
   return (
-    <div className="widget-card-inner wf-quote-dark" onClick={(e) => {
+    <button type="button" aria-label="下一条夜话摘录" className="widget-card-inner wf-quote-dark text-left" onClick={(e) => {
         e.stopPropagation();
         setQuoteIdx(index + 1);
       }}>
@@ -95,7 +95,7 @@ function QuoteWidget({ summary }: { summary: LivePhoneSummary }) {
         <span>{summary.characterName}</span>
         <span>{quotes.length ? index + 1 : 0}/{quotes.length}</span>
       </div>
-    </div>
+    </button>
   );
 }
 

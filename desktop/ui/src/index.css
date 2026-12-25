@@ -523,7 +523,7 @@ html.mobile .font-editorial {
 }
 
 .veil-streak-pill[data-lit="true"] {
-  background-color: #ffe8d9;
+  background-color: rgba(255, 168, 116, 0.30);
   color: #b5451d;
 }
 [data-theme="midnight"] .veil-streak-pill[data-lit="true"] {

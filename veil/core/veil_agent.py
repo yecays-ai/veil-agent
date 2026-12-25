@@ -46,7 +46,6 @@ from veil.persona.voice_style import VoiceStyle
 from veil.system.ledger_recovery import Store as Store
 from veil.tools import pending_approvals as approval_requests
 from veil.tools.tool_activity import interrupted_tool_action_context, visible_tool_timeline
-from veil.tools.tool_aliases import validate_tool_aliases
 
 PHOTO_MIME_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 _CHANNEL_HOOKS = frozenset({
@@ -93,7 +92,6 @@ class Chat:
         self.opening_refresh_needed = self.trim_noted = False
         self.last_self = self.trim_note = None
         self.memory, self.tools, self.approval, self.output, self.voice = memory, tools, approval, output, voice
-        self.tool_aliases, self.active_tool_aliases = validate_tool_aliases(getattr(cfg, 'tool_aliases', None)), {}
         from veil.integrations.mcp_local import default_services
         initial_services, managed_env = default_services(cfg)
         if cfg.id == 'peter':

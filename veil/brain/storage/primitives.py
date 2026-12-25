@@ -218,8 +218,13 @@ def story_edited_after_save(edited_at, event):
     return bool(edited and (not saved or edited.astimezone() > saved.astimezone()))
 
 
+def normalize_paragraphs(text):
+    return '\n\n'.join(line for block in re.split(r'\r?\n\s*\r?\n', (text or '').strip())
+                       if (line := ' '.join(block.split())))
+
+
 def story_projection(story, limit):
-    text = ' '.join((story or '').split())
+    text = normalize_paragraphs(story)
     if limit <= 0:
         return text
     limit = max(120, limit)

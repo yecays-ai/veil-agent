@@ -252,6 +252,7 @@ export function ComposerDrawer({
                 })}
               </div>
               <div className="flex-1 overflow-y-auto veil-scroll space-y-1.5 pr-0.5">
+                {!providerModels.length && <p className="py-5 text-center text-[12px]" style={VEIL_MUTED}>尚未接入模型</p>}
                 {providerModels.map((m) => {
                   const selected = m.id === modelPicker.activeModelId;
                   return (

@@ -152,11 +152,13 @@ class ChatSendUITests(unittest.TestCase):
             desktop=browser.new_page(viewport={'width':1440,'height':900})
             desktop.expose_function('fixtureRequest',request)
             desktop.add_init_script("""window.veilDesktop=new Proxy({request:window.fixtureRequest,
-                detachedViews:async()=>[],getVisualTheme:async()=>'rose',getAvatar:async()=>'',getPinned:async()=>false},
+                detachedViews:async()=>[],getVisualTheme:async()=>({visualTheme:'night'}),getAvatar:async()=>'',getPinned:async()=>false},
                 {get:(o,k)=>o[k]||(async()=>null)});""")
             open_renderer(desktop, '?view=bookkeeping&detached=1')
             dfr=desktop.frame_locator('iframe[title="我们的账本"]')
             expect(dfr.get_by_text('Reward fixture',exact=True)).to_be_visible()
+            expect(desktop.locator('html')).to_have_attribute('data-theme', 'midnight')
+            expect(dfr.locator('html')).to_have_attribute('data-theme', 'midnight')
             page.reload()  # A shared-app deep link remains on its current page.
             fr.get_by_role('button',name='流水',exact=True).click()
             fr.get_by_text('Transfer fixture',exact=True).click()
@@ -197,14 +199,54 @@ class ChatSendUITests(unittest.TestCase):
                     page.locator(".imsg-pinned-card").first.click()
                     box, send = page.get_by_placeholder('和 ',exact=False), page.get_by_role('button',name='发送',exact=True)
                     pixels = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAKklEQVR4nGP8z0AdwEQlcxhGDSIMRsOIMBgNI8JgNIwIg9EwIgwGXxgBAHuqAS9ARg1/AAAAAElFTkSuQmCC')
+                    # Reject an earlier plain-text send. Its ID must not be reused by an attachment caption.
+                    sends = []
+                    uploads = []
+                    reject_plain = True
+                    reject_caption = True
+                    def observe_send(route):
+                        nonlocal reject_plain, reject_caption
+                        body = route.request.post_data_json
+                        sends.append(body)
+                        if body['text'].lstrip().startswith('/'):
+                            # Never let a regression execute a real command even in the fixture.
+                            route.fulfill(status=503, json={'error': 'command trap', 'message': 'Fixture trapped command'})
+                        elif body['text'] == 'Image sent first' and reject_plain:
+                            reject_plain = False
+                            route.fulfill(status=503, json={'error': 'fixture', 'message': 'Fixture text refused'})
+                        elif body['text'] == 'Image sent first' and reject_caption:
+                            reject_caption = False
+                            route.fulfill(status=503, json={'error': 'fixture', 'message': 'Fixture caption refused'})
+                        else:
+                            route.continue_()
+                    page.route('**/api/send', observe_send)
+                    page.on('request', lambda r: uploads.append(r) if r.url.endswith('/api/media') else None)
+                    box.fill('Image sent first')
+                    send.click()
+                    expect(page.get_by_role('button', name=re.compile('Fixture text refused'))).to_be_visible()
+                    expect(box).to_have_value('Image sent first')
                     page.get_by_role('button',name='更多功能').click()
                     page.get_by_role('button',name='媒体 / 文件').click()
                     page.locator('input[type=file]').set_input_files({'name': 'test.png', 'mimeType': 'image/png', 'buffer': pixels})
+                    box.fill('/quit')
+                    send.click()
+                    expect(page.get_by_role('button', name=re.compile('带附件的消息不能执行命令'))).to_be_visible()
+                    expect(box).to_have_value('/quit')
+                    self.assertEqual(len(sends), 1)
+                    self.assertEqual(len(uploads), 0)
                     box.fill('Image sent first')
+                    send.click()
+                    expect(page.get_by_role('button', name=re.compile('Fixture caption refused'))).to_be_visible()
+                    expect(box).to_have_value('Image sent first')
                     send.click()
                     image = page.locator('[data-message-id]').filter(has=page.get_by_role('img',name='test.png')).first
                     expect(image).to_be_visible()
                     expect(box).to_have_value('')
+                    captions = [v for v in sends if v['text'] == 'Image sent first']
+                    self.assertEqual(len(captions), 3)
+                    self.assertNotEqual(captions[0]['request_id'], captions[1]['request_id'])
+                    self.assertEqual(captions[1]['request_id'], captions[2]['request_id'])
+                    self.assertEqual(len(uploads), 1)
                     box.fill('Text sent second')
                     send.click()
                     box.blur()
@@ -245,6 +287,41 @@ class ChatSendUITests(unittest.TestCase):
                     self.assertTrue(fixture.wait(lambda: [
                         row['content'] for row in fixture.store.read('test/chat.jsonl') if row.get('role') == 'user'
                     ] == expected))
+                    # Actual grouped-photo taps select that photo only, and the native lightbox owns focus.
+                    image_media = next(row['media'] for row in fixture.store.read('test/chat.jsonl')
+                                       if row.get('role') == 'user' and row.get('media'))
+                    for index in range(2):
+                        fixture.hub.push('assistant', '[图片]', message_id=f'group-photo-{index}',
+                                         request_id=f'photo-fixture_{index}', media=image_media)
+                    group = page.locator('[data-message-id="group-photo-0"]')
+                    toggle = group.locator('.cps-toggle')
+                    expect(toggle).to_be_visible()
+                    toggle.click()
+                    photos = group.locator('.cps-photo')
+                    photos.nth(1).click()
+                    lightbox = page.get_by_role('dialog', name='查看原图')
+                    expect(lightbox).to_be_visible()
+                    expect(lightbox.get_by_role('button', name='关闭')).to_be_focused()
+                    page.keyboard.press('Escape')
+                    expect(lightbox).to_have_count(0)
+                    photos.nth(0).click(button='right')
+                    page.get_by_text('多选', exact=True).click()
+                    expect(page.get_by_text(re.compile(r'已选择\s*1\s*条消息'))).to_be_visible()
+                    photos.nth(1).click()
+                    expect(page.get_by_text(re.compile(r'已选择\s*2\s*条消息'))).to_be_visible()
+                    photos.nth(0).click()
+                    expect(page.get_by_text(re.compile(r'已选择\s*1\s*条消息'))).to_be_visible()
+                    page.get_by_role('button', name='完成', exact=True).click()
+
+                    raw = b'Fictional attachment contents'
+                    attachment = fixture.hub.media.save_attachment({'name': 'fixture.txt', 'suffix': '.txt',
+                        'mime': 'text/plain', 'view': 'text', 'size': len(raw), 'data': raw})
+                    fixture.hub.push('assistant', 'Attachment fixture', message_id='text-attachment',
+                                     attachments=[attachment])
+                    page.locator('[data-message-id="text-attachment"]').get_by_text('在聊天里查看', exact=True).click()
+                    expect(page.get_by_text(raw.decode(), exact=True)).to_be_visible()
+                    expect(page.get_by_role('menu')).to_have_count(0)
+
                     def reject_image(route):
                         route.fulfill(status=503, json={'error': 'fixture', 'message': 'Fixture image refused'})
                     page.route('**/api/send', reject_image)
@@ -483,9 +560,26 @@ class ChatSendUITests(unittest.TestCase):
             expect(css.locator('textarea')).to_be_visible()
             css.locator('textarea').fill(':root { --fixture-chat-marker: passed; }')
             wallpaper = page.locator('section').filter(has=page.get_by_role('heading', name='聊天专属背景'))
-            wallpaper.locator('input[type=file]').set_input_files({'name':'fixture.png','mimeType':'image/png','buffer':buffer.getvalue()})
+            # Delay the first canvas encoding; the latest selected image still owns the crop.
+            page.evaluate("""() => { const original = HTMLCanvasElement.prototype.toBlob;
+                let first = true; HTMLCanvasElement.prototype.toBlob = function(callback, ...args) {
+                    if (!first) return original.call(this, callback, ...args);
+                    first = false; return original.call(this, blob => {window.releaseFirstEncode = () => callback(blob)}, ...args);
+                };
+            }""")
+            stale = BytesIO()
+            Image.new('RGB', (33, 33), '#3344ff').save(stale, 'PNG')
+            picker = wallpaper.locator('input[type=file]')
+            picker.set_input_files({'name':'first.png','mimeType':'image/png','buffer':stale.getvalue()})
+            page.wait_for_function('typeof window.releaseFirstEncode === "function"')
+            picker.set_input_files({'name':'fixture.png','mimeType':'image/png','buffer':buffer.getvalue()})
             dialog = page.get_by_role('dialog',name='调整背景图片')
             expect(dialog).to_be_visible()
+            preview = dialog.locator('img')
+            page.wait_for_function('document.querySelector("dialog img")?.naturalWidth === 80')
+            page.evaluate('window.releaseFirstEncode()')
+            page.wait_for_function('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+            self.assertEqual(preview.evaluate('(e) => e.naturalWidth'), 80)
             dialog.get_by_role('slider', name='模糊程度').fill('9')
             dialog.get_by_role('button',name='完成').click()
             expect(dialog).to_have_count(0)

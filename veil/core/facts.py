@@ -8,6 +8,7 @@ import re
 from urllib.parse import urlsplit
 
 from veil.core.agent_types import UserError
+from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 
 MESSAGE_FRAMING_BYTES = 16
 DEFAULT_IMAGE_TOKENS = 4096
@@ -285,7 +286,10 @@ def tool_state(item):
 
 def activity_view(row):
     row = dict(row)
-    tools = row.get('tools', [])
+    tools = [{**item, 'tool': recorded_tool_name(item), 'path': recorded_target(item, item.get('path')) or recorded_tool_name(item)}
+             if isinstance(item, dict) and isinstance(item.get('tool'), str) and isinstance(item.get('path'), str) else item
+             for item in row.get('tools', [])]
+    row['tools'] = tools
     failed = [item for item in tools if tool_failed(item)]
     if row.get('result') == '完成' and failed:
         row['result'] = '部分完成' if any(item.get('state') == '成功' for item in tools) else '失败'

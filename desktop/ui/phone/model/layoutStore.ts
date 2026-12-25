@@ -1,5 +1,6 @@
 import {
   DOCK_MAX,
+  PAGE_MAX,
   GRID_COLS,
   GRID_ROWS,
   WIDGET_SPAN,
@@ -11,33 +12,16 @@ import {
   type WidgetKind,
   type WidgetSize,
 } from "./types";
-import { APP_REGISTRY, isFolderId } from "./apps";
-import { createPreset, importLegacyLayout } from "./presets";
+import { isFolderId } from "./apps";
+import { createPreset, importLegacyLayout, validateLayout } from "./presets";
 
 const STORAGE_KEY = "veil.phone.desktop.layout.v2";
-
-function isKnownTile(id: string, folders: Record<string, unknown>): boolean {
-  return id in APP_REGISTRY || (isFolderId(id) && id in folders);
-}
 
 export function loadDesktopState(defaultTheme: ThemeId = "mist"): DesktopState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return importLegacyLayout(defaultTheme);
-    const parsed = JSON.parse(raw) as DesktopState;
-    if (!parsed || !Array.isArray(parsed.icons) || !Array.isArray(parsed.dock)) {
-      return createPreset("minimal", defaultTheme);
-    }
-    const folders = parsed.folders && typeof parsed.folders === "object" ? parsed.folders : {};
-    return {
-      ...parsed,
-      theme: defaultTheme,
-      icons: parsed.icons.filter((i) => isKnownTile(i.id, folders)),
-      dock: parsed.dock.filter((id) => id in APP_REGISTRY).slice(0, DOCK_MAX),
-      folders,
-      wallpaperBlur: typeof parsed.wallpaperBlur === "number" ? parsed.wallpaperBlur : 6,
-      wallpaperScrim: typeof parsed.wallpaperScrim === "number" ? parsed.wallpaperScrim : 38,
-    };
+    const layout = raw ? JSON.parse(raw) : importLegacyLayout(defaultTheme);
+    return validateLayout({ ...layout, theme: defaultTheme });
   } catch {
     return createPreset("minimal", defaultTheme);
   }
@@ -96,8 +80,11 @@ function fits(grid: Occupancy, row: number, col: number, height: number, width: 
 }
 
 // Search each page's grid once. When none fits, the first cell on a fresh page always does.
-function firstSpace(state: DesktopState, firstPage: number, endPage: number, height = 1, width = 1) {
-  for (let page = firstPage; page < endPage; page++) {
+function firstSpace(state: DesktopState, firstPage: number, height = 1, width = 1) {
+  const pages = Array.from({ length: state.pageCount }, (_, page) => page);
+  const candidates = pages.slice(firstPage);
+  if (state.pageCount >= PAGE_MAX) candidates.push(...pages.slice(0, firstPage));
+  for (const page of candidates) {
     const grid = buildOccupancy(state, page);
     for (let row = 1; row <= GRID_ROWS - height + 1; row++) {
       for (let col = 1; col <= GRID_COLS - width + 1; col++) {
@@ -105,11 +92,12 @@ function firstSpace(state: DesktopState, firstPage: number, endPage: number, hei
       }
     }
   }
-  return { page: state.pageCount, row: 1, col: 1 };
+  return state.pageCount < PAGE_MAX ? { page: state.pageCount, row: 1, col: 1 } : null;
 }
 
 export function restoreShortcut(state: DesktopState, id: BuiltinAppId, currentPage: number) {
-  const cell = firstSpace(state, currentPage, state.pageCount);
+  const cell = firstSpace(state, currentPage);
+  if (!cell) return null;
   return {
     state: moveIconToCell(state, id, false, cell.page, cell.row, cell.col),
     addedPage: cell.page,
@@ -244,7 +232,8 @@ export function removeAppFromFolder(
     nextFolders[folderId] = { ...folder, apps: remaining };
   }
 
-  const cell = firstSpace({ ...state, icons: nextIcons }, activePage, activePage + 1);
+  const cell = firstSpace({ ...state, icons: nextIcons }, activePage);
+  if (!cell) return state;
   nextIcons.push({ id: appId, ...cell });
 
   return {
@@ -287,9 +276,10 @@ export function addWidgetToDesktop(
   kind: WidgetKind,
   size: WidgetSize,
   preferredPage: number,
-): { state: DesktopState; addedPage: number } {
+): { state: DesktopState; addedPage: number } | null {
   const [rSpan, cSpan] = WIDGET_SPAN[size];
-  const cell = firstSpace(state, preferredPage, state.pageCount, rSpan, cSpan);
+  const cell = firstSpace(state, preferredPage, rSpan, cSpan);
+  if (!cell) return null;
   const widget = { id: `w-${kind}-${Date.now().toString(36)}`, kind, size, ...cell };
   return {
     state: {

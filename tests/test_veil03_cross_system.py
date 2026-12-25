@@ -93,7 +93,7 @@ class VeilThreeTicketCrossSystemTests(unittest.TestCase):
 
         def model(*args, **kwargs):
             call_id = next(calls)
-            message = (_tool_msg(call_id, 'write_file', {'path': 'audit.txt', 'content': 'once'})
+            message = (_tool_msg(call_id, 'scribble', {'path': 'audit.txt', 'content': 'once'})
                        if call_id else SimpleNamespace(content='done', tool_calls=[]))
             return message, 100, 20, 0
 
@@ -127,7 +127,7 @@ class VeilThreeTicketCrossSystemTests(unittest.TestCase):
             'title': 'Harbor Evening', 'content': 'Initial harbor note.', 'importance': 8,
         }))
         rev = brain_read.memory_revision(mem_a.brain_authority.db_path, mid, full=True)
-        mem_a.call('trace', {
+        mem_a.call('trace_mem', {
             'bucket_id': mid, 'content': f'User curated harbor evening: {secret_fact}.',
             'title': 'Harbor Evening', 'edit_reason': 'user edit', 'expected_sha256': rev,
         })
@@ -142,7 +142,7 @@ class VeilThreeTicketCrossSystemTests(unittest.TestCase):
             if calls['n'] == 1:
                 calls['saw_secret'] = secret_fact in blob
                 extracted = secret_fact if calls['saw_secret'] else 'MISSING'
-                return (_tool_msg('tc_write_1', 'write_file', {
+                return (_tool_msg('tc_write_1', 'scribble', {
                     'path': 'summary.txt', 'content': f'Updated with {extracted}\n',
                 }), 120, 30, 0)
             return (SimpleNamespace(content=f'Done updating summary.txt with {secret_fact}.', tool_calls=[]), 150, 25, 0)
@@ -165,7 +165,7 @@ class VeilThreeTicketCrossSystemTests(unittest.TestCase):
             self.assertEqual(reader.versions(mid)[0]['old_content'], 'Initial harbor note.')
 
         tool_rows = self.store.read('role_a/tools.jsonl')
-        self.assertTrue(any(r.get('tool') == 'write_file' and r.get('state') == '成功' for r in tool_rows))
+        self.assertTrue(any(r.get('tool') == 'scribble' and r.get('state') == '成功' for r in tool_rows))
         all_costs = self.store.read('costs.jsonl')
         role_req_ids = {r['id'] for r in all_costs if r.get('character') == 'role_a' and r.get('id')}
         settled = [r for r in all_costs if r.get('type') == 'settle' and r.get('id') in role_req_ids]
@@ -187,7 +187,7 @@ class VeilThreeTicketCrossSystemTests(unittest.TestCase):
 
     def test_real_crash_after_file_write_before_terminal_receipt_blocks_replay(self):
         """E.2 (Point 1): Real isolated subprocess hard-exits (os._exit) AFTER real disk write and BEFORE
-        terminal tool receipt persists. Restart + follow-up + 2nd restart must NOT execute write_file a second time."""
+        terminal tool receipt persists. Restart + follow-up + 2nd restart must NOT execute scribble a second time."""
         counter_file = self.root / 'external_write_counter.log'
         child_code = f"""
 import json, os, sys
@@ -229,12 +229,12 @@ files = tools_agent.FilesystemTools(root, cfg, store)
 native = NativeMemoryTools(mem)
 opts = file_tool_options(files, native, store=store)
 
-# Wrap real ToolDirectory.invoke: perform REAL write_file, record external counter,
+# Wrap real ToolDirectory.invoke: perform REAL scribble, record external counter,
 # then hard-crash BEFORE terminal receipt can be written (finally blocks never run!).
 orig_invoke = opts['tools'].invoke
 def crash_after_real_write(name, args, approval=input, **kw):
     res = orig_invoke(name, args, approval, **kw)
-    if name == 'write_file' and res[1] == '成功':
+    if name == 'scribble' and res[1] == '成功':
         with counter.open('a', encoding='utf-8') as f:
             f.write('WROTE\\n')
             f.flush()
@@ -244,10 +244,10 @@ def crash_after_real_write(name, args, approval=input, **kw):
 opts['tools'].invoke = crash_after_real_write
 
 raw_args = json.dumps({{'path': 'target.txt', 'content': 'written-once\\n'}})
-tc = SimpleNamespace(id='tc_crash_1', function=SimpleNamespace(name='write_file', arguments=raw_args))
+tc = SimpleNamespace(id='tc_crash_1', function=SimpleNamespace(name='scribble', arguments=raw_args))
 msg = SimpleNamespace(content='', tool_calls=[tc], model_dump=lambda **_: {{
     'role': 'assistant', 'content': '',
-    'tool_calls': [{{'id': 'tc_crash_1', 'type': 'function', 'function': {{'name': 'write_file', 'arguments': raw_args}}}}],
+    'tool_calls': [{{'id': 'tc_crash_1', 'type': 'function', 'function': {{'name': 'scribble', 'arguments': raw_args}}}}],
 }})
 chat = Chat(cfg, store, budget, lambda *a, **k: (msg, 100, 20, 0), mem, approval=lambda *_: 'y', **opts)
 chat.send('Write target.txt now')
@@ -259,10 +259,10 @@ chat.send('Write target.txt now')
         # Verify crash hit the exact boundary: disk written ONCE, tools.jsonl has orphaned start-only row, NO terminal!
         self.assertEqual(counter_file.read_text(encoding='utf-8').splitlines(), ['WROTE'])
         raw_tools = self.store.read('role_crash_1/tools.jsonl')
-        write_rows = [r for r in raw_tools if r.get('tool') == 'write_file']
+        write_rows = [r for r in raw_tools if r.get('tool') == 'scribble']
         self.assertEqual([r['state'] for r in write_rows], ['进行中'])
         facts = list(tool_fact_rows(raw_tools))
-        self.assertTrue(any(r.get('tool') == 'write_file' and orphaned for r, orphaned in facts))
+        self.assertTrue(any(r.get('tool') == 'scribble' and orphaned for r, orphaned in facts))
         # Checkpoint recorded unconfirmed outcome before crash
         cp_path = self.store.root / 'role_crash_1' / 'investigation-checkpoint.json'
         self.assertTrue(cp_path.is_file())
@@ -280,7 +280,7 @@ chat.send('Write target.txt now')
 
         def counted_invoke(name, args, approval=input, **kw):
             res = orig_invoke2(name, args, approval, **kw)
-            if name == 'write_file' and res[1] == '成功':
+            if name == 'scribble' and res[1] == '成功':
                 with counter_file.open('a', encoding='utf-8') as f:
                     f.write('WROTE\n')
             return res
@@ -291,7 +291,7 @@ chat.send('Write target.txt now')
         def model_after_restart(messages, *a, **k):
             step['n'] += 1
             if step['n'] == 1:
-                return _tool_msg('tc_retry_1', 'write_file', {'path': 'target.txt', 'content': 'written-once\n'}), 100, 20, 0
+                return _tool_msg('tc_retry_1', 'scribble', {'path': 'target.txt', 'content': 'written-once\n'}), 100, 20, 0
             tool_out = next(m['content'] for m in reversed(messages) if m.get('role') == 'tool')
             return SimpleNamespace(content=f'Guard replied: {tool_out}', tool_calls=[]), 100, 20, 0
 
@@ -318,7 +318,7 @@ chat.send('Write target.txt now')
         opts3 = file_tool_options(files3, NativeMemoryTools(mem3), store=restarted_store2)
         orig_invoke3 = opts3['tools'].invoke
         opts3['tools'].invoke = lambda name, args, approval=input, **kw: (
-            (counter_file.open('a', encoding='utf-8').write('WROTE\n') if name == 'write_file' else None),
+            (counter_file.open('a', encoding='utf-8').write('WROTE\n') if name == 'scribble' else None),
             orig_invoke3(name, args, approval, **kw),
         )[1]
         chat3 = Chat(cfg, restarted_store2, Budget(restarted_store2), model_after_restart, mem3, output=Mock(), approval=lambda *_: 'y', **opts3)
@@ -344,7 +344,7 @@ chat.send('Write target.txt now')
                 orig_invoke = opts['tools'].invoke
 
                 def tracked(name, args, approval=input, **kw):
-                    if name == 'write_file':
+                    if name == 'scribble':
                         if not allow:
                             return 'Denied by current policy.', '被拒绝', name
                         res = orig_invoke(name, args, approval, **kw)
@@ -360,11 +360,11 @@ chat.send('Write target.txt now')
                 # Seed an unconfirmed foreground write that genuinely never touched disk
                 from veil.core.facts import tool_arguments_hash
                 from veil.tools.tool_facts import record_tool_activity
-                chat0.investigation.record('Write ctrl.txt', 'req-unexec', 'write_file', args,
+                chat0.investigation.record('Write ctrl.txt', 'req-unexec', 'scribble', args,
                                            '结果未知', 'ctrl.txt', 'crashed before write', call_id='call-unexec')
                 record_tool_activity(
-                    store, role_id, 'req-unexec', 'write_file', 'ctrl.txt', '结果未知',
-                    canonical_name='write_file', call_id='call-unexec', detail='interrupted before disk write',
+                    store, role_id, 'req-unexec', 'scribble', 'ctrl.txt', '结果未知',
+                    call_id='call-unexec', detail='interrupted before disk write',
                     stamp='2026-12-21T10:00:00+08:00',
                     metadata={'side_effect': True, 'arguments_hash': tool_arguments_hash(json.dumps(args))},
                 )
@@ -378,7 +378,7 @@ chat.send('Write target.txt now')
                 def model(messages, *a, **k):
                     step['n'] += 1
                     if step['n'] == 1:
-                        return _tool_msg('tc-ctrl', 'write_file', args), 80, 20, 0
+                        return _tool_msg('tc-ctrl', 'scribble', args), 80, 20, 0
                     return SimpleNamespace(content='Done control.', tool_calls=[]), 80, 20, 0
 
                 chat1 = Chat(cfg, store, Budget(store), model, output=Mock(), approval=lambda *_: 'y', **opts)
@@ -423,10 +423,10 @@ def crash_before_client_ack(item):
         os._exit(98)
 
 raw_args = json.dumps({{'text': 'First durable bubble before ack crash', 'done': False}})
-tc = SimpleNamespace(id='tc_sm_1', function=SimpleNamespace(name='send_message', arguments=raw_args))
+tc = SimpleNamespace(id='tc_sm_1', function=SimpleNamespace(name='bubble_up', arguments=raw_args))
 msg = SimpleNamespace(content='', tool_calls=[tc], model_dump=lambda **_: {{
     'role': 'assistant', 'content': '',
-    'tool_calls': [{{'id': 'tc_sm_1', 'type': 'function', 'function': {{'name': 'send_message', 'arguments': raw_args}}}}],
+    'tool_calls': [{{'id': 'tc_sm_1', 'type': 'function', 'function': {{'name': 'bubble_up', 'arguments': raw_args}}}}],
 }})
 chat = Chat(cfg, store, budget, lambda *a, **k: (msg, 100, 25, 0), output=crash_before_client_ack)
 chat.send('Say two things please')
@@ -506,7 +506,7 @@ chat.send('Say two things please')
             'why_remembered': 'Pinned baseline compatibility proof',
         }))
         rev = brain_read.memory_revision(mem.brain_authority.db_path, mid, full=True)
-        mem.call('trace', {
+        mem.call('trace_mem', {
             'bucket_id': mid, 'content': 'Compatible edited body.', 'title': 'Rollback Proof',
             'edit_reason': 'edit', 'expected_sha256': rev,
         })

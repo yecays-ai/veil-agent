@@ -138,7 +138,7 @@ export function ChatSettingsDrawer({
       mobileFullPage={mobile}
       onClose={onClose}
       title="聊天设置"
-      subtitle={`仅作用于与 ${peterName} 的当前聊天`}
+      subtitle={`与 ${peterName} 的聊天设置`}
       ariaLabel="聊天设置"
     >
       <div className="space-y-4">
@@ -230,7 +230,7 @@ export function ChatSettingsDrawer({
 
         <WallpaperPickerCard
           title="聊天专属背景"
-          description="仅覆盖聊天页；未设置时跟随全局"
+          description="图片仅覆盖聊天页；模糊程度与全局共享"
           imageUrl={chatWallpaperUrl}
           onChange={onChangeChatWallpaper}
           blur={appearance.wallpaperBlur}
@@ -242,7 +242,7 @@ export function ChatSettingsDrawer({
         />
 
         <section className="rounded-[20px] p-4 space-y-3" style={VEIL_CARD_STYLE}>
-          <h3 className="text-[13.5px] font-semibold">背景模糊与透明度</h3>
+          <h3 className="text-[13.5px] font-semibold">背景模糊与透明度（全局共享）</h3>
           <RangeSliders
             mutedLabel
             items={[

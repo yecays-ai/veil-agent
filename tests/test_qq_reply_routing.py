@@ -103,7 +103,7 @@ class QQReplyRoutingTest(QQFixture):
         def script(messages, _):
             turns.append(len(turns))
             if len(turns) == 1:
-                return _tool_message(('voice', 'send_message', {'voice': True, 'text': 'Fictional voice'}))
+                return _tool_message(('voice', 'bubble_up', {'voice': True, 'text': 'Fictional voice'}))
             self.assertIn('QQ voice is unavailable', str(messages))
             return SimpleNamespace(content='Fictional text reply.', tool_calls=[])
 

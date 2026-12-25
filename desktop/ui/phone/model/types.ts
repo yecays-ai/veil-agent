@@ -98,6 +98,7 @@ export interface LivePhoneSummary {
 export const GRID_COLS = 4;
 export const GRID_ROWS = 6;
 export const DOCK_MAX = 4;
+export const PAGE_MAX = 5;
 
 export const WIDGET_SPAN: Record<WidgetSize, [rows: number, cols: number]> = {
   "2x2": [2, 2],

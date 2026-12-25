@@ -499,3 +499,9 @@
 .wf-heart-pulse {
   animation: soft-pulse 1.8s ease-in-out infinite;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .wf-tape-spool.playing, .wf-eq.playing span:nth-child(n), .wf-vinyl-disc.playing, .wf-heart-pulse {
+    animation: none;
+  }
+}

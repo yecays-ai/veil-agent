@@ -37,7 +37,7 @@ _UNTRUSTED_END = re.compile(
     r'</(untrusted_(?:mcp|browser|xiaohongshu|desktop_file|windows_desktop|host_output|web_history|tool_history|subagent)'
     r'(?:_[1-9][0-9]*)?)>\s*$')
 RAW_DSML_TOOL_CALL = re.compile(r'<\s*[|｜]+\s*DSML\s*[|｜]+\s*(?:tool_calls?|function_calls?|invoke|calls)\b', re.I)
-RAW_SEND_MESSAGE_TEXT_CALL = re.compile(r'(?<![A-Za-z0-9_])send_message\s*[（(]\s*(?:参数\s*[:：]\s*)?[A-Za-z_][A-Za-z0-9_]*\s*[:：=]', re.I)
+RAW_SEND_MESSAGE_TEXT_CALL = re.compile(r'(?<![A-Za-z0-9_])(?:bubble_up|send_message)\s*[（(]\s*(?:参数\s*[:：]\s*)?[A-Za-z_][A-Za-z0-9_]*\s*[:：=]', re.I)
 RAW_MESSAGE_BATCH = re.compile(r'\A(?=[\s\S]*\[\s*message\s+1\s*\])(?=[\s\S]*\[\s*message\s+2\s*\])(?=[\s\S]*\bdone\s*[:：=]\s*(?:true|false)\b)', re.I)
 
 
@@ -299,9 +299,9 @@ def assistant_retry_turn(message, content, reasoning_field='reasoning_content'):
 def model_tool_result(name, result, state, *, private_browser=False):
     if not isinstance(result, str):
         return result
-    if name == 'subagent' or isinstance(result, SubagentResult):
+    if name == 'minime' or isinstance(result, SubagentResult):
         return wrap_untrusted_tool_data('subagent', prompts.text('safety.untrusted_subagent'), result)
-    if name in ('run_command', 'long_task_status'):
+    if name in ('shell', 'quest_check'):
         return wrap_untrusted_tool_data('host_output', prompts.text('safety.untrusted_host_output'), result)
     if private_browser:
         return wrap_untrusted_tool_data('browser', prompts.text('safety.untrusted_browser'), result)
@@ -316,13 +316,12 @@ def model_tool_result(name, result, state, *, private_browser=False):
     return result
 
 
-def raw_tool_call_text_format(content, tool_aliases=None):
+def raw_tool_call_text_format(content):
     if not isinstance(content, str):
         return None
     if RAW_DSML_TOOL_CALL.search(content):
         return 'dsml'
-    if RAW_SEND_MESSAGE_TEXT_CALL.search(content) or (isinstance(alias := (tool_aliases or {}).get('send_message'), str) and re.search(
-            r'(?m)^\s*' + re.escape(alias) + r'\s*[（(]\s*(?:参数\s*[:：]\s*)?[A-Za-z_][A-Za-z0-9_]*\s*[:：=]', content, re.I)):
+    if RAW_SEND_MESSAGE_TEXT_CALL.search(content):
         return 'send_message_arguments'
     return 'numbered_message_batch' if RAW_MESSAGE_BATCH.search(content) else None
 
@@ -481,7 +480,7 @@ class TurnContext:
     def add_quote_targets(self, messages, rows, index=None):
         if not (ids := [r['message_id'] for r in rows if r.get('message_id') and r.get('persisted')]):
             return None
-        header = 'Current user message IDs in order (send_message.reply_to / message_interact): '
+        header = 'Current user message IDs in order (bubble_up.reply_to / nudge): '
         block = {'role': 'system', 'content': header + ', '.join('chat:' + m for m in ids)}
         self.labels[id(block)] = 'quote_targets'
         messages.insert(len(messages) if index is None else index, block)
@@ -603,13 +602,13 @@ class TurnContext:
     def _without_tool_image(self, raw, name):
         if name in PRIVATE_PRINT_TOOLS:
             return PRINT_PROOF_OMITTED
-        if name == 'search_chat_history':
+        if name == 'dig_back':
             return IMAGE_OMITTED_RESULT + '\n' + raw
         warn = 'Screenshot was not sent to the model'
         return identity_text(warn + ' (the current request input limit was reached); {character_name} has not seen it.\n', self.cfg) + raw
 
     def truncate_tool_result(self, message, execution, name, offered, screenshot_omitted=False, *, private_browser=False):
-        if not isinstance(raw := execution.result, str) or (screenshot_omitted and name == 'read_image'):
+        if not isinstance(raw := execution.result, str) or (screenshot_omitted and name == 'look_pic'):
             return None
         raw = self._without_tool_image(raw, name) if screenshot_omitted else raw
         marker, kind = '\n[结果已截断，完整内容未提供。]', SubagentResult if isinstance(execution.result, SubagentResult) else str
@@ -632,13 +631,13 @@ class TurnContext:
         if image := observation_image_message(execution.result, identity_names(self.cfg)):
             self.pending_image_messages.append(image)
         pending = bool(image)
-        omitted_content, omitted_display = (IMAGE_OMITTED_RESULT, '图片未发送，模型没有看到画面。') if name == 'read_image' else (OMITTED_RESULT, OMITTED_DISPLAY)
+        omitted_content, omitted_display = (IMAGE_OMITTED_RESULT, '图片未发送，模型没有看到画面。') if name == 'look_pic' else (OMITTED_RESULT, OMITTED_DISPLAY)
 
         def omit_image():
             nonlocal pending
             self.pending_image_messages.pop()
             pending = False
-            if name == 'read_image':
+            if name == 'look_pic':
                 msg['content'] = omitted_content
                 return omitted_display
             msg['content'] = model_tool_result(name, self._without_tool_image(str(execution.result), name), state, private_browser=private_browser)
@@ -686,10 +685,10 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
                 ('relationship_base', request.relationship_base_message), ('system.facts', stable))
     request.ongoing = (proj['ongoing'] if proj is not None else profile.dynamic_context()) if hasattr(profile, 'dynamic_context') else None
     request.relationship_preselected_ids = [i['id'] for i in request.relationship.get('items', []) if isinstance(i, dict) and i.get('id')]
-    request.tool_schema, request.read_tools, request.experience_entries = tool_schema, reading_tools(tool_schema, chat.tool_aliases), []
+    request.tool_schema, request.read_tools, request.experience_entries = tool_schema, reading_tools(tool_schema), []
     exp = getattr(chat, 'experience', None)
     request.experience_message = request.experience_original = (
-        exp.context(entries=request.experience_entries, read_tool=request.read_tools.get('memory_read')) if exp and not request.skip_recall else None)
+        exp.context(entries=request.experience_entries, read_tool=request.read_tools.get('read_memory')) if exp and not request.skip_recall else None)
     request.rows = (
         chat_delivery._incoming_rows(user_events) if isinstance(user_events, list) and user_events
         else [{'content': text, 'message_id': message_id, 'media': media}]
@@ -734,13 +733,13 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
                 request.thought_offer = (ch, content, ideas)
     for block in compacted_history_context(chat, groups=dropped):
         wrapped = wrap_untrusted_tool_data(
-            'history_compaction', 'Historical data only; use search_chat_history for exact quotes.', block,
+            'history_compaction', 'Historical data only; use dig_back for exact quotes.', block,
         )
         request.add(request.auxiliary_context, ('history.compacted', wrapped))
     request.quote_targets = request.add_quote_targets(request.auxiliary_context, request.rows) if tool_schema else None
     request.runtime_required = req = []
     request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message), ('capability_state', capability_snapshot))
-    profile_edit = chat.active_tool_aliases.get('profile_edit', 'profile_edit') if (not autonomy and persist_user and profile and chat.tool_mode) else None
+    profile_edit = 'jot_about_lan' if (not autonomy and persist_user and profile and chat.tool_mode) else None
     request.can_capture_relationship = bool(profile_edit and any((t.get('function') or {}).get('name') == profile_edit for t in (tool_schema or [])))
     request._sync_capture(req)
     if (cfg.tools or {}).get('enabled', True) and isinstance(prob := chat.mcp_services.problem_note(), str):

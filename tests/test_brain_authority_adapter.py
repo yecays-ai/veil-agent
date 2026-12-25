@@ -94,7 +94,7 @@ class AuthorityTests(unittest.TestCase):
             source = seed_memory(connection, {'body': 'merge source'}, embedder=None)
         finally:
             connection.close()
-        text = self.authority.call('trace', {'bucket_id': source['memory_id'],
+        text = self.authority.call('trace_mem', {'bucket_id': source['memory_id'],
                                              'merge_into': target['memory_id']})
         self.assertIn('已归档', text)
         connection = sqlite3.connect(self.db)
@@ -125,7 +125,7 @@ class AuthorityTests(unittest.TestCase):
         memory_id = created['memory_id']
         with patch.object(brain_writer, 'apply_set_state', side_effect=RuntimeError('state boom')):
             with self.assertRaisesRegex(RuntimeError, 'state boom'):
-                self.authority.call('trace', {'bucket_id': memory_id, 'content': 'updated body', 'archive': True})
+                self.authority.call('trace_mem', {'bucket_id': memory_id, 'content': 'updated body', 'archive': True})
         connection = sqlite3.connect(self.db)
         try:
             row = connection.execute('SELECT body, bucket, type FROM memories WHERE id=?', (memory_id,)).fetchone()
@@ -133,7 +133,7 @@ class AuthorityTests(unittest.TestCase):
             connection.close()
         self.assertEqual(row, ('original body', 'dynamic', 'dynamic'))
 
-        self.authority.call('trace', {'bucket_id': memory_id, 'content': 'updated body', 'archive': True})
+        self.authority.call('trace_mem', {'bucket_id': memory_id, 'content': 'updated body', 'archive': True})
         connection = sqlite3.connect(self.db)
         try:
             row = connection.execute('SELECT body, bucket, type FROM memories WHERE id=?', (memory_id,)).fetchone()

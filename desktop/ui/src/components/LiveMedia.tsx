@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Play, Pause } from "lucide-react";
 import type { ChatMessage, ChatMedia, ChatAttachment } from "../types/veil";
@@ -75,36 +75,40 @@ function ImageLightbox({
   onNavigate?: (step: number) => void;
 }) {
   const swipe = useRef<number | null>(null);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-      else if (onNavigate && e.key === "ArrowLeft") onNavigate(-1);
-      else if (onNavigate && e.key === "ArrowRight") onNavigate(1);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, onNavigate]);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
   const current = items[index];
   if (!current?.src) return null;
   return createPortal(
-    <div
-      role="dialog"
-      aria-modal="true"
+    <dialog
+      ref={dialog}
       aria-label="查看原图"
-      className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black/85 p-4"
+      className="fixed inset-0 m-0 w-full h-full max-w-none max-h-none open:flex flex-col items-center justify-center bg-black/85 backdrop:bg-transparent p-4"
       style={{
         touchAction: "none",
         paddingTop: "calc(env(safe-area-inset-top, 0px) + 16px)",
         paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)",
+        paddingLeft: "calc(env(safe-area-inset-left, 0px) + 16px)",
+        paddingRight: "calc(env(safe-area-inset-right, 0px) + 16px)",
       }}
-      onClick={onClose}
+      onCancel={e => { e.preventDefault(); onClose(); }}
+      onKeyDown={e => {
+        if (onNavigate && e.key === "ArrowLeft") onNavigate(-1);
+        else if (onNavigate && e.key === "ArrowRight") onNavigate(1);
+      }}
+      onClick={e => { e.stopPropagation(); onClose(); }}
     >
       <button
         type="button"
         aria-label="关闭"
-        className="absolute right-4 w-11 h-11 rounded-full bg-white/15 backdrop-blur-md text-white text-2xl flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
-        style={{ top: "calc(env(safe-area-inset-top, 0px) + 12px)" }}
-        onClick={onClose}
+        className="absolute w-11 h-11 rounded-full bg-white/15 backdrop-blur-md text-white text-2xl flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+        style={{ top: "calc(env(safe-area-inset-top, 0px) + 12px)", right: "calc(env(safe-area-inset-right, 0px) + 16px)" }}
+        autoFocus
+        onClick={e => { e.stopPropagation(); onClose(); }}
       >
         ×
       </button>
@@ -129,7 +133,7 @@ function ImageLightbox({
           <button type="button" aria-label="下一张" className="w-10 h-10 rounded-full bg-white/15 flex items-center justify-center text-xl cursor-pointer active:scale-95" onClick={() => onNavigate(1)}>›</button>
         </nav>
       )}
-    </div>,
+    </dialog>,
     document.body,
   );
 }

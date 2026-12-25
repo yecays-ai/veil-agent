@@ -59,18 +59,18 @@ class DesktopIconsToolsTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def test_tool_policies_and_read_only_declarations(self):
-        self.assertEqual(tool_policy('desktop_icons_read'), 'desktop_read')
-        self.assertEqual(tool_policy('desktop_icons_arrange'), 'desktop_control')
-        self.assertEqual(tool_policy('desktop_icons_restore'), 'desktop_control')
+        self.assertEqual(tool_policy('scout_icons'), 'desktop_read')
+        self.assertEqual(tool_policy('tidy_icons'), 'desktop_control')
+        self.assertEqual(tool_policy('restore_icons'), 'desktop_control')
         from veil.tools.tool_access import replay_has_side_effect
 
-        self.assertNotIn('desktop_icons_read', READ_ONLY_TOOLS)
-        self.assertFalse(replay_has_side_effect('desktop_icons_read'))
-        self.assertTrue(replay_has_side_effect('desktop_icons_arrange'))
-        self.assertTrue(replay_has_side_effect('desktop_icons_restore'))
+        self.assertNotIn('scout_icons', READ_ONLY_TOOLS)
+        self.assertFalse(replay_has_side_effect('scout_icons'))
+        self.assertTrue(replay_has_side_effect('tidy_icons'))
+        self.assertTrue(replay_has_side_effect('restore_icons'))
 
     def test_invoke_desktop_icons_read(self):
-        result, state, summary = self.interaction_tools.invoke('desktop_icons_read', {})
+        result, state, summary = self.interaction_tools.invoke('scout_icons', {})
         self.assertEqual(state, '成功')
         self.assertEqual(summary, 'Desktop icons inspection')
         self.assertIn('count', str(result))
@@ -83,7 +83,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
             {'icon_id': 'icon_paint_shortcut', 'x': 300, 'y': 420},
         ]
         result, state, summary = self.interaction_tools.invoke(
-            'desktop_icons_arrange',
+            'tidy_icons',
             {'moves': moves, 'reason': 'Align on right'}
         )
         self.assertEqual(state, '成功')
@@ -105,7 +105,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
 
         # 3. Restore
         res_restore, state_restore, summary_restore = self.interaction_tools.invoke(
-            'desktop_icons_restore', {}
+            'restore_icons', {}
         )
         self.assertEqual(state_restore, '成功')
         restored_result = json.loads(res_restore.split('\n', 1)[1])
@@ -120,7 +120,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
         self.backend = FakeDesktopIconsBackend(icons=self.icons, metrics=self.metrics,
                                                obstructions=['桌面整理软件正在运行'])
         self.interaction_tools.desktop_icons_manager.backend = self.backend
-        result, state, _ = self.interaction_tools.invoke('desktop_icons_arrange', {
+        result, state, _ = self.interaction_tools.invoke('tidy_icons', {
             'moves': [{'icon_id': 'icon_calc_shortcut', 'x': 300, 'y': 300}],
         })
         self.assertEqual(state, '成功')
@@ -140,7 +140,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
 
         self.backend.set_icon_positions = move
         result, state, _ = self.interaction_tools.invoke(
-            'desktop_icons_restore', {'snapshot_id': original['snapshot_id']})
+            'restore_icons', {'snapshot_id': original['snapshot_id']})
         self.assertEqual(state, '出错')
         self.assertIn(original['snapshot_id'], result)
         self.assertNotIn('用户操作打断', result)
@@ -154,7 +154,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
         calc['name'] = paint['name']
         self.store.append(manager.storage_path, {**original, 'snapshot_id': 'older-layout'})
         self.backend.icons.pop('icon_calc_shortcut')
-        result, state, _ = self.interaction_tools.invoke('desktop_icons_restore', {'snapshot_id': 'older-layout'})
+        result, state, _ = self.interaction_tools.invoke('restore_icons', {'snapshot_id': 'older-layout'})
         self.assertEqual(state, '出错')
         data = json.loads(result.split('\n', 1)[1])
         self.assertEqual(data['unmatched'], [paint['name']])
@@ -169,8 +169,8 @@ class DesktopIconsToolsTests(unittest.TestCase):
             {'icon_id': 'icon_calc_shortcut', 'x': 300, 'y': 300},
             {'icon_id': 'icon_paint_shortcut', 'x': 300, 'y': 420},
         ]
-        arrange = 'desktop_icons_arrange'
-        restore = 'desktop_icons_restore'
+        arrange = 'tidy_icons'
+        restore = 'restore_icons'
         manager = self.interaction_tools.desktop_icons_manager
         original = manager.take_snapshot()
         apply = self.backend.set_icon_positions
@@ -216,7 +216,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
         # Out of bounds move
         bad_moves = [{'icon_id': 'icon_calc_shortcut', 'x': -500, 'y': 100}]
         result, state, _ = self.interaction_tools.invoke(
-            'desktop_icons_arrange', {'moves': bad_moves}
+            'tidy_icons', {'moves': bad_moves}
         )
         self.assertEqual(state, '出错')
         self.assertIn('超出可见显示器区域', str(result))

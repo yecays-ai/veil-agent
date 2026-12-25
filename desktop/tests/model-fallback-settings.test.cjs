@@ -88,7 +88,7 @@ function fixture(name, api, props = {}, globals = {}) {
               : id === "lucide-react"
                 ? new Proxy({}, { get: (_, id) => String(id) })
                 : id === "react-easy-crop"
-                  ? require(path.join(__dirname, "../ui/node_modules/react-easy-crop"))
+                  ? { default: "cropper" }
                   : id === "react-easy-crop/react-easy-crop.css"
                     ? {}
                     : id === "./MemoryReviewDialog"

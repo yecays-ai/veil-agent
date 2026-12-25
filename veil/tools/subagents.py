@@ -43,7 +43,7 @@ SUBAGENT_EXCLUDED_MCP = frozenset({
     'mcp__printer__preview_note', 'mcp__printer__preview_image', 'mcp__printer__read_print', 'mcp__printer__submit_print'})
 
 SUBAGENT_TOOL = {'type': 'function', 'function': {
-    'name': 'subagent',
+    'name': 'minime',
     'description': (
         'Run independent work in parallel background subagents using the same host tools within this task\'s '
         'permissions without blocking chat. action=start launches one (task, optional label/cwd/mode=full|readonly); '
@@ -78,7 +78,7 @@ def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jo
     allowed = SUBAGENT_READONLY_NAMES if mode == 'readonly' else SUBAGENT_FULL_TOOL_NAMES
     schemas = [s for s in permitted_tools(tools.tools if tools else [], host_execution=allow_host) if s['function']['name'] in allowed]
     for s in schemas:
-        if (fn := s['function'])['name'] == 'run_command':
+        if (fn := s['function'])['name'] == 'shell':
             params = fn['parameters']
             fn['parameters'] = {**params, 'properties': {k: v for k, v in params['properties'].items() if k != 'detach'}}
             break
@@ -154,7 +154,7 @@ class Subagents(JobRecords):
         with self.lock:
             items = [f'{sid} ({(r := self._record(sid) or {}).get("label") or sid}: {r.get("status", "running")}, step {r.get("steps", 0)})'
                      for sid in self.active]
-        return f'Active subagents: {", ".join(items)}. Use long_task_status to check/stop by job_id; completion will arrive automatically.' if items else ''
+        return f'Active subagents: {", ".join(items)}. Use quest_check to check/stop by job_id; completion will arrive automatically.' if items else ''
 
     def start(self, task, *, label='', cwd='', mode='full', deps, should_stop=None):
         task_id, work = current_execution_task(), current_host_work()
@@ -345,7 +345,7 @@ class Subagents(JobRecords):
                     return value
                 return str((base / value) if host_access else (base / value).relative_to(deps['workspace']))
 
-            if name == 'run_command':
+            if name == 'shell':
                 raw_cwd = args.get('cwd')
                 args['cwd'] = data['cwd'] if raw_cwd in (None, '') else (
                     str(base / raw_cwd) if isinstance(raw_cwd, str) and not Path(raw_cwd).is_absolute() else raw_cwd)
@@ -355,12 +355,12 @@ class Subagents(JobRecords):
                         args['path'] = from_cwd(args['path'])
                     elif isinstance(args.get('paths'), list):
                         args['paths'] = [from_cwd(v) for v in args['paths']]
-                    elif name == 'list_directory' and args.get('operation') != 'info':
+                    elif name == 'case_the_lab' and args.get('operation') != 'info':
                         args['path'] = from_cwd('.')
                 except ValueError:
                     return 'Path escapes the workspace.', '被拒绝', name, [], False
         mcp = deps['mcp_services']
-        if name == 'long_task_status':
+        if name == 'quest_check':
             side_effect = self.host_jobs is not None and args.get('action') == 'stop'
         elif name.startswith('mcp__'):
             if mcp is None:
@@ -382,9 +382,9 @@ class Subagents(JobRecords):
                 from veil.tools.tool_failures import Refusal
                 detail = result.detail if isinstance(result, Refusal) else PRIVATE_BROWSER_RESULT
             record_tool_activity(
-                store, self.role, sub_id, name, str(summary)[:180], state, canonical_name=name,
+                store, self.role, sub_id, name, str(summary)[:180], state,
                 call_id=f'{sub_id}:{step}:{index}', detail=detail, stamp=now(),
-                metadata={**mcp_tool_fact_metadata(name, name, {} if private_browser else args,
+                metadata={**mcp_tool_fact_metadata(name, {} if private_browser else args,
                                                    None if private_browser else result, state),
                           'execution_task_id': data['execution_task_id'], 'subagent_id': sub_id,
                           'category': 'delegate', 'side_effect': side_effect, 'arguments_hash': arguments_hash})
@@ -393,13 +393,13 @@ class Subagents(JobRecords):
             rows = (row for row in store.read_incremental(f'{self.role}/tools.jsonl')
                     if isinstance(row, dict) and row.get('request_id') == sub_id)
             # An explicit rerun of a shell command can be intentional (e.g. retest after editing).
-            if replay_receipt(tool_fact_rows(rows), (name,), arguments_hash, recovering=name != 'run_command'):
+            if replay_receipt(tool_fact_rows(rows), (name,), arguments_hash, recovering=name != 'shell'):
                 result = 'The earlier side effect completed or is unconfirmed; check its receipt and do not replay.'
                 record('被拒绝', name, result)
                 return result, '被拒绝', name, [], False
             record('进行中', name)
         try:
-            if name == 'long_task_status':
+            if name == 'quest_check':
                 result, state, summary = (('Host jobs are unavailable.', '被拒绝', name) if self.host_jobs is None
                                           else self.host_jobs.control(args, owner=False, subagent_id=sub_id))
             elif name.startswith('mcp__'):
@@ -424,7 +424,7 @@ class Subagents(JobRecords):
     def _notify(self, data):
         sub_id = data['subagent_id']
         try:
-            text = f"Subagent {sub_id} ({data.get('label') or sub_id}) {data['status']}. Use long_task_status with job_id for the result."
+            text = f"Subagent {sub_id} ({data.get('label') or sub_id}) {data['status']}. Use quest_check with job_id for the result."
             if data.get('notify_only'):
                 self.notices.record_timeline(text, kind='subagent', event_id=sub_id)
             else:
@@ -465,27 +465,27 @@ class Subagents(JobRecords):
 
     def control(self, args, *, owner, allow_start=False, task_control=False, start_fn=None, should_stop=None):
         if not isinstance(args, dict):
-            return 'subagent expects a JSON object.', '被拒绝', 'subagent'
+            return 'minime expects a JSON object.', '被拒绝', 'minime'
         action, task_id = args.get('action'), current_execution_task()
         if action == 'start':
             if not (owner and allow_start and callable(start_fn)):
-                return 'Subagents can only be started from an active owner chat task.', '被拒绝', 'subagent'
+                return 'Subagents can only be started from an active owner chat task.', '被拒绝', 'minime'
             if set(args) - {'action', 'task', 'label', 'cwd', 'mode'}:
-                return 'start accepts task and optional label, cwd, mode.', '被拒绝', 'subagent'
+                return 'start accepts task and optional label, cwd, mode.', '被拒绝', 'minime'
             try:
-                return start_fn(args), '成功', str(args.get('label') or 'subagent')[:60]
+                return start_fn(args), '成功', str(args.get('label') or 'minime')[:60]
             except (ValueError, UserError) as exc:
-                return str(exc), '被拒绝', 'subagent'
+                return str(exc), '被拒绝', 'minime'
         if action == 'list':
             if set(args) != {'action'} or not (owner or (task_control and task_id)):
-                return 'list is available only for an owner task with no extra arguments.', '被拒绝', 'subagent'
+                return 'list is available only for an owner task with no extra arguments.', '被拒绝', 'minime'
             rows = [{k: r.get(k) for k in ('subagent_id', 'label', 'status', 'mode', 'steps', 'tool_calls', 'started_at', 'ended_at', 'summary')}
                     for r in self.snapshot() if owner or r.get('execution_task_id') == task_id]
             return json.dumps(rows, ensure_ascii=False), '成功', 'subagents'
         sub_id = args.get('subagent_id') or args.get('job_id')
         allowed_keys = {'action', 'subagent_id', 'job_id'} | ({'wait_seconds'} if action == 'status' else set())
         if action not in ('status', 'stop') or not isinstance(sub_id, str) or not re.fullmatch(r'sub-[0-9a-f]{16}', sub_id) or set(args) - allowed_keys:
-            return 'Use a valid subagent_id with status or stop.', '被拒绝', 'subagent'
+            return 'Use a valid subagent_id with status or stop.', '被拒绝', 'minime'
         with self.lock:
             data = self._record(sub_id)
             same_task = bool(task_id and data and data.get('execution_task_id') == task_id)

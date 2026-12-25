@@ -340,46 +340,46 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
 
         # 1. Unconfirmed foreground side-effect error with DIFFERENT wording (no "执行结果未知" substring!)
         row_zh = record_tool_activity(
-            self.store, 'role_d', 'req-1', 'write_file', 'lab/out.txt', '结果未知',
-            canonical_name='write_file', call_id='c-unconf-1',
+            self.store, 'role_d', 'req-1', 'scribble', 'lab/out.txt', '结果未知',
+            call_id='c-unconf-1',
             detail='无法确认执行结果，连接提前断开',
             stamp=now(), metadata={'side_effect': True, 'arguments_hash': args_hash},
         )
         row_en = record_tool_activity(
-            self.store, 'role_d', 'req-2', 'write_file', 'lab/out.txt', '结果未确认',
-            canonical_name='write_file', call_id='c-unconf-2',
+            self.store, 'role_d', 'req-2', 'scribble', 'lab/out.txt', '结果未确认',
+            call_id='c-unconf-2',
             detail='transport dropped abruptly (truncated)',
             stamp=now(), metadata={'side_effect': True, 'arguments_hash': args_hash},
         )
         self.assertEqual(classify_tool_fact_row(row_zh), ('[unconfirmed]', 'unconfirmed'))
         self.assertEqual(classify_tool_fact_row(row_en), ('[unconfirmed]', 'unconfirmed'))
-        self.assertIsNotNone(replay_receipt([(row_zh, False)], ('write_file',), args_hash, recovering=True))
-        self.assertIsNotNone(replay_receipt([(row_en, False)], ('write_file',), args_hash, recovering=True))
+        self.assertIsNotNone(replay_receipt([(row_zh, False)], ('scribble',), args_hash, recovering=True))
+        self.assertIsNotNone(replay_receipt([(row_en, False)], ('scribble',), args_hash, recovering=True))
         # Explicit uncertain state ('结果未知') blocks even with recovering=False regardless of wording
         row_uncertain_en = record_tool_activity(
-            self.store, 'role_d', 'req-2b', 'write_file', 'lab/out.txt', '结果未知',
-            canonical_name='write_file', call_id='c-unconf-2b',
+            self.store, 'role_d', 'req-2b', 'scribble', 'lab/out.txt', '结果未知',
+            call_id='c-unconf-2b',
             detail='outcome could not be verified',
             stamp=now(), metadata={'side_effect': True, 'arguments_hash': args_hash},
         )
         self.assertEqual(classify_tool_fact_row(row_uncertain_en), ('[unconfirmed]', 'unconfirmed'))
-        self.assertIsNotNone(replay_receipt([(row_uncertain_en, False)], ('write_file',), args_hash, recovering=False))
+        self.assertIsNotNone(replay_receipt([(row_uncertain_en, False)], ('scribble',), args_hash, recovering=False))
 
         # 2. Explicit non-side-effect failure whose detail happens to mention "执行结果未知" stays confirmed/failed!
         row_explicit_fail = record_tool_activity(
-            self.store, 'role_d', 'req-3', 'read_text_file', 'lab/a.txt', '出错',
-            canonical_name='read_text_file', call_id='c-fail-1',
+            self.store, 'role_d', 'req-3', 'read_notes', 'lab/a.txt', '出错',
+            call_id='c-fail-1',
             detail='ValueError: PRIVATE PAYLOAD 执行结果未知',
             stamp=now(), metadata={'side_effect': False},
         )
         self.assertEqual(classify_tool_fact_row(row_explicit_fail), ('[confirmed]', 'failed'))
         known_write_failure = record_tool_activity(
-            self.store, 'role_d', 'req-3b', 'write_file', 'lab/out.txt', '出错',
-            canonical_name='write_file', call_id='c-fail-2', detail='Permission denied',
+            self.store, 'role_d', 'req-3b', 'scribble', 'lab/out.txt', '出错',
+            call_id='c-fail-2', detail='Permission denied',
             stamp=now(), metadata={'side_effect': True, 'arguments_hash': args_hash},
         )
         self.assertEqual(classify_tool_fact_row(known_write_failure), ('[confirmed]', 'failed'))
-        self.assertIsNone(replay_receipt([(known_write_failure, False)], ('write_file',), args_hash, recovering=True))
+        self.assertIsNone(replay_receipt([(known_write_failure, False)], ('scribble',), args_hash, recovering=True))
 
         # 3. Confirmation-required MCP result with REORDERED JSON keys and truncated detail
         reordered_payload = json.dumps({
@@ -388,11 +388,11 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
             'status': 'write_confirmation_required',
         }, ensure_ascii=False)
         meta = tool_activity_metadata(
-            'mcp__galatea_garden__create_reply', 'garden_reply', {'thread_id': 9}, reordered_payload, '成功'
+            'mcp__galatea_garden__create_reply', {'thread_id': 9}, reordered_payload, '成功'
         )
         row_confirm = record_tool_activity(
-            self.store, 'role_d', 'req-4', 'garden_reply', 'garden_reply', '成功',
-            canonical_name='mcp__galatea_garden__create_reply', call_id='c-confirm-1',
+            self.store, 'role_d', 'req-4', 'mcp__galatea_garden__create_reply', 'mcp__galatea_garden__create_reply', '成功',
+            call_id='c-confirm-1',
             detail='truncated display text',
             stamp=now(), metadata={**meta, 'side_effect': True, 'arguments_hash': args_hash},
         )
@@ -423,15 +423,15 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
 
         # Start-only orphan (no terminal) -> unconfirmed & blocks replay
         record_tool_activity(
-            self.store, 'role_d', 'req-orphan', 'write_file', 'lab/step.txt', '进行中',
-            canonical_name='write_file', call_id='c-orph', detail=None, stamp=now(),
+            self.store, 'role_d', 'req-orphan', 'scribble', 'lab/step.txt', '进行中',
+            call_id='c-orph', detail=None, stamp=now(),
             metadata={'side_effect': True, 'arguments_hash': args_hash, 'autonomy_run_id': 'run-1'},
             autonomous=True, autonomy_run_id='run-1',
         )
         facts1 = list(tool_fact_rows(self.store.read('role_d/tools.jsonl')))
         self.assertEqual(len(facts1), 1)
         self.assertEqual(classify_tool_fact_row(facts1[0][0], orphaned=facts1[0][1]), ('[unconfirmed]', 'unconfirmed'))
-        self.assertIsNotNone(replay_receipt(facts1, ('write_file',), args_hash, recovering=False))
+        self.assertIsNotNone(replay_receipt(facts1, ('scribble',), args_hash, recovering=False))
 
         # User verifies NOT executed -> allows retry across restart
         historical_user_receipt(
@@ -441,12 +441,12 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         reloaded = Store(self.root)
         facts2 = list(tool_fact_rows(reloaded.read('role_d/tools.jsonl')))
         self.assertEqual(classify_tool_fact_row(facts2[0][0], orphaned=facts2[0][1]), ('[confirmed]', 'not executed (verified by user)'))
-        self.assertIsNone(replay_receipt(facts2, ('write_file',), args_hash, recovering=True))
+        self.assertIsNone(replay_receipt(facts2, ('scribble',), args_hash, recovering=True))
 
         # Another call verified EXECUTED -> stays blocked even across duplicate receipts and 2nd restart
         record_tool_activity(
-            self.store, 'role_d', 'req-exec', 'write_file', 'lab/step.txt', '结果未知',
-            canonical_name='write_file', call_id='c-exec', detail='uncertain', stamp=now(),
+            self.store, 'role_d', 'req-exec', 'scribble', 'lab/step.txt', '结果未知',
+            call_id='c-exec', detail='uncertain', stamp=now(),
             metadata={'side_effect': True, 'arguments_hash': args_hash, 'autonomy_run_id': 'run-2'},
             autonomous=True, autonomy_run_id='run-2',
         )
@@ -455,8 +455,8 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         )
         # Duplicate verification receipt with different wording
         self.store.append('role_d/tools.jsonl', {
-            'request_id': 'req-exec', 'call_id': 'c-exec', 'tool': 'write_file',
-            'canonical_name': 'write_file', 'state': '已核实执行', 'verified_by': 'user',
+            'request_id': 'req-exec', 'call_id': 'c-exec', 'tool': 'scribble',
+            'canonical_name': 'scribble', 'state': '已核实执行', 'verified_by': 'user',
             'side_effect': True, 'arguments_hash': args_hash, 'detail': 'Duplicate confirmation note',
             'time': now(),
         })
@@ -464,7 +464,7 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         facts3 = list(tool_fact_rows(reloaded2.read('role_d/tools.jsonl')))
         exec_fact = next((r, o) for r, o in facts3 if r.get('call_id') == 'c-exec')
         self.assertEqual(classify_tool_fact_row(exec_fact[0], orphaned=exec_fact[1]), ('[confirmed]', 'executed (verified by user)'))
-        self.assertIsNotNone(replay_receipt([exec_fact], ('write_file',), args_hash, recovering=False))
+        self.assertIsNotNone(replay_receipt([exec_fact], ('scribble',), args_hash, recovering=False))
 
     def test_legacy_text_only_records_remain_compatible_without_downgrade(self):
         """Historical records written before structured fact_status keep conservative legacy interpretation."""
@@ -487,19 +487,19 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
     def test_partial_execution_is_blocked_while_unexecuted_is_distinguished(self):
         args_hash = tool_arguments_hash(json.dumps({'path': 'lab/p.txt'}))
         row_partial = record_tool_activity(
-            self.store, 'role_d', 'req-p', 'write_file', 'lab/p.txt', '部分完成',
-            canonical_name='write_file', call_id='c-part', detail='half written', stamp=now(),
+            self.store, 'role_d', 'req-p', 'scribble', 'lab/p.txt', '部分完成',
+            call_id='c-part', detail='half written', stamp=now(),
             metadata={'side_effect': True, 'arguments_hash': args_hash},
         )
         row_rejected = record_tool_activity(
-            self.store, 'role_d', 'req-r', 'write_file', 'lab/p.txt', '被拒绝',
-            canonical_name='write_file', call_id='c-rej', detail='denied before run', stamp=now(),
+            self.store, 'role_d', 'req-r', 'scribble', 'lab/p.txt', '被拒绝',
+            call_id='c-rej', detail='denied before run', stamp=now(),
             metadata={'side_effect': True, 'arguments_hash': args_hash},
         )
         self.assertEqual(classify_tool_fact_row(row_partial), ('[confirmed]', 'partial'))
         self.assertEqual(classify_tool_fact_row(row_rejected), ('[confirmed]', 'failed'))
-        self.assertIsNotNone(replay_receipt([(row_partial, False)], ('write_file',), args_hash, recovering=False))
-        self.assertIsNone(replay_receipt([(row_rejected, False)], ('write_file',), args_hash, recovering=False))
+        self.assertIsNotNone(replay_receipt([(row_partial, False)], ('scribble',), args_hash, recovering=False))
+        self.assertIsNone(replay_receipt([(row_rejected, False)], ('scribble',), args_hash, recovering=False))
 
 
 if __name__ == '__main__':

@@ -366,7 +366,7 @@ export function SystemWorkbenchView({
             {chosen.text && (
               <button
                 type="button"
-                onClick={() => void copyText(chosen.text || "")}
+                onClick={() => void task.run(() => copyText(chosen.text || ""))}
                 className="inline-flex items-center gap-1 text-[11.5px] cursor-pointer"
                 style={{ color: "var(--veil-accent)" }}>
                 <Copy className="w-3 h-3" /><span>复制</span>

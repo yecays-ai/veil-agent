@@ -154,8 +154,8 @@ max_steps = 2
         from veil.tools.tool_access import ToolBinding, ToolDirectory
         large_tools = [SimpleNamespace(name=name, description='x' * 2000, inputSchema={
             'type': 'object', 'properties': {'field': {'type': 'string', 'description': 'y' * 1000}}})
-            for name in ('list_directory', 'read_text_file', 'write_file', 'read_image',
-                         'hold', 'trace', 'memory_read', 'memory_catalog')]
+            for name in ('case_the_lab', 'read_notes', 'scribble', 'look_pic',
+                         'hold', 'trace_mem', 'read_memory', 'mem_shelf')]
         self.chat.tools = ToolDirectory([ToolBinding(lambda: large_tools, Mock(), lambda n, a: n)],
                                         description='Large tools')
 

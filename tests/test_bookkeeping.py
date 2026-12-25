@@ -207,7 +207,7 @@ class BookkeepingTests(unittest.TestCase):
         tx = dict(title='Gift to friend',category='daily',memberId='lan',type='expense',
                   amount_cents=250,dateKey='2026-12-24',timeLabel='05:30',note='')
         def tool(args, call_id, autonomy=False):
-            call = SimpleNamespace(id=call_id,function=SimpleNamespace(name='bookkeeping',arguments=json.dumps(args)))
+            call = SimpleNamespace(id=call_id,function=SimpleNamespace(name='ledger',arguments=json.dumps(args)))
             return _execute_tool_call(chat,call,'request',call_id,autonomy,offered=tool_schemas(chat,full=True))
         tool({'action':'add_transaction','data':tx},'abc')
         tool({'action':'add_transaction','data':tx},'abc')
@@ -235,14 +235,14 @@ class BookkeepingTests(unittest.TestCase):
         def model(messages, **kwargs):
             step = f.model.call_count
             if step == 1:
-                self.assertIn('bookkeeping', {t['function']['name'] for t in kwargs['tools']})
-                return calls(('bookkeeping',{'action':'add_transaction','data':tx}),
-                             ('wallet',{'action':'save','amount_cents':100}))
+                self.assertIn('ledger', {t['function']['name'] for t in kwargs['tools']})
+                return calls(('ledger',{'action':'add_transaction','data':tx}),
+                             ('pocket',{'action':'save','amount_cents':100}))
             if step == 2:
                 self.assertIn('Choose a matching category. Valid IDs:', str(messages))
                 self.assertIn('Not enough virtual money', str(messages))
                 self.assertEqual(self.api()['transactions'], [])
-                return calls(('bookkeeping',{'action':'add_transaction','data':dict(tx,category='daily')}))
+                return calls(('ledger',{'action':'add_transaction','data':dict(tx,category='daily')}))
             return SimpleNamespace(content='First reply' if step == 3 else 'Still here',tool_calls=[]),20,5,0,'stop'
         f.model.side_effect = model
         def scenario(_):
@@ -266,7 +266,7 @@ class BookkeepingTests(unittest.TestCase):
         tx = dict(title='Income',category='side_income',memberId='lan',type='income',
                   amount_cents=1,dateKey='2026-12-24',timeLabel='05:30')
         def call(args):
-            invoke = SimpleNamespace(id='probe',function=SimpleNamespace(name='bookkeeping',arguments=json.dumps(args)))
+            invoke = SimpleNamespace(id='probe',function=SimpleNamespace(name='ledger',arguments=json.dumps(args)))
             return _execute_tool_call(chat,invoke,'request','probe',False,offered=tool_schemas(chat,full=True))
         self.assertEqual(call({'action':'add_transaction','data':tx}).state,'被拒绝')
         self.assertEqual(self.api()['transactions'],[])
@@ -299,7 +299,7 @@ class BookkeepingTests(unittest.TestCase):
             self.api('add_transaction',x)
         self.fixture.call('/api/wallet',{'action':'reward','id':'virtual','amount_cents':999})
         def view(**args):
-            call = SimpleNamespace(id='view',function=SimpleNamespace(name='bookkeeping',arguments=json.dumps({'action':'view',**args})))
+            call = SimpleNamespace(id='view',function=SimpleNamespace(name='ledger',arguments=json.dumps({'action':'view',**args})))
             output = _execute_tool_call(chat,call,'request','view',True,offered=tool_schemas(chat,full=True))
             return json.loads(output.result)
         with patch('veil.life.bookkeeping.date', wraps=date) as clock:
@@ -330,7 +330,7 @@ class BookkeepingTests(unittest.TestCase):
         from veil.core.agent_types import UserError
         chat=self.fixture.hub.chat
         chat.task_tools_enabled=False
-        self.assertNotIn('bookkeeping',[s['function']['name'] for s in tool_schemas(chat,full=True)])
+        self.assertNotIn('ledger',[s['function']['name'] for s in tool_schemas(chat,full=True)])
         with self.assertRaises(UserError):
             execute(chat,{'action':'save_prefs','data':{'bookName':'Not allowed'}},actor='character')
         self.api('save_prefs',{'bookName':'First role'})

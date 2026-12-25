@@ -7,6 +7,7 @@ import re
 from datetime import datetime, timedelta
 
 from veil import prompts
+from veil.tools.recorded_tools import recorded_tool_name
 from veil.brain.content_safety import redact_event_evidence_text
 from veil.brain.memory_tool_protocol import is_memory_tool_record
 from veil.brain.storage import brain_events
@@ -256,7 +257,7 @@ class EventStory:
             seen.add(key)
             rec = {'kind': kind, 'at': it.get('at'), 'text': redact_event_evidence_text(text)[:self.settings['evidence_chars']],
                    **({'outer_sender': it.get('role') or 'unknown'} if kind == 'chat' else {}),
-                   **({'tool': it.get('tool'), 'state': it.get('state')} if kind == 'tool' else {})}
+                   **({'tool': recorded_tool_name(it), 'state': it.get('state')} if kind == 'tool' else {})}
             records.append(rec)
             if len(records) >= self.settings['evidence_items']:
                 break
@@ -455,7 +456,7 @@ class EventStory:
                     'message_id': row.get('message_id') or row.get('call_id') or row.get('id') or row.get('started_at'),
                     'text': text[:self.settings['evidence_chars']],
                     **({'role': row['role']} if kind == 'chat' and isinstance(row.get('role'), str) else {}),
-                    **({'tool': row.get('canonical_name') or row.get('tool'), 'state': row.get('state')} if kind == 'tool' else {}),
+                    **({'tool': recorded_tool_name(row), 'state': row.get('state')} if kind == 'tool' else {}),
                 })
         limit = max(1, self.settings['evidence_items'])
         user_chat = [it for it in by_kind['chat'] if it.get('role') == 'user']

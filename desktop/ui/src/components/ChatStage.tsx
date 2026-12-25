@@ -36,7 +36,7 @@ const mediaCaption = (message: ChatMessage) =>
   message.media?.kind !== "voice" &&
   !message.media?.mime?.startsWith("audio/") &&
   !/^\[(?:图片|视频|PDF|文件|voice message)\]$/i.test(message.content.trim())
-    ? message.content
+    ? previewChatText(message.content)
     : "";
 
 const bubbleCorner = (isUser: boolean, first: boolean, last: boolean) =>
@@ -348,8 +348,8 @@ export function ChatStage({
   const bubbleClick = (msg: ChatMessage, ignore: string, mainBubble = false) => {
     if (!compactMobile && !(mainBubble && selectMode)) return;
     return (e: React.MouseEvent<HTMLElement>) => {
-      if (selectMode) return toggleSelectId(msg.id);
       if ((e.target as HTMLElement | null)?.closest(ignore)) return;
+      if (selectMode) return toggleSelectId(msg.id);
       if (mainBubble && window.getSelection?.()?.toString().trim()) return;
       openMenu(msg, e, e.currentTarget);
     };
@@ -689,7 +689,7 @@ export function ChatStage({
                         className="relative"
                         data-message-bubble
                         onContextMenu={handleOpenMenu}
-                        onClick={bubbleClick(msg, "button, a")}
+                        onClick={bubbleClick(msg, "button, a, summary")}
                       >
                         <LiveAttachments message={msg} />
                         {!msg.content.trim() && moodButton}

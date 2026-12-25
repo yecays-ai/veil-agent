@@ -335,10 +335,10 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                         · {s.tools?.length || 0} 工具
                       </span>
                     </span>
+                    {isMobile && <ChevronRight className="absolute right-3 w-4 h-4 opacity-45" aria-hidden="true" />}
                   </button>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className={`flex items-center gap-2 shrink-0 ${isMobile ? "mr-6" : ""}`}>
                     <HairlineSwitch checked={s.enabled} disabled={switchDisabled} ariaLabel={`开关 ${s.id}`} stopPropagation onChange={() => void toggle(s)} />
-                    {isMobile && <ChevronRight className="w-4 h-4 opacity-45" aria-hidden="true" />}
                   </div>
                 </div>
               ))}

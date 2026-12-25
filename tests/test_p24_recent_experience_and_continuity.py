@@ -131,7 +131,7 @@ class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
 
         wide = replace(self.cfg, provider={**self.cfg.provider, 'model': 'deepseek-chat', 'max_input_tokens': 60000})
         model, sent = _model_script(
-            _tool_message(('old-photo', 'search_chat_history', {'message_id': 'chat:a1'})),
+            _tool_message(('old-photo', 'dig_back', {'message_id': 'chat:a1'})),
             _text_message('Compared the original with the recent photo.'))
         reopened = Chat(replace(wide, tools={'enabled': True, 'max_steps': 3}),
                         Store(self.store.root), self.budget, model,
@@ -293,7 +293,7 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
             'note': 'Saw old tab content.',
             'decision': 'Saw old tab content.',
             'visual_status': 'seen',
-            'tools': [{'tool': 'screen_pop', 'path': 'danmaku', 'state': '成功'}],
+            'tools': [{'tool': 'ambush_screen', 'path': 'danmaku', 'state': '成功'}],
             'result': '完成', 'result_reason': 'Shown.',
         })
 
@@ -351,7 +351,7 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
             'foreground': {'application': 'Chrome', 'title': 'Notes'},
             'note': 'Saw her reading notes.',
             'decision': 'Saw her reading notes.',
-            'tools': [{'tool': 'screen_pop', 'path': 'danmaku', 'state': '成功'}],
+            'tools': [{'tool': 'ambush_screen', 'path': 'danmaku', 'state': '成功'}],
             'result': '完成', 'result_reason': 'Shown.',
         })
 

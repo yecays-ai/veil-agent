@@ -23,7 +23,7 @@ from veil.brain.storage import brain_events, brain_read, brain_writer
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.brain.storage.brain_read import BrainRead, linked_events
 from veil.brain.storage.primitives import (
-    CLOSED_EMPTIED, CLOSED_FINISHED, event_clock_time, is_finished, is_retired, parse_json_object,
+    CLOSED_EMPTIED, CLOSED_FINISHED, event_clock_time, is_finished, is_retired, normalize_paragraphs, parse_json_object,
     recall_visible, record_time, reopened, story_edited_after_save,
 )
 from veil.core.agent_types import UserError
@@ -237,7 +237,7 @@ def validate_attach(source, target, stages, snapshots, projection):
         if (row.get('story_pending') or row['memory_id'] != seen['id'] or row['event_id'] != seen['event_id']
                 or row.get('story') != seen['event_story'] or count != seen['stage_count']):
             return 'conflict'
-        if projection(row.get('story')) != seen['body']:
+        if projection(row.get('story')).split() != seen['body'].split():
             return 'needs_full_revision'
     return None
 
@@ -477,11 +477,12 @@ class EventMemory:
                interpretation='', event_id=None, source=None, source_key='', resume_batch=False, related_memory_id=None):
         authority, saved_at = self.memory.brain_authority, datetime.now().astimezone()
         occurred = record_time(at) or self._infer_at(saved_at)
-        text = ' '.join((text or '').split())
+        text = normalize_paragraphs(text)
         if not text:
             raise ValueError('empty stage')
         key = source_key or (occurred or saved_at).strftime('%Y-%m-%d')
-        stage_id = 's-' + hashlib.sha1(f'{title or ""}|{text}|{key}'.encode('utf-8')).hexdigest()[:16]
+        identity_text = ' '.join(text.split())
+        stage_id = 's-' + hashlib.sha1(f'{title or ""}|{identity_text}|{key}'.encode('utf-8')).hexdigest()[:16]
         existing, pending_reuse = self._find_recorded_stage(stage_id, source_key)
         if existing is not None and existing['state'] == 'committed':
             return (self._duplicate_stage_receipt(existing, None, title, '')
@@ -553,14 +554,14 @@ class EventMemory:
 
     @_serialized
     def apply_dream_revision(self, mem, op):
-        story = ' '.join(op.get('story', '').split())
+        story = normalize_paragraphs(op.get('story', ''))
         if not mem.get('whole') or not story or contains_secret(story):
             return 'needs_full_revision'
         event, stages = event_snapshot(self._db_path, mem['event_id'])
         if (not event or event.get('memory_id') != mem['id'] or event.get('story_pending')
                 or event.get('status') not in ('open', 'uncertain') or len(stages) != mem['stage_count']):
             return 'conflict'
-        if story == ' '.join(mem['event_story'].split()):
+        if story == normalize_paragraphs(mem['event_story']):
             return 'unchanged'
         status = self.revise(mem['event_id'], story, why=op['reason'], seen=mem['body'], seen_story=mem['event_story'])
         if status == 'write_failed':
@@ -588,7 +589,7 @@ class EventMemory:
             old_projection = self.memory.content_for(memory_id)
             if seen is not None and old_projection is not None and old_projection.strip() != str(seen).strip():
                 return 'conflict'
-        if not (text := ' '.join((text or '').split())):
+        if not (text := normalize_paragraphs(text)):
             return 'empty'
         revision_id, stamp = 'r-' + uuid.uuid4().hex[:12], datetime.now().astimezone().isoformat()
         explicit_title = title.strip()[:100] if isinstance(title, str) and title.strip() else ''

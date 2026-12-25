@@ -162,7 +162,7 @@ export function messageStamp(date: Date) {
     : { timestamp: localTime.format(date), dateKey: localDay.format(date) };
 }
 
-const WHISPER_PREFIX = /^(?:\[Lan sent this on QQ; she is away from the computer\.\]\r?\n)?\[悄悄话\](?=\{)/;
+const WHISPER_PREFIX = /^(?:\[Lan sent this on QQ; she is away from the computer\.\]\r?\n)?\[悄悄话\]\s*(?=\{)/;
 function whisperCard(text: string) {
   const prefix = WHISPER_PREFIX.exec(text);
   if (!prefix) return null;
@@ -173,9 +173,18 @@ function whisperCard(text: string) {
   return { hint: "", secret: "" };
 }
 
-export function previewChatText(text: string) {
+const STICKER_RE = /^\[表情包：([^\[\]\/\n]{1,30})\/([^\[\]\n]{1,40})\]\n?([\s\S]*)$/;
+
+export function previewChatText(text: string): string {
   const card = whisperCard(text);
-  return card ? card.hint || "悄悄话" : text;
+  if (card) return card.hint || "悄悄话";
+  const sticker = STICKER_RE.exec(text);
+  if (sticker?.[3]) {
+    const caption = sticker[3].trim();
+    const safe = previewChatText(caption);
+    if (safe !== caption) return `[表情包：${sticker[1]}/${sticker[2]}]\n${safe}`;
+  }
+  return sealQuotedText(text);
 }
 
 const INLINE_QUOTE_RE = /^> ([^\n]{1,100})：\n((?:>[^\n]*(?:\n|$))+)(?:\n)?([\s\S]*)$/;
@@ -195,8 +204,7 @@ function sealQuotedText(text: string): string {
   if (!text.startsWith("> ") || !text.includes("[悄悄话]")) return text;
   const { quote, body } = splitInlineQuote(text);
   if (!quote) return text;
-  const safe = previewChatText(quote.preview);
-  const preview = safe === quote.preview ? sealQuotedText(safe) : safe;
+  const preview = previewChatText(quote.preview);
   return preview === quote.preview ? text : "> " + quote.author + "：\n> " + preview.split("\n").join("\n> ") + "\n\n" + body;
 }
 
@@ -219,10 +227,10 @@ export function decorateChatMessage(
         return { ...message, kind: "decision", decision: { question: data.question, options: data.options, result: data.result } };
     } catch {}
   }
-  const match = /^\[表情包：([^\[\]\/\n]{1,30})\/([^\[\]\n]{1,40})\]\n?([\s\S]*)$/.exec(message.content);
+  const match = STICKER_RE.exec(message.content);
   if (!match) return message;
   const tag = `[表情包：${match[1]}/${match[2]}]`;
-  const caption = match[3]?.trim() || undefined;
+  const caption = match[3]?.trim() ? previewChatText(match[3].trim()) : undefined;
   const sticker = stickers.find((s) => s.sendText?.toLowerCase() === tag.toLowerCase());
   return {
     ...message,

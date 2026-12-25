@@ -69,6 +69,7 @@ export function useChatDelivery({
     sendingRequests = useRef(new Map<string, boolean>()),
     localUrls = useRef(new Map<string, string>()),
     stickerTail = useRef<Promise<unknown> | null>(null);
+  const captionRequests = useRef(new Map<string, string>());
   const fileRequests = useRef(
     new WeakMap<File, { uploadId: string; requestId: string; mediaId?: string; sent?: boolean }>(),
   );
@@ -172,11 +173,15 @@ export function useChatDelivery({
   }
   async function sendFiles(files: File[], caption: string) {
     if (lock.current || !files.length) return false;
+    const trimmedCaption = caption.trim();
+    const captionText = trimmedCaption ? quoted(trimmedCaption) : "";
+    if (captionText.trimStart().startsWith("/")) {
+      setError("带附件的消息不能执行命令");
+      return false;
+    }
     beginSend();
     syncComposing(true);
     const group = crypto.randomUUID();
-    const trimmedCaption = caption.trim();
-    const captionText = trimmedCaption ? quoted(trimmedCaption) : "";
     const requests = files.map((file) => {
       const kind = mediaKind(file.type);
       let row = fileRequests.current.get(file);
@@ -201,10 +206,11 @@ export function useChatDelivery({
           { id: row.requestId, localUrl: url, mime: file.type, kind, name: file.name },
         );
       }
-    const textRequestId = captionText ? pending.current.get(captionText) || crypto.randomUUID() : "";
+    const captionKey = JSON.stringify([requests.map(({ row }) => row.requestId), captionText]);
+    const textRequestId = captionText ? captionRequests.current.get(captionKey) || crypto.randomUUID() : "";
     if (captionText) {
-      pending.current.set(captionText, textRequestId);
-      if (!captionText.startsWith("/")) optimistic(textRequestId, captionText);
+      captionRequests.current.set(captionKey, textRequestId);
+      optimistic(textRequestId, captionText);
     }
     try {
       for (const { file, row, text } of requests) {
@@ -223,7 +229,7 @@ export function useChatDelivery({
       }
       if (captionText) {
         await deliver({ text: captionText, request_id: textRequestId });
-        pending.current.delete(captionText);
+        captionRequests.current.delete(captionKey);
       }
       setQuote(null);
       return true;

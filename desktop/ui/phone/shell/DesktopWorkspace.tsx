@@ -4,6 +4,7 @@ import { APP_REGISTRY, isFolderId } from "../model/apps";
 import {
   GRID_COLS,
   GRID_ROWS,
+  PAGE_MAX,
   WIDGET_SPAN,
   WIDGETS,
   type BuiltinAppId,
@@ -190,7 +191,7 @@ export function DesktopWorkspace({
                 onChangePage(p - 1);
               } else if (nearRight) {
                 if (p + 1 >= cur.pageCount) {
-                  if (cur.pageCount >= 5) return;
+                  if (cur.pageCount >= PAGE_MAX) return;
                   onUpdateState((prev) => ({ ...prev, pageCount: prev.pageCount + 1 }));
                 }
                 onChangePage(p + 1);
@@ -377,6 +378,12 @@ export function DesktopWorkspace({
       <Minus size={12} />
     </button>
   );
+  const activateOnKey = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      event.currentTarget.click();
+    }
+  };
   const renderAppTile = (id: TileId, fromDock: boolean, gridStyle?: React.CSSProperties) => {
     const isSource = activeDrag?.item.kind === "icon" && activeDrag.item.id === id;
     const isMergeTarget = !fromDock && activeDrag?.mergeTargetId === id;
@@ -385,6 +392,10 @@ export function DesktopWorkspace({
       <div
         key={id}
         data-app-id={id}
+        role={!editMode || folder ? "button" : undefined}
+        tabIndex={!editMode || folder ? 0 : undefined}
+        aria-label={folder ? state.folders[id]?.name : APP_REGISTRY[id].name}
+        onKeyDown={activateOnKey}
         className={`app-tile ${isSource ? "is-dragging-source" : ""} ${isMergeTarget ? "is-merge-target" : ""}`}
         style={gridStyle}
         onPointerDown={(e) => startItemPointerDown(e, { kind: "icon", id, fromDock })}
@@ -440,20 +451,26 @@ export function DesktopWorkspace({
                 ref={(el) => { pageRefs.current[pageIndex] = el; }}
                 className="desktop-page"
                 aria-label={`桌面第 ${pageIndex + 1} 页`}
+                inert={pageIndex !== currentPage}
               >
                 {state.widgets.filter((w) => w.page === pageIndex).map((widget) => {
                   const [rSpan, cSpan] = WIDGET_SPAN[widget.size];
                   const isSource = activeDrag?.item.kind === "widget" && activeDrag.item.id === widget.id;
+                  const entry = WIDGETS.find(item => item.kind === widget.kind);
+                  const opens = entry && "opens" in entry ? entry.opens : null;
                   return (
                     <div
                       key={widget.id}
+                      role={!editMode && opens ? "button" : undefined}
+                      tabIndex={!editMode && opens ? 0 : undefined}
+                      aria-label={opens ? entry?.title : undefined}
+                      onKeyDown={opens ? activateOnKey : undefined}
                       className={`widget-tile ${isSource ? "is-dragging-source" : ""}`}
                       style={{ gridRow: `${widget.row} / span ${rSpan}`, gridColumn: `${widget.col} / span ${cSpan}` }}
                       onPointerDown={(e) => startItemPointerDown(e, { kind: "widget", id: widget.id, widget })}
                       onClick={() => {
                         if (suppressClickRef.current || editMode) return;
-                        const entry = WIDGETS.find(item => item.kind === widget.kind);
-                        if (entry && "opens" in entry) onOpenApp(entry.opens);
+                        if (opens) onOpenApp(opens);
                       }}
                     >
                       {editMode && renderRemoveBtn("移除小组件", () => onUpdateState(prev => ({

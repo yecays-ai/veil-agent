@@ -10,6 +10,7 @@ import time
 
 from veil.brain.content_safety import redact_text
 from veil.core.facts import UNCONFIRMED_STATES
+from veil.tools.recorded_tools import recorded_tool_name
 
 TAIL_ROWS = 4000
 ID_PATTERN = re.compile(r'[A-Za-z0-9_:.+\-]{1,120}\Z')
@@ -243,12 +244,12 @@ def _state_files(root, role, tool_rows, *, include_unconfirmed=True):
     if unconfirmed:
         from veil.tools.tool_facts import tool_fact_rows
 
-        terminal = {(row.get('request_id'), row.get('call_id')): (row['tool'], row['state'])
+        terminal = {(row.get('request_id'), row.get('call_id')): (recorded_tool_name(row), row['state'])
                     for row, orphaned in tool_fact_rows(tool_rows)
                     if not orphaned and row.get('request_id') and row.get('call_id')}
         unconfirmed = [item for item in unconfirmed
                        if (fact := terminal.get((item.get('request_id'), item.get('call_id')))) is None
-                       or fact[0] != item.get('tool') or fact[1] not in (
+                       or not fact[0] or fact[0] != recorded_tool_name(item) or fact[1] not in (
                            '成功', '被拒绝', '已核实执行', '已核实未执行')]
     return runtime, unconfirmed
 
@@ -326,7 +327,7 @@ def trace(root, role, request_id='', run_id='', call_id=''):
                 break
 
     def tool_row(row):
-        return {'time': _time_text(row.get('time')), 'tool': row.get('tool'), 'state': row.get('state'),
+        return {'time': _time_text(row.get('time')), 'tool': recorded_tool_name(row), 'state': row.get('state'),
                 'call_id': row.get('call_id') or '', 'detail': redact_text(row.get('detail'))[:400],
                 'arguments_hash': row.get('arguments_hash') or '',
                 'result_hash': row.get('result_hash') or ''}

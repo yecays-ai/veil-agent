@@ -6,14 +6,14 @@
 1fdb5f8687a8 feedback:runtime veil/brain/memory_native.py:140 This tool is not authorized for the current role. Choose an available tool; perm
 819880ff86d9 feedback:runtime veil/brain/memory_native.py:288 This delete operation or argument combination is not available. Use the supporte
 a6282cef9663 feedback:runtime veil/brain/memory_native.py:306 {user_name} locked this memory on the memory page, so you cannot change or delet
-2887c0f920ed feedback:runtime veil/brain/memory_native.py:343  memories are already pinned. Unpin one first (trace pinned=0 with importance 1-
+1aebbf8d771d feedback:runtime veil/brain/memory_native.py:253  memories are already pinned. Unpin one first (trace_mem pinned=0 with importanc
 5769618de057 feedback:runtime veil/brain/memory_native.py:629  on the memory page, so you cannot change, merge or archive it. Save what is new
 6b2eac58245e feedback:runtime veil/brain/memory_native.py:683 merge_ids must be a list of distinct IDs of memories you were shown. Search agai
-df0562a45219 feedback:runtime veil/brain/memory_native.py:687 Every merge_id must be a memory you were shown (automatic recall or breath_searc
-8b9f0aff0d51 feedback:runtime veil/brain/memory_native.py:777 link_to must be a memory you were shown: an automatic recall, a breath_search re
-b1441e1b4b44 feedback:runtime veil/brain/memory_native.py:828 target_id must be a memory you were shown: an automatic recall or a breath_searc
+202bb1b1c2d4 feedback:runtime veil/brain/memory_native.py:507 Every merge_id must be a memory you were shown (automatic recall or recall in th
+dd941c0decfb feedback:runtime veil/brain/memory_native.py:472 link_to must be a memory you were shown: an automatic recall, a recall result or
+bc5fd45e98a6 feedback:runtime veil/brain/memory_native.py:497 target_id must be a memory you were shown: an automatic recall or a recall resul
 92403f59f44d feedback:runtime veil/chat/delivery.py:788 The Lab file was rejected or could not be copied safely; nothing was sent. Use a
 8be52f7c7a17 feedback:runtime veil/chat/tool_turn.py:500 Your reply reached the output limit. Continue from the exact end of your previou
 821c779790f1 feedback:runtime veil/chat/tool_turn.py:972  The reply text you wrote alongside the tool call was not sent to {user_name}. I
-f008b66a78f7 feedback:runtime veil/core/veil_agent.py:1104 Internal recall candidates for your recall_message tool only. Never show these I
+becb2cd7d8da feedback:runtime veil/chat/interactions.py:698 Internal recall candidates for your unsend tool only. Never show these IDs to th
 bdc7207a9ba9 feedback:runtime veil/tools/user_notices.py:357 Continue only the original owner task below; stop if it is complete. Command ou

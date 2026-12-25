@@ -729,34 +729,34 @@ def _prepare_attachment(chat, args, capture_payload):
         except (OSError, ValueError, UserError):
             msg = ('The Lab file was rejected or could not be copied safely; nothing was sent. '
                    'Use an ordinary supported file inside your own Lab, no larger than 5 MB.')
-            return None, (msg, '被拒绝', 'send_message')
+            return None, (msg, '被拒绝', 'bubble_up')
     elif capture_payload is not None:
         try:
             from veil.chat.attachment_utils import inspect_attachment
             meta = inspect_attachment(capture_payload.filename, capture_payload.data)
             snap = {**{k: meta[k] for k in ('name', 'mime', 'view', 'size')}, 'data': capture_payload.data}
         except ValueError:
-            return None, ('The captured image could not be validated; nothing was sent.', '被拒绝', 'send_message')
+            return None, ('The captured image could not be validated; nothing was sent.', '被拒绝', 'bubble_up')
     else:
         return None, None
     try:
         saved = chat.attachment_saver(snap)
     except (OSError, ValueError, UserError):
-        return None, ('The attachment was rejected or could not be saved safely; nothing was sent.', '被拒绝', 'send_message')
+        return None, ('The attachment was rejected or could not be saved safely; nothing was sent.', '被拒绝', 'bubble_up')
     if not isinstance(saved, dict):
         kind = 'captured image' if capture_payload is not None else 'Lab file'
-        return None, (f'The {kind} could not be saved as an attachment; nothing was sent.', '出错', 'send_message')
+        return None, (f'The {kind} could not be saved as an attachment; nothing was sent.', '出错', 'bubble_up')
     return saved, None
 
 
 def send_message(chat, arguments, request_id, tool_call_id=None, split=True):
-    reject = lambda msg: (msg, '被拒绝', 'send_message')
+    reject = lambda msg: (msg, '被拒绝', 'bubble_up')
     try:
         args = arguments.copy() if isinstance(arguments, dict) else json.loads(arguments)
     except (ValueError, TypeError):
         args = None
     if not isinstance(args, dict):
-        return reject('send_message requires non-empty text inside a JSON object.')
+        return reject('bubble_up requires non-empty text inside a JSON object.')
     if isinstance(args.get('text'), str):
         args['text'] = separate_heart(chat.turn, args['text'])
     allowed = {'text', 'done', 'reply_to'} | ({'voice'} if chat.voice is not None else set()) | (
@@ -798,26 +798,26 @@ def send_message(chat, arguments, request_id, tool_call_id=None, split=True):
         else:
             args['text'] = marker
     if unknown := sorted(set(args) - allowed):
-        return reject(f'send_message requires non-empty text (or supported attachments); unknown field(s): {", ".join(unknown)}.')
+        return reject(f'bubble_up requires non-empty text (or supported attachments); unknown field(s): {", ".join(unknown)}.')
     if 'file' in args and 'capture_ref' in args:
-        return reject('Use either file or capture_ref in one send_message call, not both.')
-    for flag, msg in (('done', 'send_message done must be a boolean (true or false).'), ('voice', 'send_message voice must be a boolean.')):
+        return reject('Use either file or capture_ref in one bubble_up call, not both.')
+    for flag, msg in (('done', 'bubble_up done must be a boolean (true or false).'), ('voice', 'bubble_up voice must be a boolean.')):
         if flag in args and type(args[flag]) is not bool:
             return reject(msg)
     capture_payload = None
     if 'capture_ref' in args:
         if not isinstance(ref := args['capture_ref'], str) or not ref.strip() or len(ref) > 80:
-            return reject('send_message capture_ref must be the token returned by a browsing tool.')
+            return reject('bubble_up capture_ref must be the token returned by a browsing tool.')
         if (capture_payload := chat.turn.captures.get(ref.strip())) is None:
             return reject('This capture_ref is invalid, expired, or not from the current turn; nothing was sent.')
         if args.get('voice') is True:
             return reject('A captured image cannot be sent as a voice message; nothing was sent.')
         if 'text' in args and not isinstance(args['text'], str):
-            return reject('send_message text must be a string.')
+            return reject('bubble_up text must be a string.')
     elif not isinstance(args.get('text'), str) or not args['text'].strip():
-        return reject('send_message requires non-empty text (or sticker/capture_ref).')
+        return reject('bubble_up requires non-empty text (or sticker/capture_ref).')
     if 'file' in args and (not isinstance(args['file'], str) or not args['file'].strip() or len(args['file']) > 240):
-        return reject('send_message file must be one Lab-relative path.')
+        return reject('bubble_up file must be one Lab-relative path.')
     saved = False
     if prefix is not None:
         first = _deliver_message(chat, prefix, request_id, tool_call_id, None, card=card, include_heart=False)
@@ -852,19 +852,19 @@ def send_message(chat, arguments, request_id, tool_call_id=None, split=True):
 def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, print_receipt=None, reply_to=None, card=None, include_heart=True):
     text, autonomy = args.get('text', ''), chat.turn.autonomy
     if not print_receipt and chat.wait_for_composer and not chat.wait_for_composer():
-        return 'This turn was stopped; no message was sent.', '被拒绝', 'send_message'
+        return 'This turn was stopped; no message was sent.', '被拒绝', 'bubble_up'
     bg = chat.bg if autonomy else None
     input_gate = bg.message_lock if bg and bg.message_lock is not None else nullcontext()
     with (autonomy_delivery_lock(chat) if autonomy else nullcontext()):
         with input_gate:
             if not print_receipt and bg and bg.should_yield and bg.should_yield():
                 chat.turn.autonomy_interrupted = True
-                return 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'send_message'
+                return 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'bubble_up'
             run_id = bg.run_id if bg else None
             if autonomy and (not isinstance(run_id, str) or not run_id or not isinstance(tool_call_id, str) or not tool_call_id):
-                return 'The current autonomous wake or tool-call identifier is missing; nothing was sent.', '被拒绝', 'send_message'
+                return 'The current autonomous wake or tool-call identifier is missing; nothing was sent.', '被拒绝', 'bubble_up'
             pending, key = getattr(chat, '_held_autonomy_messages', None), (run_id, tool_call_id)
-            queued = ('Message queued in memory; not saved or delivered yet.', '已暂缓', 'send_message')
+            queued = ('Message queued in memory; not saved or delivered yet.', '已暂缓', 'bubble_up')
             if autonomy and pending and key in pending:
                 return queued
         if autonomy and any(
@@ -872,14 +872,14 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
             for r in chat.store.read_incremental(chat.path)
         ):
             chat.history, chat.rounds = chat.recent()
-            return 'This message was already saved and will not be sent again.', '已存在', 'send_message'
+            return 'This message was already saved and will not be sent again.', '已存在', 'bubble_up'
         try:
             wallet.check_transfer(chat, card)
         except UserError as exc:
-            return str(exc), '被拒绝', 'send_message'
+            return str(exc), '被拒绝', 'bubble_up'
         voice_requested = args.get('voice') is True
         if voice_requested and not autonomy and external_chat_source(getattr(chat, 'reply_source', None)):
-            return f'{chat.reply_source.upper()} voice is unavailable. Use text or an image.', '被拒绝', 'send_message'
+            return f'{chat.reply_source.upper()} voice is unavailable. Use text or an image.', '被拒绝', 'bubble_up'
         attachment, att_err = _prepare_attachment(chat, args, capture_payload)
         if att_err is not None:
             return att_err
@@ -906,10 +906,9 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
             ('capture_source', {'source': capture_payload.source, 'summary': capture_payload.summary} if capture_payload else None),
         ) if v}
         if autonomy:
-            from veil.tools.tool_aliases import canonical_tool_name
             from veil.tools.tool_groups import origin_note
             extra.update(autonomy_run_id=run_id, autonomy_tool_call_id=tool_call_id)
-            if note := origin_note(chat.turn.tool_summaries, lambda name: canonical_tool_name(chat.tool_aliases, name)):
+            if note := origin_note(chat.turn.tool_summaries):
                 extra['autonomy_origin'] = note
         if print_receipt:
             extra.update(print_receipt=True, print_proof_id=print_receipt)
@@ -930,7 +929,7 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
                     if bg and bg.should_yield and bg.should_yield():
                         chat.turn.autonomy_interrupted = True
                         _discard_prepared_message(chat, event)
-                        return 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'send_message'
+                        return 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'bubble_up'
                     pending = getattr(chat, '_held_autonomy_messages', None)
                     if pending or (bg and callable(bg.composing_active) and bg.composing_active()):
                         chat._held_autonomy_messages = pending = {} if pending is None else pending
@@ -944,9 +943,9 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
         if args.get('done') is True:
             chat.turn.turn_done = chat.turn.message_turn_done = chat.turn.reply_displayed = True
             chat.turn.reply_message_id = mid
-        return 'Message recorded but rejected: the recipient has blocked you.', '被拒绝', 'send_message'
+        return 'Message recorded but rejected: the recipient has blocked you.', '被拒绝', 'bubble_up'
     if voice_failure:
-        return f'Voice generation failed: {voice_failure} The message was sent as text instead.', '成功', 'send_message（语音失败，已发文字）'
+        return f'Voice generation failed: {voice_failure} The message was sent as text instead.', '成功', 'bubble_up（语音失败，已发文字）'
     result = (identity_text(
         f'Sent a virtual {card["type"]} to {{user_name}}. message_id={mid}. '
         'It is an in-chat gesture, not real money or property.', chat.cfg)
@@ -954,7 +953,7 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
     if args.get('done') is True and (not autonomy or (bg and bg.is_glance)):
         chat.turn.turn_done = chat.turn.message_turn_done = True
         result += ' Your turn ends here.'
-    return result, '成功', 'send_message'
+    return result, '成功', 'bubble_up'
 
 
 # ── Processing ledger readers ──

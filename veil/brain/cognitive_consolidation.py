@@ -21,6 +21,7 @@ from openai import APITimeoutError
 
 from veil import prompts
 from veil.brain import dream_profile
+from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 from veil.brain.consolidation_state import (
     DEFAULTS, POLICY_VERSION, _parse_dt, _redact_run_for_log, _sha,
     build_run_record, count_dispatch, inputs_summary_for, load_persisted,
@@ -249,7 +250,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 continue
             decision, result = str(row.get('decision') or '').strip(), str(row.get('result') or '').strip()
             focus, next_step = str(row.get('current_focus') or '').strip(), str(row.get('next_step') or '').strip()
-            ok_tools = [{'tool': str(t.get('tool') or ''), 'path': str(t.get('path') or '')[:80],
+            ok_tools = [{'tool': str(recorded_tool_name(t) or ''), 'path': str(recorded_target(t, t.get('path')) or '')[:80],
                          'state': str(t.get('state') or ''), **autonomy_tool_refs(t)}
                         for t in (row.get('tools') or [])[:6] if isinstance(t, dict) and t.get('state') == '成功']
             lab_changed = [str(p)[:100] for p in (row.get('lab_files_changed') or [])[:6]]

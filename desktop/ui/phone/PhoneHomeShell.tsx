@@ -13,7 +13,7 @@ import {
   saveDesktopState,
 } from "./model/layoutStore";
 import { createPreset, type ThemeSnapshot } from "./model/presets";
-import { savePhotos, usePhonePhoto } from "./lib/image-upload";
+import { migrateIconImages, savePhotos, usePhonePhoto } from "./lib/image-upload";
 import { PhoneViewportShell } from "./shell/PhoneViewportShell";
 import { DesktopWorkspace } from "./shell/DesktopWorkspace";
 import { FolderModal } from "./shell/FolderModal";
@@ -30,6 +30,7 @@ interface PhoneHomeShellProps {
   onSelectTheme: (theme: ThemeId) => void;
   onOpenView: (view: string) => void;
   initialAppearance?: boolean;
+  onCloseAppearance: () => void;
 }
 
 export function PhoneHomeShell({
@@ -41,6 +42,7 @@ export function PhoneHomeShell({
   onSelectTheme,
   onOpenView,
   initialAppearance = false,
+  onCloseAppearance,
 }: PhoneHomeShellProps) {
   const [state, setState] = useState<DesktopState>(() => loadDesktopState(theme));
   const [localWallpaper, setLocalWallpaper] = usePhonePhoto("wallpaper");
@@ -58,6 +60,18 @@ export function PhoneHomeShell({
   }, [theme]);
 
   useEffect(() => {
+    if (!state.iconImages) return;
+    let active = true;
+    void migrateIconImages(state.iconImages).then(() => {
+      if (active) setState(prev => ({ ...prev, iconImages: undefined }));
+    }).catch(() => {
+      if (active) setLayoutError("旧图标未迁移，原图仍保留，请检查存储空间。");
+    });
+    return () => { active = false; };
+  }, [state.iconImages]);
+
+  useEffect(() => {
+    if (state.iconImages) return;
     try {
       saveDesktopState(state);
       setLayoutError("");
@@ -144,7 +158,12 @@ export function PhoneHomeShell({
           }
           onOpenApp={handleOpenApp}
           onExtractApp={(appId) => {
-            setState((prev) => removeAppFromFolder(prev, openFolder.id, appId, currentPage));
+            const next = removeAppFromFolder(state, openFolder.id, appId, currentPage);
+            if (next === state) {
+              setLayoutError("桌面没有空位，请先移除一个图标或小组件。");
+              return;
+            }
+            setState(next);
             if (openFolder.apps.length <= 2) setOpenFolderId(null);
           }}
         />
@@ -162,14 +181,18 @@ export function PhoneHomeShell({
             !Object.values(state.folders).some(folder => folder.apps.includes(id))
           )}
           onAddApp={(id) => {
-            const { state: next, addedPage } = restoreShortcut(state, id, currentPage);
-            setState(next);
-            setCurrentPage(addedPage);
+            const added = restoreShortcut(state, id, currentPage);
+            if (!added) return false;
+            setState(added.state);
+            setCurrentPage(added.addedPage);
+            return true;
           }}
           onAddWidget={(kind, size) => {
-            const { state: next, addedPage } = addWidgetToDesktop(state, kind, size, currentPage);
-            setState(next);
-            setCurrentPage(addedPage);
+            const added = addWidgetToDesktop(state, kind, size, currentPage);
+            if (!added) return false;
+            setState(added.state);
+            setCurrentPage(added.addedPage);
+            return true;
           }}
         />
       )}
@@ -197,7 +220,7 @@ export function PhoneHomeShell({
           wallpaperFit={state.wallpaperFit}
           phonePush={phonePush}
           onPhonePush={onPhonePush}
-          onClose={() => setOverlay(null)}
+          onClose={() => { setOverlay(null); onCloseAppearance(); }}
           onSelectTheme={onSelectTheme}
           onSelectPreset={handleSelectPreset}
           onChangeLocalWallpaper={setLocalWallpaper}

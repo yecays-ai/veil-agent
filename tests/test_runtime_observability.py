@@ -60,8 +60,8 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertTrue(self.activity.enabled())
 
     def test_read_only_recovery_failure_needs_attention_without_pausing(self):
-        self.monitor.observe_memory({'code': 'mcp_call', 'tool': 'breath_search'})
-        self.monitor.observe_memory({'code': 'recovery_failed', 'tool': 'breath_search',
+        self.monitor.observe_memory({'code': 'mcp_call', 'tool': 'recall'})
+        self.monitor.observe_memory({'code': 'recovery_failed', 'tool': 'recall',
                                      'stage': 'recovery'})
         self.assertTrue(self.activity.enabled())
         self.assertEqual((self.monitor.snapshot()['state'], self.monitor.snapshot()['classification']),
@@ -72,19 +72,19 @@ class RuntimeMonitorTests(unittest.TestCase):
                                      'error_code': 'unknown'})
         self.monitor.observe_memory({'code': 'recovery_succeeded', 'stage': 'mcp_verified'})
         self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
-        self.monitor.observe_memory({'code': 'mcp_call', 'tool': 'breath_search'})
+        self.monitor.observe_memory({'code': 'mcp_call', 'tool': 'recall'})
         self.monitor.observe_memory({'code': 'retry_succeeded', 'stage': 'mcp_verified',
-                                     'tool': 'breath_search', 'attempt': 2})
+                                     'tool': 'recall', 'attempt': 2})
         self.assertEqual((self.monitor.snapshot()['state'], self.monitor.snapshot()['classification']),
                          ('attention', 'unknown'))
 
     def test_regular_long_task_update_cannot_verify_pending_side_effect(self):
-        self.monitor.observe_tool('write_file', '出错', autonomy=True)
-        self.monitor.observe_tool('long_task_update', '成功')
+        self.monitor.observe_tool('scribble', '出错', autonomy=True)
+        self.monitor.observe_tool('quest_update', '成功')
         self.assertEqual((self.monitor.snapshot()['state'], self.monitor.snapshot()['classification']),
                          ('attention', 'unknown'))
     def test_unknown_autonomous_side_effect_keeps_activity_and_private_values_out(self):
-        self.monitor.observe_tool('write_file', '出错', autonomy=True,
+        self.monitor.observe_tool('scribble', '出错', autonomy=True,
                                   detail='FICTIONAL_PRIVATE_CHAT E:/private/file.txt')
 
         self.assertTrue(self.activity.enabled())
@@ -97,16 +97,16 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertNotIn('private/file', saved)
 
     def test_later_success_clears_a_plain_tool_failure_only(self):
-        self.monitor.observe_tool('read_text_file', '出错', autonomy=True)
+        self.monitor.observe_tool('read_notes', '出错', autonomy=True)
         self.assertTrue(self.activity.enabled())
         status = self.monitor.snapshot()
         self.assertEqual((status['state'], status['classification']), ('attention', 'safe_to_retry'))
-        self.monitor.observe_tool('list_directory', '成功')
+        self.monitor.observe_tool('case_the_lab', '成功')
         status = self.monitor.snapshot()
         self.assertEqual((status['state'], status['code']), ('recovered', 'tool_recovered'))
 
-        self.monitor.observe_tool('write_file', '出错')   # uncertain side effect: a success must not hide it
-        self.monitor.observe_tool('list_directory', '成功')
+        self.monitor.observe_tool('scribble', '出错')   # uncertain side effect: a success must not hide it
+        self.monitor.observe_tool('case_the_lab', '成功')
         self.assertEqual(self.monitor.snapshot()['code'], 'side_effect_result_unknown')
 
     def test_diagnostic_schema_rejects_payload_fields(self):
@@ -126,7 +126,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         from veil.life.life_state import state_brief
 
         tasks = LongTaskStore(self.store, 'fixture')
-        tasks.invoke('long_task_update', {'action': 'create', 'title': 'Before', 'goal': 'Append once'})
+        tasks.invoke('quest_update', {'action': 'create', 'title': 'Before', 'goal': 'Append once'})
         old = tasks.read()
         target = self.root / 'journal.txt'
         target.write_text('already present', encoding='utf-8')
@@ -136,12 +136,12 @@ class RuntimeMonitorTests(unittest.TestCase):
         pending = json.loads(tasks.status_text())['pending_action']
         claim = {'action': 'update', 'task_id': old['task_id'],
                  'resolve_pending': True, 'pending_operation_id': pending['operation_id']}
-        self.assertEqual(tasks.invoke('long_task_update', claim)[1], '被拒绝')
-        tasks.invoke('long_task_update', {'action': 'update', 'task_id': old['task_id'], 'status': 'blocked'})
+        self.assertEqual(tasks.invoke('quest_update', claim)[1], '被拒绝')
+        tasks.invoke('quest_update', {'action': 'update', 'task_id': old['task_id'], 'status': 'blocked'})
         next_task = {'action': 'create', 'title': 'After', 'goal': 'A different task'}
         with patch('veil.autonomy.long_tasks.os.replace', side_effect=OSError('synthetic save failure')):
             with self.assertRaises(UserError):
-                tasks.invoke('long_task_update', next_task)
+                tasks.invoke('quest_update', next_task)
         self.assertEqual(tasks.read()['task_id'], old['task_id'])
 
         hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
@@ -153,7 +153,7 @@ class RuntimeMonitorTests(unittest.TestCase):
 
         archived_id = 'long-task:' + old['task_id']
         request('/api/life', {'id': archived_id, 'title': 'Edited before retry', 'content': 'Edited goal'})
-        self.assertEqual(tasks.invoke('long_task_update', next_task)[1], '成功')
+        self.assertEqual(tasks.invoke('quest_update', next_task)[1], '成功')
         self.store.append('fixture/long-task-history.jsonl', {
             'task_id': 'pre-status', 'title': 'Previously done', 'updated_at': old['updated_at'],
         })
@@ -176,7 +176,7 @@ class RuntimeMonitorTests(unittest.TestCase):
             autonomy=False, checkpoint_resuming=False, history_events=[],
             regeneration_parent_message_id=None, retry_of_request_id=None)
         args = {'operation': 'append', 'path': str(target), 'content': 'fresh authorised content'}
-        self.assertIn('unknown outcome', guard('write_file', args, 'write_file', True, str(target)))
+        self.assertIn('unknown outcome', guard('scribble', args, 'scribble', True, str(target)))
         for number in range(21):
             self.store.append('fixture/tools.jsonl', {
                 'request_id': f'wake-{number}', 'call_id': f'call-{number}',
@@ -193,7 +193,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         remaining = request('/api/diagnostics/overview')['unverified_actions']
         self.assertEqual(len(remaining), 20)
         self.assertFalse(any(row['request_id'] == legacy[0]['request_id'] for row in remaining))
-        self.assertIsNone(guard('write_file', args, 'write_file', True, str(target)))
+        self.assertIsNone(guard('scribble', args, 'scribble', True, str(target)))
         self.assertEqual(target.read_text(encoding='utf-8'), 'already present')
         self.assertNotEqual(tasks.read()['task_id'], old['task_id'])
     def test_maintenance_and_unknown_tool_receipts_survive_restart(self):
@@ -235,9 +235,9 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertIsNone(guard('task-1')('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
         receipt('wake-1', 'unknown', different, '进行中')
         for _ in range(15):
-            self.store.append('fixture/tools.jsonl', {'tool': 'read_text_file', 'state': '成功', 'path': 'other'})
+            self.store.append('fixture/tools.jsonl', {'tool': 'read_notes', 'state': '成功', 'path': 'other'})
         self.assertTrue(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
-        self.assertIsNone(guard()('read_text_file', args, 'read_text_file', False))
+        self.assertIsNone(guard()('read_notes', args, 'read_notes', False))
 
         hub = make_hub()
         request = self._start_fixture_http(hub)
@@ -270,7 +270,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertEqual(request('/api/events?after=0')['maintenance_attention'], 4)
         self.assertIn('unknown', {row['call_id'] for row in request('/api/diagnostics/overview')['unverified_actions']})
         self.assertTrue(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
-        self.assertIsNone(guard()('read_text_file', args, 'read_text_file', False))
+        self.assertIsNone(guard()('read_notes', args, 'read_notes', False))
 
         mcp['services'][0]['status'] = 'connected'
         self.assertFalse(restarted.chat.mcp_services.recovered)
@@ -322,7 +322,7 @@ class RuntimeMonitorTests(unittest.TestCase):
                               'scope': 'current+retained-history'}]}
         _save_report(root, 'fixture', report)
         notices.maintenance_transition([('recall_health', 'warning', 'Historical H-8 warning')])
-        self.monitor.observe_tool('run_command', '\u51fa\u9519', side_effect=True)
+        self.monitor.observe_tool('shell', '\u51fa\u9519', side_effect=True)
         settings_notices.publish_maintenance(hub)
         self.assertEqual({row['source'] for row in notices.maintenance_items()},
                          {'service_exit', 'experience', 'health', 'runtime'})
@@ -365,11 +365,11 @@ class RuntimeMonitorTests(unittest.TestCase):
 
         for call_id in ('original', 'unrelated'):
             self.store.append('fixture/tools.jsonl', {
-                'request_id': 'fixture-turn', 'call_id': call_id, 'tool': 'run_command',
+                'request_id': 'fixture-turn', 'call_id': call_id, 'tool': 'shell',
                 'state': '\u51fa\u9519', 'time': now(), 'side_effect': True, 'foreground_unknown': True,
             })
-        self.monitor.observe_tool('run_command', '\u51fa\u9519', side_effect=True, receipt='foreground:fixture-turn:original')
-        self.monitor.observe_tool('run_command', '\u6210\u529f')
+        self.monitor.observe_tool('shell', '\u51fa\u9519', side_effect=True, receipt='foreground:fixture-turn:original')
+        self.monitor.observe_tool('shell', '\u6210\u529f')
         self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
         self.assertEqual(len(list(unresolved_foreground_actions(self.store, 'fixture'))), 2)
         historical_user_receipt(self.store, 'fixture', 'fixture-turn', 'original',
@@ -381,7 +381,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         from veil.tools.tool_facts import unresolved_foreground_actions
 
         receipt = {'request_id': 'sub-example', 'subagent_id': 'sub-example', 'call_id': 'first',
-                   'tool': 'write_file', 'state': '进行中', 'time': now(), 'side_effect': True}
+                   'tool': 'scribble', 'state': '进行中', 'time': now(), 'side_effect': True}
         for row in (receipt, {**receipt, 'call_id': 'completed'},
                     {**receipt, 'call_id': 'completed', 'state': '成功'}):
             self.store.append('fixture/tools.jsonl', row)
@@ -448,7 +448,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         args = {'sticker': 'sample/frog', 'text': 'not recorded'}
         self.store.append('fixture/tools.jsonl', {
             'request_id': 'r', 'call_id': 'r:1:c', 'autonomy_run_id': 'old', 'time': now(),
-            'state': '进行中', 'tool': 'send_message', 'side_effect': True,
+            'state': '进行中', 'tool': 'bubble_up', 'side_effect': True,
             'arguments_hash': tool_arguments_hash(json.dumps(args)),
         })
         self.store.append('fixture/chat.jsonl', {
@@ -464,7 +464,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         guard = InvestigationCheckpoint(self.store, 'fixture').tool_replay_guard(
             autonomy=True, checkpoint_resuming=False, history_events=(),
             regeneration_parent_message_id=None, retry_of_request_id=None)
-        self.assertIn('unverified', guard('send_message', args, 'send_message', True))
+        self.assertIn('unverified', guard('bubble_up', args, 'bubble_up', True))
 
     def test_exact_bytes_do_not_turn_an_unknown_old_append_into_success(self):
         from veil.tools.tool_facts import unresolved_autonomous_actions

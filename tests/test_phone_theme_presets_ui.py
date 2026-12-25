@@ -46,16 +46,18 @@ class PhoneThemePresets(unittest.TestCase):
             "icons": {"activity": legacy_image}, "cssOverrides": {"--theme-font-size": "20px", "--danger": "url(javascript:alert(1))"},
         }, "pageCount": 1, "widgets": [], "iconLayout": [{"id": "appearance", "page": 1, "row": 1, "col": 1},
              {"id": "activity", "page": 1, "row": 2, "col": 3}], "dockLayout": ["messages"]}
-        document = {"version": 1, "current": old, "presets": [{"id": "old-preset", "name": "旧版主题", "snapshot": old}]}
+        document = {"version": 1, "current": old, "presets": [None, {"id": "old-preset", "name": "旧版主题", "snapshot": old}]}
         with serve(create_server("127.0.0.1", 0, "127.0.0.0/24", fixture.store.root, token, "test")) as port, sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.environ.get("VEIL_CHROMIUM_PATH"))
             context = browser.new_context(viewport={"width": 430, "height": 932}, is_mobile=True, has_touch=True, accept_downloads=True)
             page = context.new_page()
             page.add_init_script("if (!localStorage.getItem('companion-phone.appearance.v1')) "
                                  "localStorage.setItem('companion-phone.appearance.v1', " + json.dumps(json.dumps(document)) + ");")
+            page.add_init_script("localStorage.setItem('veil.phone.desktop.wallpaper.v1','data:image/png;base64,broken!')")
             start = f"http://127.0.0.1:{port}/mobile/?t={token}"
             page.goto(start+"&view=appearance")
             expect(page.get_by_role("button", name="应用预设 旧版主题")).to_be_enabled()
+            expect(page.locator("[data-has-wallpaper='true']")).to_be_visible()
             page.get_by_role("button", name="应用预设 旧版主题").click()
             expect(page.get_by_text("已应用预设", exact=True)).to_be_visible()
             expect(page.get_by_text("旧版颜色已兼容", exact=False)).to_be_visible()

@@ -477,6 +477,7 @@ export default function App() {
       };
       return (
         <Suspense fallback={<div className="w-screen h-[100lvh]" style={{ background: "var(--veil-outer-bg)" }} />}>
+          {appearance.globalCustomCss && <style id="veil-global-custom-css">{appearance.globalCustomCss}</style>}
           <PhoneHomeShell
             theme={theme}
             summary={liveSummary}
@@ -485,6 +486,7 @@ export default function App() {
             onPhonePush={(enabled) => void phone.setPushEnabled(enabled)}
             onSelectTheme={selectTheme}
             initialAppearance={initialPhoneAppearance}
+            onCloseAppearance={() => setInitialPhoneAppearance(false)}
             onOpenView={(view) => {
               setInitialPhoneAppearance(false);
               setActiveNav(mapView(view));

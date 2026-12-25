@@ -22,13 +22,13 @@ class ActivityMonitorTests(unittest.TestCase):
 
     def test_started_and_finished_rows_become_one_live_record(self):
         path = 'test/tools.jsonl'
-        self.store.append(path, {'request_id': 'r1', 'call_id': 'r1:0:c1', 'tool': 'read_text_file',
+        self.store.append(path, {'request_id': 'r1', 'call_id': 'r1:0:c1', 'tool': 'read_notes',
                                  'path': 'lab/notes.md', 'state': '进行中',
                                  'time': '2026-10-25T12:00:01+00:00'})
         running = tool_activity_snapshot(self.hub)[0]
         self.assertEqual(len(running), 1)
         self.assertEqual(running[0]['state'], '进行中')
-        self.store.append(path, {'request_id': 'r1', 'call_id': 'r1:0:c1', 'tool': 'read_text_file',
+        self.store.append(path, {'request_id': 'r1', 'call_id': 'r1:0:c1', 'tool': 'read_notes',
                                  'path': 'lab/notes.md', 'state': '成功', 'detail': '读取成功',
                                  'result_state': '已截断',
                                  'time': '2026-10-25T12:00:02+00:00'})
@@ -48,31 +48,31 @@ class ActivityMonitorTests(unittest.TestCase):
         self.assertEqual(item['category'], 'memory')
 
     def test_only_confirmed_nowhere_saves_record_the_submitted_quote(self):
-        def metadata(tool, state='成功', saved=True, text='A fictional quote', alias=None):
+        def metadata(tool, state='成功', saved=True, text='A fictional quote'):
             return nowhere_activity_metadata(
-                'mcp__nowhere__' + tool, alias or 'mcp__nowhere__' + tool, {'text': text},
+                'mcp__nowhere__' + tool, {'text': text},
                 {'data': {'saved': saved}}, state)
 
         self.assertEqual(metadata('say'), {'tool_input': 'A fictional quote'})
-        self.assertEqual(metadata('say', text='x' * 501, alias='mcp_nowhere_say'), {
-            'canonical_tool': 'mcp__nowhere__say', 'tool_input': 'x' * 500, 'tool_input_truncated': True})
+        self.assertEqual(metadata('say', text='x' * 501), {
+            'tool_input': 'x' * 500, 'tool_input_truncated': True})
         for tool, state, saved in [('say', '成功', False), ('say', '失败', True), ('quotes', '成功', True)]:
             with self.subTest(tool=tool, state=state, saved=saved):
                 self.assertEqual(metadata(tool, state, saved), {})
 
     def test_activity_projection_keeps_optional_say_input_role_scoped(self):
         self.store.append('test/tools.jsonl', {'request_id': 'r3', 'call_id': 'r3:0:say',
-            'tool': 'mcp__nowhere__say', 'path': 'mcp__nowhere__say', 'state': '成功',
+            'tool': 'quote_alias', 'path': 'quote_alias', 'state': '成功',
             'detail': '{"data":{"saved":true}}',
-            **nowhere_activity_metadata('mcp__nowhere__say', 'quote_alias',
-                {'text': 'A fictional quote'}, '{"data":{"saved":true}}', '成功'),
+            'canonical_tool': 'mcp__nowhere__say', 'tool_input': 'A fictional quote',
             'autonomy_run_id': 'wake-3', 'time': '2026-10-31T12:03:00+00:00'})
         self.store.append('peter/tools.jsonl', {'request_id': 'other', 'call_id': 'private',
             'tool': 'mcp__nowhere__say', 'state': '成功', 'tool_input': 'other role text'})
         rows = tool_activity_snapshot(self.hub)[0]
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['tool_input'], 'A fictional quote')
-        self.assertEqual(rows[0]['canonical_tool'], 'mcp__nowhere__say')
+        self.assertEqual(rows[0]['tool'], 'mcp__nowhere__say')
+        self.assertNotIn('quote_alias', str(rows[0]))
         self.assertEqual(rows[0]['source'], '自主活动')
 
     def test_redaction_of_secrets_in_current_and_legacy_tool_receipts(self):
@@ -96,17 +96,18 @@ class ActivityMonitorTests(unittest.TestCase):
         self.store.append('test/tools.jsonl', {'call_id': 'old', 'tool': 'read_text_file',
             'path': 'lab/notes.md', 'state': '成功', 'detail': '{"password":"hunter2"}'})
         item = tool_activity_snapshot(self.hub)[0][0]
+        self.assertEqual(item['tool'], 'read_notes')
         self.assertNotIn('hunter2', item['detail'])
 
     def test_workspace_shares_ledger_read_and_refreshes_counts_without_new_context_log(self):
         path = 'test/tools.jsonl'
         self.store.append('test/context-log.jsonl', {'request_id': 'req'})
-        self.hub.chat.tool_inventory_snapshot = {'rows': [{'name': 'read_text_file', 'tool': 'read_text_file'}]}
+        self.hub.chat.tool_inventory_snapshot = {'rows': [{'name': 'read_notes', 'tool': 'read_notes'}]}
         calls = []
         original = self.store.read_tail
         self.store.read_tail = lambda name, limit: calls.append((name, limit)) or original(name, limit)
         for index in range(2):
-            self.store.append(path, {'call_id': str(index), 'tool': 'read_text_file',
+            self.store.append(path, {'call_id': str(index), 'tool': 'read_notes',
                                      'path': 'lab/a.md', 'state': '成功'})
             snapshot = tool_activity_snapshot(self.hub)
             view = live_context(self.hub, snapshot)

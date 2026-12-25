@@ -24,16 +24,16 @@ class LongTaskTests(unittest.TestCase):
         self.tasks = LongTaskStore(self.store, 'peter')
 
     def create(self):
-        result, state, _ = self.tasks.invoke('long_task_update', {
+        result, state, _ = self.tasks.invoke('quest_update', {
             'action': 'create', 'title': 'Three-part study', 'goal': 'Produce three verified sections.'})
         self.assertEqual(state, '成功', result)
-        self.assertEqual(model_tool_result('long_task_update', result, state), result)
+        self.assertEqual(model_tool_result('quest_update', result, state), result)
         self.assertTrue(result.startswith('Long task created with ID '))
         return self.tasks.read()['task_id']
 
     def test_desktop_edit_keeps_existing_task_and_progress(self):
         task_id = self.create()
-        self.tasks.invoke('long_task_update', {'action':'update','task_id':task_id,
+        self.tasks.invoke('quest_update', {'action':'update','task_id':task_id,
                                                'progress_update':'Saved evidence.'})
         edited = self.tasks.edit_from_desktop(task_id, 'Renamed', 'Revised goal')
         self.assertEqual(edited['task_id'], task_id)
@@ -44,7 +44,7 @@ class LongTaskTests(unittest.TestCase):
         from veil.life.life_records import edit_desktop_record
         task_id = self.create()
         chat = SimpleNamespace(long_tasks=self.tasks)
-        result, state, _ = self.tasks.invoke('long_task_update', {
+        result, state, _ = self.tasks.invoke('quest_update', {
             'action': 'update', 'task_id': task_id, 'status': 'completed'})
         self.assertEqual(state, '被拒绝', result)
         status, response = edit_desktop_record(chat, {'id': 'long-task:' + task_id, 'state': 'completed'})
@@ -53,11 +53,11 @@ class LongTaskTests(unittest.TestCase):
 
     def test_create_updates_and_refuses_to_replace_unfinished_task(self):
         task_id = self.create()
-        result, state, _ = self.tasks.invoke('long_task_update', {
+        result, state, _ = self.tasks.invoke('quest_update', {
             'action': 'create', 'title': 'Replacement', 'goal': 'New goal'})
         self.assertEqual(state, '被拒绝')
         self.assertIn(task_id, result)
-        _, state, _ = self.tasks.invoke('long_task_update', {
+        _, state, _ = self.tasks.invoke('quest_update', {
             'action': 'update', 'task_id': task_id, 'progress_update': 'Part one is in lab/part-one.md.',
             'next_step': 'Write part two.'})
         self.assertEqual(state, '成功')
@@ -69,11 +69,11 @@ class LongTaskTests(unittest.TestCase):
         self.create()
         ghost = LongTaskStore(self.store, 'ghost')
         self.assertIsNone(ghost.read())
-        _, state, _ = ghost.invoke('long_task_update', {
+        _, state, _ = ghost.invoke('quest_update', {
             'action': 'create', 'title': 'Ghost task', 'goal': 'Separate role task.'})
         self.assertEqual(state, '成功')
         for tasks, title in ((self.tasks, 'Three-part study'), (ghost, 'Ghost task')):
-            text, state, _ = tasks.invoke('long_task_status', {})
+            text, state, _ = tasks.invoke('quest_check', {})
             self.assertEqual(state, '成功')
             self.assertEqual(json.loads(text)['title'], title)
 
@@ -81,7 +81,7 @@ class LongTaskTests(unittest.TestCase):
         from veil.autonomy.long_tasks import MAX_PROGRESS_ITEMS
         task_id = self.create()
         for index in range(MAX_PROGRESS_ITEMS + 2):
-            _, state, _ = self.tasks.invoke('long_task_update', {
+            _, state, _ = self.tasks.invoke('quest_update', {
                 'action': 'update', 'task_id': task_id, 'progress_update': f'Step {index} done.'})
             self.assertEqual(state, '成功')
         progress = self.tasks.read()['progress']
@@ -90,6 +90,25 @@ class LongTaskTests(unittest.TestCase):
         archive = self.store.read('peter/long-task-progress-archive.jsonl')
         self.assertEqual([row['text'] for row in archive], ['Step 0 done.', 'Step 1 done.'])
         self.assertEqual(archive[0]['task_id'], task_id)
+
+    def test_historical_pending_write_keeps_id_and_blocks_current_dispatch(self):
+        from veil.tools.tool_facts import action_replay_guard
+        task_id = self.create()
+        task = self.tasks.read()
+        pending = {'tool': 'write_file', 'target': 'lab/old.txt', 'started_at': task['created_at'],
+                   'state': '结果未知', 'verified_in_step': 1}
+        task['pending_action'] = pending
+        self.tasks.path.write_text(json.dumps(task), encoding='utf-8')
+        reopened = LongTaskStore(self.store, 'peter')
+        view = json.loads(reopened.status_text())['pending_action']
+        self.assertEqual(view['tool'], 'scribble')
+        self.assertEqual(view['operation_id'], reopened._operation_id(task_id, pending))
+        guard = action_replay_guard(self.store, 'peter', reopened, autonomy=True, task_id=task_id,
+                                    prior_request_id=None, parent_request_id=None, parent_message_id=None,
+                                    current_rows=(), model_switched=False)
+        args = {'path': 'lab/old.txt', 'content': 'fictional'}
+        self.assertIn('unknown outcome', guard('scribble', args, 'scribble', args['path']))
+        self.assertIsNone(guard('scribble', {**args, 'path': 'lab/new.txt'}, 'scribble', 'lab/new.txt'))
 
     def test_legacy_unknown_append_blocks_only_its_target_without_restoring_authority(self):
         task_id = self.create()
@@ -106,18 +125,18 @@ class LongTaskTests(unittest.TestCase):
 
         self.assertIn('unknown outcome', reopened.legacy_replay_refusal('append_file', 'lab/old.txt'))
         self.assertIsNone(reopened.legacy_replay_refusal('append_file', 'lab/new.txt'))
-        self.assertIsNone(reopened.legacy_replay_refusal('read_text_file', 'lab/old.txt'))
-        _, state, _ = reopened.invoke('long_task_update', {
+        self.assertIsNone(reopened.legacy_replay_refusal('read_notes', 'lab/old.txt'))
+        _, state, _ = reopened.invoke('quest_update', {
             'action': 'update', 'task_id': task_id, 'resolve_pending': True,
             'pending_operation_id': pending['operation_id'],
         })
         self.assertEqual(state, '被拒绝')
-        _, state, _ = reopened.invoke('long_task_update', {
+        _, state, _ = reopened.invoke('quest_update', {
             'action': 'update', 'task_id': task_id, 'status': 'blocked',
         })
         self.assertEqual(state, '成功')
         self.assertIn('unknown outcome', reopened.legacy_replay_refusal('append_file', 'lab/old.txt'))
-        self.assertEqual(reopened.invoke('long_task_update', {
+        self.assertEqual(reopened.invoke('quest_update', {
             'action': 'create', 'title': 'Different target', 'goal': 'Write a new fixture.'})[1], '成功')
         self.assertNotEqual(reopened.read()['task_id'], task_id)
         self.assertIn('unknown outcome', reopened.legacy_replay_refusal('append_file', 'lab/old.txt'))
@@ -134,13 +153,13 @@ max_result_bytes = 4096
 
     def test_autonomous_trace_checkpoints_the_memory_id_not_changed_display_title(self):
         cfg = self.tool_character()
-        schema = SimpleNamespace(name='trace', description='edit memory', inputSchema={
+        schema = SimpleNamespace(name='trace_mem', description='edit memory', inputSchema={
             'type': 'object', 'properties': {'bucket_id': {'type': 'string'}, 'content': {'type': 'string'}}})
         fake_tools = ToolDirectory([ToolBinding(
             lambda: (schema,),
             lambda *_: ('Memory changed.', '成功', 'Fictional new title（旧版本已留档）'),
             lambda name, args: 'Fictional old title')])
-        call = _tool_message(('trace-one', 'trace', {'bucket_id': 'memory-001', 'content': 'Corrected fictional memory.'}))
+        call = _tool_message(('trace-one', 'trace_mem', {'bucket_id': 'memory-001', 'content': 'Corrected fictional memory.'}))
         model = Mock(side_effect=[(call, 100, 10, 0), (_text_message('Memory updated.'), 100, 10, 0)])
         budget = Budget(self.store)
         chat = Chat(cfg, self.store, budget, model, tools=fake_tools, output=lambda *_: None)
@@ -154,7 +173,7 @@ max_result_bytes = 4096
         from veil.core.facts import stable_hash
 
         receipts = [row for row in self.store.read('peter/tools.jsonl')
-                    if row.get('canonical_name') == 'trace']
+                    if row.get('tool') == 'trace_mem']
         self.assertTrue(receipts)
         self.assertEqual(receipts[0]['target_hash'], stable_hash('memory-001'))
         self.assertEqual(receipts[-1]['state'], '成功')
@@ -168,7 +187,7 @@ max_result_bytes = 4096
 
         budget = Budget(self.store)
         first_model = Mock(side_effect=[
-            (_tool_message(('write', 'write_file', {'path': 'checkpoint.txt', 'content': 'FICTIONAL_EFFECT'})), 100, 10, 0),
+            (_tool_message(('write', 'scribble', {'path': 'checkpoint.txt', 'content': 'FICTIONAL_EFFECT'})), 100, 10, 0),
             RuntimeError('fictional provider disconnect'),
         ])
         chat = Chat(cfg, self.store, budget, first_model, approval=lambda _prompt: 'y', output=lambda *_: None,
@@ -178,14 +197,14 @@ max_result_bytes = 4096
         task_id = self.create()
         progress = [f'Fictional prior progress {index + 1}.' for index in range(MAX_PROGRESS_ITEMS)]
         for item in progress:
-            self.assertEqual(self.tasks.invoke('long_task_update', {
+            self.assertEqual(self.tasks.invoke('quest_update', {
                 'action': 'update', 'task_id': task_id, 'progress_update': item})[1], '成功')
         evidence = 'The fictional file was written and reported saved.'
         completion = {'action': 'update', 'task_id': task_id, 'status': 'completed', 'progress_update': evidence}
         before = self.tasks.path.read_bytes()
         with patch('veil.autonomy.long_tasks.os.replace', side_effect=OSError('simulated interruption')):
             with self.assertRaises(UserError):
-                self.tasks.invoke('long_task_update', completion)
+                self.tasks.invoke('quest_update', completion)
         self.assertEqual(self.tasks.path.read_bytes(), before)
         self.assertEqual(self.tasks.read()['status'], 'active')
         self.assertFalse(self.tasks.read().get('completion_evidence'))
@@ -197,13 +216,13 @@ max_result_bytes = 4096
         # as done and the next run can finish the task without a read-back.
         self.assertIsNone(chat.long_tasks.read()['pending_action'])
         writes = [row for row in self.store.read('peter/tools.jsonl')
-                  if row.get('canonical_name') == 'write_file' and row.get('state') == '成功']
+                  if row.get('tool') == 'scribble' and row.get('state') == '成功']
         self.assertEqual(len(writes), 1)
 
         resumed = Chat(cfg, self.store, budget, None, approval=lambda _prompt: 'y', output=lambda *_: None,
                     **file_tool_options(files))
         resumed.model = Mock(side_effect=[
-            (_tool_message(('complete', 'long_task_update', completion)), 100, 10, 0),
+            (_tool_message(('complete', 'quest_update', completion)), 100, 10, 0),
             (_text_message('Fictional task completed.'), 100, 10, 0),
         ])
         reply = resumed.send("Resume safely.", autonomy=True)
@@ -214,14 +233,14 @@ max_result_bytes = 4096
         self.assertEqual(saved['completion_evidence'], evidence)
         self.assertIsNone(saved['pending_action'])
         self.assertEqual([row for row in self.store.read('peter/tools.jsonl')
-                          if row.get('canonical_name') == 'write_file' and row.get('state') == '成功'], writes)
+                          if row.get('tool') == 'scribble' and row.get('state') == '成功'], writes)
         reopened = LongTaskStore(self.store, 'peter')
         self.assertEqual(reopened.read(), saved)
         self.assertEqual(json.loads(reopened.status_text())['completion_evidence'], evidence)
-        self.assertEqual(reopened.invoke('long_task_update', {
+        self.assertEqual(reopened.invoke('quest_update', {
             **completion, 'progress_update': 'Must not overwrite original evidence'})[1], '被拒绝')
         self.assertEqual(reopened.read(), saved)
-        self.assertEqual(reopened.invoke('long_task_update', {
+        self.assertEqual(reopened.invoke('quest_update', {
             'action': 'create', 'title': 'Next fictional task', 'goal': 'Not blocked by the completed one.'})[1], '成功')
         self.assertIsNone(reopened.legacy_replay_refusal('append_file', 'lab/new-note.md'))
 

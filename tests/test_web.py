@@ -852,10 +852,10 @@ output_cny_per_million = "8"
         def model(_messages, **kwargs):
             if len(offered) == 2:
                 return _text_message('Decision: act\nReason: the page was sent.\nFocus: fixture\nNext step: wait.'), 100, 20, 0
-            schema = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'send_message')
+            schema = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'bubble_up')
             offered.append(schema['parameters']['properties'])
             self.assertTrue({'file', 'capture_ref'} <= offered[-1].keys())
-            return _tool_message(('file', 'send_message',
+            return _tool_message(('file', 'bubble_up',
                                   {'text': 'Made you a page', 'file': 'lab/proof.html', 'done': True})), 100, 20, 0
 
         chat = Chat(cfg, self.store, Budget(self.store), model, **file_tool_options(files), output=self.hub.output)
@@ -899,9 +899,9 @@ output_cny_per_million = "8"
                     'Current user message IDs'))
                 target = quote.split('): ', 1)[1]
                 self.assertIn('Fictional original', str(messages[-1]['content']))
-                tool = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'send_message')
+                tool = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'bubble_up')
                 self.assertIn('reply_to', tool['parameters']['properties'])
-                return _tool_message(('file', 'send_message',
+                return _tool_message(('file', 'bubble_up',
                                       {'text':'Old reply unique phrase.', 'file':'lab/proof.html',
                                        'reply_to':target,'done':True})), 100, 20, 0
             if len(requests) == 2:
@@ -972,7 +972,7 @@ output_cny_per_million = "8"
                 ids = [line.split(': ',1)[0].removeprefix('- message_id=') for line in candidates.splitlines()
                        if line.startswith('- message_id=')]
                 self.assertEqual(len(ids), 7)
-                return _tool_message(*( (f'recall-{i}','recall_message',{'message_id':mid}) for i,mid in enumerate(ids))), 100, 20, 0
+                return _tool_message(*( (f'recall-{i}','unsend',{'message_id':mid}) for i,mid in enumerate(ids))), 100, 20, 0
             results = [m['content'] for m in messages if m['role']=='tool']
             if len(seen) == 3:
                 self.assertEqual(len(results),7)
@@ -1001,11 +1001,11 @@ output_cny_per_million = "8"
         def model(messages, **kwargs):
             results = [str(m['content']) for m in messages if m['role']=='tool']
             if not results:
-                return _tool_message(('first','send_message',{'text':'Fictional first bubble.\nFictional second bubble.','done':False})),100,20,0
+                return _tool_message(('first','bubble_up',{'text':'Fictional first bubble.\nFictional second bubble.','done':False})),100,20,0
             if len(results)==1:
                 ids = results[0].split('message_ids=',1)[1].split()[0].split(',')
                 self.assertEqual(len(ids), 2)
-                return _tool_message(*[(f'withdraw-{i}','recall_message',{'message_id':mid})
+                return _tool_message(*[(f'withdraw-{i}','unsend',{'message_id':mid})
                                        for i,mid in enumerate(ids)]),100,20,0
             self.assertTrue(all('Message withdrawn.' in result for result in results[-2:]))
             return _text_message('Done.'),100,20,0
@@ -1138,7 +1138,7 @@ output_cny_per_million = "8"
         class FixtureMemoryTools:
             def invoke(self, name, args):
                 calls.append((name, args))
-                if name == 'memory_read':
+                if name == 'read_memory':
                     return json.dumps({'memory_id': args['memory_id'], 'offset': args['offset'],
                                        'text': 'Fictional exact memory text', 'next_offset': None,
                                        'version': 'a' * 64}), '成功', 'Fictional memory'
@@ -1149,7 +1149,7 @@ output_cny_per_million = "8"
         status, memory = self.call('/api/memory/read?id=fixture-id&offset=0&version=' + ('a' * 64))
         self.assertEqual(status, 200)
         self.assertEqual(memory['text'], 'Fictional exact memory text')
-        self.assertEqual(calls, [('memory_read', {'memory_id': 'fixture-id', 'offset': 0,
+        self.assertEqual(calls, [('read_memory', {'memory_id': 'fixture-id', 'offset': 0,
                                                   'version': 'a' * 64})])
 
     def test_event_timeline_endpoints_are_routed_and_authenticated(self):
@@ -1200,7 +1200,7 @@ output_cny_per_million = "8"
         tools.invoke.assert_not_called()
         tools.invoke.return_value = ('{}', '成功', '')
         self.assertEqual(self.call(path), (200, {}))
-        tools.invoke.assert_called_with('memory_read', {'memory_id': '', 'offset': 0})
+        tools.invoke.assert_called_with('read_memory', {'memory_id': '', 'offset': 0})
 
     def test_memory_page_list_edit_and_delete_endpoints(self):
         calls = []
@@ -2733,7 +2733,7 @@ output_cny_per_million = "8"
         from tests.test_tools import ToolLoopTests
         fixture = ToolLoopTests()
         texts = ['Hello.', '你好。', 'See you，明天见。']
-        calls = [fixture.tool_call('send_message', json.dumps({'text': text}), str(i))
+        calls = [fixture.tool_call('bubble_up', json.dumps({'text': text}), str(i))
                  for i, text in enumerate(texts)]
         self.cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 3})
         self.model.side_effect = [(fixture.message(calls), 100, 30, 0), (fixture.message(content=''), 120, 5, 0)]
