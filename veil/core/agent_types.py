@@ -1,4 +1,5 @@
 """Shared types and errors used across the Agent's core modules."""
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -15,6 +16,31 @@ def external_chat_source(source):
 
 def character_can_read_chat(row):
     return not row.get('deleted') and not (row.get('role') == 'user' and row.get('delivery_rejected'))
+
+
+def whisper_payload(text):
+    if not isinstance(text, str) or not text.startswith('[悄悄话]'):
+        return None
+    try:
+        data = json.loads(text[len('[悄悄话]'):])
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get('secret'), str) else None
+
+
+def character_chat_text(text, message_id=None):
+    if (card := whisper_payload(text)) is None:
+        return text
+    hint = card.get('hint')
+    return ('[Sealed whisper' + (f' chat:{message_id}' if message_id else '') + ']'
+            + (f' Hint: {hint}' if isinstance(hint, str) and hint else '')
+            + ' Open by exact message ID using search_chat_history if you choose.')
+
+
+def character_chat_batch_text(text, rows=(), message_id=None):
+    if rows and any(whisper_payload(r.get('content')) for r in rows):
+        return '\n'.join(character_chat_text(r.get('content') or '', r.get('message_id')) for r in rows)
+    return character_chat_text(text, message_id)
 
 
 class SubagentResult(str):

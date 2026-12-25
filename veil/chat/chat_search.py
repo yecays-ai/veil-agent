@@ -5,9 +5,9 @@ import re
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.chat.attachment_utils import CaptureToolResult
 from veil.chat.interactions import (
-    MESSAGE_ID_RE, chat_rows, is_replaced_reply, project_message_states, record_character_chat_review,
+    MESSAGE_ID_RE, chat_rows, is_replaced_reply, project_message_states, record_character_chat_review, record_whisper_opened,
 )
-from veil.core.agent_types import UserError, character_can_read_chat, user_name
+from veil.core.agent_types import UserError, character_can_read_chat, character_chat_text, user_name, whisper_payload
 from veil.tools.tool_facts import (
     DEFAULT_RESULT_BYTES, _clip_result, classify_tool_fact_row, strip_link_credentials,
     tool_fact_rows, tool_fact_status,
@@ -26,7 +26,7 @@ TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': TOOL_NAME,
     'description': ('Search saved chat and web results by clue words. Returns matches and neighbors. Dates alone give an '
                     'overview; resolve relative dates first. Saved messages include chat: IDs; open one by ID (including '
-                    'original photos or audio). Use tool for past calls or favorites_only for bookmarks.'),
+                    'original photos or audio, or to open a sealed whisper). Use tool for past calls or favorites_only for bookmarks.'),
     'parameters': {'type': 'object', 'properties': {
         'message_id': {'type': 'string', 'maxLength': 105, 'description': 'Exact chat:<id>.'},
         'image_index': {'type': 'integer', 'minimum': 1, 'description': 'For a photo album, select a picture (default 1).'},
@@ -264,6 +264,13 @@ def query_chat_history(chat, args, wrap_untrusted_tool_data, *, tool_call_id='')
     target_transcript = ''
     target_id = str(args.get('message_id', '')).strip().removeprefix('chat:')
     target_row = next((r for r in rows if r.get('message_id') == target_id), None) if target_id else None
+    for row in rows:
+        if row.get('role') == 'user':
+            if row is target_row and _visible(row) and (card := whisper_payload(row['content'])):
+                record_whisper_opened(chat, row)
+                row['content'] = card['secret']
+            else:
+                row['content'] = character_chat_text(row['content'], row.get('message_id'))
     voice_rows = [target_row] if target_row else rows if kw else []
     if callable(voice_info):
         for row in voice_rows:

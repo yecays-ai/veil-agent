@@ -16,7 +16,7 @@ from veil.brain.storage.primitives import (
     CLOSED_EMPTIED, CLOSED_FINISHED, is_finished, is_retired, parse_json_object,
     event_clock_time, record_time, reopened, story_edited_after_save, story_projection,
 )
-from veil.core.agent_types import character_can_read_chat
+from veil.core.agent_types import character_can_read_chat, character_chat_text
 from veil.core.facts import estimate_request_tokens
 
 __all__ = (
@@ -240,7 +240,7 @@ class EventStory:
             return []
         return [{'message_id': mid, 'speaker': 'user', 'text': ' '.join(text.split())}
                 for r in rows if (mid := r.get('message_id') or r.get('id')) in wanted and r.get('role') == 'user' and character_can_read_chat(r)
-                and isinstance(text := r.get('content') or r.get('text'), str) and text.strip()]
+                and isinstance(text := character_chat_text(r.get('content') or r.get('text'), mid), str) and text.strip()]
 
     def _story_records(self, items):
         records, seen = [], set()
@@ -412,7 +412,7 @@ class EventStory:
             stamp = event_clock_time(row.get('finished_at') if kind == 'autonomy' else row.get('time'))
             if stamp is None or not cutoff <= stamp <= now:
                 continue
-            if texts := tuple(dict.fromkeys(row[k] for k in keys if isinstance(row.get(k), str) and row[k].strip())):
+            if texts := tuple(dict.fromkeys(character_chat_text(row[k], row.get('message_id')) if kind == 'chat' else row[k] for k in keys if isinstance(row.get(k), str) and row[k].strip())):
                 yield row, stamp, ' '.join((' '.join(texts) if kind == 'autonomy' else texts[0]).split())
 
     def evidence_preview(self, now, source=None):

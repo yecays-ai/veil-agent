@@ -27,7 +27,7 @@ from veil.chat.tool_turn import start_tool_turn
 from veil.core.agent_types import (
     AUTONOMY_WAKE as AUTONOMY_WAKE, BudgetExceeded, ChatOutput as ChatOutput, EmptyReplyError,
     LifeNotice, RequestFailed, RequestNotSent, TooLong, UserError, external_chat_source,
-    character_can_read_chat, identity_text, now, timeline_time,
+    character_can_read_chat, character_chat_batch_text, identity_text, now, timeline_time,
 )
 from veil.core.budget import ActivityState as ActivityState, Budget as Budget
 from veil.core.character_config import Character as Character, load_character as load_character
@@ -560,7 +560,8 @@ class Chat:
         if self.memory and self.turn.regeneration_parent_message_id:
             self.memory.release_recall(self.turn.regeneration_release_refs)
         self.turn.regeneration_release_refs = []
-        context = start_request(self, text, opening_turn=opening_turn, autonomy=autonomy, memory_query=memory_query)
+        visible_text = character_chat_batch_text(text, user_events, message_id)
+        context = start_request(self, visible_text, opening_turn=opening_turn, autonomy=autonomy, memory_query=memory_query)
         incoming_times, stamp = {}, self.budget.clock()
         if not autonomy:
             from veil.life.life_state import MAX_FINISHED, _time, state_brief
@@ -635,7 +636,7 @@ class Chat:
             kind = request_kind(self, autonomy)
             self._log_context(kind, request_id, context)
             self.last_self = stable + '\n' + changing
-            turn = start_tool_turn(self, context, request_id, processing_batch, text, retry_of_request_id, kind)
+            turn = start_tool_turn(self, context, request_id, processing_batch, visible_text, retry_of_request_id, kind)
             reply = turn.run()
             if self.tool_mode:
                 self._capture_work_checkpoint(autonomy)

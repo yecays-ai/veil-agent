@@ -20,7 +20,7 @@ from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead, aware_record_time
 from veil.brain.storage.brain_writer import WriteConflict
 from veil.brain.storage.primitives import load_json_dict, parse_json_object
-from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError, character_name, format_cny, user_name
+from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError, character_chat_text, character_name, format_cny, user_name
 from veil.core.facts import estimate_request_tokens
 from veil.core.model_settings import request_config
 
@@ -125,7 +125,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
     def _visible(self, rows, start=0):
         for index in range(start, len(rows)):
             row = rows[index]
-            content = row.get('content') if isinstance(row, dict) else None
+            content = character_chat_text(row.get('content'), row.get('message_id')) if isinstance(row, dict) and row.get('role') == 'user' else row.get('content') if isinstance(row, dict) else None
             if (row.get('role') not in ('user', 'assistant') or not isinstance(content, str) or not content.strip()
                     or row.get('recalled') or row.get('virtual_card') or row.get('virtual_card_event')):
                 continue

@@ -6,7 +6,7 @@ import re
 import uuid
 
 from veil import prompts
-from veil.core.agent_types import UserError, character_can_read_chat, external_chat_source, identity_text, now, user_name
+from veil.core.agent_types import UserError, character_can_read_chat, character_chat_text, external_chat_source, identity_text, now, user_name
 from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
 from veil.life.life_state import local_time_label
 from veil.prompts import fill
@@ -306,13 +306,15 @@ def interaction_activity(chat, event, row=None, *, include_partial=False):
         text = identity_text(f'{actor} {action}{owner}语音' + ('转文字' if transcript else ''), chat.cfg) if action else ''
         if text:
             text += (f'「{quote}」' if quote else '') + suffix
+    elif kind == 'whisper_opened':
+        text = f'{chat.cfg.name} 拆开了悄悄话'
     elif character:
         name = chat.cfg.name
         text = (f'{name} 给消息贴了 {event["emoji"]}' if kind == 'react' else
                 f'{name} 收藏了消息' if kind == 'favorite' else
                 f'{name} 正在回顾过去的聊天' + (f'（{event["period"]}）' if event.get('period') else '')
                 if kind == 'chat_review' and event.get('announce') else '')
-        if text and row and not row.get('recalled') and (quote := _snippet(row.get('content'), 50)):
+        if text and row and not row.get('recalled') and (quote := _snippet(character_chat_text(row.get('content'), row.get('message_id')), 50)):
             text += f' 「{quote}」'
     else:
         reader = user_name(chat.cfg)
@@ -322,7 +324,7 @@ def interaction_activity(chat, event, row=None, *, include_partial=False):
             owner = f' {chat.cfg.name} 的' if row and row.get('role') == 'assistant' else '自己的' if row else '一条'
             action = {'react': f'给{owner}消息贴了 {event.get("emoji", "")}', 'unreact': f'取消了在{owner}消息上的表情',
                       'favorite': f'收藏了{owner}消息', 'unfavorite': f'取消收藏了{owner}消息'}.get(kind, '')
-            quote = f'「{_snippet(row["content"])}」' if row and not row.get('recalled') and _snippet(row['content']) else ''
+            quote = f'「{_snippet(character_chat_text(row["content"], row.get("message_id")))}」' if row and not row.get('recalled') and _snippet(character_chat_text(row['content'], row.get('message_id'))) else ''
             when = local_time_label(row['time']) if row and row.get('time') else ''
             suffix = f'（原消息 {when}）' if when and when != local_time_label(event['at']) else ''
             text = f'{reader} {action}{quote}{suffix}' if action else ''
@@ -341,7 +343,7 @@ def recent_interaction_activity(chat, *, after='', exclude=None, include_partial
                 if not emoji or rx.get(mid) == emoji:
                     continue
                 rx[mid] = emoji
-            elif not (kind in ('favorite', 'voice_listened', 'voice_replayed', 'voice_transcript_read', 'wallet', 'wallet_transfer_failed', 'bookkeeping', 'relationship') or (kind == 'chat_review' and ev.get('announce'))):
+            elif not (kind in ('favorite', 'voice_listened', 'voice_replayed', 'voice_transcript_read', 'whisper_opened', 'wallet', 'wallet_transfer_failed', 'bookkeeping', 'relationship') or (kind == 'chat_review' and ev.get('announce'))):
                 continue
         elif actor != 'user' or (kind == 'react' and (mid, ev['at'], emoji) == exclude):
             continue
@@ -445,6 +447,12 @@ def record_character_voice_listen(chat, message_id, media_id, request_id, tool_c
     except (OSError, UserError):
         return False
     return count
+
+
+def record_whisper_opened(chat, row):
+    event = _append_event(chat, {'kind': 'whisper_opened', 'actor': 'character', 'message_id': row['message_id']})
+    if callable(cb := getattr(chat, 'interaction_updated', None)):
+        cb({'kind': 'whisper_opened', 'message_id': row['message_id'], 'activity': interaction_activity(chat, event, row)})
 
 
 def record_typing_cancelled(chat):

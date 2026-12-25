@@ -197,6 +197,27 @@ output_cny_per_million = "8"
         self.model = Mock(return_value=('A fictional reply', 100, 20, 10))
         self.chat = Chat(self.cfg, self.store, self.budget, self.model)
 
+    def test_sealed_whisper_is_only_revealed_by_exact_chat_id(self):
+        from veil.chat.chat_search import query_chat_history
+        from veil.core.facts import wrap_untrusted_tool_data
+        secret = 'blue-whisper-secret'
+        card = '[悄悄话]' + json.dumps({'secret': secret, 'hint': 'paper envelope'})
+        self.chat.send(card, message_id='whisper-1')
+        first = str(self.model.call_args.args[0])
+        self.assertNotIn(secret, first)
+        self.assertIn('paper envelope', first)
+        self.assertIn('chat:whisper-1', first)
+        self.chat.send('Another message')
+        self.assertNotIn(secret, str(self.model.call_args.args[0]))
+        search, _ = query_chat_history(self.chat, {'keywords': ['paper']}, wrap_untrusted_tool_data)
+        self.assertNotIn(secret, search)
+        self.assertIn('chat:whisper-1', search)
+        history, _ = query_chat_history(self.chat, {'message_id': 'chat:whisper-1'}, wrap_untrusted_tool_data)
+        self.assertIn(secret, history)
+        self.assertTrue(any(e['kind'] == 'whisper_opened' and e['message_id'] == 'whisper-1'
+                            for e in chat_interactions.read_interactions(self.chat)))
+        self.assertEqual(next(r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'user'), card)
+
     def test_chat_and_wake_share_one_note_of_feelings_and_wishes(self):
         note = 'I am oddly proud, and still a little irritated. I want to try an asymmetric fold.'
         self.model.return_value = (f'First line.\n\nLast line.<heart>{note}</heart>', 100, 20, 0)
