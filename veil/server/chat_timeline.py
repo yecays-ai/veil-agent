@@ -205,7 +205,7 @@ def _offer_reaction_reply(hub, payload):
 def publish_interaction_update(hub, chat, payload):
     kind, mid = payload.get('kind'), payload.get('message_id')
     if kind == 'user_activity':
-        hub.push('interaction_activity', payload['text'], time=payload['time'],
+        hub.push('interaction_activity', payload['text'], time=payload['time'], optional_interaction=payload.get('optional_interaction', False),
                  **({k: payload[k] for k in ('pat_actor', 'pat_body')} if payload.get('pat_actor') else {}))
         if 'relationship' in payload:
             hub.push('relationship_updated', '', relationship=payload['relationship'])
@@ -250,7 +250,7 @@ def restore_chat_timeline(hub, chat):
     records = chat_interactions.processing_records(chat)
     interaction_events = chat_interactions.read_interactions(chat, records)
     states, cutoff = chat_interactions.project_message_states(chat, interaction_events), getattr(chat, 'history_window', {}).get('cutoff', '')
-    activities = [{'role': 'interaction_activity', 'content': i['text'], 'time': i['time'],
+    activities = [{'role': 'interaction_activity', 'content': i['text'], 'time': i['time'], 'optional_interaction': i.get('optional_interaction', False),
                    **({k: i[k] for k in ('pat_actor', 'pat_body')} if i.get('pat_actor') else {})}
                   for i in chat_interactions.recent_interaction_activity(chat, after=cutoff, include_character=True,
                                                                         interaction_events=interaction_events)]
@@ -282,7 +282,7 @@ def restore_chat_timeline(hub, chat):
                      elapsed=msg['elapsed'], history=True)
             continue
         if msg['role'] == 'interaction_activity':
-            hub.push('interaction_activity', msg['content'], time=msg['time'], history=True,
+            hub.push('interaction_activity', msg['content'], time=msg['time'], history=True, optional_interaction=msg['optional_interaction'],
                      **({k: msg[k] for k in ('pat_actor', 'pat_body')} if msg.get('pat_actor') else {}))
             continue
         state = states.get(msg['message_id']) or {}

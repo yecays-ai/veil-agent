@@ -88,6 +88,8 @@ export function ChatWorkspace({
   const [deleteTarget, setDeleteTarget] = useState<string[] | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
+  const [confirmNew, setConfirmNew] = useState(false);
+  const [showInteraction, setShowInteraction] = useState(() => localStorage.getItem("veil-show-interaction-activity") === "true");
 
   const tray = useRef(false);
   const lock = useRef(false);
@@ -258,8 +260,8 @@ export function ChatWorkspace({
   const stickers = useMemo(() => stickerCatalog.packs.flatMap((pack) => pack.stickers), [stickerCatalog]);
   const pageMessages = archiveContext || messages;
   const visibleMessages = useMemo(
-    () => pageMessages.map((m) => decorateChatMessage(m, stickers, stickerCatalog.history, revealedWhispers)),
-    [pageMessages, stickers, stickerCatalog.history, revealedWhispers],
+    () => pageMessages.filter((m) => showInteraction || !m.optionalInteraction).map((m) => decorateChatMessage(m, stickers, stickerCatalog.history, revealedWhispers)),
+    [pageMessages, stickers, stickerCatalog.history, revealedWhispers, showInteraction],
   );
 
   const latestUser = messages.filter((m) => m.sender === "user").at(-1);
@@ -413,7 +415,19 @@ export function ChatWorkspace({
           </button>
         </div>
       </ModalShell>
+      <ModalShell open={confirmNew} onClose={() => setConfirmNew(false)} ariaLabel="新对话" maxWidth="max-w-[320px]" zIndex="z-[90]" role="alertdialog">
+        <h2 className="text-base font-medium">开启新对话？</h2>
+        <p className="mt-2 text-sm" style={{color:"var(--veil-ink-muted)"}}>历史聊天会保留，只重置当前对话上下文。</p>
+        <div className="flex justify-end gap-2 mt-4">
+          <button type="button" onClick={() => setConfirmNew(false)} className="px-4 py-2 rounded-full text-sm">取消</button>
+          <button type="button" onClick={() => { setConfirmNew(false); setChatSettingsOpen(false); void delivery.send("/new", true); }} className="px-4 py-2 rounded-full text-sm" style={{background:"var(--veil-accent-soft)",color:"var(--veil-accent)"}}>开始</button>
+        </div>
+      </ModalShell>
       <ChatSettingsDrawer
+        showInteraction={showInteraction}
+        onToggleInteraction={(enabled) => { setShowInteraction(enabled); localStorage.setItem("veil-show-interaction-activity", String(enabled)); }}
+        onNewConversation={() => setConfirmNew(true)}
+        newConversationDisabled={!!(snapshot?.busy || queuedReplies || sending)}
         open={chatSettingsOpen}
         onClose={() => setChatSettingsOpen(false)}
         peterName={characterName}

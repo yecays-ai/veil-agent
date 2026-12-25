@@ -26,6 +26,12 @@ contextBridge.exposeInMainWorld('fixturePat',()=>event('interaction_activity',{p
 contextBridge.exposeInMainWorld('fixtureRejected',()=>{event('user',{message_id:'rejected-u',text:'Fictional rejected user',delivery_rejected:'blocked'});event('assistant',{message_id:'rejected-c',text:'Fictional rejected character',delivery_rejected:'blocked'})});
 event('assistant',{message_id:'voice-failed',text:'[voice message]',media:{id:'voice-failed',kind:'voice',filename:'voice.wav',duration:1,transcription_error:'fixture initial error'}});
 contextBridge.exposeInMainWorld('fixtureCalls',()=>calls);
+contextBridge.exposeInMainWorld('fixtureChatActions',()=>{
+  event('user',{message_id:'action-u',request_id:'client-action-req',text:'Fictional question'});
+  event('trace',{trace:'tool',request_id:'model-action-req',text:'Fixture tool receipt'});
+  event('interaction_activity',{optional_interaction:true,text:'Fixture optional interaction'});
+  event('assistant',{message_id:'action-a',request_id:'model-action-req',reply_to:'action-u',quote_text:'Fictional question',text:'Fictional **reply**',favorite:true,character_favorite:true,reactions:{user:'❤️',character:'❤️'}});
+});
 contextBridge.exposeInMainWorld('fixtureProcessing',active=>{busy=active;if(active){const latest=events.filter(e=>e.kind==='user').at(-1);if(latest)event('message_processing',{message_id:latest.message_id})}});
 contextBridge.exposeInMainWorld('veilDesktop',{
   request:async(url,body)=>{
@@ -57,7 +63,7 @@ contextBridge.exposeInMainWorld('veilDesktop',{
     else if(path==='/api/message/action'&&body?.action==='edit'){const row=oldRows.find(r=>r.id===body.message_id);if(row)row.text=body.content;event('message_updated',{message_id:body.message_id,text:body.content,edited:true});}
     else if(path==='/api/message/action'&&body?.action==='react'){const row=oldRows.find(r=>r.id===body.message_id);if(row)row.reactions={user:body.emoji};event('message_updated',{message_id:body.message_id,reactions:{user:body.emoji}});}
     else if(path==='/api/message/action'&&body?.action==='favorite'){const row=oldRows.find(r=>r.id===body.message_id);if(row)row.favorite=body.favorite;event('message_updated',{message_id:body.message_id,favorite:body.favorite});}
-    else if(path==='/api/message/action'&&body?.action==='delete')event('message_removed',{message_id:body.message_id});
+    else if(path==='/api/message/action'&&body?.action==='delete')for(const id of body.message_ids||[body.message_id])event('message_removed',{message_id:id});
     else if(path==='/api/message/action'&&body?.action==='card_decline')event('message_updated',{message_id:body.message_id,virtual_card:{...transfer,status:'returned'}});
     else if(path==='/api/message/action'&&body?.action==='recall')event('message_recalled',{message_id:body.message_id});
     return {ok:true,status:200,data};

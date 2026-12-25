@@ -371,6 +371,9 @@
 .chat-quote-preview strong{display:block;font-size:.9em}
 .chat-quote-preview span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 button.chat-quote-preview{cursor:pointer}
+.chat-bubble-content code{font:12px Consolas,monospace;background:color-mix(in srgb,currentColor 8%,transparent);padding:1px 4px;border-radius:4px}
+.chat-bubble-content pre{margin:6px 0;padding:8px;background:color-mix(in srgb,currentColor 5%,transparent);border-radius:8px;overflow:auto;white-space:pre}
+.chat-bubble-content pre code{background:none;padding:0}
 .typing-indicator{display:flex;align-items:center;justify-content:center;gap:6px;min-block-size:1lh;min-inline-size:4ic}
 .typing-indicator i{width:8px;height:8px;border-radius:50%;background:var(--veil-ink-muted);opacity:.5;animation:typing-hop 1.12s ease-in-out infinite}
 .typing-indicator i:nth-child(2){animation-delay:.14s}

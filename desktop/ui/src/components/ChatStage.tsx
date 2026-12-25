@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, Check, CircleAlert, Info } from "lucide-react";
+import { ChevronDown, Check, CircleAlert, Info, Heart, Star } from "lucide-react";
 import { ChatMessage } from "../types/veil";
 import { LiveMedia, LiveAttachments, PhotoAlbum, photoGroup, useVoiceTranscripts } from "./LiveMedia";
 import { api, copyText } from "../liveChat";
@@ -19,6 +19,15 @@ import {
 import { MessageActionMenu, MessageInspectorKind, MessageInspectorModal } from "./MessageActionMenu";
 import { ChatSearchModal } from "./ChatSearchModal";
 import { errorMessage, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
+
+// Original bubble formatter: React escapes all text; only these three formats are supported.
+function formatBubble(text: string) {
+  return text.split(/(\x60{3}[\s\S]*?\x60{3})/).map((block, i) => block.startsWith("\x60\x60\x60") && block.endsWith("\x60\x60\x60")
+    ? <pre key={i}><code>{block.slice(3, -3).replace(/^[^\n]*\n/, "").replace(/\n$/, "")}</code></pre>
+    : <React.Fragment key={i}>{block.split(/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*)/).map((part, j) =>
+      part.startsWith("\x60") && part.endsWith("\x60") && part.length > 2 ? <code key={j}>{part.slice(1, -1)}</code> :
+      part.startsWith("**") && part.endsWith("**") && part.length > 4 ? <strong key={j}>{part.slice(2, -2)}</strong> : part)}</React.Fragment>);
+}
 
 function isBubbleTranslationText(text: string) {
   const prose = text
@@ -323,8 +332,7 @@ export function ChatStage({
   const latestTurn = messages.filter((m) => m.sender !== "system" && !m.recalled && !m.transfer && !m.gift).at(-1);
   const canRegenerate = latestTurn?.sender === "peter" && liveMenuMsg?.sender === "peter" &&
     !!latestTurn.requestId && latestTurn.requestId === liveMenuMsg.requestId && !liveMenuMsg.recalled &&
-    !liveMenuMsg.deliveryRejected && !liveMenuMsg.transfer && !liveMenuMsg.gift &&
-    messages.some((m) => m.sender === "user" && m.requestId === latestTurn.requestId && !m.recalled && !m.deliveryRejected);
+    !liveMenuMsg.deliveryRejected && !liveMenuMsg.transfer && !liveMenuMsg.gift;
   const liveInspectorMsg = messages.find((m) => m.id === inspector?.id);
   const liveCard = messages.find((m) => m.id === activeCard?.id);
 
@@ -347,6 +355,11 @@ export function ChatStage({
           <div className="veil-card-strong max-w-[820px] mx-auto px-4 py-2 rounded-2xl flex items-center justify-between text-[12.5px]">
             <span>已选择 <span className="font-mono-num font-semibold">{selectedIds.length}</span> 条消息</span>
             <div className="flex items-center gap-3">
+              <button type="button" onClick={() => {
+                const ids = messages.filter((m) => m.sender !== "system" && !m.pending).map((m) => m.id);
+                setSelectedIds(ids.slice(-100));
+                if (ids.length > 100) showToast("每次最多选择 100 条消息");
+              }} className="cursor-pointer" style={VEIL_MUTED}>全选</button>
               <button
                 type="button"
                 onClick={() => { selectedIds.filter((id) => messages.some((m) => m.id === id && !m.recalled && !m.bookmarkedByUser)).forEach((id) => onToggleBookmark(id, true)); setSelectMode(false); setSelectedIds([]); }}
@@ -516,15 +529,15 @@ export function ChatStage({
                             className={`veil-card-strong absolute -top-3 ${isUser ? "-left-2.5" : "-right-2.5"} z-10 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full`}
                             style={{ boxShadow: "0 0 0 2px var(--veil-shell-bg), 0 4px 10px -2px rgba(42, 33, 24, 0.16)" }}
                           >
-                            {msg.reactions.map((emoji) => (
+                            {[...new Set(msg.reactions)].map((emoji) => (
                               <button
                                 key={emoji}
                                 type="button"
-                                onClick={(e) => { e.stopPropagation(); onReactMessage(msg.id, emoji); }}
+                                onClick={(e) => { e.stopPropagation(); onReactMessage(msg.id, msg.userReaction === emoji ? "" : emoji); }}
                                 className="px-0.5 text-[12.5px] leading-none cursor-pointer transition-transform hover:scale-120 active:scale-90"
                                 title="轻点取消此贴纸回应"
                               >
-                                {emoji}
+                                {emoji}{msg.reactions!.filter((r) => r === emoji).length > 1 && <small> {msg.reactions!.filter((r) => r === emoji).length}</small>}
                               </button>
                             ))}
                           </div>
@@ -592,7 +605,7 @@ export function ChatStage({
                                   <span>{msg.quote.preview}</span>
                               </button>
                             )}
-                            <p className={`text-[14.5px] leading-[1.6] whitespace-pre-wrap break-words ${heartMessage && !translated ? "pr-4" : "pr-1"}`}>{msg.content}</p>
+                            <div className={`chat-bubble-content text-[14.5px] leading-[1.6] whitespace-pre-wrap break-words ${heartMessage && !translated ? "pr-4" : "pr-1"}`}>{formatBubble(msg.content)}</div>
                             {translated && (
                               <div className={`veil-bubble-translation mt-2 pt-2 text-[13px] leading-[1.6] ${heartMessage ? "pr-4" : "pr-1"}`} style={{ borderTop: "1px solid var(--veil-hairline)", color: "var(--veil-ink-secondary)" }}>
                                 {translated}
@@ -602,6 +615,12 @@ export function ChatStage({
                         )}
                         {!(msg.attachments?.length && !msg.content.trim()) && moodButton}
                       </div>
+                      {(msg.bookmarkedByUser || msg.bookmarkedByPeter) && (
+                        <span className="inline-flex items-center gap-1 self-start" style={{ color: "var(--veil-accent)" }}>
+                          {msg.bookmarkedByUser && <Star size={13} aria-label="已收藏" />}
+                          {msg.bookmarkedByPeter && <Heart size={13} aria-label={peterName + "收藏了这条消息"} />}
+                        </span>
+                      )}
                       {msg.deliveryRejected && <CircleAlert size={18} className="shrink-0" style={{ color: "var(--veil-danger)" }} aria-label="消息被拒收" />}
                     </div>
 
@@ -685,6 +704,7 @@ export function ChatStage({
           onToggleBookmark={onToggleBookmark}
           onDelete={onDeleteMessage}
           onRecall={onRecallMessage}
+          alreadyAnswered={messages.some((m) => m.sender === "peter" && !!liveMenuMsg.requestId && m.requestId === liveMenuMsg.requestId)}
           onRegenerate={canRegenerate ? onRegenerateMessage : undefined}
           onToggleTranscript={(id) => void transcripts.toggle(id)}
           onToggleSelectMode={(id) => { setSelectMode(true); setSelectedIds([id]); }}

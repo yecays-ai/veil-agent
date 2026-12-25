@@ -19,6 +19,7 @@ export type TimelineEvent = {
   quote_text?: string;
   delivery_rejected?: string;
   relationship?: Relationship;
+  optional_interaction?: boolean;
   pat_actor?: 'user' | 'character';
   pat_body?: string;
   history?: boolean;
@@ -356,6 +357,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
           sender,
           sentAt: e.time,
           requestId: e.request_id,
+          optionalInteraction: e.optional_interaction,
           content: e.text || "",
           ...messageStamp(new Date(e.time)),
           kind: system ? "system" : "text",

@@ -329,6 +329,7 @@ def interaction_activity(chat, event, row=None, *, include_partial=False):
             suffix = f'（原消息 {when}）' if when and when != local_time_label(event['at']) else ''
             text = f'{reader} {action}{quote}{suffix}' if action else ''
     return {'text': text, 'time': event['at'], 'message_id': event.get('message_id'),
+            **({'optional_interaction': True} if kind in ('react', 'unreact', 'favorite', 'unfavorite', 'chat_review', 'typing_cancelled') else {}),
             **({'pat_actor': event['actor'], 'pat_body': body} if kind == 'relationship' and event['action'] == 'pat' else {})} if text else None
 
 

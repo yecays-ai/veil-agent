@@ -38,6 +38,7 @@ interface MessageActionMenuProps {
   onToggleBookmark: (id: string) => void;
   onDelete: (id: string) => void;
   onRecall?: (id: string) => void;
+  alreadyAnswered?: boolean;
   onRegenerate?: (id: string) => void;
   onToggleTranscript?: (id: string) => void;
   onToggleSelectMode: (id: string) => void;
@@ -55,6 +56,7 @@ export function MessageActionMenu({
   onToggleBookmark,
   onDelete,
   onRecall,
+  alreadyAnswered,
   onRegenerate,
   onToggleTranscript,
   onToggleSelectMode,
@@ -111,7 +113,7 @@ export function MessageActionMenu({
   const voice = message.media?.kind === "voice" || message.media?.mime?.startsWith("audio/");
   const inspect = (kind: MessageInspectorKind) => () => onOpenInspector(message, kind);
   const choose = (emoji: string) => onReact(message.id, message.userReaction === emoji ? "" : emoji);
-  const recallAllowed = user && !!onRecall && !!message.sentAt && Date.now() - Date.parse(message.sentAt) <= 120000 && !message.read;
+  const recallAllowed = user && !!onRecall && !!message.sentAt && Date.now() >= Date.parse(message.sentAt) && Date.now() - Date.parse(message.sentAt) <= 120000 && !alreadyAnswered;
 
   type Item = { label: string; icon: React.ReactNode; disabled?: boolean; danger?: boolean; action: () => void };
   const item = (label: string, Icon: React.ElementType, action: () => void, disabled = false, danger = false): Item => ({
