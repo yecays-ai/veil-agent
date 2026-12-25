@@ -1,8 +1,16 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
 
+const subscribe = (channel, callback) => {
+  const listener = (_event, ...args) => callback(...args);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+};
+
 contextBridge.exposeInMainWorld('veilDesktop', {
   request: (path, body, timeoutMs) => ipcRenderer.invoke('chat:request', path, body, timeoutMs),
+  windowControl: action => ipcRenderer.invoke('window:control', action),
+  onWindowMaximized: callback => subscribe('window:maximized', callback),
   reconnect: () => ipcRenderer.invoke('chat:reconnect'),
   copyText: text => ipcRenderer.invoke('chat:copy-text', text),
   mediaUrl: filename => ipcRenderer.invoke('chat:media-url', filename),
@@ -11,39 +19,30 @@ contextBridge.exposeInMainWorld('veilDesktop', {
   openAttachment: id => ipcRenderer.invoke('chat:open-attachment', id),
   saveTheme: theme => ipcRenderer.invoke('chat:save-theme', theme),
   getVisualTheme: () => ipcRenderer.invoke('chat:get-visual-theme'),
-  onThemeChanged: callback => ipcRenderer.on('theme:changed', (_event, payload) => callback(payload)),
+  onThemeChanged: callback => subscribe('theme:changed', callback),
   getAvatar: () => ipcRenderer.invoke('chat:get-avatar'),
   saveAvatar: dataUrl => ipcRenderer.invoke('chat:save-avatar', dataUrl),
   clearAvatar: () => ipcRenderer.invoke('chat:clear-avatar'),
-  onAvatarChanged: callback => ipcRenderer.on('avatar:changed', (_event, dataUrl) => callback(dataUrl)),
-  getCustomCss: () => ipcRenderer.invoke('chat:get-custom-css'),
-  saveCustomCss: cssText => ipcRenderer.invoke('chat:save-custom-css', cssText),
-  resetCustomCss: () => ipcRenderer.invoke('chat:reset-custom-css'),
-  openCustomCss: () => ipcRenderer.invoke('chat:open-custom-css'),
-  onCustomCssChanged: callback => ipcRenderer.on('custom-css:changed', (_event, cssText) => callback(cssText)),
-  chooseBackground: () => ipcRenderer.invoke('chat:choose-background'),
-  saveBackground: dataUrl => ipcRenderer.invoke('chat:save-background', dataUrl),
-  getBackground: () => ipcRenderer.invoke('chat:get-background'),
-  clearBackground: () => ipcRenderer.invoke('chat:clear-background'),
+  onAvatarChanged: callback => subscribe('avatar:changed', callback),
   collapse: () => ipcRenderer.send('desktop:collapse'),
   expand: () => ipcRenderer.send('desktop:expand'),
-  openNowhere: url => ipcRenderer.invoke('chat:open-nowhere', url),
+  openMcpPage: url => ipcRenderer.invoke('chat:open-mcp-page', url),
   detachView: (view, point) => ipcRenderer.invoke('view:detach', view, point),
   mergeView: view => ipcRenderer.invoke('view:merge', view),
   focusView: (view, target) => ipcRenderer.invoke('view:focus', view, target),
   getPinned: view => ipcRenderer.invoke('view:get-pinned', view),
   setPinned: (view, pinned) => ipcRenderer.invoke('view:set-pinned', view, pinned),
-  onPinnedState: callback => ipcRenderer.on('view:pinned-state', (_event, pinned) => callback(pinned)),
+  onPinnedState: callback => subscribe('view:pinned-state', callback),
   openLifeRecord: id => ipcRenderer.invoke('life:open-record', id),
-  onOpenLifeRecord: callback => ipcRenderer.on('desktop:open-life-record', (_event, id) => callback(id)),
+  onOpenLifeRecord: callback => subscribe('desktop:open-life-record', callback),
   openInstruction: id => ipcRenderer.invoke('view:open-instruction', id),
-  onOpenInstruction: callback => ipcRenderer.on('desktop:open-instruction', (_event, id) => callback(id)),
+  onOpenInstruction: callback => subscribe('desktop:open-instruction', callback),
   detachedViews: () => ipcRenderer.invoke('view:states'),
-  onDetachedViews: callback => ipcRenderer.on('view:states', (_event, views) => callback(views)),
-  onShowActivity: callback => ipcRenderer.on('desktop:show-activity', () => callback()),
-  onShowView: callback => ipcRenderer.on('desktop:show-view', (_event, view, target) => callback(view, target)),
-  onShowSettings: callback => ipcRenderer.on('desktop:show-settings', () => callback()),
+  onDetachedViews: callback => subscribe('view:states', callback),
+  onShowActivity: callback => subscribe('desktop:show-activity', callback),
+  onShowView: callback => subscribe('desktop:show-view', callback),
+  onShowSettings: callback => subscribe('desktop:show-settings', callback),
   openApprovals: () => ipcRenderer.invoke('approval:open'),
   notifyApproval: item => ipcRenderer.invoke('approval:notify', item),
-  onOpenApprovals: callback => ipcRenderer.on('desktop:open-approvals', () => callback())
+  onOpenApprovals: callback => subscribe('desktop:open-approvals', callback)
 });

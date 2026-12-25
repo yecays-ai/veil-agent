@@ -1,15 +1,17 @@
 import {newId, INITIAL_WALLETS, CARD_BACKGROUND_PRESETS, periodKey, configurePeriod} from './ledger';
 import type {PeterWalletState} from '../types/ledger';
+// file: iframes have an opaque origin; the window reference is still required.
+const parentOrigin=location.protocol==='file:'?'null':location.origin;
+export const fromParent=(event:MessageEvent)=>window.parent!==window&&event.source===window.parent&&event.origin===parentOrigin;
+export const postParent=(message:unknown)=>window.parent.postMessage(message,parentOrigin==='null'?'*':parentOrigin);
 async function bridge(path:string,data?:unknown):Promise<any>{
-  const host=window.parent as any;
-  try{if(typeof host.bookkeepingRequest==="function")return await host.bookkeepingRequest(path,data);}catch(e){if(!(e instanceof DOMException)||e.name!=="SecurityError")throw e;}
   return new Promise((resolve,reject)=>{
     const id=newId();
     const cleanup=()=>{clearTimeout(timer);window.removeEventListener('message',receive)};
-    const receive=(e:MessageEvent)=>{if(e.source!==window.parent||e.data?.type!=='bookkeepingResponse'||e.data.id!==id)return;cleanup();resolve(e.data.result)};
+    const receive=(e:MessageEvent)=>{if(!fromParent(e)||e.data?.type!=='bookkeepingResponse'||e.data.id!==id)return;cleanup();resolve(e.data.result)};
     const timer=window.setTimeout(()=>{cleanup();reject(new Error('账本连接超时'))},15000);
     window.addEventListener('message',receive);
-    window.parent.postMessage({type:'bookkeepingRequest',id,path,body:data},'*');
+    postParent({type:'bookkeepingRequest',id,path,body:data});
   });
 }
 export async function request(path:string,data?:unknown):Promise<any>{

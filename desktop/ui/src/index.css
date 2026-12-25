@@ -1,0 +1,447 @@
+@import "tailwindcss";
+
+@layer base {
+  :root,
+  [data-theme="parchment"] {
+    /* Warm Parchment & Antique Bronze — Frosted Glass Architecture */
+    --veil-outer-bg: #e7dfd1;
+    --veil-outer-glow-1: rgba(226, 198, 158, 0.62);
+    --veil-outer-glow-2: rgba(188, 156, 114, 0.34);
+    --veil-outer-glow-3: rgba(255, 250, 241, 0.72);
+    --veil-shell-bg: rgba(250, 247, 241, 0.72);
+    --veil-shell-solid: #faf8f3;
+    --veil-canvas-bg: rgba(246, 242, 233, 0.58);
+    --veil-surface: rgba(255, 253, 249, 0.64);
+    --veil-surface-strong: rgba(255, 254, 250, 0.80);
+    --veil-surface-muted: rgba(236, 229, 217, 0.56);
+    --veil-surface-hover: rgba(226, 217, 200, 0.58);
+
+    --veil-glass: rgba(255, 253, 249, 0.62);
+    --veil-glass-strong: rgba(255, 254, 251, 0.78);
+    --veil-glass-dock: rgba(255, 253, 249, 0.72);
+    --veil-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.74);
+
+    --veil-border: rgba(138, 121, 98, 0.16);
+    --veil-border-strong: rgba(138, 121, 98, 0.28);
+    --veil-hairline: rgba(120, 104, 84, 0.11);
+
+    --veil-ink: #2b251f;
+    --veil-ink-secondary: #685d51;
+    --veil-ink-muted: #938677;
+    --veil-ink-faint: #b4a899;
+
+    --veil-accent: #9a7d4f;
+    --veil-accent-soft: rgba(154, 125, 79, 0.14);
+    --veil-accent-ring: rgba(154, 125, 79, 0.30);
+    --veil-accent-ink: #fffdf9;
+
+    --veil-bubble-user: rgba(231, 222, 203, 0.86);
+    --veil-bubble-user-ink: #2b241d;
+    --veil-bubble-ai: rgba(255, 254, 251, 0.78);
+
+    --veil-bar-track: rgba(154, 125, 79, 0.14);
+    --veil-bar-from: #c8ad7f;
+    --veil-bar-to: #927446;
+
+    --veil-shadow-shell: 0 24px 64px -20px rgba(68, 54, 38, 0.18), 0 4px 18px -6px rgba(68, 54, 38, 0.08);
+    --veil-shadow-float: 0 12px 32px -12px rgba(68, 54, 38, 0.12), 0 2px 8px -2px rgba(68, 54, 38, 0.05);
+    --veil-shadow-bubble: 0 2px 10px -4px rgba(68, 54, 38, 0.08);
+    --veil-positive: #5b7a59;
+    --veil-danger: #a85448;
+  }
+
+  [data-theme="rose"] {
+    /* Nocturne Rose Dusk — Frosted Glass Architecture */
+    --veil-outer-bg: #ecdbe0;
+    --veil-outer-glow-1: rgba(226, 162, 182, 0.54);
+    --veil-outer-glow-2: rgba(196, 132, 154, 0.30);
+    --veil-outer-glow-3: rgba(255, 248, 250, 0.76);
+    --veil-shell-bg: rgba(253, 248, 250, 0.72);
+    --veil-shell-solid: #fdf9fa;
+    --veil-canvas-bg: rgba(249, 241, 244, 0.58);
+    --veil-surface: rgba(255, 252, 253, 0.66);
+    --veil-surface-strong: rgba(255, 253, 254, 0.82);
+    --veil-surface-muted: rgba(242, 228, 233, 0.58);
+    --veil-surface-hover: rgba(235, 212, 219, 0.56);
+
+    --veil-glass: rgba(255, 252, 253, 0.64);
+    --veil-glass-strong: rgba(255, 253, 254, 0.80);
+    --veil-glass-dock: rgba(255, 252, 253, 0.74);
+    --veil-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.78);
+
+    --veil-border: rgba(164, 108, 125, 0.16);
+    --veil-border-strong: rgba(164, 108, 125, 0.28);
+    --veil-hairline: rgba(150, 98, 114, 0.11);
+
+    --veil-ink: #322227;
+    --veil-ink-secondary: #745861;
+    --veil-ink-muted: #9f818a;
+    --veil-ink-faint: #bfa4ac;
+
+    --veil-accent: #b85d77;
+    --veil-accent-soft: rgba(184, 93, 119, 0.13);
+    --veil-accent-ring: rgba(184, 93, 119, 0.28);
+    --veil-accent-ink: #fffcfd;
+
+    --veil-bubble-user: rgba(199, 116, 139, 0.90);
+    --veil-bubble-user-ink: #fffafb;
+    --veil-bubble-ai: rgba(255, 253, 254, 0.80);
+
+    --veil-bar-track: rgba(184, 93, 119, 0.13);
+    --veil-bar-from: #df9db0;
+    --veil-bar-to: #b85d77;
+
+    --veil-shadow-shell: 0 24px 64px -20px rgba(96, 48, 63, 0.16), 0 4px 18px -6px rgba(96, 48, 63, 0.07);
+    --veil-shadow-float: 0 12px 32px -12px rgba(96, 48, 63, 0.12), 0 2px 8px -2px rgba(96, 48, 63, 0.05);
+    --veil-shadow-bubble: 0 2px 10px -4px rgba(96, 48, 63, 0.07);
+    --veil-positive: #5a7f63;
+    --veil-danger: #b54d58;
+  }
+
+  [data-theme="mist"] {
+    /* Cool Morning Mist Stone — Frosted Glass Architecture */
+    --veil-outer-bg: #dce3eb;
+    --veil-outer-glow-1: rgba(164, 190, 218, 0.56);
+    --veil-outer-glow-2: rgba(132, 158, 186, 0.28);
+    --veil-outer-glow-3: rgba(248, 252, 255, 0.78);
+    --veil-shell-bg: rgba(247, 250, 253, 0.72);
+    --veil-shell-solid: #f7f9fc;
+    --veil-canvas-bg: rgba(238, 243, 248, 0.58);
+    --veil-surface: rgba(253, 254, 255, 0.66);
+    --veil-surface-strong: rgba(253, 254, 255, 0.82);
+    --veil-surface-muted: rgba(226, 234, 242, 0.58);
+    --veil-surface-hover: rgba(212, 222, 232, 0.56);
+
+    --veil-glass: rgba(252, 254, 255, 0.64);
+    --veil-glass-strong: rgba(253, 254, 255, 0.80);
+    --veil-glass-dock: rgba(252, 254, 255, 0.74);
+    --veil-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.80);
+
+    --veil-border: rgba(88, 108, 130, 0.16);
+    --veil-border-strong: rgba(88, 108, 130, 0.28);
+    --veil-hairline: rgba(88, 108, 130, 0.10);
+
+    --veil-ink: #1f2833;
+    --veil-ink-secondary: #536375;
+    --veil-ink-muted: #7f8fa2;
+    --veil-ink-faint: #a6b4c4;
+
+    --veil-accent: #547292;
+    --veil-accent-soft: rgba(84, 114, 146, 0.13);
+    --veil-accent-ring: rgba(84, 114, 146, 0.28);
+    --veil-accent-ink: #fdfeff;
+
+    --veil-bubble-user: rgba(219, 228, 238, 0.88);
+    --veil-bubble-user-ink: #1e2935;
+    --veil-bubble-ai: rgba(255, 255, 255, 0.80);
+
+    --veil-bar-track: rgba(84, 114, 146, 0.13);
+    --veil-bar-from: #8da9c4;
+    --veil-bar-to: #4e6c8c;
+
+    --veil-shadow-shell: 0 24px 64px -20px rgba(32, 49, 68, 0.16), 0 4px 18px -6px rgba(32, 49, 68, 0.06);
+    --veil-shadow-float: 0 12px 32px -12px rgba(32, 49, 68, 0.11), 0 2px 8px -2px rgba(32, 49, 68, 0.04);
+    --veil-shadow-bubble: 0 2px 10px -4px rgba(32, 49, 68, 0.07);
+    --veil-positive: #467863;
+    --veil-danger: #a65156;
+  }
+
+  [data-theme="midnight"] {
+    /* Midnight Espresso Ink — Smoked Frosted Glass Architecture */
+    --veil-outer-bg: #100e0c;
+    --veil-outer-glow-1: rgba(176, 142, 92, 0.22);
+    --veil-outer-glow-2: rgba(112, 88, 60, 0.18);
+    --veil-outer-glow-3: rgba(58, 49, 41, 0.32);
+    --veil-shell-bg: rgba(26, 23, 20, 0.78);
+    --veil-shell-solid: #191613;
+    --veil-canvas-bg: rgba(22, 19, 16, 0.64);
+    --veil-surface: rgba(36, 31, 27, 0.66);
+    --veil-surface-strong: rgba(42, 36, 31, 0.80);
+    --veil-surface-muted: rgba(48, 41, 35, 0.60);
+    --veil-surface-hover: rgba(72, 62, 52, 0.64);
+
+    --veil-glass: rgba(36, 31, 27, 0.64);
+    --veil-glass-strong: rgba(44, 38, 33, 0.80);
+    --veil-glass-dock: rgba(34, 29, 25, 0.78);
+    --veil-glass-rim: inset 0 1px 0 rgba(255, 244, 224, 0.09);
+
+    --veil-border: rgba(224, 206, 179, 0.13);
+    --veil-border-strong: rgba(224, 206, 179, 0.24);
+    --veil-hairline: rgba(224, 206, 179, 0.09);
+
+    --veil-ink: #efe9df;
+    --veil-ink-secondary: #b6aa9c;
+    --veil-ink-muted: #8a7f72;
+    --veil-ink-faint: #635a50;
+
+    --veil-accent: #c5a46d;
+    --veil-accent-soft: rgba(197, 164, 109, 0.16);
+    --veil-accent-ring: rgba(197, 164, 109, 0.34);
+    --veil-accent-ink: #1a1510;
+
+    --veil-bubble-user: rgba(62, 51, 40, 0.86);
+    --veil-bubble-user-ink: #f4ede2;
+    --veil-bubble-ai: rgba(39, 34, 29, 0.82);
+
+    --veil-bar-track: rgba(197, 164, 109, 0.16);
+    --veil-bar-from: #a18251;
+    --veil-bar-to: #d7b881;
+
+    --veil-shadow-shell: 0 28px 72px -18px rgba(0, 0, 0, 0.62), 0 4px 20px -6px rgba(0, 0, 0, 0.42);
+    --veil-shadow-float: 0 14px 36px -12px rgba(0, 0, 0, 0.50), 0 2px 10px -2px rgba(0, 0, 0, 0.32);
+    --veil-shadow-bubble: 0 2px 12px -4px rgba(0, 0, 0, 0.36);
+    --veil-positive: #7fa87d;
+    --veil-danger: #d47b6e;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    font-family: 'Plus Jakarta Sans', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--veil-outer-bg);
+    color: var(--veil-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow: hidden;
+  }
+}
+
+.font-editorial {
+  font-family: 'Cormorant Garamond', Georgia, serif;
+}
+
+.font-mono-num {
+  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Ambient architectural backdrop with soft luminous orbs for frosted glass depth */
+.veil-backdrop {
+  background-color: var(--veil-outer-bg);
+  background-image:
+    radial-gradient(ellipse 64% 56% at 10% 8%, var(--veil-outer-glow-1), transparent 68%),
+    radial-gradient(ellipse 58% 62% at 90% 88%, var(--veil-outer-glow-2), transparent 70%),
+    radial-gradient(ellipse 50% 45% at 52% 42%, var(--veil-outer-glow-3), transparent 72%);
+  transition: background-color 260ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Frosted translucent main stage canvas */
+.veil-chat-atmosphere {
+  background-color: var(--veil-canvas-bg);
+  background-image:
+    radial-gradient(circle at 50% 0%, var(--veil-outer-glow-1), transparent 58%),
+    radial-gradient(circle at 82% 88%, var(--veil-outer-glow-2), transparent 52%);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+}
+
+/* Reusable Frosted Glass & Card Surfaces */
+.veil-glass {
+  background: var(--veil-glass);
+  backdrop-filter: blur(20px) saturate(148%);
+  -webkit-backdrop-filter: blur(20px) saturate(148%);
+  border: 1px solid var(--veil-border);
+  box-shadow: var(--veil-glass-rim), var(--veil-shadow-float);
+}
+
+.veil-glass-strong {
+  background: var(--veil-glass-strong);
+  backdrop-filter: blur(24px) saturate(155%);
+  -webkit-backdrop-filter: blur(24px) saturate(155%);
+  border: 1px solid var(--veil-border);
+  box-shadow: var(--veil-glass-rim), var(--veil-shadow-float);
+}
+
+.veil-card {
+  background-color: var(--veil-surface);
+  border: 1px solid var(--veil-border);
+}
+
+.veil-card-strong {
+  background-color: var(--veil-surface-strong);
+  border: 1px solid var(--veil-border);
+}
+
+.veil-focus-ring {
+  --tw-ring-color: var(--veil-accent-ring);
+}
+
+.veil-rail-pod {
+  background-color: var(--veil-glass);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  border: 1px solid var(--veil-border);
+  box-shadow: var(--veil-glass-rim), var(--veil-shadow-bubble);
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.veil-rail-ease {
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.veil-terminal {
+  background-color: #191614;
+  border: 1px solid rgba(242, 231, 214, 0.1);
+  box-shadow: 0 20px 44px -22px rgba(20, 15, 10, 0.45);
+}
+
+.veil-terminal-head {
+  background-color: #211D1A;
+  border-bottom: 1px solid rgba(242, 231, 214, 0.07);
+}
+
+/* Sculpted frosted top notch curve */
+.veil-top-island {
+  background: var(--veil-glass-strong);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border-bottom: 1px solid var(--veil-border);
+  border-left: 1px solid var(--veil-border);
+  border-right: 1px solid var(--veil-border);
+  box-shadow: var(--veil-glass-rim), 0 10px 26px -14px rgba(45, 36, 26, 0.18);
+}
+
+/* Refined quiet scrollbar globally across desktop views */
+*::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--veil-border-strong);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--veil-ink-muted);
+}
+
+/* Custom bubble opacity & chat font scale driven by appearance settings */
+.veil-bubble-user,
+.veil-bubble-ai {
+  opacity: var(--veil-bubble-opacity, 1);
+}
+.veil-bubble-user p,
+.veil-bubble-ai p {
+  font-size: var(--veil-chat-font-size, 14.5px);
+}
+
+/* Boost muted/secondary ink contrast whenever a background photo is active */
+[data-has-wallpaper="true"] {
+  --veil-ink-secondary: color-mix(in srgb, var(--veil-ink) 84%, transparent);
+  --veil-ink-muted: color-mix(in srgb, var(--veil-ink) 66%, transparent);
+  --veil-ink-faint: color-mix(in srgb, var(--veil-ink) 50%, transparent);
+}
+
+/* iPhone 14 Pro Max safe-area helpers */
+.veil-safe-bottom {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 14px);
+}
+
+.veil-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.veil-no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Tactile micro-interactions */
+@keyframes veil-stage-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.veil-stage-enter {
+  animation: veil-stage-in 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes veil-pop-in {
+  from { opacity: 0; transform: scale(0.96) translateY(4px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+.veil-pop-enter {
+  animation: veil-pop-in 175ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes veil-drawer-in {
+  from { opacity: 0.4; transform: translateX(24px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.veil-drawer-enter {
+  animation: veil-drawer-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes veil-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.veil-backdrop-enter {
+  animation: veil-backdrop-in 180ms ease-out both;
+}
+
+@keyframes veil-toast-in {
+  from { opacity: 0; transform: translate(-50%, 10px) scale(0.96); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+.veil-toast-enter {
+  animation: veil-toast-in 220ms cubic-bezier(0.34, 1.4, 0.64, 1) both;
+}
+
+.veil-press {
+  transition: transform 130ms cubic-bezier(0.22, 1, 0.36, 1), background-color 160ms ease, color 160ms ease, border-color 160ms ease, box-shadow 180ms ease;
+}
+.veil-press:active:not(:disabled) {
+  transform: scale(0.965);
+}
+
+.veil-switch-thumb {
+  transition: transform 220ms cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+
+@keyframes veil-avatar-wobble {
+  0% { transform: rotate(0deg) scale(1); }
+  18% { transform: rotate(-14deg) scale(1.08); }
+  38% { transform: rotate(13deg) scale(1.08); }
+  58% { transform: rotate(-9deg) scale(1.04); }
+  78% { transform: rotate(6deg) scale(1.02); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+.veil-avatar-wobble {
+  animation: veil-avatar-wobble 480ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Native frameless window drag & controls */
+.veil-window-drag { -webkit-app-region: drag; }
+.veil-window-button, [data-desktop-rail], .veil-top-island { -webkit-app-region: no-drag; }
+.veil-window-button { display:grid; place-items:center; width:28px; height:28px; border-radius:50%; color:var(--veil-ink-muted); cursor:pointer; transition:background-color 160ms,color 160ms; }
+.veil-window-button:hover { background:var(--veil-surface-hover); color:var(--veil-ink); }
+.veil-window-close:hover { color:var(--veil-danger); background:var(--veil-surface-hover); }
+
+@media (max-width: 600px) {
+  input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select { font-size:16px; }
+  .veil-safe-bottom { padding-bottom: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--phone-system-bottom, 0px))); }
+  .phone-keyboard-open .veil-safe-bottom { padding-bottom: 0; }
+}
+
+.veil-attachment-dialog{margin:auto;width:min(100vw - 24px,820px);height:min(90dvh,760px);border:1px solid var(--veil-border);border-radius:20px;background:var(--veil-shell-solid);color:var(--veil-ink);padding:10px;overflow:hidden}
+.veil-attachment-dialog::backdrop{background:#0005;backdrop-filter:blur(3px)}
+.veil-attachment-dialog button{display:block;margin:0 0 8px auto;padding:6px 10px;border-radius:12px;background:var(--veil-surface-muted)}
+.veil-attachment-dialog iframe{width:100%;height:calc(100% - 44px);border:0;background:white}

@@ -72,6 +72,23 @@ class EventMemoryTests(unittest.TestCase):
         self.native = NativeMemoryTools(self.memory, 8192, model=StubModel())
         self.tools = mount_tools(files, self.native)
 
+    def test_rejected_message_is_not_event_evidence(self):
+        from veil.brain.event_story import EventStory
+
+        stamp = datetime.now().astimezone().isoformat()
+        rows = [
+            {'role': 'user', 'message_id': 'visible', 'content': 'delivered text', 'time': stamp},
+            {'role': 'user', 'message_id': 'hidden', 'content': 'rejected text', 'time': stamp, 'delivery_rejected': 'blocked'},
+        ]
+        for row in rows:
+            self.store.append(f'{self.cfg.id}/chat.jsonl', row)
+        story = EventStory(self.cfg, self.store, {'evidence_items': 4, 'evidence_chars': 100,
+                           'evidence_minutes': 60}, None, None, None, None)
+        for source in ({}, {'message_ids': ['visible', 'hidden']}):
+            collected, explicit, evidence = story.stage_evidence({'at': stamp, 'source': source})
+            self.assertIn('delivered text', str(evidence))
+            self.assertNotIn('rejected text', str((collected, explicit, evidence, story.evidence_preview(stamp, source))))
+
     def test_read_follows_related_story_saved_by_event_memory(self):
         from veil.brain.event_memory import EventMemory
 

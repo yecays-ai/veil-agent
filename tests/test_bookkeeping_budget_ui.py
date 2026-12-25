@@ -47,22 +47,22 @@ class BookkeepingBudgetUiTest(TestCase):
         }), encoding='utf-8')
         phone = create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, KEY, 'test')
         with patch.object(budget, 'current_grant', return_value=Decimal('1')), serve(phone) as port, sync_playwright() as pw:
-            browser = pw.chromium.launch()
+            browser = pw.chromium.launch(executable_path=os.environ.get("VEIL_CHROMIUM_PATH") or None)
             for width, height in ((430, 932), (1440, 900)):
                 with self.subTest(width=width):
                     page = browser.new_page(viewport={'width': width, 'height': height},
                                             has_touch=width<500, is_mobile=width<500)
                     page.add_init_script("localStorage.setItem('veil-show-interaction-activity','true')")
-                    page.goto(f'http://127.0.0.1:{port}/mobile/?t={KEY}')
-                    page.locator('#mobile-navigation [data-page="bookkeeping"]').click()
-                    frame = page.frame_locator('#ledger-bookkeeping-host iframe')
-                    self.assertEqual(page.locator('[data-page-view=workspace-budget]').count(), 0)
+                    home_url = f'http://127.0.0.1:{port}/mobile/?t={KEY}'
+                    page.goto(home_url)
+                    ledger_link = page.locator('.desktop-dock a[href*="view=bookkeeping"],.desktop-page a[href*="view=bookkeeping"]').first
+                    ledger_link.click()
+                    frame = page.frame_locator('iframe[title="我们的账本"]')
                     self.assertEqual(fixture.call('/api/bookkeeping', {'action':'save_account','data':{
                         'id':'alipay','name':'支付宝','kind':'alipay','balance_cents':4100}})[0], 200)
                     page.reload()
-                    page.locator('#mobile-navigation [data-page="bookkeeping"]').click()
                     expect(frame.get_by_role('region',name='双人共享钱包卡')).to_contain_text('41.00')
-                    host = page.locator('#ledger-bookkeeping-host')
+                    host = page.locator('iframe[title="我们的账本"]')
                     self.assertLessEqual(abs(host.evaluate('el=>el.clientWidth-el.parentElement.clientWidth')), 2)
                     frame.get_by_role('button',name='记一笔',exact=False).first.click()
                     expect(frame.get_by_role('combobox',name='支付账户')).to_have_value('alipay')
@@ -74,12 +74,16 @@ class BookkeepingBudgetUiTest(TestCase):
                     self.assertEqual((state['accounts'][0]['balance_cents'],state['transactions'][0]['accountId']), (2370,'alipay'))
                     if width<500:
                         frame.get_by_role('button',name='返回应用首页').click()
-                    page.locator('#mobile-navigation [data-page=chat]').click()
-                    expect(page.locator('#log .chat-interaction-activity').filter(has_text='记录了一笔支出 ¥17.30').last).to_be_visible()
+                    else:
+                        page.goto(home_url)
+                    page.locator('.desktop-dock a[href*="view=chat"]').first.click()
+                    expect(page.locator('[data-chat-scroll]').get_by_text('记录了一笔支出 ¥17.30',exact=False).last).to_be_visible()
                     fixture.model.assert_not_called()
                     if width<500:
-                        page.locator('#mobile-apps').click()
-                    page.locator('#mobile-navigation [data-page=bookkeeping]').click()
+                        page.get_by_role('button',name='返回主页').click()
+                    else:
+                        page.goto(home_url)
+                    ledger_link.click()
                     fixture.call('/api/bookkeeping',{'action':'delete_transaction','id':state['transactions'][0]['id']})
                     frame.get_by_role('button', name='查看 Peter 每日 API 费用与预算详情' if width<500 else '今日 API', exact=False).first.click()
                     overview = frame.get_by_role('region', name='今日与本月 API 消耗')

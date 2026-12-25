@@ -1,5 +1,6 @@
 """Local browser front end for the same chat loop the terminal uses."""
 from concurrent.futures import Future
+from contextlib import nullcontext
 import argparse
 import bisect
 from collections import OrderedDict
@@ -14,7 +15,7 @@ import time
 
 from veil.autonomy import phone_push
 from veil.autonomy.autonomy import AutonomyController, BackgroundRunState, GlanceController
-from veil.chat import tool_schemas as chat_tools, voice_output
+from veil.chat import interactions as chat_interactions, tool_schemas as chat_tools, voice_output
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles
 from veil.chat.delivery import (
     flush_autonomy_messages, settle_submission,
@@ -488,12 +489,27 @@ class Hub:
                 return SubmissionReceipt('media')
             chat, external = self.chat, external_chat_source(source)
             persisted = chat is not None and (external or not command)
-            if persisted:
-                try:
-                    chat.persist_incoming(text, request_id, media, source, **({'received': received} if received else {}))
-                except (OSError, ValueError, UserError) as exc:
-                    self.media.return_voice_to_draft(media, request_id)
-                    return SubmissionReceipt('media_storage' if media else 'storage', str(exc) if isinstance(exc, UserError) else '消息没能写入本机记录。')
+            rejected_row = None
+            try:
+                # Serialize block changes with admission, so a new block cannot race
+                # with saving a message as delivered.
+                with chat.store.mutex if persisted and not external else nullcontext():
+                    blocked = persisted and not external and chat_interactions.relationship_state(chat)['character']['blocked']
+                    if blocked:
+                        receipt, rejected_row = self._store_blocked_input(chat, text, media, request_id, source, received)
+                    elif persisted:
+                        chat.persist_incoming(text, request_id, media, source, **({'received': received} if received else {}))
+            except (OSError, ValueError, UserError) as exc:
+                self.media.return_voice_to_draft(media, request_id)
+                return SubmissionReceipt('media_storage' if media else 'storage', str(exc) if isinstance(exc, UserError) else '消息没能写入本机记录。')
+            if blocked:
+                if rejected_row:
+                    if isinstance(media, dict) and media.get('kind') == 'voice':
+                        self.media.finish_voice(media)
+                    self.input_coordinator.remember_submission(request_id, digest)
+                    self.push('user', text, time=rejected_row['time'], source=source, **bubble_fields(self, rejected_row))
+                return receipt
+
             with self.cond:
                 if not self.stopping and not self.stopped:
                     self._enqueue(text, media, request_id, persisted, source, received, digest)
@@ -510,6 +526,20 @@ class Hub:
             if not external:
                 self.media.return_voice_to_draft(media, request_id)
             return SubmissionReceipt('stopped')
+
+    def _store_blocked_input(self, chat, text, media, request_id, source, received):
+        row = {'role': 'user', 'content': text, 'message_id': request_id, 'request_id': request_id,
+               'source': source, 'time': received or now(), 'delivery_rejected': 'blocked',
+               **({'media': chat._compact_media(media)} if media else {})}
+        existing = next((r for r in reversed(chat.store.read_incremental(chat.path)) if r.get('message_id') == request_id), None)
+        if existing is not None:
+            previous = existing.get('media') or {}
+            previous_ids = [i['id'] for i in [previous, *previous.get('album', [])] if i.get('id')]
+            ids = [i['id'] for i in [row.get('media') or {}, *((row.get('media') or {}).get('album') or [])] if i.get('id')]
+            status = 'duplicate' if _submission_digest(existing.get('content') or '', previous_ids) == _submission_digest(text, ids) else 'conflict'
+            return SubmissionReceipt(status), None
+        chat.store.append(chat.path, row)
+        return SubmissionReceipt('blocked'), row
 
     def _remove_unreferenced_media(self, media):
         ids = lambda items: {i['id'] for i in items if isinstance(i, dict) and isinstance(i.get('id'), str)}
@@ -720,6 +750,13 @@ def serve_chat(chat, hub, acceptance=False):
     restore_chat_timeline(hub, chat)
     history = chat.store.read_incremental(chat.path)
     incoming, protected = chat.recover_uncommitted_incoming(history)
+    # Rejected messages are not queued, but retries after a restart must not
+    # re-send them when the block has since been lifted.
+    for row in history:
+        if row.get('role') == 'user' and row.get('delivery_rejected') and (request_id := row.get('request_id')):
+            media = row.get('media') or {}
+            ids = [i['id'] for i in [media, *media.get('album', [])] if i.get('id')]
+            hub.input_coordinator.remember_submission(request_id, _submission_digest(row.get('content') or '', ids))
     completed_voice = {
         m['media'].get('id') for m in history
         if isinstance(m.get('media'), dict) and m['media'].get('kind') == 'voice'

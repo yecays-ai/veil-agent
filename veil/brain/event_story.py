@@ -16,6 +16,7 @@ from veil.brain.storage.primitives import (
     CLOSED_EMPTIED, CLOSED_FINISHED, is_finished, is_retired, parse_json_object,
     event_clock_time, record_time, reopened, story_edited_after_save, story_projection,
 )
+from veil.core.agent_types import character_can_read_chat
 from veil.core.facts import estimate_request_tokens
 
 __all__ = (
@@ -238,7 +239,7 @@ class EventStory:
         except Exception:
             return []
         return [{'message_id': mid, 'speaker': 'user', 'text': ' '.join(text.split())}
-                for r in rows if (mid := r.get('message_id') or r.get('id')) in wanted and r.get('role') == 'user'
+                for r in rows if (mid := r.get('message_id') or r.get('id')) in wanted and r.get('role') == 'user' and character_can_read_chat(r)
                 and isinstance(text := r.get('content') or r.get('text'), str) and text.strip()]
 
     def _story_records(self, items):
@@ -406,6 +407,8 @@ class EventStory:
         keys = ('result', 'result_reason', 'note', 'decision') if kind == 'autonomy' else (
             ('content',) if kind == 'chat' else ('detail', 'path', 'text', 'summary'))
         for row in rows:
+            if kind == 'chat' and not character_can_read_chat(row):
+                continue
             stamp = event_clock_time(row.get('finished_at') if kind == 'autonomy' else row.get('time'))
             if stamp is None or not cutoff <= stamp <= now:
                 continue

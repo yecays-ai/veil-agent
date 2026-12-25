@@ -82,7 +82,7 @@ export const HomePage: React.FC<HomePageProps> = ({
         type="button"
         onClick={onOpenApiBudget}
         aria-label="查看 Peter 每日 API 费用与预算详情"
-        className="w-full warm-card rounded-[18px] px-3.5 py-2.5 text-left hover:bg-[#FAF6F0] active:scale-[0.995] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#95779E]/30"
+        className="w-full warm-card rounded-[18px] px-3.5 py-2.5 text-left hover:bg-ledger-shell-solid active:scale-[0.995] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#95779E]/30"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -91,11 +91,11 @@ export const HomePage: React.FC<HomePageProps> = ({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="text-[12.5px] font-medium text-[#332B25] whitespace-nowrap">
+                <span className="text-[12.5px] font-medium text-ledger-ink whitespace-nowrap">
                   今日 API 消耗
                 </span>
               </div>
-              <div className="mt-1.5 w-full max-w-36 h-[4px] rounded-full bg-[#EFE7DC] overflow-hidden">
+              <div className="mt-1.5 w-full max-w-36 h-[4px] rounded-full bg-ledger-surface-muted overflow-hidden">
                 <div
                   className="h-full rounded-full transition-all duration-300"
                   style={{
@@ -111,16 +111,16 @@ export const HomePage: React.FC<HomePageProps> = ({
             <div className="text-right tabular-nums">
               <div
                 className={`font-serif-num text-[15px] font-semibold leading-tight ${
-                  apiOver ? 'text-[#C8645E]' : 'text-[#332B25]'
+                  apiOver ? 'text-[#C8645E]' : 'text-ledger-ink'
                 }`}
               >
                 ¥{formatCurrency(todayApiCost)}
               </div>
-              <div className="text-[10px] text-[#9E9388]">
+              <div className="text-[10px] text-ledger-ink-muted">
                 日上限 ¥{formatCurrency(dailyApiLimit)}
               </div>
             </div>
-            <ChevronRight className="w-4 h-4 text-[#B4A99E] stroke-[1.75]" />
+            <ChevronRight className="w-4 h-4 text-ledger-ink-faint stroke-[1.75]" />
           </div>
         </div>
       </button>

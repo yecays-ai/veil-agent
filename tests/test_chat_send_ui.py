@@ -1,14 +1,43 @@
 """P7-04: test the shipped desktop and phone composers over a local, fictional Hub."""
 import json
 import os
+import re
 from contextlib import nullcontext
 from pathlib import Path
 from threading import Thread
+from urllib.parse import urlsplit
+from mimetypes import guess_type
 import unittest
 
 import test_web as web
 from test_mobile_lan import serve
 from veil.server.mobile_gateway import create_server
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RENDERER = ROOT / "desktop/ui/dist"
+RENDERER_URL = "http://localhost:41781/"
+
+
+def open_renderer(page, suffix=""):
+    """Serve the compiled renderer in Playwright, with the actual preload-shaped test bridge."""
+    if not (RENDERER / "index.html").is_file():
+        raise AssertionError("Build the React renderer before UI tests: npm run build --prefix desktop/ui")
+
+    def static(route):
+        name = urlsplit(route.request.url).path.lstrip("/") or "index.html"
+        if name.startswith("mobile/bookkeeping/dist/"):
+            folder = ROOT / "desktop/bookkeeping/dist"
+            name = name.removeprefix("mobile/bookkeeping/dist/")
+        else:
+            folder = RENDERER
+        path = (folder / name).resolve()
+        if path.is_relative_to(folder) and path.is_file():
+            route.fulfill(path=str(path), content_type=guess_type(str(path))[0])
+        else:
+            route.fulfill(status=404)
+    page.route(RENDERER_URL + "**", static)
+    page.goto(RENDERER_URL + suffix)
 
 
 # Change only the result returned to the composer, not the server's recorded receipt.
@@ -61,19 +90,18 @@ class ChatSendUITests(unittest.TestCase):
             page.set_default_timeout(10000)
             page.on('dialog', lambda dialog: dialog.accept())
             page.goto(f'http://127.0.0.1:{port}/mobile/?t={token}')
-            page.locator('button[data-page="bookkeeping"]:visible').first.click()
-            fr=page.frame_locator('iframe.bookkeeping-frame')
+            page.locator('.desktop-dock a[href*="view=bookkeeping"],.desktop-page a[href*="view=bookkeeping"]').first.click()
+            fr=page.frame_locator('iframe[title="我们的账本"]')
             expect(fr.get_by_text('我们的账本',exact=True)).to_be_visible()
-            bounds=page.locator('iframe.bookkeeping-frame').bounding_box()
+            bounds=page.locator('iframe[title="我们的账本"]').bounding_box()
             self.assertAlmostEqual(bounds['width'],430,delta=2)
             self.assertLessEqual(bounds['y']+bounds['height'],934)
             self.assertLessEqual(bounds['y'],2)
             self.assertGreater(bounds['height'],925)
-            expect(page.locator('.topbar')).to_be_hidden()
-            expect(page.locator('#phone-tabs')).to_have_count(0)
+            expect(page.locator('.desktop-dock a[href*="view=chat"]')).to_be_hidden()
             fr.get_by_role('button',name='返回应用首页').click()
-            expect(page.locator('#mobile-navigation')).to_be_visible()
-            page.locator('button[data-page="bookkeeping"]:visible').first.click()
+            expect(page.locator('.desktop-dock a[href*="view=bookkeeping"],.desktop-page a[href*="view=bookkeeping"]').first).to_be_visible()
+            page.locator('.desktop-dock a[href*="view=bookkeeping"],.desktop-page a[href*="view=bookkeeping"]').first.click()
             fr.get_by_text('钱包详情',exact=True).click()
             fr.get_by_role('button',name='新增',exact=True).click()
             fr.get_by_placeholder('账户名称（如：信用卡、外币卡）').fill('Test cash')
@@ -83,7 +111,7 @@ class ChatSendUITests(unittest.TestCase):
             account=next(a for a in request('/api/bookkeeping')['data']['accounts'] if a['name']=='Test cash')
             fr.get_by_role('button',name='记一笔').click()
             fr.get_by_placeholder('写一句备注或名称...').fill('Lunch fixture')
-            fr.get_by_label('支付账户（选填，联动余额）').select_option(account['id'])
+            fr.get_by_label('支付账户').select_option(account['id'])
             for key in ['1','2','.','3','4']:
                 fr.get_by_role('button',name=key,exact=True).click()
             fr.get_by_role('button',name='确定',exact=True).click()
@@ -124,15 +152,12 @@ class ChatSendUITests(unittest.TestCase):
             desktop=browser.new_page(viewport={'width':1440,'height':900})
             desktop.expose_function('fixtureRequest',request)
             desktop.add_init_script("""window.veilDesktop=new Proxy({request:window.fixtureRequest,
-                detachedViews:async()=>[],getVisualTheme:async()=>'rose',getCustomCss:async()=>({}),
-                getAvatar:async()=>'',getBackground:async()=>'',getPinned:async()=>false},
+                detachedViews:async()=>[],getVisualTheme:async()=>'rose',getAvatar:async()=>'',getPinned:async()=>false},
                 {get:(o,k)=>o[k]||(async()=>null)});""")
-            desktop.goto((Path(__file__).resolve().parents[1]/'desktop/chat.html').as_uri())
-            desktop.locator('button[data-page="bookkeeping"]:visible').first.click()
-            dfr=desktop.frame_locator('iframe.bookkeeping-frame')
+            open_renderer(desktop, '?view=bookkeeping&detached=1')
+            dfr=desktop.frame_locator('iframe[title="我们的账本"]')
             expect(dfr.get_by_text('Reward fixture',exact=True)).to_be_visible()
-            page.reload()
-            page.locator('button[data-page="bookkeeping"]:visible').first.click()
+            page.reload()  # A shared-app deep link remains on its current page.
             fr.get_by_role('button',name='流水',exact=True).click()
             fr.get_by_text('Transfer fixture',exact=True).click()
             expect(fr.get_by_text('前往 Peter 钱包修改小票',exact=True)).to_be_visible()
@@ -149,9 +174,9 @@ class ChatSendUITests(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         collect, reply = Event(), Event()
-        fixture.hub.input_coordinator.wait_for_complete_expression = lambda **_: collect.wait(10)
+        fixture.hub.input_coordinator.wait_for_complete_expression = lambda **_: collect.wait(60)
         def answer(*args, **kwargs):
-            reply.wait(10)
+            reply.wait(60)
             return 'A fictional reply', 100, 20, 10
         fixture.model.side_effect = answer
         token = 'fictional_phone_key_12345'
@@ -164,70 +189,299 @@ class ChatSendUITests(unittest.TestCase):
             phone = serve(create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, token, 'test'))
             try:
                 with phone as port, sync_playwright() as pw:
-                    browser = pw.chromium.launch()
+                    browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None)
                     page = browser.new_page(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True)
                     page.set_default_timeout(5000)
                     page.goto(f'http://127.0.0.1:{port}/mobile/?t={token}')
-                    page.locator('button[data-page="chat"]:visible').first.click()
-                    box, send = page.locator('#box'), page.locator('#send')
+                    page.locator('.desktop-dock a[href*="view=chat"]').first.click()
+                    box, send = page.get_by_placeholder('和 ',exact=False), page.get_by_role('button',name='发送',exact=True)
                     pixels = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAKklEQVR4nGP8z0AdwEQlcxhGDSIMRsOIMBgNI8JgNIwIg9EwIgwGXxgBAHuqAS9ARg1/AAAAAElFTkSuQmCC')
-                    page.locator('#image-file').set_input_files({'name': 'test.png', 'mimeType': 'image/png', 'buffer': pixels})
+                    page.get_by_role('button',name='更多功能').click()
+                    page.get_by_role('button',name='媒体 / 文件').click()
+                    page.locator('input[type=file]').set_input_files({'name': 'test.png', 'mimeType': 'image/png', 'buffer': pixels})
                     box.fill('Image sent first')
                     send.click()
-                    image = page.locator('.msg.user[data-preview-text="Image sent first"]')
+                    image = page.locator('[data-message-id]').filter(has=page.get_by_role('img',name='test.png')).first
                     expect(image).to_be_visible()
-                    page.wait_for_function('() => !sending && !selectedImages.length')
+                    expect(box).to_have_value('')
                     box.fill('Text sent second')
                     send.click()
                     box.blur()
-                    followup = page.locator('.msg.user[data-message-text="Text sent second"][data-message-id]')
+                    followup = page.locator('[data-message-id]').filter(has_text='Text sent second').first
                     expect(followup).to_be_visible()
                     expect(image).to_be_visible()
+                    # The optimistic bubble appears before the HTTP admission finishes.
+                    # This test orders three accepted messages, not two simultaneous disk writes.
+                    expect(followup.get_by_text(re.compile('^已(送达|读)$'))).to_be_visible()
+                    self.assertTrue(fixture.wait(lambda: not fixture.hub.input_coordinator.submission_pending))
                     cross_id = 'fixture-cross-device'
-                    self.assertEqual(fixture.call('/api/send', {'text': 'Later from the other device',
-                                                               'request_id': cross_id})[0], 200)
-                    cross = page.locator(f'.msg.user[data-message-id="{cross_id}"]')
+                    cross_status, cross_response = fixture.call('/api/send', {'text': 'Later from the other device',
+                                                                             'request_id': cross_id})
+                    self.assertEqual(cross_status, 200, cross_response)
+                    cross = page.locator(f'[data-message-id="{cross_id}"]')
                     expect(cross).to_be_visible()
-                    expect(page.locator(f'.msg.user[data-message-id="{cross_id}"] + .message-receipt')).to_be_visible()
-                    bubbles = page.locator('.msg.user')
-                    before = bubbles.evaluate_all('(nodes) => nodes.map(node => node.dataset.messageText)')
+                    expect(cross.get_by_text(re.compile('^已(送达|读)$'))).to_be_visible()
                     fixture.hub.push('assistant', 'Reply from the other device')
-                    later_reply = page.locator('.msg.assistant[data-message-text="Reply from the other device"]')
+                    later_reply = page.locator('[data-message-id]').filter(has_text='Reply from the other device').first
                     expect(later_reply).to_be_visible()
-                    self.assertEqual(
-                        page.locator('.msg.user, .msg.assistant').evaluate_all(
-                            '(nodes) => nodes.map(node => node.dataset.messageText)'),
-                        before + ['Reply from the other device'],
-                    )
+                    for first, second in ((image, followup), (followup, cross), (cross, later_reply)):
+                        self.assertLess(first.bounding_box()['y'],second.bounding_box()['y'])
                     page.evaluate('() => document.activeElement.blur()')
                     collect.set()
-                    page.wait_for_function("""() => [...document.querySelectorAll('.msg.user')]
-                        .some(node => node.dataset.messageText === 'Image sent first' && node.dataset.messageId)""")
-                    after = bubbles.evaluate_all('(nodes) => nodes.map(node => node.dataset.messageText)')
-                    dots = page.locator('#typing .typing-indicator i').count()
+                    try:
+                        expect(page.locator('.typing-indicator i')).to_have_count(3, timeout=10000)
+                    except AssertionError:
+                        print('synthetic reply diagnostics', fixture.hub.busy, fixture.hub.is_user_composing(),
+                              [(e.get('kind'), e.get('message_id')) for e in fixture.hub.events[-12:]],
+                              page.locator('[data-message-id]').last.inner_text())
+                        raise
+                    after = [row['content'] for row in fixture.store.read('test/chat.jsonl') if row.get('role') == 'user']
+                    dots = page.locator('.typing-indicator i').count()
                     reply.set()
                     expected = ['Image sent first', 'Text sent second', 'Later from the other device']
-                    self.assertEqual((before, after, dots), (expected, expected, 3))
-                    expect(page.locator('#typing')).to_have_count(0)
+                    self.assertEqual((after, dots), (expected, 3))
+                    expect(page.locator('.typing-indicator')).to_have_count(0)
                     self.assertTrue(fixture.wait(lambda: [
                         row['content'] for row in fixture.store.read('test/chat.jsonl') if row.get('role') == 'user'
-                    ] == before))
+                    ] == expected))
                     def reject_image(route):
                         route.fulfill(status=503, json={'error': 'fixture', 'message': 'Fixture image refused'})
                     page.route('**/api/send', reject_image)
-                    page.locator('#image-file').set_input_files({'name': 'fail.png', 'mimeType': 'image/png', 'buffer': pixels})
+                    page.get_by_role('button',name='更多功能').click()
+                    page.get_by_role('button',name='媒体 / 文件').click()
+                    page.locator('input[type=file]').set_input_files({'name': 'fail.png', 'mimeType': 'image/png', 'buffer': pixels})
                     box.fill('Rejected image')
                     with page.expect_response(lambda res: res.url.endswith('/api/send') and res.status == 503):
                         send.click()
-                    expect(page.get_by_text('Fixture image refused', exact=True)).to_be_visible()
-                    expect(page.locator('.msg.user[data-preview-text="Rejected image"]')).to_have_count(0)
-                    self.assertEqual(bubbles.evaluate_all('(nodes) => nodes.map(node => node.dataset.messageText)'), expected)
+                    expect(page.get_by_role('button',name=re.compile('Fixture image refused'))).to_be_visible()
+                    expect(page.locator('[data-message-id]').filter(has=page.get_by_role('img',name='fail.png'))).to_have_count(0)
+                    self.assertEqual([row['content'] for row in fixture.store.read('test/chat.jsonl') if row.get('role')=='user'], expected)
             finally:
                 collect.set()
                 reply.set()
 
         fixture.run_loop(scenario)
 
+
+    def test_phone_recording_reaches_native_audio_route(self):
+        import base64
+        from dataclasses import replace
+        from io import BytesIO
+        from threading import Event
+        from playwright.sync_api import expect, sync_playwright
+        from veil.chat.attachment_utils import project_media, voice_recording
+
+        fixture = web.WebTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.cfg = replace(fixture.cfg, provider={**fixture.cfg.provider, 'input_modalities': ['text', 'audio']})
+        release = Event()
+        fixture.hub.input_coordinator.wait_for_complete_expression = lambda **_: True
+        def answer(*args, **kwargs):
+            release.wait(20)
+            return 'A fictional voice reply', 100, 20, 10
+        fixture.model.side_effect = answer
+        token = 'fictional_phone_key_12345'
+        (fixture.store.root / 'web_service.json').write_text(json.dumps({
+            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token,
+        }), encoding='utf-8')
+
+        def scenario(_):
+            phone = serve(create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, token, 'test'))
+            try:
+                with phone as port, sync_playwright() as pw:
+                    browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None,
+                                                 args=['--autoplay-policy=no-user-gesture-required'])
+                    page = browser.new_page(viewport={'width':430,'height':932}, has_touch=True, is_mobile=True)
+                    # Silence from a live stream, not a real microphone or an uploaded audio fixture.
+                    page.add_init_script("""navigator.mediaDevices.getUserMedia=async()=>{
+                      const c=new AudioContext(); await c.resume();const dest=c.createMediaStreamDestination();
+                      const silence=c.createConstantSource();silence.offset.value=0;silence.connect(dest);silence.start();
+                      return dest.stream;
+                    };""")
+                    uploads = []
+                    page.on('request', lambda r: uploads.append(r) if r.url.endswith('/api/voice') else None)
+                    page.goto(f'http://127.0.0.1:{port}/mobile/?t={token}')
+                    page.locator('.desktop-dock a[href*="view=chat"]').first.click()
+                    mic=page.get_by_test_id('ar_mic')
+                    mic.click()
+                    expect(page.locator('.audio-recorder.recording')).to_be_visible()
+                    page.get_by_test_id('ar_cancel').click()
+                    expect(page.locator('.audio-recorder.recording')).to_have_count(0)
+                    page.wait_for_timeout(300)
+                    self.assertEqual(len(uploads),0)
+                    mic.click()
+                    expect(page.locator('.audio-recorder.recording')).to_be_visible()
+                    page.wait_for_timeout(1200)
+                    mic.click()
+                    expect(page.locator('[data-voice-clock]').last).to_be_visible()
+                    expect(page.locator('.typing-indicator i')).to_have_count(3, timeout=10000)
+                    self.assertEqual(len(uploads),1)
+                    saved, = [r for r in fixture.store.read('test/chat.jsonl') if r['role']=='user']
+                    media=saved['media']
+                    self.assertEqual(media['mime'],'audio/wav')
+                    self.assertTrue(media['filename'].endswith('.wav'))
+                    self.assertGreaterEqual(media['duration'],1)
+                    raw=(fixture.hub.media.root/media['filename']).read_bytes()
+                    ref=voice_recording(fixture.hub.media.root,media)
+                    projected=project_media([{'role':'user','content':[ref]}],media_dir=fixture.hub.media.root)
+                    self.assertEqual(base64.b64decode(projected[0]['content'][0]['input_audio']['data']),raw)
+                    self.assertTrue(fixture.wait(lambda: fixture.model.called))
+                    parts=[part for msg in fixture.model.call_args.args[0] if msg['role']=='user' and isinstance(msg['content'], list)
+                           for part in msg['content'] if part.get('type')=='input_audio']
+                    self.assertEqual([base64.b64decode(part['input_audio']['data']) for part in parts],[raw])
+                    expect(page.locator('[data-message-id]').filter(has=page.locator('[data-voice-clock]')).last.get_by_text('已读',exact=True)).to_be_visible()
+                    release.set()
+                    expect(page.locator('.typing-indicator')).to_have_count(0)
+                    browser.close()
+            finally:
+                release.set()
+
+        with web._mock_transcription(return_value=BytesIO(b'{"text":"fixture transcript"}')):
+            fixture.run_loop(scenario)
+
+    def test_voice_upload_success_send_failure_marks_retained_draft(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        fixture = web.WebTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.hub.chat = web.Chat(fixture.cfg, fixture.store, web.Budget(fixture.store), fixture.model)
+        fixture.hub.ready = True
+        token = 'fictional_phone_key_12345'
+        (fixture.store.root / 'web_service.json').write_text(json.dumps({
+            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token,
+        }), encoding='utf-8')
+        with serve(create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, token, 'test')) as port, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None)
+            page = browser.new_page(viewport={'width':430,'height':932}, has_touch=True, is_mobile=True)
+            page.add_init_script("""navigator.mediaDevices.getUserMedia=async()=>{
+              const c=new AudioContext(); await c.resume(); const dest=c.createMediaStreamDestination();
+              const silence=c.createConstantSource();silence.offset.value=0;silence.connect(dest);silence.start();
+              return dest.stream;
+            };""")
+            fixture.hub.start_voice_transcription = lambda _: None  # No external STT request.
+            page.route('**/api/send', lambda route: route.fulfill(status=409, json={'error': 'fixture refused'}))
+            page.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=chat')
+            mic = page.get_by_test_id('ar_mic')
+            mic.click()
+            expect(page.locator('.audio-recorder.recording')).to_be_visible()
+            page.wait_for_timeout(1200)
+            with page.expect_response(lambda r: r.url.endswith('/api/voice') and r.status == 202) as upload:
+                mic.click()
+            media = upload.value.json()['media']
+            draft_id = 'voice-draft-' + media['id']
+            self.assertGreater((fixture.hub.media.root / media['filename']).stat().st_size, 44)
+            draft = page.locator(f'[data-message-id="{draft_id}"]')
+            expect(draft.get_by_text('没能发送，可删除这条录音。', exact=True)).to_be_visible()
+            expect(draft.locator('audio')).to_have_count(1)
+            self.assertEqual(fixture.store.read('test/chat.jsonl'), [])
+            browser.close()
+
+    def test_phone_notification_icon_crop_cancel_and_save(self):
+        from io import BytesIO
+        from PIL import Image
+        from playwright.sync_api import expect, sync_playwright
+
+        fixture = web.WebTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.hub.chat = web.Chat(fixture.cfg, fixture.store, web.Budget(fixture.store),
+                                    fixture.model, output=fixture.hub.output)
+        fixture.hub.ready = True
+        token = 'fictional_phone_key_12345'
+        (fixture.store.root / 'web_service.json').write_text(json.dumps({
+            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token,
+        }), encoding='utf-8')
+        image = Image.new('RGB', (400, 200), 'red')
+        image.paste((0, 0, 255), (200, 0, 400, 200))
+        buffer = BytesIO()
+        image.save(buffer, 'PNG')
+        file = {'name': 'fictional.png', 'mimeType': 'image/png', 'buffer': buffer.getvalue()}
+        phone = serve(create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, token, 'test'))
+        with phone as port, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None)
+            page = browser.new_page(viewport={'width':430,'height':932}, has_touch=True, is_mobile=True)
+            page.set_default_timeout(10000)
+            uploads = []
+            page.on('request', lambda request: uploads.append(request) if request.url.endswith('/api/mobile/notification-icon') else None)
+            base = f'http://127.0.0.1:{port}'
+            page.goto(base + f'/mobile/?t={token}')
+            page.locator('.desktop-page a[href*="view=appearance"]').first.click()
+            picker = page.get_by_label('更换图标', exact=True)
+            picker.set_input_files(file)
+            dlg = page.get_by_role('dialog',name='调整图标')
+            expect(dlg).to_be_visible()
+            if directory := os.environ.get('VEIL_ICON_TEST_SCREENSHOT'):
+                page.screenshot(path=str(Path(directory) / 'notification-crop.png'))
+            dlg.get_by_role('button',name='Cancel',exact=True).click()
+            expect(dlg).to_have_count(0)
+            self.assertEqual(len(uploads),0)
+            picker.set_input_files(file)
+            expect(dlg).to_be_visible()
+            zoom = dlg.get_by_role('slider')
+            zoom.focus()
+            for _ in range(20):
+                zoom.press('ArrowRight')
+            frame = dlg.get_by_label('裁剪图标预览', exact=True)
+            frame.focus()
+            for _ in range(5):
+                frame.press('ArrowLeft')
+            with page.expect_response(lambda res: res.url.endswith('/api/mobile/notification-icon') and res.status==200):
+                dlg.get_by_role('button',name='Save crop').click()
+            expect(dlg).to_have_count(0)
+            expect(page.get_by_text('图标已保存，主屏幕图标需重新添加网页。')).to_be_visible()
+            self.assertEqual(len(uploads),1)
+            icon = page.request.get(base+'/mobile/assets/notification-icon')
+            self.assertEqual(icon.headers.get('content-type'),'image/jpeg')
+            with Image.open(BytesIO(icon.body())) as saved:
+                self.assertEqual(saved.size,(512,512))
+                red,green,blue=saved.getpixel((256,256))
+                self.assertGreater(red,200)
+                self.assertLess(blue,50)
+            browser.close()
+
+    def test_phone_chat_appearance_restored_and_applied(self):
+        from io import BytesIO
+        from PIL import Image
+        from playwright.sync_api import expect, sync_playwright
+
+        fixture = web.WebTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.hub.chat = web.Chat(fixture.cfg, fixture.store, web.Budget(fixture.store), fixture.model)
+        fixture.hub.ready = True
+        token = 'fictional_phone_key_12345'
+        (fixture.store.root / 'web_service.json').write_text(json.dumps({
+            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token,
+        }), encoding='utf-8')
+        buffer = BytesIO()
+        Image.new('RGB', (80, 60), '#aa9955').save(buffer, 'PNG')
+        with serve(create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, token, 'test')) as port, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None)
+            page = browser.new_page(viewport={'width':430, 'height':932}, has_touch=True, is_mobile=True)
+            url = f'http://127.0.0.1:{port}/mobile/?t={token}&view=chat'
+            page.goto(url)
+            page.get_by_role('button', name='聊天设置').click()
+            css = page.locator('section').filter(has=page.get_by_role('heading', name='聊天专属 CSS'))
+            expect(css.locator('textarea')).to_be_visible()
+            css.locator('textarea').fill(':root { --fixture-chat-marker: passed; }')
+            wallpaper = page.locator('section').filter(has=page.get_by_role('heading', name='聊天专属背景'))
+            wallpaper.locator('input[type=file]').set_input_files({'name':'fixture.png','mimeType':'image/png','buffer':buffer.getvalue()})
+            expect(page.locator('main[data-phone-app="chat"]')).to_have_attribute('data-has-wallpaper','true')
+            painted = page.locator('main[data-phone-app="chat"] [aria-hidden="true"] > .bg-cover')
+            expect(painted).to_be_visible()
+            self.assertIn('data:image/jpeg', painted.evaluate('(e) => getComputedStyle(e).backgroundImage'))
+            page.wait_for_function("getComputedStyle(document.documentElement).getPropertyValue('--fixture-chat-marker').trim() === 'passed'")
+            self.assertEqual(page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--fixture-chat-marker').trim()"), 'passed')
+            page.reload()
+            expect(page.locator('main[data-phone-app="chat"]')).to_have_attribute('data-has-wallpaper','true')
+            page.wait_for_function("getComputedStyle(document.documentElement).getPropertyValue('--fixture-chat-marker').trim() === 'passed'")
+            page.goto(url.replace('view=chat','view=me'))
+            expect(page.locator('style#veil-chat-custom-css')).to_have_count(0)
+            self.assertEqual(page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--fixture-chat-marker').trim()"), '')
+            browser.close()
+        fixture.model.assert_not_called()
 
     def check_delivery(self, *, mobile):
         from playwright.sync_api import expect, sync_playwright
@@ -236,7 +490,6 @@ class ChatSendUITests(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         suffix = '/mobile/?t=fictional_phone_key_12345'
-        url = (Path(__file__).resolve().parents[1] / 'desktop' / 'chat.html').as_uri()
         phone = nullcontext(None)
         if mobile:
             (fixture.store.root / 'web_service.json').write_text(json.dumps({
@@ -257,7 +510,7 @@ class ChatSendUITests(unittest.TestCase):
                 return {'ok': status == 200, 'status': status, 'data': data}
 
             with phone as port, sync_playwright() as pw:
-                browser = pw.chromium.launch()
+                browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None)
                 page = browser.new_page(viewport={'width':390,'height':844},has_touch=True,is_mobile=True) if mobile else browser.new_page()
                 page.on('pageerror', lambda exc: errors.append(str(exc)))
                 if mobile:
@@ -275,8 +528,8 @@ class ChatSendUITests(unittest.TestCase):
                         request: (path, body) => inject(() => window.fixtureRequest(path, body), path,
                             () => ({ok:false,status:503,data:{error:'storage'}})),
                         detachedViews: async () => [], getVisualTheme: async () => 'rose',
-                        getCustomCss: async () => ({}), getAvatar: async () => '',
-                        getBackground: async () => '', getPinned: async () => false,
+                        getAvatar: async () => '',
+                        getPinned: async () => false,
                     }, {get: (target,key) => target[key] || (async () => null)});
                     """
                 if mobile:
@@ -286,102 +539,100 @@ class ChatSendUITests(unittest.TestCase):
                     """)
                 page.add_init_script(f"(() => {{const inject={LATE_RESULT}; window.testSendMode='late'; {transport}}})()")
                 page.set_default_timeout(8000)
-                page.goto(f'http://127.0.0.1:{port}{suffix}' if mobile else url)
+                page.goto(f'http://127.0.0.1:{port}{suffix}') if mobile else open_renderer(page)
                 if mobile:
-                    page.locator('button[data-page="chat"]:visible').first.click()
-                    draft = page.locator('#box')
+                    page.locator('.desktop-dock a[href*="view=chat"]').first.click()
+                    draft = page.get_by_placeholder('和 ', exact=False)
                     draft.focus()
                     page.evaluate('testKeyboardHeight(534)')
-                    page.wait_for_function("document.documentElement.style.getPropertyValue('--phone-keyboard-height') === '310px'")
+                    page.wait_for_function("() => document.documentElement.style.getPropertyValue('--phone-keyboard-height') === '310px'")
                     draft.blur()
                     page.evaluate('testKeyboardHeight(844)')
-                    page.locator('#composer-more').click()
-                    page.locator('#transfer-button').click()
-                    page.locator('#virtual-card-amount').focus()
+                page.get_by_role('button', name='更多功能' if mobile else '展开面板').click()
+                for action in ('表情包', '转账', '礼物', '媒体'):
+                    expect(page.get_by_role('button',name=action,exact=False).first).to_be_visible()
+                if mobile:
+                    page.get_by_role('button',name='表情包',exact=True).click()
+                    tray=page.locator('div[style*="--phone-keyboard-height"]').filter(has=page.get_by_text('表情包',exact=True)).last
+                    page.wait_for_function("""() => [...document.querySelectorAll('div[style*="--phone-keyboard-height"]')]
+                        .some(n => Math.abs(n.getBoundingClientRect().height - 310) <= 3)""")
+                    self.assertAlmostEqual(tray.bounding_box()['height'],310,delta=3)
+                    page.get_by_role('button',name='返回',exact=True).click()
+                    page.get_by_role('button',name='转账',exact=True).click()
+                    page.get_by_label('转账金额').focus()
                     page.evaluate('testKeyboardHeight(280)')
-                    expect(page.locator('html.phone-keyboard-open')).to_have_count(1)
-                    page.wait_for_function("document.documentElement.style.getPropertyValue('--phone-viewport-height') === '280px'")
-                    self.assertEqual(page.evaluate("document.documentElement.style.getPropertyValue('--phone-keyboard-height')"), '310px')
-                    page.locator('#virtual-card-close').click()
+                    page.wait_for_function("() => document.documentElement.style.getPropertyValue('--phone-viewport-height') === '280px'")
+                    self.assertEqual(page.evaluate("document.documentElement.style.getPropertyValue('--phone-keyboard-height')"),'310px')
+                    page.evaluate('() => document.activeElement.blur()')
                     page.evaluate('testKeyboardHeight(844)')
-                    page.locator('#composer-more').click()
-                    page.locator('#sticker-button').click()
-                    expect(page.locator('#sticker-panel')).to_be_visible()
-                    self.assertAlmostEqual(page.locator('#sticker-panel').bounding_box()['height'], 306, delta=2)
-                    page.locator('#composer-more').click()
-                else:
-                    tray = page.locator('#composer-tray')
-                    self.assertTrue(tray.is_hidden())
-                    for action in ('sticker-button', 'transfer-button', 'gift-button', 'image-button'):
-                        self.assertEqual(tray.locator('#' + action).count(), 1, action)
-                composer, send = page.locator('#box'), page.locator('#send')
+                page.get_by_role('button',name='更多功能' if mobile else '收起面板').click()
+                composer = page.get_by_placeholder('和 ', exact=False)
+                send = page.get_by_role('button', name='发送' if mobile else '发送消息',exact=True)
                 sentence = 'Same message on purpose'
                 composer.fill(sentence)
                 send.click()
                 page.wait_for_function('() => !!window.releaseSend')
                 first, = sent
-                expect(page.locator(f'.msg.user[data-message-id="{first}"]')).to_have_count(1)
+                expect(page.locator(f'[data-message-id="{first}"]')).to_have_count(1)
+                expect(page.locator(f'[data-message-id="{first}"]').get_by_text(re.compile('^已(送达|读)$'))).to_be_visible()
                 page.evaluate('() => window.releaseSend()')
                 if mobile: composer.blur()
-                page.wait_for_function('() => !sending && !busy')
                 expect(composer).to_have_value('')
-                expect(page.locator(f'.msg.error[data-request-id="{first}"]')).to_have_count(0)
+                expect(page.get_by_text('storage',exact=True)).to_have_count(0)
 
                 page.evaluate("() => window.testSendMode='reject'")
                 composer.fill(sentence)
                 send.click()
-                page.wait_for_function('() => !sending')
+                expect(send).to_be_enabled()
                 expect(composer).to_have_value(sentence)
                 self.assertEqual(sent,[first])
+                if mobile:
+                    page.get_by_role('button',name=re.compile('storage')).click()
                 page.evaluate("() => window.testSendMode='ok'")
                 send.click()
                 if mobile: composer.blur()
                 expect(composer).to_have_value('')
-                page.wait_for_function('() => !sending')
+                expect(send).to_be_disabled()
                 _, second = sent
                 self.assertNotEqual(first,second)
-                expect(page.locator(f'.msg.user[data-message-id="{second}"]')).to_have_count(1)
+                expect(page.locator(f'[data-message-id="{second}"]')).to_have_count(1)
                 self.assertTrue(fixture.wait(lambda: [row.get('message_id') for row in
                     fixture.store.read('test/chat.jsonl') if row.get('role')=='user'] == [first,second]))
                 if mobile:
                     from veil.chat.interactions import execute_message_interact
                     execute_message_interact(fixture.hub.chat, json.dumps({
                         'action': 'favorite', 'message_id': first, 'favorite': True,
+                        'note': 'A fictional favorite reason.',
                     }))
-                    first_bubble = page.locator(f'.msg[data-message-id="{first}"]')
-                    second_bubble = page.locator(f'.msg[data-message-id="{second}"]')
-                    expect(first_bubble.locator('.msg-char-favorite')).to_be_visible()
-                    second_bubble.tap()
-                    page.get_by_role('menuitem', name='收藏', exact=True).tap()
-                    expect(second_bubble.locator('.msg-favorite')).to_be_visible()
-                    favorites = page.get_by_role('button', name='查看收藏的消息')
-                    self.assertGreaterEqual(favorites.bounding_box()['height'], 44)
-                    self.assertLessEqual(favorites.bounding_box()['x'] + favorites.bounding_box()['width'],
-                                         page.locator('#mobile-settings').bounding_box()['x'])
-                    favorites.tap()
-                    dialog = page.locator('#chat-search')
-                    expect(dialog).to_be_visible()
-                    expect(dialog.locator('.archive-message')).to_have_count(2)
-                    dialog.locator('[data-close]').click()
-                    second_bubble.tap()
-                    page.get_by_role('menuitem', name='取消收藏', exact=True).tap()
-                    expect(second_bubble.locator('.msg-favorite')).to_have_count(0)
-                    favorites.tap()
-                    expect(dialog.locator('.archive-message')).to_have_count(1)
-                    dialog.locator('[data-close]').click()
-                    expect(second_bubble).to_be_visible()
+                    first_bubble = page.locator(f'[data-message-id="{first}"]')
+                    second_bubble = page.locator(f'[data-message-id="{second}"]')
+                    expect(first_bubble).to_be_visible()
+                    self.assertTrue(fixture.call('/api/chat/search?favorites=1')[1]['items'])
+                    second_bubble.click(button='right')
+                    page.get_by_text('收藏',exact=True).click()
+                    self.assertTrue(fixture.wait(lambda: len(fixture.call('/api/chat/search?favorites=1')[1]['items']) == 2))
+                    page.get_by_role('button',name='打开收藏页面').click()
+                    tabs = page.get_by_role('tab',name=re.compile('的收藏 · 1'))
+                    expect(tabs).to_have_count(2)
+                    tabs.last.click()
+                    expect(page.get_by_text('A fictional favorite reason.',exact=True)).to_be_visible()
+                    tabs.first.click()
+                    page.get_by_role('button',name='定位原消息').click()
+                    second_bubble.click(button='right')
+                    page.get_by_text('取消收藏',exact=True).click()
+                    self.assertTrue(fixture.wait(lambda: len(fixture.call('/api/chat/search?favorites=1')[1]['items']) == 1))
 
                 answers = []
                 worker = Thread(target=lambda: answers.append(fixture.hub.approval('Fictional approval')), daemon=True)
                 worker.start()
                 self.assertTrue(fixture.wait(lambda: fixture.hub.pending is not None))
                 approval_id = fixture.hub.pending
-                card = page.locator(f'.approval[data-id="{approval_id}"]')
+                card = page.locator('article').filter(has_text='Fictional approval')
                 try:
-                    expect(card).not_to_have_class('approval done')
+                    expect(card.get_by_role('button',name='拒绝')).to_be_visible()
                     expect(card).to_be_visible()
                     self.assertEqual(fixture.call('/api/approve', {'id': approval_id, 'answer': 'n'})[0], 200)
-                    expect(card).to_have_class('approval done')
+                    expect(card.get_by_text('审批已结束')).to_be_visible()
                 finally:
                     if fixture.hub.pending == approval_id:
                         fixture.hub.answer(approval_id, 'n')

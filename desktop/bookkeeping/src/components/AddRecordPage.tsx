@@ -19,7 +19,7 @@ import {
   MemberId,
   RealAccount,
   TransactionCategory,
-  TransactionItem,
+  TransactionDraft,
   TransactionType,
 } from '../types/ledger';
 import { WarmCategoryIcon } from './HandDrawnIcons';
@@ -28,7 +28,7 @@ interface AddRecordPageProps {
   defaultMember: MemberId;
   categories: CategoryMeta[];
   accounts:RealAccount[];
-  onSaveRecord: (item: TransactionItem) => Promise<boolean>;
+  onSaveRecord: (item: TransactionDraft) => Promise<boolean>;
   onOpenCategoryManager: (type: 'expense' | 'income') => void;
 }
 
@@ -36,7 +36,7 @@ const dateOptions=()=>Array.from({length:3},(_,i)=>{
   const d=new Date();d.setDate(d.getDate()-i);
   const dateLabel=d.toLocaleDateString('zh-CN',{month:'long',day:'numeric'});
   const shortLabel=i===0?'今天':i===1?'昨天':dateLabel;
-  return {dateKey:localDate(d),shortLabel,fullLabel:dateLabel,dateLabel,dateGroupLabel:dateLabel+' · '+d.toLocaleDateString('zh-CN',{weekday:'short'})};
+  return {dateKey:localDate(d),shortLabel,fullLabel:dateLabel};
 });
 function evaluateExpression(expr: string): number {
   const cleaned = expr.replace(/[+-]+$/, '');
@@ -65,7 +65,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
   const [category, setCategory] = useState<TransactionCategory>('api_ai');
   const [accountId,setAccountId]=useState("alipay");
   const [saving,setSaving]=useState(false);
-  const pending=useRef<{key:string,item:TransactionItem}|null>(null);
+  const pending=useRef<{key:string,item:TransactionDraft}|null>(null);
   const [exprStr, setExprStr] = useState<string>('');
   const [dateIdx, setDateIdx] = useState<number>(0);
   const [customDate,setCustomDate]=useState("");
@@ -148,24 +148,20 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
     }
     if (!canSave) return;
 
-    const pickedDate = customDate ? {dateKey:customDate,dateLabel:customDate,dateGroupLabel:customDate} : DATE_OPTIONS[dateIdx];
+    const dateKey = customDate || DATE_OPTIONS[dateIdx].dateKey;
     const now = new Date();
     const hh = String(now.getHours()).padStart(2, '0');
     const mm = String(now.getMinutes()).padStart(2, '0');
     const trimmedNote = note.trim();
 
-    const newItem: TransactionItem = {
+    const newItem: TransactionDraft = {
       id: newId(),
       title: trimmedNote || activeCatMeta.label,
       category: activeCatMeta.id,
       memberId,
-      memberName: memberId === 'lan' ? 'Lan' : 'Peter',
       type,
       amount: Math.round(computedAmount * 100) / 100,
-      monthKey: pickedDate.dateKey.slice(0,7),
-      dateKey: pickedDate.dateKey,
-      dateGroupLabel: pickedDate.dateGroupLabel,
-      dateLabel: pickedDate.dateLabel,
+      dateKey,
       timeLabel: `${hh}:${mm}`,
       isShared,
       note: trimmedNote,
@@ -206,7 +202,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
       {/* Top Form Area */}
       <div className="px-4 pt-2 pb-3 space-y-3.5">
         {/* 1. Clean Top Mode Tabs (支出 · 收入) + Manage Category Pill */}
-        <div className="flex items-center justify-between border-b border-[#EFE7DC] pb-2">
+        <div className="flex items-center justify-between border-b border-ledger-surface-muted pb-2">
           <div className="flex items-center gap-6" role="tablist" aria-label="记账类型">
             {(
               [
@@ -224,8 +220,8 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
                   onClick={() => handleTypeSwitch(opt.id)}
                   className={`relative pb-1.5 text-[14.5px] transition-colors whitespace-nowrap ${
                     isActive
-                      ? 'font-semibold text-[#332B25]'
-                      : 'font-normal text-[#968B81] hover:text-[#5C5249]'
+                      ? 'font-semibold text-ledger-ink'
+                      : 'font-normal text-ledger-ink-muted hover:text-ledger-ink-secondary'
                   }`}
                 >
                   {opt.label}
@@ -243,7 +239,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
           <button
             type="button"
             onClick={() => onOpenCategoryManager(type)}
-            className="h-7 px-2.5 rounded-full bg-[#F5EFE6] text-[11px] font-medium text-[#7D7268] inline-flex items-center gap-1 hover:bg-[#ECE3D6] hover:text-[#332B25] transition-colors whitespace-nowrap"
+            className="h-7 px-2.5 rounded-full bg-ledger-surface-muted text-[11px] font-medium text-ledger-ink-secondary inline-flex items-center gap-1 hover:bg-ledger-border hover:text-ledger-ink transition-colors whitespace-nowrap"
           >
             <Settings2 className="w-3 h-3 stroke-[1.9]" />
             <span>自定义</span>
@@ -257,14 +253,14 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
         >
           <div className="flex items-baseline justify-between gap-2">
             <div className="flex items-baseline gap-1 min-w-0">
-              <span className="text-[20px] font-medium text-[#9E9388]">¥</span>
+              <span className="text-[20px] font-medium text-ledger-ink-muted">¥</span>
               <span
                 className={`font-serif-num text-[38px] leading-none font-semibold tracking-[-0.02em] truncate ${
                   exprStr === ''
                     ? 'text-[#CFC5B9]'
                     : type === 'income'
                     ? 'text-[#4E8A74]'
-                    : 'text-[#332B25]'
+                    : 'text-ledger-ink'
                 }`}
               >
                 {displayAmount}
@@ -272,7 +268,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
             </div>
 
             {hasOperator && Number.isFinite(computedAmount) && computedAmount > 0 && (
-              <span className="text-[12px] text-[#968B81] tabular-nums shrink-0">
+              <span className="text-[12px] text-ledger-ink-muted tabular-nums shrink-0">
                 = ¥{formatCurrency(computedAmount)}
               </span>
             )}
@@ -280,7 +276,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
         </div>
 
         {/* 3. Clean Breathable Form Rows */}
-        <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-[#F2ECE2]">
+        <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-ledger-surface-muted">
           {/* Row A: Category Picker Trigger */}
           <button
             type="button"
@@ -289,32 +285,32 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
               setCategorySearchOpen(false);
               setCategoryPickerOpen(true);
             }}
-            className="w-full min-h-[52px] px-4 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-[#FAF6F0] active:bg-[#F3ECE2] transition-colors"
+            className="w-full min-h-[52px] px-4 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-ledger-shell-solid active:bg-ledger-surface-muted transition-colors"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <LayoutGrid className="w-4 h-4 text-[#9E9388] stroke-[1.75] shrink-0" />
-              <span className="text-[13px] text-[#8E8379] shrink-0 w-9">分类</span>
+              <LayoutGrid className="w-4 h-4 text-ledger-ink-muted stroke-[1.75] shrink-0" />
+              <span className="text-[13px] text-ledger-ink-muted shrink-0 w-9">分类</span>
               <div className="flex items-center gap-2 min-w-0">
                 <span
                   className={`w-7 h-7 rounded-[9px] ${activeCatMeta.tintBg} flex items-center justify-center shrink-0`}
                 >
                   <WarmCategoryIcon iconId={activeCatMeta.iconId} className="w-[18px] h-[18px]" />
                 </span>
-                <span className="text-[13.5px] font-medium text-[#332B25] truncate">
+                <span className="text-[13.5px] font-medium text-ledger-ink truncate">
                   {activeCatMeta.label}
                 </span>
               </div>
             </div>
-            <ChevronRight className="w-4 h-4 text-[#B4A99E] shrink-0" />
+            <ChevronRight className="w-4 h-4 text-ledger-ink-faint shrink-0" />
           </button>
 
-          <div className="min-h-[50px] px-4 py-2.5 flex items-center gap-3 text-[13px]"><Wallet className="w-4 h-4 text-[#9E9388]"/><span className="text-[#8E8379] shrink-0 w-9">账户</span><select aria-label="支付账户" className="flex-1 bg-transparent" value={accountId} onChange={e=>setAccountId(e.target.value)}>{accounts.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select></div>
+          <div className="min-h-[50px] px-4 py-2.5 flex items-center gap-3 text-[13px]"><Wallet className="w-4 h-4 text-ledger-ink-muted"/><span className="text-ledger-ink-muted shrink-0 w-9">账户</span><select aria-label="支付账户" className="flex-1 bg-transparent" value={accountId} onChange={e=>setAccountId(e.target.value)}>{accounts.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select></div>
           {/* Row C: Time / Date Selector */}
           <div className="min-h-[50px] px-4 py-2.5 flex items-center justify-between gap-2">
             <div className="flex items-center gap-3 min-w-0">
-              <Calendar className="w-4 h-4 text-[#9E9388] stroke-[1.75] shrink-0" />
-              <span className="text-[13px] text-[#8E8379] shrink-0 w-9">时间</span>
-              <span className="text-[13.5px] text-[#332B25] tabular-nums truncate">
+              <Calendar className="w-4 h-4 text-ledger-ink-muted stroke-[1.75] shrink-0" />
+              <span className="text-[13px] text-ledger-ink-muted shrink-0 w-9">时间</span>
+              <span className="text-[13.5px] text-ledger-ink tabular-nums truncate">
                 {customDate||DATE_OPTIONS[dateIdx].fullLabel}
               </span>
             </div>
@@ -328,8 +324,8 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
                   onClick={() => {setCustomDate("");setDateIdx(idx)}}
                   className={`px-2 py-0.5 rounded-[7px] text-[11px] font-medium transition-colors whitespace-nowrap ${
                     dateIdx === idx
-                      ? 'bg-[#3A312B] text-[#FFFDF9]'
-                      : 'bg-[#F5EFE6] text-[#8C8279] hover:text-[#332B25]'
+                      ? 'bg-ledger-ink text-ledger-surface-strong'
+                      : 'bg-ledger-surface-muted text-ledger-ink-muted hover:text-ledger-ink'
                   }`}
                 >
                   {d.shortLabel}
@@ -340,15 +336,15 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
 
           {/* Row D: Note / Title Inline Input */}
           <div className="min-h-[50px] px-4 py-2.5 flex items-center gap-3">
-            <FileText className="w-4 h-4 text-[#9E9388] stroke-[1.75] shrink-0" />
-            <span className="text-[13px] text-[#8E8379] shrink-0 w-9">备注</span>
+            <FileText className="w-4 h-4 text-ledger-ink-muted stroke-[1.75] shrink-0" />
+            <span className="text-[13px] text-ledger-ink-muted shrink-0 w-9">备注</span>
             <input
               type="text"
               maxLength={40}
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder="写一句备注或名称..."
-              className="flex-1 min-w-0 bg-transparent text-[13.5px] text-[#332B25] placeholder:text-[#BDB3A8] focus:outline-none"
+              className="flex-1 min-w-0 bg-transparent text-[13.5px] text-ledger-ink placeholder:text-[#BDB3A8] focus:outline-none"
             />
           </div>
         </div>
@@ -368,8 +364,8 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
                 onClick={() => setMemberId(m.id)}
                 className={`h-8 px-3 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
                   memberId === m.id
-                    ? 'bg-[#3A312B] text-[#FFFDF9] shadow-xs'
-                    : 'bg-[#EFE8DD]/85 text-[#756A60] hover:bg-[#E7DED0]'
+                    ? 'bg-ledger-ink text-ledger-surface-strong shadow-xs'
+                    : 'bg-ledger-surface-muted/85 text-ledger-ink-secondary hover:bg-[#E7DED0]'
                 }`}
               >
                 <span
@@ -383,14 +379,14 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
 
           <div className="flex items-center gap-1.5">
             {([{shared:true,label:'共同',active:'bg-[#FAEEEE] text-[#C8645E] ring-1 ring-[#C8645E]/35'},{shared:false,label:'个人',active:'bg-[#EEF3F7] text-[#537391] ring-1 ring-[#537391]/35'}]).map(({shared,label,active})=>(
-              <button key={label} type="button" onClick={()=>setIsShared(shared)} className={'h-8 px-3 rounded-full text-[12px] font-medium transition-all whitespace-nowrap '+(isShared===shared?active:'bg-[#EFE8DD]/85 text-[#756A60]')}>{label}</button>
+              <button key={label} type="button" onClick={()=>setIsShared(shared)} className={'h-8 px-3 rounded-full text-[12px] font-medium transition-all whitespace-nowrap '+(isShared===shared?active:'bg-ledger-surface-muted/85 text-ledger-ink-secondary')}>{label}</button>
             ))}
           </div>
         </div>
       </div>
 
       {/* 5. Tactile iOS Calculator Numeric Keypad */}
-      <div className="px-3 pb-3 pt-2 bg-[#F4EEE4]/80 border-t border-[#EAE0D2]">
+      <div className="px-3 pb-3 pt-2 bg-[#F4EEE4]/80 border-t border-ledger-border">
         <div className="grid grid-cols-4 gap-2">
           {['7','8','9','-','4','5','6','+','1','2','3'].map(key=>(
             <KeyButton key={key} label={key==='-'?'−':key} variant={key==='-'||key==='+'?'op':undefined} onClick={()=>appendKey(key)}/>
@@ -418,7 +414,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
             type="button"
             onClick={() => appendKey('del')}
             aria-label="退格删除"
-            className="h-[48px] rounded-[13px] bg-[#FFFDF9] border border-[#E8DED0] shadow-[0_1px_2px_rgba(61,51,42,0.04)] flex items-center justify-center text-[#6E645C] hover:bg-[#FAF5EE] active:scale-[0.96] active:bg-[#EFE7DC] transition-all select-none"
+            className="h-[48px] rounded-[13px] bg-ledger-surface-strong border border-[#E8DED0] shadow-[0_1px_2px_rgba(61,51,42,0.04)] flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-shell-solid active:scale-[0.96] active:bg-ledger-surface-muted transition-all select-none"
           >
             <Delete className="w-[19px] h-[19px] stroke-[1.8]" />
           </button>
@@ -429,10 +425,10 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
       {categoryPickerOpen && (
         <BottomSheet label="选择分类" onClose={() => setCategoryPickerOpen(false)}>
 
-          <div className="relative z-10 w-full max-w-[460px] max-h-[76%] flex flex-col bg-[#FFFDF9] rounded-t-[28px] px-5 pt-2.5 pb-6 shadow-2xl border-t border-[#EAE1D5] animate-sheet-up">
-            <div className="w-9 h-1 rounded-full bg-[#DFD7CB] mx-auto mb-3 shrink-0" />
+          <div className="relative z-10 w-full max-w-[460px] max-h-[76%] flex flex-col bg-ledger-surface-strong rounded-t-[28px] px-5 pt-2.5 pb-6 shadow-2xl border-t border-[#EAE1D5] animate-sheet-up">
+            <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3 shrink-0" />
 
-            <div className="flex items-center justify-between pb-3 border-b border-[#F2ECE2] shrink-0">
+            <div className="flex items-center justify-between pb-3 border-b border-ledger-surface-muted shrink-0">
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -441,7 +437,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
                     onOpenCategoryManager(type);
                   }}
                   aria-label="新增或管理分类"
-                  className="h-8 px-2.5 rounded-[10px] bg-[#F5EFE6] text-[#5C5249] text-[11.5px] font-medium inline-flex items-center gap-1 hover:bg-[#ECE3D6] transition-colors"
+                  className="h-8 px-2.5 rounded-[10px] bg-ledger-surface-muted text-ledger-ink-secondary text-[11.5px] font-medium inline-flex items-center gap-1 hover:bg-ledger-border transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5 stroke-[2]" />
                   <span>管理分类</span>
@@ -456,8 +452,8 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
                   aria-label="搜索分类"
                   className={`w-8 h-8 rounded-[10px] flex items-center justify-center transition-colors ${
                     categorySearchOpen
-                      ? 'bg-[#3A312B] text-[#FFFDF9]'
-                      : 'bg-[#F5EFE6] text-[#6E645C] hover:text-[#332B25]'
+                      ? 'bg-ledger-ink text-ledger-surface-strong'
+                      : 'bg-ledger-surface-muted text-ledger-ink-secondary hover:text-ledger-ink'
                   }`}
                 >
                   <Search className="w-3.5 h-3.5 stroke-[1.9]" />
@@ -468,29 +464,29 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
                 type="button"
                 onClick={() => setCategoryPickerOpen(false)}
                 aria-label="收起分类选择"
-                className="w-8 h-8 rounded-full flex items-center justify-center text-[#8C8279] hover:bg-[#F3EEE6] transition-colors"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-ledger-ink-muted hover:bg-ledger-surface-muted transition-colors"
               >
                 <ChevronDown className="w-5 h-5 stroke-[1.8]" />
               </button>
             </div>
 
             {categorySearchOpen && (
-              <div className="mt-3 flex items-center gap-2 rounded-[11px] bg-[#FAF6F0] border border-[#EAE0D2] px-3 h-9 shrink-0">
-                <Search className="w-3.5 h-3.5 text-[#968B81] shrink-0" />
+              <div className="mt-3 flex items-center gap-2 rounded-[11px] bg-ledger-shell-solid border border-ledger-border px-3 h-9 shrink-0">
+                <Search className="w-3.5 h-3.5 text-ledger-ink-muted shrink-0" />
                 <input
                   type="text"
                   value={categoryQuery}
                   onChange={(e) => setCategoryQuery(e.target.value)}
                   placeholder="搜索分类名称..."
                   autoFocus
-                  className="w-full bg-transparent text-[12.5px] text-[#332B25] placeholder:text-[#B0A69B] focus:outline-none"
+                  className="w-full bg-transparent text-[12.5px] text-ledger-ink placeholder:text-[#B0A69B] focus:outline-none"
                 />
                 {categoryQuery && (
                   <button
                     type="button"
                     onClick={() => setCategoryQuery('')}
                     aria-label="清空"
-                    className="text-[#968B81]"
+                    className="text-ledger-ink-muted"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -500,12 +496,12 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
 
             <div className="mt-3.5 overflow-y-auto overscroll-contain no-scrollbar space-y-4">
               <div>
-                <div className="text-[11.5px] text-[#968B81] mb-2.5 px-0.5">
+                <div className="text-[11.5px] text-ledger-ink-muted mb-2.5 px-0.5">
                   {type === 'expense' ? '支出分类' : '收入分类'}（{filteredPickerCategories.length}）
                 </div>
 
                 {filteredPickerCategories.length === 0 ? (
-                  <div className="py-8 text-center text-[12px] text-[#9E9388]">
+                  <div className="py-8 text-center text-[12px] text-ledger-ink-muted">
                     没有找到匹配的分类
                   </div>
                 ) : (
@@ -523,7 +519,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
                           className={`py-2.5 px-1.5 rounded-[15px] flex flex-col items-center justify-center gap-1.5 transition-all ${
                             isSelected
                               ? 'bg-[#FAF3EB] ring-1.5 ring-[#C8645E]'
-                              : 'hover:bg-[#FAF6F0]'
+                              : 'hover:bg-ledger-shell-solid'
                           }`}
                         >
                           <div
@@ -533,7 +529,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
                           </div>
                           <span
                             className={`text-[11.5px] truncate max-w-full ${
-                              isSelected ? 'text-[#332B25] font-semibold' : 'text-[#6E645C]'
+                              isSelected ? 'text-ledger-ink font-semibold' : 'text-ledger-ink-secondary'
                             }`}
                           >
                             {meta.label}
@@ -565,8 +561,8 @@ const KeyButton: React.FC<{
     onClick={onClick}
     className={`h-[48px] rounded-[13px] border shadow-[0_1px_2px_rgba(61,51,42,0.04)] flex items-center justify-center font-medium tabular-nums active:scale-[0.96] transition-all select-none ${
       variant === 'op'
-        ? 'bg-[#FAF5EE] border-[#E8DED0] text-[20px] text-[#6E645C] hover:bg-[#F3ECE2]'
-        : 'bg-[#FFFDF9] border-[#E8DED0] text-[19px] text-[#332B25] hover:bg-[#FAF5EE] active:bg-[#EFE7DC]'
+        ? 'bg-ledger-shell-solid border-[#E8DED0] text-[20px] text-ledger-ink-secondary hover:bg-ledger-surface-muted'
+        : 'bg-ledger-surface-strong border-[#E8DED0] text-[19px] text-ledger-ink hover:bg-ledger-shell-solid active:bg-ledger-surface-muted'
     }`}
   >
     {label}

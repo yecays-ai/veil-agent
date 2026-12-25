@@ -30,8 +30,34 @@ jobs:
           else
             echo 'docs_only=false' >> "$GITHUB_OUTPUT"
           fi
-  offline-chat:
+  frontend-assets:
     needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || needs.changes.result == 'success') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            desktop/bookkeeping/package-lock.json
+            desktop/ui/package-lock.json
+      - name: Build shared UI once for Windows browser regressions
+        working-directory: desktop
+        run: |
+          npm run build:frontend
+          npm --prefix ui run lint
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shared-ui-build
+          path: |
+            desktop/ui/dist/
+            desktop/bookkeeping/dist/
+          if-no-files-found: error
+          retention-days: 1
+  offline-chat:
+    needs: [changes, frontend-assets]
     if: ${{ !cancelled() }}
     strategy:
       matrix:
@@ -87,6 +113,11 @@ jobs:
         run: |
           python -m veil --help
           python veil_agent.py --help
+      - uses: actions/download-artifact@v4
+        if: needs.changes.outputs.docs_only != 'true' && matrix.os == 'windows-latest' && matrix.python == '3.12'
+        with:
+          name: shared-ui-build
+          path: desktop
       - name: Run complete regression
         if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || (matrix.os == 'windows-latest' && matrix.python == '3.12') || (matrix.os == 'ubuntu-latest' && matrix.python == '3.11'))
         env:
@@ -95,7 +126,7 @@ jobs:
 
   windows-pr-shards:
     if: github.event_name == 'pull_request' && needs.changes.outputs.docs_only == 'false'
-    needs: changes
+    needs: [changes, frontend-assets]
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -126,6 +157,10 @@ jobs:
         run: |
           python -m veil --help
           python veil_agent.py --help
+      - uses: actions/download-artifact@v4
+        with:
+          name: shared-ui-build
+          path: desktop
       - name: Run Windows regression shard
         env:
           VEIL_REQUIRE_MEMORY_UI: '1'

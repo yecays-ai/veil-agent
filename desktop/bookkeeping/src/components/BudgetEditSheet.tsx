@@ -68,14 +68,14 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
         noValidate
         className={sheetPanelClass}
       >
-        <div className="w-9 h-1 rounded-full bg-[#DFD7CB] mx-auto mb-3.5" />
+        <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3.5" />
 
         <div className="flex items-center justify-between mb-3.5">
           <div>
-            <h3 className="text-[15px] font-semibold text-[#332B25]">
+            <h3 className="text-[15px] font-semibold text-ledger-ink">
               调整 {wallet.displayName} 本月预算
             </h3>
-            <p className="text-[11.5px] text-[#968B81] mt-0.5 tabular-nums">
+            <p className="text-[11.5px] text-ledger-ink-muted mt-0.5 tabular-nums">
               本月已支出 ¥{formatCurrency(wallet.monthlyExpense)}
             </p>
           </div>
@@ -83,20 +83,20 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
             type="button"
             onClick={onClose}
             aria-label="关闭"
-            className="w-9 h-9 -mr-1.5 flex items-center justify-center rounded-full text-[#8C8279] hover:bg-[#F3EEE6] transition-colors"
+            className="w-9 h-9 -mr-1.5 flex items-center justify-center rounded-full text-ledger-ink-muted hover:bg-ledger-surface-muted transition-colors"
           >
             <X className="w-4.5 h-4.5 stroke-[1.8]" />
           </button>
         </div>
 
-        <div className="flex items-center rounded-[14px] bg-[#F5EFE6] px-3.5 h-12 border border-[#E7DDD0] focus-within:ring-2 focus-within:ring-[#C8645E]/25">
-          <span className="text-[16px] font-medium text-[#8C8279] mr-1.5">¥</span>
+        <div className="flex items-center rounded-[14px] bg-ledger-surface-muted px-3.5 h-12 border border-[#E7DDD0] focus-within:ring-2 focus-within:ring-[#C8645E]/25">
+          <span className="text-[16px] font-medium text-ledger-ink-muted mr-1.5">¥</span>
           <input
             type="text"
             inputMode="decimal"
             value={inputValue}
             onChange={(e) => handleInputChange(e.target.value)}
-            className="w-full bg-transparent font-serif-num text-[21px] font-semibold text-[#332B25] focus:outline-none"
+            className="w-full bg-transparent font-serif-num text-[21px] font-semibold text-ledger-ink focus:outline-none"
             placeholder="任意输入预算金额"
           />
         </div>
@@ -109,8 +109,8 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
               onClick={() => setInputValue(String(item.value))}
               className={`flex-1 h-9 rounded-[10px] text-[11.5px] font-medium transition-colors whitespace-nowrap ${
                 Number(inputValue) === item.value
-                  ? 'bg-[#3A312B] text-[#FFFDF9]'
-                  : 'bg-[#F5EFE6] text-[#6E645C] hover:bg-[#ECE3D6]'
+                  ? 'bg-ledger-ink text-ledger-surface-strong'
+                  : 'bg-ledger-surface-muted text-ledger-ink-secondary hover:bg-ledger-border'
               }`}
             >
               {item.label}
@@ -121,7 +121,7 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
         <button
           type="submit"
           disabled={!isValid}
-          className="mt-4 w-full h-11 rounded-[14px] bg-[#3A312B] text-[#FFFDF9] text-[13.5px] font-medium hover:bg-[#4D423A] active:scale-[0.99] transition-all disabled:opacity-40"
+          className="mt-4 w-full h-11 rounded-[14px] bg-ledger-ink text-ledger-surface-strong text-[13.5px] font-medium hover:bg-ledger-ink-secondary active:scale-[0.99] transition-all disabled:opacity-40"
         >
           保存预算
         </button>

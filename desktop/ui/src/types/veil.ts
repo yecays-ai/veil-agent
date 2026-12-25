@@ -1,0 +1,150 @@
+export type ThemeId = "parchment" | "rose" | "mist" | "midnight";
+
+export type NavId =
+  | "chat"
+  | "favorites"
+  | "journal"
+  | "activity"
+  | "memory-vault"
+  | "recall"
+  | "profile"
+  | "my-profile"
+  | "ledger"
+  | "mcp"
+  | "diagnostics"
+  | "settings";
+
+export type ReasoningEffort = "" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+export interface VeilModel {
+  id: string;
+  shortName: string;
+  variant: string;
+  provider: string;
+  providerId?: string;
+  iconKey: "gemini" | "claude" | "gpt" | "grok";
+}
+
+export type ReasoningStep = { id: string; type: "thought" | "tool"; text: string };
+
+export interface TransferPayload {
+  amount: number;
+  note: string;
+  direction: "to-peter" | "from-peter";
+  status: "pending" | "received" | "returned" | "declined";
+}
+
+export interface GiftPayload {
+  emoji: string;
+  name: string;
+  note: string;
+  direction: "to-peter" | "from-peter";
+  opened: boolean;
+  declined?: boolean;
+}
+
+export interface MusicPayload {
+  title: string;
+  artist: string;
+  url?: string;
+}
+
+export interface WhisperPayload {
+  hint: string;
+  secret: string;
+  revealed: boolean;
+}
+
+export interface DecisionPayload {
+  question: string;
+  result: string;
+  options: string[];
+}
+
+export interface StickerPayload {
+  id: string;
+  label: string;
+  url?: string;
+  file?: string;
+  sendText?: string;
+}
+
+export type StickerPack = { id: string; name: string; stickers: StickerPayload[] };
+export type StickerCatalog = { packs: StickerPack[]; history: Record<string, string> };
+export interface ChatMedia {
+  id: string;
+  kind: string;
+  mime?: string;
+  filename?: string;
+  name?: string;
+  duration?: number;
+  transcript?: string;
+  localUrl?: string;
+  album?: ChatMedia[];
+  transcription_pending?: boolean;
+  transcription_error?: string;
+  delivery_error?: string;
+  recording_missing?: boolean;
+}
+export interface ChatAttachment {
+  id: string;
+  filename: string;
+  mime: string;
+  view: string;
+  name: string;
+  size: number;
+  kind?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  timelineId?: number;
+  attachments?: ChatAttachment[];
+  sender: "peter" | "user" | "system";
+  kind?: "text" | "transfer" | "gift" | "sticker" | "system" | "music" | "whisper" | "decision";
+  content: string;
+  translation?: string;
+  timestamp: string;
+  dateKey?: string; // e.g. '2026-12-24'
+  read?: boolean;
+  processing?: boolean;
+  pendingVoice?: boolean;
+  pending?: boolean;
+  requestId?: string;
+  approvalId?: number;
+  deliveryRejected?: boolean;
+  recalled?: boolean;
+  bookmarkedByUser?: boolean;
+  bookmarkedByPeter?: boolean;
+  peterBookmarkNote?: string;
+  reactions?: string[];
+  userReaction?: string;
+  sentAt?: string;
+  hasHeart?: boolean;
+  pat?: { actor: "user" | "character"; body: string; history: boolean };
+  quote?: {
+    id?: string;
+    sender: "peter" | "user";
+    preview: string;
+  };
+  reasoningSteps?: ReasoningStep[];
+  reasoningDurationSec?: number;
+  media?: ChatMedia;
+  transfer?: TransferPayload;
+  gift?: GiftPayload;
+  sticker?: StickerPayload;
+  music?: MusicPayload;
+  whisper?: WhisperPayload;
+  decision?: DecisionPayload;
+}
+
+type RelationshipSide = {
+  blocked: boolean;
+  remark: string;
+  signature: string;
+  pat_text: string;
+};
+export type Relationship = {
+  user: RelationshipSide;
+  character: RelationshipSide;
+};

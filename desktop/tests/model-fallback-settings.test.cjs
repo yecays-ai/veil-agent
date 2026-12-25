@@ -1,144 +1,405 @@
-'use strict';
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-const { resolve } = require('node:path');
-const vm = require('node:vm');
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { existsSync, readFileSync } = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { transformSync } = require("../bookkeeping/node_modules/esbuild");
+const liveChatCode = transformSync(readFileSync(path.join(__dirname, "../ui/src/liveChat.ts"), "utf8"), {
+  loader: "ts", format: "cjs", target: "es2022",
+}).code;
 
-function setup(mobile=false) {
-  const ids = new Map();
-  const node = () => ({
-    children: [], value: '', dataset: {},
-    get firstChild() { return this.children[0]; },
-    append(...items) { this.children.push(...items); },
-    replaceChildren(...items) { this.children = items; },
-    addEventListener() {}, setAttribute() {},
+// Execute the real component with deterministic hook/API test doubles. This covers
+// handler payloads and rendered element state, not React/browser layout or focus.
+function fixture(name, api, props = {}, globals = {}) {
+  const values = [],
+    effects = [];
+  let cursor = 0,
+    dirty = true,
+    pending = [],
+    tree;
+  const hooks = {
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in values))
+        values[i] = typeof initial === "function" ? initial() : initial;
+      return [
+        values[i],
+        (next) => {
+          const value = typeof next === "function" ? next(values[i]) : next;
+          if (!Object.is(value, values[i])) {
+            values[i] = value;
+            dirty = true;
+          }
+        },
+      ];
+    },
+    useRef(initial) {
+      const i = cursor++;
+      return values[i] ?? (values[i] = { current: initial });
+    },
+    useEffect(fn, deps) {
+      const i = cursor++;
+      const previous = effects[i];
+      if (
+        !previous ||
+        !deps ||
+        deps.some((v, j) => !Object.is(v, previous.deps[j]))
+      ) {
+        effects[i] = { deps, cleanup: previous?.cleanup };
+        pending.push(() => {
+          previous?.cleanup?.();
+          effects[i].cleanup = fn();
+        });
+      }
+    },
+  };
+  const jsx = (type, props) =>
+    typeof type === "function" ? type(props || {}) : { type, props: props || {} };
+  const liveModule = { exports: {} };
+  vm.runInNewContext(liveChatCode, {
+    module: liveModule, exports: liveModule.exports, URLSearchParams, Error,
+    window: { veilDesktop: { request: async (url, body) => ({ ok: true, data: await api(url, body) }) } },
   });
-  const $ = id => { if (!ids.has(id)) ids.set(id, node()); return ids.get(id); };
-  const desktopPanel = node();
-  const document = { createElement: node, createTextNode: text => text,
-    querySelectorAll: selector => selector === '[data-desktop-model-settings]' ? [desktopPanel] : [] };
-  const window = mobile ? { veilMobile: {} } : {};
-  vm.runInNewContext(readFileSync(resolve(__dirname, '../chat-model-settings.js'), 'utf8'),
-    { document, window, characterName: () => "Fixture" });
-  return { $, window, desktopPanel };
+  const liveChat = { ...liveModule.exports, api, copyText: globals.copyText || (async () => {}) };
+  function load(moduleName) {
+    const exports = {},
+      module = { exports };
+    const source = readFileSync(
+      path.join(__dirname, "../ui/src/components", moduleName + ".tsx"),
+      "utf8",
+    );
+    const code = transformSync(source, {
+      loader: "tsx",
+      format: "cjs",
+      target: "es2022",
+      jsx: "automatic",
+    }).code;
+    vm.runInNewContext(code, {
+      exports,
+      module,
+      require: (id) =>
+        id === "react"
+          ? hooks
+          : id === "react/jsx-runtime"
+            ? { jsx, jsxs: jsx, Fragment: "fragment" }
+            : id === "../liveChat"
+              ? liveChat
+              : id === "lucide-react"
+                ? new Proxy({}, { get: (_, id) => String(id) })
+                : id === "./MemoryReviewDialog"
+                    ? { MemoryReviewDialog: "memory-review-dialog" }
+                    : [
+                          "./MemoryCognitionPanel",
+                          "./MemoryGrowthPanel",
+                          "./MemoryEventsPanel",
+                        ].includes(id)
+                      ? { [id.slice(2)]: id.slice(2) }
+                      : /^\.\/[A-Za-z]+$/.test(id) &&
+                          existsSync(path.join(__dirname, "../ui/src/components", id.slice(2) + ".tsx"))
+                        ? load(id.slice(2))
+                        : assert.fail("unexpected import " + id),
+      window: { confirm: () => true, ...globals.window },
+      URLSearchParams,
+      Error,
+      DOMException,
+      console,
+      setTimeout,
+      clearTimeout,
+      ...globals,
+    });
+    return module.exports;
+  }
+  const component = load(name)[name];
+  async function settle() {
+    for (let i = 0; i < 30; i++) {
+      if (dirty) {
+        dirty = false;
+        cursor = 0;
+        tree = component(props);
+        const run = pending;
+        pending = [];
+        run.forEach((fn) => fn());
+      }
+      await new Promise((r) => setImmediate(r));
+      if (!dirty && !pending.length) return;
+    }
+    throw Error("fixture did not settle");
+  }
+  function walk(node) {
+    return Array.isArray(node)
+      ? node.flatMap(walk)
+      : node && typeof node === "object" && node.props
+        ? [node, ...walk(node.props.children)]
+        : [];
+  }
+  const all = (node = tree) => walk(node);
+  function text(node) {
+    return Array.isArray(node)
+      ? node.map(text).join("")
+      : node && typeof node === "object"
+        ? text(node.props?.children)
+        : typeof node === "string" || typeof node === "number"
+          ? String(node)
+          : "";
+  }
+  function find(pred) {
+    const n = all().find(pred);
+    assert.ok(n, "element not found");
+    return n;
+  }
+  const button = (label) =>
+    find((n) => n.type === "button" && text(n).trim() === label);
+  async function act(node, event = "onClick", data = {}) {
+    assert.equal(typeof node.props[event], "function");
+    await node.props[event](data);
+    await settle();
+  }
+  return {
+    settle,
+    all,
+    text,
+    find,
+    button,
+    act,
+    get tree() {
+      return tree;
+    },
+  };
 }
-
-test('model settings save just the ordered backup list and reflect server state', async () => {
-  const { $, window } = setup();
-  let view = { use: {}, endpoints: [], output_limits: { chat: 1024, tools: 128 },
-    models: ['a', 'b', 'no-key'].map(id => ({
-      id, model: id, builtin: true, supports_tools: id === 'a' ? false : undefined, key_set: id !== 'no-key',
-    })), authorized_models: ['b'] };
-  const api = async (path, body) => {
-    assert.equal(path, '/api/models');
-    assert.deepEqual(JSON.parse(JSON.stringify(body)), { fallback: { id: 'a', enabled: true } });
-    view = { ...view, authorized_models: ['b', 'a'] };
-    return { ok: true, json: async () => ({ models: view }) };
-  };
-  window.createVeilModelSettings({ $, api, add() {}, syncVeilSelect() {}, isStopping: () => false })(view);
-  const rows = () => $('model-fallback-list').children;
-  assert.equal(rows().length, 1);
-  assert.equal(rows()[0].children[0].textContent, '1. b');
-  window.openVeilModelPicker = (_title, choices, _selected, choose) => {
-    assert.deepEqual(Array.from(choices, option => option.value), ['a']);
-    return choose('a');
-  };
-  await $('model-fallback-add').onclick();
-  assert.deepEqual(Array.from(rows(), row => row.children[0].textContent), ['1. b','2. a']);
-});
-
-test('phone advanced form saves and resets parameters without hiding full model management', async () => {
-  const { $, window, desktopPanel } = setup(true);
-  const sent = [];
-  const view = { use: {}, endpoints: [], models: [],
-    request_options: { autonomy: { temperature: 0.8, top_p: 0.7, max_tokens: 42, reasoning_effort: 'high' } } };
-  const api = async (path, body) => {
-    assert.equal(path, '/api/models');
-    sent.push(JSON.parse(JSON.stringify(body)));
-    return { ok: true, json: async () => ({ models: view }) };
-  };
-  $('model-advanced-purpose').value = 'autonomy';
-  window.createVeilModelSettings({ $, api, add() {}, syncVeilSelect() {}, isStopping: () => false })(view);
-  assert.notEqual(desktopPanel.hidden, true);
-  $('model-advanced-temperature').value = '0';
-  $('model-advanced-top-p').value = '0.7';
-  $('model-advanced-max-tokens').value = '42';
-  await $('model-advanced-save').onclick();
-  await $('model-advanced-reset').onclick();
-  assert.deepEqual(sent, [
-    { request_options: { autonomy: { temperature: 0, top_p: 0.7, max_tokens: 42, reasoning_effort: 'high' } } },
-    { request_options: {} },
-  ]);
-});
-
-test('provider cards group models by endpoint and preset chips apply or delete presets', async () => {
-  const { $, window } = setup(true);
-  const view = { use: { peter: 'm125678' },
-    endpoints: [{ id: 'e125678', name: 'relay', base_url: 'https://relay.invalid/v1', key_set: true }],
-    models: [{ id: 'm125678', endpoint: 'e125678', model: 'fixture', key_set: true }],
-    presets: { '发散': { temperature: 1.1 } } };
-  const sent = [];
-  const api = async (path, body) => {
-    sent.push([path, JSON.parse(JSON.stringify(body))]);
-    return { ok: true, json: async () => ({ models: view }) };
-  };
-  $('model-advanced-purpose').value = 'peter';
-  window.createVeilModelSettings({ $, api, add() {}, syncVeilSelect() {}, isStopping: () => false })(view);
-  assert.equal($('endpoint-list').children.length, 1);
-  assert.equal($('model-preset-chips').children.length, 1);
-  await $('model-preset-chips').children[0].children[0].onclick();
-  await $('model-preset-chips').children[0].children[1].onclick();
-  assert.deepEqual(sent, [
-    ['/api/models', { request_options: { peter: { temperature: 1.1 } } }],
-    ['/api/models', { presets: {} }],
-  ]);
-});
-
-test('switching chat model or following chat refreshes the selected model and its profile', async () => {
-  const { $, window } = setup(true);
-  const sent = [], notices = [];
-  let view = { use: {peter:'a',autonomy:'b'}, endpoints: [], output_limits: {chat:1024, tools:128},
-    models: ['a','b'].map(id => ({id, model:id, builtin:true, key_set:true})),
-    request_options: {peter:{reasoning_effort:'high'}} };
-  const api = async (path, body) => {
-    assert.equal(path, '/api/models/use');
-    sent.push([body.role, body.model]);
-    const use = {...view.use, [body.role]:body.model};
-    view = {...view, use, request_options: use.peter==='a' ? {peter:{reasoning_effort:'high'}} : {}};
-    return {ok:true,json:async()=>({models:view})};
-  };
-  $('model-advanced-purpose').value = 'peter';
-  window.createVeilModelSettings({ $, api, add:(...x)=>notices.push(x), syncVeilSelect() {}, isStopping:()=>false })(view);
-  assert.equal($('model-advanced-reasoning').value,'high');
-  await $('model-switch').onchange({target:{value:'b'}});
-  assert.equal($('model-advanced-reasoning').value,'');
-  await $('model-switch').onchange({target:{value:'a'}});
-  assert.equal($('model-advanced-reasoning').value,'high');
-  $('model-advanced-purpose').value = 'autonomy';
-  await $('use-autonomy').onchange({target:{value:'follow-chat'}});
-  assert.equal($('model-advanced-selected').textContent,'当前模型：a');
-  assert.deepEqual(sent,[['peter','b'],['peter','a'],['autonomy','follow-chat']]);
-  assert.ok(notices.every(([kind])=>kind==='notice'));
-});
-
-test('a conflict replaces the stale catalog before the next edit or switch', async () => {
-  const { $, window } = setup(true);
-  const sent = [];
-  const old = { use: {peter:'a',autonomy:'b'}, endpoints: [],
-    models: ['a','b','c'].map(id => ({id,model:id,builtin:true,key_set:true})) };
-  const fresh = {...old, use: {...old.use,peter:'b'}};
-  const api = async (path, body) => {
-    sent.push([path,body.model]);
-    if (sent.length < 3) return {ok:false,json:async()=>({message:'conflict',
-      models:sent.length===1?fresh:{...fresh,use:{...fresh.use,peter:'c'}}})};
-    return {ok:true,json:async()=>({models:old})};
-  };
-  window.createVeilModelSettings({$,api,add(){},syncVeilSelect(){},isStopping:()=>false})(old);
-  await $('model-switch').onchange({target:{value:'c'}});
-  assert.equal($('model-switch').value,'b');
-  await $('model-advanced-reset').onclick();
-  assert.equal($('model-switch').value,'c');
-  await $('model-switch').onchange({target:{value:'a'}});
-  assert.deepEqual(sent,[['/api/models/use','c'],['/api/models',undefined],['/api/models/use','a']]);
-});
+module.exports = { fixture };
+if (require.main === module) {
+  const base = () => ({
+    use: { peter: "a", autonomy: "b" },
+    endpoints: [
+      {
+        id: "relay",
+        name: "Fixture Relay",
+        base_url: "https://relay.invalid/v1",
+        key_set: true,
+      },
+    ],
+    models: ["a", "b", "no-key"].map((id) => ({
+      id,
+      model: id,
+      label: id,
+      endpoint: "relay",
+      endpoint_name: "Fixture Relay",
+      key_set: id !== "no-key",
+      builtin: false,
+    })),
+    authorized_models: ["b"],
+    request_options: {
+      autonomy: {
+        temperature: 0.8,
+        top_p: 0.7,
+        max_tokens: 42,
+        reasoning_effort: "high",
+      },
+    },
+    presets: { 发散: { temperature: 1.1 } },
+  });
+  async function setup(mode = "desktop", override) {
+    let view = base();
+    const sent = [];
+    const f = fixture(
+      "UnifiedSettingsView",
+      async (p, b) => {
+        if (p.startsWith("/api/events")) return { models: view };
+        sent.push([p, JSON.parse(JSON.stringify(b))]);
+        if (override) {
+          const result = override(p, b, view, sent);
+          if (result) view = result;
+          else return { models: view };
+          return { models: view };
+        }
+        if (b.fallback)
+          view = {
+            ...view,
+            authorized_models: b.fallback.enabled
+              ? [...view.authorized_models, b.fallback.id]
+              : view.authorized_models.filter((id) => id !== b.fallback.id),
+          };
+        else if (p === "/api/models/use")
+          view = { ...view, use: { ...view.use, [b.role]: b.model } };
+        else view = { ...view, ...b };
+        return { models: view };
+      },
+      { mode },
+    );
+    await f.settle();
+    return { f, sent };
+  }
+  const change = (f, n, value) => f.act(n, "onChange", { target: { value } });
+  test("backup list preserves order and excludes missing keys; saves only one backup action", async () => {
+    const { f, sent } = await setup();
+    await f.act(f.button("场景分配"));
+    const select = f.find((n) => n.props["aria-label"] === "添加备用模型");
+    assert.deepEqual(
+      f
+        .all(select)
+        .filter((x) => x.type === "option")
+        .map((x) => x.props.value),
+      ["", "a"],
+    );
+    await change(f, select, "a");
+    assert.deepEqual(sent, [
+      ["/api/models", { fallback: { id: "a", enabled: true } }],
+    ]);
+    assert.equal(
+      f.all().filter((n) => n.type === "button" && f.text(n) === "移除").length,
+      2,
+    );
+  });
+  test("mobile provider catalog, preset application, and request parameter reset are wired", async () => {
+    const { f, sent } = await setup("mobile");
+    assert.ok(f.text(f.tree).includes("Fixture Relay"));
+    await f.act(f.button("场景分配"));
+    await f.act(f.button("发散"));
+    assert.deepEqual(sent[0], [
+      "/api/models",
+      {
+        request_options: {
+          autonomy: base().request_options.autonomy,
+          peter: { temperature: 1.1 },
+        },
+      },
+    ]);
+    await f.act(f.button("恢复默认参数"));
+    assert.deepEqual(sent.at(-1)[1], {
+      request_options: { autonomy: base().request_options.autonomy },
+    });
+    await f.act(f.find((n) => n.props["aria-label"] === "删除预设 发散"));
+    assert.deepEqual(sent.at(-1)[1], { presets: {} });
+  });
+  test("role switching posts the exact role and model", async () => {
+    const { f, sent } = await setup();
+    await f.act(f.button("场景分配"));
+    const select = f.find((n) => n.type === "select" && n.props.value === "b");
+    await change(f, select, "follow-chat");
+    assert.deepEqual(sent, [
+      ["/api/models/use", { role: "autonomy", model: "follow-chat" }],
+    ]);
+    assert.ok(
+      f
+        .all()
+        .some((n) => n.type === "select" && n.props.value === "follow-chat"),
+    );
+  });
+  test("conflict replaces stale model catalog before another write", async () => {
+    const { f, sent } = await setup("desktop", (p, b, view, requests) => {
+      if (requests.length === 1)
+        throw Object.assign(Error("conflict"), {
+          status: 409,
+          data: { models: { ...view, use: { ...view.use, peter: "b" } } },
+        });
+      return { ...view, ...b };
+    });
+    await f.act(f.button("场景分配"));
+    await change(
+      f,
+      f.find((n) => n.type === "select" && n.props.value === "a"),
+      "no-key",
+    );
+    assert.ok(f.text(f.tree).includes("conflict"));
+    assert.equal(
+      f.all().filter((n) => n.type === "select" && n.props.value === "b")
+        .length,
+      2,
+    );
+    assert.equal(sent.length, 1);
+  });
+  test("advanced model numeric zero is preserved through actual request options save", async () => {
+    const { f, sent } = await setup("mobile");
+    await f.act(f.button("场景分配"));
+    const input = f.find((n) => n.props["aria-label"] === "请求参数 JSON");
+    await change(
+      f,
+      input,
+      JSON.stringify({
+        temperature: 0,
+        top_p: 0.7,
+        max_tokens: 42,
+        reasoning_effort: "high",
+      }),
+    );
+    await f.act(f.button("保存参数"));
+    assert.deepEqual(sent[0][1].request_options.peter, {
+      temperature: 0,
+      top_p: 0.7,
+      max_tokens: 42,
+      reasoning_effort: "high",
+    });
+    await f.act(f.button("恢复默认参数"));
+    assert.ok(!("peter" in sent[1][1].request_options));
+  });
+  test("config overview loads only on demand; displays configured/effective timing and redacts sensitive values", async () => {
+    const reads = [];
+    let restart = true,
+      valid = true;
+    const f = fixture(
+      "UnifiedSettingsView",
+      async (route, body) => {
+        if (route.startsWith("/api/events")) return { models: base() };
+        assert.equal(route, "/api/config/overview");
+        assert.equal(body, undefined);
+        reads.push(route);
+        return {
+          schema_version: valid ? 1 : 0,
+          entries: [
+            {
+              key: "fixture",
+              label: "Fixture restart setting",
+              configured: { status: "known", value: 5, source: "saved" },
+              effective: {
+                status: "known",
+                value: restart ? 3 : 5,
+                source: "startup",
+              },
+              apply_mode: "restart",
+              pending_restart: restart,
+              readiness: "missing",
+            },
+            {
+              key: "private",
+              label: "Fixture redacted value",
+              configured: { status: "redacted", value: "fixture-hidden" },
+              effective: {
+                status: "known",
+                value: "fixture-hidden",
+                source: "runtime",
+              },
+              sensitive: true,
+              apply_mode: "unknown",
+            },
+          ],
+        };
+      },
+      { mode: "desktop" },
+    );
+    await f.settle();
+    await f.act(f.button("外观与偏好"));
+    assert.equal(reads.length, 0);
+    await f.act(f.button("读取配置"));
+    assert.equal(reads.length, 1);
+    let content = f.text(f.tree);
+    assert.ok(content.includes("配置：5（用户选择）"));
+    assert.ok(content.includes("实际生效：3（启动时）"));
+    assert.ok(content.includes("待重启"));
+    assert.ok(content.includes("生效时机：重启"));
+    assert.ok(content.includes("缺少凭据"));
+    assert.ok(content.includes("不显示"));
+    assert.ok(!content.includes("fixture-hidden"));
+    restart = false;
+    await f.act(f.button("刷新配置"));
+    assert.equal(reads.length, 2);
+    assert.ok(!f.text(f.tree).includes("待重启"));
+    assert.ok(f.text(f.tree).includes("实际生效：5（启动时）"));
+    valid = false;
+    await f.act(f.button("刷新配置"));
+    assert.ok(f.text(f.tree).includes("配置总览格式不受支持"));
+    assert.ok(!f.text(f.tree).includes("Fixture restart setting"));
+  });
+  // Real model select, profile change and keyboard focus run in react-smoke.cjs;
+  // this fixture covers the same model management controls in mobile mode.
+}

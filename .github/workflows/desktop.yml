@@ -22,9 +22,10 @@ jobs:
           cache-dependency-path: |
             desktop/package-lock.json
             desktop/bookkeeping/package-lock.json
+            desktop/ui/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: node node_modules/electron/install.js
-      - run: npm run build:bookkeeping
+      - run: npm run build:frontend
       - run: npm test
       - run: npm run test:windows
       - run: npm run package

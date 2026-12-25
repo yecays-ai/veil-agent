@@ -27,6 +27,13 @@ def is_reparse_or_link(info):
     )
 
 
+def path_key(path):
+    value = os.path.normcase(os.path.normpath(str(path)))
+    if os.name == 'nt':
+        value = value.removeprefix('\\\\?\\').removeprefix('\\\\.\\')
+    return value.rstrip('\\/')
+
+
 def lab_name_problem(name):
     """Use Windows filename rules on every platform, including config names."""
     if not isinstance(name, str) or not name or name in ('.', '..'):

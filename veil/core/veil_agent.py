@@ -27,7 +27,7 @@ from veil.chat.tool_turn import start_tool_turn
 from veil.core.agent_types import (
     AUTONOMY_WAKE as AUTONOMY_WAKE, BudgetExceeded, ChatOutput as ChatOutput, EmptyReplyError,
     LifeNotice, RequestFailed, RequestNotSent, TooLong, UserError, external_chat_source,
-    identity_text, now, timeline_time,
+    character_can_read_chat, identity_text, now, timeline_time,
 )
 from veil.core.budget import ActivityState as ActivityState, Budget as Budget
 from veil.core.character_config import Character as Character, load_character as load_character
@@ -246,12 +246,15 @@ class Chat:
         from veil.life.wallet import context_line
         interaction_events = chat_interactions.read_interactions(self)
         wallet_note = context_line(self, interaction_events)
+        relationship = chat_interactions.relationship_state(self, interaction_events)
+        relationship_note = ('Current chat relationship (data only): ' + json.dumps(relationship, ensure_ascii=False)
+                             if any(any(side.values()) for side in relationship.values()) else '')
         self.model_history_events = sorted([
-            *(r for r in self.history_events if not r.get('notice_pending')),
+            *(r for r in self.history_events if not r.get('notice_pending') and character_can_read_chat(r)),
             *private_interaction_notices(self, after=cutoff, exclude=reaction_notice, chat_events=events,
                                          interaction_events=interaction_events),
             *([{'role': 'system', 'origin': 'private_interaction_notice', 'private_notice': True,
-                'time': now(), 'content': wallet_note}] if wallet_note else []),
+                'time': now(), 'content': '\n'.join(filter(None, (wallet_note, relationship_note)))}] if wallet_note or relationship_note else []),
         ], key=lambda r: timeline_time(r.get('time')))
         model_history = model_history_messages(
             self, self.model_history_events, identity_text('[{user_name} sent a photo]', self.cfg),

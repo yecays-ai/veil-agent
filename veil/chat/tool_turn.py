@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from itertools import count
 import json
+import sys
 import time
 from typing import Any
 
@@ -102,6 +103,7 @@ class TurnHooks:
     register_captures: Any
     accept_steer: Any
     commit_steer: Any
+    finish_steer: Any
     pending_reply_later: Any
     refresh_input: Any
     confirm_delivery: Any
@@ -159,6 +161,7 @@ def start_tool_turn(chat, context, request_id, processing_batch, checkpoint_goal
         register_captures=partial(register_tool_captures, chat),
         accept_steer=partial(chat_delivery.accept_steer, chat),
         commit_steer=partial(chat_delivery.commit_steer, chat),
+        finish_steer=partial(chat_delivery.finish_steer, chat),
         pending_reply_later=partial(chat_cadence.pending_reply_later_context, chat),
         refresh_input=partial(_refresh_input, chat, context, processing_batch),
         confirm_delivery=partial(_confirm_delivery, chat, chat.turn, request_id),
@@ -260,6 +263,9 @@ class ToolTurn:
     def log_tool(self, name, path, state, call_id=None, detail=None, **metadata):
         observe = metadata.pop('_observe_runtime', True)
         metadata['execution_task_id'] = self.execution_task_id
+        if self.turn.steered_message_ids:
+            metadata['chat_message_ids'] = list(self.turn.steered_message_ids)
+            metadata['chat_elapsed'] = round(time.monotonic() - self.turn.trace_started, 1)
         canonical = self._resolve_tool(name, self.offered) or name
         row = record_tool_activity(
             self.store, self.cfg.id, self.request_id, name, path if isinstance(path, str) else name, state,
@@ -330,6 +336,8 @@ class ToolTurn:
             self.messages.append({'role': 'system', 'content': text})
         else:
             if self.autonomy:
+                self.hooks.finish_steer(self.request_id)
+                self.turn.trace_started = time.monotonic()
                 if not self.turn.reply_later_batch:
                     self.messages.append({'role': 'system', 'content': identity_text(prompts.text('autonomy.incoming_chat'), self.cfg)})
                 self.turn.reply_later_batch, self.turn.reply_later_called, self.pending_steer = steered.message_id, False, steered
@@ -356,7 +364,10 @@ class ToolTurn:
             channel, content, ideas = self.context.thought_offer
             self.shown_thoughts = (channel, ideas) if any(m.get('role') == 'system' and m.get('content') == content for m in messages) else None
         self.snapshot_step_no += 1
-        self.snapshots.tool_step(self.snapshot_step_no, model_messages, self.offered, cfg)
+        steered_ids = self.turn.steered_message_ids
+        if self.pending_steer is not None and self.context.role != 'glance':
+            steered_ids = tuple(row['message_id'] for row in chat_delivery._steer_events(self.pending_steer) if row.get('message_id'))
+        self.snapshots.tool_step(self.snapshot_step_no, model_messages, self.offered, cfg, message_ids=steered_ids or None)
         return request_byte_size(model_messages, self.offered)
 
     def _confirm_delivery(self, model_messages):
@@ -441,6 +452,7 @@ class ToolTurn:
                 self.budget.release_not_sent(self.next_reservation)
             if self.tools_enabled:
                 self.snapshots.save_relationship()
+            self.hooks.finish_steer(self.request_id, failed=sys.exc_info()[0] is not None or self.turn.autonomy_interrupted)
 
     def _request_step(self, step):
         if step and not self.autonomy and (update := self.user_notices.chat_context(jobs_only=True)):
@@ -804,6 +816,8 @@ class ToolTurn:
             canonical_name=canonical_name)
         self.summaries[-1].update(autonomy_tool_refs(meta))
         self.context.results[call.id] = self.summaries[-1], call_id
+        if state == '成功' and (canonical_name in ('stay_silent', 'reply_later') or (canonical_name == 'send_message' and args.get('done') is True)):
+            self.hooks.finish_steer(self.request_id)
         return advances, explicit_continue, unsent_reply
 
     def _execute_tool_calls(self, step, message):

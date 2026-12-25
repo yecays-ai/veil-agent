@@ -161,6 +161,11 @@ test('Peter page API is allowed for the main and detached window', async () => {
   assert.equal(allowed('/api/peter-page', 'GET'), true);
   assert.equal(allowed('/api/peter-page', 'POST'), true);
   assert.equal(allowed('/api/peter-page?x=1', 'GET'), false);
+  for (const action of ['relationship_state','block','remark','signature','pat_text','pat'])
+    assert.equal(allowed('/api/message/action', 'POST', 'peter', { action }), true);
+  for (const action of ['react','favorite','delete','recall','card_receive','create_transfer'])
+    assert.equal(allowed('/api/message/action', 'POST', 'peter', { action }), false);
+  assert.equal(allowed('/api/message/action', 'POST', 'activity', { action: 'pat' }), false);
   assert.equal(allowed('/api/pending-approvals', 'GET'), true);
   assert.equal(allowed('/api/pending-approvals', 'POST'), true);
   assert.equal(allowed('/api/instructions', 'GET'), true);
@@ -173,6 +178,17 @@ test('Peter page API is allowed for the main and detached window', async () => {
   assert.equal(allowed('/api/request-snapshot?message_id=abc', 'GET'), true);
   assert.equal(allowed('/api/request-snapshot?x=1', 'GET'), false);
   assert.equal(allowed('/api/not-peter', 'GET'), false);
+  assert.equal(allowed('/api/memory/library?id=mem_fixture', 'GET', 'memory'), true);
+  assert.equal(allowed('/api/memory/library?id=mem_fixture', 'GET', 'activity'), false);
+  assert.equal(allowed('/api/memory/library?id=../invalid', 'GET', 'memory'), false);
+  assert.equal(allowed('/api/health', 'GET'), true);
+  assert.equal(allowed('/api/health', 'GET', 'chat'), false);
+  assert.equal(allowed('/api/chat/search?kind=media&sender=assistant', 'GET'), true);
+  assert.equal(allowed('/api/chat/search?kind=media&sender=assistant', 'GET', 'chat'), true);
+  assert.equal(allowed('/api/chat/search?kind=media&sender=assistant', 'GET', 'memory'), false);
+  assert.equal(allowed('/api/chat/search?kind=media&sender=assistant', 'GET', 'activity'), false);
+  assert.equal(allowed('/api/chat/search?kind=invalid', 'GET'), false);
+  assert.equal(allowed('/api/chat/search?sender=invalid', 'GET'), false);
   assert.equal(allowed('/api/events?after=0&context=none', 'GET', 'activity'), true);
   assert.equal(allowed('/api/events?after=0&context=voice', 'GET', 'context'), true);
   assert.equal(allowed('/api/events?context=voice&after=0', 'GET'), false);

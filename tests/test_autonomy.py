@@ -247,7 +247,7 @@ daily_budget_cny = "2"
         from veil.brain.recent_experiences import latest_heart_note
         from test_free_reply import _text_message, _tool_message
 
-        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 12000}, tools={'enabled': True, 'max_steps': 5})
         shown = []
         self.chat = Chat(cfg, self.store, self.budget, self.model, output=shown.append)
         self.controller = AutonomyController(self.chat, self.hub)
@@ -1044,23 +1044,57 @@ daily_budget_cny = "2"
                 self.assertIn([{'type': 'text', 'text': 'Earlier message'}, {'type': 'text', 'text': 'Live ' + choice}], [m['content'] for m in messages if m['role'] == 'user'])
                 self.assertTrue({'send_message', 'reply_later', 'stay_silent'} <= {
                     item['function']['name'] for item in kwargs['tools']})
-                return tool(choice, args, 'choice')
+                return (helper.message([
+                    helper.tool_call('write_file', json.dumps({'operation': 'append', 'path': 'lab/chat.md', 'content': 'for this chat'}), 'chat'),
+                    helper.tool_call(choice, json.dumps(args), 'choice'),
+                ]), 100, 20, 0)
             if n == 3:
                 return tool('write_file', {'operation': 'append', 'path': 'lab/after.md', 'content': 'after'}, 'after')
             return SimpleNamespace(tool_calls=[], content='Finished my work.'), 100, 20, 0
 
         model = Mock(side_effect=step)
-        tools = _fake_tools('write_file', result=('saved', '成功', 'lab/note.md'),
-                            preview=lambda _, args: args.get('path', ''))
+        tools = _fake_tools('write_file', preview=lambda _, args: args.get('path', ''))
+        tools.invoke.side_effect = lambda _, args, *a, **kw: ('saved', '成功', args['path'])
         chat = Chat(cfg, self.store, self.budget, model, tools=_directory(tools), output=self.hub.output)
         controller = AutonomyController(chat, self.hub)
         self.hub.chat, self.hub.autonomy = chat, controller
+        chat.message_receipt_output = self.hub.output
         chat.claim_steer, chat.steer_pending = self.hub.claim_steer, self.hub.input_coordinator.steer_pending
         self.hub.background_state.claim_wake()
         controller.run()
         self.assertEqual(model.call_count, 4)
         self.assertEqual([c.args[1]['path'] for c in tools.invoke.call_args_list],
-                         ['lab/before.md', 'lab/after.md'])
+                         ['lab/before.md', 'lab/chat.md', 'lab/after.md'])
+        events = self.hub.snapshot(0)['events']
+        self.assertEqual([(e['kind'], e.get('message_id')) for e in events
+                          if e['kind'] in ('message_processing', 'message_read')],
+                         [('message_processing', choice), ('message_read', choice)])
+        traces = [e['text'] for e in events if e['kind'] == 'trace']
+        self.assertTrue(any('lab/chat.md' in e for e in traces), traces)
+        self.assertFalse(any('lab/before.md' in e or 'lab/after.md' in e for e in traces), traces)
+        processing = self.store.read('test/message-processing.jsonl')
+        self.assertEqual(processing[0]['message_ids'], [choice + '-earlier', choice])
+        self.assertEqual(processing[0]['read_message_id'], choice)
+        self.assertEqual(processing[-1]['state'], {'send_message': 'replied', 'reply_later': 'reply_later', 'stay_silent': 'silent'}[choice])
+        tool_rows = self.store.read('test/tools.jsonl')
+        self.assertEqual({row['path'] for row in tool_rows if row.get('chat_message_ids') and row['tool'] == 'write_file'}, {'lab/chat.md'})
+        from veil.system.request_snapshots import for_request
+        snapshots = for_request(self.store.root, cfg.id, processing[0]['request_id'])['steps']
+        self.assertTrue(snapshots)
+        self.assertFalse(snapshots[0]['message_ids'])
+        self.assertTrue(any(step['message_ids'] == [choice + '-earlier', choice] for step in snapshots))
+        self.assertFalse(snapshots[-1]['message_ids'])
+        restarted = Chat(cfg, self.store, self.budget, model, tools=_directory(tools))
+        self.assertEqual(chat_delivery.latest_read_message_id(restarted), choice)
+        from veil.server.chat_timeline import restore_chat_timeline
+        restored_hub = Hub('Test', self.activity)
+        restored_hub.chat = restarted
+        restore_chat_timeline(restored_hub, restarted)
+        restored = restored_hub.snapshot(0)['events']
+        self.assertEqual([e['message_id'] for e in restored if e['kind'] == 'message_read'], [choice])
+        restored_tools = [e['text'] for e in restored if e['kind'] == 'trace']
+        self.assertTrue(any('lab/chat.md' in e for e in restored_tools), restored_tools)
+        self.assertFalse(any('lab/before.md' in e or 'lab/after.md' in e for e in restored_tools), restored_tools)
         self.assertTrue(self.hub.input_coordinator.is_empty())
         rows = self.store.read(chat.path)
         self.assertEqual(sum(r.get('message_id') == choice for r in rows), 1)
@@ -1082,6 +1116,9 @@ daily_budget_cny = "2"
 
     def test_glance_returns_unread_messages_to_normal_chat_on_request_failure(self):
         self._check_queued_after_glance('fail')
+
+    def test_autonomous_wake_returns_unread_messages_to_normal_chat_on_request_failure(self):
+        self._check_queued_after_glance('fail', ordinary_wake=True)
 
     def _check_queued_after_glance(self, outcome, *, ordinary_wake=False):
         from test_tools import ToolLoopTests

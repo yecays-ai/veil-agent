@@ -64,7 +64,6 @@ export const CARD_BACKGROUND_PRESETS: CardBackgroundPreset[] = [
     kind: 'image',
     imageUrl: new URL('../assets/images/card_bg_silk_dusk_1798053950226.jpg', import.meta.url).href,
     gradientClass: 'from-[#364954] via-[#405561] to-[#26343D]',
-    accentDot: '#5C7787',
   },
   {
     id: 'midtown-night',
@@ -73,7 +72,6 @@ export const CARD_BACKGROUND_PRESETS: CardBackgroundPreset[] = [
     kind: 'image',
     imageUrl: new URL('../assets/images/card_bg_midtown_night_1798053950185.jpg', import.meta.url).href,
     gradientClass: 'from-[#22344D] via-[#2B3D57] to-[#1A2434]',
-    accentDot: '#537391',
   },
   {
     id: 'crimson-silk',
@@ -82,7 +80,6 @@ export const CARD_BACKGROUND_PRESETS: CardBackgroundPreset[] = [
     kind: 'image',
     imageUrl: new URL('../assets/images/card_bg_crimson_silk_1798053951428.jpg', import.meta.url).href,
     gradientClass: 'from-[#5A262D] via-[#451D23] to-[#291115]',
-    accentDot: '#C8645E',
   },
   {
     id: 'warm-espresso',
@@ -90,7 +87,6 @@ export const CARD_BACKGROUND_PRESETS: CardBackgroundPreset[] = [
     subtitle: '温柔可可纸感',
     kind: 'gradient',
     gradientClass: 'from-[#57483F] via-[#473B34] to-[#342B26]',
-    accentDot: '#6E5B50',
   },
   {
     id: 'midnight-web',
@@ -98,7 +94,6 @@ export const CARD_BACKGROUND_PRESETS: CardBackgroundPreset[] = [
     subtitle: '蓝红微光渐变',
     kind: 'gradient',
     gradientClass: 'from-[#2D445E] via-[#443C54] to-[#69393E]',
-    accentDot: '#6C4A52',
   },
   {
     id: 'sage-mist',
@@ -106,7 +101,6 @@ export const CARD_BACKGROUND_PRESETS: CardBackgroundPreset[] = [
     subtitle: '静谧鼠尾草绿',
     kind: 'gradient',
     gradientClass: 'from-[#425B54] via-[#354B45] to-[#263733]',
-    accentDot: '#55756C',
   },
 ];
 
@@ -120,7 +114,6 @@ export const INITIAL_WALLETS: Record<MemberId, WalletProfile> = {
     monthlyIncome: 0,
     monthlyExpense: 0,
     monthlyBudget: 0,
-    accentColor: '#C8645E',
     background: CARD_BACKGROUND_PRESETS[0],
   },
   peter: {
@@ -132,7 +125,6 @@ export const INITIAL_WALLETS: Record<MemberId, WalletProfile> = {
     monthlyIncome: 0,
     monthlyExpense: 0,
     monthlyBudget: 0,
-    accentColor: '#537391',
     background: CARD_BACKGROUND_PRESETS[1],
   },
 };

@@ -856,6 +856,29 @@ output_cny_per_million = "8"
         chat.attachment_discarder.assert_called_once_with(saved)
         self.assertEqual(self.store.read('test/chat.jsonl'), [])
 
+    def test_delete_archived_messages_preserves_session_cursor_and_erases_payload(self):
+        for current in (False, True):
+            with self.subTest(current=current):
+                self.chat.send('archived private payload')
+                old = self.chat.history_events[-2]
+                self.chat.start_new_conversation()
+                if current:
+                    self.chat.send('current conversation')
+                cursor = self.chat.session_start
+                expected = [r['message_id'] for r in self.chat.history_events if r['role'] in ('user', 'assistant')]
+                before = self.store.read('test/chat.jsonl')
+                with patch('veil.system.ledger_recovery.os.replace', side_effect=OSError('interrupted')):
+                    with self.assertRaises(OSError):
+                        chat_interactions.delete_messages(self.chat, [old['message_id']])
+                self.assertEqual(self.store.read('test/chat.jsonl'), before)
+                chat_interactions.delete_messages(self.chat, [old['message_id']])
+                self.assertNotIn('archived private payload', str(self.store.read('test/chat.jsonl')))
+                self.chat = Chat(self.cfg, self.store, self.budget, self.model)
+                self.assertEqual(self.chat.session_start, cursor)
+                self.assertEqual(expected, [r['message_id'] for r in self.chat.history_events if r['role'] in ('user', 'assistant')])
+                with self.assertRaises(UserError):
+                    chat_interactions.message_record(self.chat, old['message_id'], archive=True)
+
     def test_fresh_english_chat_keeps_old_data_but_excludes_old_prompt(self):
         self.chat.send('old conversation')
         before = self.store.read('test/chat.jsonl')

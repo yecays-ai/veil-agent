@@ -379,7 +379,7 @@ def main(base, head):
     violations = []
     for path in filter(None, paths):
         parts = PurePosixPath(path).parts
-        if not path.endswith((".py", ".js", ".cjs", ".mjs")) or "tests" in parts:
+        if not path.endswith((".py", ".js", ".cjs", ".mjs", ".jsx", ".ts", ".tsx", ".css")) or "tests" in parts:
             continue
         if len(parts) > 1 and parts[0] not in {"veil", "desktop"}:
             continue
@@ -426,7 +426,7 @@ def check_worktree(base, root=None):
     scanned = 0
     for path in paths:
         parts = PurePosixPath(path).parts
-        if not path.endswith((".py", ".js", ".cjs", ".mjs")) or "tests" in parts:
+        if not path.endswith((".py", ".js", ".cjs", ".mjs", ".jsx", ".ts", ".tsx", ".css")) or "tests" in parts:
             continue
         if len(parts) > 1 and parts[0] not in {"veil", "desktop"}:
             continue

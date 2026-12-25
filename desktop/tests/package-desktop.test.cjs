@@ -11,7 +11,7 @@ const {
   BACKUP_DIR_NAME,
   recoverInterruptedSwap,
   swapBuiltApp,
-  bookkeepingDependencies,
+  frontendDependencies,
 } = require('../package-desktop.cjs');
 
 function makeFakeBundle(appDir, versionMarker) {
@@ -136,7 +136,7 @@ test('offline bookkeeping preflight requires a matching lock stamp and installed
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
   fs.writeFileSync(path.join(root, 'package-lock.json'), '{}');
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({dependencies:{vite:'1'},devDependencies:{typescript:'1'}}));
-  const {stamp,lock,ready} = bookkeepingDependencies(root);
+  const {stamp,lock,ready} = frontendDependencies(root);
   assert.equal(ready,false);
   for(const name of ['vite','typescript']) {
     const dir=path.join(root,'node_modules',name);
@@ -144,12 +144,12 @@ test('offline bookkeeping preflight requires a matching lock stamp and installed
     fs.writeFileSync(path.join(dir,'package.json'),'{}');
   }
   fs.writeFileSync(stamp,lock);
-  assert.equal(bookkeepingDependencies(root).ready,true);
+  assert.equal(frontendDependencies(root).ready,true);
   fs.unlinkSync(path.join(root,'node_modules','vite','package.json'));
-  assert.equal(bookkeepingDependencies(root).ready,false);
+  assert.equal(frontendDependencies(root).ready,false);
   fs.writeFileSync(path.join(root,'node_modules','vite','package.json'),'{}');
   fs.writeFileSync(path.join(root,'package-lock.json'),'{"changed":true}');
-  assert.equal(bookkeepingDependencies(root).ready,false);
+  assert.equal(frontendDependencies(root).ready,false);
 });
 
 test('offline bookkeeping preflight rejects a missing required transitive dependency', t => {
@@ -162,10 +162,10 @@ test('offline bookkeeping preflight rejects a missing required transitive depend
   pkg(root, 'fixture', {parent:'1.0.0'});
   fs.writeFileSync(path.join(root, 'package-lock.json'), '{}');
   pkg(path.join(root, 'node_modules', 'parent'), 'parent', {child:'1.0.0'});
-  const {stamp, lock} = bookkeepingDependencies(root);
+  const {stamp, lock} = frontendDependencies(root);
   fs.writeFileSync(stamp, lock);
-  assert.equal(bookkeepingDependencies(root).ready, true);
-  assert.equal(bookkeepingDependencies(root, true).ready, false);
+  assert.equal(frontendDependencies(root).ready, true);
+  assert.equal(frontendDependencies(root, true).ready, false);
   pkg(path.join(root, 'node_modules', 'child'), 'child');
-  assert.equal(bookkeepingDependencies(root, true).ready, true);
+  assert.equal(frontendDependencies(root, true).ready, true);
 });

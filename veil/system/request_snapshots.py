@@ -531,11 +531,11 @@ class TurnSnapshots:
     def labels_for(self, messages):
         return turn_labels(messages, self.context.labels, self.system_labels)
 
-    def step(self, step, messages, tools, sent=True, cfg=None):
+    def step(self, step, messages, tools, sent=True, cfg=None, message_ids=None):
         context = self.context
         self.write_step(
             messages, tools, labels_for=self.labels_for, request_id=self.request_id,
-            step=step, kind=self.kind, message_ids=context.mids, calibration=context.calibration,
+            step=step, kind=self.kind, message_ids=context.mids if message_ids is None else message_ids, calibration=context.calibration,
             image_tokens=context.image_tokens, cache_prefix=len(context.head), sent=sent, cfg=cfg or context.cfg)
 
     def save_relationship(self, messages=()):
@@ -547,6 +547,6 @@ class TurnSnapshots:
             self.request_id, messages, self.labels_for(messages), context.relationship,
             context.relationship_preselected_ids, context.memory_space, context.calibration, context.skip_recall)
 
-    def tool_step(self, step, messages, tools, cfg):
-        self.step(step, messages, tools, cfg=cfg)
+    def tool_step(self, step, messages, tools, cfg, *, message_ids=None):
+        self.step(step, messages, tools, cfg=cfg, message_ids=message_ids)
         self.save_relationship(messages)

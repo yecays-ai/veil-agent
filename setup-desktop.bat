@@ -12,7 +12,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-call npm run build:bookkeeping
+call npm run build:frontend
 if errorlevel 1 (
   pause
   exit /b 1

@@ -1,7 +1,7 @@
-"""Regenerate desktop/emoji-data.js (ticket 385) from the MIT-licensed npm package unicode-emoji-json.
+"""Regenerate desktop/ui/src/constants/legacyEmoji.js (ticket 385) from the MIT-licensed npm package unicode-emoji-json.
 
     npm pack unicode-emoji-json@0.9.0 && tar xzf unicode-emoji-json-0.9.0.tgz
-    python -I scripts/gen_emoji_data.py package/data-by-group.json desktop/emoji-data.js
+    python -I scripts/gen_emoji_data.py package/data-by-group.json desktop/ui/src/constants/legacyEmoji.js
 
 Only emoji up to Emoji 15.0 are kept, because Windows' Segoe UI Emoji draws nothing newer.
 The chat window's CSP allows scripts from 'self' only, so the list ships as a local file.

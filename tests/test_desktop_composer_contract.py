@@ -1,197 +1,190 @@
-"""Offline coverage of the real desktop composer handlers during shell changes."""
-from pathlib import Path
-import shutil
-import subprocess
+"""Browser-driven contract for the actual React composer and its preload RPCs."""
+import os
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+from test_chat_send_ui import open_renderer, RENDERER
 
 
 class DesktopComposerContract(unittest.TestCase):
-    @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
+    def open(self):
+        required = os.environ.get('VEIL_REQUIRE_CHAT_UI') == '1' or os.environ.get('VEIL_REQUIRE_MEMORY_UI') == '1'
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            if required:
+                raise
+            self.skipTest('Playwright not installed')
+        if not (RENDERER / 'index.html').is_file() and not required:
+            self.skipTest('React renderer not built')
+        pw = self.enterContext(sync_playwright())
+        try:
+            browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None,
+                args=['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'])
+        except Exception as exc:
+            if not required and "Executable doesn't exist" in str(exc):
+                self.skipTest('Playwright Chromium not installed')
+            raise
+        self.addCleanup(browser.close)
+        page = browser.new_page(permissions=['microphone'])
+        page.add_init_script("""
+            window.calls=[];
+            window.snapshot={ready:true,busy:false,started_at:1,events:[],name:'Peter',character_name:'Peter'};
+            window.veilDesktop=new Proxy({request:async(path,body)=>{
+                calls.push({path,body});
+                if(path==='/api/stop'&&window.delayStop)return new Promise(resolve=>window.releaseStop=()=>resolve({ok:true,data:{}}));
+                if(path.startsWith('/api/events'))return {ok:true,data:{...snapshot,events:snapshot.events.filter(e=>e.id>Number(new URL(path,location.href).searchParams.get("after")))}};
+                if(path.startsWith('/api/chat/search'))return {ok:true,data:{items:window.searchItems||[],more:false}};
+                if(path==='/api/chat/translate'){window.translationRequests ||= [];translationRequests.push(body.text);return window.failTranslation?{ok:false,data:{error:"fixture failed translation"}}:{ok:true,data:{translation:"translated "+body.text}};}
+                return {ok:true,data:{}};
+            }},{get:(o,k)=>o[k]||(async()=>null)});
+        """)
+        page.clock.install()
+        open_renderer(page)
+        return page
+
     def test_composing_heartbeat_renews_lease_without_stealing_source(self):
-        js = r"""
-        const fs = require('node:fs');
-        const vm = require('node:vm');
-        const assert = require('node:assert/strict');
-        const source = fs.readFileSync('desktop/chat-composer.js', 'utf8');
-        const start = source.indexOf('  function sync(activity=false){');
-        const end = source.indexOf('  function setPanel(', start);
-        assert.ok(start >= 0 && end > start, 'extract the production sync function');
-        const timers = [];
-        const sent = [];
-        const ctx = vm.createContext({
-          enabled: true, composing: undefined, heartbeat: null, seq: 0, lease: 25000,
-          panel: null, stickerSend: null, clientId: 'desktop-client',
-          keyboard: () => true, mediaActive: () => false,
-          document: { hidden: false },
-          api: (path, payload) => { sent.push({path, ...payload}); return Promise.resolve({ok:true}); },
-          setTimeout: (fn, delay) => { const id=timers.length+1; timers.push({id,fn,delay}); return id; },
-          clearTimeout: () => {},
-        });
-        vm.runInContext(source.slice(start, end) + '\nthis.sync=sync;', ctx);
-        ctx.sync(false);
-        assert.equal(sent[0].activity, false, 'initial snapshot is not user activity');
-        ctx.sync(true);
-        assert.equal(sent[1].activity, true, 'focus/input is real user activity');
-        timers.at(-1).fn();
-        assert.equal(sent[2].composing, true);
-        assert.equal(sent[2].activity, false, 'lease renewal must not reclaim ownership');
-        ctx.sync(true);
-        assert.equal(sent[3].activity, true, 'later typing can reclaim an unchanged open composer');
-        """
-        result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,
-                                      text=True, encoding='utf-8', errors='replace', timeout=15)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        page = self.open()
+        box = page.get_by_role('textbox',name='输入给 Peter 的消息')
+        box.focus()
+        box.fill('First draft')
+        page.wait_for_function("calls.some(c=>c.path==='/api/composing'&&c.body.composing&&c.body.activity)")
+        page.evaluate('window.calls=[]')
+        page.clock.fast_forward(24000)
+        page.wait_for_function("calls.some(c=>c.path==='/api/composing'&&c.body.composing)")
+        self.assertTrue(page.evaluate("calls.filter(c=>c.path==='/api/composing'&&c.body.composing).every(c=>c.body.activity===false)"))
+        page.evaluate('window.calls=[]')
+        box.fill('Further input')
+        page.wait_for_function("calls.some(c=>c.path==='/api/composing'&&c.body.composing&&c.body.activity)")
 
     def test_busy_allows_voice_and_user_event_flushes_reveal_queue(self):
-        js = r"""
-        const fs = require('node:fs');
-        const vm = require('node:vm');
-        const assert = require('node:assert/strict');
-        const script = fs.readFileSync('desktop/chat.js', 'utf8');
-        const voiceScript = fs.readFileSync('desktop/chat-voice.js', 'utf8');
-        const section = (start, end, source = script) => {
-          const offset = source.indexOf(start);
-          assert.notEqual(offset, -1, start);
-          const finish = source.indexOf(end, offset);
-          assert.ok(finish > offset, end);
-          return source.slice(offset, finish);
-        };
+        from playwright.sync_api import expect
+        page=self.open()
+        page.evaluate("snapshot={...snapshot,busy:true}")
+        page.clock.fast_forward(1500)
+        expect(page.locator('.typing-indicator i')).to_have_count(3)
+        microphone=page.get_by_title('录音',exact=True)
+        microphone.click()
+        expect(page.get_by_title('取消录音',exact=True)).to_be_visible()
+        page.get_by_title('取消录音',exact=True).click()
+        self.assertFalse(page.evaluate("calls.some(c=>c.path==='/api/voice')"))
+        box=page.get_by_role('textbox',name='输入给 Peter 的消息')
+        box.fill('steer message')
+        expect(page.get_by_role('button',name='发送消息')).to_be_enabled()
+        page.evaluate("""snapshot={...snapshot,events:[
+          {id:1,kind:'assistant',text:'delayed reply',message_id:'a',time:new Date().toISOString()},
+          {id:2,kind:'user',text:'steer message',message_id:'b',time:new Date().toISOString()}
+        ]}""")
+        page.clock.fast_forward(1500)
+        first=page.locator('[data-message-id="a"]')
+        second=page.locator('[data-message-id="b"]')
+        expect(first).to_be_visible()
+        expect(second).to_be_visible()
+        self.assertLess(first.bounding_box()['y'],second.bounding_box()['y'])
+        # A still-busy turn can be stopped and saved bubbles remain visible.
+        page.evaluate('window.delayStop=true')
+        page.get_by_role('button',name='让 Peter 立刻回复').click()
+        page.wait_for_function("() => !!window.releaseStop")
+        expect(first).to_be_visible()
+        page.evaluate("snapshot={...snapshot,busy:false,events:[]}")
+        page.clock.fast_forward(1500)
+        expect(page.get_by_role('button',name='发送消息')).to_be_disabled()
+        page.evaluate('() => releaseStop()')
+        expect(page.get_by_role('button',name='发送消息')).to_be_enabled()
 
-        const rendered = [], prefetched = [];
-        let typingRemoved = false;
-        const col = {
-          appendChild() {},
-        };
-        const timers = [];
-        const now = Date.parse('2026-01-01T12:00:00Z');
-        let micCalls = 0;
-        const replyButton={dataset:{},setAttribute(){}};
-        const mutationButton = { disabled: false };
-        const ctx = vm.createContext({
-          revealQueue: [], revealTimer: null, roundStartedAt: now, roundHasReply: false,
-          displayedEventIds: new Set(), displayedErrorRequests: new Set(), awaitingImages: new Map(),
-          messageReceipt: null, replyDotsReady: () => true,
-          messageActionLayer: { querySelectorAll(selector) {
-            assert.equal(selector, '[data-requires-idle]');
-            return [mutationButton];
-          } },
-          busy: true, transcribingVoice: false, stopping: false, stopped: false, typing: null, stopReplyPending: false, stopReplyInFlight: false,
-          sending: false, voiceSending: false, voiceRecorder: null, voicePermissionPending: false,
-          speechRecorder: null, speechPermissionPending: false, speechState: 'idle',
-          speechCancelled: false, speechSession: null, speechDraftActive: false,
-          sendBtn: { disabled: false, dataset: {}, setAttribute() {} },
-          window: { veilIcon: name => name },
-          scrollIfFollowing: action => action(),
-          voiceHold: { disabled: false, dataset: {}, setAttribute() {}, title: '', innerHTML: '' },
-          box: { value: '', blur() {} }, selectedImages: [], choosingImage: false,
-          col,
-          $: id => id==='request-reply'?replyButton:null,
-          document: {
-            createElement() {
-              return {
-                id: '', innerHTML: '', dataset: {}, setAttribute() {},
-                append(...children) { this.children=children; this.lastElementChild = children.at(-1); },
-                appendChild() {},
-                remove() { typingRemoved = true; },
-              };
-            },
-          },
-          navigator: { mediaDevices: { getUserMedia: async () => { micCalls += 1; throw new Error('stop-here'); } } },
-          MediaRecorder: function() {},
-          speechIsActive: () => ctx.speechState === 'listening' || ctx.speechState === 'processing' || !!ctx.speechRecorder || ctx.speechPermissionPending,
-          bubbleDelay: () => 2400,
-          prefetchLiveBubble: e => prefetched.push(e.id),
-          showEvent: e => rendered.push({ id: e.id, kind: e.kind, text: e.text }),
-          add: () => {},
-          syncComposing: () => {},
-          setComposerPanel: () => {},
-          saveSpeechDraft: () => {},
-          setSpeechStatus: s => { ctx.speechState = s; },
-          stopSpeechTracks: () => {},
-          stopVoiceTracks: () => {},
-          hideVoiceRecorder: () => {},
-          resetVoiceButton: () => {},
-          api: async () => ({ ok: true }),
-          setTimeout: (fn, delay) => { const id = timers.length + 1; timers.push({ id, fn, delay, cleared: false }); return id; },
-          clearTimeout: id => { const t = timers.find(item => item.id === id); if (t) t.cleared = true; },
-          Date: { now: () => now, parse: Date.parse }, console,
-        });
-        vm.runInContext([
-          section('function applyRevealedEvent(', 'function add('),
-          fs.readFileSync('desktop/chat-bubbles.js', 'utf8').slice(fs.readFileSync('desktop/chat-bubbles.js', 'utf8').indexOf('function setBusy(')).split('let messageActionLayer=')[0],
-          voiceScript.slice(voiceScript.indexOf('async function startVoice('), voiceScript.indexOf('function stopVoice(')),
-        ].join('\n'), ctx);
+    def test_hidden_reply_keeps_edit_recall_and_removal_order(self):
+        from playwright.sync_api import expect
+        page = self.open()
+        page.evaluate("""snapshot={...snapshot,busy:true,events:[
+             {id:1,kind:'assistant',text:'history',message_id:'history',time:new Date().toISOString(),history:true}
+        ]}""")
+        page.clock.run_for(1000)
+        expect(page.locator('[data-message-id="history"]')).to_be_visible()
+        page.evaluate("""snapshot.events.push(
+             {id:2,kind:'user',text:'request',message_id:'request',time:new Date().toISOString()},
+             {id:3,kind:'assistant',text:'old '.repeat(70),message_id:'edit-hidden',time:new Date().toISOString()},
+             {id:4,kind:'assistant',text:'old recall',message_id:'recall-hidden',time:new Date().toISOString(),favorite:true,has_heart:true,reactions:{user:'❤️'}},
+             {id:5,kind:'assistant',text:'must never return',message_id:'remove-hidden',time:new Date().toISOString()}
+        )""")
+        page.clock.run_for(700)
+        expect(page.locator('[data-message-id="edit-hidden"]')).to_have_count(0)
+        page.evaluate("""snapshot.events.push(
+             {id:6,kind:'message_updated',text:'edited while hidden',message_id:'edit-hidden',time:new Date().toISOString(),edited:true},
+             {id:7,kind:'message_recalled',text:'[Message recalled]',message_id:'recall-hidden',time:new Date().toISOString()},
+             {id:8,kind:'message_removed',text:'',message_id:'remove-hidden',time:new Date().toISOString()}
+        )""")
+        page.clock.run_for(9000)
+        expect(page.locator('[data-message-id="edit-hidden"]')).to_contain_text('edited while hidden')
+        expect(page.locator('[data-message-id="recall-hidden"]')).to_contain_text('已撤回这条消息')
+        expect(page.locator('[data-message-id="recall-hidden"] [aria-label*=偷看]')).to_have_count(0)
+        expect(page.locator('[data-message-id="remove-hidden"]')).to_have_count(0)
+        page.evaluate("""snapshot.events.push(
+             {id:9,kind:'assistant',text:'old queue after reset',message_id:'reset-hidden',time:new Date().toISOString()},
+             {id:10,kind:'reset',text:'',time:new Date().toISOString()}
+        )""")
+        page.clock.run_for(5000)
+        expect(page.locator('[data-message-id]')).to_have_count(0)
 
-        (async () => {
-          // 1. User event must flush pending assistant revealQueue immediately and render in order.
-          ctx.receiveEvent({ id: 1, kind: 'assistant', text: 'delayed reply' }, false);
-          assert.equal(ctx.revealQueue.length, 1);
-          assert.deepEqual(prefetched,[1]);
-          assert.equal(rendered.length, 0);
+    def test_recorder_error_after_start_unlocks_and_allows_retry(self):
+        from playwright.sync_api import expect
+        page=self.open()
+        # Dispatch through the same real recorder object used by the composer.
+        page.evaluate("""() => {
+            const Native=window.MediaRecorder;
+            window.MediaRecorder=class extends Native {
+                constructor(...args){super(...args); window.fixtureRecorder=this;}
+            };
+        }""")
+        mic=page.get_by_title('录音', exact=True)
+        mic.click()
+        expect(page.get_by_title('取消录音',exact=True)).to_be_visible()
+        page.evaluate("""fixtureRecorder.dispatchEvent(new Event('error'))""")
+        expect(page.locator('.audio-recorder.recording')).to_have_count(0)
+        expect(page.get_by_role('textbox',name='输入给 Peter 的消息')).to_be_visible()
+        mic.click()
+        expect(page.get_by_title('取消录音',exact=True)).to_be_visible()
+        page.get_by_title('取消录音',exact=True).click()
+        expect(page.locator('.audio-recorder.recording')).to_have_count(0)
+        self.assertFalse(page.evaluate("calls.some(c=>c.path==='/api/voice')"))
 
-          // Busy + revealQueue must NOT disable voiceHold or block startVoice.
-          ctx.setBusy(true);
-          assert.equal(mutationButton.disabled, true, 'message changes wait until idle');
-          assert.equal(ctx.voiceHold.disabled, false, 'voiceHold stays enabled while busy');
-          assert.equal(ctx.sendBtn.dataset.mode, 'stop');
-          assert.equal(ctx.typing.className, 'msg assistant');
-          assert.equal(ctx.typing.children[1].className, 'typing-indicator');
-          assert.equal(ctx.typing.children.length,2,'no stop button in the transcript');
-          assert.equal(replyButton.dataset.mode,'request');
-          ctx.box.value = 'second line while Peter replies';
-          ctx.setBusy(true);
-          assert.equal(ctx.sendBtn.dataset.mode, 'send');
-          assert.equal(ctx.sendBtn.disabled, false);
-          assert.equal(replyButton.dataset.mode,'stop','stop moves beside the still-active send button');
-          ctx.box.value = '';
-          ctx.selectedImages.push({});
-          ctx.choosingImage = true;
-          ctx.setBusy(true);
-          assert.equal(ctx.sendBtn.disabled, true);
-          ctx.choosingImage = false;
-          ctx.setBusy(true);
-          assert.equal(ctx.sendBtn.disabled, false);
-          assert.equal(ctx.sendBtn.dataset.mode, 'send');
-          ctx.selectedImages.pop();
-          ctx.setBusy(true);
-          assert.equal(ctx.sendBtn.dataset.mode, 'stop');
-          await ctx.startVoice();
-          assert.equal(micCalls, 1, 'startVoice proceeds while busy');
+    def test_translation_retries_after_toggle_and_edited_content(self):
+        from playwright.sync_api import expect
+        page = self.open()
+        page.evaluate("""window.failTranslation=true; snapshot.events=[
+             {id:1,kind:'assistant',text:'original fictional sentence',message_id:'t',time:new Date().toISOString(),history:true}
+        ]""")
+        page.clock.run_for(1500)
+        expect(page.locator('[data-message-id="t"]')).to_be_visible()
+        toggle=page.get_by_title('双语译文', exact=True)
+        toggle.click()
+        page.clock.run_for(1000)
+        expect(page.get_by_text('fixture failed translation',exact=True)).to_be_visible()
+        page.clock.run_for(1000)
+        self.assertEqual(page.evaluate('translationRequests'), ['original fictional sentence'])
+        page.evaluate('window.failTranslation=false')
+        toggle.click()
+        toggle.click()
+        page.clock.run_for(1000)
+        expect(page.get_by_text('translated original fictional sentence',exact=True)).to_be_visible()
+        page.evaluate("""snapshot.events.push({id:2,kind:'message_updated',message_id:'t',text:'edited fictional sentence',edited:true,time:new Date().toISOString()})""")
+        page.clock.run_for(1500)
+        expect(page.get_by_text('translated edited fictional sentence',exact=True)).to_be_visible()
+        self.assertEqual(page.evaluate('translationRequests'), ['original fictional sentence','original fictional sentence','edited fictional sentence'])
 
-          ctx.receiveEvent({ id: 2, kind: 'user', text: 'steer message', time: new Date(now).toISOString() }, false);
-          assert.equal(ctx.revealQueue.length, 0);
-          assert.deepEqual(rendered.map(r => r.text), ['delayed reply', 'steer message']);
-
-          // 2. The composer control reveals queued bubbles immediately without making a stop request.
-          rendered.length = 0;
-          ctx.receiveEvent({ id: 3, kind: 'assistant', text: 'queued tail' }, false);
-          ctx.setBusy(false);
-          assert.equal(mutationButton.disabled, false, 'message changes return when idle');
-          assert.equal(ctx.sendBtn.dataset.mode, 'stop');
-          await ctx.stopTurn();
-          assert.equal(ctx.sendBtn.dataset.mode, 'send');
-          assert.equal(ctx.revealQueue.length, 0);
-          assert.deepEqual(rendered.map(r => r.text), ['queued tail']);
-          assert.equal(typingRemoved, true);
-
-          // A delayed stop POST must finish before a new send can be started.
-          let stopReply;
-          ctx.api=()=>new Promise(resolve=>{stopReply=resolve});
-          ctx.setBusy(true);
-          ctx.receiveEvent({ id: 4, kind: 'assistant', text: 'saved bubble' }, false);
-          rendered.length = 0;
-          const waiting=ctx.stopTurn();
-          assert.equal(rendered.length,0,'an active stop is not Fast Forward');
-          assert.equal(ctx.revealQueue.length,1);
-          ctx.setBusy(false);
-          assert.equal(ctx.sendBtn.disabled,true);
-          stopReply({ok:true});
-          await waiting;
-          assert.equal(ctx.sendBtn.disabled,false);
-        })().catch(error => { console.error(error); process.exitCode = 1; });
-        """
-        result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,
-                                text=True, encoding='utf-8', errors='replace', timeout=15)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    def test_jump_to_older_reply_does_not_follow_new_bottom(self):
+        from playwright.sync_api import expect
+        page=self.open()
+        page.evaluate("""snapshot.events=Array.from({length:42},(_,i)=>({id:i+1,kind:i%2?'assistant':'user',text:'Fictional message '+i+' '+('long text '.repeat(12)),message_id:'jump-'+i,time:new Date().toISOString(),history:true}));
+          window.searchItems=[{id:'jump-5',sender:'assistant',time:snapshot.events[5].time,text:snapshot.events[5].text}];""")
+        page.clock.run_for(1200)
+        expect(page.locator('[data-message-id="jump-41"]')).to_be_visible()
+        page.get_by_role('button',name='查找聊天记录').click()
+        page.get_by_placeholder('搜索关键词、文件名、链接或礼物…').fill('Fictional message 5')
+        page.clock.run_for(700)
+        page.get_by_role('button',name='定位',exact=True).click()
+        page.clock.run_for(1000)
+        def near_target():
+            return page.evaluate("""() => {const scroll=document.querySelector('[data-chat-scroll]'),r=scroll.getBoundingClientRect(),m=document.querySelector('[data-message-id="jump-5"]').getBoundingClientRect(); return m.top>=r.top-5&&m.bottom<=r.bottom+5&&scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight>500;}""")
+        self.assertTrue(near_target())
+        page.evaluate("""snapshot.events.push({id:43,kind:'assistant',text:'New bottom',message_id:'jump-new',time:new Date().toISOString()})""")
+        page.clock.run_for(2000)
+        self.assertTrue(near_target())

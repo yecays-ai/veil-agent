@@ -35,7 +35,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
     <BottomSheet label="账单详情" onClose={onClose}>
 
       <div className={sheetPanelClass}>
-        <div className="w-9 h-1 rounded-full bg-[#DFD7CB] mx-auto mb-3.5" />
+        <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3.5" />
 
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -45,7 +45,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
               <WarmCategoryIcon iconId={meta.iconId} className="w-6 h-6" />
             </div>
             <div>
-              <div className="text-[11.5px] text-[#968B81] flex items-center gap-1.5">
+              <div className="text-[11.5px] text-ledger-ink-muted flex items-center gap-1.5">
                 <span>{meta.label}</span>
                 <span aria-hidden="true">·</span>
                 <span>
@@ -56,7 +56,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
                     : '个人账单'}
                 </span>
               </div>
-              <h3 className="mt-0.5 text-[16px] font-semibold text-[#332B25]">
+              <h3 className="mt-0.5 text-[16px] font-semibold text-ledger-ink">
                 <input aria-label="名称" readOnly={!!transaction.linkedReceiptId} value={title} onChange={e=>setTitle(e.target.value)} className="w-full bg-transparent"/>
               </h3>
             </div>
@@ -66,17 +66,17 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
             type="button"
             onClick={onClose}
             aria-label="关闭"
-            className="w-9 h-9 -mr-1.5 -mt-1 flex items-center justify-center rounded-full text-[#8C8279] hover:bg-[#F3EEE6] transition-colors"
+            className="w-9 h-9 -mr-1.5 -mt-1 flex items-center justify-center rounded-full text-ledger-ink-muted hover:bg-ledger-surface-muted transition-colors"
           >
             <X className="w-4.5 h-4.5 stroke-[1.8]" />
           </button>
         </div>
 
-        <div className="mt-4 py-4 border-y border-[#EFE8DD] flex items-baseline justify-between">
-          <span className="text-[12px] text-[#968B81]">金额</span>
+        <div className="mt-4 py-4 border-y border-ledger-surface-muted flex items-baseline justify-between">
+          <span className="text-[12px] text-ledger-ink-muted">金额</span>
           <span
             className={`font-serif-num text-[28px] font-semibold tracking-[-0.015em] ${
-              isIncome ? 'text-[#4E8A74]' : 'text-[#332B25]'
+              isIncome ? 'text-[#4E8A74]' : 'text-ledger-ink'
             }`}
           >
             <input aria-label="金额" readOnly={!!transaction.linkedReceiptId} type="number" min=".01" step=".01" value={amount} onChange={e=>setAmount(e.target.value)} className="w-36 text-right bg-transparent"/>
@@ -85,8 +85,8 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
 
         <div className="mt-3.5 space-y-2.5 text-[12.5px]">
           <div className="flex items-center justify-between">
-            <span className="text-[#968B81]">记账成员</span>
-            <span className="inline-flex items-center gap-1.5 font-medium text-[#332B25]">
+            <span className="text-ledger-ink-muted">记账成员</span>
+            <span className="inline-flex items-center gap-1.5 font-medium text-ledger-ink">
               {isPeter ? (
                 <MinimalSpiderMark className="w-3.5 h-3.5 text-[#537391]" />
               ) : (
@@ -98,31 +98,31 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
 
           {(transaction.accountName || transaction.linkedReceiptId) && (
             <div className="flex items-center justify-between">
-              <span className="text-[#968B81]">账户</span>
-              <span className="text-[#332B25]">{transaction.linkedReceiptId?transaction.accountName:<select aria-label="支付账户" value={accountId} onChange={e=>setAccountId(e.target.value)} className="bg-transparent">{!accountId&&<option value="" disabled>请选择账户</option>}{accounts.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select>}</span>
+              <span className="text-ledger-ink-muted">账户</span>
+              <span className="text-ledger-ink">{transaction.linkedReceiptId?transaction.accountName:<select aria-label="支付账户" value={accountId} onChange={e=>setAccountId(e.target.value)} className="bg-transparent">{!accountId&&<option value="" disabled>请选择账户</option>}{accounts.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select>}</span>
             </div>
           )}
 
           <div className="flex items-center justify-between">
-            <span className="text-[#968B81]">时间</span>
-            <span className="text-[#332B25] tabular-nums">
+            <span className="text-ledger-ink-muted">时间</span>
+            <span className="text-ledger-ink tabular-nums">
               {transaction.dateLabel} {transaction.timeLabel}
             </span>
           </div>
 
-          <div className="pt-2.5 border-t border-[#EFE8DD]">
-            <div className="text-[11.5px] text-[#968B81] mb-1">手账小记</div>
-            <p className="text-[13px] leading-relaxed text-[#544A42] bg-[#FAF6F0] rounded-[14px] px-3.5 py-2.5 border border-[#EFE7DC]">
+          <div className="pt-2.5 border-t border-ledger-surface-muted">
+            <div className="text-[11.5px] text-ledger-ink-muted mb-1">手账小记</div>
+            <p className="text-[13px] leading-relaxed text-[#544A42] bg-ledger-shell-solid rounded-[14px] px-3.5 py-2.5 border border-ledger-surface-muted">
               <textarea aria-label="备注" readOnly={!!transaction.linkedReceiptId} value={note} onChange={e=>setNote(e.target.value)} className="w-full bg-transparent"/>
             </p>
           </div>
         </div>
 
-        {transaction.linkedReceiptId?<div className="mt-4 text-sm"><p className="mb-3 text-[#968B81]">该笔已领取转账来自 Peter 钱包。计入你的{isIncome?'收入':'支出'}，支付宝账面余额同步{isIncome?'增加':'减少'}。</p><button className="w-full rounded-[14px] p-3 bg-[#3A312B] text-white" onClick={onOpenWallet}>前往 Peter 钱包修改小票</button></div>:<div className="flex gap-2 mt-4"><button type="button" className="flex-1 p-3 rounded-[14px] bg-[#FAEEEE] text-[#C8645E]" onClick={()=>{if(confirm('删除此账单？'))onDelete(transaction.id)}}>删除</button><button type="button" className="flex-1 p-3 rounded-[14px] bg-[#3A312B] text-white" disabled={!accounts.some(a=>a.id===accountId)||!Number.isFinite(Number(amount))||Number(amount)<=0||!title.trim()} onClick={()=>onSave({...transaction,amount:Number(amount),title:title.trim(),note,accountId:accountId||undefined,accountName:accounts.find(a=>a.id===accountId)?.name||(accountId===transaction.accountId?transaction.accountName:undefined)})}>保存</button></div>}
+        {transaction.linkedReceiptId?<div className="mt-4 text-sm"><p className="mb-3 text-ledger-ink-muted">该笔已领取转账来自 Peter 钱包。计入你的{isIncome?'收入':'支出'}，支付宝账面余额同步{isIncome?'增加':'减少'}。</p><button className="w-full rounded-[14px] p-3 bg-ledger-ink text-ledger-surface-strong" onClick={onOpenWallet}>前往 Peter 钱包修改小票</button></div>:<div className="flex gap-2 mt-4"><button type="button" className="flex-1 p-3 rounded-[14px] bg-[#FAEEEE] text-[#C8645E]" onClick={()=>{if(confirm('删除此账单？'))onDelete(transaction.id)}}>删除</button><button type="button" className="flex-1 p-3 rounded-[14px] bg-ledger-ink text-ledger-surface-strong" disabled={!accounts.some(a=>a.id===accountId)||!Number.isFinite(Number(amount))||Number(amount)<=0||!title.trim()} onClick={()=>onSave({...transaction,amount:Number(amount),title:title.trim(),note,accountId:accountId||undefined,accountName:accounts.find(a=>a.id===accountId)?.name||(accountId===transaction.accountId?transaction.accountName:undefined)})}>保存</button></div>}
         <button
           type="button"
           onClick={onClose}
-          className="mt-5 w-full h-11 rounded-[14px] bg-[#F3EEE6] text-[#332B25] text-[13px] font-medium hover:bg-[#EAE2D6] active:scale-[0.99] transition-all"
+          className="mt-5 w-full h-11 rounded-[14px] bg-ledger-surface-muted text-ledger-ink text-[13px] font-medium hover:bg-[#EAE2D6] active:scale-[0.99] transition-all"
         >
           收好这张小票
         </button>

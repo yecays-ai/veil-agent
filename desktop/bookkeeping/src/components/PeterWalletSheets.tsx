@@ -57,7 +57,7 @@ const MODE_META: Record<
     defaultTitle: '零花钱支出',
     presets: [1, 2.79, 5, 10],
     buttonLabel: '确认扣除',
-    accentClass: 'bg-[#3A312B] hover:bg-[#4D423A]',
+    accentClass: 'bg-ledger-ink hover:bg-ledger-ink-secondary',
   },
   fine: {
     heading: '记一笔小罚款',
@@ -87,7 +87,7 @@ const MODE_META: Record<
     defaultTitle: '从储蓄罐取了一点',
     presets: [1, 2, 5, 10],
     buttonLabel: '取出到口袋',
-    accentClass: 'bg-[#3A312B] hover:bg-[#4D423A]',
+    accentClass: 'bg-ledger-ink hover:bg-ledger-ink-secondary',
   },
   goal: {
     heading: '设置储蓄目标',
@@ -97,7 +97,7 @@ const MODE_META: Record<
     defaultTitle: '新储蓄目标',
     presets: [2.79, 10, 25, 50],
     buttonLabel: '保存目标',
-    accentClass: 'bg-[#3A312B] hover:bg-[#4D423A]',
+    accentClass: 'bg-ledger-ink hover:bg-ledger-ink-secondary',
   },
 };
 
@@ -131,7 +131,7 @@ export function PeterActionSheet({mode,currentGoalTitle,currentGoalAmount,pocket
 export function PeterReceiptEditSheet({receipt,onClose,onSave,onDelete}:PeterReceiptEditSheetProps){
  if(!receipt)return null;
  return <ReceiptForm key={receipt.id} heading="编辑小票记录" subtitle={receipt.actor+' · '+RECEIPT_TYPE_LABEL[receipt.actionType]+' · '+receipt.timestamp}
-   amountLabel="金额" initialTitle={receipt.title} initialAmount={receipt.amount} buttonLabel="保存修改" accentClass="bg-[#3A312B] hover:bg-[#4D423A]"
+   amountLabel="金额" initialTitle={receipt.title} initialAmount={receipt.amount} buttonLabel="保存修改" accentClass="bg-ledger-ink hover:bg-ledger-ink-secondary"
    requireTitle={receipt.actionType==='goal'} onClose={onClose} onSubmit={(amount,title)=>onSave({...receipt,amount,title})} onDelete={()=>onDelete(receipt.id)}/>;
 }
 interface ReceiptFormProps{
@@ -165,31 +165,31 @@ function ReceiptForm({heading,subtitle,amountLabel,placeholder,defaultTitle,init
  return (
   <BottomSheet label={onDelete?'编辑零花钱小票':heading} onClose={onClose}>
    <form onSubmit={submit} noValidate className={sheetPanelClass}>
-    <div className="w-9 h-1 rounded-full bg-[#DFD7CB] mx-auto mb-3.5"/>
+    <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3.5"/>
     <div className="flex items-start justify-between gap-3 mb-4">
-     <div><h3 className="text-[16px] font-semibold text-[#332B25]">{heading}</h3><p className="mt-0.5 text-[11.5px] text-[#8E8379]">{subtitle}</p></div>
-     <button type="button" aria-label="关闭" onClick={onClose} className="w-9 h-9 -mr-1.5 -mt-1 flex items-center justify-center rounded-full text-[#8C8279] hover:bg-[#F3EEE6] transition-colors"><X className="w-4.5 h-4.5 stroke-[1.8]"/></button>
+     <div><h3 className="text-[16px] font-semibold text-ledger-ink">{heading}</h3><p className="mt-0.5 text-[11.5px] text-ledger-ink-muted">{subtitle}</p></div>
+     <button type="button" aria-label="关闭" onClick={onClose} className="w-9 h-9 -mr-1.5 -mt-1 flex items-center justify-center rounded-full text-ledger-ink-muted hover:bg-ledger-surface-muted transition-colors"><X className="w-4.5 h-4.5 stroke-[1.8]"/></button>
     </div>
-    <div className="rounded-[16px] bg-[#FAF6F0] border border-[#EAE0D2] px-4 py-2.5">
-     <div className="text-[11px] text-[#968B81] mb-1 flex justify-between"><span>{amountLabel}</span>{balanceHint&&<span className="tabular-nums">{balanceHint}</span>}</div>
+    <div className="rounded-[16px] bg-ledger-shell-solid border border-ledger-border px-4 py-2.5">
+     <div className="text-[11px] text-ledger-ink-muted mb-1 flex justify-between"><span>{amountLabel}</span>{balanceHint&&<span className="tabular-nums">{balanceHint}</span>}</div>
      <div className="flex items-baseline gap-1.5">
-      <span className="text-[18px] font-medium text-[#8C8279]">¥</span>
+      <span className="text-[18px] font-medium text-ledger-ink-muted">¥</span>
       <input type="text" inputMode="decimal" value={amountText} placeholder="0.00" autoFocus
         onChange={e=>{const value=e.target.value.replace(/[^0-9.]/g,'');if(/^\d*(\.\d{0,2})?$/.test(value))setAmountText(value)}}
-        className={'w-full bg-transparent font-serif-num font-semibold text-[#332B25] placeholder:text-[#CFC5B9] focus:outline-none '+(onDelete?'text-[26px]':'text-[28px]')}/>
+        className={'w-full bg-transparent font-serif-num font-semibold text-ledger-ink placeholder:text-[#CFC5B9] focus:outline-none '+(onDelete?'text-[26px]':'text-[28px]')}/>
      </div>
     </div>
     {presets.length>0&&<div className="mt-2.5 flex items-center gap-1.5">
-      {presets.map(value=><button key={value} type="button" onClick={()=>setAmountText(String(value))} className="flex-1 h-8 rounded-[10px] bg-[#F5EFE6] text-[11.5px] font-medium text-[#6B6158] tabular-nums hover:bg-[#ECE3D6] active:scale-95 transition-all">¥{value}</button>)}
+      {presets.map(value=><button key={value} type="button" onClick={()=>setAmountText(String(value))} className="flex-1 h-8 rounded-[10px] bg-ledger-surface-muted text-[11.5px] font-medium text-[#6B6158] tabular-nums hover:bg-ledger-border active:scale-95 transition-all">¥{value}</button>)}
     </div>}
     <div className="mt-3">
-      {onDelete?<><div className="text-[11px] text-[#968B81] mb-1 px-0.5">备注内容</div><textarea rows={2} maxLength={120} value={titleText} onChange={e=>setTitleText(e.target.value)} className="w-full rounded-[14px] bg-[#FAF6F0] border border-[#EAE0D2] px-3.5 py-2.5 text-[13px] text-[#332B25] leading-relaxed focus:outline-none focus:border-[#C8645E]/50 resize-none"/></>:
-      <input type="text" maxLength={90} value={titleText} onChange={e=>setTitleText(e.target.value)} placeholder={placeholder} className="w-full h-11 rounded-[14px] bg-[#FAF6F0] border border-[#EAE0D2] px-3.5 text-[13px] text-[#332B25] placeholder:text-[#B0A69B] focus:outline-none focus:border-[#C8645E]/50"/>}
+      {onDelete?<><div className="text-[11px] text-ledger-ink-muted mb-1 px-0.5">备注内容</div><textarea rows={2} maxLength={120} value={titleText} onChange={e=>setTitleText(e.target.value)} className="w-full rounded-[14px] bg-ledger-shell-solid border border-ledger-border px-3.5 py-2.5 text-[13px] text-ledger-ink leading-relaxed focus:outline-none focus:border-[#C8645E]/50 resize-none"/></>:
+      <input type="text" maxLength={90} value={titleText} onChange={e=>setTitleText(e.target.value)} placeholder={placeholder} className="w-full h-11 rounded-[14px] bg-ledger-shell-solid border border-ledger-border px-3.5 text-[13px] text-ledger-ink placeholder:text-[#B0A69B] focus:outline-none focus:border-[#C8645E]/50"/>}
     </div>
     {available!==undefined&&parsed>available&&<p className="mt-2 text-[11px] text-[#C8645E]">不能超过储蓄罐当前余额</p>}
     <div className="mt-4 flex items-center gap-2.5">
       {onDelete&&<button type="button" disabled={saving} onClick={async()=>{setSaving(true);try{if(await onDelete())onClose()}finally{setSaving(false)}}} className="h-11 px-4 rounded-[14px] bg-[#FAEEEE] text-[#C8645E] text-[13px] font-medium inline-flex items-center gap-1.5 hover:bg-[#F4DFDF] active:scale-[0.98] transition-all"><Trash2 className="w-4 h-4 stroke-[1.8]"/>删除</button>}
-      <button type="submit" disabled={!isValid||saving} className={'flex-1 h-11 rounded-[14px] text-[13.5px] font-medium transition-all active:scale-[0.99] '+(isValid&&!saving?accentClass+' text-[#FFFDF9]':'bg-[#E7DFD3] text-[#A49A90] cursor-not-allowed')}>{buttonLabel}</button>
+      <button type="submit" disabled={!isValid||saving} className={'flex-1 h-11 rounded-[14px] text-[13.5px] font-medium transition-all active:scale-[0.99] '+(isValid&&!saving?accentClass+(accentClass.startsWith('bg-ledger-ink')?' text-ledger-surface-strong':' text-[#FFFDF9]'):'bg-[#E7DFD3] text-[#A49A90] cursor-not-allowed')}>{buttonLabel}</button>
     </div>
    </form>
   </BottomSheet>
