@@ -27,10 +27,11 @@ import {
   RecordsFilterState,
   TransactionCategory,
   TransactionItem,
+  TransactionDraft,
   WalletProfile,
 } from './types/ledger';
 
-import { snapshotToView, walletToView, request } from './ledger/backend';
+import { snapshotToView, walletToView, request, fromParent, postParent } from './ledger/backend';
 export default function App() {
   const phoneShell=new URLSearchParams(location.search).get('phone')==='1';
   const [isWideScreen, setIsWideScreen] = useState<boolean>(() =>
@@ -73,10 +74,7 @@ export default function App() {
   const [activeCardSide, setActiveCardSide] = useState<MemberId>('lan');
   const [bgPickerTarget, setBgPickerTarget] = useState<MemberId | null>(null);
   const [budgetEditorTarget, setBudgetEditorTarget] = useState<MemberId | null>(null);
-  const [categoryManagerState, setCategoryManagerState] = useState<{
-    open: boolean;
-    initialType: 'expense' | 'income';
-  }>({ open: false, initialType: 'expense' });
+  const [categoryManagerType, setCategoryManagerType] = useState<'expense' | 'income' | null>(null);
   const [selectedTransaction, setSelectedTransaction] = useState<TransactionItem | null>(
     null
   );
@@ -148,7 +146,24 @@ export default function App() {
   useEffect(()=>{
     void refresh();
     const onFocus=()=>void refresh();
-    const onMessage=(event:MessageEvent)=>{if(event.source===window.parent&&event.data?.type==='bookkeepingRefresh'){if(typeof event.data.alpha==='number')document.documentElement.style.setProperty('--bookkeeping-alpha',String(event.data.alpha));if(event.data.refresh!==false)void refresh()}};
+    const onMessage=(event:MessageEvent)=>{
+      if(!fromParent(event))return;
+      const {type,alpha,palette,refresh:shouldRefresh}=event.data??{};
+      const style=document.documentElement.style;
+      if(type==='bookkeepingRefresh'){
+        if(typeof alpha==='number'&&Number.isFinite(alpha)&&alpha>=0&&alpha<=1){
+          style.setProperty('--bookkeeping-alpha',String(alpha));
+          style.setProperty('--bookkeeping-page-alpha',alpha<0.99?'0':'1');
+        }
+        if(shouldRefresh!==false)void refresh();
+      }else if(type==='bookkeepingTheme'){
+        for(const key of ['shell-solid','surface-strong','surface-muted','ink','ink-secondary','ink-muted','ink-faint','border']){
+          const value=palette?.[key];
+          if(typeof value==='string'&&CSS.supports('color',value)) style.setProperty(`--veil-ledger-${key}`,value);
+          else style.removeProperty(`--veil-ledger-${key}`);
+        }
+      }
+    };
     window.addEventListener('focus',onFocus);window.addEventListener('message',onMessage);
     return()=>{window.removeEventListener('focus',onFocus);window.removeEventListener('message',onMessage)};
   },[]);
@@ -169,8 +184,9 @@ export default function App() {
       peter: { income: 0, expense: 0 },
     };
 
+    const month = currentMonthKey();
     for (const tx of transactions) {
-      if (tx.monthKey !== currentMonthKey()) continue;
+      if (tx.monthKey !== month) continue;
       if (tx.type === 'income') totals[tx.memberId].income += tx.amount;
       else if (tx.type === 'expense') totals[tx.memberId].expense += tx.amount;
     }
@@ -246,48 +262,16 @@ export default function App() {
     input.onchange=async()=>{try{const file=input.files?.[0];if(!file)return;const data=JSON.parse(await file.text());const preview=await request('/api/bookkeeping',{action:'import_preview',data});
     if(window.confirm('导入账本备份？\n新增账单 '+preview.counts.transactions+' 笔、账户 '+preview.counts.accounts+' 个、分类 '+preview.counts.categories+' 个；聊天转账小票由 Peter 钱包保留，不在此重复导入。'))await mutate('import_commit',data,undefined,preview.token);}catch(e){showToast(String(e));}};input.click();
   };
-  const recordData=(t:TransactionItem)=>({id:t.id,title:t.title,category:t.category,memberId:t.memberId,type:t.type,amount_cents:Math.round(t.amount*100),dateKey:t.dateKey,timeLabel:t.timeLabel,note:t.note,accountId:t.accountId,accountName:t.accountName,isShared:t.isShared});
-  const handleAddRecord=async(t:TransactionItem)=>{
+  const recordData=(t:TransactionDraft)=>({id:t.id,title:t.title,category:t.category,memberId:t.memberId,type:t.type,amount_cents:Math.round(t.amount*100),dateKey:t.dateKey,timeLabel:t.timeLabel,note:t.note,accountId:t.accountId,accountName:t.accountName,isShared:t.isShared});
+  const handleAddRecord=async(t:TransactionDraft)=>{
     if(!await mutate('add_transaction',recordData(t)))return false;
     setActiveCardSide(t.memberId);if(!isWideScreen||forcePhonePreview)setActiveTab('home');
     showToast('已记账 · ¥'+formatCurrency(t.amount));return true;
   };
   const handleEditTransaction=async(t:TransactionItem)=>{if(await mutate('edit_transaction',recordData(t)))setSelectedTransaction(null);};
   const handleDeleteTransaction=async(id:string)=>{if(await mutate('delete_transaction',undefined,id))setSelectedTransaction(null);};
-  const handleDrillDownFromHome = (
-    category: TransactionCategory,
-    type: 'expense' | 'income'
-  ) => {
-    setRecordsFilter({
-      monthKey: currentMonthKey(),
-      member: 'all',
-      type,
-      category,
-    });
-    setActiveTab('records');
-  };
-
-  const handleDrillDownFromReports = (
-    monthKey: string,
-    category: TransactionCategory,
-    type: 'expense' | 'income'
-  ) => {
-    setRecordsFilter({
-      monthKey,
-      member: 'all',
-      type,
-      category,
-    });
-    setActiveTab('records');
-  };
-
-  const handleOpenAllRecords = () => {
-    setRecordsFilter({
-      monthKey: currentMonthKey(),
-      member: 'all',
-      type: 'all',
-      category: 'all',
-    });
+  const openRecords = (monthKey = currentMonthKey(), category: TransactionCategory = 'all', type: RecordsFilterState['type'] = 'all') => {
+    setRecordsFilter({monthKey, member: 'all', type, category});
     setActiveTab('records');
   };
 
@@ -305,6 +289,27 @@ export default function App() {
     api_budget:'API 费用与预算',
   };
 
+  const settingsProps = {
+    bookName, homeHeadline, monthStartDay, categories, lanWallet: wallets.lan, peterWallet: wallets.peter,
+    todayApiCost, dailyApiLimit, accountCount: accounts.length,
+    onChangeBookName: (bookName: string) => savePrefs({bookName}),
+    onChangeHomeHeadline: (homeHeadline: string) => savePrefs({homeHeadline}),
+    onChangeMonthStartDay: (monthStartDay: number) => savePrefs({monthStartDay}),
+    onOpenCategoryManager: () => setCategoryManagerType('expense'),
+    onOpenBgPicker: setBgPickerTarget,
+    onOpenBudgetEditor: setBudgetEditorTarget,
+    onExportData: handleExportData,
+    onImportData: handleImportData,
+  };
+  const walletProps = {
+    lanWallet: wallets.lan, accounts, peterWalletState, todayApiCost, dailyApiLimit,
+    onPeterAction: handlePeterAction,
+    onEditPeterReceipt: handleEditPeterReceipt,
+    onDeletePeterReceipt: handleDeletePeterReceipt,
+    onAddAccount: handleAddAccount,
+    onDeleteAccount: handleDeleteAccount,
+  };
+
   const sharedOverlays = (
     <>
       {loadError && ready && <button onClick={refresh} className="absolute z-[70] top-2 left-2 rounded-lg p-2 text-xs bg-[#FAEEEE] text-[#C8645E]">账本未刷新 · 重试</button>}
@@ -312,7 +317,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 z-[60] px-3.5 py-2 rounded-full bg-[#3A312B]/92 text-[#FFFDF9] text-[12px] font-medium whitespace-nowrap shadow-lg animate-sheet-up"
+          className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 z-[60] px-3.5 py-2 rounded-full bg-ledger-ink/92 text-ledger-surface-strong text-[12px] font-medium whitespace-nowrap shadow-lg animate-sheet-up"
         >
           {toastText}
         </div>
@@ -330,15 +335,13 @@ export default function App() {
         onSaveBudget={(amount)=>budgetEditorTarget?handleSaveBudget(budgetEditorTarget,amount):Promise.resolve(false)}
       />
 
-      <CategoryManagerSheet
-        isOpen={categoryManagerState.open}
-        initialType={categoryManagerState.initialType}
+      {categoryManagerType && <CategoryManagerSheet
+        initialType={categoryManagerType}
         categories={categories}
-        onClose={() => setCategoryManagerState((prev) => ({ ...prev, open: false }))}
-        onAddCategory={handleAddCategory}
-        onUpdateCategory={handleAddCategory}
+        onClose={() => setCategoryManagerType(null)}
+        onSaveCategory={handleAddCategory}
         onDeleteCategory={handleDeleteCategory}
-      />
+      />}
 
       <TransactionDetailSheet
         categories={categories}
@@ -360,42 +363,20 @@ export default function App() {
     return (
       <div className="relative h-dvh w-full overflow-hidden">
         <DesktopWorkspace
-          bookName={bookName}
-          homeHeadline={homeHeadline}
-          monthStartDay={monthStartDay}
-          lanWallet={wallets.lan}
-          peterWallet={wallets.peter}
+          settings={settingsProps}
+          wallet={walletProps}
           activeCardSide={activeCardSide}
-          categories={categories}
           transactions={transactions}
-          accounts={accounts}
-          peterWalletState={peterWalletState}
           recordsFilter={recordsFilter}
-          dailyApiLimit={dailyApiLimit}
           apiBudget={apiBudget}
           refreshBudget={refreshBudget}
           initialBudget={initialView==='api_budget'}
-          todayApiCost={todayApiCost}
-          onChangeBookName={(bookName)=>savePrefs({bookName})}
-          onChangeHomeHeadline={(homeHeadline)=>savePrefs({homeHeadline})}
-          onChangeMonthStartDay={(monthStartDay)=>savePrefs({monthStartDay})}
           onFlipCard={handleFlipCard}
           onSelectCardSide={setActiveCardSide}
-          onOpenBgPicker={(side) => setBgPickerTarget(side)}
-          onOpenBudgetEditor={(side) => setBudgetEditorTarget(side)}
-          onOpenCategoryManager={(type) =>
-            setCategoryManagerState({ open: true, initialType: type })
-          }
+          onOpenCategoryManager={setCategoryManagerType}
           onSaveRecord={handleAddRecord}
           onChangeRecordsFilter={setRecordsFilter}
-          onSelectTransaction={(tx) => setSelectedTransaction(tx)}
-          onPeterAction={handlePeterAction}
-          onEditPeterReceipt={handleEditPeterReceipt}
-          onDeletePeterReceipt={handleDeletePeterReceipt}
-          onAddAccount={handleAddAccount}
-          onDeleteAccount={handleDeleteAccount}
-          onExportData={handleExportData}
-          onImportData={handleImportData}
+          onSelectTransaction={setSelectedTransaction}
           onSwitchToPhonePreview={() => setForcePhonePreview(true)}
         />
         {sharedOverlays}
@@ -411,7 +392,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => setForcePhonePreview(false)}
-          className="fixed top-4 right-5 z-50 h-9 px-3.5 rounded-full bg-[#3A312B] text-[#FFFDF9] text-[12px] font-medium inline-flex items-center gap-1.5 shadow-lg hover:bg-[#4D423A] active:scale-95 transition-all"
+          className="fixed top-4 right-5 z-50 h-9 px-3.5 rounded-full bg-ledger-ink text-ledger-surface-strong text-[12px] font-medium inline-flex items-center gap-1.5 shadow-lg hover:bg-ledger-ink-secondary active:scale-95 transition-all"
         >
           <Monitor className="w-3.5 h-3.5 stroke-[1.9]" />
           <span>回到桌面全览</span>
@@ -419,9 +400,9 @@ export default function App() {
       )}
 
       {/* iPhone 14 Pro Max Calibrated Shell */}
-      <div className="relative w-full h-full sm:w-[430px] sm:h-[932px] sm:max-h-[94dvh] bookkeeping-page sm:rounded-[50px] sm:shadow-[0_28px_72px_-18px_rgba(61,51,42,0.22)] sm:ring-1 sm:ring-[#332B25]/[0.08] flex flex-col overflow-hidden">
+      <div className="relative w-full h-full sm:w-[430px] sm:h-[932px] sm:max-h-[94dvh] bookkeeping-page sm:rounded-[50px] sm:shadow-[0_28px_72px_-18px_rgba(61,51,42,0.22)] sm:ring-1 sm:ring-ledger-ink/[0.08] flex flex-col overflow-hidden">
         {/* Fixed Top Bar honoring iPhone 14 Pro Max Dynamic Island top safe area */}
-        <header className="shrink-0 z-30 bookkeeping-top backdrop-blur-xl border-b border-[#EFE7DC]/60">
+        <header className="shrink-0 z-30 bookkeeping-top backdrop-blur-xl border-b border-ledger-surface-muted/60">
           <div className="h-[50px] px-4 flex items-center justify-between">
             <div className="min-w-[56px] flex items-center justify-start">
               {isSubPage ? (
@@ -429,21 +410,21 @@ export default function App() {
                   type="button"
                   onClick={handleBackFromSubpage}
                   aria-label="返回上一页"
-                  className="-ml-1.5 h-9 px-1.5 rounded-lg inline-flex items-center gap-0.5 text-[13px] font-medium text-[#5C5249] hover:text-[#332B25] active:scale-95 transition-all"
+                  className="-ml-1.5 h-9 px-1.5 rounded-lg inline-flex items-center gap-0.5 text-[13px] font-medium text-ledger-ink-secondary hover:text-ledger-ink active:scale-95 transition-all"
                 >
                   <ChevronLeft className="w-4.5 h-4.5 stroke-[2]" />
                   <span>返回</span>
                 </button>
               ) : phoneShell ? (
-                <button type="button" aria-label="返回应用首页" onClick={()=>window.parent.postMessage({type:'bookkeepingExit'},'*')} className="-ml-1.5 h-11 px-1.5 flex items-center gap-0.5 text-[13px] font-medium text-[#5C5249]"><ChevronLeft className="w-4.5 h-4.5"/>返回</button>
+                <button type="button" aria-label="返回应用首页" onClick={()=>postParent({type:'bookkeepingExit'})} className="-ml-1.5 h-11 px-1.5 flex items-center gap-0.5 text-[13px] font-medium text-ledger-ink-secondary"><ChevronLeft className="w-4.5 h-4.5"/>返回</button>
               ) : (
-                <span className="text-[11.5px] font-medium text-[#968B81] tabular-nums whitespace-nowrap">
+                <span className="text-[11.5px] font-medium text-ledger-ink-muted tabular-nums whitespace-nowrap">
                   {activeTab === 'home' ? (new Date().getMonth()+1)+'月' : ''}
                 </span>
               )}
             </div>
 
-            <h1 className="text-[15.5px] font-semibold text-[#332B25] tracking-[-0.01em] whitespace-nowrap truncate">
+            <h1 className="text-[15.5px] font-semibold text-ledger-ink tracking-[-0.01em] whitespace-nowrap truncate">
               {pageTitleMap[activeTab]}
             </h1>
 
@@ -453,7 +434,7 @@ export default function App() {
                   type="button"
                   onClick={handleOpenSettings}
                   aria-label="打开设置"
-                  className="-mr-1.5 w-9 h-9 rounded-full flex items-center justify-center text-[#6E645C] hover:bg-[#EFE8DD]/80 hover:text-[#332B25] active:scale-95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8645E]/30"
+                  className="-mr-1.5 w-9 h-9 rounded-full flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-surface-muted/80 hover:text-ledger-ink active:scale-95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8645E]/30"
                 >
                   <Settings className="w-[18.5px] h-[18.5px] stroke-[1.75]" />
                 </button>
@@ -484,8 +465,8 @@ export default function App() {
               onOpenBudgetEditor={(side) => setBudgetEditorTarget(side)}
               onOpenWalletDetail={handleOpenWalletDetail}
               onOpenApiBudget={openBudget}
-              onDrillDownCategory={handleDrillDownFromHome}
-              onNavigateRecords={(period)=>{setRecordsFilter({monthKey:period,member:"all",type:"all",category:"all"});setActiveTab("records")}}
+              onDrillDownCategory={(category,type) => openRecords(undefined,category,type)}
+              onNavigateRecords={openRecords}
             />
           )}
 
@@ -505,9 +486,7 @@ export default function App() {
               defaultMember={activeCardSide}
               categories={categories}
               onSaveRecord={handleAddRecord}
-              onOpenCategoryManager={(type) =>
-                setCategoryManagerState({ open: true, initialType: type })
-              }
+              onOpenCategoryManager={setCategoryManagerType}
             />
           )}
 
@@ -515,7 +494,7 @@ export default function App() {
             <ReportsPage
               categories={categories}
               transactions={transactions}
-              onDrillDownCategory={handleDrillDownFromReports}
+              onDrillDownCategory={openRecords}
               onSelectTransaction={(tx) => setSelectedTransaction(tx)}
             />
           )}
@@ -524,16 +503,7 @@ export default function App() {
             <WalletPage
               activeMember={walletActiveMember}
               onChangeMember={setWalletActiveMember}
-              lanWallet={wallets.lan}
-              accounts={accounts}
-              peterWalletState={peterWalletState}
-              todayApiCost={todayApiCost}
-              dailyApiLimit={dailyApiLimit}
-              onPeterAction={handlePeterAction}
-              onEditPeterReceipt={handleEditPeterReceipt}
-              onDeletePeterReceipt={handleDeletePeterReceipt}
-              onAddAccount={handleAddAccount}
-          onDeleteAccount={handleDeleteAccount}
+              {...walletProps}
               onOpenApiBudget={openBudget}
             />
           )}
@@ -541,27 +511,9 @@ export default function App() {
           <div hidden={activeTab !== 'api_budget'}><ApiBudgetPage data={apiBudget} onRefresh={refreshBudget}/></div>
           {activeTab === 'settings' && (
             <SettingsPage
-              bookName={bookName}
-              homeHeadline={homeHeadline}
-              monthStartDay={monthStartDay}
-              categories={categories}
-              lanWallet={wallets.lan}
-              peterWallet={wallets.peter}
-              todayApiCost={todayApiCost}
-              dailyApiLimit={dailyApiLimit}
-              accountCount={accounts.length}
-              onChangeBookName={(bookName)=>savePrefs({bookName})}
-              onChangeHomeHeadline={(homeHeadline)=>savePrefs({homeHeadline})}
-              onChangeMonthStartDay={(monthStartDay)=>savePrefs({monthStartDay})}
-              onOpenCategoryManager={() =>
-                setCategoryManagerState({ open: true, initialType: 'expense' })
-              }
-              onOpenBgPicker={(side) => setBgPickerTarget(side)}
-              onOpenBudgetEditor={(side) => setBudgetEditorTarget(side)}
+              {...settingsProps}
               onOpenWallet={handleOpenWalletDetail}
               onOpenApiBudget={openBudget}
-              onExportData={handleExportData}
-              onImportData={handleImportData}
             />
           )}
         </main>
@@ -571,7 +523,7 @@ export default function App() {
           activeTab={activeTab}
           onChangeTab={(next) => {
             if (next === 'records' && activeTab !== 'records') {
-              handleOpenAllRecords();
+              openRecords();
             } else {
               setActiveTab(next);
             }

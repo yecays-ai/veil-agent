@@ -42,3 +42,6 @@ maintenance/records/
 
 desktop/bookkeeping/node_modules/
 desktop/bookkeeping/dist/
+
+desktop/ui/node_modules/
+desktop/ui/dist/

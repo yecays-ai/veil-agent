@@ -108,12 +108,17 @@ class MobileLanTest(TestCase):
             connection.close()
 
     def test_phone_install_and_push_share_notification_icon_without_changing_chat_avatar(self):
-        with TemporaryDirectory() as folder, self.phone(folder) as (port, _):
+        with (TemporaryDirectory() as folder,
+              patch('veil.server.mobile_assets.UI_DIST', Path(folder) / 'dist'),
+              self.phone(folder) as (port, _)):
+            dist = Path(folder) / 'dist'
+            dist.mkdir()
+            (dist / 'phone.html').write_text('<head><link rel="apple-touch-icon" href="../../assets/pep.png"></head>',
+                                           encoding='utf-8')
             status, _, page = self.request(port, '/mobile/?t=' + KEY)
             self.assertEqual(status, 200)
             asset = '/mobile/assets/notification-icon'
             self.assertIn(('rel="apple-touch-icon" href="' + asset + '"').encode(), page)
-            self.assertIn(b'class="peter-avatar" src="assets/pep.png"', page)
             status, _, worker = self.request(port, '/mobile/mobile-push-sw.js')
             self.assertEqual(status, 200)
             self.assertIn(("icon: '" + asset + "'").encode(), worker)
@@ -200,24 +205,65 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, endpoint, {'subscription': None})[0], 200)
             self.assertEqual(self.request(port, endpoint, {'test': True})[0], 400)
 
-    def test_mobile_page_reuses_desktop_and_limits_access(self):
-        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
-            self.assertEqual(self.request(port, '/mobile/')[0], 403)
+    def test_mobile_requires_built_shared_ui_and_rejects_old_assets(self):
+        with (TemporaryDirectory() as folder,
+              patch('veil.server.mobile_assets.UI_DIST', Path(folder) / 'unbuilt'),
+              self.phone(folder) as (port, calls)):
+            self.assertEqual(self.request(port, '/mobile/', key=None)[0], 403)
             status, _, body = self.request(port, f'/mobile/?t={KEY}')
-            self.assertEqual(status, 200)
-            self.assertIn(b'src="chat-bubbles.js"', body)
-            self.assertIn(b'src="chat-composer.js"', body)
-            self.assertIn(b'src="chat.js"', body)
-            self.assertEqual(self.request(port, '/mobile/chat-composer.js')[0], 200)
-            self.assertIn(b'src="mobile-bridge.js"', body)
-            self.assertIn(b'id="model-fallback-list"', body)
-            self.assertIn(b'src="chat-model-settings.js"', body)
-            self.assertIn(b"connect-src 'self'", body)
-            self.assertEqual(self.request(port, '/mobile/mobile.css')[0], 200)
-            self.assertEqual(self.request(port, '/api/health', key=None)[0], 403)
-            self.assertEqual(self.request(port, '/api/exit', {})[0], 404)
-            self.assertEqual(self.request(port, '/api/health')[0], 200)
-            self.assertEqual(calls, [('GET', '/api/health', None)])
+            self.assertEqual(status, 503)
+            self.assertIn(b'setup-desktop.bat', body)
+            for name in ('chat.html', 'chat-composer.js', 'mobile-bridge.js', 'mobile.css', 'main.cjs'):
+                self.assertEqual(self.request(port, '/mobile/' + name, key=None)[0], 404)
+            self.assertEqual(self.request(port, '/mobile/mobile-push-sw.js', key=None)[0], 200)
+            self.assertEqual(calls, [])
+
+    def test_new_mobile_ui_uses_authenticated_shared_build(self):
+        with TemporaryDirectory() as folder:
+            dist = Path(folder) / 'dist'
+            assets = dist / 'assets'
+            assets.mkdir(parents=True)
+            (dist / 'phone.html').write_text(
+                '<head><link rel="apple-touch-icon" href="../../assets/pep.png">'
+                '<meta http-equiv="Content-Security-Policy" content="connect-src \'none\'">'
+                '<link rel="preconnect" href="https://fonts.gstatic.com">'
+                '<script type="module" src="./assets/index-12345678.js"></script>'
+                '<link rel="stylesheet" href="./assets/index-12345678.css"></head><div id="root"></div>',
+                encoding='utf-8')
+            (assets / 'index-12345678.js').write_text('export const value=1;', encoding='utf-8')
+            (assets / 'index-12345678.css').write_text('body{color:black}', encoding='utf-8')
+            (assets / 'index-12345678.js.map').write_text('private source map', encoding='utf-8')
+            (assets / 'private.json').write_text('private config', encoding='utf-8')
+            with patch('veil.server.mobile_assets.UI_DIST', dist), self.phone(folder) as (port, calls):
+                for entry in ('/mobile', '/mobile/'):
+                    self.assertEqual(self.request(port, entry, key=None)[0], 403)
+                    self.assertEqual(self.request(port, entry + '?t=wrong')[0], 403)
+                    status, headers, body = self.request(port, entry + '?t=' + KEY)
+                    self.assertEqual(status, 200)
+                    self.assertIn(b'id="root"', body)
+                    self.assertIn(b'src="/mobile/ui/dist/assets/index-12345678.js"', body)
+                    self.assertIn(b'href="/mobile/ui/dist/assets/index-12345678.css"', body)
+                    self.assertIn(b'href="/mobile/assets/notification-icon"', body)
+                    self.assertNotIn(b'fonts.gstatic.com', body)
+                    self.assertNotIn(b"connect-src 'none'", body)
+                    self.assertIn("connect-src 'self'", headers['Content-Security-Policy'])
+                    self.assertIn("script-src 'self'", headers['Content-Security-Policy'])
+                    self.assertEqual(headers['Referrer-Policy'], 'no-referrer')
+                    self.assertEqual(headers['Cache-Control'], 'no-store')
+                for ext, mime in [('js', 'text/javascript'), ('css', 'text/css')]:
+                    status, headers, _ = self.request(port, '/mobile/ui/dist/assets/index-12345678.' + ext, key=None)
+                    self.assertEqual(status, 200)
+                    self.assertTrue(headers['Content-Type'].startswith(mime))
+                    self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
+                for path in ('/mobile/ui/dist/index.html', '/mobile/ui/dist/assets/index-12345678.js.map',
+                             '/mobile/ui/dist/assets/private.json', '/mobile/ui/dist/assets/../index.html',
+                             '/mobile/ui/dist/assets/%2e%2e/index.html', '/mobile/ui/src/App.tsx',
+                             '/mobile/ui/dist/assets/missing.js'):
+                    self.assertEqual(self.request(port, path, key=None)[0], 404)
+                self.assertEqual(self.request(port, '/api/health', key=None)[0], 403)
+                self.assertEqual(self.request(port, '/api/exit', {})[0], 404)
+                self.assertEqual(self.request(port, '/api/health')[0], 200)
+                self.assertEqual(calls, [('GET', '/api/health', None)])
 
     def test_shared_chat_actions_and_life_forward_without_a_second_backend(self):
         examples = {
@@ -441,7 +487,7 @@ class MobileLanTest(TestCase):
             self.assertTrue(fixture.wait(lambda: fixture.call('/api/events')[1].get('ready')))
             phone = create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, KEY, 'test')
             with serve(phone) as port, sync_playwright() as pw:
-                browser = pw.chromium.launch()
+                browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None)
                 for width, height, keyboard in ((390, 844, 310), (430, 932, 350)):
                     page = browser.new_page(viewport={'width': width, 'height': height}, has_touch=True, is_mobile=True)
                     page.add_init_script("""let fakeHeight=innerHeight;
@@ -449,40 +495,55 @@ class MobileLanTest(TestCase):
                         window.testKeyboardHeight=h=>{fakeHeight=h;visualViewport.dispatchEvent(new Event('resize'))}""")
                     page.route('**/api/stickers', lambda route: route.fulfill(json={'packs': [{
                         'id': 'pack', 'name': 'test', 'stickers': [
-                            {'id': str(i), 'name': 'tile'+str(i), 'file': str(i)+'.png'} for i in range(42)
+                            {'id': str(i), 'name': 'tile'+str(i), 'file': f'{i:032x}.png'} for i in range(42)
                         ],
                     }]}))
                     page.goto(f'http://127.0.0.1:{port}/mobile/?t={KEY}')
-                    page.locator('#mobile-navigation [data-page="chat"]').click()
-                    box, panel = page.locator('#box'), page.locator('#sticker-panel')
-                    page.locator('#composer-more').click()
-                    page.locator('#sticker-button').click()
-                    expect(panel).to_be_visible()
-                    self.assertAlmostEqual(panel.bounding_box()['height'], min(height*.36, 300)-4, delta=1)
-                    page.locator('#log').click(position={'x': 4, 'y': 4})
-                    expect(panel).to_be_hidden()
+                    page.locator('.desktop-dock a[href*="view=chat"]').first.click()
+                    box = page.locator('textarea')
+                    more = page.get_by_role('button', name='更多功能')
+                    expect(box).to_be_visible()
                     box.click()
                     page.evaluate('height=>testKeyboardHeight(height)', height-keyboard)
                     expect(page.locator('html.phone-keyboard-open')).to_have_count(1)
                     before = box.bounding_box()['y']
-                    page.locator('#composer-more').click()
-                    page.locator('#sticker-button').click()
+                    more.click()
+                    # While the native keyboard is closing, the replacement tray must not stack on top of it.
+                    expect(page.locator('html.phone-keyboard-open')).to_have_count(1)
                     page.evaluate('height=>testKeyboardHeight(height)', height)
-                    expect(page.locator('.sticker-cell')).to_have_count(42)
-                    expect(page.locator('#mobile-navigation')).to_be_hidden()
                     expect(page.locator('html.phone-keyboard-open')).to_have_count(0)
-                    self.assertAlmostEqual(box.bounding_box()['y'], before, delta=2)
-                    self.assertAlmostEqual(panel.bounding_box()['height'], keyboard-4, delta=1)
-                    self.assertTrue(panel.evaluate('el=>el.scrollHeight>el.clientHeight'))
-                    panel.evaluate('el=>el.scrollTop=el.scrollHeight')
-                    self.assertGreater(panel.evaluate('el=>el.scrollTop'), 0)
-                    page.locator('.sticker-cell').last.click()
-                    page.locator('.sticker-cell').nth(40).click()
-                    expect(panel).to_be_visible()
-                    page.locator('#log').click(position={'x': 4, 'y': 4})
-                    expect(panel).to_be_hidden()
-                    page.locator('#mobile-apps').click()
-                    expect(page.locator('#mobile-navigation')).to_be_visible()
+                    expect(more).to_have_attribute('aria-expanded', 'true')
+                    page.get_by_role('button', name='表情包', exact=True).click()
+                    expect(page.get_by_text('tile41', exact=True)).to_be_visible()
+                    page.wait_for_function("""(h)=>Math.abs(document.querySelector('div[style*="--phone-keyboard-height"]').getBoundingClientRect().height-h)<2""", arg=keyboard)
+                    self.assertAlmostEqual(box.bounding_box()['y'], before, delta=4)
+                    page.get_by_text('tile41', exact=True).click()
+                    page.get_by_text('tile40', exact=True).click()
+                    expect(more).to_have_attribute('aria-expanded', 'true')
+                    page.locator('[data-chat-scroll]').click(position={'x': 4, 'y': 4})
+                    expect(more).to_have_attribute('aria-expanded', 'false')
+                    box.fill('fixture phone message')
+                    page.evaluate('height=>testKeyboardHeight(height)', height-keyboard)
+                    expect(page.locator('html.phone-keyboard-open')).to_have_count(1)
+                    with page.expect_request(lambda request: request.url.endswith('/api/send')) as sent:
+                        page.get_by_role('button', name='发送', exact=True).tap()
+                    self.assertEqual(sent.value.post_data_json['text'], 'fixture phone message')
+                    expect(box).to_be_focused()
+                    expect(box).to_have_value('')
+                    # iOS can dismiss its keyboard without blurring the focused textarea.
+                    with page.expect_request(lambda r: r.url.endswith('/api/composing') and
+                                             r.post_data_json.get('composing') is False, timeout=2000):
+                        page.evaluate('height=>testKeyboardHeight(height)', height)
+                    expect(box).to_be_focused()
+                    with page.expect_request(lambda r: r.url.endswith('/api/composing') and
+                                             r.post_data_json.get('composing') is True, timeout=2000):
+                        box.tap()
+                    page.evaluate('height=>testKeyboardHeight(height)', height-keyboard)
+                    expect(page.locator('html.phone-keyboard-open')).to_have_count(1)
+                    page.evaluate('height=>testKeyboardHeight(height)', height)
+                    expect(page.locator('html.phone-keyboard-open')).to_have_count(0)
+                    page.get_by_role('button', name='返回主页').click()
+                    expect(page.locator('.desktop-dock a[href*="view=chat"]').first).to_be_visible()
                     page.close()
                 browser.close()
 

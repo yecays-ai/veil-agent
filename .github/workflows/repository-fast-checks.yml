@@ -23,6 +23,7 @@ jobs:
         working-directory: desktop
         run: |
           for file in *.js *.cjs; do node --check "$file"; done
+          npm ci --prefix bookkeeping --no-audit --no-fund
           npm test
       - name: Install pinned checkers
         run: |

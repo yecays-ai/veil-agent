@@ -23,7 +23,7 @@ def conversation_groups(events, start):
         role = row['role']
         if role not in ('user', 'assistant') or not isinstance(row['content'], str):
             raise ValueError('invalid chat record')
-        if role == 'user' or not groups:
+        if (role == 'user' and not row.get('delivery_rejected')) or not groups:
             groups.append([])
         groups[-1].append(row)
     return groups
@@ -46,7 +46,8 @@ def _chunk_messages(chat, cfg, chunk_groups, system):
     reader = user_name(chat.cfg)
     lines = [(f"{reader if r.get('role') == 'user' else chat.cfg.name}: "
               f"{f'[chat:{mid}] ' if (mid := message_id_for(r)) else ''}{text}", mid)
-             for g in chunk_groups for r in g if (text := ' '.join(str(r.get('content') or '').split()))]
+             for g in chunk_groups for r in g if not (r['role'] == 'user' and r.get('delivery_rejected'))
+             and (text := ' '.join(str(r.get('content') or '').split()))]
     def fit(sel):
         msgs = [{'role': 'system', 'content': system}, {'role': 'user', 'content': '\n'.join(l for l, _ in sel)}]
         try:

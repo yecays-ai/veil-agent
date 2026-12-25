@@ -1,0 +1,320 @@
+import { useState } from "react";
+import { Pencil } from "lucide-react";
+import { api } from "../liveChat";
+import {
+  errorText,
+  fieldFull,
+  format,
+  hairlineBottom,
+  MemoryButton,
+  muted,
+  normalizeLF,
+  surface,
+  useMemoryDraftGuard,
+  useMemoryRead,
+} from "./MemoryUi";
+import { useAsyncTask } from "./uiPrimitives";
+
+type Collection = "relationship" | "ongoing";
+type CognitionItem = { id: string; text: string; status: string; stale_ref?: boolean; sources?: string[]; updated_at?: string; locked?: boolean; source?: string; completed_at?: string };
+const ITEM_STATUS = { relationship: [["confirmed", "已确认"], ["uncertain", "尚未确认"], ["outdated", "已不再适用"]], ongoing: [["active", "进行中"], ["uncertain", "尚不确定"], ["completed", "已完成"]] };
+type Section = {
+  text?: string;
+  updated_at?: string;
+  items?: CognitionItem[];
+};
+type Experience = {
+  id?: string;
+  experience_type?: string;
+  trigger_condition?: string;
+  guidance?: string;
+  reason?: string;
+  evidence_refs?: string[];
+};
+type Consolidation = {
+  available?: boolean;
+  error?: string;
+  recent_runs?: {
+    finished_at?: string;
+    started_at?: string;
+    status?: string;
+    reason?: string;
+    cost_cny?: number;
+    results?: { cognition_updates?: { text?: string; replace_old_text?: string; item_id?: string; reason?: string; evidence_refs?: string[] }[] };
+  }[];
+  experience_candidates?: Experience[];
+  experience_paging?: { page?: number; pages?: number; limit?: number };
+};
+type Cognition = {
+  consolidation?: Consolidation;
+  versions?: { time?: string; reason?: string; tool?: string; action?: string; diff?: string | string[]; before_text?: string; after_text?: string }[];
+  learned?: {
+    sections?: { facts?: Section; growth?: Section };
+    relationship?: Section;
+    ongoing?: Section;
+    available?: boolean;
+    budgets?: { used_bytes?: number; max_bytes?: number };
+  };
+};
+
+export function MemoryCognitionPanel() {
+  const [cognition, setCognition] = useState<Cognition | null>(null);
+  const [experienceLoading, setExperienceLoading] = useState(false);
+  const [cogEdit, setCogEdit] = useState<"facts" | "growth" | null>(null);
+  const [cogText, setCogText] = useState("");
+  const [itemEdit, setItemEdit] = useState<{ key: Collection; base?: string; item: CognitionItem } | null>(null);
+  const [cogBase, setCogBase] = useState("");
+  const [message, setMessage] = useState("");
+  const { busy, error, setError, run } = useAsyncTask(true);
+  const { sequence: cogSeq, loading, reload } = useMemoryRead<Cognition>("/api/peter-page?view=cognition", setCognition, setError);
+
+  const saveCognition = () =>
+    cogEdit &&
+    run(async () => {
+      await api("/api/peter-page", { action: "save_learned", section: cogEdit, text: cogText, expected_updated_at: cogBase });
+      setCogEdit(null);
+      reload();
+      setMessage("已保存");
+    });
+
+  async function moreExperience() {
+    const old = cognition?.consolidation, paging = old?.experience_paging;
+    if (experienceLoading || !paging?.page || !paging.pages || paging.page >= paging.pages) return;
+    const seq = cogSeq.current;
+    setExperienceLoading(true);
+    try {
+      const data = await api<Consolidation>(
+        "/api/brain/consolidation?" + new URLSearchParams({ experience_page: String(paging.page + 1), experience_limit: String(paging.limit || 100) }),
+      );
+      if (seq === cogSeq.current && data.available !== false)
+        setCognition((cur) => cur && {
+          ...cur,
+          consolidation: {
+            ...old,
+            experience_candidates: [...(old?.experience_candidates || []), ...(data.experience_candidates || [])],
+            experience_paging: data.experience_paging,
+          },
+        });
+    } catch (e) {
+      if (seq === cogSeq.current) setError(errorText(e));
+    } finally {
+      setExperienceLoading(false);
+    }
+  }
+
+  const learned = cognition?.learned;
+  const section = learned && { ...learned, ...learned.sections };
+  const itemAction = (key: Collection, patch: Record<string, unknown>) => run(async () => {
+    await api("/api/peter-page", { expected_updated_at: section?.[key]?.updated_at, ...patch });
+    setItemEdit(null);
+    reload();
+    setMessage("已保存");
+  });
+  const saveItem = (key: Collection, item: CognitionItem | null, id: string, base = section?.[key]?.updated_at) => {
+    const rows = section?.[key]?.items || [];
+    const found = rows.some((r) => r.id === id);
+    const items = found ? rows.flatMap((r) => r.id === id ? item ? [item] : [] : [r]) : item ? [...rows, item] : rows;
+    return itemAction(key, { action: "save_" + key, items, expected_updated_at: base });
+  };
+  const editItem = (key: Collection, item: CognitionItem) => setItemEdit({ key, base: section?.[key]?.updated_at, item: { ...item } });
+  const dirty = !!itemEdit || (!!cogEdit && cogText !== normalizeLF(section?.[cogEdit]?.text));
+  useMemoryDraftGuard(busy, dirty, "认知修改尚未保存，确定放弃？");
+
+  return (
+    <div className="flex-1 overflow-y-auto px-6 pb-6 space-y-3 veil-scroll">
+      {(error || message) && <p className="text-xs" role={error ? "alert" : "status"} style={muted}>{error || message}</p>}
+      {loading && <p className="text-xs" style={muted}>读取中…</p>}
+      {!!cognition?.versions?.length && (
+        <details className="rounded-[20px] p-5" style={surface}>
+          <summary className="text-sm cursor-pointer">认知版本历史（{cognition.versions.length}）</summary>
+          {cognition.versions.map((v, i) => (
+            <details key={i} className="mt-3 text-sm">
+              <summary className="cursor-pointer">{format(v.time)} {v.reason || v.tool || v.action || "自动保存"}</summary>
+              <pre className="mt-2 whitespace-pre-wrap break-words text-xs" style={muted}>
+                {(Array.isArray(v.diff) ? v.diff.join("\n") : v.diff) || v.after_text || v.before_text || "这个版本没有记录文本差异"}
+              </pre>
+            </details>
+          ))}
+        </details>
+      )}
+      {section && (
+        <>
+          {section.budgets && (
+            <div className="rounded-[20px] px-5 py-4 space-y-2.5" style={surface}>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[12.5px] font-medium">认知上下文占用</span>
+                <span className="font-mono-num text-[12px]" style={muted}>{section.budgets.used_bytes ?? "—"} / {section.budgets.max_bytes ?? "—"} B</span>
+              </div>
+              {section.budgets.used_bytes != null && section.budgets.max_bytes ? (
+                <div className="h-[5px] w-full rounded-full overflow-hidden" style={{ backgroundColor: "var(--veil-bar-track)" }}>
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${Math.min(100, Math.round((section.budgets.used_bytes / section.budgets.max_bytes) * 100))}%`,
+                      background: "linear-gradient(90deg, var(--veil-bar-from), var(--veil-bar-to))",
+                    }}
+                  />
+                </div>
+              ) : null}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-7 space-y-5">
+              {([
+                ["facts", "他记的你", "关于你的偏好、习惯与重要事实"],
+                ["growth", "成长记录", "你们之间逐渐沉淀的理解与变化"],
+              ] as const).map(([key, label, desc]) => {
+                const value = section[key];
+                const paragraphs = (value?.text || "").split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+                return (
+                  <article key={key} className="rounded-[22px] p-5 sm:p-6 space-y-4" style={surface}>
+                    <div className="flex items-start justify-between gap-3 pb-3" style={hairlineBottom}>
+                      <div>
+                        <h2 className="font-editorial text-[20px] leading-tight font-medium">{label}</h2>
+                        <p className="text-[11.5px] mt-0.5" style={muted}>{desc}</p>
+                      </div>
+                      {value && !cogEdit && !itemEdit && (
+                        <button
+                          type="button"
+                          aria-label={"编辑" + label}
+                          onClick={() => { setCogBase(value.updated_at || ""); setCogText(normalizeLF(value.text)); setCogEdit(key); }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[12px] cursor-pointer transition-colors hover:bg-black/[0.04]"
+                          style={{ backgroundColor: "var(--veil-surface-muted)", color: "var(--veil-ink-secondary)" }}
+                        >
+                          <Pencil size={13} /><span>编辑</span>
+                        </button>
+                      )}
+                    </div>
+                    {cogEdit === key ? (
+                      <div className="space-y-3">
+                        <textarea className={fieldFull + " leading-relaxed"} style={surface} rows={9} value={cogText} onChange={(e) => setCogText(e.target.value)} aria-label={label} />
+                        <div className="flex gap-2">
+                          <MemoryButton active disabled={busy} onClick={() => void saveCognition()}>保存</MemoryButton>
+                          <MemoryButton disabled={busy} onClick={() => setCogEdit(null)}>取消</MemoryButton>
+                        </div>
+                      </div>
+                    ) : paragraphs.length ? (
+                      <div className="max-w-[64ch] space-y-3.5 text-[14px] leading-[1.85]">
+                        {paragraphs.map((p, idx) => <p key={idx} className="whitespace-pre-wrap break-words">{p}</p>)}
+                      </div>
+                    ) : (
+                      <p className="text-[13px]" style={muted}>暂无记录</p>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+
+            <div className="lg:col-span-5 space-y-5">
+              {([
+                ["relationship", "关系底座"],
+                ["ongoing", "进行中"],
+              ] as const).map(([key, label]) => {
+                const items = section[key]?.items || [];
+                return (
+                  <article key={key} className="rounded-[22px] p-5 space-y-3" style={surface}>
+                    <div className="flex items-baseline justify-between pb-2.5" style={hairlineBottom}>
+                      <h2 className="font-editorial text-[19px] leading-tight font-medium">{label}</h2>
+                      <div className="flex items-center gap-2"><span className="font-mono-num text-[11.5px]" style={muted}>{items.length} 条</span><MemoryButton disabled={busy || loading || !!itemEdit || !!cogEdit} onClick={() => editItem(key, {id: "new-" + crypto.randomUUID(), text: "", status: ITEM_STATUS[key][0][0], sources: []})}>添加</MemoryButton></div>
+                    </div>
+                    {items.length ? (
+                      <div className="space-y-2.5">
+                        {items.map((item) => (
+                          <div key={item.id} className="rounded-[16px] p-3.5 space-y-1.5" style={{ backgroundColor: "var(--veil-surface-muted)" }}>
+                            <p className="text-[13.5px] leading-[1.65] break-words">{item.text}</p>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]" style={muted}>
+                              <span>{ITEM_STATUS[key].find(([id]) => id === item.status)?.[1]}</span>
+                              {item.stale_ref && <span>部分引用失效</span>}
+                              {item.locked && <span className="px-2 py-0.5 rounded-full" style={{ backgroundColor: "var(--veil-accent-soft)", color: "var(--veil-accent)" }}>已锁定</span>}
+                              {item.updated_at && <span className="font-mono-num">{format(item.updated_at)}</span>}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              <MemoryButton disabled={busy || loading || !!itemEdit || !!cogEdit} onClick={() => editItem(key, item)}>编辑</MemoryButton>
+                              {key === "relationship" && <>
+                                <MemoryButton disabled={busy || loading || !!itemEdit || !!cogEdit} onClick={() => void itemAction(key, {action: "lock_relationship", id: item.id, locked: !item.locked})}>{item.locked ? "解锁" : "锁定"}</MemoryButton>
+                                {item.status === "uncertain" && <MemoryButton disabled={busy || loading || !!itemEdit || !!cogEdit} onClick={() => void saveItem(key, {...item, status: "confirmed"}, item.id)}>确认生效</MemoryButton>}
+                                {item.status === "outdated" && <MemoryButton disabled={busy || loading || !!itemEdit || !!cogEdit} onClick={() => void itemAction(key, {action: "restore_relationship", id: item.id})}>恢复为当前</MemoryButton>}
+                              </>}
+                              {key === "ongoing" && item.status === "completed" && <MemoryButton disabled={busy || loading || !!itemEdit || !!cogEdit} onClick={() => { const {completed_at, ...row} = item; void saveItem(key, {...row, status: "active"}, item.id); }}>重开</MemoryButton>}
+                              <MemoryButton disabled={busy || loading || !!itemEdit || !!cogEdit} onClick={() => {if(window.confirm("删除这条记录？")) void saveItem(key, null, item.id);}}>删除</MemoryButton>
+                            </div>
+                            {!!item.sources?.length && (
+                              <details className="pt-1">
+                                <summary className="text-[11.5px] cursor-pointer select-none" style={{ color: "var(--veil-accent)" }}>
+                                  查看来源（{item.sources.length}）
+                                </summary>
+                                <p className="mt-1.5 text-[11.5px] leading-relaxed whitespace-pre-wrap" style={muted}>{item.sources.join("、")}</p>
+                              </details>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[13px]" style={muted}>暂无记录</p>
+                    )}
+                    {itemEdit?.key === key && (
+                      <form className="space-y-2" onSubmit={(e) => {e.preventDefault(); void saveItem(key, itemEdit.item, itemEdit.item.id, itemEdit.base);}}>
+                        <textarea className={fieldFull} style={surface} rows={4} aria-label={label + "正文"} value={itemEdit.item.text} onChange={(e) => setItemEdit({...itemEdit, item: {...itemEdit.item, text: e.target.value}})} />
+                        <select className={fieldFull} style={surface} aria-label="状态" value={itemEdit.item.status} onChange={(e) => setItemEdit({...itemEdit, item: {...itemEdit.item, status: e.target.value}})}>{ITEM_STATUS[key].map(([id, title]) => <option key={id} value={id}>{title}</option>)}</select>
+                        {key === "ongoing" && <input className={fieldFull} style={surface} aria-label="来源" placeholder="来源 chat:…, memory:…" defaultValue={itemEdit.item.sources?.join(", ") || ""} onChange={(e) => setItemEdit({...itemEdit, item: {...itemEdit.item, sources: e.target.value.split(",").map((v) => v.trim()).filter(Boolean)}})} />}
+                        <div className="flex gap-2"><MemoryButton active type="submit" disabled={busy || !itemEdit.item.text.trim()}>保存</MemoryButton><MemoryButton type="button" disabled={busy} onClick={() => setItemEdit(null)}>取消</MemoryButton></div>
+                      </form>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+
+          {cognition?.consolidation?.available && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              {!!cognition.consolidation.recent_runs?.length && (
+                <article className="rounded-[22px] p-5 space-y-3" style={surface}>
+                  <h2 className="text-[14px] font-semibold">认知整理历史</h2>
+                  <div className="space-y-2">
+                    {cognition.consolidation.recent_runs.map((r, i) => (
+                      <details className="rounded-[14px] p-3 text-[13px]" style={{ backgroundColor: "var(--veil-surface-muted)" }} key={i}>
+                        <summary className="cursor-pointer select-none font-medium">
+                          {[format(r.finished_at || r.started_at), r.status, r.cost_cny == null ? "" : `¥${r.cost_cny}`].filter(Boolean).join(" · ")}
+                        </summary>
+                        {r.reason && <p className="mt-1.5 text-xs" style={muted}>{r.reason}</p>}
+                        {r.results?.cognition_updates?.map((u, j) => (
+                          <div key={j} className="mt-2 pt-2 text-xs space-y-1" style={{ borderTop: "1px solid var(--veil-hairline)" }}>
+                            <p className="whitespace-pre-wrap">
+                              {u.replace_old_text && `旧：${u.replace_old_text}\n`}
+                              {u.text || section.relationship?.items?.find((item) => item.id === u.item_id)?.text}
+                            </p>
+                            {u.reason && <p style={muted}>{u.reason}</p>}
+                            {!!u.evidence_refs?.length && <p style={muted}>依据：{u.evidence_refs.join("、")}</p>}
+                          </div>
+                        ))}
+                      </details>
+                    ))}
+                  </div>
+                </article>
+              )}
+              <article className="rounded-[22px] p-5 space-y-3" style={surface}>
+                <h2 className="text-[14px] font-semibold">历史情境经验</h2>
+                <div className="space-y-2">
+                  {(cognition.consolidation.experience_candidates || []).map((item, i) => (
+                    <details className="rounded-[14px] p-3 text-[13px]" style={{ backgroundColor: "var(--veil-surface-muted)" }} key={item.id || i}>
+                      <summary className="cursor-pointer select-none font-medium">{item.trigger_condition || item.experience_type || "情境经验"}</summary>
+                      {item.guidance && <p className="mt-2 text-[13px] leading-relaxed whitespace-pre-wrap">{item.guidance}</p>}
+                      {item.reason && <p className="mt-1.5 text-xs" style={muted}>{item.reason}</p>}
+                      {!!item.evidence_refs?.length && <p className="mt-1 text-xs" style={muted}>依据：{item.evidence_refs.join("、")}</p>}
+                    </details>
+                  ))}
+                  {!cognition.consolidation.experience_candidates?.length && <p className="text-xs" style={muted}>暂无历史经验</p>}
+                </div>
+                {(cognition.consolidation.experience_paging?.page || 0) < (cognition.consolidation.experience_paging?.pages || 0) && (
+                  <MemoryButton disabled={experienceLoading} onClick={() => void moreExperience()}>加载更多经验</MemoryButton>
+                )}
+              </article>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

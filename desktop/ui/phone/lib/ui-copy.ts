@@ -1,0 +1,27 @@
+export const UI_COPY = {
+  home: {
+    removeWidget: (name: string) => `Remove ${name}`,
+    removeApp: (name: string) => `Remove ${name} shortcut`,
+    removeError: "Could not remove Home item.",
+    title: "Desktop — hold to edit",
+    done: "Done",
+    chooseCell: "Choose a free space.",
+    selectItem: "Select an item to move.",
+    saved: "Layout saved.",
+    saveError: "Could not save layout.",
+    size: "Size",
+    widgetSize: "Widget size",
+    addPage: "Add page",
+    pageAdded: "Page added.",
+    deleteEmptyPage: "Delete empty page",
+    pageDeleted: "Page deleted.",
+    pageError: "Could not add page.",
+    pages: "Desktop pages",
+    pagination: "Desktop pagination",
+    dock: "Dock",
+    page: (n: number) => `Desktop page ${n}`,
+    goPage: (n: number) => `Go to page ${n}`,
+    place: (row: number, col: number) =>
+      `Place selected item at row ${row} column ${col}`,
+  },
+} as const;

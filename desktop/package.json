@@ -7,10 +7,10 @@
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "prestart": "npm run build:bookkeeping",
-    "build:bookkeeping": "node package-desktop.cjs --bookkeeping-only",
+    "prestart": "npm run build:frontend",
+    "build:frontend": "node package-desktop.cjs --frontend-only",
     "test": "node --test tests/*.test.cjs",
-    "test:windows": "electron tests/smoke.cjs",
+    "test:windows": "electron tests/react-smoke.cjs && electron tests/react-chat-flows.cjs",
     "package": "node package-desktop.cjs"
   },
   "devDependencies": {

@@ -106,3 +106,31 @@ class SavedWebEvidenceTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ArchiveCategoryTests(unittest.TestCase):
+    def test_categories_and_media_metadata(self):
+        from unittest.mock import patch
+        from veil.server.chat_timeline import archive_search
+        data = [row('user', 'caption', '2026-12-24T02:00:00+00:00', message_id='image', media={'kind':'image','filename':'one.png','path':'private'}),
+                row('assistant', 'voice', '2026-12-24T02:01:00+00:00', message_id='voice', media={'kind':'voice','transcript':'hello','duration':5}),
+                row('user', 'attachment', '2026-12-24T02:02:00+00:00', message_id='file', media={'kind':'file','name':'book.pdf'}),
+                row('assistant', 'https://example.test', '2026-12-24T02:03:00+00:00', message_id='link'),
+                row('assistant', 'gift', '2026-12-24T02:04:00+00:00', message_id='gift', virtual_card={'type':'gift'}),
+                row('assistant', 'recalled', '2026-12-24T02:05:00+00:00', message_id='old', recalled=True)]
+        with patch('veil.server.chat_timeline.chat_interactions.chat_rows', return_value=data), patch('veil.server.chat_timeline.chat_interactions.project_message_states', return_value={'voice':{'character_favorite':True,'character_favorite_note':'saved'}}):
+            def search(**params):
+                status, result = archive_search(None, {k:[v] for k,v in params.items()})
+                self.assertEqual(status, 200)
+                return result
+            media = search(kind='media')
+            self.assertEqual([item['id'] for item in media['items']], ['voice','image'])
+            self.assertNotIn('path', media['items'][1]['media'])
+            self.assertEqual(media['items'][0]['character_favorite_note'], 'saved')
+            self.assertEqual(search(kind='media', sender='user')['total'], 1)
+            self.assertEqual(search(kind='media', q='hello')['items'][0]['id'], 'voice')
+            for kind, expected in [('files','file'),('links','link'),('keepsakes','gift')]:
+                self.assertEqual(search(kind=kind)['items'][0]['id'],expected)
+            self.assertEqual(search(kind='all')['total'],5)
+            self.assertEqual(search(kind='all',offset='4')['items'][0]['id'],'image')
+            self.assertEqual(search(id='voice')['items'][1]['media']['duration'],5)

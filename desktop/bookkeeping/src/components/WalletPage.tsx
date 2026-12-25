@@ -106,7 +106,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
     <div className={embedded ? 'space-y-4' : 'px-4 pt-2 pb-6 space-y-4'}>
       {/* Top Dual Member Switcher (hidden when embedded separately on desktop) */}
       {!embedded && (
-        <Segmented label="钱包成员" className="grid grid-cols-2 gap-1 p-1 rounded-[14px] bg-[#EFE8DD]" buttonClass="h-9 rounded-[11px] text-[12.5px] inline-flex items-center justify-center gap-1.5" value={activeMember}
+        <Segmented label="钱包成员" className="grid grid-cols-2 gap-1 p-1 rounded-[14px] bg-ledger-surface-muted" buttonClass="h-9 rounded-[11px] text-[12.5px] inline-flex items-center justify-center gap-1.5" value={activeMember}
           options={[{id:'peter',label:<><MinimalSpiderMark className="w-3.5 h-3.5 text-[#537391]"/>Peter 的小钱包</>},{id:'lan',label:<><SilkHeartMark className="w-3.5 h-3.5 text-[#C8645E]"/>Lan 的账户</>}]} onChange={onChangeMember}/>
 
       )}
@@ -120,12 +120,12 @@ export const WalletPage: React.FC<WalletPageProps> = ({
             className="rounded-[24px] bookkeeping-linen border border-[#E0D5C5] px-5 pt-4 pb-3.5 shadow-[0_10px_28px_-16px_rgba(61,51,42,0.16)]"
           >
             <div className="flex items-center justify-between">
-              <span className="text-[15px] font-semibold text-[#332B25]">Peter 的小钱包</span>
-              <MinimalSpiderMark className="w-6 h-6 text-[#3A312B]" />
+              <span className="text-[15px] font-semibold text-ledger-ink">Peter 的小钱包</span>
+              <MinimalSpiderMark className="w-6 h-6 text-ledger-ink" />
             </div>
 
-            <div className="mt-3 text-[11.5px] text-[#8E8379]">总余额 · 口袋里的零花钱</div>
-            <div className="mt-1 font-serif-num text-[38px] leading-[1.08] font-semibold tracking-[-0.02em] text-[#332B25]">
+            <div className="mt-3 text-[11.5px] text-ledger-ink-muted">总余额 · 口袋里的零花钱</div>
+            <div className="mt-1 font-serif-num text-[38px] leading-[1.08] font-semibold tracking-[-0.02em] text-ledger-ink">
               {formatSignedCurrency(peterWalletState.pocketBalance)}
             </div>
 
@@ -134,21 +134,21 @@ export const WalletPage: React.FC<WalletPageProps> = ({
               <button
                 type="button"
                 onClick={() => setPeterActionMode('reward')}
-                className="h-9 rounded-full bg-[#FFFDF9] border border-[#E6DCCE] text-[12px] font-medium text-[#332B25] shadow-[0_1px_2px_rgba(61,51,42,0.04)] hover:bg-[#FAF5EE] active:scale-[0.97] transition-all whitespace-nowrap"
+                className="h-9 rounded-full bg-ledger-surface-strong border border-ledger-border text-[12px] font-medium text-ledger-ink shadow-[0_1px_2px_rgba(61,51,42,0.04)] hover:bg-ledger-shell-solid active:scale-[0.97] transition-all whitespace-nowrap"
               >
                 + 奖励
               </button>
               <button
                 type="button"
                 onClick={() => setPeterActionMode('spend')}
-                className="h-9 rounded-full bg-[#FFFDF9] border border-[#E6DCCE] text-[12px] font-medium text-[#332B25] shadow-[0_1px_2px_rgba(61,51,42,0.04)] hover:bg-[#FAF5EE] active:scale-[0.97] transition-all whitespace-nowrap"
+                className="h-9 rounded-full bg-ledger-surface-strong border border-ledger-border text-[12px] font-medium text-ledger-ink shadow-[0_1px_2px_rgba(61,51,42,0.04)] hover:bg-ledger-shell-solid active:scale-[0.97] transition-all whitespace-nowrap"
               >
                 − 支出
               </button>
               <button
                 type="button"
                 onClick={() => setPeterActionMode('fine')}
-                className="h-9 rounded-full bg-[#FFFDF9] border border-[#E6DCCE] text-[12px] font-medium text-[#C8645E] shadow-[0_1px_2px_rgba(61,51,42,0.04)] hover:bg-[#FAF0EF] active:scale-[0.97] transition-all whitespace-nowrap"
+                className="h-9 rounded-full bg-ledger-surface-strong border border-ledger-border text-[12px] font-medium text-[#C8645E] shadow-[0_1px_2px_rgba(61,51,42,0.04)] hover:bg-[#FAF0EF] active:scale-[0.97] transition-all whitespace-nowrap"
               >
                 − 罚款
               </button>
@@ -160,7 +160,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <Heart className="w-4 h-4 text-[#C8645E] stroke-[1.8]" />
-                <span className="text-[14.5px] font-semibold text-[#332B25]">储蓄罐</span>
+                <span className="text-[14.5px] font-semibold text-ledger-ink">储蓄罐</span>
                 {isGoalAchieved && (
                   <span className="ml-1 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-[#EDF5F0] text-[#4E8A74] text-[10px] font-medium">
                     <Sparkles className="w-2.5 h-2.5" />
@@ -168,15 +168,15 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                   </span>
                 )}
               </div>
-              <span className="font-serif-num text-[17px] font-semibold text-[#332B25]">
+              <span className="font-serif-num text-[17px] font-semibold text-ledger-ink">
                 ¥{formatCurrency(peterWalletState.piggyBalance)}
               </span>
             </div>
 
-            <div className="mt-2 text-[12px] leading-relaxed text-[#7D7268]">
+            <div className="mt-2 text-[12px] leading-relaxed text-ledger-ink-secondary">
               {peterWalletState.goalAmount > 0 ? (
                 <>
-                  <span className="text-[#5C5249]">{peterWalletState.goalTitle}</span>
+                  <span className="text-ledger-ink-secondary">{peterWalletState.goalTitle}</span>
                   <span> · </span>
                   <span className="tabular-nums">
                     ¥{formatCurrency(peterWalletState.piggyBalance)} / ¥
@@ -185,7 +185,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                   {!isGoalAchieved && (
                     <span className="tabular-nums">
                       ，还差{' '}
-                      <span className="font-medium text-[#332B25]">
+                      <span className="font-medium text-ledger-ink">
                         ¥{formatCurrency(totalGap)}
                       </span>
                       {peterWalletState.pocketBalance < 0 ? '（含欠款）' : ''}
@@ -193,12 +193,12 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                   )}
                 </>
               ) : (
-                <span className="text-[#9E9388]">还没有设储蓄目标，给 Peter 定一个小愿望吧</span>
+                <span className="text-ledger-ink-muted">还没有设储蓄目标，给 Peter 定一个小愿望吧</span>
               )}
             </div>
 
             {/* Progress Track */}
-            <div className="mt-3 h-[6px] w-full rounded-full bg-[#EFE7DC] overflow-hidden">
+            <div className="mt-3 h-[6px] w-full rounded-full bg-ledger-surface-muted overflow-hidden">
               <div
                 className="h-full rounded-full transition-all duration-300"
                 style={{
@@ -214,7 +214,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                 <button
                   type="button"
                   onClick={() => setPeterActionMode('piggy_in')}
-                  className="h-8 px-3.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DCCE] text-[12px] font-medium text-[#332B25] hover:bg-[#F3EBE0] active:scale-95 transition-all whitespace-nowrap"
+                  className="h-8 px-3.5 rounded-[10px] bg-ledger-shell-solid border border-ledger-border text-[12px] font-medium text-ledger-ink hover:bg-ledger-surface-muted active:scale-95 transition-all whitespace-nowrap"
                 >
                   存一点
                 </button>
@@ -222,7 +222,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                   type="button"
                   onClick={() => setPeterActionMode('piggy_out')}
                   disabled={peterWalletState.piggyBalance <= 0}
-                  className="h-8 px-3.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DCCE] text-[12px] font-medium text-[#332B25] hover:bg-[#F3EBE0] disabled:opacity-40 active:scale-95 transition-all whitespace-nowrap"
+                  className="h-8 px-3.5 rounded-[10px] bg-ledger-shell-solid border border-ledger-border text-[12px] font-medium text-ledger-ink hover:bg-ledger-surface-muted disabled:opacity-40 active:scale-95 transition-all whitespace-nowrap"
                 >
                   取一点
                 </button>
@@ -231,7 +231,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
               <button
                 type="button"
                 onClick={() => setPeterActionMode('goal')}
-                className="h-8 px-3.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DCCE] text-[12px] font-medium text-[#332B25] hover:bg-[#F3EBE0] active:scale-95 transition-all whitespace-nowrap"
+                className="h-8 px-3.5 rounded-[10px] bg-ledger-shell-solid border border-ledger-border text-[12px] font-medium text-ledger-ink hover:bg-ledger-surface-muted active:scale-95 transition-all whitespace-nowrap"
               >
                 设置目标
               </button>
@@ -241,18 +241,18 @@ export const WalletPage: React.FC<WalletPageProps> = ({
           {/* 3. 零花钱小票 (Receipt Timeline — Tap to Edit/Delete) */}
           <section
             aria-label="零花钱小票"
-            className="bg-[#FFFDF9] rounded-[22px] border border-[#EAE0D2] shadow-[0_6px_20px_-14px_rgba(61,51,42,0.14)] px-4 pt-4 pb-2"
+            className="bg-ledger-surface-strong rounded-[22px] border border-ledger-border shadow-[0_6px_20px_-14px_rgba(61,51,42,0.14)] px-4 pt-4 pb-2"
           >
-            <h3 className="text-center text-[13.5px] font-semibold text-[#5C5249] pb-3 border-b border-dashed border-[#E6DDD0]">
+            <h3 className="text-center text-[13.5px] font-semibold text-ledger-ink-secondary pb-3 border-b border-dashed border-ledger-border">
               零花钱小票
             </h3>
 
             {peterWalletState.receipts.length === 0 ? (
-              <div className="py-10 text-center text-[12px] text-[#A2978C]">
+              <div className="py-10 text-center text-[12px] text-ledger-ink-muted">
                 小票还是空的，试试上面的奖励或罚款记一笔
               </div>
             ) : (
-              <div className="divide-y divide-dashed divide-[#EFE7DC]">
+              <div className="divide-y divide-dashed divide-ledger-surface-muted">
                 {peterWalletState.receipts.map((item) => {
                   const isPlus =
                     item.actionType === 'reward' ||
@@ -269,13 +269,13 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                       key={item.id}
                       type="button"
                       onClick={() => setEditingReceipt(item)}
-                      className="w-full py-3.5 flex items-start justify-between gap-3 text-left hover:bg-[#FAF6F0]/70 active:bg-[#F4EDE3] rounded-lg px-1 -mx-1 transition-colors"
+                      className="w-full py-3.5 flex items-start justify-between gap-3 text-left hover:bg-ledger-shell-solid/70 active:bg-[#F4EDE3] rounded-lg px-1 -mx-1 transition-colors"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="text-[13px] leading-snug text-[#332B25] break-words">
+                        <div className="text-[13px] leading-snug text-ledger-ink break-words">
                           {item.title}
                         </div>
-                        <div className="mt-1.5 text-[10.5px] text-[#9E9388] tabular-nums">
+                        <div className="mt-1.5 text-[10.5px] text-ledger-ink-muted tabular-nums">
                           {item.actor} · {RECEIPT_TYPE_LABEL[item.actionType]} · {item.timestamp}
                         </div>
                       </div>
@@ -286,7 +286,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                             ? 'text-[#4E8A74]'
                             : isMinus
                             ? 'text-[#C8645E]'
-                            : 'text-[#332B25]'
+                            : 'text-ledger-ink'
                         }`}
                       >
                         {isPlus ? '+' : isMinus ? '−' : ''}¥{formatCurrency(item.amount)}
@@ -307,16 +307,16 @@ export const WalletPage: React.FC<WalletPageProps> = ({
             className="rounded-[24px] bookkeeping-linen border border-[#E0D5C5] px-5 pt-4 pb-4 shadow-[0_10px_28px_-16px_rgba(61,51,42,0.16)]"
           >
             <div className="flex items-center justify-between">
-              <span className="text-[15px] font-semibold text-[#332B25]">Lan 的小钱包</span>
+              <span className="text-[15px] font-semibold text-ledger-ink">Lan 的小钱包</span>
               <SilkHeartMark className="w-5 h-5 text-[#C8645E]" />
             </div>
 
-            <div className="mt-3 text-[11.5px] text-[#8E8379]">总余额 · 名下账户汇总</div>
-            <div className="mt-1 font-serif-num text-[38px] leading-[1.08] font-semibold tracking-[-0.02em] text-[#332B25]">
+            <div className="mt-3 text-[11.5px] text-ledger-ink-muted">总余额 · 名下账户汇总</div>
+            <div className="mt-1 font-serif-num text-[38px] leading-[1.08] font-semibold tracking-[-0.02em] text-ledger-ink">
               {formatSignedCurrency(lanWallet.balance)}
             </div>
 
-            <div className="mt-3.5 pt-3 border-t border-[#E3D9CA] flex items-center justify-between text-[11.5px] text-[#7D7268] tabular-nums">
+            <div className="mt-3.5 pt-3 border-t border-[#E3D9CA] flex items-center justify-between text-[11.5px] text-ledger-ink-secondary tabular-nums">
               <span>
                 本月收入{' '}
                 <strong className="font-medium text-[#4E8A74]">
@@ -325,7 +325,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
               </span>
               <span>
                 本月支出{' '}
-                <strong className="font-medium text-[#332B25]">
+                <strong className="font-medium text-ledger-ink">
                   ¥{formatCurrency(lanWallet.monthlyExpense)}
                 </strong>
               </span>
@@ -335,7 +335,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
           {/* Real Accounts List */}
           <section aria-label="账户列表">
             <div className="px-1.5 mb-1.5 flex items-center justify-between">
-              <span className="text-[11px] font-medium text-[#988E84]">
+              <span className="text-[11px] font-medium text-ledger-ink-muted">
                 名下账户（点击可校对余额）
               </span>
               <button
@@ -348,13 +348,13 @@ export const WalletPage: React.FC<WalletPageProps> = ({
               </button>
             </div>
 
-            <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-[#F2ECE2]">
+            <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-ledger-surface-muted">
               {accounts.map((acc) => (
                 <button
                   key={acc.id}
                   type="button"
                   onClick={() => openAccountEditor(acc)}
-                  className="w-full min-h-[60px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#FAF6F0] active:bg-[#F3ECE2] transition-colors"
+                  className="w-full min-h-[60px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-ledger-shell-solid active:bg-ledger-surface-muted transition-colors"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div
@@ -364,18 +364,18 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                       {renderAccountIcon(acc.kind)}
                     </div>
                     <div className="min-w-0">
-                      <div className="text-[13.5px] font-medium text-[#332B25] truncate">
+                      <div className="text-[13.5px] font-medium text-ledger-ink truncate">
                         {acc.name}
                       </div>
-                      <div className="text-[11px] text-[#968B81] truncate">{acc.subtitle}</div>
+                      <div className="text-[11px] text-ledger-ink-muted truncate">{acc.subtitle}</div>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0">
-                    <span className="font-serif-num text-[15px] font-semibold text-[#332B25] tabular-nums">
+                    <span className="font-serif-num text-[15px] font-semibold text-ledger-ink tabular-nums">
                       ¥{formatCurrency(acc.balance)}
                     </span>
-                    <ChevronRight className="w-4 h-4 text-[#B4A99E] stroke-[1.7]" />
+                    <ChevronRight className="w-4 h-4 text-ledger-ink-faint stroke-[1.7]" />
                   </div>
                 </button>
               ))}
@@ -387,22 +387,22 @@ export const WalletPage: React.FC<WalletPageProps> = ({
             <button
               type="button"
               onClick={onOpenApiBudget}
-              className="w-full warm-card rounded-[20px] px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#FAF6F0] active:scale-[0.995] transition-all"
+              className="w-full warm-card rounded-[20px] px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-ledger-shell-solid active:scale-[0.995] transition-all"
             >
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-9 h-9 rounded-[11px] bg-[#F6EEF2] flex items-center justify-center shrink-0">
                   <WarmCategoryIcon iconId="gem" className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-[13.5px] font-medium text-[#332B25]">
+                  <div className="text-[13.5px] font-medium text-ledger-ink">
                     Peter API 费用与预算
                   </div>
-                  <div className="text-[11px] text-[#968B81] tabular-nums">
+                  <div className="text-[11px] text-ledger-ink-muted tabular-nums">
                     今日已用 ¥{formatCurrency(todayApiCost)} / 上限 ¥{formatCurrency(dailyApiLimit)}
                   </div>
                 </div>
               </div>
-              <ChevronRight className="w-4 h-4 text-[#B4A99E] stroke-[1.7] shrink-0" />
+              <ChevronRight className="w-4 h-4 text-ledger-ink-faint stroke-[1.7] shrink-0" />
             </button>
           )}
         </div>
@@ -430,17 +430,17 @@ export const WalletPage: React.FC<WalletPageProps> = ({
       {editingAccount&&(
         <BottomSheet label={isNew?'新增账户':'编辑账户'} onClose={()=>setEditingAccount(null)}>
           <form onSubmit={saveAccount} className={sheetPanelClass}>
-            <div className="w-9 h-1 rounded-full bg-[#DFD7CB] mx-auto mb-3.5"/>
+            <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3.5"/>
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-[16px] font-semibold">{isNew?'新增账户':'编辑账户'}</h3>
               <button type="button" onClick={()=>setEditingAccount(null)} aria-label="关闭" className="w-9 h-9 rounded-full flex items-center justify-center"><X className="w-4.5 h-4.5"/></button>
             </div>
             <div className="space-y-2.5">
-              <input aria-label="账户名称" required maxLength={24} value={editingAccount.name} onChange={e=>setEditingAccount({...editingAccount,name:e.target.value})} placeholder="账户名称（如：信用卡、外币卡）" className="w-full h-11 rounded-[14px] bg-[#FAF6F0] border border-[#EAE0D2] px-3.5 text-[13px]"/>
-              <select aria-label="账户类型" disabled={editingAccount.id==='alipay'} value={editingAccount.kind} onChange={e=>setEditingAccount({...editingAccount,kind:e.target.value as RealAccount['kind']})} className="w-full h-11 rounded-[14px] bg-[#FAF6F0] border border-[#EAE0D2] px-3.5 text-[13px]"><option value="bank">银行卡</option><option value="wechat">微信</option><option value="alipay">支付宝</option><option value="cash">现金</option></select>
-              <div className="rounded-[14px] bg-[#FAF6F0] border border-[#EAE0D2] px-3.5 h-11 flex items-center gap-1.5"><span className="text-[14px] text-[#8C8279]">余额 ¥</span><input aria-label="余额" type="number" step=".01" placeholder="0.00" value={accountBalanceText} onChange={e=>setAccountBalanceText(e.target.value)} className="flex-1 bg-transparent font-serif-num text-[16px]"/></div>
+              <input aria-label="账户名称" required maxLength={24} value={editingAccount.name} onChange={e=>setEditingAccount({...editingAccount,name:e.target.value})} placeholder="账户名称（如：信用卡、外币卡）" className="w-full h-11 rounded-[14px] bg-ledger-shell-solid border border-ledger-border px-3.5 text-[13px]"/>
+              <select aria-label="账户类型" disabled={editingAccount.id==='alipay'} value={editingAccount.kind} onChange={e=>setEditingAccount({...editingAccount,kind:e.target.value as RealAccount['kind']})} className="w-full h-11 rounded-[14px] bg-ledger-shell-solid border border-ledger-border px-3.5 text-[13px]"><option value="bank">银行卡</option><option value="wechat">微信</option><option value="alipay">支付宝</option><option value="cash">现金</option></select>
+              <div className="rounded-[14px] bg-ledger-shell-solid border border-ledger-border px-3.5 h-11 flex items-center gap-1.5"><span className="text-[14px] text-ledger-ink-muted">余额 ¥</span><input aria-label="余额" type="number" step=".01" placeholder="0.00" value={accountBalanceText} onChange={e=>setAccountBalanceText(e.target.value)} className="flex-1 bg-transparent font-serif-num text-[16px]"/></div>
             </div>
-            <button disabled={saving||!editingAccount.name.trim()} type="submit" className="mt-4 w-full h-11 rounded-[14px] bg-[#3A312B] text-[#FFFDF9] text-[13.5px] font-medium">{isNew?'添加账户':'保存余额'}</button>
+            <button disabled={saving||!editingAccount.name.trim()} type="submit" className="mt-4 w-full h-11 rounded-[14px] bg-ledger-ink text-ledger-surface-strong text-[13.5px] font-medium">{isNew?'添加账户':'保存余额'}</button>
             {!isNew&&editingAccount.id!=='alipay'&&<button disabled={saving} type="button" className="w-full text-[#C8645E] text-sm py-2" onClick={async()=>{if(confirm('删除此账户？')&&await onDeleteAccount(editingAccount.id))setEditingAccount(null)}}>删除账户</button>}
           </form>
         </BottomSheet>

@@ -6,11 +6,11 @@ import mimetypes
 import os
 import queue
 import re
-import stat
 import threading
 from pathlib import Path
 
 from veil import prompts
+from veil.paths import is_reparse_or_link, path_key
 from urllib.parse import unquote, urlsplit
 
 
@@ -33,7 +33,6 @@ SUPPORTED_EXTENSIONS = frozenset({
     ".mp4", ".webm",
 })
 PAGE_EXTENSIONS = frozenset({".html", ".htm"})
-REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 IMAGE_PROMPT_ID = 'safety.untrusted_lab_page'
 
 
@@ -57,15 +56,7 @@ def _is_reparse_point(path: Path) -> bool:
         info = path.lstat()
     except OSError:
         return False
-    return stat.S_ISLNK(info.st_mode) or bool(
-        getattr(info, "st_file_attributes", 0) & REPARSE_POINT)
-
-
-def _path_key(path: Path) -> str:
-    value = os.path.normcase(os.path.normpath(str(path)))
-    if os.name == "nt":
-        value = value.removeprefix("\\\\?\\").removeprefix("\\\\.\\")
-    return value.rstrip("\\/")
+    return is_reparse_or_link(info)
 
 
 def _safe_lab_file(lab: Path, relative: str, *, page=False, must_exist=True, preview=True) -> Path:
@@ -99,7 +90,7 @@ def _safe_lab_file(lab: Path, relative: str, *, page=False, must_exist=True, pre
         resolved = candidate.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
         raise ValueError("The Lab page or one of its path components does not exist.") from exc
-    if _path_key(resolved) != _path_key(candidate) or not resolved.is_relative_to(lab):
+    if path_key(resolved) != path_key(candidate) or not resolved.is_relative_to(lab):
         raise ValueError("The resolved path is outside Lab.")
     if not resolved.is_file():
         raise ValueError("Only regular files can be previewed.")

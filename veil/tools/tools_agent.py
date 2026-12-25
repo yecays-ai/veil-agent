@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 from veil.brain.memory_tool_protocol import NATIVE_TOOLS
 from veil.core.agent_types import character_name, identity_text, UserError
-from veil.paths import atomic_write_bytes, file_identity, is_reparse_or_link, lab_name_problem
+from veil.paths import atomic_write_bytes, file_identity, is_reparse_or_link, lab_name_problem, path_key
 from veil.tools import approvals, tool_failures
 from veil.tools.tool_access import ToolBinding, ToolDirectory, tool_policy
 from veil.core.capability_state import capability_transaction, save_capabilities, record_update
@@ -48,13 +48,6 @@ def _redirected(path):
     return is_reparse_or_link(path.lstat())
 
 
-def _path_key(path):
-    value = os.path.normcase(os.path.normpath(str(path)))
-    if os.name == 'nt':
-        value = value.removeprefix('\\\\?\\').removeprefix('\\\\.\\')
-    return value.rstrip('\\/')
-
-
 def checked_path(root, value):
     if not isinstance(value, str) or not value.strip() or '\x00' in value:
         raise ValueError('invalid path')
@@ -65,7 +58,7 @@ def checked_path(root, value):
         base, target = root.resolve(strict=True), candidate.resolve(strict=False)
     except (OSError, RuntimeError) as exc:
         raise ValueError('unresolvable path') from exc
-    base_key, target_key = _path_key(base), _path_key(target)
+    base_key, target_key = path_key(base), path_key(target)
     if target_key != base_key and not target_key.startswith(base_key + os.sep):
         raise ValueError('outside workspace')
     return target
@@ -351,7 +344,7 @@ class FilesystemTools:
         self.workspace_operation_lock = threading.RLock()
         role_path = Path(store.root) / cfg.id
         role_root = role_path.resolve()
-        if _path_key(role_path.parent.resolve() / cfg.id) != _path_key(role_root) or not role_root.is_relative_to(self.root):
+        if path_key(role_path.parent.resolve() / cfg.id) != path_key(role_root) or not role_root.is_relative_to(self.root):
             raise UserError('角色数据目录被重定向，文件工具已停止。')
         self.cap_path = role_path / 'capabilities.json'
         self.lab = None
@@ -599,7 +592,7 @@ class FilesystemTools:
         if not journal:
             return False
         try:
-            return _path_key(target).casefold() == _path_key(checked_path(self.workspace, journal)).casefold()
+            return path_key(target).casefold() == path_key(checked_path(self.workspace, journal)).casefold()
         except (ValueError, OSError):
             return True
 
@@ -772,7 +765,7 @@ class FilesystemTools:
         granted = (bool(allowed) and isinstance(grant, dict) and grant.get('version') == 1
                    and isinstance(granted_path, str) and granted_path.replace('\\', '/').casefold() == summary.replace('\\', '/').casefold()
                    and (grant.get('device'), grant.get('inode'), grant.get('ctime_ns'), grant.get('size')) == identity
-                   and _path_key(target).casefold() == _path_key(checked_path(self.workspace, allowed)).casefold())
+                   and path_key(target).casefold() == path_key(checked_path(self.workspace, allowed)).casefold())
         denied_msg = '{user_name} did not approve this append, so no content was added. Ask for approval if it is still needed.'
         append_scope = {'op': 'append_file', 'path': str(target), 'identity': list(identity)}
         one_off = None if granted or direct else approvals.ask_now(approval, kind='action', summary=summary, scope=append_scope, should_stop=should_stop,

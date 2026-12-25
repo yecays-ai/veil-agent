@@ -24,24 +24,24 @@ export const PeriodSummaryCard: React.FC<PeriodSummaryCardProps> = ({
       aria-label="双人周期收支汇总"
       className="warm-card rounded-[22px] px-2.5 py-3.5"
     >
-      <div className="grid grid-cols-3 divide-x divide-[#EFE7DC]">
+      <div className="grid grid-cols-3 divide-x divide-ledger-surface-muted">
         {summaries.map((item) => (
           <button
             key={item.id}
             type="button"
             onClick={() => onSelectPeriod?.(item.id)}
-            className="px-2.5 py-0.5 text-left rounded-[12px] hover:bg-[#FAF6F0] active:bg-[#F3ECE2] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8645E]/25"
+            className="px-2.5 py-0.5 text-left rounded-[12px] hover:bg-ledger-shell-solid active:bg-ledger-surface-muted transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8645E]/25"
           >
             <div className="flex items-baseline justify-between gap-1">
-              <span className="text-[11.5px] font-medium text-[#332B25]">
+              <span className="text-[11.5px] font-medium text-ledger-ink">
                 {item.label}
               </span>
-              <span className="text-[10px] text-[#9E9388] tabular-nums truncate">
+              <span className="text-[10px] text-ledger-ink-muted tabular-nums truncate">
                 {item.subLabel}
               </span>
             </div>
 
-            <div className="mt-1.5 font-serif-num text-[14px] font-semibold text-[#332B25] tracking-[-0.01em] truncate">
+            <div className="mt-1.5 font-serif-num text-[14px] font-semibold text-ledger-ink tracking-[-0.01em] truncate">
               -¥{formatCurrency(item.expense)}
             </div>
 

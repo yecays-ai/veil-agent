@@ -1,0 +1,31 @@
+.veil-voice-recorder .audio-recorder {
+  width: 36px; height: 36px; background: transparent; box-shadow: none;
+  border-radius: 999px; color: var(--veil-ink-muted); transition: none;
+  box-sizing: border-box; display: flex; align-items: center; -webkit-tap-highlight-color: transparent;
+}
+.veil-voice-recorder .audio-recorder .display-none,
+.veil-voice-recorder[data-sending] .audio-recorder { display: none !important; }
+.veil-voice-recorder .audio-recorder.recording {
+  width: 100%; height: 44px; padding: 4px 6px; gap: 6px;
+  background: var(--veil-surface-muted); border-radius: 18px;
+}
+.veil-voice-recorder .audio-recorder-mic,
+.veil-voice-recorder .audio-recorder-options {
+  box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center;
+  flex: none; gap: 4px; height: 36px; padding: 0 8px; border-radius: 12px;
+  color: var(--veil-ink-muted); background: transparent; font-size: 12px;
+  white-space: nowrap; cursor: pointer;
+}
+.veil-voice-recorder .audio-recorder-mic { width: 36px; }
+.veil-voice-recorder .audio-recorder.recording .audio-recorder-mic {
+  order: 4; width: auto; padding: 0 12px; border-radius: 12px;
+  background: var(--veil-accent); color: var(--veil-accent-ink);
+}
+.veil-voice-recorder .audio-recorder-options ~ .audio-recorder-options { padding: 0 8px; border-radius: 12px; }
+.veil-voice-recorder [data-testid=ar_cancel] { color: var(--veil-danger); }
+.veil-voice-recorder .audio-recorder-timer {
+  flex: none; margin-left: 4px; font-family: inherit; color: var(--veil-ink-muted);
+  font-size: 12px; font-variant-numeric: tabular-nums; font-weight: 400; line-height: 1;
+}
+.veil-voice-recorder .audio-recorder-visualizer { flex: 1; min-width: 0; margin-left: 0; overflow: hidden; justify-content: center; display: flex; align-self: center; align-items: center; }
+.veil-voice-recorder .audio-recorder-visualizer canvas { display: block; max-width: 100%; height: 30px; }

@@ -167,8 +167,8 @@ class MoodTests(CalendarFixture):
             self.assertEqual(self.records.invoke({'action': 'mood', 'emoji': 'happy'})[1], '被拒绝')
 
     def test_every_emoji_in_the_full_picker_can_be_saved(self):
-        # desktop/emoji-data.js is what "更多 emoji" offers; each one must pass the server's check.
-        text = (Path(__file__).resolve().parents[1] / 'desktop' / 'emoji-data.js').read_text(encoding='utf-8')
+        # desktop/ui/src/constants/legacyEmoji.js is what "更多 emoji" offers; each one must pass the server's check.
+        text = (Path(__file__).resolve().parents[1] / 'desktop' / 'ui' / 'src' / 'constants' / 'legacyEmoji.js').read_text(encoding='utf-8')
         groups = json.loads(text.split('window.VEIL_EMOJI=', 1)[1].rstrip().rstrip(';'))
         emoji = [item[0] for group in groups for item in group[1]]
         self.assertGreater(len(emoji), 1500)

@@ -69,7 +69,7 @@
 - 聊天轮次从 veil/core/veil_agent.py 进；请求上下文、工具续轮和消息投递在 veil/chat/。预算与角色配置分别找 veil/core/budget.py、character_config.py。
 - 桌面进程与 Hub 找 veil/server/web_agent.py；HTTP 接入在 local_http.py，桌面 API 分派在 http_routes.py。
 - 记忆读写从 veil/brain/ 进；Brain 库读写各归 storage/brain_read.py、storage/brain_writer.py，召回在 recall/；Dream 运行归 cognitive_consolidation.py，持久状态归 consolidation_state.py。
-- 桌面入口 desktop/chat.html 列出实际加载的脚本；聊天、模型与指令、Brain 各页不挤回同一文件。历史交接和旧工单查 Git，不追加到当前清单。
+- 桌面与手机共用入口 desktop/ui/src/App.tsx，账本入口 desktop/bookkeeping/src/App.tsx；各业务页按现有职责维护。历史交接和旧工单查 Git，不追加到当前清单。
 
 ## 3. AI 审查机器人降噪规则
 

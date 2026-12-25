@@ -1,0 +1,357 @@
+'use strict';
+// Real Electron host/React renderer against an isolated local HTTP fixture only.
+const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const assert = require('node:assert/strict');
+app.on('browser-window-created', (_event, window) => window.setOpacity(0));
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const wait = async (check, description) => {
+  for (let i=0;i<100;i++) { if (await check()) return; await new Promise(r=>setTimeout(r,100)); }
+  throw Error(description);
+};
+let server, temp;
+const failsafe = setTimeout(()=>app.exit(1),90000);
+(async()=>{
+  temp=await fs.mkdtemp(path.join(os.tmpdir(),'veil-react-smoke-'));
+  process.env.VEIL_DESKTOP_TEST='1'; process.env.VEIL_DESKTOP_DATA=temp;
+  const oldStyle = ':root { --legacy-appearance-marker: preserved; }';
+  const oldBackground = Buffer.from('archived background fixture');
+  await fs.writeFile(path.join(temp,'desktop.json'),JSON.stringify({root:temp,detachedViews:[],backgroundExt:'.png'}));
+  await fs.writeFile(path.join(temp,'chat-custom.css'),oldStyle);
+  await fs.writeFile(path.join(temp,'appearance-background.png'),oldBackground);
+  const side={blocked:false,remark:"",signature:"",pat_text:""};const relationship={user:{...side},character:{...side}};
+  let busy=false;
+  const cognition={learned:{sections:{facts:{text:'Fictional retained fact'},growth:{text:'Fictional retained growth'}},relationship:{updated_at:'r1',items:[{id:'fixture-rel',text:'Fictional uncertain relationship',status:'uncertain',locked:false},{id:'fixture-old-rel',text:'Fictional old relationship',status:'outdated'}]},ongoing:{updated_at:'o1',items:[{id:'fixture-done',text:'Fictional completed item',status:'completed',sources:[]}]}},versions:[],consolidation:{available:true}};
+  let voiceStyle={available:true,enabled:false,text:'Fictional speaking style',characters:25,limit:400,samples:1};
+  let checkpoint={id:'fixture-checkpoint',status:'open',goal:'Fictional current task',next_step:'Fictional next step',confirmed:[{tool:'fixture-tool',state:'done'}]};
+  const liveContext=()=>({turns:[{kind:'chat',history_rounds:12,actual_input_tokens:1234,tools:[{tool:'fixture-tool'}]}],tool_inventory:{rows:[{name:'fixture-tool',bytes:100}],always_on_bytes:100,recent_call_total:1},voice_style:voiceStyle,work_checkpoint:checkpoint});
+  let modelView={use:{peter:'fixture',autonomy:'follow-chat',delegate:'',background:'fixture',glance:'follow-chat',image_gen:''},endpoints:[{id:'relay',name:'Fixture Relay',base_url:'https://relay.invalid/v1',key_set:true}],models:[{id:'fixture',model:'fixture-model',label:'Fixture',endpoint:'relay',endpoint_name:'Fixture Relay',key_set:true},{id:'fixture-alt',model:'fixture-alt-model',label:'Fixture Alt',endpoint:'relay',endpoint_name:'Fixture Relay',key_set:true},{id:'builtin-fixture',model:'builtin-fixture-model',label:'Builtin Fixture',builtin:true,endpoint_name:'Builtin',key_set:true}],authorized_models:[],request_options:{peter:{reasoning_effort:'high'}},presets:{}};
+  let mcpView={enabled:true,revision:8,services:[{id:'sample',enabled:true,permission:'ask',status:'connected',tools:['fixture-first-tool']},{id:'galatea_garden',builtin:true,enabled:true,status:'connected',tools:['fixture-garden-tool']} ]};
+  const modelWrites=[],external=[],relationshipWrites=[],budgetWrites=[];
+  let consolidation={enabled:false,daily_cap_cny:1,interval_hours:8,max_runs_per_day:2,settings_revision:3,spent_cny:0,pending_cny:0,remaining_cny:1,status_text:'Fixture off'};
+  const cap={spent_cny:0,limit_cny:10,remaining_cny:10};
+  shell.openExternal=async url=>{external.push(url)}; // Record calls; never launch a real browser.
+
+  const fixtureDay=new Date().toLocaleDateString('sv-SE');
+  const token='test-local-fixture', requests=[], events=[{id:1,kind:'assistant',text:'Fictional saved history',message_id:'history-1',history:true,time:new Date().toISOString()}];
+  server=http.createServer(async (req,res)=>{
+    const u=new URL(req.url,'http://127.0.0.1'); requests.push([req.method,u.pathname]);
+    res.setHeader('Content-Type','application/json');
+    if(req.headers['x-token']!==token){res.statusCode=403;return res.end('{}');}
+    let data={ok:true};
+    if (u.pathname==='/api/events') data={events:events.filter(e=>e.id>Number(u.searchParams.get('after'))),ready:true,busy,tool_activity:[{call_id:"fixture-tool",tool:"fixture-tool",detail:"Fictional tool result",state:"\u6210\u529f",category:"tool"}],started_at:1,name:'Ghost',character_name:'Ghost',user_name:'Mira',activity_enabled:false,glance_enabled:false,models:modelView,...(!u.searchParams.has('context')&&!u.searchParams.has('compact')?{live_context:liveContext()}: {})};
+    else if(u.pathname==='/api/send'){
+      let raw='';for await(const chunk of req)raw+=chunk;
+      const body=JSON.parse(raw); assert.equal(req.headers.origin,'http://127.0.0.1:'+server.address().port);
+      events.push({id:events.length+1,kind:'user',text:body.text,message_id:'canonical-fixture',request_id:body.request_id,time:new Date().toISOString()});
+    } else if(u.pathname==='/api/chat/search') data={items:[],more:false};
+    else if(u.pathname==='/api/models/use') {
+      let raw='';for await(const chunk of req)raw+=chunk;
+      const body=JSON.parse(raw); modelWrites.push(body);
+      modelView={...modelView,use:{...modelView.use,[body.role]:body.model},request_options:body.model==='fixture-alt'?{peter:{reasoning_effort:'low'}}:{peter:{reasoning_effort:'high'}}};
+      await new Promise(r=>setTimeout(r,100));data={models:modelView};
+    } else if(u.pathname==='/api/mcp') {
+      assert.equal(req.method,'GET');
+      if(u.searchParams.get('retry')==='1')mcpView={...mcpView,revision:9,services:mcpView.services.map(x=>x.id==='galatea_garden'?{...x,tools:['fixture-garden-refreshed']}:x)};
+      data=mcpView;
+    }
+    else if(u.pathname==='/api/voice-style') {let raw='';for await(const chunk of req)raw+=chunk;voiceStyle={...voiceStyle,...JSON.parse(raw)};data={voice_style:voiceStyle};}
+    else if(u.pathname==='/api/work-checkpoint') {let raw='';for await(const chunk of req)raw+=chunk;assert.deepEqual(JSON.parse(raw),{action:'close',id:checkpoint.id});checkpoint={...checkpoint,status:'closed'};data={work_checkpoint:checkpoint};}
+    else if(u.pathname==='/api/pending-approvals') data={items:[]};
+    else if(u.pathname==='/api/stickers') data={packs:[]};
+    else if(u.pathname==='/api/peter-page') {
+      if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw); const group=body.action.includes('ongoing')?'ongoing':'relationship';const block=cognition.learned[group];assert.equal(body.expected_updated_at,block.updated_at);
+        if(body.action==='save_'+group)block.items=body.items;
+        if(body.action==='lock_relationship')block.items.find(x=>x.id===body.id).locked=body.locked;
+        if(body.action==='restore_relationship')block.items.push({id:'restored-fixture',text:'Fictional restored relationship',status:'confirmed'});
+        block.updated_at+='x';data=cognition;
+      }else data=u.searchParams.get('view')==='cognition'?cognition:{persona:{text:'Fictional persona'},background:{text:'Fictional background'},user_persona:{text:'Fictional user'}};
+    }
+    else if(u.pathname==='/api/message/action') {let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);if(body.action!=='relationship_state')relationshipWrites.push(body);
+      if(['remark','signature','pat_text'].includes(body.action))relationship.user[body.action]=body.value;
+      if(body.action==='block')relationship.user.blocked=body.blocked;
+      data={relationship};}
+    else if(u.pathname==='/api/instructions') data={categories:[]};
+    else if(u.pathname==='/api/request-snapshots') data={items:[{request_id:'fixture-request',model:'fictional-snapshot-model',steps:1}]};
+    else if(u.pathname==='/api/memory/library') data={items:[{memory_id:'mem_fixture',title:'Fictional memory title',body:'Fictional memory detail'}],filtered:1};
+    else if(u.pathname==='/api/memory/events') data={events:[{event_id:'evt_fixture',title:'Fictional event'}]};
+    else if(u.pathname==='/api/brain/overview') data={counts:{active:1,archived:0},layers:[]};
+    else if(u.pathname==='/api/brain/consolidation') data={available:true};
+    else if(u.pathname==='/api/brain/health') data={report:{summary:{status_label:'Fictional health status'},checks:[]},markdown:'Fictional health report',settings:{enabled:true,schedule:'manual_only'}};
+    else if(u.pathname==='/api/brain/recall-turns') data={items:[{request_id:'fixture-recall',summary:'Fictional recall turn',model:'fictional-recall-model'}],total:1};
+    else if(u.pathname==='/api/life') data={records:[{id:'fixture-lan-event',kind:'event',title:'Fictional user event',content:'',date:new Date().toLocaleDateString('sv-SE'),state:'active',created_by:'user'},{id:'fixture-character-event',kind:'event',title:'Fictional character event',content:'',date:new Date().toLocaleDateString('sv-SE'),state:'active',created_by:'character'}],moods:{},periods:[],auto_record_enabled:false};
+    else if(u.pathname==='/api/screen-pop/next') data={commands:[]};
+    else if(u.pathname==='/api/bookkeeping') data={accounts:[],transactions:[],categories:[],prefs:{bookName:"Fixture ledger",homeHeadline:"Fixture day",monthStartDay:1,walletPrefs:{}},wallet:{revision:1,pocket_cents:0,savings_cents:0,transactions:[]}};
+    else if(u.pathname==='/api/budget/summary') data={schema_version:1,day:'2026-12-24',daily:cap,monthly:cap,pending_cny:0,ledger_unverified:false,categories:[],breakdown:[],cognitive_consolidation:consolidation};
+    else if(u.pathname==='/api/brain/consolidation/settings') {let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);budgetWrites.push(body);consolidation={...consolidation,enabled:body.values.enabled??consolidation.enabled,daily_cap_cny:body.values.daily_budget_cny??consolidation.daily_cap_cny,interval_hours:body.values.interval_hours??consolidation.interval_hours,max_runs_per_day:body.values.max_runs_per_day??consolidation.max_runs_per_day,settings_revision:consolidation.settings_revision+1};data={ok:true};}
+    else if(u.pathname==='/api/wallet') data={pocket_cents:0,savings_cents:0,transactions:[]};
+    else if(u.pathname==='/api/chat/together') data={today:fixtureDay,since:fixtureDay,days:1,streak:1,lit_today:true,activity:{[fixtureDay]:2}};
+    else if(u.pathname==='/api/health') data={ready:true};
+    else if(req.method==='POST'&&!['/api/composing','/api/request-reply'].includes(u.pathname)){res.statusCode=400;data={error:'Unexpected fixture write'};}
+    res.end(JSON.stringify(data));
+  });
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  const origin='http://127.0.0.1:'+server.address().port;
+  const backend=require('../backend.cjs');backend.validRoot=async()=>true;backend.connect=async()=>({origin,url:origin+'/?t='+token,character_name:'Ghost',user_name:'Mira'});
+  dialog.showErrorBox=(_title,message)=>console.error("host error:",message);
+  const hostCalls=[];const handle=ipcMain.handle.bind(ipcMain);
+  ipcMain.handle=(channel,handler)=>handle(channel,async(event,...args)=>{
+    const entry=event.senderFrame?.url;const result=await handler(event,...args);
+    if(channel==='chat:request')hostCalls.push({entry,path:args[0],method:args[1]?'POST':'GET',action:args[1]?.action,status:result.status});
+    return result;
+  });
+  const permissions=require('../main.cjs');
+  let win; await wait(()=>{win=BrowserWindow.getAllWindows().find(w=>/ui\/dist\/index\.html$/.test(w.webContents.getURL()));return !!win},'new host failed to load');
+  const run=s=>win.webContents.executeJavaScript(s);
+  await wait(()=>run('document.body.textContent.includes("Fictional saved history")'),'React timeline not rendered');
+  assert.equal(await run("['getCustomCss','saveCustomCss','resetCustomCss','openCustomCss','onCustomCssChanged','chooseBackground','saveBackground','getBackground','clearBackground'].some(name=>name in window.veilDesktop)"),false);
+  assert.equal(await run("getComputedStyle(document.documentElement).getPropertyValue('--legacy-appearance-marker')"),'');
+  const prefs=win.webContents.getLastWebPreferences();assert.equal(prefs.contextIsolation,true);assert.equal(prefs.sandbox,true);assert.equal(prefs.nodeIntegration,false);assert.notEqual(prefs.webSecurity,false);
+  assert.equal(win.isAlwaysOnTop(),false);assert.equal(win.isMinimizable(),true);
+  const url=win.webContents.getURL();assert.ok(permissions.canRequestChatMedia(win.webContents,'media',{requestingUrl:url,mediaTypes:['audio']},win));assert.equal(permissions.canRequestChatMedia(win.webContents,'media',{requestingUrl:url,mediaTypes:['video']},win),false);
+  assert.equal(await run('window.veilDesktop.request("/api/health").then(r=>r.status)'),200);
+  assert.equal(await run('window.veilDesktop.request("/api/chat/search?kind=media&sender=assistant").then(r=>r.status)'),200);
+  assert.equal(await run('window.veilDesktop.request("/api/chat/search?kind=unknown").then(r=>r.status)'),403);
+  await run('document.querySelector("textarea").focus()');await win.webContents.insertText('Fictional new message');
+  const sendSelector='button[aria-label="\u53d1\u9001\u6d88\u606f"]';
+  await wait(()=>run(`!document.querySelector(${JSON.stringify(sendSelector)}).disabled`),'new message not sendable');
+  await run(`document.querySelector(${JSON.stringify(sendSelector)}).click()`);
+  await wait(()=>run('!!document.querySelector("[data-message-id=canonical-fixture]")'),'canonical sent bubble not received');
+  assert.equal(requests.filter(r=>r[0]==='POST'&&r[1]==='/api/send').length,1);
+  await run('window.veilDesktop.windowControl("toggle-maximize")');await wait(()=>win.isMaximized(),'maximize failed');
+  await run('window.veilDesktop.windowControl("toggle-maximize")');await wait(()=>!win.isMaximized(),'restore failed');
+  await run('window.veilDesktop.windowControl("minimize")');await wait(()=>win.isMinimized(),'minimize failed');win.restore();
+  // Every page shares the original model island and a real native title-bar drag region.
+  async function checkChrome(label, window=win, call=run){
+    const result=await call(`(()=>{const d=document.querySelector('[data-window-drag],header.veil-window-drag'), r=d?.getBoundingClientRect();if(!r)return null;
+      const controls=[...document.querySelectorAll('.veil-window-button')].map(b=>{const c=b.getBoundingClientRect();return {x:Math.round(c.x+c.width/2),y:Math.round(c.y+c.height/2),hit:document.elementFromPoint(c.x+c.width/2,c.y+c.height/2)?.closest('button')===b}});
+      const pts=[];for(let x=r.left+8;x<r.right-8;x+=8){const y=r.top+r.height/2;if(document.elementFromPoint(x,y)===d||document.elementFromPoint(x,y)?.closest('.veil-window-drag')===d)pts.push({x:Math.round(x),y:Math.round(y)})}
+      return {region:getComputedStyle(d).getPropertyValue('-webkit-app-region'),width:r.width,points:pts,controls,model:!!document.querySelector('.veil-top-island'),modelHit:[...document.querySelectorAll('.veil-top-island button')].filter(b=>b.getClientRects().length>0).slice(0,3).every(b=>{const c=b.getBoundingClientRect();return document.elementFromPoint(c.x+c.width/2,c.y+c.height/2)?.closest('button')===b})}})()`);
+    assert.ok(result?.region==='drag'&&result.points.length>=8,label+' lacks a usable drag strip: '+JSON.stringify(result));
+    assert.ok(result.controls.length===3&&result.controls.every(c=>c.hit),label+' window controls obstructed');
+    if(window===win){assert.ok(result.model&&result.modelHit,label+' original model island missing or obstructed')}
+    if(process.platform==='win32'&&process.env.VEIL_PYTHON){
+      const {screen}=require('electron'),{execFile}=require('node:child_process'),content=window.getContentBounds(),handle=window.getNativeWindowHandle().readBigUInt64LE().toString();
+      const pts=[result.points[Math.floor(result.points.length/2)], result.controls[0]].map(p=>screen.dipToScreenPoint({x:content.x+p.x,y:content.y+p.y}));
+      const code='import ctypes,sys,json; u=ctypes.windll.user32; hwnd=int(sys.argv[1]); pts=json.loads(sys.argv[2]); print(json.dumps([u.SendMessageW(ctypes.c_void_p(hwnd),0x84,0,((p["y"]&65535)<<16)|(p["x"]&65535)) for p in pts]))';
+      const {stdout}=await require('node:util').promisify(execFile)(process.env.VEIL_PYTHON,['-c',code,handle,JSON.stringify(pts)],{encoding:'utf8',windowsHide:true,timeout:5000}); const hits=JSON.parse(stdout);
+      assert.equal(hits[0],2,label+' native WM_NCHITTEST did not return HTCAPTION: '+JSON.stringify(hits));
+      assert.notEqual(hits[1],2,label+' native window button incorrectly draggable');
+    }
+    console.log('WINDOW CHROME PASS '+label);
+  }
+  const tabs=['聊天','生活记录','自主活动','我的主页','记忆库','记忆引擎','账本预算','工具与 MCP','指令与诊断','统一配置','查看 Ghost 主页'];
+  for(const label of tabs){
+    const selector='[data-desktop-rail] button[aria-label='+JSON.stringify(label)+']';
+    await run(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    await wait(()=>run(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('aria-current')==='page'`),'navigation did not select '+label);
+    await new Promise(r=>setTimeout(r,160));
+    await checkChrome(label);
+  }
+  await run('document.querySelector(\'[data-desktop-rail] button[aria-label="聊天"]\').click()');
+  const ledgerSelector='button[aria-label="\u8d26\u672c\u9884\u7b97"]';
+  await run(`document.querySelector(${JSON.stringify(ledgerSelector)}).click()`);
+  await wait(()=>requests.some(r=>r[0]==='GET'&&r[1]==='/api/bookkeeping'),'bookkeeping did not fetch through parent bridge');
+  let ledgerFrame;await wait(()=>!!(ledgerFrame=win.webContents.mainFrame.frames.find(f=>/bookkeeping\/dist\/index\.html/.test(f.url))),'ledger frame not loaded');
+  assert.equal(await run('document.querySelector("iframe").getBoundingClientRect().top >= document.querySelector("[aria-label=窗口控制]").getBoundingClientRect().bottom'),true,'native window controls overlap ledger content');
+  const parentPalette=()=>run('getComputedStyle(document.documentElement).getPropertyValue("--veil-shell-solid").trim()');
+  const childPalette=()=>ledgerFrame.executeJavaScript('document.documentElement.style.getPropertyValue("--veil-ledger-shell-solid").trim()');
+  await wait(async()=>!!(await childPalette())&&(await childPalette())===(await parentPalette()),'ledger theme did not arrive');
+  const originalPalette=await childPalette();
+  await run('document.querySelector("button[role=radio][aria-checked=false]").click()');
+  await wait(async()=>(await childPalette())!==originalPalette&&(await childPalette())===(await parentPalette()),'theme did not follow selection');
+  assert.equal(await ledgerFrame.executeJavaScript('typeof window.veilDesktop'),'undefined','bookkeeping frame must not get host preload');
+  const bookCall=js=>ledgerFrame.executeJavaScript(js);
+  await wait(()=>bookCall('[...document.querySelectorAll("button")].some(e=>e.textContent.includes("今日 API"))'),'ledger API cost entry absent');
+  await bookCall('[...document.querySelectorAll("button")].find(e=>e.textContent.includes("今日 API")).click()');
+  await wait(()=>bookCall('[...document.querySelectorAll("button")].some(e=>e.textContent.includes("后台模块预算与频率"))'),'budget settings absent');
+  await bookCall('[...document.querySelectorAll("button")].find(e=>e.textContent.includes("后台模块预算与频率")).click()');
+  const consForm='[...document.querySelectorAll("form")].find(e=>e.querySelector("h4")?.textContent==="后台认知巩固")';
+  await wait(()=>bookCall(`!!(${consForm})`),'consolidation controls absent');
+  assert.equal(await bookCall(`(${consForm}).querySelector('input[type=checkbox]').checked`),false);
+  await bookCall(`(${consForm}).querySelector('input[type=checkbox]').click()`);
+  for(const label of ['日额度','间隔','日次数'])await bookCall(`(${consForm}).querySelector('button[aria-label="增加'+${JSON.stringify(label)}+'"]').click()`);
+  await bookCall(`(${consForm}).querySelector('button[type=submit]').click()`);
+  await wait(()=>budgetWrites.length===1,'ledger consolidation save did not reach backend');
+  assert.deepEqual(budgetWrites,[{values:{enabled:true,daily_budget_cny:1.5,interval_hours:9,max_runs_per_day:3},expected_revision:3}]);
+  await wait(()=>bookCall(`(${consForm}).textContent.includes("已保存")`),'ledger save result absent');
+  await run(`document.querySelector('button[aria-label="指令与诊断"]').click()`);
+  await wait(()=>run('[...document.querySelectorAll("[role=tab]")].some(e=>e.textContent.includes("请求快照"))'),'context tab missing');
+  await run('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("请求快照")).click()');
+  await wait(()=>run('[...document.querySelectorAll("summary")].some(e=>e.textContent==="当前上下文")'),'live context entry missing');
+  await run('[...document.querySelectorAll("summary")].find(e=>e.textContent==="当前上下文").click()');
+  await wait(()=>run('document.body.textContent.includes("Fictional current task") && document.body.textContent.includes("1234 tokens")'),'live context missing actual checkpoint and token evidence');
+  await run(`document.querySelector('input[aria-label="说话方式"]').click()`);
+  await wait(()=>voiceStyle.enabled,'voice style toggle did not use the real endpoint');
+  await run('window.confirm=()=>true;[...document.querySelectorAll("button")].find(e=>e.textContent==="结束断点").click()');
+  await wait(()=>checkpoint.status==='closed','checkpoint close did not use the real endpoint');
+  await run(`document.querySelector('button[aria-label="我的主页"]').click()`);
+  const editProfileField=async(call,label,value)=>{
+    await wait(()=>call(`[...document.querySelectorAll("h2")].some(e=>e.textContent===${JSON.stringify(label)})`),'profile field missing '+label);
+    await call(`[...document.querySelectorAll("h2")].find(e=>e.textContent===${JSON.stringify(label)}).closest("section").querySelector("button").click()`);
+    await call(`(()=>{const e=document.querySelector('[aria-label="'+${JSON.stringify(label)}+'"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+    await call('[...document.querySelectorAll("button")].find(e=>e.textContent==="保存").click()');
+    await wait(()=>call(`document.body.textContent.includes(${JSON.stringify(value)})`),"profile value not visible "+label);
+  };
+  await editProfileField(run,'我的签名','Fictional signature');
+  await wait(()=>relationship.user.signature==='Fictional signature','signature did not persist through API');
+  await editProfileField(run,'我的拍一拍','揉了揉{name}的脑袋');
+  await wait(()=>relationship.user.pat_text==='揉了揉{name}的脑袋','pat text did not persist through API');
+  const viewCalls=view=>hostCalls.filter(c=>c.entry?.includes('?view='+view+'&detached=1'));
+  async function openView(view, route, text, railLabel){
+    if (railLabel) {
+      const target = `document.querySelector('[data-desktop-rail] button[aria-label="'+${JSON.stringify(railLabel)}+'"]')`;
+      const open = async () => {
+        await run(`(()=>{const b=${target},r=b.getBoundingClientRect();b.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:r.left+20,clientY:r.top+20,screenX:screenX+r.left+20,screenY:screenY+r.top+20}));})()`);
+        await wait(()=>run('!!document.querySelector("[popover]:popover-open [role=menuitem]")'),'rail context menu did not open');
+      };
+      await open();
+      win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
+      win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
+      await wait(()=>run('!document.querySelector("[popover]:popover-open")'),'rail context menu did not dismiss via Escape');
+      await open();
+      assert.ok(await run('(()=>{const r=document.querySelector("[popover]:popover-open").getBoundingClientRect();return r.width>0&&r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight})()'),'rail context menu clipped outside window');
+      const outside = await run('(()=>{const r=document.querySelector("[data-desktop-rail] button[title=VEIL]").getBoundingClientRect();return {x:Math.round(r.left+20),y:Math.round(r.top+20)}})()');
+      win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...outside});
+      win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...outside});
+      await wait(()=>run('!document.querySelector("[popover]:popover-open")'),'rail context menu did not dismiss via outside click');
+      await open();
+      await run('document.querySelector("[popover]:popover-open [role=menuitem]").click()');
+    } else assert.equal(await run(`window.veilDesktop.detachView(${JSON.stringify(view)},{x:0,y:0})`),true);
+    let detached;await wait(()=>{detached=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/ui/dist/index.html?view='+view+'&detached=1'));return !!detached},'detached '+view+' did not load');
+    const call=s=>detached.webContents.executeJavaScript(s);
+    await wait(()=>viewCalls(view).some(c=>c.path.split('?')[0]===route && c.status===200),'detached '+view+' failed '+route);
+    if(text)await wait(()=>call(`document.body.textContent.includes(${JSON.stringify(text)})`),'detached '+view+' missing real fixture '+text);
+    await wait(()=>call('!!document.querySelector("main")'),'detached page absent '+view);
+    await checkChrome('detached '+view,detached,call);
+    await new Promise(r=>setTimeout(r,200));
+    assert.deepEqual(viewCalls(view).filter(c=>c.status!==200),[],'unexpected request failure in '+view);
+    return {detached,call};
+  }
+  async function closeView(view,winData){
+    await winData.call('window.veilDesktop.windowControl("close")');
+    await wait(()=>winData.detached.isDestroyed(),'detached close failed '+view);
+    assert.equal(win.isDestroyed(),false);
+  }
+  busy=true;
+  const activity=await openView('activity','/api/pending-approvals','fixture-tool','自主活动');
+  assert.equal(await activity.call('!!document.querySelector("[data-chat-scroll]")'),false);
+  assert.equal(await activity.call('[...document.querySelectorAll("button")].some(b=>b.textContent.includes("\u505c\u6b62\u6267\u884c"))'),false);
+  assert.equal(await activity.call('window.veilDesktop.request("/api/health").then(r=>r.status)'),403);
+  assert.equal(await activity.call('window.veilDesktop.request("/api/chat/together").then(r=>r.status)'),403);
+  assert.equal(await activity.call('window.veilDesktop.request("/api/send",{text:"forbidden"}).then(r=>r.status)'),403);
+  assert.equal(await activity.call('window.veilDesktop.request("/api/stop",{}).then(r=>r.status)'),403);
+  await activity.call('window.veilDesktop.windowControl("minimize")');await wait(()=>activity.detached.isMinimized(),'detached minimize did not affect source');assert.equal(win.isMinimized(),false);activity.detached.restore();
+  await activity.call('document.querySelector("[aria-label=合回主窗口]").click()');
+  await wait(()=>activity.detached.isDestroyed(),'merge-back did not close detached window');
+  await wait(()=>run('document.body.textContent.includes("fixture-tool")'),'merge-back did not select activity in the main window');
+  busy=false;
+  const context=await openView('context','/api/request-snapshots','fictional-snapshot-model');
+  assert.equal(await context.call('document.querySelectorAll("[role=tab]").length'),1);assert.equal(viewCalls('context').some(c=>c.path==='/api/instructions'),false);
+  await context.call('[...document.querySelectorAll("summary")].find(e=>e.textContent==="当前上下文").click()');
+  await wait(()=>context.call('document.body.textContent.includes("Fictional current task")'),'detached context lost actual read-only details');
+  assert.equal(await context.call(`document.querySelector('textarea[aria-label="说话方式正文"]').readOnly`),true);
+  assert.equal(await context.call(`!!document.querySelector('input[aria-label="说话方式"]')`),false);
+  await closeView('context',context);
+  const profile=await openView('peter','/api/peter-page','Fictional persona');
+  await profile.call(`(async()=>{ const c=document.createElement('canvas'); c.width=c.height=8; const ctx=c.getContext('2d'); ctx.fillStyle='#167da6';ctx.fillRect(0,0,8,8); const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png')); const f=new File([blob],'synthetic-avatar.png',{type:'image/png'});const dt=new DataTransfer();dt.items.add(f);const input=document.querySelector('input[aria-label="更换头像"]');input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true})); })()`);
+  await wait(()=>profile.call('!![...document.querySelectorAll("button")].find(b=>b.textContent==="恢复默认头像")'),'avatar save did not update detached profile');
+  const savedAvatar=await profile.call('window.veilDesktop.getAvatar()');
+  assert.ok(savedAvatar?.startsWith('data:image/png;base64,'));
+  await wait(()=>run(`[...document.querySelectorAll("[data-desktop-rail] img")].some(img=>img.src===${JSON.stringify(savedAvatar)})`),'avatar did not sync to main rail');
+  await profile.call('[...document.querySelectorAll("button")].find(b=>b.textContent==="恢复默认头像").click()');
+  await wait(()=>profile.call('!Array.from(document.querySelectorAll("button")).some(b=>b.textContent==="恢复默认头像")'),'avatar reset did not update detached profile');
+  await wait(()=>run(`![...document.querySelectorAll("[data-desktop-rail] img")].some(img=>img.src===${JSON.stringify(savedAvatar)})`),'avatar reset did not sync to main rail');
+  assert.equal(await profile.call('window.veilDesktop.getAvatar()'),null);
+  await profile.call('[...document.querySelectorAll("button")].find(e=>e.textContent==="聊天设置").click()');
+  await editProfileField(profile.call,'备注名','Fixture remark');
+  await wait(()=>relationship.user.remark==='Fixture remark','remark did not persist from actual profile');
+  await profile.call('[...document.querySelectorAll("button")].find(e=>e.textContent.startsWith("拍一拍 ")).click()');
+  await wait(()=>relationshipWrites.some(x=>x.action==='pat'),'pat did not use the API');
+  await profile.call('[...document.querySelectorAll("button")].find(e=>e.textContent==="拉黑").click()');
+  assert.equal(relationship.user.blocked,false);
+  await profile.call('[...document.querySelectorAll("button")].find(e=>e.textContent==="确认拉黑").click()');
+  await wait(()=>relationship.user.blocked,'block not recorded');
+  await profile.call('[...document.querySelectorAll("button")].find(e=>e.textContent==="解除拉黑").click()');
+  await wait(()=>!relationship.user.blocked,'unblock not recorded');
+  assert.equal(relationship.user.remark,'Fixture remark');assert.equal(await profile.call('window.veilDesktop.request("/api/message/action",{action:"favorite",message_id:"history-1"}).then(r=>r.status)'),403);await closeView('peter',profile);
+  const me=await openView('me','/api/bookkeeping');await wait(()=>me.detached.webContents.mainFrame.frames.some(f=>f.url.includes('bookkeeping/dist/index.html?view=wallet')),'me must show wallet');await closeView('me',me);
+  const userProfile=await openView('my-profile','/api/peter-page','Fictional signature','我的主页');
+  await wait(()=>userProfile.call('document.body.textContent.includes("Fictional user")'),'detached personal profile missing');
+  assert.equal(await userProfile.call('!!document.querySelector("iframe")'),false);
+  await closeView('my-profile',userProfile);
+  const cog=await openView('brain-cognition','/api/peter-page','Fictional uncertain relationship');
+  const itemButton=(title,txt)=>cog.call(`[...([...document.querySelectorAll('p')].find(p=>p.textContent===${JSON.stringify(title)}).parentElement.querySelectorAll('button'))].find(b=>b.textContent.trim()===${JSON.stringify(txt)}).click()`);
+  await itemButton('Fictional uncertain relationship','锁定');await wait(()=>cognition.learned.relationship.items[0].locked,'relationship lock not saved');
+  await wait(()=>cog.call('document.body.textContent.includes("已锁定")'),'locked status not rendered');
+  await itemButton('Fictional uncertain relationship','确认生效');await wait(()=>cognition.learned.relationship.items[0].status==='confirmed','relationship confirm not saved');
+  await wait(()=>cog.call('!document.body.textContent.includes("确认生效")'),'confirmed status not rendered');
+  await itemButton('Fictional old relationship','恢复为当前');await wait(()=>cog.call('document.body.textContent.includes("Fictional restored relationship")'),'restored relationship missing');
+  await itemButton('Fictional completed item','重开');await wait(()=>cognition.learned.ongoing.items[0].status==='active','ongoing reopen not saved');
+  await wait(()=>cog.call('!document.body.textContent.includes("重开")'),'ongoing reopen not rendered');
+  await itemButton('Fictional completed item','编辑');await cog.call(`(()=>{const e=document.querySelector('[aria-label="进行中正文"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(e,"Fictional edited ongoing");e.dispatchEvent(new Event("input",{bubbles:true}));})()`);await cog.call('[...document.querySelectorAll("button")].find(b=>b.textContent==="保存").click()');await wait(()=>cog.call('document.body.textContent.includes("Fictional edited ongoing")'),'ongoing edit not rendered');
+  await closeView('brain-cognition',cog);
+  const mem=await openView('memory','/api/memory/library','Fictional memory title');
+  await mem.call('[...document.querySelectorAll("button")].find(b=>b.textContent.includes("Fictional memory title")).click()');await wait(()=>viewCalls('memory').some(c=>c.path==='/api/memory/library?id=mem_fixture'&&c.status===200),'memory detail not loaded');await wait(()=>mem.call('document.body.textContent.includes("Fictional memory detail")'),'memory detail not visible');assert.deepEqual(viewCalls('memory').filter(c=>c.status!==200),[]);await closeView('memory',mem);
+  for(const [view,route,text] of [
+    ['workspace-events','/api/memory/events','Fictional event'],['brain-health','/api/brain/health','Fictional health status'],['brain-recall','/api/brain/recall-turns','fictional-recall-model'],['brain-cognition','/api/peter-page','Fictional retained fact'],['life','/api/life',null],['chat','/api/events','Fictional saved history']
+   ]){const current=await openView(view,route,text);
+    if(view==='life'){
+      await wait(()=>current.call('document.body.textContent.includes("Fictional user event") && document.body.textContent.includes("Fictional character event")'),'life list lost author records');
+      await current.call(`[...document.querySelectorAll('button[role=tab]')].find(b=>b.textContent.trim()==="Ghost").click()`);
+      await wait(()=>current.call('!document.body.textContent.includes("Fictional user event") && document.body.textContent.includes("Fictional character event")'),'life author filter not using canonical author');
+      assert.equal(await current.call('window.veilDesktop.request("/api/chat/together",{since:"2000-01-01"}).then(r=>r.status)'),403);
+      assert.equal(await current.call('window.veilDesktop.focusView("chat","date:2026-12-25\\n")'),false);
+      assert.equal(await current.call('window.veilDesktop.focusView("chat","file:///forbidden")'),false);
+      await wait(()=>current.call('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="看当天聊天")'),'detached life lost date-to-chat entry');
+      await current.call('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="看当天聊天").click()');
+      await wait(()=>hostCalls.some(c=>!c.entry.includes('detached=1')&&c.path.startsWith('/api/chat/search?')&&new URL(c.path,'http://test').searchParams.get('day')===fixtureDay&&c.status===200),'life chat date did not reach the main chat search');
+    }
+    await closeView(view,current);
+  }
+  const settingsPage=await openView('more','/api/events','Fixture Relay');
+  const settingsCall=settingsPage.call;
+  await settingsCall(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim().startsWith('内置模型')).click()`);
+  await wait(()=>settingsCall(`!!document.querySelector('button[aria-label="编辑内置模型"]')`),'built-in catalog not selected');
+  await settingsCall(`document.querySelector('button[aria-label="刷新设置"]').click()`);
+  await new Promise(r=>setTimeout(r,400));
+  assert.equal(await settingsCall(`!!document.querySelector('button[aria-label="编辑内置模型"]')`),true,'settings refresh lost built-in selection');
+  await settingsCall(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='场景分配').click()`);
+  await wait(()=>settingsCall(`!!document.querySelector('textarea[aria-label="请求参数 JSON"]')`),'model routing advanced options absent');
+  await settingsCall(`[...document.querySelectorAll('summary')].find(b=>b.textContent.trim()==='请求参数').click()`);
+  assert.equal(await settingsCall(`JSON.parse(document.querySelector('textarea[aria-label="请求参数 JSON"]').value).reasoning_effort`),'high');
+  const modelSelector=`[...document.querySelectorAll('select')].find(e=>[...e.options].some(o=>o.value==='fixture-alt')&&e.value==='fixture')`;
+  await settingsCall(`(()=>{const e=${modelSelector};e.focus();e.value='fixture-alt';e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await wait(()=>modelWrites.some(x=>x.role==='peter'&&x.model==='fixture-alt'),'model select did not send one explicit role/model write');
+  await wait(()=>settingsCall(`JSON.parse(document.querySelector('textarea[aria-label="请求参数 JSON"]').value).reasoning_effort==='low'`),'switched model profile not refreshed');
+  assert.deepEqual(modelWrites,[{role:'peter',model:'fixture-alt'}]);
+  await wait(()=>settingsCall(`document.activeElement.tagName==='SELECT' && document.activeElement.value==='fixture-alt'`),'model selection lost keyboard focus');
+  await closeView('more',settingsPage);
+  const mcpPage=await openView('mcp','/api/mcp','fixture-first-tool');
+  const mcpCall=mcpPage.call;
+  const gardenButton=`[...document.querySelectorAll('button')].find(b=>b.querySelector('strong')?.textContent==='galatea_garden')`;
+  await mcpCall(`(()=>{const e=${gardenButton};e.click();e.focus()})()`);
+  await wait(()=>mcpCall('document.body.textContent.includes("fixture-garden-tool")'),'garden service not selected');
+  await mcpCall(`document.querySelector('button[aria-label="刷新 MCP"]').click()`);
+  await wait(()=>mcpCall('document.body.textContent.includes("fixture-garden-refreshed")'),'MCP refresh lost the selected service');
+  assert.equal(await mcpCall(`document.activeElement===(${gardenButton})`),true,'selected MCP service lost keyboard focus');
+  assert.equal(await mcpCall('window.veilDesktop.openMcpPage("https://fixture.invalid/")'),false);
+  await mcpCall(`document.querySelector('a[href="https://galatea.abysslumina.com/"]').click()`);
+  await wait(()=>external.includes('https://galatea.abysslumina.com/'),'MCP garden link did not open through host');
+  assert.deepEqual(external,['https://galatea.abysslumina.com/']);
+  await closeView('mcp',mcpPage);
+  const views=['activity','context','peter','my-profile','me','memory','workspace-events','brain-health','brain-recall','brain-cognition','life','more','mcp','chat'];
+  for(const view of views){
+    const calls=viewCalls(view);
+    const unexpected=calls.filter(c=>c.status!==200 && !(c.status===403 && ((view==='activity'&&['/api/health','/api/send','/api/stop','/api/chat/together'].includes(c.path))||(view==='life'&&c.path==='/api/chat/together'&&c.method==='POST')||(view==='peter'&&c.path==='/api/message/action'&&c.action==='favorite'))));
+    assert.deepEqual(unexpected,[],'unexpected API failure over entire detached lifetime: '+view);
+    console.log(view+': '+[...new Set(calls.filter(c=>c.status===200).map(c=>c.path.split('?')[0]))].join(', '));
+  }
+  console.log('REACT SMOKE PASS: timeline, canonical send, local API restrictions, normal window, ledger frame and thirteen React detached views including cognition, model settings and MCP');
+  assert.equal(await fs.readFile(path.join(temp,'chat-custom.css'),'utf8'),oldStyle);
+  assert.deepEqual(await fs.readFile(path.join(temp,'appearance-background.png')),oldBackground);
+  assert.equal(JSON.parse(await fs.readFile(path.join(temp,'desktop.json'),'utf8')).backgroundExt,'.png');
+  clearTimeout(failsafe);server.close();app.exit(0);
+})().catch(e=>{console.error(e);clearTimeout(failsafe);server?.close();app.exit(1)});

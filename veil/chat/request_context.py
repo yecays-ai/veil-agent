@@ -122,9 +122,9 @@ def autonomy_message_facts(rows, id_for=None):
         if not isinstance(row, dict):
             continue
         when = row.get('time') if isinstance(row.get('time'), str) else ''
-        if row.get('role') == 'user' and not row.get('recalled'):
+        if row.get('role') == 'user' and not row.get('recalled') and not row.get('delivery_rejected'):
             last_user, wakes = when or None, set()
-        elif row.get('role') == 'assistant' and row.get('autonomy_run_id') and (run := str(row['autonomy_run_id'])) not in seen_runs:
+        elif row.get('role') == 'assistant' and not row.get('delivery_rejected') and row.get('autonomy_run_id') and (run := str(row['autonomy_run_id'])) not in seen_runs:
             seen_runs.add(run)
             if when:
                 wakes.add(run)
@@ -156,6 +156,8 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
                 orig, label = msg.get('private_original'), 'Private notification · Interaction:' if msg.get('private_notice') else 'Chat timeline:'
                 content = wrap_untrusted_tool_data('timeline_receipt', label, content + ('\nPrinted text: ' + orig if orig else ''))
             if role == 'assistant':
+                if msg.get('delivery_rejected'):
+                    content = '[Not delivered: recipient blocked you] ' + content
                 if isinstance(msg.get('media'), dict) and msg['media'].get('mime') == 'audio/mpeg':
                     content = '[voice message] ' + content
                 if names := [i['name'] for i in msg.get('attachments') or [] if isinstance(i, dict) and isinstance(i.get('name'), str)]:

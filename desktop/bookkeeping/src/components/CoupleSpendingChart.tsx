@@ -9,7 +9,7 @@ interface CoupleSpendingChartProps {
   transactions: TransactionItem[];
 }
 
-function last7Days(){return Array.from({length:7},(_,i)=>{const d=new Date();d.setDate(d.getDate()-6+i);return{dateKey:localDate(d),shortLabel:i===6?'今日':String(d.getDate()),fullLabel:d.toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'short'})}})}
+function last7Days(){return Array.from({length:7},(_,i)=>{const d=new Date();d.setDate(d.getDate()-6+i);return{id:localDate(d),start:localDate(d),end:localDate(d),shortLabel:i===6?'今日':String(d.getDate()),fullLabel:d.toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'short'})}})}
 function monthWeeks(){const [start,end]=monthBounds();const rows=[];for(let d=new Date(start),i=0;d<end;i++){
  const first=new Date(d);d.setDate(d.getDate()+7);const last=new Date(Math.min(d.getTime(),end.getTime()));last.setDate(last.getDate()-1);
  rows.push({id:String(i),shortLabel:'第'+(i+1)+'周',fullLabel:localDate(first)+' – '+localDate(last),start:localDate(first),end:localDate(last)});
@@ -21,46 +21,19 @@ export const CoupleSpendingChart: React.FC<CoupleSpendingChartProps> = ({
   const [selectedIndex, setSelectedIndex] = useState<number>(6);
 
   const series = useMemo<ChartPoint[]>(() => {
-    const monthExpenses = transactions.filter(
-      (tx) => tx.type === 'expense' && (range === '7d' || tx.monthKey === currentMonthKey())
+    const month = currentMonthKey();
+    const expenses = transactions.filter(
+      tx => tx.type === 'expense' && (range === '7d' || tx.monthKey === month)
     );
-
-    if (range === '7d') {
-      return last7Days().map((day) => {
-        let lanAmount = 0;
-        let peterAmount = 0;
-        for (const tx of monthExpenses) {
-          if (tx.dateKey === day.dateKey) {
-            if (tx.memberId === 'lan') lanAmount += tx.amount;
-            else peterAmount += tx.amount;
-          }
-        }
-        return {
-          id: day.dateKey,
-          shortLabel: day.shortLabel,
-          fullLabel: day.fullLabel,
-          lanAmount,
-          peterAmount,
-        };
-      });
-    }
-
-    return monthWeeks().map((wk) => {
+    return (range === '7d' ? last7Days() : monthWeeks()).map(({start, end, ...point}) => {
       let lanAmount = 0;
       let peterAmount = 0;
-      for (const tx of monthExpenses) {
-        if (tx.dateKey >= wk.start && tx.dateKey <= wk.end) {
-          if (tx.memberId === 'lan') lanAmount += tx.amount;
-          else peterAmount += tx.amount;
-        }
+      for (const tx of expenses) {
+        if (tx.dateKey < start || tx.dateKey > end) continue;
+        if (tx.memberId === 'lan') lanAmount += tx.amount;
+        else peterAmount += tx.amount;
       }
-      return {
-        id: wk.id,
-        shortLabel: wk.shortLabel,
-        fullLabel: wk.fullLabel,
-        lanAmount,
-        peterAmount,
-      };
+      return {...point, lanAmount, peterAmount};
     });
   }, [transactions, range]);
 
@@ -89,7 +62,7 @@ export const CoupleSpendingChart: React.FC<CoupleSpendingChartProps> = ({
     >
       {/* Top Row: Clean Title + Compact Segmented Switch */}
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-[13.5px] font-semibold text-[#332B25] whitespace-nowrap">
+        <h2 className="text-[13.5px] font-semibold text-ledger-ink whitespace-nowrap">
           支出趋势
         </h2>
 
@@ -97,14 +70,14 @@ export const CoupleSpendingChart: React.FC<CoupleSpendingChartProps> = ({
       </div>
 
       {/* Concise Selected Point Readout */}
-      <div className="mt-3 flex items-end justify-between gap-2 pb-3 border-b border-[#EFE8DD]">
+      <div className="mt-3 flex items-end justify-between gap-2 pb-3 border-b border-ledger-surface-muted">
         <div>
-          <div className="text-[11px] text-[#988E84] tabular-nums">
+          <div className="text-[11px] text-ledger-ink-muted tabular-nums">
             {selectedPoint.fullLabel}
           </div>
           <div className="mt-0.5 flex items-baseline gap-0.5">
-            <span className="text-[12.5px] font-medium text-[#7D7268]">¥</span>
-            <span className="font-serif-num text-[21px] leading-tight font-semibold text-[#332B25] tracking-[-0.015em]">
+            <span className="text-[12.5px] font-medium text-ledger-ink-secondary">¥</span>
+            <span className="font-serif-num text-[21px] leading-tight font-semibold text-ledger-ink tracking-[-0.015em]">
               {formatCurrency(selectedTotal)}
             </span>
           </div>
@@ -130,7 +103,7 @@ export const CoupleSpendingChart: React.FC<CoupleSpendingChartProps> = ({
           style={{ bottom: `calc(24px + ${avgLineBottomPct * 0.92}px)` }}
         >
           <div className="w-full border-t border-dashed border-[#DFD6C9]" />
-          <span className="ml-1.5 text-[9.5px] text-[#A2978C] bg-[#FFFDF9] pl-1 whitespace-nowrap tabular-nums">
+          <span className="ml-1.5 text-[9.5px] text-ledger-ink-muted bg-ledger-surface-strong pl-1 whitespace-nowrap tabular-nums">
             {range === '7d' ? '日均' : '周均'} ¥{Math.round(avgTotal)}
           </span>
         </div>
@@ -158,7 +131,7 @@ export const CoupleSpendingChart: React.FC<CoupleSpendingChartProps> = ({
                 aria-label={`${item.fullLabel}，共支出 ${formatCurrency(total)} 元`}
                 aria-pressed={isSelected}
                 className={`group flex-1 h-full flex flex-col items-center justify-end pt-1 pb-0.5 rounded-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8645E]/25 ${
-                  isSelected ? 'bg-[#F5EFE6]/90' : 'hover:bg-[#FAF6F0]'
+                  isSelected ? 'bg-ledger-surface-muted/90' : 'hover:bg-ledger-shell-solid'
                 }`}
               >
                 <div
@@ -200,7 +173,7 @@ export const CoupleSpendingChart: React.FC<CoupleSpendingChartProps> = ({
 
                 <span
                   className={`mt-2 text-[10.5px] leading-none tabular-nums whitespace-nowrap transition-colors ${
-                    isSelected ? 'text-[#332B25] font-semibold' : 'text-[#968B81]'
+                    isSelected ? 'text-ledger-ink font-semibold' : 'text-ledger-ink-muted'
                   }`}
                 >
                   {item.shortLabel}

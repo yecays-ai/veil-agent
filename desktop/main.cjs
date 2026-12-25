@@ -13,12 +13,13 @@ const detachedWindows = new Map(), mergingViews = new Set();
 const screenPopWindows = new Map(), screenPopInFlight = new Set();
 let screenPopPollTimer = null, screenPopPolling = false, quitFlushStarted = false, lastEndpointRetry = 0;
 const VIEW_NAMES = new Set([
-  'chat', 'peter', 'activity', 'context', 'memory', 'life', 'mcp', 'more', 'bookkeeping', 'me',
+  'chat', 'peter', 'activity', 'context', 'memory', 'life', 'mcp', 'more', 'bookkeeping', 'me', 'my-profile',
   'brain-home', 'brain-health', 'brain-recall', 'brain-cognition', 'workspace-events',
   'diagnostics', 'instructions',
 ]);
 const settings = { theme: 'light', visualTheme: 'rose' };
-const chatURL = pathToFileURL(path.join(__dirname, 'chat.html')).href;
+const chatURL = pathToFileURL(path.join(__dirname, 'ui/dist/index.html')).href;
+const bookkeepingURL = pathToFileURL(path.join(__dirname, 'bookkeeping/dist/index.html')).href;
 const screenPopURL = pathToFileURL(path.join(__dirname, 'screen-pop.html')).href;
 const viewURL = view => `${chatURL}?view=${view}&detached=1`;
 function isChatMediaAllowed(contents, permission, details, currentChat = chat) {
@@ -60,6 +61,18 @@ function safeContents(win, allowed) {
   win.webContents.on('will-redirect', (event, url) => { if (!allowed(url)) event.preventDefault(); });
   win.webContents.on('will-attach-webview', event => event.preventDefault());
 }
+function secureChatWindow(win, entry, bookkeeping) {
+  safeContents(win, url => url === entry);
+  win.webContents.on('will-frame-navigate', event => {
+    try {
+      const target = new URL(event.url);
+      if (event.isMainFrame ? target.href !== entry : !bookkeeping || target.origin !== 'null' || target.href.split('?')[0] !== bookkeepingURL) event.preventDefault();
+    } catch { event.preventDefault(); }
+  });
+  for (const event of ['maximize', 'unmaximize', 'restore']) win.on(event, () => {
+    if (!win.isDestroyed()) win.webContents.send('window:maximized', win.isMaximized());
+  });
+}
 function workAreaAt(x, y) { return screen.getDisplayNearestPoint({ x, y }).workArea; }
 function clampPosition(x, y, width, height, area) {
   return { x: Math.round(Math.max(area.x, Math.min(x, area.x + area.width - width))),
@@ -98,7 +111,7 @@ async function createDetachedWindow(view, point) {
     alwaysOnTop: pinned, skipTaskbar: true, title: `${characterName()} · ${view}`, show: false,
     webPreferences: { preload: path.join(__dirname, 'desktop-preload.cjs'), contextIsolation: true,
       nodeIntegration: false, sandbox: true } });
-  detachedWindows.set(view, current); safeContents(current, url => url === viewURL(view));
+  detachedWindows.set(view, current); secureChatWindow(current, viewURL(view), ['bookkeeping', 'me'].includes(view));
   const rememberBounds = () => { settings.detachedBounds ||= {}; settings.detachedBounds[view] = current.getBounds(); saveSoon(); };
   current.on('move', rememberBounds); current.on('resize', rememberBounds);
   current.on('closed', () => {
@@ -146,12 +159,12 @@ async function showChat() {
     const chatHeight = Math.min(area.height, Math.max(minimum.height, Math.round(requested.height)));
     const chatBounds = { ...clampPosition(requested.x ?? area.x, requested.y ?? area.y, chatWidth, chatHeight, area), width: chatWidth, height: chatHeight };
     chat = new BrowserWindow({ ...chatBounds, minWidth: minimum.width, minHeight: minimum.height,
-      frame: false, transparent: true, backgroundColor: '#00000000', resizable: true,
+      frame: false, backgroundColor: '#f5f0e8', resizable: true,
       hasShadow: true, alwaysOnTop: false, skipTaskbar: false,
       title: ('VEIL · '+characterName()), show: false,
       webPreferences: { preload: path.join(__dirname, 'desktop-preload.cjs'),
         contextIsolation: true, nodeIntegration: false, sandbox: true } });
-    const current = chat; safeContents(current, url => url === chatURL);
+    const current = chat; secureChatWindow(current, chatURL, true);
     current.on('close', event => { if (!quitting) { event.preventDefault(); current.minimize(); } });
     current.on('closed', () => { if (chat === current) chat = null; });
     await current.loadURL(chatURL);
@@ -432,9 +445,9 @@ async function flushScreenPopWindows() {
     suppressAndCloseScreenPop(record);
   }));
 }
-const fromChat = event => chat && !chat.isDestroyed() && event.sender === chat.webContents && event.senderFrame?.url === chatURL;
+const fromChat = event => chat && !chat.isDestroyed() && event.sender === chat.webContents && event.senderFrame === chat.webContents.mainFrame && event.senderFrame?.url === chatURL;
 function detachedViewFromEvent(event) {
-  for (const [view, win] of detachedWindows) if (win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame?.url === viewURL(view)) return view;
+  for (const [view, win] of detachedWindows) if (win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame && event.senderFrame?.url === viewURL(view)) return view;
   return null;
 }
 const fromChatPage = event => fromChat(event) || detachedViewFromEvent(event) !== null;
@@ -449,7 +462,7 @@ const onlyKeys = (...allowed) => (_params, keys) => keys.every(key => allowed.in
 const optional = (params, key, pattern) => !params.has(key) || pattern.test(params.get(key));
 const itemId = /^[A-Za-z0-9_-]{1,80}$/;
 const SNAPSHOT_VIEWS = ['context', ...BRAIN_VIEWS, ...CONFIG_VIEWS];
-const EVENT_VIEWS = ['activity', 'context', 'mcp', 'memory', 'life', 'more', 'peter', 'bookkeeping', 'me', ...BRAIN_VIEWS, ...CONFIG_VIEWS];
+const EVENT_VIEWS = ['activity', 'context', 'mcp', 'memory', 'life', 'more', 'peter', 'bookkeeping', 'me', 'my-profile', ...BRAIN_VIEWS, ...CONFIG_VIEWS];
 const SETTINGS_VIEWS = ['more', ...CONFIG_VIEWS];
 const MAIN_ONLY = [];
 // Each path declares its query contract and where detached renderers may reach it.
@@ -460,6 +473,7 @@ const CHAT_GET = new Map([
       (order === 'after,compact' && p.get('compact') === '1') ||
       (order === 'after,context' && ['none', 'voice'].includes(p.get('context'))));
   }, EVENT_VIEWS]],
+  ['/api/health', [noQuery, MAIN_ONLY]],
   ['/api/life', [noQuery, ['life']]],
   ['/api/wallet', [noQuery, ['bookkeeping', 'me']]],
   ['/api/bookkeeping', [noQuery, ['bookkeeping', 'me']]],
@@ -467,11 +481,12 @@ const CHAT_GET = new Map([
   ['/api/windows-apps', [noQuery, SETTINGS_VIEWS]],
   ['/api/peter-page', [(params, keys) => noQuery(params, keys)
     || (keys.length === 1 && params.get('view') === 'cognition'),
-    params => params.has('view') ? BRAIN_VIEWS : ['peter', ...BRAIN_VIEWS]]],
-  ['/api/peter-page/versions', [noQuery, ['peter', ...BRAIN_VIEWS]]],
+    params => params.has('view') ? BRAIN_VIEWS : ['peter', 'my-profile', ...BRAIN_VIEWS]]],
+  ['/api/peter-page/versions', [noQuery, ['peter', 'my-profile', ...BRAIN_VIEWS]]],
   ['/api/pending-approvals', [noQuery, ['activity', ...CONFIG_VIEWS]]],
-  ['/api/chat/together', [noQuery, MAIN_ONLY]],
-  ['/api/chat/search', [onlyKeys('q', 'id', 'offset', 'day', 'favorites', 'favorite_owner'), MAIN_ONLY]],
+  ['/api/chat/together', [noQuery, ['life']]],
+  ['/api/chat/search', [(p, keys) => onlyKeys('q', 'id', 'offset', 'day', 'favorites', 'favorite_owner', 'kind', 'sender')(p, keys)
+    && optional(p, 'kind', /^(all|media|files|links|keepsakes)$/) && optional(p, 'sender', /^(user|assistant)$/), MAIN_ONLY]],
   ['/api/memory/events', [noQuery, ['memory', ...BRAIN_VIEWS]]],
   ['/api/memory/event', [(p, keys) => keys.length === 1 && keys[0] === 'id' && itemId.test(p.get('id') || ''), ['memory', ...BRAIN_VIEWS]]],
   ['/api/config/overview', [noQuery, SETTINGS_VIEWS]],
@@ -480,7 +495,7 @@ const CHAT_GET = new Map([
   ['/api/brain/consolidation', [(p, keys) => onlyKeys('limit', 'experience_page', 'experience_limit')(p, keys)
     && optional(p, 'limit', /^[0-9]{1,2}$/) && optional(p, 'experience_page', /^[0-9]{1,4}$/)
     && optional(p, 'experience_limit', /^[0-9]{1,3}$/), BRAIN_VIEWS]],
-  ['/api/memory/library', [(p, keys) => onlyKeys('q', 'status', 'kind', 'source', 'sort', 'limit', 'offset')(p, keys)
+  ['/api/memory/library', [(p, keys) => (keys.length === 1 && keys[0] === 'id' && /^[A-Za-z0-9_-]{1,100}$/.test(p.get('id') || '')) || onlyKeys('q', 'status', 'kind', 'source', 'sort', 'limit', 'offset')(p, keys)
     && (p.get('q') || '').length <= 200 && optional(p, 'limit', /^[0-9]{1,3}$/) && optional(p, 'offset', /^[0-9]{1,6}$/), ['memory', ...BRAIN_VIEWS]]],
   ['/api/brain/growth', [onlyKeys('range', 'from_date', 'to_date'), BRAIN_VIEWS]],
   ['/api/brain/day-changes', [onlyKeys('date'), BRAIN_VIEWS]],
@@ -533,13 +548,15 @@ const CHAT_POST = new Map([
   ...posts(['/api/mcp'], ['mcp', ...CONFIG_VIEWS]),
   ...posts(['/api/life'], ['life']),
   ...posts(['/api/wallet', '/api/bookkeeping'], ['bookkeeping', 'me']),
-  ...posts(['/api/peter-page'], ['peter', ...BRAIN_VIEWS]),
+  ...posts(['/api/peter-page'], ['peter', 'my-profile', ...BRAIN_VIEWS]),
   ...posts(['/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle', '/api/brain/consolidation/run'], BRAIN_VIEWS),
   ...posts(['/api/brain/consolidation/settings'], [...BRAIN_VIEWS, ...SETTINGS_VIEWS, 'bookkeeping', 'me']),
 ]);
-function allowedChatRequest(pathname, method, detachedView) {
+function allowedChatRequest(pathname, method, detachedView, body) {
   const allChat = !detachedView || detachedView === 'chat';
   if (method === 'POST') {
+    if (['peter', 'my-profile'].includes(detachedView) && pathname === '/api/message/action')
+      return ['relationship_state', 'block', 'remark', 'signature', 'pat_text', 'pat'].includes(body?.action);
     const authorized = CHAT_POST.get(pathname);
     return Boolean(authorized && (allChat || authorized.includes(detachedView)));
   }
@@ -548,6 +565,7 @@ function allowedChatRequest(pathname, method, detachedView) {
   try { url = new URL(pathname, 'http://127.0.0.1'); } catch { return false; }
   const route = CHAT_GET.get(url.pathname);
   if (!route || !route[0](url.searchParams, [...url.searchParams.keys()])) return false;
+  if (detachedView && (url.pathname === '/api/health' || (url.pathname === '/api/chat/search' && (url.searchParams.has('kind') || url.searchParams.has('sender'))))) return false;
   if (allChat) return true;
   // A detached page uses canonical same-service routes; fragments or path aliases grant nothing.
   if (pathname !== url.pathname + url.search) return false;
@@ -556,7 +574,7 @@ function allowedChatRequest(pathname, method, detachedView) {
 }
 ipcMain.handle('chat:request', async (event, pathname, body, timeoutMs) => {
   const detachedView = detachedViewFromEvent(event);
-  if (!fromChatPage(event) || typeof pathname !== 'string' || !allowedChatRequest(pathname, body ? 'POST' : 'GET', detachedView))
+  if (!fromChatPage(event) || typeof pathname !== 'string' || !allowedChatRequest(pathname, body ? 'POST' : 'GET', detachedView, body))
     return { ok: false, status: 403, data: { error: '请求未允许。' } };
   if (body && (typeof body !== 'object' || Array.isArray(body)))
     return { ok: false, status: 400, data: { error: '无效请求。' } };
@@ -661,96 +679,12 @@ ipcMain.handle('chat:open-attachment', async (event, id) => {
     await fs.rm(temporary, { force: true }).catch(() => {});
   }
 });
-const backgroundMime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
-function backgroundFile() {
-  const ext = typeof settings.backgroundExt === 'string' ? settings.backgroundExt.toLowerCase() : '';
-  return backgroundMime[ext] ? { ext, mime: backgroundMime[ext], path: path.join(app.getPath('userData'), `appearance-background${ext}`) } : null;
-}
-ipcMain.handle('chat:choose-background', async event => {
-  if (!(fromChat(event) || detachedViewFromEvent(event) === 'more')) return null;
-  const choice = await dialog.showOpenDialog(chat, { title: '选择 VEIL 背景图片', properties: ['openFile'], filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] });
-  if (choice.canceled || !choice.filePaths[0]) return null;
-  const source = choice.filePaths[0], ext = path.extname(source).toLowerCase(), mime = backgroundMime[ext];
-  if (!mime) throw new Error('请选用 PNG、JPG 或 WebP 图片。');
-  const info = await fs.stat(source);
-  if (!info.isFile() || info.size > 8 * 1024 * 1024) throw new Error('图片必须小于 8 MB。');
-  return { name: path.basename(source), dataUrl: `data:${mime};base64,${(await fs.readFile(source)).toString('base64')}` };
-});
-ipcMain.handle('chat:save-background', async (event, dataUrl) => {
-  if (!(fromChat(event) || detachedViewFromEvent(event) === 'more')) throw new Error('不能保存背景图片。');
-  const prefix = 'data:image/jpeg;base64,';
-  if (typeof dataUrl !== 'string' || !dataUrl.startsWith(prefix) || dataUrl.length > 7_000_000) throw new Error('背景图片无效或过大。');
-  const bytes = Buffer.from(dataUrl.slice(prefix.length), 'base64');
-  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new Error('背景图片无效。');
-  const destination = path.join(app.getPath('userData'), 'appearance-background.jpg');
-  const temporary = destination + '.' + randomUUID() + '.tmp';
-  try {
-    await fs.writeFile(temporary, bytes);
-    await fs.rename(temporary, destination);
-  } finally {
-    await fs.rm(temporary, { force: true }).catch(() => {});
-  }
-  settings.backgroundExt = '.jpg'; await save();
-});
-ipcMain.handle('chat:get-background', async event => {
-  if (!fromChatPage(event)) return null;
-  const stored = backgroundFile(); if (!stored) return null;
-  try { return `data:${stored.mime};base64,${(await fs.readFile(stored.path)).toString('base64')}`; }
-  catch { return null; }
-});
-ipcMain.handle('chat:clear-background', async event => {
-  if (!(fromChat(event) || detachedViewFromEvent(event) === 'more')) return false;
-  for (const ext of Object.keys(backgroundMime)) {
-    await fs.rm(path.join(app.getPath('userData'), `appearance-background${ext}`), { force: true });
-  }
-  settings.backgroundExt = null; await save(); return true;
-});
 function broadcastChannel(channel, payload) {
   for (const win of [chat, ...detachedWindows.values()]) {
     if (win && !win.isDestroyed() && !win.webContents.isLoading()) {
       win.webContents.send(channel, payload);
     }
   }
-}
-
-const DEFAULT_CUSTOM_CSS = `/* ==========================================================================
-   VEIL 聊天界面用户自定义外观覆盖文件 (userData/chat-custom.css)
-   软件更新与升级时绝不会被覆盖。
-   出于安全策略，禁止加载外部资源或执行脚本。
-   ========================================================================== */
-
-:root {
-  /* 聊天区域背景色与气泡样式覆盖 */
-  /* --custom-chat-bg: transparent; */
-  /* --custom-assistant-bubble-bg: var(--glass-card-strong); */
-  /* --custom-assistant-bubble-text: var(--ink); */
-  /* --custom-user-bubble-bg: var(--accent-soft); */
-  /* --custom-user-bubble-text: var(--ink); */
-  /* --custom-chat-font-size: 14px; */
-  /* --custom-chat-line-height: 1.62; */
-  /* --custom-avatar-size: 34px; */
-  /* --custom-avatar-radius: 12px; */
-}
-`;
-
-function validateCustomCssText(value) {
-  const css = String(value ?? '');
-  if (css.length > 20000 || /@import\b|url\s*\(|expression\s*\(|-moz-binding|behavior\s*:/i.test(css)) {
-    throw new Error('CSS 不能加载外部资源或脚本');
-  }
-  return css;
-}
-
-const customCssPath = () => path.join(app.getPath('userData'), 'chat-custom.css');
-async function ensureCustomCssFile() {
-  await fs.mkdir(app.getPath('userData'), { recursive: true });
-  const target = customCssPath();
-  try {
-    await fs.access(target);
-  } catch {
-    await fs.writeFile(target, DEFAULT_CUSTOM_CSS, 'utf8');
-  }
-  return target;
 }
 
 const avatarMime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
@@ -803,39 +737,6 @@ ipcMain.handle('chat:clear-avatar', async event => {
   return true;
 });
 
-ipcMain.handle('chat:get-custom-css', async event => {
-  if (!fromChatPage(event)) return null;
-  const target = await ensureCustomCssFile();
-  const raw = await fs.readFile(target, 'utf8').catch(() => DEFAULT_CUSTOM_CSS);
-  try {
-    return { text: validateCustomCssText(raw), path: target };
-  } catch {
-    return { text: '', path: target, blocked: true };
-  }
-});
-ipcMain.handle('chat:save-custom-css', async (event, cssText) => {
-  if (!fromChatPage(event)) throw new Error('请求未允许。');
-  const validated = validateCustomCssText(cssText);
-  const target = await ensureCustomCssFile();
-  await fs.writeFile(target, validated, 'utf8');
-  broadcastChannel('custom-css:changed', validated);
-  return { text: validated, path: target };
-});
-ipcMain.handle('chat:reset-custom-css', async event => {
-  if (!fromChatPage(event)) return null;
-  const target = await ensureCustomCssFile();
-  await fs.writeFile(target, DEFAULT_CUSTOM_CSS, 'utf8');
-  broadcastChannel('custom-css:changed', DEFAULT_CUSTOM_CSS);
-  return { text: DEFAULT_CUSTOM_CSS, path: target };
-});
-ipcMain.handle('chat:open-custom-css', async event => {
-  if (!fromChatPage(event)) return false;
-  const target = await ensureCustomCssFile();
-  const err = await shell.openPath(target);
-  if (err) throw new Error(err);
-  return target;
-});
-
 ipcMain.handle('chat:save-theme', (event, theme) => {
   if (!fromChatPage(event) || !['light', 'dark', 'rose', 'gold', 'blue', 'night'].includes(theme)) return false;
   if (['rose', 'gold', 'blue', 'night'].includes(theme)) {
@@ -850,12 +751,14 @@ ipcMain.handle('chat:save-theme', (event, theme) => {
   return true;
 });
 ipcMain.handle('chat:get-visual-theme', event => fromChatPage(event) ? { theme: settings.theme || 'light', visualTheme: settings.visualTheme || 'rose' } : null);
-ipcMain.handle('chat:open-nowhere', async (event, address) => {
+ipcMain.handle('chat:open-mcp-page', async (event, address) => {
   if (!(fromChat(event) || detachedViewFromEvent(event) === 'mcp') || typeof address !== 'string') return false;
   let url;
   try { url = new URL(address); } catch { return false; }
-  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password || url.pathname !== '/') return false;
+  const garden = url.href === 'https://galatea.abysslumina.com/';
+  if (!garden && (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password || url.pathname !== '/')) return false;
   const state = await endpointRequest('/api/mcp');
+  if (garden) { if (!state.services?.some(item => item.id === 'galatea_garden')) return false; await shell.openExternal(url.href); return true; }
   const service = state.services?.find(item => item.managed === 'nowhere' && typeof item.observer_url === 'string'
     && new URL(item.observer_url).origin === url.origin);
   if (!service) return false;
@@ -870,8 +773,9 @@ ipcMain.handle('approval:open', event => fromChatPage(event) ? openApprovals() :
 ipcMain.handle('approval:notify', (event, item) => fromChatPage(event) ? notifyApproval(item) : false);
 ipcMain.handle('view:focus', (event, view, target) => {
   if (!fromChatPage(event) || !VIEW_NAMES.has(view)) return false;
-  if (target !== undefined && (view === 'bookkeeping' ? target !== 'api_budget' : !['memory', 'workspace-events', 'brain-recall', 'instructions'].includes(view) ||
-      typeof target !== 'string' || !target || target.length > 200)) return false;
+  if (target !== undefined && (typeof target !== 'string' || !target || target.length > 200 ||
+      (view === 'bookkeeping' ? target !== 'api_budget' : view === 'chat' ? target !== 'favorites' && (target.length !== 15 || !/^date:\d{4}-\d{2}-\d{2}$/.test(target)) :
+        !['memory', 'workspace-events', 'brain-recall', 'instructions'].includes(view)))) return false;
   const detached = detachedWindows.get(view);
   const win = detached && !detached.isDestroyed() ? detached : chat;
   if (!win || win.isDestroyed()) return false;
@@ -912,6 +816,16 @@ ipcMain.handle('view:open-instruction', (event, id) => {
   target.show(); target.focus(); target.webContents.send('desktop:open-instruction', id); return true;
 });
 ipcMain.handle('view:states', event => fromChatPage(event) ? detachedViewNames() : []);
+ipcMain.handle('window:control', (event, action) => {
+  const source = detachedViewFromEvent(event);
+  const win = fromChat(event) ? chat : detachedWindows.get(source);
+  if (!win || win.isDestroyed()) return false;
+  if (action === 'close' && source) { setTimeout(() => { if (!win.isDestroyed()) win.close(); }, 30); return false; }
+  if (action === 'minimize' || action === 'close') win.minimize();
+  else if (action === 'toggle-maximize') { if (win.isMaximized()) win.unmaximize(); else win.maximize(); }
+  else if (action !== 'state') return false;
+  return win.isMaximized();
+});
 ipcMain.on('desktop:collapse', event => { if (fromChat(event)) chat.minimize(); });
 ipcMain.handle('chat:reconnect', event => reconnectChat(event));
 ipcMain.on('desktop:expand', event => {
@@ -965,7 +879,6 @@ else {
       }
     }
     if (needsSave) await save().catch(() => {});
-    if (!backgroundFile()) settings.backgroundExt = null;
     const { session } = require('electron');
     session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) =>
       callback(canRequestChatMedia(contents, permission, details)));

@@ -122,6 +122,8 @@ class TurnState:
     autonomy_budget_reason: str = ''
     trace_request_id: Any = None
     trace_started: Any = None
+    steered_message_ids: tuple = ()
+    steered_sent_count: int = 0
 
     @property
     def has_private_update(self):
@@ -289,7 +291,7 @@ def _quote_target(chat, ref):
     if not isinstance(ref, str):
         return None
     mid = ref.removeprefix('chat:')
-    return next((r for r in chat_interactions.chat_rows(chat) if r.get('message_id') == mid and r.get('role') == 'user' and not r.get('recalled')), None)
+    return next((r for r in chat_interactions.chat_rows(chat) if r.get('message_id') == mid and r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')), None)
 
 
 def regeneration_has_reply(chat):
@@ -378,9 +380,16 @@ def append_reply(chat, event):
     if channel := chat.reply_channel():
         channel.deliver_reply(event, chat.turn.reply_origin)
         return True
-    event.setdefault('time', now())
-    chat.store.append(chat.path, event)
+    _append_local_reply(chat, event)
     return False
+
+
+def _append_local_reply(chat, event):
+    event.setdefault('time', now())
+    with chat.store.mutex:
+        if not event.get('print_receipt') and not external_chat_source(event.get('source')) and chat_interactions.relationship_state(chat)['user']['blocked']:
+            event['delivery_rejected'] = 'blocked'
+        chat.store.append(chat.path, event)
 
 
 def _save_prepared_message(chat, event, output, *, track=True):
@@ -390,13 +399,12 @@ def _save_prepared_message(chat, event, output, *, track=True):
             if track:
                 projected = append_reply(chat, event)
             else:
-                event.setdefault('time', now())
-                chat.store.append(chat.path, event)
+                _append_local_reply(chat, event)
         except BaseException:
             if not external_chat_source(event.get('source')):
                 _discard_prepared_message(chat, event)
             raise
-        if track:
+        if track and not event.get('delivery_rejected'):
             if 'heart_note' in event:
                 chat.turn.delivered_heart = event['heart_note']
             chat.turn.sent_messages.append(event['content'])
@@ -520,15 +528,33 @@ def _steer_events(item):
 
 
 def commit_steer(chat, item, request_id):
+    events = _steer_events(item)
     with saving():
         received = {
             r.get('message_id'): r.get('time')
             for r in chat.store.read_incremental(f'{chat.cfg.id}/incoming-submissions.jsonl')
             if r.get('state') == 'received'
         }
-        _save_incoming_chat_rows(chat, _steer_events(item), request_id, received, chat.store.read_incremental(chat.path))
+        _save_incoming_chat_rows(chat, events, request_id, received, chat.store.read_incremental(chat.path))
     if callable(complete := getattr(item, 'complete', None)):
         complete(True)
+    if chat.turn.autonomy and chat.bg and not chat.bg.is_glance:
+        ids = tuple(row['message_id'] for row in events if row.get('message_id'))
+        if ids:
+            chat.turn.steered_message_ids = ids
+            chat.turn.steered_sent_count = len(chat.turn.sent_messages)
+            record_processing(chat, ids[-1], 'pending', message_ids=ids, request_id=request_id, read_message_id=ids[-1])
+
+
+def finish_steer(chat, request_id, *, failed=False):
+    turn = chat.turn
+    if not (ids := turn.steered_message_ids):
+        return
+    replied = len(turn.sent_messages) > turn.steered_sent_count or turn.interaction_reply_ids.intersection(ids)
+    state = ('replied' if replied else 'reply_later' if turn.reply_later_called
+             else 'failed' if failed else 'silent')
+    record_processing(chat, ids[-1], state, request_id=request_id)
+    turn.steered_message_ids = ()
 
 
 def accept_steer(chat, item, request_id, *, defer=False):
@@ -537,6 +563,9 @@ def accept_steer(chat, item, request_id, *, defer=False):
         chat.set_reply_route(chat.reply_route_for_user(events[-1]))
     if not defer:
         commit_steer(chat, item, request_id)
+    elif chat.bg and not chat.bg.is_glance:
+        if ids := [row['message_id'] for row in events if row.get('message_id')]:
+            publish_message_receipt(chat, 'message_processing', ids[-1])
     ctx = chat._user_content(str(item), getattr(item, 'media', None), events)
     if extra := getattr(item, 'runtime_context', None):
         ctx = [*ctx, {'type': 'text', 'text': extra}] if isinstance(ctx, list) else f'{ctx}\n\n{extra}'
@@ -573,7 +602,8 @@ def _publish_send_reply(chat, reply, request_id, autonomy, opening_turn, process
         if not reply.strip() and not (autonomy and turn.has_private_update) and not (
                 autonomy and chat.tool_mode and (turn.tool_summaries or turn.tool_stop_reason or turn.autonomy_step_limited)):
             if (autonomy or not chat.tool_mode or turn.force_reply
-                    or not (turn.sent_messages or turn.silent_chosen or turn.reply_later_called or turn.interaction_reply_ids or turn.tool_stop_reason)):
+                    or not (turn.sent_messages or turn.silent_chosen or turn.reply_later_called or turn.interaction_reply_ids or turn.tool_stop_reason
+                            or (turn.reply_displayed and turn.reply_message_id))):
                 raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
             turn.reply_displayed, reply = True, ''
         if autonomy and reply.strip():
@@ -631,7 +661,10 @@ def create_virtual_card(chat, sender, kind, fields, client_action_id=None):
     mid, is_char = uuid.uuid4().hex, semantic_role(sender) == 'character'
     row = {'role': 'assistant' if is_char else 'user', 'content': card_text(card, mid, user_name(chat.cfg), chat.cfg.name),
            'message_id': mid, 'origin': 'reply' if is_char else 'card', 'virtual_card': card, **({'client_action_id': cid} if cid else {})}
-    chat.store.append(chat.path, row)
+    with chat.store.mutex:
+        if chat_interactions.relationship_state(chat)['user' if is_char else 'character']['blocked']:
+            row['delivery_rejected'] = 'blocked'
+        chat.store.append(chat.path, row)
     _refresh_history(chat)
     return row, True
 
@@ -645,6 +678,8 @@ def act_on_virtual_card(chat, actor, message_id, action):
         index, row = chat_interactions.message_record(chat, message_id)
         if not isinstance(card := row.get('virtual_card'), dict) or card.get('type') not in ('transfer', 'gift'):
             raise VirtualCardError('找不到这张虚拟卡片。', 'That virtual card was not found.')
+        if row.get('delivery_rejected'):
+            raise VirtualCardError('该消息被拒收，不能领取卡片。', 'This card was rejected and cannot be received.')
         if not can_apply(card, actor, action):
             if semantic_role(card.get('sender')) == semantic_role(actor) and semantic_role(card.get('recipient')) != semantic_role(actor):
                 raise VirtualCardError('这张卡片要等对方处理。', 'This card is addressed to the other person.')
@@ -905,6 +940,11 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
                     chat._autonomy_delivery_committing = object()
         with (autonomy_delivery_receipt(chat, cond) if cond is not None else nullcontext()):
             _save_prepared_message(chat, event, output)
+    if event.get('delivery_rejected'):
+        if args.get('done') is True:
+            chat.turn.turn_done = chat.turn.message_turn_done = chat.turn.reply_displayed = True
+            chat.turn.reply_message_id = mid
+        return 'Message recorded but rejected: the recipient has blocked you.', '被拒绝', 'send_message'
     if voice_failure:
         return f'Voice generation failed: {voice_failure} The message was sent as text instead.', '成功', 'send_message（语音失败，已发文字）'
     result = (identity_text(

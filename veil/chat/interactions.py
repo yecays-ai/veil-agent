@@ -18,13 +18,16 @@ INTERACTION_STATES_HEADER = 'Saved chat states (newest = 1; omit current and syn
 
 MESSAGE_INTERACT_TOOL = {'type': 'function', 'function': {
     'name': 'message_interact',
-    'description': 'React to or bookmark a recent or older chat message without sending text. Use the ID from the timeline or search_chat_history.',
+    'description': 'React to or bookmark a message by ID. You can also read or change your own chat relationship settings: block/unblock the other person, set their remark name, your signature or pat text, or pat them. These are in-chat gestures, not account permissions.',
     'parameters': {'type': 'object', 'properties': {
-        'action': {'type': 'string', 'enum': ['react', 'favorite']},
+        'action': {'type': 'string', 'enum': ['react', 'favorite', 'relationship_state', 'block', 'remark', 'signature', 'pat_text', 'pat']},
         'message_id': {'type': 'string', 'maxLength': 120, 'description': 'chat:<id> or <id>.'},
         'emoji': {'type': 'string', 'maxLength': 16, 'description': 'One emoji, or empty to remove.'},
         'favorite': {'type': 'boolean', 'description': 'True to bookmark, false to undo.'},
-    }, 'required': ['action', 'message_id'], 'additionalProperties': False},
+        'note': {'type': 'string', 'maxLength': 500, 'description': 'Optional personal reason for favoriting; omit to leave unchanged.'},
+        'value': {'type': 'string', 'maxLength': 200, 'description': 'New remark, signature, or complete received-pat wording without the person who pats you, e.g. 揉了揉{name}的脑袋，猫咪晃晃尾巴. {name} expands to your name. Empty restores the default.'},
+        'blocked': {'type': 'boolean', 'description': 'True to block the other person, false to unblock.'},
+    }, 'required': ['action'], 'additionalProperties': False},
 }}
 
 
@@ -91,6 +94,68 @@ def read_interactions(chat, records=None):
             if isinstance(r, dict) and isinstance(r.get('interaction'), dict) and isinstance(r['interaction'].get('kind'), str)]
 
 
+RELATIONSHIP_FIELDS = {'block': 'blocked', 'remark': 'remark', 'signature': 'signature', 'pat_text': 'pat_text'}
+RELATIONSHIP_ACTIONS = frozenset((*RELATIONSHIP_FIELDS, 'pat', 'relationship_state'))
+
+
+def relationship_state(chat, events=None):
+    state = {actor: {'blocked': False, 'remark': '', 'signature': '', 'pat_text': ''} for actor in ('user', 'character')}
+    for event in read_interactions(chat) if events is None else events:
+        if event['kind'] == 'relationship' and event.get('actor') in state and (field := RELATIONSHIP_FIELDS.get(event.get('action'))):
+            value = event['value']
+            if field == 'pat_text' and value and not event.get('pat_template'):
+                value = '拍了拍{name} ' + value
+            state[event['actor']][field] = value
+    return state
+
+
+def valid_relationship_action(body):
+    action = body.get('action')
+    if not isinstance(action, str):
+        return False
+    if action in ('relationship_state', 'pat'):
+        return set(body) == {'action'}
+    if action == 'block':
+        return set(body) == {'action', 'blocked'} and type(body.get('blocked')) is bool
+    return (action in RELATIONSHIP_FIELDS and set(body) == {'action', 'value'}
+            and isinstance(body.get('value'), str) and len(body['value']) <= 200)
+
+
+def relationship_action(chat, actor, body):
+    if not valid_relationship_action(body) or actor not in ('user', 'character'):
+        raise UserError('无效的聊天关系操作。')
+    action = body['action']
+    with chat.store.mutex:
+        state = relationship_state(chat)
+        if action == 'relationship_state':
+            return state
+        other = 'character' if actor == 'user' else 'user'
+        event = {'kind': 'relationship', 'actor': actor, 'action': action, 'at': now()}
+        if action == 'pat':
+            if state[other]['blocked']:
+                raise UserError('对方已拉黑你，拍一拍未送达。')
+            event['value'] = state[other]['pat_text']
+            event['pat_template'] = True
+        else:
+            field = RELATIONSHIP_FIELDS[action]
+            value = body['blocked'] if action == 'block' else body['value'].strip()
+            if action == 'pat_text':
+                # Subject is supplied by the event, never by the editable wording.
+                initiator = chat.cfg.name if actor == 'user' else user_name(chat.cfg)
+                for prefix in (initiator, '你'):
+                    if prefix and value.startswith(prefix):
+                        value = value[len(prefix):].lstrip()
+                        break
+            if state[actor][field] == value:
+                return state
+            state[actor][field] = event['value'] = value
+            if action == 'pat_text':
+                event['pat_template'] = True
+        chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
+    publish_event(chat, event)
+    return state
+
+
 def _append_event(chat, payload, *, offer_reply=False):
     event = {**payload, 'at': payload.get('at') or now()}
     chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
@@ -99,10 +164,11 @@ def _append_event(chat, payload, *, offer_reply=False):
 
 
 def publish_event(chat, event, *, offer_reply=False):
-    if (event.get('actor') == 'user' or event.get('kind') in ('wallet', 'wallet_transfer_failed', 'bookkeeping')) and callable(cb := getattr(chat, 'interaction_updated', None)):
+    if (event.get('actor') == 'user' or event.get('kind') in ('wallet', 'wallet_transfer_failed', 'bookkeeping', 'relationship')) and callable(cb := getattr(chat, 'interaction_updated', None)):
         row = _find_chat_row(chat, event['message_id']) if event.get('message_id') else None
         if item := interaction_activity(chat, event, row):
-            cb({'kind': 'user_activity', **item, 'offer_reply': offer_reply, 'emoji': event.get('emoji')})
+            cb({'kind': 'user_activity', **item, 'offer_reply': offer_reply, 'emoji': event.get('emoji'),
+                **({'relationship': relationship_state(chat)} if event['kind'] == 'relationship' else {})})
 
 
 def _in_cooldown(chat, kind, actor, seconds):
@@ -126,6 +192,10 @@ def project_message_states(chat, events=None):
                 st.pop('reactions', None)
         elif kind in ('favorite', 'unfavorite') and actor == 'character':
             st['character_favorite'] = kind == 'favorite'
+            if kind == 'unfavorite':
+                st.pop('character_favorite_note', None)
+            elif 'note' in ev:
+                st['character_favorite_note'] = ev['note']
         elif actor == 'user' and kind in ('voice_transcript', 'voice_played', 'voice_replayed'):
             v = st.setdefault('voice', {'transcript_viewed': False, 'play_state': 'unplayed', 'play_count': 0})
             if kind == 'voice_transcript':
@@ -195,7 +265,18 @@ def project_open_state(chat, history, events, *, include_read_receipts=False, re
 def interaction_activity(chat, event, row=None, *, include_partial=False):
     kind = event['kind']
     character = event.get('actor') == 'character'
-    if kind == 'wallet_transfer_failed':
+    if kind == 'relationship':
+        actor, other = (chat.cfg.name, user_name(chat.cfg)) if character else (user_name(chat.cfg), chat.cfg.name)
+        action, value = event['action'], event['value']
+        if action == 'pat':
+            body = (value or '拍了拍{name}').replace('{name}', other) if event.get('pat_template') else f'拍了拍 {other}' + (f' {value}' if value else '')
+            text = f'{actor} {body}'
+        elif action == 'block':
+            text = f'{actor} ' + ('拉黑了' if value else '解除了对') + other + ('' if value else '的拉黑')
+        else:
+            field = {'remark': f'{other} 的备注', 'signature': '自己的个性签名', 'pat_text': '自己的拍一拍文案'}[action]
+            text = f'{actor} 修改了{field}：{value or "（已清空）"}'
+    elif kind == 'wallet_transfer_failed':
         text = f"{chat.cfg.name} 转账失败：余额不足（¥{event['available_cents']/100:.2f}）"
     elif kind == 'bookkeeping':
         actor = chat.cfg.name if character else user_name(chat.cfg)
@@ -245,7 +326,8 @@ def interaction_activity(chat, event, row=None, *, include_partial=False):
             when = local_time_label(row['time']) if row and row.get('time') else ''
             suffix = f'（原消息 {when}）' if when and when != local_time_label(event['at']) else ''
             text = f'{reader} {action}{quote}{suffix}' if action else ''
-    return {'text': text, 'time': event['at'], 'message_id': event.get('message_id')} if text else None
+    return {'text': text, 'time': event['at'], 'message_id': event.get('message_id'),
+            **({'pat_actor': event['actor'], 'pat_body': body} if kind == 'relationship' and event['action'] == 'pat' else {})} if text else None
 
 
 def recent_interaction_activity(chat, *, after='', exclude=None, include_partial=False, include_character=False, interaction_events=None, chat_events=None):
@@ -259,7 +341,7 @@ def recent_interaction_activity(chat, *, after='', exclude=None, include_partial
                 if not emoji or rx.get(mid) == emoji:
                     continue
                 rx[mid] = emoji
-            elif not (kind in ('favorite', 'voice_listened', 'voice_replayed', 'voice_transcript_read', 'wallet', 'wallet_transfer_failed', 'bookkeeping') or (kind == 'chat_review' and ev.get('announce'))):
+            elif not (kind in ('favorite', 'voice_listened', 'voice_replayed', 'voice_transcript_read', 'wallet', 'wallet_transfer_failed', 'bookkeeping', 'relationship') or (kind == 'chat_review' and ev.get('announce'))):
                 continue
         elif actor != 'user' or (kind == 'react' and (mid, ev['at'], emoji) == exclude):
             continue
@@ -393,10 +475,16 @@ def execute_message_interact(chat, raw_arguments):
     if not isinstance(args, dict):
         return 'message_interact arguments must be a JSON object.', '被拒绝', 'message_interact'
     action, mid = args.get('action'), _clean_message_id(args.get('message_id'))
+    if isinstance(action, str) and action in RELATIONSHIP_ACTIONS:
+        try:
+            state = relationship_action(chat, 'character', args)
+        except UserError as exc:
+            return str(exc), '被拒绝', 'message_interact'
+        return json.dumps(state, ensure_ascii=False), '成功', 'message_interact'
     if action not in ('react', 'favorite') or not mid:
         return 'Provide action ("react" or "favorite") and a valid message_id.', '被拒绝', 'message_interact'
     row = _find_chat_row(chat, mid)
-    if row is None or row.get('role') not in ('user', 'assistant') or row.get('recalled'):
+    if row is None or row.get('role') not in ('user', 'assistant') or row.get('recalled') or (row['role'] == 'user' and row.get('delivery_rejected')):
         return 'That message could not be found or cannot be interacted with.', '被拒绝', 'message_interact'
     st, cb = project_message_states(chat).get(mid, {}), getattr(chat, 'interaction_updated', None)
     if action == 'react':
@@ -422,13 +510,22 @@ def execute_message_interact(chat, raw_arguments):
         return f'Reacted {emoji} to chat:{mid}.', '成功', 'message_interact'
     if type(fav := args.get('favorite')) is not bool:
         return 'action="favorite" requires boolean favorite (true or false).', '被拒绝', 'message_interact'
-    if bool(st.get('character_favorite')) == fav:
+    if 'note' in args and (not isinstance(args['note'], str) or len(args['note']) > 500):
+        return 'Favorite note must be text up to 500 characters.', '被拒绝', 'message_interact'
+    note = args['note'].strip() if 'note' in args else None
+    was_favorite = bool(st.get('character_favorite'))
+    if was_favorite == fav and (not fav or note is None or note == st.get('character_favorite_note', '')):
         return f'Favorite state is already set for chat:{mid}.', '成功', 'message_interact'
     kind = 'favorite' if fav else 'unfavorite'
-    ev = _append_event(chat, {'kind': kind, 'actor': 'character', 'message_id': mid})
+    ev = _append_event(chat, {'kind': kind, 'actor': 'character', 'message_id': mid,
+                              **({'note': note} if fav and note is not None else {})})
     if callable(cb):
-        cb({'kind': kind, 'message_id': mid, 'character_favorite': fav, 'activity': interaction_activity(chat, ev, row), 'soft_notice': fav})
+        cb({'kind': kind, 'message_id': mid, 'character_favorite': fav,
+            'character_favorite_note': note if fav and note is not None else st.get('character_favorite_note', '') if fav else '',
+            'activity': interaction_activity(chat, ev, row) if not was_favorite and fav else None,
+            'soft_notice': fav and not was_favorite})
     return (f'Favorited chat:{mid}.' if fav else f'Removed chat:{mid} from your favorites.'), '成功', 'message_interact'
+
 
 
 def replaceable_reply(row):
@@ -480,8 +577,8 @@ def attach_private_note(chat, request_id, message_ids, note):
     return target is not None
 
 
-def message_record(chat, message_id):
-    if message_id not in {r.get('message_id') for r in chat.history_events}:
+def message_record(chat, message_id, *, archive=False):
+    if not archive and message_id not in {r.get('message_id') for r in chat.history_events}:
         raise MessageNotFound('这条消息不在当前对话中，请重新打开菜单后再试。')
     if match := next(((i, {**row, 'message_id': message_id}) for i, row in enumerate(chat.store.read_incremental(chat.path))
                       if message_id_for(row) == message_id), None):
@@ -495,9 +592,9 @@ def delete_messages(chat, message_ids):
         or any(not isinstance(m, str) for m in message_ids) or len(set(message_ids)) != len(message_ids)
     ):
         raise UserError('请选择有效的消息。')
-    rows, visible, req = chat_rows(chat), {r.get('message_id') for r in chat.history_events}, set(message_ids)
+    rows, req = chat_rows(chat), set(message_ids)
     selected = [(i, r) for i, r in enumerate(rows) if r['message_id'] in req]
-    if len(selected) != len(message_ids) or not (req <= visible):
+    if len(selected) != len(message_ids):
         raise UserError('所选消息不在当前对话中，请刷新后重试。')
     if any(r.get('role') not in ('user', 'assistant') for _, r in selected):
         raise UserError('这类消息不能删除。')
@@ -509,7 +606,7 @@ def delete_messages(chat, message_ids):
 
 
 def edit_message(chat, message_id, content):
-    idx, row = message_record(chat, message_id)
+    idx, row = message_record(chat, message_id, archive=True)
     if row.get('role') not in ('user', 'assistant') or row.get('recalled'):
         raise UserError('这条消息不能编辑。')
     if row.get('virtual_card') or row.get('virtual_card_event'):
@@ -524,7 +621,7 @@ def edit_message(chat, message_id, content):
 
 
 def favorite_message(chat, message_id, favorite):
-    idx, row = message_record(chat, message_id)
+    idx, row = message_record(chat, message_id, archive=True)
     if row.get('role') not in ('user', 'assistant') or row.get('recalled'):
         raise UserError('这条消息不能收藏。')
     if type(favorite) is not bool:
@@ -535,7 +632,7 @@ def favorite_message(chat, message_id, favorite):
 
 def check_recallable(chat, message_id, role='user'):
     try:
-        idx, row = message_record(chat, message_id)
+        idx, row = message_record(chat, message_id, archive=role == "user")
     except MessageNotFound as exc:
         rid = chat.turn.recall_request_id
         current = next(
@@ -667,6 +764,6 @@ def autonomy_message_note(message, facts):
 def record_read_receipts(chat, message_ids):
     if not isinstance(message_ids, list) or not 1 <= len(message_ids) <= 100 or any(not isinstance(m, str) or not 1 <= len(m) <= 100 for m in message_ids):
         raise UserError('无效的已读消息。')
-    visible = {r.get('message_id') for r in chat.history_events if r.get('role') == 'assistant' and r.get('origin') == 'reply' and not r.get('recalled')}
+    visible = {r.get('message_id') for r in chat.history_events if r.get('role') == 'assistant' and r.get('origin') == 'reply' and not r.get('recalled') and not r.get('delivery_rejected')}
     if new := (set(message_ids) & visible) - read_receipts(chat).keys():
         chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'viewed_message_ids': sorted(new)})

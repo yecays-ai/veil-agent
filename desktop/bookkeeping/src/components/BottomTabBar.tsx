@@ -45,13 +45,13 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
         <Icon
           className={`w-[20px] h-[20px] transition-colors ${
             isActive
-              ? 'text-[#332B25] stroke-[2]'
-              : 'text-[#A2978C] stroke-[1.6]'
+              ? 'text-ledger-ink stroke-[2]'
+              : 'text-ledger-ink-muted stroke-[1.6]'
           }`}
         />
         <span
           className={`text-[10px] leading-none tracking-tight whitespace-nowrap transition-colors ${
-            isActive ? 'text-[#332B25] font-semibold' : 'text-[#A2978C] font-medium'
+            isActive ? 'text-ledger-ink font-semibold' : 'text-ledger-ink-muted font-medium'
           }`}
         >
           {tab.label}
@@ -63,7 +63,7 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
   return (
     <nav
       aria-label="底部主导航"
-      className="shrink-0 z-30 bg-[#FFFDF9] border-t border-[#EAE1D4] px-2 pt-1 pb-1.5 grid grid-cols-5 items-center"
+      className="shrink-0 z-30 bg-ledger-surface-strong border-t border-ledger-border px-2 pt-1 pb-1.5 grid grid-cols-5 items-center"
     >
       {leftTabs.map(renderTab)}
 
@@ -75,7 +75,7 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
           className={`w-[46px] h-[36px] rounded-[13px] flex items-center justify-center transition-all duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#C8645E] ${
             activeTab === 'add'
               ? 'bg-[#C8645E] text-[#FFFDF9] shadow-[0_6px_16px_-4px_rgba(200,100,94,0.48)]'
-              : 'bg-[#3A312B] text-[#FFFDF9] hover:bg-[#4D423A] shadow-[0_6px_14px_-6px_rgba(58,49,43,0.42)]'
+              : 'bg-ledger-ink text-ledger-surface-strong hover:bg-ledger-ink-secondary shadow-[0_6px_14px_-6px_rgba(58,49,43,0.42)]'
           }`}
         >
           <Plus className="w-[19px] h-[19px] stroke-[2.15]" />

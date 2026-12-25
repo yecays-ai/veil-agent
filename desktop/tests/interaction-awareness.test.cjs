@@ -1,138 +1,18 @@
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {projectEvents}=require('../ui/src/liveChat.ts');
+const time='2026-12-24T10:00:00Z';
+const event=(id,kind,fields={})=>({id,kind,time,text:'',...fields});
 
-const DESKTOP = path.join(__dirname, '..');
-
-function makeElement(tag) {
-  const classes = new Set();
-  const children = [];
-  const listeners = new Map();
-  const el = {
-    tagName: tag.toUpperCase(),
-    dataset: {},
-    attributes: {},
-    textContent: '',
-    innerHTML: '',
-    title: '',
-    value: '',
-    className: '',
-    children,
-    classList: {
-      add(...names) { names.forEach(n => classes.add(n)); el.className = [...classes].join(' '); },
-      remove(...names) { names.forEach(n => classes.delete(n)); el.className = [...classes].join(' '); },
-      toggle(name, force) {
-        const on = force === undefined ? !classes.has(name) : !!force;
-        if (on) classes.add(name); else classes.delete(name);
-        el.className = [...classes].join(' ');
-        return on;
-      },
-      contains(name) { return classes.has(name); },
-    },
-    setAttribute(k, v) { this.attributes[k] = String(v); },
-    appendChild(child) { children.push(child); child.parentNode = el; return child; },
-    replaceChildren(...next) { children.length = 0; next.forEach(c => this.appendChild(c)); },
-    remove() {
-      if (!this.parentNode) return;
-      const idx = this.parentNode.children.indexOf(this);
-      if (idx >= 0) this.parentNode.children.splice(idx, 1);
-    },
-    querySelector(sel) {
-      const cls = sel.replace(/^:scope\s*>\s*/, '').replace(/^\./, '');
-      return children.find(c => c.className.split(/\s+/).includes(cls)) || null;
-    },
-    addEventListener(type, fn) {
-      if (!listeners.has(type)) listeners.set(type, []);
-      listeners.get(type).push(fn);
-    },
-    dispatch(type) {
-      for (const fn of listeners.get(type) || []) fn();
-    },
-  };
-  return el;
-}
-
-function loadInteractions(apiSpy) {
-  const timers = [];
-  const sandbox = {
-    window: { veilIcon: (name) => `<svg data-icon="${name}"></svg>` },
-    document: { createElement: makeElement },
-    api: apiSpy,
-    characterName: () => 'Peter',
-    notify: () => {},
-    findMessageBubble: () => null,
-    setTimeout: (fn) => { timers.push(fn); return timers.length; },
-    clearTimeout: () => {},
-  };
-  sandbox.globalThis = sandbox;
-  const src = fs.readFileSync(path.join(DESKTOP, 'chat-interactions.js'), 'utf8');
-  vm.runInNewContext(src, sandbox, { filename: 'chat-interactions.js' });
-  return { api: sandbox.window.veilInteractions, timers };
-}
-
-test('single reaction renders as a subtle sticker without showing count 1; shared reaction shows count 2', () => {
-  const { api } = loadInteractions(async () => ({ ok: true, json: async () => ({ ok: true, reactions: {} }) }));
-  const bubble = makeElement('div');
-  bubble.dataset.messageId = 'm1';
-
-  api.renderReactions(bubble, { character: '❤️' });
-  assert.equal(bubble.classList.contains('has-reactions'), true);
-  const tray = bubble.querySelector(':scope > .msg-reactions');
-  assert.equal(tray.children.length, 1);
-  // Single reaction: emoji span only, no count "1".
-  assert.equal(tray.children[0].children.length, 1);
-  assert.equal(tray.children[0].children[0].textContent, '❤️');
-
-  // Both user and character react with the same emoji -> shows count 2.
-  api.renderReactions(bubble, { user: '❤️', character: '❤️' });
-  assert.equal(tray.children.length, 1);
-  assert.equal(tray.children[0].children.length, 2);
-  assert.equal(tray.children[0].children[1].textContent, '2');
+test('reaction and favorite updates are applied to the original message, not a synthetic message',()=>{
+  const initial=projectEvents([], [event(1,'assistant',{message_id:'m',text:'hello'})]);
+  const updated=projectEvents(initial,[event(2,'message_updated',{message_id:'m',reactions:{user:'❤️',peter:'❤️'},favorite:true,character_favorite:true,character_favorite_note:'memory'})]);
+  assert.equal(updated.length,1);assert.deepEqual(updated[0].reactions,['❤️','❤️']);assert.equal(updated[0].userReaction,'❤️');assert.equal(updated[0].peterBookmarkNote,'memory');assert.equal(updated[0].bookmarkedByUser,true);
+  const removed=projectEvents(updated,[event(3,'message_updated',{message_id:'m',reactions:{},favorite:false,character_favorite:false})]);
+  assert.deepEqual(removed[0].reactions,[]);assert.equal(removed[0].userReaction,undefined);assert.equal(removed[0].bookmarkedByPeter,false);
 });
-
-test('reaction CSS mirrors lower inner corners between assistant (bottom-right) and user (bottom-left)', () => {
-  const css = fs.readFileSync(path.join(DESKTOP, 'chat.css'), 'utf8');
-  assert.match(css, /\.msg\.assistant\s*>\s*\.msg-reactions\{[^}]*right:-4px/);
-  assert.match(css, /\.msg\.user\s*>\s*\.msg-reactions\{[^}]*left:-4px/);
-  assert.match(css, /\.msg-reactions\{[^}]*bottom:-11px/);
-});
-
-test('quick reaction bar offers preset emojis plus expand button', () => {
-  const { api } = loadInteractions(async () => ({ ok: true, json: async () => ({ ok: true, reactions: {} }) }));
-  const bubble = makeElement('div');
-  bubble.dataset.messageId = 'm2';
-  const bar = api.buildReactionBar(bubble, () => {});
-  const labels = bar.children.map(b => b.textContent);
-  assert.deepEqual(labels, ['❤️', '😂', '🥺', '😡', '👍', '🫂', '➕']);
-});
-
-test('localStorage errors never prevent mounting veilInteractions and applyMessageUpdate syncs reactions/favorites', () => {
-  const toggle = makeElement('input');
-  const rootEl = makeElement('html');
-  const sandbox = {
-    window: { veilIcon: (name) => `<svg data-icon="${name}"></svg>` },
-    document: { createElement: makeElement, getElementById: () => toggle, documentElement: rootEl },
-    localStorage: { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } },
-    api: async () => ({ ok: true, json: async () => ({ ok: true }) }),
-    characterName: () => 'Peter',
-    notify: () => {},
-    findMessageBubble: () => null,
-    setTimeout: () => 1,
-    clearTimeout: () => {},
-  };
-  sandbox.globalThis = sandbox;
-  const src = fs.readFileSync(path.join(DESKTOP, 'chat-interactions.js'), 'utf8');
-  vm.runInNewContext(src, sandbox, { filename: 'chat-interactions.js' });
-  assert.equal(typeof sandbox.window.veilInteractions.applyMessageUpdate, 'function');
-
-  const bubble = makeElement('div');
-  bubble.dataset.messageId = 'm3';
-  sandbox.window.veilInteractions.applyMessageUpdate(
-    { message_id: 'm3', character_favorite: true, reactions: { character: '❤️' } },
-    { findMessageBubble: () => bubble, updateFavoriteBadge: () => {} },
-  );
-  assert.equal(bubble.classList.contains('is-character-favorite'), true);
-  assert.equal(bubble.classList.contains('has-reactions'), true);
+test('interaction notification retains the actual timeline id and remains separate from the message',()=>{
+  const rows=projectEvents([], [event(1,'user',{message_id:'v',text:'[voice message]',media:{id:'voice1',kind:'voice'}}),event(2,'interaction_notice',{text:'Ghost replayed your voice'})]);
+  assert.equal(rows.length,2);assert.equal(rows[0].content,'[voice message]');assert.equal(rows[1].sender,'system');assert.equal(rows[1].timelineId,2);
 });

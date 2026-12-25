@@ -2,7 +2,7 @@ import {Segmented} from './Segmented';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import {
-  currentMonthKey,
+  currentMonthKey, shiftMonth,
   formatCurrency,
   getCategoryMeta, categoryTotals,
 } from '../ledger/ledger';
@@ -57,7 +57,7 @@ function WheelColumn({items,selectedValue,onChange,ariaLabel}:WheelColumnProps){
    {items.map((item,i)=>(
      <button type="button" key={item.value} aria-pressed={item.value===selectedValue}
        onClick={()=>{scroll.current?.scrollTo({top:i*WHEEL_ITEM_HEIGHT,behavior:'instant'});onChange(item.value)}}
-       className={'h-[44px] w-full snap-center flex items-center justify-center tabular-nums transition-all duration-150 select-none '+(i===index?'text-[20px] font-semibold text-[#332B25]':Math.abs(i-index)===1?'text-[16px] font-medium text-[#7D7268] opacity-75':'text-[13.5px] text-[#A89E94] opacity-55')}>
+       className={'h-[44px] w-full snap-center flex items-center justify-center tabular-nums transition-all duration-150 select-none '+(i===index?'text-[20px] font-semibold text-ledger-ink':Math.abs(i-index)===1?'text-[16px] font-medium text-ledger-ink-secondary opacity-75':'text-[13.5px] text-[#A89E94] opacity-55')}>
        {item.label}
      </button>
    ))}
@@ -109,17 +109,9 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     if (periodMode === 'year') {
       setSelectedYear((y) => y + delta);
     } else {
-      let nextM = selectedMonth + delta;
-      let nextY = selectedYear;
-      if (nextM < 1) {
-        nextM = 12;
-        nextY -= 1;
-      } else if (nextM > 12) {
-        nextM = 1;
-        nextY += 1;
-      }
-      setSelectedYear(nextY);
-      setSelectedMonth(nextM);
+      const next = shiftMonth(activeMonthKey, delta).key;
+      setSelectedYear(Number(next.slice(0,4)));
+      setSelectedMonth(Number(next.slice(5)));
     }
     setSelectedSliceIndex(0);
     setSelectedBarIndex(-1);
@@ -173,30 +165,18 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       else peter += tx.amount;
       if (tx.isShared) shared += tx.amount;
 
-      if (periodMode === 'month') {
-        const b = bucketMap.get(tx.dateKey) ?? {
-          key: tx.dateKey,
-          shortLabel: `${Number(tx.dateKey.slice(8))}日`,
-          fullLabel: tx.dateGroupLabel,
-          lan: 0,
-          peter: 0,
-        };
-        if (tx.memberId === 'lan') b.lan += tx.amount;
-        else b.peter += tx.amount;
-        bucketMap.set(tx.dateKey, b);
-      } else {
-        const mNum = Number(tx.monthKey.slice(5, 7));
-        const b = bucketMap.get(tx.monthKey) ?? {
-          key: tx.monthKey,
-          shortLabel: `${mNum}月`,
-          fullLabel: `${selectedYear}年${mNum}月`,
-          lan: 0,
-          peter: 0,
-        };
-        if (tx.memberId === 'lan') b.lan += tx.amount;
-        else b.peter += tx.amount;
-        bucketMap.set(tx.monthKey, b);
-      }
+      const monthly = periodMode === 'month';
+      const key = monthly ? tx.dateKey : tx.monthKey;
+      const month = Number(tx.monthKey.slice(5,7));
+      const b = bucketMap.get(key) ?? {
+        key,
+        shortLabel: monthly ? `${Number(tx.dateKey.slice(8))}日` : `${month}月`,
+        fullLabel: monthly ? tx.dateGroupLabel : `${selectedYear}年${month}月`,
+        lan: 0,
+        peter: 0,
+      };
+      b[tx.memberId] += tx.amount;
+      bucketMap.set(key, b);
     }
 
     const sortedSlices=categoryTotals(categories,list);
@@ -261,7 +241,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             disabled={!canPrev}
             onClick={() => handleStepPeriod(-1)}
             aria-label={periodMode === 'year' ? '上一年' : '上一个月'}
-            className="w-7 h-7 rounded-full flex items-center justify-center text-[#6E645C] hover:bg-[#EFE8DD] disabled:opacity-30 transition-colors"
+            className="w-7 h-7 rounded-full flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-surface-muted disabled:opacity-30 transition-colors"
           >
             <ChevronLeft className="w-4 h-4 stroke-[1.9]" />
           </button>
@@ -270,9 +250,9 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             type="button"
             onClick={openTimePicker}
             aria-label="选择报表时间"
-            className="h-8 px-2.5 rounded-[10px] inline-flex items-center gap-1.5 text-[14px] font-semibold text-[#332B25] tabular-nums hover:bg-[#EFE8DD]/80 active:scale-[0.98] transition-all"
+            className="h-8 px-2.5 rounded-[10px] inline-flex items-center gap-1.5 text-[14px] font-semibold text-ledger-ink tabular-nums hover:bg-ledger-surface-muted/80 active:scale-[0.98] transition-all"
           >
-            <Calendar className="w-[15px] h-[15px] text-[#7D7268] stroke-[1.8]" />
+            <Calendar className="w-[15px] h-[15px] text-ledger-ink-secondary stroke-[1.8]" />
             <span>{periodLabel}</span>
           </button>
 
@@ -281,13 +261,13 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             disabled={!canNext}
             onClick={() => handleStepPeriod(1)}
             aria-label={periodMode === 'year' ? '下一年' : '下一个月'}
-            className="w-7 h-7 rounded-full flex items-center justify-center text-[#6E645C] hover:bg-[#EFE8DD] disabled:opacity-30 transition-colors"
+            className="w-7 h-7 rounded-full flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-surface-muted disabled:opacity-30 transition-colors"
           >
             <ChevronRight className="w-4 h-4 stroke-[1.9]" />
           </button>
         </div>
 
-        <Segmented label="收支类型" className="inline-flex items-center p-0.5 rounded-[10px] bg-[#EFE8DD]" buttonClass="px-3 py-1 text-[11.5px] rounded-[8px]" value={reportType}
+        <Segmented label="收支类型" className="inline-flex items-center p-0.5 rounded-[10px] bg-ledger-surface-muted" buttonClass="px-3 py-1 text-[11.5px] rounded-[8px]" value={reportType}
           options={[{id:'expense',label:'支出'},{id:'income',label:'收入'}]} onChange={type=>{setReportType(type);setSelectedSliceIndex(0);setSelectedBarIndex(-1)}}/>
       </div>
 
@@ -295,15 +275,15 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       <section aria-label="双人收支占比" className="warm-card rounded-[22px] px-4 py-4">
         <div className="flex items-baseline justify-between gap-2">
           <div>
-            <div className="text-[11px] text-[#968B81]">
+            <div className="text-[11px] text-ledger-ink-muted">
               {periodLabel}
               {reportType === 'expense' ? '两人总支出' : '两人总收入'}
             </div>
             <div className="mt-0.5 flex items-baseline gap-1">
-              <span className="text-[15px] font-medium text-[#7D7268]">¥</span>
+              <span className="text-[15px] font-medium text-ledger-ink-secondary">¥</span>
               <span
                 className={`font-serif-num text-[28px] leading-tight font-semibold tracking-[-0.02em] ${
-                  reportType === 'income' ? 'text-[#4E8A74]' : 'text-[#332B25]'
+                  reportType === 'income' ? 'text-[#4E8A74]' : 'text-ledger-ink'
                 }`}
               >
                 {formatCurrency(totalAmount)}
@@ -311,14 +291,14 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             </div>
           </div>
 
-          <div className="text-right text-[11px] text-[#968B81] tabular-nums space-y-0.5">
+          <div className="text-right text-[11px] text-ledger-ink-muted tabular-nums space-y-0.5">
             <div>共 {txCount} 笔</div>
             {reportType === 'expense' && txCount > 0 && <div>共同占比 {sharedPct}%</div>}
           </div>
         </div>
 
-        <div className="mt-4 pt-3.5 border-t border-[#F1EAE0]">
-          <div className="h-[7px] w-full rounded-full bg-[#F2ECE3] overflow-hidden flex gap-[2px]">
+        <div className="mt-4 pt-3.5 border-t border-ledger-surface-muted">
+          <div className="h-[7px] w-full rounded-full bg-ledger-surface-muted overflow-hidden flex gap-[2px]">
             {lanPct > 0 && (
               <div
                 className="h-full bg-[#C8645E] rounded-l-full transition-all duration-300"
@@ -336,15 +316,15 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           <div className="mt-2 flex items-center justify-between text-[11.5px] tabular-nums">
             <div className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-[#C8645E]" />
-              <span className="text-[#332B25] font-medium">Lan</span>
-              <span className="text-[#968B81]">{lanPct}%</span>
-              <span className="text-[#6E645C]">¥{formatCurrency(lanTotal)}</span>
+              <span className="text-ledger-ink font-medium">Lan</span>
+              <span className="text-ledger-ink-muted">{lanPct}%</span>
+              <span className="text-ledger-ink-secondary">¥{formatCurrency(lanTotal)}</span>
             </div>
 
             <div className="flex items-center gap-1.5">
-              <span className="text-[#6E645C]">¥{formatCurrency(peterTotal)}</span>
-              <span className="text-[#968B81]">{peterPct}%</span>
-              <span className="text-[#332B25] font-medium">Peter</span>
+              <span className="text-ledger-ink-secondary">¥{formatCurrency(peterTotal)}</span>
+              <span className="text-ledger-ink-muted">{peterPct}%</span>
+              <span className="text-ledger-ink font-medium">Peter</span>
               <span className="w-2 h-2 rounded-full bg-[#537391]" />
             </div>
           </div>
@@ -354,7 +334,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       {/* Empty State for Selected Period */}
       {txCount === 0 && (
         <section className="warm-card rounded-[22px] px-5 py-10 text-center">
-          <div className="text-[13.5px] font-medium text-[#5C5249]">
+          <div className="text-[13.5px] font-medium text-ledger-ink-secondary">
             {periodLabel} 还没有{reportType === 'expense' ? '支出' : '收入'}记录
           </div>
           <div className="mt-1 text-[11.5px] text-[#9A8F85]">
@@ -369,7 +349,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               setSelectedSliceIndex(0);
               setSelectedBarIndex(-1);
             }}
-            className="mt-4 h-8 px-4 rounded-full bg-[#EFE8DD] text-[12px] font-medium text-[#5C5249] hover:bg-[#E5DBCE] transition-colors"
+            className="mt-4 h-8 px-4 rounded-full bg-ledger-surface-muted text-[12px] font-medium text-ledger-ink-secondary hover:bg-[#E5DBCE] transition-colors"
           >
             回到本月
           </button>
@@ -380,7 +360,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       {slices.length > 0 && (
         <section aria-label="分类占比环图" className="warm-card rounded-[22px] px-4 py-4">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-[13.5px] font-semibold text-[#332B25]">
+            <h2 className="text-[13.5px] font-semibold text-ledger-ink">
               {reportType === 'expense' ? '支出分类统计' : '收入分类统计'}
             </h2>
             {activeSlice && (
@@ -389,7 +369,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 onClick={() =>
                   onDrillDownCategory(latestDrillMonthKey, activeSlice.category, reportType)
                 }
-                className="text-[11px] font-medium text-[#7D7268] hover:text-[#332B25] inline-flex items-center gap-0.5"
+                className="text-[11px] font-medium text-ledger-ink-secondary hover:text-ledger-ink inline-flex items-center gap-0.5"
               >
                 <span>看{activeSlice.label}明细</span>
                 <ChevronRight className="w-3 h-3 stroke-[2]" />
@@ -440,13 +420,13 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
               {activeSlice && (
                 <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-3">
-                  <span className="text-[11px] text-[#8E8379] truncate max-w-[92px]">
+                  <span className="text-[11px] text-ledger-ink-muted truncate max-w-[92px]">
                     {activeSlice.label}
                   </span>
-                  <span className="mt-0.5 font-serif-num text-[17px] font-semibold text-[#332B25]">
+                  <span className="mt-0.5 font-serif-num text-[17px] font-semibold text-ledger-ink">
                     {activeSlice.percent.toFixed(1)}%
                   </span>
-                  <span className="text-[10.5px] text-[#968B81] tabular-nums">
+                  <span className="text-[10.5px] text-ledger-ink-muted tabular-nums">
                     ¥{formatCurrency(activeSlice.amount)}
                   </span>
                 </div>
@@ -454,7 +434,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             </div>
           </div>
 
-          <div className="mt-3 divide-y divide-[#F4EFE7]">
+          <div className="mt-3 divide-y divide-ledger-surface-muted">
             {slices.map((slice, idx) => {
               const isActive = idx === safeSliceIdx;
               return (
@@ -463,7 +443,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                   type="button"
                   onClick={() => setSelectedSliceIndex(idx)}
                   className={`w-full py-2.5 px-2 -mx-2 rounded-[13px] flex items-center justify-between gap-2 text-left transition-colors ${
-                    isActive ? 'bg-[#FAF5EE]' : 'hover:bg-[#FAF6F0]'
+                    isActive ? 'bg-ledger-shell-solid' : 'hover:bg-ledger-shell-solid'
                   }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -472,13 +452,13 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                       style={{ backgroundColor: slice.color }}
                     />
                     <div className="min-w-0">
-                      <div className="text-[12.5px] font-medium text-[#332B25] truncate">
+                      <div className="text-[12.5px] font-medium text-ledger-ink truncate">
                         {slice.label}
-                        <span className="ml-1.5 text-[10.5px] font-normal text-[#968B81] tabular-nums">
+                        <span className="ml-1.5 text-[10.5px] font-normal text-ledger-ink-muted tabular-nums">
                           {slice.count}笔
                         </span>
                       </div>
-                      <div className="text-[10.5px] text-[#988E84] tabular-nums">
+                      <div className="text-[10.5px] text-ledger-ink-muted tabular-nums">
                         Lan ¥{formatCurrency(slice.lanAmount)} · Peter ¥
                         {formatCurrency(slice.peterAmount)}
                       </div>
@@ -486,10 +466,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                   </div>
 
                   <div className="text-right shrink-0 tabular-nums">
-                    <div className="font-serif-num text-[13.5px] font-semibold text-[#332B25]">
+                    <div className="font-serif-num text-[13.5px] font-semibold text-ledger-ink">
                       ¥{formatCurrency(slice.amount)}
                     </div>
-                    <div className="text-[10.5px] text-[#968B81]">
+                    <div className="text-[10.5px] text-ledger-ink-muted">
                       {slice.percent.toFixed(1)}%
                     </div>
                   </div>
@@ -506,15 +486,15 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           aria-label={periodMode === 'year' ? '年度各月柱状图' : '当月每日柱状图'}
           className="warm-card rounded-[22px] px-4 py-4"
         >
-          <div className="flex items-end justify-between gap-2 pb-3 border-b border-[#F1EAE0]">
+          <div className="flex items-end justify-between gap-2 pb-3 border-b border-ledger-surface-muted">
             <div>
-              <div className="text-[11px] text-[#968B81]">{activeBar.fullLabel}</div>
-              <div className="mt-0.5 font-serif-num text-[19px] font-semibold text-[#332B25]">
+              <div className="text-[11px] text-ledger-ink-muted">{activeBar.fullLabel}</div>
+              <div className="mt-0.5 font-serif-num text-[19px] font-semibold text-ledger-ink">
                 ¥{formatCurrency(activeBar.lan + activeBar.peter)}
               </div>
             </div>
 
-            <div className="flex items-center gap-3 text-[11px] tabular-nums text-[#6E645C] pb-0.5">
+            <div className="flex items-center gap-3 text-[11px] tabular-nums text-ledger-ink-secondary pb-0.5">
               <span className="inline-flex items-center gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#C8645E]" />
                 Lan ¥{formatCurrency(activeBar.lan)}
@@ -541,7 +521,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                   onClick={() => setSelectedBarIndex(idx)}
                   aria-label={`${b.fullLabel} ${formatCurrency(total)}元`}
                   className={`flex-1 min-w-[34px] h-full flex flex-col items-center justify-end pt-1 pb-0.5 rounded-[10px] transition-colors ${
-                    isSelected ? 'bg-[#F5EFE6]' : 'hover:bg-[#FAF6F0]'
+                    isSelected ? 'bg-ledger-surface-muted' : 'hover:bg-ledger-shell-solid'
                   }`}
                 >
                   <div
@@ -568,7 +548,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                   </div>
                   <span
                     className={`mt-1.5 text-[10px] tabular-nums whitespace-nowrap ${
-                      isSelected ? 'text-[#332B25] font-semibold' : 'text-[#988E84]'
+                      isSelected ? 'text-ledger-ink font-semibold' : 'text-ledger-ink-muted'
                     }`}
                   >
                     {b.shortLabel}
@@ -583,11 +563,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       {/* Card 4: Top 3 Largest Records */}
       {topItems.length > 0 && (
         <section aria-label="大额排行" className="warm-card rounded-[22px] px-4 pt-3.5 pb-2">
-          <div className="pb-2 border-b border-[#F1EAE0] text-[13.5px] font-semibold text-[#332B25]">
+          <div className="pb-2 border-b border-ledger-surface-muted text-[13.5px] font-semibold text-ledger-ink">
             {periodMode === 'year' ? `${selectedYear}年` : ''}
             {reportType === 'expense' ? '大额支出排行' : '主要收入来源'}
           </div>
-          <div className="divide-y divide-[#F4EFE7]">
+          <div className="divide-y divide-ledger-surface-muted">
             {topItems.map((tx, idx) => {
               const meta = getCategoryMeta(categories, tx.category);
               const isPeter = tx.memberId === 'peter';
@@ -596,10 +576,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                   key={tx.id}
                   type="button"
                   onClick={() => onSelectTransaction(tx)}
-                  className="w-full py-2.5 px-2 -mx-2 rounded-[13px] flex items-center justify-between gap-3 text-left hover:bg-[#FAF6F0] active:bg-[#F3ECE2] transition-colors"
+                  className="w-full py-2.5 px-2 -mx-2 rounded-[13px] flex items-center justify-between gap-3 text-left hover:bg-ledger-shell-solid active:bg-ledger-surface-muted transition-colors"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-3.5 text-[11px] text-[#ABA096] tabular-nums text-center shrink-0">
+                    <span className="w-3.5 text-[11px] text-ledger-ink-faint tabular-nums text-center shrink-0">
                       {idx + 1}
                     </span>
                     <div
@@ -608,10 +588,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                       <WarmCategoryIcon iconId={meta.iconId} className="w-[19px] h-[19px]" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-[12.5px] font-medium text-[#332B25] truncate">
+                      <div className="text-[12.5px] font-medium text-ledger-ink truncate">
                         {tx.title}
                       </div>
-                      <div className="text-[10.5px] text-[#968B81]">
+                      <div className="text-[10.5px] text-ledger-ink-muted">
                         {isPeter ? 'Peter' : 'Lan'} · {tx.dateLabel}
                       </div>
                     </div>
@@ -619,7 +599,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
                   <span
                     className={`font-serif-num text-[13.5px] font-semibold shrink-0 ${
-                      reportType === 'income' ? 'text-[#4E8A74]' : 'text-[#332B25]'
+                      reportType === 'income' ? 'text-[#4E8A74]' : 'text-ledger-ink'
                     }`}
                   >
                     ¥{formatCurrency(tx.amount)}
@@ -644,15 +624,15 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             onClick={() => setIsTimeSheetOpen(false)}
           />
 
-          <div className="relative z-10 w-full max-w-[460px] bg-[#FFFDF9] rounded-t-[28px] px-5 pt-4 pb-5 shadow-[0_-18px_48px_-14px_rgba(35,29,25,0.22)] animate-sheet-up">
+          <div className="relative z-10 w-full max-w-[460px] bg-ledger-surface-strong rounded-t-[28px] px-5 pt-4 pb-5 shadow-[0_-18px_48px_-14px_rgba(35,29,25,0.22)] animate-sheet-up">
             {/* Sheet Title + Close */}
             <div className="relative flex items-center justify-center pb-4">
-              <h3 className="text-[16px] font-semibold text-[#332B25]">选择时间</h3>
+              <h3 className="text-[16px] font-semibold text-ledger-ink">选择时间</h3>
               <button
                 type="button"
                 onClick={() => setIsTimeSheetOpen(false)}
                 aria-label="关闭选择时间"
-                className="absolute right-0 w-8 h-8 rounded-full flex items-center justify-center text-[#7D7268] hover:bg-[#F3ECE2] transition-colors"
+                className="absolute right-0 w-8 h-8 rounded-full flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-surface-muted transition-colors"
               >
                 <X className="w-4.5 h-4.5 stroke-[1.9]" />
               </button>
@@ -675,7 +655,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                     className={`h-10 rounded-[11px] text-[13.5px] font-medium transition-all ${
                       active
                         ? 'bg-[#FBF1E6] text-[#C87D44] font-semibold ring-1 ring-[#F1DAC2]'
-                        : 'bg-[#F5F0E8] text-[#8E8379] hover:text-[#5C5249]'
+                        : 'bg-[#F5F0E8] text-ledger-ink-muted hover:text-ledger-ink-secondary'
                     }`}
                   >
                     {tab.label}
@@ -689,17 +669,17 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               {/* Highlighted Center Selection Band */}
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-[44px] rounded-[12px] bg-[#FAF6F0] border-y border-[#EFE6DA]"
+                className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-[44px] rounded-[12px] bg-ledger-shell-solid border-y border-[#EFE6DA]"
               />
 
               {/* Top & Bottom Soft Fade Masks */}
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 top-0 h-[76px] z-20 bg-gradient-to-b from-[#FFFDF9] via-[#FFFDF9]/85 to-transparent"
+                className="pointer-events-none absolute inset-x-0 top-0 h-[76px] z-20 bg-gradient-to-b from-ledger-surface-strong via-[#FFFDF9]/85 to-transparent"
               />
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-[76px] z-20 bg-gradient-to-t from-[#FFFDF9] via-[#FFFDF9]/85 to-transparent"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-[76px] z-20 bg-gradient-to-t from-ledger-surface-strong via-[#FFFDF9]/85 to-transparent"
               />
 
               <div className="relative flex items-center justify-center gap-2">

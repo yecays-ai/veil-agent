@@ -18,7 +18,6 @@ export interface CardBackgroundPreset {
   kind: CardBackgroundKind;
   imageUrl?: string;
   gradientClass?: string;
-  accentDot: string;
 }
 
 export interface WalletProfile {
@@ -30,7 +29,6 @@ export interface WalletProfile {
   monthlyIncome: number;
   monthlyExpense: number;
   monthlyBudget: number;
-  accentColor: string;
   background: CardBackgroundPreset;
 }
 
@@ -89,6 +87,8 @@ export interface TransactionItem {
   accountName?: string;
   linkedReceiptId?: string;
 }
+
+export type TransactionDraft = Omit<TransactionItem, 'memberName' | 'monthKey' | 'dateGroupLabel' | 'dateLabel'>;
 
 export interface ChartPoint {
   id: string;

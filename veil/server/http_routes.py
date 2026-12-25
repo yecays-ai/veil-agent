@@ -330,7 +330,7 @@ class ApiRoutes:
         if chat is None:
             return http_response(503, {'error': '聊天记录还没准备好。'})
         elif url.path.endswith('/search'):
-            return http_response(*chat_timeline.archive_search(chat, query))
+            return http_response(*chat_timeline.archive_search(chat, query, self.hub.media.attachment_info))
         else:
             return http_response(*chat_timeline.archive_together(chat))
 
@@ -475,6 +475,8 @@ class ApiRoutes:
         media_id = supplied_media['id'] if supplied_media is not None else None
         text = text.strip()
         result, message = self.hub.submit(text, request_id, media_id, source=self.chat_device())
+        if result == 'blocked':
+            return http_response(200, {'ok': True, 'delivery_rejected': 'blocked'})
         if result in ('accepted', 'duplicate'):
             if result == 'accepted' and text == '/quit':
                 self.hub.push('notice', '正在保存并退出，稍等几秒，然后可以关掉这个页面。')

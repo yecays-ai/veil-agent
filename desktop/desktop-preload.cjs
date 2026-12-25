@@ -3,6 +3,12 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('veilDesktop', {
   request: (path, body, timeoutMs) => ipcRenderer.invoke('chat:request', path, body, timeoutMs),
+  windowControl: action => ipcRenderer.invoke('window:control', action),
+  onWindowMaximized: callback => {
+    const listener = (_event, maximized) => callback(maximized);
+    ipcRenderer.on('window:maximized', listener);
+    return () => ipcRenderer.removeListener('window:maximized', listener);
+  },
   reconnect: () => ipcRenderer.invoke('chat:reconnect'),
   copyText: text => ipcRenderer.invoke('chat:copy-text', text),
   mediaUrl: filename => ipcRenderer.invoke('chat:media-url', filename),
@@ -11,23 +17,22 @@ contextBridge.exposeInMainWorld('veilDesktop', {
   openAttachment: id => ipcRenderer.invoke('chat:open-attachment', id),
   saveTheme: theme => ipcRenderer.invoke('chat:save-theme', theme),
   getVisualTheme: () => ipcRenderer.invoke('chat:get-visual-theme'),
-  onThemeChanged: callback => ipcRenderer.on('theme:changed', (_event, payload) => callback(payload)),
+  onThemeChanged: callback => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('theme:changed', listener);
+    return () => ipcRenderer.removeListener('theme:changed', listener);
+  },
   getAvatar: () => ipcRenderer.invoke('chat:get-avatar'),
   saveAvatar: dataUrl => ipcRenderer.invoke('chat:save-avatar', dataUrl),
   clearAvatar: () => ipcRenderer.invoke('chat:clear-avatar'),
-  onAvatarChanged: callback => ipcRenderer.on('avatar:changed', (_event, dataUrl) => callback(dataUrl)),
-  getCustomCss: () => ipcRenderer.invoke('chat:get-custom-css'),
-  saveCustomCss: cssText => ipcRenderer.invoke('chat:save-custom-css', cssText),
-  resetCustomCss: () => ipcRenderer.invoke('chat:reset-custom-css'),
-  openCustomCss: () => ipcRenderer.invoke('chat:open-custom-css'),
-  onCustomCssChanged: callback => ipcRenderer.on('custom-css:changed', (_event, cssText) => callback(cssText)),
-  chooseBackground: () => ipcRenderer.invoke('chat:choose-background'),
-  saveBackground: dataUrl => ipcRenderer.invoke('chat:save-background', dataUrl),
-  getBackground: () => ipcRenderer.invoke('chat:get-background'),
-  clearBackground: () => ipcRenderer.invoke('chat:clear-background'),
+  onAvatarChanged: callback => {
+    const listener = (_event, dataUrl) => callback(dataUrl);
+    ipcRenderer.on('avatar:changed', listener);
+    return () => ipcRenderer.removeListener('avatar:changed', listener);
+  },
   collapse: () => ipcRenderer.send('desktop:collapse'),
   expand: () => ipcRenderer.send('desktop:expand'),
-  openNowhere: url => ipcRenderer.invoke('chat:open-nowhere', url),
+  openMcpPage: url => ipcRenderer.invoke('chat:open-mcp-page', url),
   detachView: (view, point) => ipcRenderer.invoke('view:detach', view, point),
   mergeView: view => ipcRenderer.invoke('view:merge', view),
   focusView: (view, target) => ipcRenderer.invoke('view:focus', view, target),

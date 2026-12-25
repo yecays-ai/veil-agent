@@ -10,6 +10,7 @@ from veil.server.http_routes import SECURITY_HEADERS, http_response
 from veil.paths import PROJECT_ROOT as ROOT, atomic_write_bytes
 
 
+UI_DIST = ROOT / 'desktop/ui/dist'
 mobile_image_lock = threading.Lock()
 MAX_MOBILE_IMAGE_BYTES = 5 * 1024 * 1024
 
@@ -19,17 +20,28 @@ class MobileAssets:
         if url.path in ('/mobile', '/mobile/'):
             if denied := self._denial((query.get('t') or [''])[0]):
                 return denied
-            page = (ROOT / 'desktop' / 'chat.html').read_text(encoding='utf-8')
-            page = page.replace("connect-src 'none'", "connect-src 'self'")
+            view = (query.get('view') or [''])[0]
+            home = view in ('', 'appearance') and not query.get('from_push')
+            path = UI_DIST / ('phone.html' if home else 'index.html')
+            if not path.is_file():
+                return http_response(503, b'Phone UI not built. Run setup-desktop.bat.', 'text/plain; charset=utf-8')
             icon = '/mobile/assets/notification-icon'
             try:
                 icon += f'?v={self._mobile_icon_path().stat().st_mtime_ns}'
             except FileNotFoundError:
                 pass
-            page = page.replace('rel="apple-touch-icon" href="assets/pep.png"',
-                                f'rel="apple-touch-icon" href="{icon}"')
-            return http_response(200, page.encode('utf-8'), 'text/html; charset=utf-8')
+            page = path.read_text(encoding='utf-8')
+            page = re.sub(r'<link[^>]*rel="preconnect"[^>]*>', '', page)
+            page = re.sub(r'(rel="apple-touch-icon" href=")[^"]+', lambda m: m[1] + icon, page)
+            page = page.replace('./assets/', '/mobile/ui/dist/assets/').replace("connect-src 'none'", "connect-src 'self'")
+            csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+            return http_response(200, page.encode('utf-8'), 'text/html; charset=utf-8', {'Content-Security-Policy': csp})
         name = url.path.removeprefix('/mobile/')
+        if re.fullmatch(r'ui/dist/assets/[A-Za-z0-9_-]+\.(?:css|js)', name):
+            path = UI_DIST / 'assets' / name.rsplit('/', 1)[1]
+            if path.is_file():
+                return FileResponse(path, headers=SECURITY_HEADERS)
+            return http_response(404, {'error': 'asset not available'})
         if name == 'bookkeeping/dist/index.html' or re.fullmatch(r'bookkeeping/dist/assets/[A-Za-z0-9_.-]+', name):
             path = ROOT / 'desktop' / name
             if path.is_file():
@@ -40,15 +52,9 @@ class MobileAssets:
             if icon.is_file():
                 return FileResponse(icon, media_type='image/jpeg', headers=SECURITY_HEADERS)
             return FileResponse(ROOT / 'desktop/assets/pep.png', media_type='image/png', headers=SECURITY_HEADERS)
-        if name != 'assets/pep.png' and not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|css)', name):
+        if name not in ('assets/pep.png', 'mobile-push-sw.js'):
             return http_response(404, {'error': 'asset not available'})
-        path = ROOT / 'desktop' / name
-        if not path.is_file():
-            return http_response(404, {'error': 'not found'})
-        mime = 'text/javascript' if name.endswith('.js') else 'text/css'
-        if name.endswith('.png'):
-            mime = 'image/png'
-        return FileResponse(path, media_type=mime, headers=SECURITY_HEADERS)
+        return FileResponse(ROOT / 'desktop' / name, headers=SECURITY_HEADERS)
 
     def _mobile_icon_path(self):
         return self.server.data_dir / self.server.character / 'mobile-notification-icon.jpg'

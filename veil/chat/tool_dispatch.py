@@ -387,7 +387,8 @@ def _trace(chat, text, trace):
     from veil.tools.tools_agent import TraceLine
     started = chat.turn.trace_started
     elapsed = round(time.monotonic() - started, 1) if started is not None else None
-    chat_delivery.turn_output(chat)(TraceLine(text, trace, chat.turn.trace_request_id, elapsed))
+    output = getattr(chat, 'message_receipt_output', None) if chat.turn.steered_message_ids else None
+    (output or chat_delivery.turn_output(chat))(TraceLine(text, trace, chat.turn.trace_request_id, elapsed))
 
 
 def _record_tool_result(chat, call, execution, result_state, display_detail, summaries, log_tool, *, canonical_name=None):
