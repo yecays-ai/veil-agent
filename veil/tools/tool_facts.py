@@ -9,6 +9,7 @@ from veil.autonomy.long_tasks import LongTaskStore
 from veil.chat.stickers import sticker_write_requested
 from veil.core.facts import UNCONFIRMED_STATES, autonomy_tool_refs, stable_hash, tool_arguments_hash
 from veil.tools.host_files import host_file_operation
+from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 from veil.tools.tool_access import POLLING_TOOLS, SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has_side_effect
 
 DEFAULT_RESULT_BYTES = 8192
@@ -16,10 +17,10 @@ DEFAULT_RESULT_BYTES = 8192
 # Only deterministic read-only tools are compacted when a repeat returns the exact same result.
 # Every call still executes, so a changed file/window/page is never hidden behind a stale cache.
 LOOP_DEDUP_TOOLS = frozenset({
-    'read_text_file', 'read_multiple_files', 'list_directory', 'list_directory_with_sizes',
-    'directory_tree', 'search_files', 'get_file_info', 'lab_file_digest', 'stickers',
-    'memory_read', 'memory_catalog', 'memory_history', 'autonomy_history', 'capability_history',
-    'long_task_status', 'check_the_quest', 'read_the_notes', 'search_chat_history',
+    'read_notes', 'read_multiple_files', 'case_the_lab', 'list_directory_with_sizes',
+    'directory_tree', 'search_files', 'get_file_info', 'file_hash', 'stickers',
+    'read_memory', 'mem_shelf', 'memory_history', 'my_log', 'patch_notes',
+    'quest_check', 'dig_back',
 })
 
 
@@ -118,11 +119,11 @@ def classify_tool_fact_row(row, *, orphaned=False):
     return _FACT_STATUS_DISPLAY[tool_fact_status(row, orphaned=orphaned)]
 
 
-def lab_files_changed(tools, canonical_name):
-    direct = {'write_file', 'append_file', 'create_directory', 'move_lab_file', 'edit_file', 'delete_file'}
+def lab_files_changed(tools):
+    direct = {'scribble', 'append_file', 'create_directory', 'shove_it', 'edit_file', 'delete_file'}
     files = []
     for item in tools:
-        name = item.get('canonical_name') or canonical_name(item.get('tool'))
+        name = recorded_tool_name(item)
         if item.get('state') in ('成功', '部分完成'):
             files.extend(path for path in item.get('lab_outputs', ()) if isinstance(path, str))
         if name in direct and item.get('state') == '成功':
@@ -176,13 +177,15 @@ def interrupted_wake_tools(rows, wake_id):
     tools = []
     for row, orphaned in tool_fact_rows(evidence):
         item = {key: row[key] for key in required}
+        item['tool'] = recorded_tool_name(row)
+        item['path'] = recorded_target(row, item['path']) or item['tool']
         item.update(autonomy_tool_refs(row))
         if orphaned:
             item['state'] = '结果未确认'
         if row.get('result_state') in ('结果过长', '已截断'):
             item['result_state'] = row['result_state']
         if isinstance(row.get('lab_outputs'), list):
-            item.update(lab_outputs=row['lab_outputs'], canonical_name=row.get('canonical_name'))
+            item['lab_outputs'] = row['lab_outputs']
         tools.append(item)
     return tools
 
@@ -196,7 +199,7 @@ def autonomous_action_receipts(store, character):
 
 def side_effect_receipts(rows):
     for row, orphaned in tool_fact_rows(rows):
-        name = row.get('canonical_name') or row['tool']
+        name = recorded_tool_name(row)
         if name in WINDOWS_WRITES or row.get('side_effect', name in SIDE_EFFECT_TOOLS or name.startswith('mcp__')):
             status = tool_fact_status(row, orphaned=orphaned)
             if status in ('succeeded', 'verified_executed') or (row.get('state') == '成功' and not orphaned):
@@ -228,7 +231,7 @@ def _legacy_pending(store, character):
 
 def _verification_view(row):
     return {'request_id': row['request_id'], 'call_id': row['call_id'], 'time': row.get('time'),
-            'tool': row.get('canonical_name') or row['tool'],
+            'tool': recorded_tool_name(row),
             'target': safe_tool_activity_detail(row.get('tool_target') or row.get('path') or '', limit=180)}
 
 
@@ -282,7 +285,7 @@ def _blocks_replay(row, orphaned, *, recovering):
 def replay_receipt(facts, names, arguments_hash, *, recovering=False):
     """Find durable evidence that blocks another dispatch of the same side effect."""
     return next((row for row, orphaned in facts
-                 if (row.get('canonical_name') or row['tool']) in names
+                 if recorded_tool_name(row) in names
                  and row.get('arguments_hash') == arguments_hash
                  and _blocks_replay(row, orphaned, recovering=recovering)), None)
 
@@ -317,7 +320,7 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
         names = (canonical_name, name)
 
         def matches(row):
-            return (row.get('canonical_name') or row.get('tool')) in names
+            return recorded_tool_name(row) in names
 
         if autonomy:
             if autonomous_receipts is None:
@@ -366,9 +369,10 @@ def verified_not_executed(store, character, checkpoint_request_id, item, argumen
     args_hash = tool_arguments_hash(json.dumps(arguments))
     rows = (row for row in store.read_incremental(f'{character}/tools.jsonl')
             if isinstance(row, dict) and row.get('request_id') == request_id and row.get('call_id')
-            and row.get('tool') == item['tool'] and (call_id is None or row['call_id'] == call_id))
+            and (call_id is None or row['call_id'] == call_id))
+    name = recorded_tool_name(item)
     matches = [row for row, orphaned in tool_fact_rows(rows)
-               if not orphaned and row.get('arguments_hash') == args_hash]
+               if not orphaned and name and recorded_tool_name(row) == name and row.get('arguments_hash') == args_hash]
     # A legacy checkpoint has no call ID. Never choose between repeated calls.
     return (len(matches) == 1 and matches[0].get('verified_by') == 'user'
             and matches[0]['state'] == '已核实未执行')
@@ -381,12 +385,12 @@ def strip_link_credentials(text):
     return _HTTP_LINK.sub(lambda m: resource_location(m[0]), text)
 
 
-def record_tool_activity(store, character, request_id, name, path, state, *, canonical_name,
+def record_tool_activity(store, character, request_id, name, path, state, *,
                          call_id, detail, stamp, metadata, retry_of_request_id=None,
                          regeneration_parent=None, autonomy_run_id=None, autonomous=False,
                          result_limit=DEFAULT_RESULT_BYTES):
     row = {'request_id': request_id, 'tool': name, 'path': path, 'state': state,
-           'time': stamp, 'canonical_name': canonical_name}
+           'time': stamp}
     if retry_of_request_id:
         row['retry_of_request_id'] = retry_of_request_id
     if regeneration_parent:
@@ -404,7 +408,7 @@ def record_tool_activity(store, character, request_id, name, path, state, *, can
         foreground_unknown=bool(row.get('foreground_unknown')),
         explicit=row.get('fact_status'),
     )
-    if canonical_name.startswith('mcp__'):
+    if name.startswith('mcp__'):
         for field in ('path', 'detail', 'tool_target', 'result_id', 'tool_input'):
             if isinstance(row.get(field), str):
                 row[field] = strip_link_credentials(row[field])

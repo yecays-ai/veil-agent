@@ -36,7 +36,7 @@ class GlanceContinuityTests(unittest.TestCase):
                 'application': 'Chrome', 'title': 'Fictional AI Forum',
                 'raw_uia': 'PRIVATE RAW WINDOW CONTENT'},
             'decision': 'I noticed a discussion about AI companions and made a joke.',
-            'tools': [{'tool': 'screen_pop', 'path': 'danmaku', 'state': '成功'}],
+            'tools': [{'tool': 'ambush_screen', 'path': 'danmaku', 'state': '成功'}],
             'result': '完成', 'result_reason': 'Displayed one joke.',
         }
 
@@ -162,7 +162,7 @@ class GlanceContinuityTests(unittest.TestCase):
         self.assertNotIn('PRIVATE RAW WINDOW CONTENT', context)
 
     def test_trajectory_distinguishes_confirmed_delivery_from_glance_failure(self):
-        cfg = replace(self.cfg, glance={'enabled': True}, tool_aliases={'screen_pop': 'fictional_danmaku'})
+        cfg = replace(self.cfg, glance={'enabled': True})
         chat = Chat(cfg, self.store, self.budget, self.model)
         hub = Hub('Test', ActivityState(self.store.root / 'test/resident-state.json'))
         hub.chat = chat
@@ -173,7 +173,7 @@ class GlanceContinuityTests(unittest.TestCase):
             with self.subTest(state=state):
                 row = {**self.glance_row(stamp), 'result': '失败', 'decision': '',
                        'result_reason': '停止派发。（builtin:fake:image_unsupported）',
-                       'tools': [{'tool': 'fictional_danmaku', 'state': state}]}
+                       'tools': [{'tool': 'ambush_your_screen', 'state': state}]}
                 self.store.replace(glance.last_path, {'activity': row})
                 shown = hub.snapshot(0)['glance_activity'][0]
                 self.assertEqual(shown['result'], expected)
@@ -185,6 +185,21 @@ class GlanceContinuityTests(unittest.TestCase):
         row = {**row, 'result': '搁置', 'tools': [], 'result_reason': '预算暂时不足'}
         self.store.replace(glance.last_path, {'activity': row})
         self.assertEqual(hub.snapshot(0)['glance_activity'][0]['result'], '搁置')
+
+    def test_custom_old_glance_tool_recovers_only_its_own_confirmed_receipt(self):
+        from veil.brain.recent_experiences import glance_activity_outcome
+        stamp = now()
+        row = {**self.glance_row(stamp), 'result': '失败', 'tools': [{'tool': 'custom_pop', 'state': '成功'}]}
+        receipt = {'tool': 'custom_pop', 'canonical_name': 'screen_pop', 'state': '成功',
+                   'request_id': 'old', 'call_id': 'pop', 'autonomy_run_id': 'glance:' + stamp}
+        self.store.append('test/tools.jsonl', {**receipt, 'autonomy_run_id': 'unrelated'})
+        self.assertEqual(glance_activity_outcome(row, self.cfg, self.store)['result'], '失败')
+        self.store.append('test/tools.jsonl', {**receipt, 'state': '结果未确认'})
+        self.assertEqual(glance_activity_outcome(row, self.cfg, self.store)['result'], '失败')
+        self.store.append('test/tools.jsonl', receipt)
+        result = glance_activity_outcome(row, self.cfg, self.store)
+        self.assertEqual(result['result'], '部分完成')
+        self.assertIn('屏幕消息已显示', result['result_reason'])
 
     def test_unconfirmed_cancelled_and_stale_display_callbacks_cannot_invent_text(self):
         stamp = now()

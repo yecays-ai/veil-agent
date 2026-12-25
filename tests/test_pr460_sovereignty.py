@@ -25,9 +25,9 @@ class SovereigntyTests(unittest.TestCase):
         for section in ('facts', 'growth', 'relationship', 'ongoing'):
             with self.subTest(section=section):
                 if section == 'ongoing':
-                    result = self.profile.invoke('ongoing_update', {'action': 'add', 'text': wrong})
+                    result = self.profile.invoke('ongoing', {'action': 'add', 'text': wrong})
                 else:
-                    result = self.profile.invoke('profile_edit', {'section': section, 'ops': [
+                    result = self.profile.invoke('jot_about_lan', {'section': section, 'ops': [
                         {'op': 'add', 'text': wrong},
                     ]})
                 self.assertEqual(result[1], '被拒绝')
@@ -59,7 +59,7 @@ class SovereigntyTests(unittest.TestCase):
             self.profile.save_relationship([{'id': 'r', 'text': updated, 'status': 'confirmed'}])
 
         with patch('veil.chat.tool_dispatch.approvals.authorize_now', side_effect=concurrent_save) as ask:
-            call = SimpleNamespace(function=SimpleNamespace(name='profile_edit', arguments=json.dumps(args)))
+            call = SimpleNamespace(function=SimpleNamespace(name='jot_about_lan', arguments=json.dumps(args)))
             text, state, _ = execute_profile_tool(chat, call, autonomy=False, request_id='r1', tool_call_id='c1')
         ask.assert_called_once()
         self.assertEqual('被拒绝', state)
@@ -86,20 +86,20 @@ class SovereigntyTests(unittest.TestCase):
             ])
             self.profile.save_relationship([])
         new_instance = LearnedContext(Path(self.tmp.name), 'test', {'file': 'learned.json'})
-        result = new_instance.invoke('profile_edit', {'section': 'relationship', 'ops': [
+        result = new_instance.invoke('jot_about_lan', {'section': 'relationship', 'ops': [
             {'op': 'add', 'text': first},
         ]})
         self.assertEqual(result[1], '被拒绝')
 
     def test_ongoing_deleted_or_user_completed_cannot_be_revived(self):
         text = 'Return the library book by Saturday.'
-        self.profile.invoke('ongoing_update', {'action': 'add', 'text': text})
+        self.profile.invoke('ongoing', {'action': 'add', 'text': text})
         item = self.profile.read()['ongoing']['items'][0]
         self.profile.save_ongoing([{**item, 'status': 'completed'}])
-        self.assertEqual(self.profile.invoke('ongoing_update', {
+        self.assertEqual(self.profile.invoke('ongoing', {
             'action': 'reopen', 'id': item['id'],
         })[1], '被拒绝')
         self.profile.save_ongoing([])
-        self.assertEqual(self.profile.invoke('ongoing_update', {
+        self.assertEqual(self.profile.invoke('ongoing', {
             'action': 'add', 'text': text,
         })[1], '被拒绝')

@@ -77,7 +77,7 @@ class NewSaveTests(Fixture):
         reply, status, _ = self.hold(title='Blue lamp', content=text, why_remembered='original reason')
         self.assertEqual(status, '成功', reply)
         key = reply.split('memory_id: ')[1].split()[0]
-        self.assertIn(key, self.tools.invoke('breath_search', {'query': 'blue lamp'}, None)[0])
+        self.assertIn(key, self.tools.invoke('recall', {'query': 'blue lamp'}, None)[0])
         embed = Mock(side_effect=AssertionError('metadata does not need re-embedding'))
         self.memory.embedder = lambda: embed
         reply, status, _ = self.hold(target_id=key, content=text, why_remembered='corrected reason')
@@ -101,7 +101,7 @@ class NewSaveTests(Fixture):
             self.assertTrue(self.native.panel_edit(key, {'title': 'Lan corrected this'})[0])
             return [0.25]
         with self.assertRaises(WriteConflict):
-            self.memory.brain_authority.call('trace', {'bucket_id': key, 'content': 'Stale edit', 'title': 'Old title'}, embed)
+            self.memory.brain_authority.call('trace_mem', {'bucket_id': key, 'content': 'Stale edit', 'title': 'Old title'}, embed)
         self.assertEqual((self.memory.title_for(key), self.memory.content_for(key)), ('Lan corrected this', 'First draft.'))
 
     def test_long_memory_saves_and_restores_exact_body(self):
@@ -113,7 +113,7 @@ class NewSaveTests(Fixture):
         self.assertEqual(version['body'].strip(), text)
         ok, message = self.native.panel_restore_version(key, version['index'])
         self.assertTrue(ok, message)
-        self.assertNotIn('memory_read', message)
+        self.assertNotIn('read_memory', message)
         self.assertEqual(self.memory.content_for(key).strip(), text)
 
 
@@ -122,7 +122,7 @@ class RewriteTests(Fixture):
         super().setUp()
         self.a = self.saved('Fog Tide', 'on 11-06 i bet her a week on fog tide.')
         self.b = self.saved('Fog Tide copy', 'fog tide week, honey and the axe.')
-        self.tools.invoke('breath_search', {'query': 'fog'}, None)
+        self.tools.invoke('recall', {'query': 'fog'}, None)
 
     def test_merge_archives_the_copies_and_lan_can_restore_them(self):
         text = 'on 11-06 i bet her a week on fog tide: honey, the axe she checked, the cabin.'
@@ -130,7 +130,7 @@ class RewriteTests(Fixture):
         self.assertEqual(state, '成功', result)
         self.assertIn('归档 1 条', summary)
         self.assertTrue(self.memory.is_archived(self.b))
-        self.assertNotIn(self.b, self.tools.invoke('breath_search', {'query': 'fog'}, None)[0])
+        self.assertNotIn(self.b, self.tools.invoke('recall', {'query': 'fog'}, None)[0])
         hub = SimpleNamespace(chat=SimpleNamespace(cfg=self.memory.cfg, store=self.store, memory=self.memory))
         archived = library(hub, {'status': ['archived']})['items']
         self.assertEqual([row['memory_id'] for row in archived], [self.b])
@@ -158,7 +158,7 @@ class RewriteTests(Fixture):
         self.assertEqual(self.memory.last_recall_debug['retrieval']['failed'], 'RuntimeError')
         ok, message = self.native.panel_unarchive(self.b)
         self.assertTrue(ok, message)
-        self.assertIn(self.b, self.tools.invoke('breath_search', {'query': 'fog'}, None)[0])
+        self.assertIn(self.b, self.tools.invoke('recall', {'query': 'fog'}, None)[0])
         self.assertEqual(library(hub, {'status': ['archived']})['items'], [])
 
     def test_rewrite_can_drop_a_date_and_the_original_remains_restorable(self):
@@ -181,7 +181,7 @@ class RewriteTests(Fixture):
         self.assertEqual(state, '被拒绝')
         self.assertIn('locked', result)
         for edit in ({'resolved': 0}, {'pinned': 0}):
-            self.assertEqual(self.tools.invoke('trace', {'bucket_id': self.a, **edit})[1], '被拒绝')
+            self.assertEqual(self.tools.invoke('trace_mem', {'bucket_id': self.a, **edit})[1], '被拒绝')
         ok, message = self.native.panel_edit(self.a, {'content': 'Lan fixed this: 11-06, fog tide.'})
         self.assertTrue(ok, message)
         self.native.panel_lock(self.a, False)
@@ -198,16 +198,16 @@ class RewriteTests(Fixture):
         args = {'bucket_id': self.a, 'old_str': 'fog tide', 'new_str': 'z' * 2000}
         before = self.memory.content_for(self.a)
         with patch.object(self.memory.brain_authority, 'call', side_effect=RuntimeError('fictional failure')):
-            self.assertEqual(self.tools.invoke('trace', args)[1], '出错')
+            self.assertEqual(self.tools.invoke('trace_mem', args)[1], '出错')
         self.assertEqual(self.memory.content_for(self.a), before)
-        self.assertEqual(self.tools.invoke('trace', args)[1], '成功')
+        self.assertEqual(self.tools.invoke('trace_mem', args)[1], '成功')
         self.assertEqual(self.memory.content_for(self.a), before.replace('fog tide', 'z' * 2000))
-        self.assertEqual(self.tools.invoke('trace', {'bucket_id': self.a, 'content': 'y' * 2100})[1], '成功')
+        self.assertEqual(self.tools.invoke('trace_mem', {'bucket_id': self.a, 'content': 'y' * 2100})[1], '成功')
         self.assertEqual(self.memory.content_for(self.a), 'y' * 2100)
 
     def test_peter_changing_what_lan_corrected_is_flagged_until_she_looks(self):
         self.native.panel_edit(self.a, {'content': 'Lan fixed this: on 11-06 fog tide.'})
-        self.tools.invoke('breath_search', {'query': 'fog'}, None)
+        self.tools.invoke('recall', {'query': 'fog'}, None)
         self.assertEqual(self.hold(target_id=self.a, content='on 11-06 fog tide, my way.')[1], '成功')
         item = self.native.sidecar.get(self.a)
         self.assertTrue(item['peter_after_lan'])

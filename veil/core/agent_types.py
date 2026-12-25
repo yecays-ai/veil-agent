@@ -48,7 +48,7 @@ def character_chat_text(text, message_id=None):
     hint = card.get('hint')
     return ('[Sealed whisper' + (f' chat:{message_id}' if message_id else '') + ']'
             + (f' Hint: {hint}' if isinstance(hint, str) and hint else '')
-            + ' Open by exact message ID using search_chat_history if you choose.')
+            + ' Open by exact message ID using dig_back if you choose.')
 
 
 def character_chat_batch_text(text, rows=(), message_id=None):

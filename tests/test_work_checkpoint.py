@@ -16,7 +16,7 @@ class FakeLongTasks:
         return self.task
 
 
-def evidence(tool='write_file', path='lab/a.html', state='成功', read_only=False, when=None):
+def evidence(tool='scribble', path='lab/a.html', state='成功', read_only=False, when=None):
     return {'time': when or now(), 'tool': tool, 'call': tool + ':x', 'state': state,
             'read_only': read_only, 'source': path, 'evidence': ''}
 
@@ -38,18 +38,18 @@ class WorkCheckpointTests(unittest.TestCase):
         self.checkpoint._save(payload)
 
     def test_partial_host_result_stays_partial_in_the_checkpoint(self):
-        self.make([evidence(tool='run_command', path='report.py', state='部分完成')])
+        self.make([evidence(tool='shell', path='report.py', state='部分完成')])
         self.assertEqual(self.checkpoint.capture_work()['confirmed'][0]['state'], '部分完成')
-        self.assertIn('run_command report.py (部分完成;', self.checkpoint.work_context('day', 0))
+        self.assertIn('shell report.py (部分完成;', self.checkpoint.work_context('day', 0))
 
     def test_user_stop_is_not_failed_work_but_command_failure_is(self):
-        self.make([evidence(tool='run_command', state='已停止'),
-                   evidence(tool='write_file', path='report.py', state='出错')])
+        self.make([evidence(tool='shell', state='已停止'),
+                   evidence(tool='scribble', path='report.py', state='出错')])
         saved = self.checkpoint.capture_work()
-        self.assertEqual([row['tool'] for row in saved['failed']], ['write_file'])
+        self.assertEqual([row['tool'] for row in saved['failed']], ['scribble'])
 
     def test_a_read_only_turn_is_not_carried_forward(self):
-        self.make([evidence(tool='read_text_file', read_only=True)])
+        self.make([evidence(tool='read_notes', read_only=True)])
         self.assertIsNone(self.checkpoint.capture_work())
         self.assertIsNone(self.checkpoint.work_view())
         self.make([evidence()])
@@ -57,7 +57,7 @@ class WorkCheckpointTests(unittest.TestCase):
         self.assertEqual(first['status'], 'open')
         self.assertEqual(len(first['confirmed']), 1)
         self.assertEqual(self.checkpoint.capture_work()['updated_at'], first['updated_at'])
-        self.make([evidence(tool='read_text_file', read_only=True)], goal='just checking')
+        self.make([evidence(tool='read_notes', read_only=True)], goal='just checking')
         kept = self.checkpoint.capture_work()
         self.assertEqual(kept['id'], first['id'])
         self.assertEqual(kept['goal'], 'build the page')
@@ -164,7 +164,7 @@ class WorkCheckpointTests(unittest.TestCase):
         self.checkpoint.complete()
         saved = self.checkpoint.capture_work()
         self.assertIsNotNone(saved)
-        self.checkpoint.record('new investigation goal', 'req-2', 'read_text_file',
+        self.checkpoint.record('new investigation goal', 'req-2', 'read_notes',
                                {'path': 'notes.txt'}, '成功', 'notes.txt', 'ok')
         reloaded = self.checkpoint.work_view()
         self.assertIsNotNone(reloaded)
@@ -176,7 +176,7 @@ class WorkCheckpointTests(unittest.TestCase):
         payload = {
             'id': 'old-i1', 'goal': 'old month-ago topic', 'request_id': 'r-old',
             'status': 'interrupted', 'reason': 'tool_failure', 'updated_at': old_time,
-            'evidence': [evidence(tool='write_file', path='lab/old.txt', state='成功', read_only=False, when=old_time)],
+            'evidence': [evidence(tool='scribble', path='lab/old.txt', state='成功', read_only=False, when=old_time)],
         }
         self.checkpoint._save(payload)
         self.long_tasks.task = {'task_id': 't1', 'title': 'Current task', 'goal': 'finish',

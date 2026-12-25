@@ -34,11 +34,13 @@ class IdempotentWriteTests(unittest.TestCase):
     def test_replayed_capacity_receipt_reflects_a_later_write_without_rewriting(self):
         self.profile.section_budgets['ongoing'] = 350
         args = {'action': 'add', 'text': 'Original fact.'}
-        first = self.write('ongoing_update', args, 'original')
+        first = self.write('ongoing', args, 'original')
         self.assertNotIn('bytes remain', first[0])
-        self.write('ongoing_update', {'action': 'add', 'text': 'X' * 300}, 'other')
+        key, legacy_fingerprint = self.profile._operation_identity('ongoing_update', args, 'original')
+        self.assertEqual(self.profile.read()['idempotency'][key]['args'], legacy_fingerprint)
+        self.write('ongoing', {'action': 'add', 'text': 'X' * 300}, 'other')
         before = self.profile.path.read_bytes()
-        replay = self.write('ongoing_update', args, 'original')
+        replay = self.write('ongoing', args, 'original')
         self.assertIn('36 UTF-8 bytes remain', replay[0])
         self.assertEqual(self.profile.path.read_bytes(), before)
 
@@ -48,10 +50,10 @@ class IdempotentWriteTests(unittest.TestCase):
                        ensure_ascii=False) + '\n', encoding='utf-8')
         args = {'section': 'relationship', 'ops': [{'op': 'add', 'text': '周末不发消息。',
                 'status': 'confirmed', 'sources': ['chat:u1']}]}
-        first = self.profile.invoke('profile_edit', args)
+        first = self.profile.invoke('jot_about_lan', args)
         self.assertEqual(first[1], '成功', first)
         versions = self.versions_count()
-        second = self.reopen().invoke('profile_edit', args)
+        second = self.reopen().invoke('jot_about_lan', args)
         self.assertEqual(second[1], '被拒绝', second)
         self.assertEqual(versions, self.versions_count())
         self.assertEqual(1, len(self.profile.read()['relationship']['items']))
@@ -86,7 +88,7 @@ class IdempotentWriteTests(unittest.TestCase):
 
         def worker():
             try:
-                results.append(self.profile.invoke('ongoing_update', dict(args), operation_id='plants'))
+                results.append(self.profile.invoke('ongoing', dict(args), operation_id='plants'))
             except Exception as exc:  # pragma: no cover - surfaced below
                 errors.append(exc)
 
@@ -104,48 +106,48 @@ class IdempotentWriteTests(unittest.TestCase):
         return self.profile.read()['ongoing']['items'][-1]['id']
 
     def test_complete_reopen_complete_does_not_replay_the_first_receipt(self):
-        self.write('ongoing_update', {'action': 'add', 'text': 'Buy stamps.'}, 'add-stamps')
+        self.write('ongoing', {'action': 'add', 'text': 'Buy stamps.'}, 'add-stamps')
         item_id = self._ongoing_id()
         done = {'action': 'complete', 'id': item_id}
-        first = self.write('ongoing_update', done, 'complete-stamps')
+        first = self.write('ongoing', done, 'complete-stamps')
         self.assertEqual('成功', first[1])
-        reopened = self.write('ongoing_update', {'action': 'reopen', 'id': item_id}, 'reopen-stamps')
+        reopened = self.write('ongoing', {'action': 'reopen', 'id': item_id}, 'reopen-stamps')
         self.assertEqual('成功', reopened[1])
         self.assertEqual('active', self.profile.read()['ongoing']['items'][0]['status'])
         versions = self.versions_count()
-        second = self.write('ongoing_update', done, 'complete-stamps')
+        second = self.write('ongoing', done, 'complete-stamps')
         self.assertEqual('成功', second[1])
         self.assertEqual('completed', self.profile.read()['ongoing']['items'][0]['status'])
         self.assertGreater(self.versions_count(), versions)
         versions = self.versions_count()
-        replay = self.write('ongoing_update', done, 'complete-stamps')
+        replay = self.write('ongoing', done, 'complete-stamps')
         self.assertEqual(second, replay)
         self.assertEqual(versions, self.versions_count())
 
     def test_same_text_can_be_added_under_a_new_identity_and_after_completion(self):
         add = {'action': 'add', 'text': 'Buy stamps.'}
-        first, second = (self.write('ongoing_update', add, key) for key in ('paper', 'parcel'))
+        first, second = (self.write('ongoing', add, key) for key in ('paper', 'parcel'))
         self.assertEqual((first[1], second[1]), ('成功', '成功'))
         self.assertNotEqual(first[0], second[0])
         original = self.profile.read()['ongoing']['items'][0]['id']
-        self.profile.invoke('ongoing_update', {'action': 'complete', 'id': original})
-        self.assertEqual('成功', self.profile.invoke('ongoing_update', add)[1])
+        self.profile.invoke('ongoing', {'action': 'complete', 'id': original})
+        self.assertEqual('成功', self.profile.invoke('ongoing', add)[1])
         items = self.profile.read()['ongoing']['items']
         self.assertEqual(3, len({row['id'] for row in items}))
         self.assertCountEqual(['completed', 'active', 'active'], [row['status'] for row in items])
         self.assertEqual({'Buy stamps.'}, {row['text'] for row in items})
 
     def test_ongoing_add_retry_survives_an_unrelated_edit(self):
-        self.write('ongoing_update', {'action': 'add', 'text': 'Task A.'}, 'task-a')
+        self.write('ongoing', {'action': 'add', 'text': 'Task A.'}, 'task-a')
         ref = self._ongoing_id()
         args = {'action': 'add', 'text': 'Task B.'}
-        first = self.write('ongoing_update', args, 'task-b')
+        first = self.write('ongoing', args, 'task-b')
         self.assertEqual('成功', first[1])
-        edited = self.write('ongoing_update', {'action': 'update', 'id': ref, 'text': 'Task C.'}, 'edit-a')
+        edited = self.write('ongoing', {'action': 'update', 'id': ref, 'text': 'Task C.'}, 'edit-a')
         self.assertEqual('成功', edited[1])
         versions = self.versions_count()
         body = self.profile.path.read_bytes()
-        second = self.write('ongoing_update', args, 'task-b')
+        second = self.write('ongoing', args, 'task-b')
         self.assertEqual(first, second)
         self.assertEqual(body, self.profile.path.read_bytes())
         self.assertEqual(versions, self.versions_count())
@@ -157,19 +159,19 @@ class IdempotentWriteTests(unittest.TestCase):
             + json.dumps({'id': 'uB', 'role': 'user', 'content': '周末不发消息。'}, ensure_ascii=False) + '\n',
             encoding='utf-8')
         text = '周末不发消息。'
-        result = self.profile.invoke('profile_edit', {'section': 'relationship', 'ops': [
+        result = self.profile.invoke('jot_about_lan', {'section': 'relationship', 'ops': [
             {'op': 'add', 'text': text, 'status': 'confirmed', 'sources': ['chat:uA']},
         ]})
         self.assertEqual(result[1], '成功', result)
-        raw, _, _ = self.profile.invoke('profile_manifest', {'section': 'relationship'})
+        raw, _, _ = self.profile.invoke('profile_sheet', {'section': 'relationship'})
         ref = json.loads(raw)['sections']['relationship']['entries'][0]['id']
         args = {'section': 'relationship', 'ops': [
             {'op': 'replace', 'id': ref, 'text': text, 'status': 'confirmed', 'sources': ['chat:uB']},
         ]}
-        result = self.profile.invoke('profile_edit', args)
+        result = self.profile.invoke('jot_about_lan', args)
         self.assertEqual(result[1], '成功', result)
         versions = self.versions_count()
-        self.assertEqual('被拒绝', self.profile.invoke('profile_edit', args)[1])
+        self.assertEqual('被拒绝', self.profile.invoke('jot_about_lan', args)[1])
         self.assertEqual(versions, self.versions_count())
         active = [row for row in self.profile.read()['relationship']['items'] if row['status'] != 'outdated']
         self.assertEqual(1, len(active))
@@ -190,11 +192,11 @@ class IdempotentWriteTests(unittest.TestCase):
 
     def test_expired_call_identity_is_rejected_instead_of_rewriting(self):
         with patch.object(lc_mod, 'EXPLICIT_IDEMPOTENCY_LIMIT', 2):
-            self.assertEqual('成功', self.write('ongoing_update', {'action': 'add', 'text': 'First.'}, 'keep-me')[1])
-            self.write('ongoing_update', {'action': 'add', 'text': 'Second.'}, 'k2')
-            self.write('ongoing_update', {'action': 'add', 'text': 'Third.'}, 'k3')
+            self.assertEqual('成功', self.write('ongoing', {'action': 'add', 'text': 'First.'}, 'keep-me')[1])
+            self.write('ongoing', {'action': 'add', 'text': 'Second.'}, 'k2')
+            self.write('ongoing', {'action': 'add', 'text': 'Third.'}, 'k3')
             versions = self.versions_count()
-            again = self.write('ongoing_update', {'action': 'add', 'text': 'First.'}, 'keep-me')
+            again = self.write('ongoing', {'action': 'add', 'text': 'First.'}, 'keep-me')
         self.assertEqual('被拒绝', again[1])
         self.assertIn('过期', again[0])
         self.assertEqual(versions, self.versions_count())

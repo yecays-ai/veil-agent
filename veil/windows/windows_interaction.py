@@ -33,8 +33,8 @@ from veil.windows.windows_observer import (
 )
 
 WINDOWS_INTERACTION_TOOL_NAMES = frozenset({
-    'windows_discover_apps', 'windows_launch', 'windows_manage', 'windows_control_action',
-    'windows_canvas_action', 'desktop_icons_read', 'desktop_icons_arrange', 'desktop_icons_restore',
+    'scout_apps', 'open_app', 'herd_window', 'poke_control',
+    'poke_canvas', 'scout_icons', 'tidy_icons', 'restore_icons',
 })
 WINDOWS_DESKTOP_TOOL_NAMES = WINDOWS_OBSERVATION_TOOL_NAMES | WINDOWS_INTERACTION_TOOL_NAMES
 APP_WINDOW_WAIT_SECONDS = 7
@@ -57,29 +57,29 @@ def _schema(name, desc, props, required=()):
 
 
 WINDOWS_INTERACTION_TOOL_SCHEMAS = [
-    _schema('windows_discover_apps',
+    _schema('scout_apps',
             'Find installed Windows desktop apps from the Start Menu, App Paths, and WindowsApps. Returns a list with app_id, name, can_launch, can_observe, and can_interact. Optional query filters by name or app_id. Read-only.',
             {'query': {'type': 'string', 'description': 'Optional search term to filter apps by name or app_id.'}}),
-    _schema('windows_launch',
+    _schema('open_app',
             'Open an installed app with can_launch=true or a configured app; reuse its window if already open.',
-            {'app_id': {'type': 'string', 'description': 'Exact app_id from windows_discover_apps or role settings.'}},
+            {'app_id': {'type': 'string', 'description': 'Exact app_id from scout_apps or role settings.'}},
             ('app_id',)),
-    _schema('windows_manage',
+    _schema('herd_window',
             'Activate (also restores a minimized window), minimize, or restore an eligible current window. An authorized desktop task can use an open normal app without saving permission for it.',
             {'app_id': {'type': 'string'}, 'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
              'action': {'type': 'string', 'enum': ['activate', 'minimize', 'restore']}},
             ('app_id', 'window_id', 'action')),
-    _schema('windows_control_action',
-            'Use a fresh windows_observe control_id for UIA. If UIA is unusable, activate the window once, observe with visual_fallback=force, then use the returned frame_id and original image pixels x,y. Observe again to verify. Unknown/external writes need approval; OS/security, payment, deletion and installation are blocked. Stop or human input wins.',
+    _schema('poke_control',
+            'Use a fresh eye_window control_id for UIA. If UIA is unusable, activate the window once, observe with visual_fallback=force, then use the returned frame_id and original image pixels x,y. Observe again to verify. Unknown/external writes need approval; OS/security, payment, deletion and installation are blocked. Stop or human input wins.',
             {'app_id': {'type': 'string'}, 'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
-             'control_id': {'type': 'string', 'description': 'Exact control_id from a fresh windows_observe result.'},
+             'control_id': {'type': 'string', 'description': 'Exact control_id from a fresh eye_window result.'},
              'action': {'type': 'string', 'enum': ['invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text', 'visual_click', 'visual_double_click', 'visual_scroll']},
              'text': {'type': 'string', 'description': 'Required for set_text; replaces the entire value.'},
              'frame_id': {'type': 'string', 'description': 'Screenshot frame_id for visual actions only.'},
              'x': {'type': 'integer'}, 'y': {'type': 'integer'},
              'steps': {'type': 'integer', 'description': 'For visual_scroll only: -3 to 3 wheel steps, positive goes up.'}},
             ('app_id', 'window_id', 'action')),
-    _schema('windows_canvas_action',
+    _schema('poke_canvas',
             'Draw or click with the mouse on an active, allowlisted window canvas (such as Paint), or save the canvas directly to your Lab. Actions: click at (x, y); drag from (x, y) to (to_x, to_y); stroke along points [[x1, y1], [x2, y2], ...] or strokes [[[x, y], ...], ...]; save_to_lab saves the canvas as PNG into Lab (e.g. lab_path="drawings/sun.png"). All coordinates are strictly verified to stay within window client area. Stops immediately if the user moves the mouse or hits the keyboard.',
             {'app_id': {'type': 'string', 'description': 'Exact id from allowlisted or discovered apps (e.g. mspaint).'},
              'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
@@ -95,19 +95,19 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
                          'description': 'List of strokes (each stroke is a list of [x, y] coordinates).'},
              'lab_path': {'type': 'string', 'description': 'Destination relative path in Lab for save_to_lab (e.g. drawings/sun.png).'}},
             ('app_id', 'window_id', 'action')),
-    _schema('desktop_icons_read',
+    _schema('scout_icons',
             'Read desktop icon names, IDs, types and positions, display layout and auto-arrange. Read-only.',
             {}),
-    _schema('desktop_icons_arrange',
+    _schema('tidy_icons',
             'Reposition desktop icons, not files. Saves a snapshot; stops on user input. Reports checked positions and whether an organizer hides them.',
             {'moves': {'type': 'array', 'items': {'type': 'object', 'properties': {
-                'icon_id': {'type': 'string', 'description': 'ID from desktop_icons_read.'},
+                'icon_id': {'type': 'string', 'description': 'ID from scout_icons.'},
                 'x': {'type': 'integer', 'description': 'Screen X pixel.'},
                 'y': {'type': 'integer', 'description': 'Screen Y pixel.'},
             }, 'required': ['icon_id', 'x', 'y'], 'additionalProperties': False}},
              'reason': {'type': 'string'}},
             ('moves',)),
-    _schema('desktop_icons_restore',
+    _schema('restore_icons',
             'Restore desktop icon positions from a saved layout, without touching files.',
             {'snapshot_id': {'type': 'string', 'description': 'Defaults to the snapshot before last arrangement.'}}),
 ]
@@ -343,17 +343,17 @@ class WindowsInteractionTools:
 
     def preview_summary(self, name, args):
         fixed = {
-            'windows_discover_apps': 'Windows application discovery',
-            'desktop_icons_read': 'Desktop icons inspection',
-            'desktop_icons_arrange': 'Desktop icons arrangement',
-            'desktop_icons_restore': 'Desktop icons restore',
+            'scout_apps': 'Windows application discovery',
+            'scout_icons': 'Desktop icons inspection',
+            'tidy_icons': 'Desktop icons arrangement',
+            'restore_icons': 'Desktop icons restore',
         }
         if name in fixed:
             return fixed[name]
         app = self.get_app(args.get('app_id') if isinstance(args, dict) else None)
-        if name == 'windows_canvas_action':
+        if name == 'poke_canvas':
             return f'{app["label"]} canvas action' if app else 'Windows canvas action'
-        if name == 'windows_launch' and app:
+        if name == 'open_app' and app:
             return f'{app["label"]} launch'
         return app['label'] if app else 'Windows application'
 
@@ -432,7 +432,7 @@ class WindowsInteractionTools:
         if not self.get_app(app_id):
             raise ObservationError('The requested app_id is not in this character’s Windows allowlist or discovered applications.')
         if not self._valid_window_id(window_id):
-            raise ObservationError('Use an exact window_id returned by windows_list or windows_foreground.')
+            raise ObservationError('Use an exact window_id returned by snooping_around or peek_screen.')
         selected = next((i for i in self.backend.list_windows(stopped) if i.get('id') == window_id), None)
         if selected is None:
             raise ObservationError('The selected window is closed or changed. List windows again; no title-based fallback is allowed.')
@@ -490,14 +490,14 @@ class WindowsInteractionTools:
             caller_stop = should_stop
             should_stop = lambda: not work.valid(self.character_id) or bool(caller_stop and caller_stop())
         handlers = {
-            'windows_discover_apps': lambda: self._discover_apps(args, should_stop, summary),
-            'desktop_icons_read': lambda: self._desktop_icons_read(args, should_stop, summary),
-            'desktop_icons_arrange': lambda: self._desktop_icons_arrange(args, should_stop, summary),
-            'desktop_icons_restore': lambda: self._desktop_icons_restore(args, should_stop, summary),
-            'windows_launch': lambda: self._launch(args, should_stop, summary, task_access),
-            'windows_manage': lambda: self._manage(args, approval, should_stop, summary, task_access=task_access),
-            'windows_control_action': lambda: self._control_action(args, approval, should_stop, summary, task_access=task_access),
-            'windows_canvas_action': lambda: canvas_action(self, args, should_stop, summary),
+            'scout_apps': lambda: self._discover_apps(args, should_stop, summary),
+            'scout_icons': lambda: self._desktop_icons_read(args, should_stop, summary),
+            'tidy_icons': lambda: self._desktop_icons_arrange(args, should_stop, summary),
+            'restore_icons': lambda: self._desktop_icons_restore(args, should_stop, summary),
+            'open_app': lambda: self._launch(args, should_stop, summary, task_access),
+            'herd_window': lambda: self._manage(args, approval, should_stop, summary, task_access=task_access),
+            'poke_control': lambda: self._control_action(args, approval, should_stop, summary, task_access=task_access),
+            'poke_canvas': lambda: canvas_action(self, args, should_stop, summary),
         }
         result, state = handlers[name]()
         return result, state or '成功', summary
@@ -524,8 +524,8 @@ class WindowsInteractionTools:
 
     def _desktop_icons_read(self, args, should_stop, summary):
         if args:
-            return WindowsToolResult('desktop_icons_read takes no arguments.', activity_detail='参数无效：读取桌面图标不需要参数，这次没有执行。',
-                                     fix='Call desktop_icons_read with {}.', received=args), '被拒绝'
+            return WindowsToolResult('scout_icons takes no arguments.', activity_detail='参数无效：读取桌面图标不需要参数，这次没有执行。',
+                                     fix='Call scout_icons with {}.', received=args), '被拒绝'
 
         def op(stopped):
             if stopped():
@@ -539,7 +539,7 @@ class WindowsInteractionTools:
     def _desktop_icons_arrange(self, args, should_stop, summary):
         moves = args.get('moves')
         if set(args) - {'moves', 'reason'} or not isinstance(moves, list) or not moves:
-            return WindowsToolResult('desktop_icons_arrange requires a non-empty moves list.', activity_detail='参数无效。'), '被拒绝'
+            return WindowsToolResult('tidy_icons requires a non-empty moves list.', activity_detail='参数无效。'), '被拒绝'
         if len(moves) > 50:
             return WindowsToolResult('moves list exceeds maximum allowed (50).', activity_detail='参数过多。'), '被拒绝'
         if any(not isinstance(m, dict) or not isinstance(m.get('icon_id'), str) or type(m.get('x')) is not int or type(m.get('y')) is not int for m in moves):

@@ -80,10 +80,10 @@ class ScheduledAutonomyCloseoutTests(unittest.TestCase):
             self.assertIn("Autonomous activity: enabled.", live["current_capabilities"])
             capabilities = live["current_capabilities"]
             self.assertIn("- Available:", capabilities)
-            for name in ("long_task_status", "long_task_update", "capability_history",
-                         "autonomy_history", "search_chat_history", "thought"):
+            for name in ("quest_check", "quest_update", "patch_notes",
+                         "my_log", "dig_back", "thought"):
                 self.assertIn(name, capabilities)
-            self.assertIn("- Direct use: set_next_wake, set_wake_rhythm.", capabilities)
+            self.assertIn("- Direct use: set_my_alarm, adjust_my_clock.", capabilities)
             self.assertTrue(live["next_wake_at"])
 
             controller.interval = timedelta(0)  # controlled time advancement for the due wake

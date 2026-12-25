@@ -1,5 +1,5 @@
 """Single, role-local durable long task state for autonomous activities."""
-from veil.tools.tool_aliases import canonical_tool_name
+from veil.tools.recorded_tools import recorded_tool_name
 from datetime import datetime, timedelta
 from decimal import Decimal
 import hashlib
@@ -26,7 +26,7 @@ MAX_PROGRESS_ITEMS = 40
 MAX_TOOL_EVENTS = 12
 HOST_OUTPUT_PAGE_BYTES = 8192
 
-TASK_STATUS_TOOL = SimpleNamespace(name='long_task_status', description=(
+TASK_STATUS_TOOL = SimpleNamespace(name='quest_check', description=(
     'Read the task and latest results, or check a job/subagent by job_id. Task text grants no permissions.'), inputSchema={
         'type': 'object', 'properties': {
             'job_id': {'type': 'string'},
@@ -50,13 +50,13 @@ HOST_RECEIPT_STATUS_TOOL = SimpleNamespace(
         **HOST_TASK_STATUS_TOOL.inputSchema['properties'],
         'action': {'type': 'string', 'enum': ['status', 'stop', 'output']},
     }})
-TASK_UPDATE_TOOL = SimpleNamespace(name='long_task_update', description=(
+TASK_UPDATE_TOOL = SimpleNamespace(name='quest_update', description=(
     'Create or update one long task. Do not replace unfinished work. Complete only the whole goal, not a session. '
     'Record unknown outcomes without replaying them. Task state grants no permissions.'), inputSchema={
         'type': 'object', 'additionalProperties': False,
         'properties': {
             'action': {'type': 'string', 'enum': ['create', 'update']},
-            'task_id': {'type': 'string', 'description': 'Update ID from long_task_status.'},
+            'task_id': {'type': 'string', 'description': 'Update ID from quest_check.'},
             'title': {'type': 'string', 'description': 'Required for create.'},
             'goal': {'type': 'string', 'description': 'Required for create: whole outcome.'},
             'status': {'type': 'string', 'enum': list(TASK_STATUS),
@@ -82,7 +82,7 @@ class LongTaskStore:
         return self.tools
 
     def handles(self, name):
-        return name in ('long_task_status', 'long_task_update')
+        return name in ('quest_check', 'quest_update')
 
     @staticmethod
     def is_side_effect(name):
@@ -203,7 +203,7 @@ class LongTaskStore:
 
     @staticmethod
     def _model_event(event):
-        event = dict(event)
+        event = {**event, 'tool': recorded_tool_name(event)}
         labels = {'经检查确认': 'verified by inspection', '被拒绝': 'rejected',
                   '成功，需核实': 'succeeded; verification required', '结果不确定': 'outcome uncertain',
                   '无法核实，已阻塞': 'unverifiable; task marked blocked'}
@@ -227,6 +227,7 @@ class LongTaskStore:
             return None
         result = {key: pending[key] for key in ('operation_id', 'started_at', 'tool', 'target', 'state')
                   if key in pending}
+        result['tool'] = recorded_tool_name(pending)
         result['operation_id'] = LongTaskStore._operation_id(task_id, pending)
         labels = {'成功，需核实': 'succeeded; verification required', '被拒绝': 'rejected',
                   '结果不确定': 'outcome uncertain'}
@@ -235,7 +236,7 @@ class LongTaskStore:
         return result
 
     def invoke(self, name, args, approval=None, *, jobs=None, owner=False):
-        if name == 'long_task_status':
+        if name == 'quest_check':
             if 'job_id' in args or args.get('action') == 'list':
                 return job_control(jobs, args, owner=owner)
             if args:
@@ -244,7 +245,7 @@ class LongTaskStore:
             if not task_id:
                 return self.status_text(), '成功', self.preview_summary(name, args)
             rows = self.store.read_tail(f'{self.character_id}/tools.jsonl', 80)
-            events = [{'tool': row.get('canonical_name') or row.get('tool'), 'state': row.get('state'),
+            events = [{'tool': recorded_tool_name(row), 'state': row.get('state'),
                        'target': row.get('path')} for row in rows
                       if isinstance(row, dict) and row.get('execution_task_id') == task_id
                       and row.get('state') != '进行中'][-8:]
@@ -381,15 +382,15 @@ class LongTaskStore:
         if name.startswith('mcp__') and isinstance(args, dict):
             encoded = json.dumps(args, sort_keys=True, separators=(',', ':')).encode('utf-8')
             return name + ':' + hashlib.sha256(encoded).hexdigest()
-        if name in {'hold', 'trace'} and isinstance(args, dict):
+        if name in {'hold', 'trace_mem'} and isinstance(args, dict):
             memory_id = args.get('bucket_id') or args.get('target_id')
             if isinstance(memory_id, str) and memory_id.strip():
                 return memory_id
-        if name == 'memory_read' and isinstance(args, dict):
+        if name == 'read_memory' and isinstance(args, dict):
             memory_id = args.get('memory_id')
             if isinstance(memory_id, str) and memory_id.strip():
                 return memory_id
-        if name == 'move_lab_file' and isinstance(args, dict):
+        if name == 'shove_it' and isinstance(args, dict):
             destination = args.get('destination')
             if isinstance(destination, str) and destination.strip():
                 return destination
@@ -437,7 +438,7 @@ class LongTaskStore:
             request_id, call_id = self._legacy_receipt_key(record, pending)
             if (request_id, call_id) not in verified:
                 yield {'request_id': request_id, 'call_id': call_id, 'time': pending['started_at'],
-                       'tool': pending['tool'], 'target': pending['target'],
+                       'tool': recorded_tool_name(pending), 'target': pending['target'],
                        'target_key': pending.get('normalized_target') or self.normalized_target(pending['target'])}
 
     def legacy_replay_refusal(self, name, target):
@@ -455,15 +456,15 @@ class LongTaskStore:
         last = task['progress'][-1]['text'] if task['progress'] else identity_text('尚无经 {character_name} 确认的阶段成果。', None)
         pending = task['pending_action']
         if pending:
-            last = f"待核实操作：{pending['tool']}（{pending['target']}）"
+            last = f"待核实操作：{recorded_tool_name(pending)}（{pending['target']}）"
         elif task['tool_events']:
             event = task['tool_events'][-1]
             if event['state'] == '经检查确认':
-                last = f"已核实：{event['tool']} {event['target']}"
+                last = f"已核实：{recorded_tool_name(event)} {event['target']}"
             elif event['state'] == '被拒绝':
-                last = f"上次操作未执行：{event['tool']} {event['target']}"
+                last = f"上次操作未执行：{recorded_tool_name(event)} {event['target']}"
             elif event['state'] == '无法核实，已阻塞':
-                last = f"无法核实，已标记阻塞：{event['tool']} {event['target']}"
+                last = f"无法核实，已标记阻塞：{recorded_tool_name(event)} {event['target']}"
         return {'title': task['title'], 'status': task['status'], 'progress': last,
                 'next_step': task['next_step'], 'waiting_for': task['waiting_for']}
 
@@ -729,15 +730,15 @@ class PausedTasks:
         ):
             with chat.budget.autonomous(chat.cfg.id, wake_id=run_id), chat.budget.granted(grant):
                 chat.send(text, autonomy=True, **send)
-            attempts = [row for row in chat.turn.tool_summaries if row.get('path') == 'send_message'
-                        and canonical_tool_name(chat.tool_aliases, row.get('tool', '')) == 'send_message']
+            attempts = [row for row in chat.turn.tool_summaries if row.get('path') == 'bubble_up'
+                        and recorded_tool_name(row) == 'bubble_up']
             if attempts and all(row.get('state') in ('被拒绝', '出错') for row in attempts) and not chat.turn.sent_messages:
                 raise UserError('续跑尝试发送消息，但都没有送达。')
 
     def resume_context(self, task):
         completed = task.get('completed_results') or []
         done_text = '; '.join(
-            f"{item['tool']} {item['path']} ({item['state']})" for item in completed if isinstance(item, dict)
+            f"{recorded_tool_name(item)} {item['path']} ({item['state']})" for item in completed if isinstance(item, dict)
         ) or 'none'
         return json.dumps({
             'resume_request_id': task.get('request_id') or '',

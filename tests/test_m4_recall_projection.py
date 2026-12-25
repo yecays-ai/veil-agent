@@ -69,11 +69,11 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
                 for passage in (START, UNDERSTANDING, RESULT):
                     self.assertEqual(1, sent.count(passage), passage)
                 self.assertNotIn(MIDDLE, sent)
-                self.assertIn('memory_read with memory_id "observatory"', sent)
+                self.assertIn('read_memory with memory_id "observatory"', sent)
                 self.assertIn('memory_timeline with event_id "star-night"', sent)
                 self.assertEqual(1, sent.count(QUOTE))
                 self.assertIn('An unrelated handmade ceramic figure.', sent)
-                self.assertIn('memory_read', {tool['function']['name'] for tool in kwargs['tools']})
+                self.assertIn('read_memory', {tool['function']['name'] for tool in kwargs['tools']})
                 item, = [row for row in memory.last_recall_debug['items'] if row['id'] == 'observatory']
                 self.assertFalse(item['complete'])
 
@@ -127,10 +127,10 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
             quote_counts.append(message_text(messages).count(QUOTE))
             if len(cards) == 1:
                 self.assertIn(START, recalled)
-                self.assertIn('memory_catalog', {tool['function']['name'] for tool in kwargs['tools']})
+                self.assertIn('mem_shelf', {tool['function']['name'] for tool in kwargs['tools']})
                 self.assertGreaterEqual(quote_counts[0], 1)
                 # Nearly full request: the actual tool result forces a history trim.
-                return _tool_message(('catalog', 'memory_catalog', {})), 29700, 20, 0
+                return _tool_message(('catalog', 'mem_shelf', {})), 29700, 20, 0
             self.assertIn(recalled, ('', cards[0]))
             self.assertLessEqual(quote_counts[-1], quote_counts[0])
             return _text_message('Done.'), 100, 10, 0
@@ -152,8 +152,8 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
                                   if row['role'] == 'system' and '[bucket_id:observatory]' in row['content']])
             cards.append(card)
             if len(cards) == 1:
-                self.assertIn('memory_read with', card)
-                return _tool_message(('catalog', 'memory_catalog', {})), 100, 20, 0
+                self.assertIn('read_memory with', card)
+                return _tool_message(('catalog', 'mem_shelf', {})), 100, 20, 0
             self.assertFalse(kwargs.get('tools'))
             self.assertEqual(cards[0], card)
             self.assertIn('No callable tools are currently offered to the model.', sent)
@@ -165,7 +165,7 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
 
     def test_non_opening_pinned_memory_is_not_shortened(self):
         chat, model, memory = self.setup_story()
-        memory.brain_authority.call('trace', {'bucket_id': 'observatory', 'pinned': True})
+        memory.brain_authority.call('trace_mem', {'bucket_id': 'observatory', 'pinned': True})
         self.assertFalse(chat.opening_pending)
         chat.send('observatory', message_id='pinned')
         sent = message_text(model.call_args_list[0].args[0])

@@ -78,7 +78,7 @@ def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='
     fields = {'bucket_id': memory_id, 'content': text, 'edit_reason': reason,
               '_seen_bodies': {memory_id: seen, **(sources or {})}, 'archive_raw': archive_raw}
     fields.update((k, v) for k, v in (('title', title), ('why_remembered', why)) if v)
-    return 'revised', None, memory.call('trace', fields, via=via)
+    return 'revised', None, memory.call('trace_mem', fields, via=via)
 
 
 class Memory:
@@ -173,16 +173,16 @@ class Memory:
                 memory_cfg=getattr(self.cfg, 'memory', None), settings=getattr(self, 'retrieval_settings', None),
                 date_from=str(date_from or ''), date_to=str(date_to or ''), rows=rows)
         except Exception as exc:
-            self.tool_failure('breath_search', exc, None)
+            self.tool_failure('recall', exc, None)
             raise
 
     def call(self, name, args, *, search_rows=False, via=None):
-        if name == 'breath_search':
+        if name == 'recall':
             return self.search(args.get('query') or '', limit=args.get('max_results') or 8,
                                date_from=str(args.get('date_from') or ''), date_to=str(args.get('date_to') or ''), rows=search_rows)
-        authority, op_id = self.brain_authority, uuid.uuid4().hex if name in ('hold', 'trace') else None
+        authority, op_id = self.brain_authority, uuid.uuid4().hex if name in ('hold', 'trace_mem') else None
         try:
-            embedder = self.embedder() if name in {'hold', 'trace'} else None
+            embedder = self.embedder() if name in {'hold', 'trace_mem'} else None
         except (AttributeError, RequestNotSent):
             embedder = None
         try:
@@ -191,7 +191,7 @@ class Memory:
             legacy = (self.write_fingerprint({k: v for k, v in args.items() if k not in ('link_to', 'meaning')})
                       if name == 'hold' and ('link_to' in args or 'meaning' in args)
                       else self.write_fingerprint({k: v for k, v in args.items() if k != '_panel_edit'})
-                      if name == 'trace' and args.get('_panel_edit') is False else None)
+                      if name == 'trace_mem' and args.get('_panel_edit') is False else None)
             reply, seq, op_id = authority.call(name, args, embedder=embedder, via=via,
                                                claim=(op_id, self.write_fingerprint(args), legacy))
             authority.acknowledge(seq, op_id)
@@ -325,7 +325,7 @@ class Memory:
             })
         except Exception:
             pass
-        if self.runtime_monitor and tool in {'hold', 'trace', 'breath_search'}:
+        if self.runtime_monitor and tool in {'hold', 'trace_mem', 'recall'}:
             try:
                 self.runtime_monitor.observe_memory({
                     'code': 'memory_operation_not_sent' if getattr(exc, 'not_sent', False) is True else 'memory_operation_failed',
@@ -598,7 +598,7 @@ class Memory:
                       calibration=0.4, request_id='', read_tools=None):
         pending = self._pending_recall or {'blocks': [], 'include_opening': True}
         include_opening, debug = pending.get('include_opening', True), self.last_recall_debug
-        read_tools = {'memory_read': 'memory_read', 'memory_timeline': 'memory_timeline'} if read_tools is None else read_tools
+        read_tools = {'read_memory': 'read_memory', 'memory_timeline': 'memory_timeline'} if read_tools is None else read_tools
         debug['read_tools'] = list(read_tools.values())
         messages, opening_items, recall_items, dropped, plan, emit_empty = recall_budget.assemble(
             pending.get('blocks') or [], include_opening, space=space, history_tokens=history_tokens,

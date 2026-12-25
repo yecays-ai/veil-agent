@@ -6,8 +6,10 @@ import threading
 import time
 from types import SimpleNamespace
 
+from veil.tools.recorded_tools import recorded_tool_name
 
-SCREEN_POP_TOOL_NAMES = frozenset({'screen_pop'})
+
+SCREEN_POP_TOOL_NAMES = frozenset({'ambush_screen'})
 _COLOR = re.compile(r'^#[0-9a-fA-F]{6}$')
 _ANIMATIONS = frozenset({'scroll', 'fade', 'bounce'})
 _POSITIONS = frozenset({'top', 'center', 'bottom'})
@@ -16,7 +18,7 @@ DEFAULT_DANMAKU_DURATION = 12
 MAX_TEXT_CHARS = 500
 
 SCREEN_POP_TOOL = SimpleNamespace(
-    name='screen_pop',
+    name='ambush_screen',
     description=(
         'Show screen text as an OK popup or animated danmaku. The result confirms display; '
         'activity records dismissal or completion.'
@@ -46,7 +48,7 @@ SCREEN_POP_TOOL = SimpleNamespace(
 def normalize_screen_pop_args(args):
     if not isinstance(args, dict) or set(args) - {
             'text', 'style', 'count', 'color', 'animation', 'position', 'duration'}:
-        raise ValueError('invalid screen_pop arguments')
+        raise ValueError('invalid ambush_screen arguments')
     text = args.get('text')
     style = args.get('style')
     if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT_CHARS:
@@ -224,7 +226,7 @@ def screen_pop_history_context(rows, limit=10):
     """Summarize program-recorded screen-pop lifecycle events without their text."""
     grouped = {}
     for row in rows:
-        if not isinstance(row, dict) or row.get('tool') != 'screen_pop':
+        if not isinstance(row, dict) or recorded_tool_name(row) != 'ambush_screen':
             continue
         event = row.get('screen_pop_event')
         call_id = row.get('call_id')

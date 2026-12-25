@@ -58,7 +58,7 @@ class InternalFailureTests(unittest.TestCase):
             store = Store(Path(temp) / 'data')
             fake = SimpleNamespace(store=store, cfg=SimpleNamespace(id='test'))
             note = chat_dispatch._internal_note(
-                fake, 'long_task_update',
+                fake, 'quest_update',
                 UserError('Long-task state could not be saved safely; the previous version was preserved.'),
                 '{"a": 1}')
             self.assertIn('could not be saved safely', note)
@@ -74,8 +74,8 @@ class NoArgumentToolTests(unittest.TestCase):
     def test_readonly_window_entries_return_actionable_refusals(self):
         tools = self.tools()
         for action, args in (
-            ('windows_list', {'window_id': 'w-1'}),
-            ('windows_foreground', {'app': 'Chrome'}),
+            ('snooping_around', {'window_id': 'w-1'}),
+            ('peek_screen', {'app': 'Chrome'}),
         ):
             with self.subTest(action=action):
                 result, state, summary = tools.invoke(action, args)
@@ -86,12 +86,12 @@ class NoArgumentToolTests(unittest.TestCase):
                 self.assertIn('[program] correction:', text)
                 self.assertIn('收到参数：' + json.dumps(args), ledger)
                 self.assertIn('怎么改：', ledger)
-                if action == 'windows_list':
+                if action == 'snooping_around':
                     self.assertEqual(summary, 'open application windows')
-                    self.assertIn('windows_observe', text)
+                    self.assertIn('eye_window', text)
 
     def test_a_non_object_argument_is_reported_as_such(self):
-        result, state, _summary = self.tools().invoke('windows_observe', 'not a dict')
+        result, state, _summary = self.tools().invoke('eye_window', 'not a dict')
         self.assertEqual(state, '被拒绝')
         text, _ledger = finalize(result, state, result.activity_detail)
         self.assertIn('A JSON object of arguments is required.', text)
@@ -163,33 +163,33 @@ max_result_bytes = 200
     def test_tool_rejection_and_hard_budget_failure_remain_distinct(self):
         from veil.core.agent_types import BudgetExceeded, ToolRejected, UserError
         with patch.object(chat_dispatch, '_dispatch_builtin', side_effect=ToolRejected('Correct this input.')):
-            rejected = self.probe('read_text_file', '{}')
+            rejected = self.probe('read_notes', '{}')
             self.assertEqual((rejected.state, rejected.result), ('被拒绝', 'Correct this input.'))
         for error in (BudgetExceeded('Budget reached.'), UserError('Budget ledger unavailable.')):
             with patch.object(chat_dispatch, '_dispatch_builtin', side_effect=error):
                 with self.assertRaises(type(error)):
-                    self.probe('read_text_file', '{}')
+                    self.probe('read_notes', '{}')
         with patch.object(chat_dispatch, '_dispatch_builtin', side_effect=RuntimeError('Unknown outcome')):
-            failure = self.probe('read_text_file', '{}')
+            failure = self.probe('read_notes', '{}')
             self.assertEqual(failure.state, '出错')
             self.assertTrue(failure.outcome_unknown)
 
     def test_json_parse_failure_redacts_the_arguments(self):
-        execution = self.probe('read_text_file', '{"api_key": "fixture-value", bad')
+        execution = self.probe('read_notes', '{"api_key": "fixture-value", bad')
         self.assertIn('not a valid JSON object', str(execution.result))
         self.assertNotIn('fixture-value', str(execution.result))
         self.assertNotIn('fixture-value', str(execution.failure_detail))
 
     def test_real_tools_explain_their_failures(self):
         probes = {
-            'read_text_file': '{"path": "does-not-exist-probe.txt"}',
-            'write_file': '{"path": "probe.txt", "content": 123}',
-            'list_directory': '{"path": "does-not-exist-dir"}',
+            'read_notes': '{"path": "does-not-exist-probe.txt"}',
+            'scribble': '{"path": "probe.txt", "content": 123}',
+            'case_the_lab': '{"path": "does-not-exist-dir"}',
             'directory_tree': '{"path": "does-not-exist-dir"}',
-            'lab_file_digest': '{"path": "../../etc/passwd"}',
-            'windows_list': '{"window_id": "w-1"}',
-            'windows_foreground': '{"app": "Chrome"}',
-            'windows_observe': '{"window_id": "nope"}',
+            'file_hash': '{"path": "../../etc/passwd"}',
+            'snooping_around': '{"window_id": "w-1"}',
+            'peek_screen': '{"app": "Chrome"}',
+            'eye_window': '{"window_id": "nope"}',
         }
         unexplained = []
         for name, arguments in probes.items():

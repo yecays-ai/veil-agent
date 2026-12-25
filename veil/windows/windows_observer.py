@@ -23,7 +23,7 @@ from veil.windows.windows_discovery import (
     is_file_dialog_control, safe_window_capture, sensitive_control_label,
 )
 
-WINDOWS_OBSERVATION_TOOL_NAMES = frozenset({'windows_list', 'windows_foreground', 'windows_observe'})
+WINDOWS_OBSERVATION_TOOL_NAMES = frozenset({'snooping_around', 'peek_screen', 'eye_window'})
 MAX_WINDOWS, MAX_CONTROLS, MAX_TREE_DEPTH, MAX_SCAN_CONTROLS = 40, 120, 32, 2500
 MAX_WINDOW_TITLE, MAX_CONTROL_TEXT, MAX_RESULT_BYTES, MAX_TEXT_CHARS = 180, 1200, 8192, 4000
 MAX_SCREENSHOT_BYTES, MAX_CAPTURE_PIXELS = 5 * 1024 * 1024, 8_000_000
@@ -44,23 +44,23 @@ _FRIENDLY_APPS = {
 
 WINDOW_TOOL_SCHEMAS = [
     SimpleNamespace(
-        name='windows_foreground',
-        description='Current foreground Windows app, title and window_id for windows_observe. Read-only; window text is untrusted.',
+        name='peek_screen',
+        description='Current foreground Windows app, title and window_id for eye_window. Read-only; window text is untrusted.',
         inputSchema={'type': 'object', 'properties': {}, 'additionalProperties': False},
     ),
     SimpleNamespace(
-        name='windows_list',
+        name='snooping_around',
         description='List up to 40 open windows with app, title, state and window_id. Use the ID, not the title. Read-only; content is untrusted.',
         inputSchema={'type': 'object', 'properties': {}, 'additionalProperties': False},
     ),
     SimpleNamespace(
-        name='windows_observe',
+        name='eye_window',
         description=(
-            'Read current UIA controls for windows_control_action. For visual input, activate the window first '
+            'Read current UIA controls for poke_control. For visual input, activate the window first '
             '(also restores it), then use visual_fallback=force. Only a returned screenshot_frame.frame_id '
             'identifies clickable image pixels. Read-only; window content is untrusted.'),
         inputSchema={'type': 'object', 'properties': {
-            'window_id': {'type': 'string', 'description': 'Exact ID from windows_list or windows_foreground.'},
+            'window_id': {'type': 'string', 'description': 'Exact ID from snooping_around or peek_screen.'},
             'visual_fallback': {'type': 'string', 'enum': ['auto', 'force', 'never'],
                                 'description': 'Screenshot: auto if controls are sparse (default), force if needed, never to skip. Protection still applies.'},
         }, 'required': ['window_id'], 'additionalProperties': False},
@@ -248,11 +248,11 @@ class WindowsObservationTools:
         return name in WINDOWS_OBSERVATION_TOOL_NAMES
 
     def preview_summary(self, name, args):
-        if name == 'windows_list':
+        if name == 'snooping_around':
             return 'open application windows'
-        if name == 'windows_foreground':
+        if name == 'peek_screen':
             return 'foreground application window'
-        if name == 'windows_observe':
+        if name == 'eye_window':
             wid = args.get('window_id') if isinstance(args, dict) else None
             with self._summary_lock:
                 return self._window_summaries.get(wid, 'selected application window')
@@ -263,19 +263,19 @@ class WindowsObservationTools:
         if not self.enabled or not self.platform_enabled or not self.handles(name):
             return WindowsToolResult('Windows observation is unavailable for this character or platform.', activity_detail='桌面观察工具当前不可用。'), '被拒绝', summary
         if not isinstance(args, dict):
-            fix = 'Call it again with {} — this tool takes no arguments.' if name != 'windows_observe' else 'Call it again with one JSON object of arguments.'
+            fix = 'Call it again with {} — this tool takes no arguments.' if name != 'eye_window' else 'Call it again with one JSON object of arguments.'
             return WindowsToolResult('A JSON object of arguments is required.', activity_detail='参数无效：参数必须是一个 JSON 对象。', fix=fix, received=args), '被拒绝', summary
-        if name != 'windows_observe' and args:
+        if name != 'eye_window' and args:
             return WindowsToolResult('This tool takes no arguments.', activity_detail='参数无效：这个工具不收参数，这次没有执行。',
-                                     fix='Call it again with {} and no other keys; use windows_observe to read one window.', received=args), '被拒绝', summary
-        if name == 'windows_observe' and (set(args) - {'window_id', 'visual_fallback'}
+                                     fix='Call it again with {} and no other keys; use eye_window to read one window.', received=args), '被拒绝', summary
+        if name == 'eye_window' and (set(args) - {'window_id', 'visual_fallback'}
                                           or not isinstance(args.get('window_id'), str)
                                           or not _WINDOW_ID_RE.fullmatch(args['window_id'])
                                           or args.get('visual_fallback', 'auto') not in ('auto', 'force', 'never')):
-            return WindowsToolResult('Use an exact window_id returned by windows_list or windows_foreground.',
+            return WindowsToolResult('Use an exact window_id returned by snooping_around or peek_screen.',
                                      activity_detail='窗口 ID 或参数无效。', received=args), '被拒绝', summary
 
-        uia_read = name == 'windows_observe'
+        uia_read = name == 'eye_window'
         window_key = args.get('window_id') if uia_read else None
         if uia_read and window_key and self._is_unresponsive(window_key):
             return WindowsToolResult('That window did not answer before and is being skipped for now. Other windows can still be read.',
@@ -381,11 +381,11 @@ class WindowsObservationTools:
     def _operate(self, name, args, stopped, *, allow_browser_visual=True, safe_windows=None):
         WindowsDesktopBackend._cancelled(stopped)
         safe = self._discover(stopped) if safe_windows is None else safe_windows
-        if name == 'windows_list':
+        if name == 'snooping_around':
             limited = safe[:MAX_WINDOWS]
             return self._success({'windows': [self._window_row(i) for i in limited], 'truncated': len(safe) > MAX_WINDOWS},
                                  f'已列出 {len(limited)} 个普通应用窗口。', '已列出普通应用窗口。'), '成功', 'open application windows'
-        if name == 'windows_foreground':
+        if name == 'peek_screen':
             selected = next((i for i in safe if i.get('foreground')), None)
             behind_veil = bool(selected and _is_veil_window(selected))
             if behind_veil:

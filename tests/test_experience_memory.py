@@ -48,12 +48,12 @@ class FakeOmbre:
         self.searches, self.found = [], []   # library search: queries asked, ids it returns
 
     def search(self, query, *, limit=8, date_from='', date_to='', rows=True):
-        return self.call('breath_search', {'query': query, 'max_results': limit,
+        return self.call('recall', {'query': query, 'max_results': limit,
                                            'date_from': date_from, 'date_to': date_to},
                          search_rows=rows)
 
     def call(self, name, args, *, search_rows=False, via=None):
-        if name == 'breath_search':
+        if name == 'recall':
             self.searches.append(args['query'])
             assert search_rows
             return [{'id': key, 'title': self.items[key]['title'], 'body': self.items[key]['content']}
@@ -992,7 +992,7 @@ class RealMemoryTests(test_native_memory.Fixture):
         self.assertEqual(status, '成功', result)
         self.assertIn('the lamp upstairs', result)
         self.assertIsNone(tools.events.model)
-        lookup, status, _ = tools.invoke('breath_search', {'query': 'old memory body'})
+        lookup, status, _ = tools.invoke('recall', {'query': 'old memory body'})
         self.assertEqual(status, '成功', lookup)
         self.assertIn('mem001', lookup)
         result, status, _ = tools.invoke('hold', {'title': 'Old note continued', 'content': 'A separate note.',
@@ -1038,7 +1038,7 @@ class RealMemoryTests(test_native_memory.Fixture):
         old = self.memory.content_for('mem001')
         trace = self.memory.call
         def edit_first(name, args, **kwargs):
-            trace('trace', {'bucket_id': 'mem001', 'content': 'Lan edited just before the write'})
+            trace('trace_mem', {'bucket_id': 'mem001', 'content': 'Lan edited just before the write'})
             return trace(name, args, **kwargs)
 
         with mock.patch.object(self.memory, 'call', side_effect=edit_first):

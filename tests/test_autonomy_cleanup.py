@@ -100,11 +100,11 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
 
     def test_set_next_wake_refuses_quiet_hours_and_reports_remaining_wakes(self):
         tomorrow = datetime.now().astimezone() + timedelta(days=1)
-        result, state, _ = self.controller.set_next_wake(
+        result, state, _ = self.controller.set_my_alarm(
             {'at': tomorrow.replace(hour=3, minute=0, second=0, microsecond=0).isoformat(), 'reason': 'x'})
         self.assertEqual(state, '被拒绝')
         self.assertIn('quiet hours', result)
-        result, state, _ = self.controller.set_next_wake(
+        result, state, _ = self.controller.set_my_alarm(
             {'at': tomorrow.replace(hour=9, minute=0, second=0, microsecond=0).isoformat(), 'reason': 'x'})
         self.assertEqual(state, '成功')
         self.assertIn('3 of 3 wakes left', result)
@@ -127,18 +127,18 @@ persistent_append_file = "growth-journal.md"
 ''')
             store = Store(root / 'data')
             tools = FilesystemTools(root, cfg, store)
-            result, state, _ = tools.invoke('write_file', {'path': 'growth-journal.md', 'content': 'x'}, not_asked)
+            result, state, _ = tools.invoke('scribble', {'path': 'growth-journal.md', 'content': 'x'}, not_asked)
             self.assertEqual((result, state), (NOT_ASKED_TEXT, '被拒绝'))
             (tools.workspace / 'growth-journal.md').write_text('old', encoding='utf-8')
-            result, state, _ = tools.invoke('write_file', {'operation': 'append', 'path': 'growth-journal.md', 'content': 'x'}, not_asked)
+            result, state, _ = tools.invoke('scribble', {'operation': 'append', 'path': 'growth-journal.md', 'content': 'x'}, not_asked)
             self.assertEqual((result, state), (NOT_ASKED_TEXT, '被拒绝'))
-            result, _, _ = tools.invoke('write_file', {'operation': 'append', 'path': 'growth-journal.md', 'content': 'x'}, lambda _: 'n')
+            result, _, _ = tools.invoke('scribble', {'operation': 'append', 'path': 'growth-journal.md', 'content': 'x'}, lambda _: 'n')
             self.assertIn('Lan did not approve', result)
 
             # Lab trash: move in and back out, nothing deleted.
             (tools.lab / 'play').mkdir()
             (tools.lab / 'play/old.html').write_text('<p>old</p>', encoding='utf-8')
-            move = lambda s, d: tools.invoke('move_lab_file', {'source': s, 'destination': d}, not_asked)
+            move = lambda s, d: tools.invoke('shove_it', {'source': s, 'destination': d}, not_asked)
             self.assertEqual(move('lab/play/old.html', 'lab/trash/other.html')[1], '成功')  # ticket 247: any place in the workspace
             self.assertEqual(move('lab/trash/other.html', 'lab/play/old.html')[1], '成功')
             self.assertEqual(move('lab/play/old.html', 'lab/trash/play/old.html')[1], '成功')

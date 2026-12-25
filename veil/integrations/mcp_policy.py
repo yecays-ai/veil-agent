@@ -10,7 +10,7 @@ from veil.paths import PROJECT_ROOT
 
 CHROME_NOT_CONNECTED = (
     'Chrome Bridge 未连接。若已配对且 Chrome 已关闭，打开 desktop_control，'
-    '用应用发现找到 Chrome，将返回的 app_id 交给 windows_launch，'
+    '用应用发现找到 Chrome，将返回的 app_id 交给 open_app，'
     '然后重试 browser_new_tab；首次需加载并配对扩展。'
 )
 _CONFIRM_LABEL = re.compile(

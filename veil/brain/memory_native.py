@@ -31,7 +31,7 @@ from veil.tools import approvals
 CONTENT_LIMIT, TITLE_LIMIT, WHY_LIMIT = 1500, 100, 500
 MERGED_MEMORY_LIMIT_BYTES = 48 * 1024
 DESCRIPTION = ('Memory tools are separate from file access. Use hold to save lasting experience and '
-               'breath_search to find a known memory; use trace for edits and the catalog/timeline tools '
+               'recall to find a known memory; use trace_mem for edits and the catalog/timeline tools '
                'for library status. Archived or deleted memories are withheld by the program. ')
 
 
@@ -80,15 +80,16 @@ class NativeMemoryTools:
 
     def invoke(self, name, args, approval=None, *, should_stop=None):
         try:
-            if name in ('memory_catalog', 'memory_read', 'memory_history'):
-                return getattr(self.lookup, name.removeprefix('memory_'))(args, self.max_result_bytes)
+            if name in ('mem_shelf', 'read_memory', 'memory_history'):
+                lookup = {'mem_shelf': self.lookup.catalog, 'read_memory': self.lookup.read, 'memory_history': self.lookup.history}
+                return lookup[name](args, self.max_result_bytes)
             if name == 'memory_timeline':
                 return self.lookup.timeline(args, self.events)
             if name == 'hold':
                 return self._hold(args)
-            if name == 'breath_search':
+            if name == 'recall':
                 return self._search(args)
-            if name == 'trace':
+            if name == 'trace_mem':
                 return self._trace(args, approval, should_stop=should_stop)
             return 'This tool is not authorized for the current role. Choose an available tool; permissions cannot be bypassed.', '被拒绝', self.preview_summary(name, args)
         except ProjectionLocked as exc:
@@ -148,7 +149,7 @@ class NativeMemoryTools:
         if not row or row.get('bucket') != 'archive' or row.get('is_deleted') or row.get('is_tombstone'):
             return False, '找不到这条已归档的记忆。'
         try:
-            self.memory.call('trace', {'bucket_id': memory_id, 'restore': True, '_panel_edit': True})
+            self.memory.call('trace_mem', {'bucket_id': memory_id, 'restore': True, '_panel_edit': True})
         except Exception:
             return False, '记忆服务这次没有恢复成功，记忆还在归档里。'
         if not self.memory.refresh_visibility(memory_id):
@@ -212,10 +213,10 @@ class NativeMemoryTools:
         summary = self.memory.title_for(memory_id) if isinstance(memory_id, str) else None
         banned = ('hard_delete', 'deletion_request_id', 'deletion_decision')
         if any(args.get(k) not in (None, False, '', [], {}) for k in banned):
-            return 'This delete operation or argument combination is not available. Use the supported delete flow and its required confirmation.', '被拒绝', str(summary or 'trace')
+            return 'This delete operation or argument combination is not available. Use the supported delete flow and its required confirmation.', '被拒绝', str(summary or 'trace_mem')
         restore_requested = args.get('restore') in (1, True)
         if not summary or (self.memory.is_hidden(memory_id) and not (restore_requested and self.memory.is_archived(memory_id))):
-            return 'The target memory does not exist, is archived, or is unavailable.', '被拒绝', str(memory_id or 'trace')
+            return 'The target memory does not exist, is archived, or is unavailable.', '被拒绝', str(memory_id or 'trace_mem')
         delete = args.get('delete', False)
         if type(delete) is not bool:
             return 'delete must be a Boolean.', '被拒绝', summary
@@ -249,7 +250,7 @@ class NativeMemoryTools:
             if memory_id not in already and not any(unicodedata.category(ch)[0] not in 'ZC' for ch in edit_reason):
                 return 'Pinning needs edit_reason: say why this memory must always surface first.', '被拒绝', summary
             if memory_id not in already and len(already) >= PINNED_LIMIT:
-                return f'{PINNED_LIMIT} memories are already pinned. Unpin one first (trace pinned=0 with importance 1-10) before pinning another.', '被拒绝', summary
+                return f'{PINNED_LIMIT} memories are already pinned. Unpin one first (trace_mem pinned=0 with importance 1-10) before pinning another.', '被拒绝', summary
         if delete:
             scope = {'op': 'memory_delete', 'memory_id': str(memory_id)}
             prompt = f"{self.memory.cfg.name} 想删除记忆 #{memory_id}：{summary}\n理由：{str(reason or '未提供')[:WHY_LIMIT]}。同意吗？y/N "
@@ -276,7 +277,7 @@ class NativeMemoryTools:
                 **({'expected_sha256': expected_sha} if expected_sha else {}),
             }
             edited = not by_lan and any(args.get(k) not in (None, '') for k in ('content', 'title', 'old_str', 'new_str'))
-            result = self.memory.call('trace', safe_args, via='edit' if edited else None)
+            result = self.memory.call('trace_mem', safe_args, via='edit' if edited else None)
         except WriteConflict:
             return '这段记忆在你编辑期间已被更新，请刷新核对后再保存（你的草稿仍保留）。', '冲突', summary
         except (AmbiguousMemoryPassage, ProjectionLocked) as exc:
@@ -305,7 +306,7 @@ class NativeMemoryTools:
             return 'Change story text and memory metadata separately; nothing was changed.', '被拒绝', summary
         seen_body = self.memory.content_for(memory_id)
         if patch and (seen_body or '').split() not in (story.split(), self.events.projection(story).split()):
-            return f'The current memory already differs from this story. Compare memory_read with memory_timeline {event_id} before revising; nothing was changed.', '被拒绝', summary
+            return f'The current memory already differs from this story. Compare read_memory with memory_timeline {event_id} before revising; nothing was changed.', '被拒绝', summary
         if patch:
             before, full = ' '.join(args['old_str'].split()), ' '.join(story.split())
             if (start := full.find(before)) < 0 or start != full.rfind(before):
@@ -450,7 +451,7 @@ class NativeMemoryTools:
             return 'The title or why_remembered is too long. Shorten it and save again.', '被拒绝', summary
         importance, pinned = args.get('importance'), args.get('pinned')
         if (importance is not None or pinned is not None) and target_id is not None:
-            return 'importance and pinned apply only to a new memory. Change an existing one with trace.', '被拒绝', summary
+            return 'importance and pinned apply only to a new memory. Change an existing one with trace_mem.', '被拒绝', summary
         if target_id is None:
             if importance is not None and (type(importance) is not int or not 1 <= importance <= 10):
                 return 'importance must be a whole number from 1 to 10.', '被拒绝', summary
@@ -464,11 +465,11 @@ class NativeMemoryTools:
                 if not why.strip():
                     return 'A pinned memory needs why_remembered: say why it must always surface first.', '被拒绝', summary
                 if len(self._pinned_ids()) >= PINNED_LIMIT:
-                    return f'{PINNED_LIMIT} memories are already pinned. Unpin one with trace first, or save this one without pinned.', '被拒绝', summary
+                    return f'{PINNED_LIMIT} memories are already pinned. Unpin one with trace_mem first, or save this one without pinned.', '被拒绝', summary
         if target_id is not None:
             return self._rewrite(args, summary)
         if link_to is not None and (not isinstance(link_to, str) or not self._editable(link_to)):
-            return 'link_to must be a memory you were shown: an automatic recall, a breath_search result or one the program offered. Search again and use its ID.', '被拒绝', summary
+            return 'link_to must be a memory you were shown: an automatic recall, a recall result or one the program offered. Search again and use its ID.', '被拒绝', summary
         fields = {k: v for k, v in dict(content=content.strip(), title=title.strip(), why_remembered=why.strip(),
                                         meaning=' '.join(str(args.get('interpretation') or '').split())[:300],
                                         pinned=pinned, importance=importance, link_to=link_to).items() if v}
@@ -493,7 +494,7 @@ class NativeMemoryTools:
     def _rewrite(self, args, summary):
         target_id, content, why, title = args.get('target_id'), args['content'].strip(), args.get('why_remembered', ''), args.get('title')
         if not isinstance(target_id, str) or not self._editable(target_id):
-            return 'target_id must be a memory you were shown: an automatic recall or a breath_search result from this conversation. Search again and use its ID.', '被拒绝', summary
+            return 'target_id must be a memory you were shown: an automatic recall or a recall result from this conversation. Search again and use its ID.', '被拒绝', summary
         previous = self.search_results[target_id]
         if not self.memory.visible([(target_id, previous)]):
             return 'This memory is archived or unavailable; no update was made.', '被拒绝', summary
@@ -503,7 +504,7 @@ class NativeMemoryTools:
         source_ids, sources = [k for k in merge_ids if k != target_id], {}
         for key in source_ids:
             if not self._editable(key):
-                return 'Every merge_id must be a memory you were shown (automatic recall or breath_search in this conversation). Search again before retrying.', '被拒绝', summary
+                return 'Every merge_id must be a memory you were shown (automatic recall or recall in this conversation). Search again before retrying.', '被拒绝', summary
             sources[key] = self.search_results[key]
         if sources and not self.memory.visible(list(sources.items())):
             return 'A memory selected for merging is archived or unavailable; no update was made.', '被拒绝', summary
@@ -526,7 +527,7 @@ class NativeMemoryTools:
                 'closed': 'This experience is closed or merged; nothing was rewritten.',
                 'empty': 'content must not be empty; nothing was rewritten.',
                 'write_failed': 'Saving this revision failed; nothing was rewritten.',
-                'conflict': 'The target changed after search, so it was not updated. Run breath_search again before retrying.',
+                'conflict': 'The target changed after search, so it was not updated. Run recall again before retrying.',
                 'merge_blocked': 'A memory selected for merging is closed, merged, or edited by {user_name}; nothing was updated.',
             }
             return identity_text(msgs.get(reason, 'This experience was changed by {user_name} or is locked; nothing was rewritten.'), self.memory.cfg), '被拒绝', summary
@@ -545,13 +546,13 @@ class NativeMemoryTools:
     def _search(self, args):
         query = args.get('query')
         if not isinstance(query, str) or not query.strip():
-            return 'The search query must be non-empty text.', '被拒绝', 'breath_search'
+            return 'The search query must be non-empty text.', '被拒绝', 'recall'
         try:
             start, end = date_bound(args.get('date_from'), upper=False), date_bound(args.get('date_to'), upper=True)
         except ValueError:
-            return 'date_from and date_to must be dates written YYYY-MM-DD.', '被拒绝', 'breath_search'
+            return 'date_from and date_to must be dates written YYYY-MM-DD.', '被拒绝', 'recall'
         if start and end and start > end:
-            return 'date_from cannot be later than date_to.', '被拒绝', 'breath_search'
+            return 'date_from cannot be later than date_to.', '被拒绝', 'recall'
         hits = self.memory.search(query.strip(), limit=3 + SEARCH_SPARE_HITS,
                                   date_from=args['date_from'].strip() if start else '',
                                   date_to=args['date_to'].strip() if end else '', rows=True)

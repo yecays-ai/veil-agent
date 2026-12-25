@@ -158,7 +158,7 @@ ENTRIES = (
     _text('memory.ongoing.done', 'memory', '「已完成」的计数行',
           '紧跟在进行中之后；有已完成的条目才带，不带正文', max_bytes=600,
           placeholders=('count',),
-          note='只告诉他有几条已完成；他要看内容时用 ongoing_update 的 list。'),
+          note='只告诉他有几条已完成；他要看内容时用 ongoing 的 list。'),
     _text('memory.recall.head', 'memory', '自动想起记忆的开头',
           '历史之后、运行时限制之前', max_bytes=2000),
     _text('memory.recall.empty', 'memory', '没想起任何记忆时的说明',
@@ -310,10 +310,10 @@ ENTRIES = (
 
 # These four tool descriptions already have their own text entry, so the tool layer skips them.
 TEXT_TOOL_IDS = {
-    'send_message': 'chat.send_message',
+    'bubble_up': 'chat.send_message',
     'stay_silent': 'chat.stay_silent',
     'reply_later': 'chat.reply_later',
-    'recall_message': 'chat.recall_message',
+    'unsend': 'chat.recall_message',
 }
 
 BY_ID = {entry.id: entry for entry in ENTRIES}

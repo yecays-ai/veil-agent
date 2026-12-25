@@ -234,7 +234,7 @@ def card_context(events, character_name, user_name='用户'):
             f'deliveries, or inventory. Cards addressed to you ({character_name}):\n'
             + '\n'.join(lines)
             + '\nUse card_action with the exact message_id. Do not only narrate the click. '
-            'To send one of your own, call send_message with transfer: {"amount": number, "note": string} '
+            'To send one of your own, call bubble_up with transfer: {"amount": number, "note": string} '
             'or gift: {"icon": string, "content": string}. A card is its own bubble.')
 
 

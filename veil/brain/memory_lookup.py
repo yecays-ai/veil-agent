@@ -64,17 +64,17 @@ class MemoryLookup:
     def catalog(self, args, result_limit):
         after = args.get('after', '')
         if not isinstance(after, str) or (after and not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', after)):
-            return 'The memory catalog cursor is invalid. Restart the listing without a cursor.', '被拒绝', 'memory_catalog'
+            return 'The memory catalog cursor is invalid. Restart the listing without a cursor.', '被拒绝', 'mem_shelf'
         order = args.get('order', 'id')
         if order not in ('id', 'newest', 'oldest'):
-            return 'order must be "id", "newest" or "oldest".', '被拒绝', 'memory_catalog'
+            return 'order must be "id", "newest" or "oldest".', '被拒绝', 'mem_shelf'
         try:
             created_from = date_bound(args.get('created_from'), upper=False)
             created_to = date_bound(args.get('created_to'), upper=True)
         except ValueError:
-            return 'created_from and created_to must be dates written YYYY-MM-DD.', '被拒绝', 'memory_catalog'
+            return 'created_from and created_to must be dates written YYYY-MM-DD.', '被拒绝', 'mem_shelf'
         if created_from and created_to and created_from > created_to:
-            return 'created_from cannot be later than created_to.', '被拒绝', 'memory_catalog'
+            return 'created_from cannot be later than created_to.', '被拒绝', 'mem_shelf'
         records, counts = self._catalog_snapshot()
         stamps = {key: record_wall_time(created) for key, (_, created, _) in records.items()}
         stats = self._library_stats(records, stamps, counts)
@@ -92,7 +92,7 @@ class MemoryLookup:
             if after:
                 if after not in keys:
                     return ('The catalog cursor no longer points to a listed memory. '
-                            'Restart the listing without a cursor.'), '被拒绝', 'memory_catalog'
+                            'Restart the listing without a cursor.'), '被拒绝', 'mem_shelf'
                 keys = keys[keys.index(after) + 1:]
         page = []
         for key in keys[:CATALOG_PAGE]:
@@ -105,19 +105,19 @@ class MemoryLookup:
                 break
             page = candidate
         if keys and not page:
-            return 'The result limit is too small to return one complete catalog entry.', '出错', 'memory_catalog'
+            return 'The result limit is too small to return one complete catalog entry.', '出错', 'mem_shelf'
         cursor = page[-1]['memory_id'] if len(keys) > len(page) else ''
         return json.dumps({'stats': stats, 'total': len(matching), 'items': page, 'next_after': cursor}, ensure_ascii=False), '成功', '记忆目录'
 
     def read(self, args, result_limit):
         key, offset = args.get('memory_id'), args.get('offset', 0)
         if not isinstance(key, str) or type(offset) is not int or offset < 0:
-            return 'The memory ID or content offset is invalid.', '被拒绝', 'memory_read'
+            return 'The memory ID or content offset is invalid.', '被拒绝', 'read_memory'
         with BrainRead(self.memory.brain_authority.db_path) as reader:
             reader.connection.execute('BEGIN')
             record = reader.memory(key)
             if not self._public_memory(record):
-                return 'This memory does not exist or cannot be read.', '被拒绝', 'memory_read'
+                return 'This memory does not exist or cannot be read.', '被拒绝', 'read_memory'
             title = record.get('title') or record.get('name') or key
             if record['raw_markdown'] == b'' and not record['why_remembered']:
                 if event := linked_events(reader.connection, (key,)).get(key):
@@ -125,16 +125,16 @@ class MemoryLookup:
             raw = raw_markdown(record) or ''
             version = hashlib.sha256(raw.encode('utf-8')).hexdigest()
             if (offset and args.get('version') != version) or (args.get('version') and args['version'] != version):
-                return 'The memory changed or its version is missing. Re-read it from offset=0, then retry.', '被拒绝', 'memory_read'
+                return 'The memory changed or its version is missing. Re-read it from offset=0, then retry.', '被拒绝', 'read_memory'
             if offset > len(raw):
-                return 'The requested offset is beyond the current memory length. Re-read it from offset=0.', '被拒绝', 'memory_read'
+                return 'The requested offset is beyond the current memory length. Re-read it from offset=0.', '被拒绝', 'read_memory'
             try:
                 related = reader.related_memory_refs(key, self._public_memory) if offset == 0 else []
             except SQLiteError:
                 related = []
         result = render_memory_read_page(key, raw, offset, version, related, result_limit)
         if result is None:
-            return 'The result limit is too small to return the requested memory content.', '出错', 'memory_read'
+            return 'The result limit is too small to return the requested memory content.', '出错', 'read_memory'
         self.memory.mark_surfaced([key])
         return result, '成功', f'{title[:80]}（{key}）'
 

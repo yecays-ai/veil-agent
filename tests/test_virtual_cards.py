@@ -84,7 +84,7 @@ output_cny_per_million = "8"
                            capability_event=None, capability_event_model=None, capability_record=None,
                            consume_capability_event=Mock()))
         names = [schema['function']['name'] for schema in chat_tools.tool_schemas(enabled)]
-        self.assertIn('send_message', names)
+        self.assertIn('bubble_up', names)
         self.assertIn('card_action', names)
 
     def test_blocked_card_cannot_enter_character_prompt_or_be_received(self):

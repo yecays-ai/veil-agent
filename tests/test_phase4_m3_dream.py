@@ -540,7 +540,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         item = seen[0]
         self.assertEqual(cons.recent_runs()[0]['results']['event_revisions'],
                          [{'memory_ref': item['ref'], 'outcome': 'revised'}])
-        read, _, _ = native.invoke('memory_read', {'memory_id': item['memory_id']})
+        read, _, _ = native.invoke('read_memory', {'memory_id': item['memory_id']})
         self.assertIn(revised, read, result)
         timeline, _, _ = native.invoke('memory_timeline', {'event_id': item['event_ref'][6:]})
         self.assertIn('of 1', timeline)
@@ -709,10 +709,10 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.hold(native, 'The report', 'She wanted the long report.')
         target, = native.events.events().values()
         mid = target['memory_id']
-        self.assertEqual(native.invoke('breath_search', {'query': 'report'})[1], '成功')
+        self.assertEqual(native.invoke('recall', {'query': 'report'})[1], '成功')
         corrected = 'I learned she wanted the summary instead.'
         # Simulate a pre-fix trace: only the projection was updated.
-        memory.brain_authority.call('trace', {
+        memory.brain_authority.call('trace_mem', {
             'bucket_id': mid, 'content': corrected, 'edit_reason': 'Correct my misunderstanding',
         })
         self.assertEqual(memory.content_for(mid), corrected)
@@ -777,7 +777,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         memory.opening = [{'id': mid, 'title': '', 'body': body}]
         self.assertFalse(any(mid in blk['content'] for blk in memory.context('router DNS')))
         self.assertIn(eid, [event['event_id'] for event in native.events.visible_events()])
-        result, state, _ = native.invoke('breath_search', {'query': 'router DNS'})
+        result, state, _ = native.invoke('recall', {'query': 'router DNS'})
         self.assertEqual(state, '成功')
         self.assertIn(mid, result)
         self.assertIn('fixed the old router DNS issue', result)

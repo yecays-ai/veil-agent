@@ -105,7 +105,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
             if len(footer) == 1:
                 if not after_send:
                     self.assertEqual(hub.submit('new input', 'followup').status, 'accepted')
-                return _tool_message(('first-send', 'send_message', {'text': 'Initial bubble', 'done': False})), 100, 20, 0
+                return _tool_message(('first-send', 'bubble_up', {'text': 'Initial bubble', 'done': False})), 100, 20, 0
             if name == 'no_final_delivery':
                 raise RuntimeError('fixture model transport failed')
             return _text_message('Final bubble'), 100, 20, 0

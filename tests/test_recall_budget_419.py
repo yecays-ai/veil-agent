@@ -117,7 +117,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         out = memory.finish_recall(space=allowance, history_tokens=0, protected_tokens=0, calibration=0.4)
         text = out[-1]['content']
         self.assertIn(LONG_PARAGRAPHS[0], text)
-        self.assertIn('memory_read with memory_id "long"', text)
+        self.assertIn('read_memory with memory_id "long"', text)
         self.assertTrue(len(text) < len(story))
         self.assertIn('"complete": false', json.dumps(memory.last_recall_debug['items']))
 
@@ -458,13 +458,13 @@ class BoundaryTests(unittest.TestCase):
         text = 'one very long sentence without punctuation that keeps going and going ' * 40
         messages, _, selected, dropped, plan, _ = assemble(
             [{'id': 'x', 'group': 'recall', 'text': '[bucket_id:x]\n' + text,
-              'pointer': '(Use memory_read with memory_id "x" for the rest.)', 'priority': 1}],
+              'pointer': '(Use read_memory with memory_id "x" for the rest.)', 'priority': 1}],
             False, space=180, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
-            calibration=0.4, read_tools={'memory_read': 'memory_read'})
+            calibration=0.4, read_tools={'read_memory': 'read_memory'})
         self.assertEqual(1, len(selected))
         self.assertTrue(selected[0]['not_shown'])
         self.assertFalse(dropped)
-        self.assertIn('memory_read', messages[0]['content'])
+        self.assertIn('read_memory', messages[0]['content'])
         self.assertNotIn('one very long sentence', messages[0]['content'])
         self.assertLessEqual(plan['memory_used'], 180)
 

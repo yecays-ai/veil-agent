@@ -381,7 +381,7 @@ def register_tool_captures(chat, result):
         token = 'cap_' + secrets.token_urlsafe(9)
         captures[token] = payload
         notes.append(f'[capture_ref: {token} | source: {payload.source} | summary: {payload.summary} '
-                     f'- pass capture_ref="{token}" to send_message to share this image; valid only in this turn]')
+                     f'- pass capture_ref="{token}" to bubble_up to share this image; valid only in this turn]')
     if skipped:
         notes.append(f'{skipped} image(s) exceeded the attachment capacity; existing capture_refs remain usable.')
     return CaptureToolResult(

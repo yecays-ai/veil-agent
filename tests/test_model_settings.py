@@ -153,7 +153,7 @@ class ModelSettingsTests(unittest.TestCase):
             chat_tools.expand_capability(chat, '{"groups":["lab"]}')
             names = {schema['function']['name'] for schema in chat_tools.tool_schemas(chat)}
             self.assertNotIn('delegate', names)
-            self.assertIn('subagent', names)
+            self.assertIn('minime', names)
             runner = Mock()
             runner.control.side_effect = lambda args, *, start_fn, **_: start_fn(args)
             runner.start.side_effect = lambda *_a, deps, **_kw: (deps['step_cfg'].provider['model'], deps['purpose'])

@@ -109,7 +109,7 @@ class VoiceOutputTests(unittest.TestCase):
     def test_voice_schema_identity_and_history_only_change_when_configured(self):
         disabled = Chat(self.cfg, self.store, self.budget, Mock())
         disabled_schema = next(s for s in chat_tools.tool_schemas(disabled)
-                               if s['function']['name'] == 'send_message')
+                               if s['function']['name'] == 'bubble_up')
         self.assertNotIn('voice', disabled_schema['function']['parameters']['properties'])
         self.assertNotIn('voice', disabled_schema['function']['description'].lower())
         self.assertEqual(chat_delivery.send_message(disabled, '{"text":"hello"}', 'text-request', 'text-call')[0], 'Sent.')
@@ -117,11 +117,11 @@ class VoiceOutputTests(unittest.TestCase):
 
         voice = Mock()
         enabled = Chat(self.cfg, self.store, self.budget, Mock(), voice=voice)
-        schema = next(s for s in chat_tools.tool_schemas(enabled) if s['function']['name'] == 'send_message')
+        schema = next(s for s in chat_tools.tool_schemas(enabled) if s['function']['name'] == 'bubble_up')
         self.assertEqual(schema['function']['parameters']['properties']['voice']['description'],
                          'Send audio and keep the text.')
         capabilities = SimpleNamespace(description='Messaging is available.')
-        self.assertIn('send_message voice: true', self_facts(
+        self.assertIn('bubble_up voice: true', self_facts(
             self.cfg, self.budget, capabilities=capabilities, voice=True)[0])
         self.assertIn('You have no voice.', self_facts(self.cfg, self.budget, voice=True)[0])
 
@@ -159,7 +159,7 @@ class VoiceOutputTests(unittest.TestCase):
 
     def test_failed_voice_tool_turn_creates_only_the_marked_text_bubble(self):
         call = SimpleNamespace(id='voice-call', function=SimpleNamespace(
-            name='send_message', arguments='{"text":"still here","voice":true}'))
+            name='bubble_up', arguments='{"text":"still here","voice":true}'))
         message = SimpleNamespace(
             content=None, tool_calls=[call], reasoning_content=None,
             model_dump=lambda exclude_none=True: {'role': 'assistant', 'tool_calls': [{

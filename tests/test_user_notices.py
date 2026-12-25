@@ -179,11 +179,11 @@ class UserNoticeTests(NoticeFixture):
         self.assertIn('printer: off', mcp.status_tool('{}')[0])
         retry, state, _ = mcp.status_tool('{"retry":"printer"}')
         self.assertEqual(state, '被拒绝')
-        self.assertIn('request_approval', retry)
-        call = SimpleNamespace(id='ask-1', function=SimpleNamespace(name='request_approval', arguments=args))
+        self.assertIn('beg_lan', retry)
+        call = SimpleNamespace(id='ask-1', function=SimpleNamespace(name='beg_lan', arguments=args))
         choice = SimpleNamespace(content='', tool_calls=[call], reasoning_content='fictional',
             model_dump=lambda **_: {'role': 'assistant', 'reasoning_content': 'fictional', 'tool_calls': [
-                {'id': call.id, 'type': 'function', 'function': {'name': 'request_approval', 'arguments': args}}]})
+                {'id': call.id, 'type': 'function', 'function': {'name': 'beg_lan', 'arguments': args}}]})
         first_messages = []
 
         def model(messages, **kwargs):
@@ -195,8 +195,8 @@ class UserNoticeTests(NoticeFixture):
                 self.assertEqual(messages[-2]['role'], 'system')
                 self.assertIn('printer', messages[-2]['content'])
                 names = [row['function']['name'] for row in kwargs['tools']]
-                self.assertIn('request_approval', names)
-                self.assertNotIn('set_wake_rhythm', names)
+                self.assertIn('beg_lan', names)
+                self.assertNotIn('adjust_my_clock', names)
                 return choice, 100, 20, 0
             self.assertEqual(messages[-1]['role'], 'tool')
             self.assertEqual(messages[-2]['reasoning_content'], 'fictional')
@@ -405,7 +405,7 @@ class UserNoticeTests(NoticeFixture):
         self.chat.tool_groups = {'self'}
         self.controller.rows = [{'started_at': today + 'T09:00:00'}] * 3
         approval = lambda: [row['function'] for row in chat_tools.tool_schemas(self.chat)
-                            if row['function']['name'] == 'request_approval']
+                            if row['function']['name'] == 'beg_lan']
         self.assertEqual(approval(), [])
         self.controller.rows.append({'started_at': today + 'T09:00:00'})
         self.assertEqual(approval()[0]['parameters']['properties']['kind']['enum'], ['extra_wake'])
@@ -420,23 +420,22 @@ class UserNoticeTests(NoticeFixture):
     def test_chat_sees_wake_status_without_auto_submitting_approval(self):
         self.chat.cfg = replace(self.chat.cfg, tools={'enabled': True, 'max_steps': 5})
         self.chat.tool_mode, self.chat.tool_groups = True, ('self',)
-        self.chat.tool_aliases = {'autonomy_history': 'what_did_i_do'}
         self.controller.rows = [{'started_at': self.controller._today() + 'T09:00:00'}] * 5
-        responses = iter([None, 'what_did_i_do', None, 'what_did_i_do', 'request_approval', None])
+        responses = iter([None, 'my_log', None, 'my_log', 'beg_lan', None])
 
         def model(messages, **kwargs):
             names = [row['function']['name'] for row in kwargs['tools']]
-            self.assertIn('what_did_i_do', names)
-            self.assertIn('request_approval', names)
-            self.assertNotIn('autonomy_history', names)
+            self.assertIn('my_log', names)
+            self.assertIn('beg_lan', names)
+            self.assertNotIn('what_did_i_do', names)
             if messages[-1]['role'] == 'user':
                 self.assertEqual(str(messages).count('Autonomous wakes today: 5/5 used (0 left).'), 1)
-            if messages[-1].get('tool_call_id') == 'what_did_i_do':
+            if messages[-1].get('tool_call_id') == 'my_log':
                 self.assertIn('Autonomous wakes today: 5/5 used (0 left).', messages[-1]['content'])
             response = next(responses)
             if response is None:
                 return SimpleNamespace(content='Okay.', tool_calls=[]), 100, 20, 0
-            if response == 'request_approval':
+            if response == 'beg_lan':
                 self.assertIn('Autonomous wakes today: 5/5 used (0 left).', messages[-1]['content'])
                 args = {'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish our note'}
             else:
@@ -595,7 +594,7 @@ class UserNoticeTests(NoticeFixture):
     def test_receipt_survives_noisy_tools_and_orders_by_instant(self):
         self.store.append(self.chat.path, dict(role='user', content='before', message_id='u1',
                                               time='2026-06-05T23:03:00+08:00'))
-        self.store.append('test/tools.jsonl', dict(tool='screen_pop', screen_pop_event='shown',
+        self.store.append('test/tools.jsonl', dict(tool='ambush_screen', screen_pop_event='shown',
                           screen_pop_text='popped', call_id='popup', time='2026-06-05T15:04:00Z'))
         for i in range(401):
             self.store.append('test/tools.jsonl', dict(tool='search', call_id=str(i), time='2026-06-05T15:05:00Z'))

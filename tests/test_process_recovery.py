@@ -45,7 +45,7 @@ try:
   if mode == "long-write":
     root = Path(sys.argv[2]); target = root / "workspace" / "effect.txt"
     tasks = LongTaskStore(Store(root / "data"), "peter")
-    _, state, _ = tasks.invoke("long_task_update", {"action":"create", "title":"fixture", "goal":"write once"})
+    _, state, _ = tasks.invoke("quest_update", {"action":"create", "title":"fixture", "goal":"write once"})
     assert state == "成功"
     from veil.core.facts import tool_arguments_hash
     args = {"path":"workspace/effect.txt","content":"effect"}
@@ -152,10 +152,10 @@ class ProcessRecoveryTests(unittest.TestCase):
         guard = checkpoint.tool_replay_guard(autonomy=True, checkpoint_resuming=False,
             history_events=[], regeneration_parent_message_id=None, retry_of_request_id=None,
             task_id=saved["task_id"])
-        self.assertIn("do not replay", guard("write_file",
-            {"path":"workspace/effect.txt","content":"effect"}, "write_file", True))
-        self.assertIsNone(guard("write_file", {"path":"workspace/other.txt","content":"new"},
-                                "write_file", True))
+        self.assertIn("do not replay", guard("scribble",
+            {"path":"workspace/effect.txt","content":"effect"}, "scribble", True))
+        self.assertIsNone(guard("scribble", {"path":"workspace/other.txt","content":"new"},
+                                "scribble", True))
         self.assertEqual((state / "workspace" / "executions.jsonl").read_text().count("write-once"), 1)
 
     def test_real_process_kills_fail_closed_at_every_replace_switch_boundary(self):

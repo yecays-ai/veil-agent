@@ -336,7 +336,7 @@ window.veilDesktop = new Proxy({
             'time': now(),
         })
         fixture.store.append(f'{role}/tools.jsonl', {
-            'tool': 'read_text_file', 'path': 'Lab/read.txt', 'state': '出错',
+            'tool': 'read_notes', 'path': 'Lab/read.txt', 'state': '出错',
             'request_id': 'log-request', 'call_id': 'log-call', 'time': now(),
             'detail': 'Fictional read failure',
         })

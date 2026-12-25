@@ -126,7 +126,7 @@ class ParallelSubagentTests(unittest.TestCase):
 
         def web_factory(_root, _cfg):
             return SimpleNamespace(
-                tools=[SimpleNamespace(name='web_search', description='Search web.', inputSchema={})],
+                tools=[SimpleNamespace(name='rabbit_hole', description='Search web.', inputSchema={})],
                 startup_notice=None, close=lambda: None, preview_summary=lambda n, a: n, invoke=lambda *_, **kw: ('Fictional search result', '成功', 'python 3.12'))
 
         from contextlib import ExitStack
@@ -137,8 +137,8 @@ class ParallelSubagentTests(unittest.TestCase):
         no_approval = Mock(side_effect=AssertionError('host subagent work must not ask for approval'))
         owner_calls = [
             [_call('expand_capability', {'groups': ['lab']}, 'open-lab')],
-            [_call('subagent', {'action': 'start', 'label': 'research', 'task': 'Research'}, 'm1'),
-             _call('subagent', {'action': 'start', 'label': 'fix-project', 'cwd': str(project), 'task': 'Fix'}, 'm2')],
+            [_call('minime', {'action': 'start', 'label': 'research', 'task': 'Research'}, 'm1'),
+             _call('minime', {'action': 'start', 'label': 'fix-project', 'cwd': str(project), 'task': 'Fix'}, 'm2')],
         ]
         owner_tools, owner_receipts = [], []
         py = ('& ' if os.name == 'nt' else '') + f'"{sys.executable}"'
@@ -159,23 +159,23 @@ class ParallelSubagentTests(unittest.TestCase):
                 return _text_msg('Chatting normally.'), 80, 20, 0
 
             self.assertEqual(kwargs['max_tokens'], 16000)
-            self.assertFalse(visible & {'subagent', 'send_message', 'model_routing'})
+            self.assertFalse(visible & {'minime', 'bubble_up', 'swap_brain'})
             if messages[1]['content'] == 'Research':
                 if not results:
-                    self.assertIn('web_search', visible)
-                    return _tool_msg([_call('web_search', {'query': 'python 3.12'})]), 60, 15, 0
+                    self.assertIn('rabbit_hole', visible)
+                    return _tool_msg([_call('rabbit_hole', {'query': 'python 3.12'})]), 60, 15, 0
                 self.assertIn('Fictional search result', results[-1])
                 command = {'command': py + ' research_loop.py', 'cwd': str(project), 'timeout': 60}
-                return _tool_msg([_call('run_command', command, 'loop')]), 60, 15, 0
+                return _tool_msg([_call('shell', command, 'loop')]), 60, 15, 0
             stage = next(fix_stages)
             if stage == 'edit':
                 self.assertIn('exit_code: 1', results[-1])
                 fix_waiting.set()
                 if not release_fix.wait(10):
                     raise AssertionError('Fixture never released the repair')
-                return _tool_msg([_call('write_file', repair, 'edit')]), 60, 15, 0
+                return _tool_msg([_call('scribble', repair, 'edit')]), 60, 15, 0
             if stage != 'finish':
-                return _tool_msg([_call('run_command', run_suite, stage)]), 60, 15, 0
+                return _tool_msg([_call('shell', run_suite, stage)]), 60, 15, 0
             return _text_msg(results[-1][:600]), 80, 25, 0
 
         stack = ExitStack()
@@ -201,15 +201,15 @@ class ParallelSubagentTests(unittest.TestCase):
             self.assertEqual(ids, (job_id,))
             self.assertIn(job_id, notice)
             cursor = len(owner_tools)
-            owner_calls.append([_call('long_task_status', {'job_id': job_id})])
+            owner_calls.append([_call('quest_check', {'job_id': job_id})])
             deliver(chat, (notice, ids), lambda *_: None)
             return owner_tools[cursor:], (notice, ids)
 
         subs._notify = publish_after_stop_turn
         try:
             self.assertEqual(chat.send('Work on both projects.'), 'Chatting normally.')
-            self.assertFalse(owner_tools[0] & {'subagent', 'delegate'})
-            self.assertIn('subagent', owner_tools[1])
+            self.assertFalse(owner_tools[0] & {'minime', 'delegate'})
+            self.assertIn('minime', owner_tools[1])
             ids = {row['label']: row['subagent_id'] for row in subs.snapshot()}
             research, fix = ids['research'], ids['fix-project']
             self.assertTrue(all(any(job_id in text for text in owner_receipts) for job_id in ids.values()))
@@ -219,7 +219,7 @@ class ParallelSubagentTests(unittest.TestCase):
             self.assertEqual(chat.send('What should we eat tonight?'), 'Chatting normally.')
             self.assertEqual({row['status'] for row in subs.snapshot()}, {'running'})
 
-            owner_calls.append([_call('subagent', {'action': 'stop', 'subagent_id': research})])
+            owner_calls.append([_call('minime', {'action': 'stop', 'subagent_id': research})])
             chat.send('Stop the research.')
             release_stop_notice.set()
             _wait(lambda: subs._record(research)['status'] == 'stopped' and _process_exited(pid))
@@ -227,17 +227,17 @@ class ParallelSubagentTests(unittest.TestCase):
             after_stop, _ = collect(research)
             self.assertIn('"status": "stopped"', owner_receipts[-1])
             self.assertTrue(after_stop)
-            self.assertFalse(any(tools & {'run_command', 'subagent'} for tools in after_stop))
+            self.assertFalse(any(tools & {'shell', 'minime'} for tools in after_stop))
 
             release_fix.set()
             after_finish, receipt = collect(fix)
             self.assertEqual(subs._record(fix)['status'], 'done')
             self.assertIn('return a + b', (project / 'calc.py').read_text(encoding='utf-8'))
             writes = [row for row in store.read('test/tools.jsonl')
-                      if row.get('subagent_id') == fix and row['tool'] == 'write_file']
+                      if row.get('subagent_id') == fix and row['tool'] == 'scribble']
             self.assertEqual([row['state'] for row in writes], ['进行中', '成功'])
             self.assertEqual(writes[0]['call_id'], writes[1]['call_id'])
-            self.assertTrue(any('run_command' in tools for tools in after_finish))
+            self.assertTrue(any('shell' in tools for tools in after_finish))
             self.assertIn('exit_code: 0', owner_receipts[-1])
             self.assertIn('<untrusted_subagent>', owner_receipts[-1])
             cursor = len(owner_tools)
@@ -273,12 +273,12 @@ class ParallelSubagentTests(unittest.TestCase):
 
         def model(messages, **kwargs):
             if messages and 'background subagent' in messages[0].get('content', ''):
-                return _tool_msg([_call('run_command', {'command': f"{cmd} {messages[1]['content']}", 'cwd': str(project), 'timeout': 60}, 's1')]), 50, 10, 0
+                return _tool_msg([_call('shell', {'command': f"{cmd} {messages[1]['content']}", 'cwd': str(project), 'timeout': 60}, 's1')]), 50, 10, 0
             if not launched:
                 launched.append(True)
                 return _tool_msg([
-                    _call('subagent', {'action': 'start', 'label': 'worker-1', 'task': 'worker-1'}, 'm1'),
-                    _call('subagent', {'action': 'start', 'label': 'worker-2', 'task': 'worker-2'}, 'm2'),
+                    _call('minime', {'action': 'start', 'label': 'worker-1', 'task': 'worker-1'}, 'm1'),
+                    _call('minime', {'action': 'start', 'label': 'worker-2', 'task': 'worker-2'}, 'm2'),
                 ]), 80, 20, 0
             return _text_msg('Launched both.'), 60, 10, 0
 
@@ -320,9 +320,9 @@ class ParallelSubagentTests(unittest.TestCase):
 
         chat = Chat(cfg, store, budget, inspect_model, **file_tool_options(files), output=lambda *_: None)
         chat.send('Autonomous check.', autonomy=True, persist_user=False)
-        self.assertNotIn('subagent', seen_tools[-1])
+        self.assertNotIn('minime', seen_tools[-1])
         chat.send('System notice without host work.', persist_user=False, system_event=True)
-        self.assertNotIn('subagent', seen_tools[-1])
+        self.assertNotIn('minime', seen_tools[-1])
         res, state, _ = chat_dispatch._invoke_subagent_tool(chat, {'action': 'start', 'task': 'escape'}, autonomy=True)
         self.assertEqual(state, '被拒绝')
         self.assertIn('owner', res.lower())
@@ -331,8 +331,8 @@ class ParallelSubagentTests(unittest.TestCase):
         outside.write_text('outside-secret', encoding='utf-8')
         target = self.root / 'should_not_exist.txt'
         for mode, host_access, action in (
-            ('full', False, _call('read_text_file', {'path': str(outside)}, 'escape')),
-            ('readonly', True, _call('write_file', {'path': str(target), 'content': 'bad'}, 'write')),
+            ('full', False, _call('read_notes', {'path': str(outside)}, 'escape')),
+            ('readonly', True, _call('scribble', {'path': str(target), 'content': 'bad'}, 'write')),
         ):
             with self.subTest(mode=mode, host_access=host_access):
                 root = self.root / mode
@@ -344,12 +344,12 @@ class ParallelSubagentTests(unittest.TestCase):
                     if 'background subagent' in messages[0].get('content', ''):
                         if not tool_results:
                             offered.extend(tool['function']['name'] for tool in kwargs.get('tools') or [])
-                            command = _call('run_command', {'command': 'Write-Output bad'}, 'run')
+                            command = _call('shell', {'command': 'Write-Output bad'}, 'run')
                             return _tool_msg([command, action]), 40, 10, 0
                         results.extend(tool_results)
                         return _text_msg('Done checking.'), 40, 10, 0
                     if not tool_results:
-                        return _tool_msg([_call('subagent', {'action': 'start', 'mode': mode, 'task': 'Check scope'})]), 60, 15, 0
+                        return _tool_msg([_call('minime', {'action': 'start', 'mode': mode, 'task': 'Check scope'})]), 60, 15, 0
                     return _text_msg('Started.'), 40, 10, 0
 
                 parent = Chat(role, data, Budget(data), child_and_parent,
@@ -359,10 +359,10 @@ class ParallelSubagentTests(unittest.TestCase):
                 parent.send('Start the scope check.')
                 _wait(lambda: not subs.active)
                 self.assertEqual(subs.snapshot()[0]['status'], 'done')
-                self.assertNotIn('run_command', offered)
+                self.assertNotIn('shell', offered)
                 self.assertEqual(len(results), 2)
                 if mode == 'readonly':
-                    self.assertNotIn('write_file', offered)
+                    self.assertNotIn('scribble', offered)
                     self.assertTrue(all('not available' in result.lower() for result in results))
                     self.assertFalse(target.exists())
                 else:
@@ -393,7 +393,7 @@ class ParallelSubagentTests(unittest.TestCase):
         write_attempts = []
 
         def lost_receipt(name, *args, **kwargs):
-            if name != 'write_file':
+            if name != 'scribble':
                 return dispatch(name, *args, **kwargs)
             write_attempts.append(name)
             if not verified_absent or len(write_attempts) > 1:
@@ -412,16 +412,16 @@ class ParallelSubagentTests(unittest.TestCase):
                 seen[:] = results
                 if verified_absent and len(results) == 2:
                     prior = next(row for row in store.read('test/tools.jsonl')
-                                 if row['tool'] == 'write_file' and row['state'] == '结果未知')
+                                 if row['tool'] == 'scribble' and row['state'] == '结果未知')
                     historical_user_receipt(store, 'test', prior['request_id'],
                         prior['call_id'], 'not_executed', 'Temporary file is empty.')
                 if len(results) < 4:
                     step = len(results) // 2
-                    return _tool_msg([_call('write_file', action, f'append-{step}'),
-                                      _call('read_text_file', read, f'read-{step}')]), 40, 10, 0
+                    return _tool_msg([_call('scribble', action, f'append-{step}'),
+                                      _call('read_notes', read, f'read-{step}')]), 40, 10, 0
                 return _text_msg('Checked the temporary file.'), 40, 10, 0
             if not results:
-                return _tool_msg([_call('subagent', {'action': 'start', 'task': 'Append an entry and inspect.'})]), 50, 10, 0
+                return _tool_msg([_call('minime', {'action': 'start', 'task': 'Append an entry and inspect.'})]), 50, 10, 0
             return _text_msg('Dispatched.'), 50, 10, 0
 
         chat = Chat(cfg, store, Budget(store), model, **options, output=lambda *_: None)
@@ -433,7 +433,7 @@ class ParallelSubagentTests(unittest.TestCase):
         self.assertEqual(subs.snapshot()[0]['status'], 'done')
         self.assertEqual(target.read_text(encoding='utf-8'), 'entry\n')
         outcomes = [row['state'] for row in store.read('test/tools.jsonl')
-                    if row['tool'] == 'write_file' and row.get('subagent_id')]
+                    if row['tool'] == 'scribble' and row.get('subagent_id')]
         if verified_absent:
             self.assertEqual(outcomes, ['进行中', '结果未知', '已核实未执行', '进行中', '成功'])
         else:
@@ -453,7 +453,7 @@ class ParallelSubagentTests(unittest.TestCase):
                 sub_calls['n'] += 1
                 raise RequestNotSent('No API key configured')
             if not any(msg.get('role') == 'tool' for msg in messages):
-                return _tool_msg([_call('subagent', {'action': 'start', 'task': 'Run work'}, 'm1')]), 50, 10, 0
+                return _tool_msg([_call('minime', {'action': 'start', 'task': 'Run work'}, 'm1')]), 50, 10, 0
             return _text_msg('Dispatched.'), 50, 10, 0
 
         chat = Chat(cfg, store, budget, model, **file_tool_options(files), output=lambda *_: None)
@@ -497,19 +497,19 @@ class ParallelSubagentTests(unittest.TestCase):
         sub_turn = {'n': 0}
         def model(messages, **kwargs):
             if messages and 'background subagent' in messages[0].get('content', ''):
-                run_schema = next(s['function'] for s in kwargs['tools'] if s['function']['name'] == 'run_command')
+                run_schema = next(s['function'] for s in kwargs['tools'] if s['function']['name'] == 'shell')
                 self.assertNotIn('detach', run_schema['parameters']['properties'])
                 sub_turn['n'] += 1
                 if sub_turn['n'] == 1:
                     return _tool_msg([
-                        _call('run_command', {'command': command(markers['default']), 'timeout': 30}, 'c1'),
-                        _call('run_command', {'command': command(markers['dot']), 'cwd': '.', 'timeout': 30}, 'c2'),
-                        _call('run_command', {'command': command(markers['src']), 'cwd': 'src', 'timeout': 30}, 'c3'),
-                        _call('run_command', {'command': command(markers['absolute']), 'cwd': str(project), 'timeout': 30}, 'c4'),
+                        _call('shell', {'command': command(markers['default']), 'timeout': 30}, 'c1'),
+                        _call('shell', {'command': command(markers['dot']), 'cwd': '.', 'timeout': 30}, 'c2'),
+                        _call('shell', {'command': command(markers['src']), 'cwd': 'src', 'timeout': 30}, 'c3'),
+                        _call('shell', {'command': command(markers['absolute']), 'cwd': str(project), 'timeout': 30}, 'c4'),
                     ]), 80, 20, 0
                 return _text_msg('Working directories checked.'), 40, 10, 0
             if not any(msg.get('role') == 'tool' for msg in messages):
-                return _tool_msg([_call('subagent', {'action': 'start', 'label': 'cwd',
+                return _tool_msg([_call('minime', {'action': 'start', 'label': 'cwd',
                                                     'cwd': str(project), 'task': 'Check working directories.'}, 'm1')]), 60, 15, 0
             return _text_msg('Started.'), 40, 10, 0
 
@@ -579,7 +579,7 @@ class ParallelSubagentTests(unittest.TestCase):
             if 'background subagent' in messages[0].get('content', ''):
                 if not any(msg.get('role') == 'tool' for msg in messages):
                     self.assertTrue(refreshed.wait(10))
-                    return _tool_msg([_call('read_image', {'path': str(image)})]), 40, 10, 0
+                    return _tool_msg([_call('look_pic', {'path': str(image)})]), 40, 10, 0
                 from veil.core.model_settings import read_request_key
                 self.assertEqual(read_request_key(self.root, cfg.models, kwargs['_provider']), 'fake')
                 seen.extend(part['image_url']['url'] for msg in messages
@@ -587,7 +587,7 @@ class ParallelSubagentTests(unittest.TestCase):
                             if part.get('type') == 'image_url')
                 return _text_msg('Image checked.'), 40, 10, 0
             if not any(msg.get('role') == 'tool' for msg in messages):
-                return _tool_msg([_call('subagent', {'action': 'start', 'task': 'Check the image'})]), 40, 10, 0
+                return _tool_msg([_call('minime', {'action': 'start', 'task': 'Check the image'})]), 40, 10, 0
             return _text_msg('Started.'), 40, 10, 0
 
         model.raw = model
@@ -730,30 +730,30 @@ class ParallelSubagentTests(unittest.TestCase):
             if messages and 'background subagent' in messages[0].get('content', ''):
                 stage['n'] += 1
                 if stage['n'] == 1:
-                    return _tool_msg([_call('run_command', {'command': cmd, 'cwd': str(project),
+                    return _tool_msg([_call('shell', {'command': cmd, 'cwd': str(project),
                                                             'background': True, 'timeout': 30}, 'bg1')]), 50, 10, 0
                 if stage['n'] == 2:
                     m = re.search(r'host-[0-9a-f]{16}', messages[-1]['content'])
                     self.assertIsNotNone(m)
                     child_job_id['id'] = m.group(0)
                     _wait(lambda: (project / 'bg_live').exists())
-                    return _tool_msg([_call('long_task_status', {
+                    return _tool_msg([_call('quest_check', {
                         'action': 'output', 'job_id': child_job_id['id'], 'stream': 'stdout', 'offset': 0,
                     }, 'bg2')]), 50, 10, 0
                 if 3 <= stage['n'] <= 5:
                     self.assertIn('child-bg-ready', messages[-1]['content'])
                     self.assertIn('"status": "running"', messages[-1]['content'])
-                    return _tool_msg([_call('long_task_status', {
+                    return _tool_msg([_call('quest_check', {
                         'action': 'output', 'job_id': child_job_id['id'], 'stream': 'stdout', 'offset': 0,
                     }, f"poll-{stage['n']}")]), 50, 10, 0
                 if stage['n'] == 6:
                     self.assertIn('child-bg-ready', messages[-1]['content'])
-                    return _tool_msg([_call('long_task_status', {
+                    return _tool_msg([_call('quest_check', {
                         'action': 'stop', 'job_id': child_job_id['id'],
                     }, 'bg3')]), 50, 10, 0
                 return _text_msg(f"Child job {child_job_id['id']} verified and stopped."), 50, 10, 0
             if not any(msg.get('role') == 'tool' for msg in messages):
-                return _tool_msg([_call('subagent', {'action': 'start', 'label': 'bg-worker',
+                return _tool_msg([_call('minime', {'action': 'start', 'label': 'bg-worker',
                                                      'task': 'Start and inspect child host job'}, 'm1')]), 60, 15, 0
             receipt = next(msg['content'] for msg in reversed(messages) if msg.get('role') == 'tool')
             submitted.append(re.search(r'sub-[0-9a-f]{16}', receipt).group(0))
@@ -777,7 +777,7 @@ class ParallelSubagentTests(unittest.TestCase):
             pending_kinds = {item['kind'] for item in chat.user_notices.pending()}
             self.assertEqual(pending_kinds, {'subagent'})
             # long_task_status unified list shows both host jobs and subagents.
-            listed, lstate, _ = chat.long_tasks.invoke('long_task_status', {'action': 'list'}, jobs=chat.user_notices, owner=True)
+            listed, lstate, _ = chat.long_tasks.invoke('quest_check', {'action': 'list'}, jobs=chat.user_notices, owner=True)
             self.assertEqual(lstate, '成功')
             self.assertIn(sub_id, listed)
             self.assertIn(child_job_id['id'], listed)

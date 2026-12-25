@@ -185,12 +185,12 @@ class BrainAuthority:
             return self._write(name, args, embedder, claim, via)
 
     def _write(self, name, args, embedder, claim, via):
-        if name not in ('hold', 'trace'):
+        if name not in ('hold', 'trace_mem'):
             raise ValueError(f'unsupported authority tool: {name}')
         operation_id, fingerprint, legacy_fp = claim or (None, None, None)
         embed = method if callable(method := getattr(embedder, 'embed', None)) else embedder
         key, old_s, new_s = args.get('bucket_id'), args.get('old_str'), args.get('new_str')
-        replace = name == 'trace' and isinstance(old_s, str) and bool(old_s) and isinstance(new_s, str)
+        replace = name == 'trace_mem' and isinstance(old_s, str) and bool(old_s) and isinstance(new_s, str)
         vector = snapshot = None
         while True:
             with self._writer() as db:
@@ -219,7 +219,7 @@ class BrainAuthority:
                         args = {**args, 'content': body}
                     if (name == 'hold' or replace or (isinstance(body, str) and body)) and (not isinstance(body, str) or not body.strip()):
                         raise LocalWriteNotSent('empty memory content')
-                    if name == 'trace' and args.get('_panel_edit') and body and (event := memory_story(db, key)):
+                    if name == 'trace_mem' and args.get('_panel_edit') and body and (event := memory_story(db, key)):
                         args = {**args, '_panel_event': event[0], '_panel_story': body}
                         body = args['content'] = story_projection(body, args.get('_panel_summary_chars', 0))
                     if not isinstance(body, str) or not body or (current and current[0] == body) or args.get('merge_into'):

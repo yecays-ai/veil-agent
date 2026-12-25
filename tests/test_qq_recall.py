@@ -49,9 +49,9 @@ class QQWithdrawalTest(QQFixture):
 
         def script(messages, tools):
             if not steps:
-                self.assertIn('recall_message', [tool['function']['name'] for tool in tools])
+                self.assertIn('unsend', [tool['function']['name'] for tool in tools])
                 steps.append('recall')
-                return _tool_message(('withdraw', 'recall_message', {'message_id': row['message_id']}))
+                return _tool_message(('withdraw', 'unsend', {'message_id': row['message_id']}))
             self.assertIn('Message withdrawn.', str(messages))
             steps.append('done')
             return SimpleNamespace(content='I corrected that locally.', tool_calls=[])

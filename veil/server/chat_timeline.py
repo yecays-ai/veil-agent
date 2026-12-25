@@ -10,6 +10,7 @@ from veil.chat.attachment_utils import MEDIA_ID_PATTERN
 from veil.chat.delivery import latest_read_message_id, latest_reply_message_id, unresolved_chat_notice
 from veil.chat.reply_cadence import reconcile_reply_later
 from veil.core.agent_types import ChatOutput, MESSAGE_ID_RE, UserError, identity_text, timeline_time
+from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 
 REACTION_REPLY_WINDOW_SECONDS = 300
 CARD_ACTIONS = {'create_transfer': 'transfer', 'create_gift': 'gift', 'card_receive': 'receive', 'card_accept': 'accept', 'card_decline': 'decline'}
@@ -263,10 +264,11 @@ def restore_chat_timeline(hub, chat):
             not row.get('autonomy_run_id') and row.get('request_id') in request_ids)
         if not linked or not row.get('call_id') or row.get('state') == '进行中':
             continue
-        state, name = row.get('result_state') or row['state'], row['tool']
-        if state == '成功' and (row.get('canonical_name') or name) in ('send_message', 'stay_silent', 'reply_later', 'message_interact'):
+        state, name = row.get('result_state') or row['state'], recorded_tool_name(row)
+        if state == '成功' and name in ('bubble_up', 'stay_silent', 'reply_later', 'nudge'):
             continue
-        text = display_call(chat.cfg, name, safe_tool_activity_detail(row.get('path') or name), state)
+        summary = recorded_target(row, row.get('path')) or name
+        text = display_call(chat.cfg, name, safe_tool_activity_detail(summary), state)
         traces[row['call_id']] = {'role': 'trace', 'content': text, 'time': row['time'],
                                   'request_id': row['request_id'], 'elapsed': row.get('chat_elapsed')}
     timeline = [*chat.history_events, *activities]

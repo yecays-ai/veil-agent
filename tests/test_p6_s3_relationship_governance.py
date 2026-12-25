@@ -73,7 +73,7 @@ class BudgetAndMigrationTests(unittest.TestCase):
         self.lc.save_section('growth', '我' * 996)  # 2988 UTF-8 bytes
         # relationship and ongoing must still accept new items freely!
         _, s1, _ = add_note(self.lc, 'relationship', '说话直接一点，不要绕弯子。', status='uncertain')
-        _, s2, _ = self.lc.invoke('ongoing_update', {'action': 'add', 'text': '一起整理关系认知'})
+        _, s2, _ = self.lc.invoke('ongoing', {'action': 'add', 'text': '一起整理关系认知'})
         self.assertEqual(s1, '成功')
         self.assertEqual(s2, '成功')
         st = self.lc.status()
@@ -162,7 +162,7 @@ class CapacityAndPresentationBudgetTests(unittest.TestCase):
         self.assertEqual(state, '被拒绝')
         self.assertEqual(path.read_bytes(), before)
         self.assertIn(f'{limit} of {limit} UTF-8 bytes used', message)
-        self.assertIn('profile_edit', message)
+        self.assertIn('jot_about_lan', message)
         # Merging in place frees room instead of fighting the same ceiling.
         message, state, _ = replace_note(self.lc, 'facts', raw['facts']['text'], raw['facts']['text'].replace('ZZMARKERZZ', 'M'))
         self.assertEqual(state, '成功')
@@ -188,7 +188,7 @@ class CapacityAndPresentationBudgetTests(unittest.TestCase):
         self.assertIn('identical', repeated)
         self.assertEqual(self.lc.path.read_bytes(), before)
         self.assertIn('relationship is full', message)
-        self.assertIn('profile_edit', message)
+        self.assertIn('jot_about_lan', message)
         locked = next(item for item in self.lc.read()['relationship']['items'] if item['id'] == 'locked1')
         self.assertTrue(locked['locked'])
         self.assertEqual(locked['text'], 'L' * 300)

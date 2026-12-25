@@ -105,7 +105,7 @@ class TestItemABackgroundCallbackIsolation(unittest.TestCase):
             return f'ran:{decision}', '成功', name
 
         schema = SimpleNamespace(
-            name='read_text_file', description='read',
+            name='read_notes', description='read',
             inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}}},
         )
         tools = ToolDirectory([ToolBinding(schemas=lambda: [schema], execute=tool_exec, preview=lambda n, a: n)])
@@ -117,7 +117,7 @@ class TestItemABackgroundCallbackIsolation(unittest.TestCase):
             observed_identities.append((chat.output is fg_output, chat.approval is fg_approval))
             step_box['n'] += 1
             if step_box['n'] == 1:
-                return _tool_msg([_call('read_text_file', {'path': 'a.txt'}, 'bg-c1')]), 50, 10, 0
+                return _tool_msg([_call('read_notes', {'path': 'a.txt'}, 'bg-c1')]), 50, 10, 0
             return _text_msg('Background done.'), 50, 10, 0
 
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, approval=fg_approval, output=fg_output)
@@ -252,7 +252,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
             if calls['n'] == 1:
                 return _text_msg('Hello without Hub.'), 80, 20, 0
             if calls['n'] == 2:
-                return _tool_msg([_call('read_text_file', {'path': 'note.txt'}, 'c-read')]), 90, 25, 0
+                return _tool_msg([_call('read_notes', {'path': 'note.txt'}, 'c-read')]), 90, 25, 0
             tool_out = next(m['content'] for m in messages if m.get('role') == 'tool')
             return _text_msg(f'Read content: {tool_out}'), 120, 30, 0
 
@@ -296,7 +296,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         self.assertTrue(any(r.get('role') == 'assistant' and 'Hello without Hub.' in r.get('content', '') for r in rows))
         self.assertTrue(any(r.get('role') == 'assistant' and 'secret-fact-42' in r.get('content', '') for r in rows))
         tool_rows = self.store.read(f'{self.cfg.id}/tools.jsonl')
-        self.assertTrue(any(r.get('tool') == 'read_text_file' and r.get('state') == '成功' for r in tool_rows))
+        self.assertTrue(any(r.get('tool') == 'read_notes' and r.get('state') == '成功' for r in tool_rows))
         self.assertTrue(any(isinstance(x, SavedBubble) for x in outputs))
 
         # Reopen Chat cleanly -> previous turns readable
@@ -370,7 +370,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         def model(messages, **kwargs):
             step['n'] += 1
             if step['n'] == 1:
-                return _tool_msg([_call('send_message', {'text': 'bubble-one', 'done': False}, 'sm-1')]), 50, 10, 0
+                return _tool_msg([_call('bubble_up', {'text': 'bubble-one', 'done': False}, 'sm-1')]), 50, 10, 0
             if step['n'] == 2:
                 # First bubble must already be observable BEFORE the turn finishes!
                 observed_before_end.append(len([x for x in active['sink'] if isinstance(x, SavedBubble)]))
@@ -509,8 +509,8 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
 
         def model(messages, **kwargs):
             return _tool_msg([
-                _call('read_text_file', {'path': 'note.txt'}, 'c-1'),
-                _call('send_message', {'text': 'AFTER_STOP'}, 'c-2'),
+                _call('read_notes', {'path': 'note.txt'}, 'c-1'),
+                _call('bubble_up', {'text': 'AFTER_STOP'}, 'c-2'),
             ]), 90, 25, 0
 
         chat = Chat(self.cfg, self.store, self.budget, model, **options, approval=lambda _p='': 'y', output=lambda _: None)
@@ -520,7 +520,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         def wrapped(c, call, *args, **kwargs):
             seen.append((call.function.name, c.user_stop.is_set()))
             res = real_exec(c, call, *args, **kwargs)
-            if call.function.name == 'read_text_file':
+            if call.function.name == 'read_notes':
                 c.user_stop.set()
             return res
 
@@ -528,7 +528,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
             with self.assertRaises(RequestFailed):
                 chat.send('Read and reply')
 
-        self.assertEqual(seen, [('read_text_file', False)])
+        self.assertEqual(seen, [('read_notes', False)])
         self.assertEqual(chat.turn.sent_messages, [])
 
     def test_autonomy_flush_does_not_hold_input_lock_during_disk_io_and_preserves_order(self):

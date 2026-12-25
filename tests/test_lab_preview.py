@@ -132,8 +132,8 @@ class LabPreviewToolTests(unittest.TestCase):
             }
 
         preview = LabPreview(self.root, platform_enabled=True, runner=render)
-        self.assertEqual(tool_policy("preview_lab_page"), "lab")
-        self.assertEqual(permitted_tools(preview.tools)[0]["function"]["name"], "preview_lab_page")
+        self.assertEqual(tool_policy("test_drive"), "lab")
+        self.assertEqual(permitted_tools(preview.tools)[0]["function"]["name"], "test_drive")
 
         result, state, _ = preview.invoke({"path": "lab/game.html"})
         self.assertEqual(state, "成功")
@@ -208,18 +208,18 @@ output_cny_per_million = "8"
             store = Store(root / "data")
             image_uri = "data:image/jpeg;base64," + base64.b64encode(b"transient preview").decode("ascii")
             call = SimpleNamespace(id="preview-call", function=SimpleNamespace(
-                name="preview_lab_page", arguments=json.dumps({"path": "lab/game.html"})))
+                name="test_drive", arguments=json.dumps({"path": "lab/game.html"})))
             first = SimpleNamespace(content=None, tool_calls=[call], model_dump=lambda exclude_none=True: {
                 "role": "assistant", "content": None, "tool_calls": [{
                     "id": "preview-call", "type": "function", "function": {
-                        "name": "preview_lab_page", "arguments": call.function.arguments}}]})
+                        "name": "test_drive", "arguments": call.function.arguments}}]})
             final = SimpleNamespace(content="I can see the rendered Lab page.", tool_calls=[],
                                     model_dump=lambda exclude_none=True: {
                                         "role": "assistant", "content": "I can see the rendered Lab page."})
             requests = []
 
             from veil.tools.tool_access import ToolBinding, ToolDirectory
-            schema = SimpleNamespace(name="preview_lab_page", description="preview", inputSchema={
+            schema = SimpleNamespace(name="test_drive", description="preview", inputSchema={
                 "type": "object", "properties": {"path": {"type": "string"}},
                 "required": ["path"], "additionalProperties": False,
             })

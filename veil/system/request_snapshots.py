@@ -188,7 +188,7 @@ def turn_sources(character, persona_path, user_persona, voice_style):
 
 def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), autonomy_run_id=None,
           estimated_tokens=0, cache_prefix=0, trim_note='', memory_ids=(), tools=None,
-          created_at=None, sent=True, sources=None, cfg=None, thought_alias=None, private_browser=None):
+          created_at=None, sent=True, sources=None, cfg=None, private_browser=None):
     blocks = []
     total = 0
     redacted = 0
@@ -200,7 +200,7 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
             continue
         for call in message.get('tool_calls', ()):
             name = (call.get('function') or {}).get('name')
-            if name in ('thought', thought_alias or 'thought'):
+            if name == 'thought':
                 private_results[call.get('id')] = '[Private thought result omitted]'
             elif private_browser and private_browser(name):
                 private_results[call.get('id')] = PRIVATE_BROWSER_RESULT
@@ -309,10 +309,9 @@ def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kin
         sources = turn_sources(
             chat.cfg.id, chat.cfg.persona_path, getattr(chat, 'user_persona', None),
             getattr(chat.cfg, 'voice_style', None))
-        aliases = {alias: canonical for canonical, alias in chat.tool_aliases.items()}
 
         def private_browser(name):
-            return isinstance(name, str) and private_browser_tool(getattr(chat, 'mcp_services', None), aliases.get(name, name))
+            return isinstance(name, str) and private_browser_tool(getattr(chat, 'mcp_services', None), name)
 
         save(chat.store.root, chat.cfg.id, build(
             messages, labels_for(messages), request_id=request_id, step=step,
@@ -323,7 +322,7 @@ def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kin
             cache_prefix=cache_prefix, trim_note=chat.trim_note or '',
             memory_ids=refs if isinstance(refs, list) else (chat.turn.memory_refs if hasattr(chat, 'turn') else []), tools=tools,
             created_at=now(), sources=sources, cfg=chat.cfg,
-            thought_alias=chat.tool_aliases.get('thought'), private_browser=private_browser))
+            private_browser=private_browser))
     except Exception:
         pass
 

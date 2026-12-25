@@ -8,6 +8,7 @@ from veil import prompts
 from veil.core.agent_types import UserError, identity_text
 from veil.core.facts import UNCONFIRMED_STATES, activity_view, short_activity_text as _short_context_value
 from veil.core.model_settings import SettingsError
+from veil.tools.recorded_tools import recorded_tool_name
 
 
 # a wake spans more than the last one or two records. The block reports program facts only
@@ -97,10 +98,10 @@ def thread_lines(rows, *, limit=THREAD_LIMIT):
     return lines, max(0, len(threads) - len(lines))
 
 
-def unchanged_read_lines(rows, tool_rows, workspace, canonical=lambda name: name, *, limit=READ_LIMIT):
+def unchanged_read_lines(rows, tool_rows, workspace, *, limit=READ_LIMIT):
     """Files whose last successful read is still valid because the file has not changed since (ticket 389).
 
-    Evidence only: a successful read_text_file in a recent wake, the file still inside the workspace, and
+    Evidence only: a successful read_notes in a recent wake, the file still inside the workspace, and
     a modification time no later than that wake's start. A file changed during or after the read, a
     truncated read, a missing file, or a status-like tool call is never claimed as unchanged.
     """
@@ -121,8 +122,8 @@ def unchanged_read_lines(rows, tool_rows, workspace, canonical=lambda name: name
         for tool in by_wake.get(row.get('started_at'), []):
             if tool.get('state') != '成功' or tool.get('result_state') in ('已截断', '结果过长'):
                 continue
-            tool_name = canonical(tool.get('tool'))
-            if tool_name != 'read_text_file' or tool.get('batch_read') is True:
+            tool_name = recorded_tool_name(tool)
+            if tool_name != 'read_notes' or tool.get('batch_read') is True:
                 continue
             raw = tool.get('path')
             if not isinstance(raw, str) or not raw.strip():
@@ -153,7 +154,7 @@ def threads_text(lines, omitted):
     from veil import prompts
     if not lines:
         return ''
-    more = f'\n({omitted} more thread(s) are in autonomy_history.)' if omitted else ''
+    more = f'\n({omitted} more thread(s) are in my_log.)' if omitted else ''
     return prompts.text('autonomy.threads.frame') + '\n' + '\n'.join(lines) + more + '\n'
 
 
@@ -349,7 +350,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
         'lab': 'Recent lab output: use the available read-only tools to inspect it as needed while preserving task and prior activity context.\n',
         'travel': '', 'threads': '',
         'previous': (f'Last autonomous activity: {len(unconfirmed)} unconfirmed actions. '
-                     'Use autonomy_history to read it.\n'),
+                     'Use my_log to read it.\n'),
     }
     text = ''.join(sections.values())
     for section, replacement in replacements.items():

@@ -12,38 +12,39 @@ a tool the program defines is missing here or the text carried on every request 
 import json
 
 from veil.integrations.mcp_local import split_tool_name
+from veil.tools.recorded_tools import recorded_tool_name
 
 
 ALWAYS_ON = frozenset({
     # Everyday conversation and tangible gestures: keep these reachable before expanding.
-    'send_message', 'recall_message', 'message_interact', 'stay_silent', 'reply_later', 'stickers', 'screen_pop',
+    'bubble_up', 'unsend', 'nudge', 'stay_silent', 'reply_later', 'stickers', 'ambush_screen',
     'mcp__printer__preview_note', 'mcp__printer__preview_image', 'mcp__printer__submit_print',
-    'open_lab_game', 'preview_lab_page', 'lab_file_digest',
+    'launch_game', 'test_drive', 'file_hash',
     # memory he uses in most conversations
-    'hold', 'breath_search', 'memory_read', 'search_chat_history', 'thought', 'life_record',
-    'profile_manifest', 'profile_edit', 'autonomy_history',
+    'hold', 'recall', 'read_memory', 'dig_back', 'thought', 'life_record',
+    'profile_sheet', 'jot_about_lan', 'my_log',
     # ticket 413: the user wants him to maintain "things not finished yet" himself, so it cannot sit in a
     # group he has to open first (it had never been called once while hidden there).
-    'ongoing_update',
+    'ongoing',
     # Host execution, real-path file tools, subagents, and window observation. Web search/fetch follow the role's web setting.
-    'run_command', 'list_directory', 'read_text_file', 'write_file',
-    'windows_foreground', 'windows_list', 'windows_observe',
-    'desktop_icons_read', 'desktop_icons_arrange', 'desktop_icons_restore',
+    'shell', 'case_the_lab', 'read_notes', 'scribble',
+    'peek_screen', 'snooping_around', 'eye_window',
+    'scout_icons', 'tidy_icons', 'restore_icons',
     # wakes and long tasks: a running long task must always be able to report progress
-    'set_next_wake', 'long_task_status', 'long_task_update', 'request_approval',
+    'set_my_alarm', 'quest_check', 'quest_update', 'beg_lan',
     # plumbing
     'expand_capability', 'mcp_status',
 })
 
 GROUP_TOOL_NAMES = {
-    'web': frozenset({'web_search', 'web_fetch', 'web_research'}),
-    'desktop_control': frozenset({'read_image', 'windows_launch', 'windows_manage', 'windows_control_action',
-                                  'windows_canvas_action', 'windows_discover_apps'}),
-    'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline'}),
+    'web': frozenset({'rabbit_hole', 'skim_page', 'dig_deep'}),
+    'desktop_control': frozenset({'look_pic', 'open_app', 'herd_window', 'poke_control',
+                                  'poke_canvas', 'scout_apps'}),
+    'memory_admin': frozenset({'trace_mem', 'memory_history', 'mem_shelf', 'memory_timeline'}),
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
-    'lab': frozenset({'move_lab_file', 'subagent', 'mcp_local'}),
+    'lab': frozenset({'shove_it', 'minime', 'mcp_local'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
-    'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing', 'generate_image', 'wallet', 'bookkeeping'}),
+    'self': frozenset({'adjust_my_clock', 'card_action', 'patch_notes', 'swap_brain', 'generate_image', 'pocket', 'ledger'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
         'get_thread', 'list_threads', 'create_thread', 'create_reply', 'delete_reply', 'list_notifications',
         'list_activity', 'get_self', 'get_tool_schema')),
@@ -124,7 +125,7 @@ def _configured_group(group, configured):
 
 def effective_group(name, configured, *, autonomy=False, services=None):
     """The group that hides a tool for this role and request kind, or None if directly offered."""
-    if not configured or autonomy and name in ('web_search', 'web_fetch'):
+    if not configured or autonomy and name in ('rabbit_hole', 'skim_page'):
         return None  # Restore public lookup without making the heavier web tools standing tools.
     group = group_of(name)
     if services is not None and isinstance(name, str) and name.startswith('mcp__'):
@@ -161,12 +162,12 @@ def schema_bytes(schema):
     return len(json.dumps(schema, ensure_ascii=False).encode())
 
 
-def grouped_schemas(schemas, configured, services, *, autonomy=False, originals=None):
+def grouped_schemas(schemas, configured, services, *, autonomy=False):
     """A service directory keeps all native tools discoverable without sending every definition."""
     groups = {}
     for schema in schemas:
         name = schema['function']['name']
-        group = effective_group((originals or {}).get(name, name), configured, services=services, autonomy=autonomy)
+        group = effective_group(name, configured, services=services, autonomy=autonomy)
         groups.setdefault(group, {})[name] = schema
     directories = {g for g, entries in groups.items() if g in GITHUB_GROUPS or
                    g and g.startswith(SERVICE_GROUP_PREFIX) and sum(map(schema_bytes, entries.values())) > BUDGET['group']}
@@ -191,19 +192,17 @@ def expand_schema(hidden, *, local_mcp, directories):
         }, 'required': ['groups'], 'additionalProperties': False}}}
 
 
-def inventory(schemas, configured, aliases=None, *, services=None, selected=()):
+def inventory(schemas, configured, *, services=None, selected=()):
     """Every tool definition with its size and where it sits, for the context page and the budget check."""
-    originals = {alias: name for name, alias in (aliases or {}).items()}
     rows, always_on, group_bytes = [], 0, {}
-    groups, directories = grouped_schemas(schemas, configured, services, originals=originals)
+    groups, directories = grouped_schemas(schemas, configured, services)
     for group, entries in groups.items():
         for name, schema in entries.items():
-            tool = originals.get(name, name)
             size = schema_bytes(schema)
-            rows.append({'name': name, 'tool': tool, 'bytes': size, 'group': group})
+            rows.append({'name': name, 'tool': name, 'bytes': size, 'group': group})
             if group is None:
                 always_on += size
-            elif group not in directories or tool in selected:
+            elif group not in directories or name in selected:
                 group_bytes[group] = group_bytes.get(group, 0) + size
     over = []
     if always_on > BUDGET['always_on']:
@@ -224,14 +223,14 @@ ORIGIN_LABELS = (
     ('web', 'browsing the web'), ('github', 'reading GitHub'), ('desktop_control', 'using desktop apps'))
 
 
-def origin_note(tool_summaries, canonical=lambda name: name):
+def origin_note(tool_summaries):
     """Kinds of places Peter used successfully so far in this wake, as a short phrase ('' when none)."""
     seen = set()
     for item in tool_summaries or ():
         if isinstance(item, dict) and item.get('state') == '成功':
-            name = canonical(item.get('tool'))
+            name = recorded_tool_name(item)
             group = group_of(name) or _service_group(name)
-            if group is None and name in ('write_file',):
+            if group is None and name in ('scribble',):
                 seen.add('your lab')
             elif group:
                 seen.add(next((label for key, label in ORIGIN_LABELS if key == group), None)

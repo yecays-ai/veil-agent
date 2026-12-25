@@ -94,7 +94,7 @@ class WindowsFileScope:
             return 'Windows folder reading is not enabled for this role.', '被拒绝', name
         raw = args['path'].replace('\\', '/')
         base, target = self._target(raw)
-        if name == 'read_text_file' and target.suffix.casefold() not in _READ_SUFFIXES:
+        if name == 'read_notes' and target.suffix.casefold() not in _READ_SUFFIXES:
             return 'That file type is not part of Windows folder reading.', '被拒绝', raw
 
         def resolve(_workspace, value, **_):
@@ -114,7 +114,7 @@ class WindowsFileScope:
         raw = args['path'].replace('\\', '/')
         if not self.writes:
             return 'Windows file delivery is not enabled for this role.', '被拒绝', raw
-        if name not in ('write_file', 'delete_file'):
+        if name not in ('scribble', 'delete_file'):
             return 'Use write to create or replace your own file, or delete to recoverably remove it.', '被拒绝', raw
         base, target = self._target(raw, write=True)
         if target.suffix.casefold() not in GIFT_SUFFIXES:
@@ -132,7 +132,7 @@ class WindowsFileScope:
         if not isinstance(ledger, dict):
             ledger = None
         key = next((key for key in ledger or {} if key.casefold() == str(target).casefold()), str(target))
-        if expected is not None and (name != 'write_file' or args.get('replace') is True):
+        if expected is not None and (name != 'scribble' or args.get('replace') is True):
             if ledger is None or not _ours(ledger.get(key), expected) or expected.st_size > self.max_write_bytes:
                 return 'Only your own recorded files can be replaced or recovered.', '被拒绝', raw
         elif expected is not None:
@@ -140,7 +140,7 @@ class WindowsFileScope:
         elif name == 'delete_file':
             return 'Nothing to recover: the file is not there.', '被拒绝', raw
 
-        if name == 'write_file':
+        if name == 'scribble':
             if ('source' in args) == ('content' in args):
                 raise ValueError('Choose exactly one: content or a Lab source path.')
             if 'source' in args:

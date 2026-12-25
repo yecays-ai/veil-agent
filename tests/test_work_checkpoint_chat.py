@@ -28,7 +28,7 @@ class WorkCheckpointChatTests(unittest.TestCase):
         self.chat.session_path.parent.mkdir(parents=True, exist_ok=True)
         self.chat.session_path.write_text(json.dumps({'start': 0}), encoding='utf-8')
         checkpoint = self.chat.investigation
-        checkpoint.record('build the page', 'r1', 'write_file', {'path': 'lab/a.html'},
+        checkpoint.record('build the page', 'r1', 'scribble', {'path': 'lab/a.html'},
                           '成功', 'lab/a.html', 'saved')
         checkpoint.complete('r1')
         self.work_id = checkpoint.capture_work()['id']
@@ -51,7 +51,7 @@ class WorkCheckpointChatTests(unittest.TestCase):
         checkpoint = self.chat.investigation
         for i in range(6):
             path = f'lab/fixture-{i}.md'
-            checkpoint.record('build the page', 'r1', 'write_file', {'path': path}, '结果未知', path, '')
+            checkpoint.record('build the page', 'r1', 'scribble', {'path': path}, '结果未知', path, '')
         checkpoint.capture_work()
         self.chat.send('where were we?')
         context = system_text(self.model.call_args.args[0])
@@ -60,7 +60,7 @@ class WorkCheckpointChatTests(unittest.TestCase):
 
     def test_closed_checkpoint_does_not_reinject_interrupted_facts(self):
         checkpoint = self.chat.investigation
-        checkpoint.record('build the page', 'r1', 'read_text_file', {'path': 'lab/info.txt'},
+        checkpoint.record('build the page', 'r1', 'read_notes', {'path': 'lab/info.txt'},
                           '成功', 'lab/info.txt', 'fixture evidence')
         checkpoint.interrupt('user_stop', 'r1')
         self.chat.send('before closing')

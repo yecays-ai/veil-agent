@@ -559,7 +559,7 @@ class RealHostFileToolsTests(unittest.TestCase):
         normal.write_text('baseline')
         target = self.external / 'written.txt'
         result, state, _ = invoke_host_file_tool(
-            self.workspace, 'write_file', {'path': str(target), 'content': 'new'})
+            self.workspace, 'scribble', {'path': str(target), 'content': 'new'})
         self.assertEqual(state, '成功', result)
         self.assertEqual(target.stat().st_mode, normal.stat().st_mode)
 
@@ -574,33 +574,33 @@ class RealHostFileToolsTests(unittest.TestCase):
         no_approval = Mock(side_effect=AssertionError('ordinary host file operations must not prompt'))
 
         target = self.external / '子目录' / '说明.txt'
-        self.assertEqual(tools.invoke('write_file', {'path': str(target), 'content': '第一行\n旧值\n'}, no_approval, owner_host_turn=True)[1], '成功')
+        self.assertEqual(tools.invoke('scribble', {'path': str(target), 'content': '第一行\n旧值\n'}, no_approval, owner_host_turn=True)[1], '成功')
         self.assertTrue(target.is_file())
 
-        listed, state, _ = tools.invoke('list_directory', {'path': str(target.parent)}, no_approval, owner_host_turn=True)
+        listed, state, _ = tools.invoke('case_the_lab', {'path': str(target.parent)}, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功')
         self.assertIn('[FILE] 说明.txt', listed)
 
-        found, state, _ = tools.invoke('list_directory', {'operation': 'find', 'path': str(self.external), 'pattern': '*.txt'}, no_approval, owner_host_turn=True)
+        found, state, _ = tools.invoke('case_the_lab', {'operation': 'find', 'path': str(self.external), 'pattern': '*.txt'}, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功')
         self.assertIn('说明.txt', found)
 
-        read_out, state, _ = tools.invoke('read_text_file', {'path': str(target)}, no_approval, owner_host_turn=True)
+        read_out, state, _ = tools.invoke('read_notes', {'path': str(target)}, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功')
         self.assertEqual(read_out, '第一行\n旧值\n')
 
-        edit_out, state, _ = tools.invoke('write_file', {'operation': 'edit',
+        edit_out, state, _ = tools.invoke('scribble', {'operation': 'edit',
             'path': str(target),
             'edits': [{'oldText': '旧值', 'newText': '新值'}],
         }, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功', edit_out)
         self.assertEqual(target.read_text(encoding='utf-8'), '第一行\n新值\n')
 
-        info_out, state, _ = tools.invoke('list_directory', {'operation': 'info', 'path': str(target)}, no_approval, owner_host_turn=True)
+        info_out, state, _ = tools.invoke('case_the_lab', {'operation': 'info', 'path': str(target)}, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功')
         self.assertIn('type: file', info_out)
 
-        del_out, state, _ = tools.invoke('write_file', {'operation': 'delete', 'path': str(target)}, no_approval, owner_host_turn=True)
+        del_out, state, _ = tools.invoke('scribble', {'operation': 'delete', 'path': str(target)}, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功', del_out)
         self.assertFalse(target.exists())
         no_approval.assert_not_called()
@@ -657,7 +657,7 @@ class RealHostFileToolsTests(unittest.TestCase):
             raise OSError('backup failed')
 
         with unittest.mock.patch('veil.tools.host_files.shutil.copyfileobj', side_effect=fail_copy):
-            result = tools.invoke('write_file', {'operation': 'delete', 'path': str(path)})
+            result = tools.invoke('scribble', {'operation': 'delete', 'path': str(path)})
         self.assertIn('backup failed', result[0])
         self.assertEqual(path.read_bytes(), b'original')
         self.assertEqual(list((store.root / 'test' / 'own-work-versions').rglob('*-draft.txt')), [])
@@ -671,7 +671,7 @@ class RealHostFileToolsTests(unittest.TestCase):
             return commit(temp, target)
 
         with unittest.mock.patch.object(os, commit.__name__, side_effect=user_saves_before_commit):
-            result = invoke_host_file_tool(self.workspace, 'write_file', {'path': str(path), 'content': 'Peter draft'})
+            result = invoke_host_file_tool(self.workspace, 'scribble', {'path': str(path), 'content': 'Peter draft'})
         self.assertNotEqual(result[1], '成功')
         self.assertEqual(path.read_bytes(), b'user draft')
 
@@ -723,10 +723,10 @@ class RealHostFileToolsTests(unittest.TestCase):
 
     def test_file_errors_are_not_masked_as_success(self):
         missing = self.external / 'missing.py'
-        self.assertEqual(invoke_host_file_tool(self.workspace, 'read_text_file', {'path': str(missing)})[1], '出错')
+        self.assertEqual(invoke_host_file_tool(self.workspace, 'read_notes', {'path': str(missing)})[1], '出错')
         self.assertEqual(invoke_host_file_tool(self.workspace, 'delete_file', {'path': str(missing)})[1], '出错')
         self.assertEqual(invoke_host_file_tool(self.workspace, 'delete_file', {'path': str(self.external)})[1], '被拒绝')
-        self.assertEqual(invoke_host_file_tool(self.workspace, 'list_directory', {'path': str(missing)})[1], '出错')
+        self.assertEqual(invoke_host_file_tool(self.workspace, 'case_the_lab', {'path': str(missing)})[1], '出错')
 
 
 class HostChatLoopIntegrationTests(unittest.TestCase):
@@ -763,8 +763,8 @@ enabled = true
         self.assertIn(HOST_COMMAND_TOOL_NAME, owner)
         for offered in non_owner:
             self.assertNotIn(HOST_COMMAND_TOOL_NAME, offered)
-            self.assertIn('read_text_file', offered)
-            for name in ('list_directory', 'write_file'):
+            self.assertIn('read_notes', offered)
+            for name in ('case_the_lab', 'scribble'):
                 description = offered[name]['parameters']['properties']['path']['description']
                 self.assertTrue(description.startswith('Path relative to workspace.'))
                 owner_description = owner[name]['parameters']['properties']['path']['description']
@@ -793,9 +793,9 @@ enabled = true
             if stage >= len(steps):
                 return _text_msg('Done.'), 10, 2, 0
             offered = {item['function']['name'] for item in kwargs['tools']}
-            self.assertIn('read_text_file', offered)
+            self.assertIn('read_notes', offered)
             self.assertNotIn(HOST_COMMAND_TOOL_NAME, offered)
-            return _tool_msg([_call('read_text_file', {'paths': steps[stage]}, f'batch-{stage}')]), 10, 2, 0
+            return _tool_msg([_call('read_notes', {'paths': steps[stage]}, f'batch-{stage}')]), 10, 2, 0
 
         chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(self.tools), output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
@@ -826,7 +826,7 @@ enabled = true
                     return original(target, *args, **kwargs)
                 with (patch.object(host_files, '_read_single_text', side_effect=read),
                       patch('veil.tools.windows_file_scope.known_user_folder', return_value=desktop)):
-                    result, state, _ = self.tools.invoke('read_text_file', {'paths': [first, 'lab/later.txt']},
+                    result, state, _ = self.tools.invoke('read_notes', {'paths': [first, 'lab/later.txt']},
                                                          should_stop=lambda: bool(calls))
                 self.assertEqual(state, '被拒绝')
                 self.assertIn('first.txt', result)
@@ -860,27 +860,27 @@ enabled = true
         self.cfg.tools['max_steps'] = 20
         work = self.tools.lab / 'mini.html'
         actions = [
-            ('list_directory', {'path': '@desktop/'}),
-            ('list_directory', {'path': '@desktop/', 'operation': 'sizes', 'sortBy': 'size'}),
-            ('list_directory', {'path': '@downloads/', 'operation': 'find', 'pattern': 'allowed.txt'}),
-            ('read_text_file', {'path': r'@downloads\allowed.txt'}),
-            ('read_text_file', {'path': '@desktop/credentials.txt'}),
-            ('write_file', {'path': f'{self.tools.lab.name}/mini.html', 'content': '<button>Play</button>'}),
-            ('write_file', {'path': f'{self.tools.lab.name}/mini.html', 'operation': 'append',
+            ('case_the_lab', {'path': '@desktop/'}),
+            ('case_the_lab', {'path': '@desktop/', 'operation': 'sizes', 'sortBy': 'size'}),
+            ('case_the_lab', {'path': '@downloads/', 'operation': 'find', 'pattern': 'allowed.txt'}),
+            ('read_notes', {'path': r'@downloads\allowed.txt'}),
+            ('read_notes', {'path': '@desktop/credentials.txt'}),
+            ('scribble', {'path': f'{self.tools.lab.name}/mini.html', 'content': '<button>Play</button>'}),
+            ('scribble', {'path': f'{self.tools.lab.name}/mini.html', 'operation': 'append',
                             'content': '<p>Workspace append</p>'}),
-            ('write_file', {'path': '@desktop/mini.html', 'source': f'{self.tools.lab.name}/mini.html'}),
-            ('write_file', {'path': '@desktop/mini.html', 'operation': 'append',
+            ('scribble', {'path': '@desktop/mini.html', 'source': f'{self.tools.lab.name}/mini.html'}),
+            ('scribble', {'path': '@desktop/mini.html', 'operation': 'append',
                             'content': 'Must not enter Desktop copy'}),
-            ('write_file', {'path': '@desktop/already.txt', 'content': 'must not overwrite'}),
-            ('write_file', {'path': '@desktop/already.txt', 'operation': 'delete'}),
-            ('write_file', {'path': '@desktop/legacy.txt', 'replace': True, 'content': 'revised legacy'}),
-            ('write_file', {'path': '@desktop/legacy.txt', 'operation': 'delete'}),
-            ('write_file', {'path': r'@desktop\postcard.txt', 'content': 'Good morning.'}),
-            ('read_text_file', {'path': r'@desktop\postcard.txt'}),
-            ('read_text_file', {'path': '@desktop/postcard.txt'}),
-            ('write_file', {'path': r'@desktop\..\must-stay-absent.txt', 'content': 'Blocked'}),
-            ('write_file', {'path': '@documents/hello.md', 'content': '## Hello'}),
-            ('write_file', {'path': '@pictures/hello.svg', 'content': '<svg xmlns="http://www.w3.org/2000/svg"/>'}),
+            ('scribble', {'path': '@desktop/already.txt', 'content': 'must not overwrite'}),
+            ('scribble', {'path': '@desktop/already.txt', 'operation': 'delete'}),
+            ('scribble', {'path': '@desktop/legacy.txt', 'replace': True, 'content': 'revised legacy'}),
+            ('scribble', {'path': '@desktop/legacy.txt', 'operation': 'delete'}),
+            ('scribble', {'path': r'@desktop\postcard.txt', 'content': 'Good morning.'}),
+            ('read_notes', {'path': r'@desktop\postcard.txt'}),
+            ('read_notes', {'path': '@desktop/postcard.txt'}),
+            ('scribble', {'path': r'@desktop\..\must-stay-absent.txt', 'content': 'Blocked'}),
+            ('scribble', {'path': '@documents/hello.md', 'content': '## Hello'}),
+            ('scribble', {'path': '@pictures/hello.svg', 'content': '<svg xmlns="http://www.w3.org/2000/svg"/>'}),
         ]
         observed = []
 
@@ -889,10 +889,10 @@ enabled = true
             schemas = {tool['function']['name']: tool['function']
                        for tool in kwargs.get('tools') or []}
             self.assertNotIn(HOST_COMMAND_TOOL_NAME, schemas)
-            write_tool = schemas['write_file']
+            write_tool = schemas['scribble']
             self.assertIn('These Windows folders support write and delete only.', write_tool['description'])
             self.assertIn('append', write_tool['parameters']['properties']['operation']['enum'])
-            self.assertIn('source', schemas['write_file']['parameters']['properties'])
+            self.assertIn('source', schemas['scribble']['parameters']['properties'])
             observed.append(messages[-1]['content'])
             if index == len(actions):
                 return _text_msg('Left you two things.'), 100, 20, 0
@@ -943,8 +943,8 @@ enabled = true
         ledger.parent.mkdir(parents=True, exist_ok=True)
         ledger.write_bytes(b'invalid prior record')
         with patch('veil.tools.windows_file_scope.known_user_folder', return_value=desktop):
-            create = self.tools.invoke('write_file', {'path': '@desktop/gift.txt', 'content': 'hello'})
-            delete = self.tools.invoke('write_file', {'path': '@desktop/original.txt', 'operation': 'delete'})
+            create = self.tools.invoke('scribble', {'path': '@desktop/gift.txt', 'content': 'hello'})
+            delete = self.tools.invoke('scribble', {'path': '@desktop/original.txt', 'operation': 'delete'})
         self.assertEqual(create[1], '成功', create)
         self.assertEqual(delete[1], '被拒绝', delete)
         self.assertEqual((desktop / 'gift.txt').read_text(encoding='utf8'), 'hello')
@@ -955,16 +955,16 @@ enabled = true
         self.cfg.tools['host_execution'] = False
         self.cfg.tools['desktop_file_read'] = False
         tools = FilesystemTools(self.root, self.cfg, self.store)
-        self.assertEqual(tools.invoke('read_text_file', {'path': '@desktop/own.txt'})[1], '被拒绝')
-        write = next(tool for tool in tools.tools if tool.name == 'write_file')
+        self.assertEqual(tools.invoke('read_notes', {'path': '@desktop/own.txt'})[1], '被拒绝')
+        write = next(tool for tool in tools.tools if tool.name == 'scribble')
         self.assertNotIn('@desktop', write.description)
-        self.assertEqual(tools.invoke('write_file', {'path': '@desktop/note.txt',
+        self.assertEqual(tools.invoke('scribble', {'path': '@desktop/note.txt',
                                                      'content': 'hi'})[1], '被拒绝')
 
     def test_workspace_tools_still_work_in_restricted_contexts(self):
         target = self.tools.workspace / 'own.txt'
         target.write_text('workspace note', encoding='utf-8')
-        output, state, _ = self.tools.invoke('read_text_file', {'paths': ['own.txt']})
+        output, state, _ = self.tools.invoke('read_notes', {'paths': ['own.txt']})
         self.assertEqual(state, '成功')
         self.assertIn('workspace note', output)
         self.assertEqual(mount_tools(self.tools).invoke(HOST_COMMAND_TOOL_NAME, {'command': 'echo harmless'})[1], '被拒绝')
@@ -975,7 +975,7 @@ enabled = true
         sibling_doc.parent.mkdir()
         sibling_doc.write_text('separate-role fixture', encoding='utf-8')
         for tools, owner_turn in [(restricted_tools, True), (self.tools, False), (self.tools, True)]:
-            receipt, state, _ = tools.invoke('read_text_file', {'path': str(sibling_doc)}, owner_host_turn=owner_turn)
+            receipt, state, _ = tools.invoke('read_notes', {'path': str(sibling_doc)}, owner_host_turn=owner_turn)
             self.assertEqual(state, '被拒绝', receipt)
             self.assertNotIn('separate-role fixture', receipt)
 
@@ -984,14 +984,14 @@ enabled = true
         self.tools.lab_max_write_bytes = 4
         path.write_bytes(b'user draft')
         for tool, args in [
-            ('write_file', {'content': 'replacement'}),
-            ('write_file', {'operation': 'edit', 'edits': [{'oldText': 'draft', 'newText': 'text'}]}),
+            ('scribble', {'content': 'replacement'}),
+            ('scribble', {'operation': 'edit', 'edits': [{'oldText': 'draft', 'newText': 'text'}]}),
         ]:
             result = self.tools.invoke(tool, {'path': 'draft.txt', **args})
             self.assertEqual(result[1], '被拒绝', result)
             self.assertEqual(path.read_bytes(), b'user draft')
 
-        result = self.tools.invoke('write_file', {'operation': 'delete', 'path': 'draft.txt'})
+        result = self.tools.invoke('scribble', {'operation': 'delete', 'path': 'draft.txt'})
         self.assertEqual(result[1], '成功', result)
         self.assertFalse(path.exists())
         version, = (self.root / 'data/peter/own-work-versions/workspace').glob('*-draft.txt')
@@ -1014,7 +1014,7 @@ enabled = true
         actions = [
             (HOST_COMMAND_TOOL_NAME, {'command': run_tests_cmd, 'cwd': str(project / 'bad-cwd')}),
             (HOST_COMMAND_TOOL_NAME, {'command': run_tests_cmd, 'cwd': str(project)}),
-            ('write_file', {'operation': 'edit', 'path': str(project / 'calc.py'), 'edits': [{'oldText': 'return a - b', 'newText': 'return a + b'}]}),
+            ('scribble', {'operation': 'edit', 'path': str(project / 'calc.py'), 'edits': [{'oldText': 'return a - b', 'newText': 'return a + b'}]}),
             (HOST_COMMAND_TOOL_NAME, {'command': run_tests_cmd, 'cwd': str(project)}),
         ]
         seen_schemas = []
@@ -1041,7 +1041,7 @@ enabled = true
 
         self.assertEqual(reply, 'Fixed add() and tests pass.')
         self.assertLessEqual(
-            {'run_command', 'list_directory', 'read_text_file', 'write_file'},
+            {'shell', 'case_the_lab', 'read_notes', 'scribble'},
             seen_schemas[0],
         )
         retired = {'search_files', 'directory_tree', 'get_file_info', 'list_directory_with_sizes',
@@ -1074,12 +1074,12 @@ enabled = true
         tasks = LongTaskStore(self.store, self.cfg.id, host_jobs=True)
 
         def read(job, offset):
-            result, _, _ = tasks.invoke('long_task_status', {'action': 'output', 'job_id': job, 'offset': offset, 'max_bytes': 1000},
+            result, _, _ = tasks.invoke('quest_check', {'action': 'output', 'job_id': job, 'offset': offset, 'max_bytes': 1000},
                                          jobs=notices, owner=True)
             return json.loads(result)
 
         with execution_task('owner-log-test'), patch('veil.tools.host_jobs.LOG_LIMIT', 1800):
-            raw, _, _ = mount_tools(self.tools, jobs=lambda: notices.host_jobs).invoke('run_command', {'command': f'& "{sys.executable}" write.py',
+            raw, _, _ = mount_tools(self.tools, jobs=lambda: notices.host_jobs).invoke('shell', {'command': f'& "{sys.executable}" write.py',
                                           'cwd': str(project), 'background': True, 'timeout': 15},
                                           owner_host_turn=True)
             job = json.loads(raw)['job_id']
@@ -1133,7 +1133,7 @@ enabled = true
             schemas.append(offered)
             status_actions.extend(tool['function']['parameters']['properties']['action']['enum']
                                   for tool in kwargs.get('tools') or []
-                                  if tool['function']['name'] == 'long_task_status')
+                                  if tool['function']['name'] == 'quest_check')
             if messages[-1]['role'] == 'tool':
                 result = messages[-1]['content']
                 results.append(result)
@@ -1161,13 +1161,13 @@ enabled = true
                 time.sleep(.06)
 
         def status_turn(action, **args):
-            planned.append(('long_task_status', dict(action=action, **args)))
+            planned.append(('quest_check', dict(action=action, **args)))
             chat.send(f'{action} my background job.')
             return results[-1]
 
         try:
             for name in ('a.py', 'b.py'):
-                planned.append(('run_command', {'command': f'& "{sys.executable}" {name}',
+                planned.append(('shell', {'command': f'& "{sys.executable}" {name}',
                                                 'cwd': str(project), 'background': True, 'timeout': 45}))
             launched = time.monotonic()
             chat.send('Run both project scripts in the background, then write final.txt from the result.')
@@ -1204,7 +1204,7 @@ enabled = true
             cursor = len(schemas)
             deliver(chat, (stopped_notice, stopped_ids), lambda *_: None)
             self.assertTrue(schemas[cursor:])
-            self.assertTrue(all('run_command' not in offered for offered in schemas[cursor:]))
+            self.assertTrue(all('shell' not in offered for offered in schemas[cursor:]))
             project.joinpath('release').touch()
             wait(lambda: len(chat.user_notices.pending()) == 1)
             self.assertNotIn(jobs[1], chat.user_notices.chat_context(jobs_only=True))
@@ -1214,16 +1214,16 @@ enabled = true
             self.assertEqual(len(ids), 1)
             self.assertIn(jobs[1], notice)
             planned.extend([
-                ('long_task_status', {'action': 'output', 'job_id': jobs[1]}),
-                ('run_command', {'command': 'Get-Content result.txt | Set-Content final.txt', 'cwd': str(project)}),
-                ('run_command', {'command': f'& "{sys.executable}" b.py', 'cwd': str(project)}),
+                ('quest_check', {'action': 'output', 'job_id': jobs[1]}),
+                ('shell', {'command': 'Get-Content result.txt | Set-Content final.txt', 'cwd': str(project)}),
+                ('shell', {'command': f'& "{sys.executable}" b.py', 'cwd': str(project)}),
             ])
             cursor = len(schemas)
             status_actions.clear()
             deliver(chat, (notice, ids), lambda *_: None)
             self.assertIn('result = 42', results[-3])
             self.assertIn('exit_code: 0', results[-1])
-            self.assertTrue(any('run_command' in offered for offered in schemas[cursor:]))
+            self.assertTrue(any('shell' in offered for offered in schemas[cursor:]))
             self.assertEqual(project.joinpath('final.txt').read_text().strip(), '42')
             cursor = len(schemas)
             deliver(chat, (notice, ids), lambda *_: None)
@@ -1239,7 +1239,7 @@ enabled = true
             from veil.server.web_agent import Hub
             from veil.tools.host_turn import current_host_work
 
-            planned.append(('run_command', {'command': 'Write-Output ready',
+            planned.append(('shell', {'command': 'Write-Output ready',
                                             'cwd': str(project), 'background': True}))
             chat.send('Start one more background check.')
             wait(lambda: len(chat.user_notices.pending()) == 1)
@@ -1260,10 +1260,10 @@ enabled = true
                 deliver(chat, (notice, ids), lambda *_: None)
             stopped.assert_called_once()
             self.assertTrue(schemas[cursor:])
-            self.assertTrue(all('run_command' not in offered for offered in schemas[cursor:]))
+            self.assertTrue(all('shell' not in offered for offered in schemas[cursor:]))
             self.assertFalse(host.claimed_resumes)
             self.assertEqual(chat.send('New owner turn.'), 'I can still chat.')
-            self.assertIn('run_command', schemas[-1])
+            self.assertIn('shell', schemas[-1])
             no_approval.assert_not_called()
         finally:
             for cancel in list(host.active.values()):
@@ -1312,12 +1312,12 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
 
     def test_read_image_feeds_real_visual_input_to_next_model_step_without_approval(self):
         external_img = self._make_image(self.root / 'outside' / 'sample.png')
-        no_approval = Mock(side_effect=AssertionError('read_image must not ask for approval'))
+        no_approval = Mock(side_effect=AssertionError('look_pic must not ask for approval'))
         seen_messages = []
         seen_tools = []
         calls_left = [
             ('expand_capability', {'groups': ['desktop_control']}),
-            ('read_image', {'path': str(external_img)}),
+            ('look_pic', {'path': str(external_img)}),
         ]
 
         def model(messages, **kwargs):
@@ -1334,8 +1334,8 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         reply = chat.send(f'Look at {external_img}')
         self.assertIn('blue PNG', reply)
         no_approval.assert_not_called()
-        self.assertNotIn('read_image', seen_tools[0])
-        self.assertIn('read_image', seen_tools[1])
+        self.assertNotIn('look_pic', seen_tools[0])
+        self.assertIn('look_pic', seen_tools[1])
         for retired in ('windows_files', 'desktop_list', 'desktop_find_file', 'desktop_read_text_file',
                         'desktop_read_image', 'desktop_create_file', 'desktop_move_to_trash',
                         'desktop_tidy_apply', 'desktop_tidy_revert'):
@@ -1355,7 +1355,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         from veil.chat.request_context import TurnContext
 
         img = self._make_image(self.root / 'picture.png')
-        result, state, _ = self.tools.invoke('read_image', {'path': str(img)}, owner_host_turn=True)
+        result, state, _ = self.tools.invoke('look_pic', {'path': str(img)}, owner_host_turn=True)
         ctx = TurnContext('Look at the image.', role='peter', cfg=self.cfg, memory=None, history=[],
                           observed_ratio=None, opening_turn=False, autonomy=False, memory_query=None)
         ctx.messages = [{'role': 'user', 'content': 'Look at the image.'}]
@@ -1365,7 +1365,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         ctx.limit = ctx.request_size([])
         ctx.messages.pop()
         ctx.append_tool_result(SimpleNamespace(id='image-1'), SimpleNamespace(result=result, state=state),
-                               'read_image', [])
+                               'look_pic', [])
 
         self.assertEqual(ctx.messages[-1]['content'], receipt)
         self.assertEqual(ctx.pending_image_messages, [])
@@ -1378,13 +1378,13 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             ('.gif', 'GIF', 'image/gif'),
         ):
             img = self._make_image(self.root / 'imgs' / f'pic{ext}', fmt=fmt)
-            result, state, _ = self.tools.invoke('read_image', {'path': str(img)}, owner_host_turn=True)
+            result, state, _ = self.tools.invoke('look_pic', {'path': str(img)}, owner_host_turn=True)
             self.assertEqual(state, '成功', (ext, result))
             self.assertTrue(getattr(result, 'image_data_uri', '').startswith(f'data:{mime};base64,'))
 
         bad = self.root / 'imgs' / 'fake.png'
         bad.write_text('not an image', encoding='utf-8')
-        _, state, _ = self.tools.invoke('read_image', {'path': str(bad)}, owner_host_turn=True)
+        _, state, _ = self.tools.invoke('look_pic', {'path': str(bad)}, owner_host_turn=True)
         self.assertEqual(state, '被拒绝')
 
     @staticmethod
@@ -1422,7 +1422,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         self.write_pdf(pdf, 'Paid receipt')
 
         no_approval = Mock(side_effect=AssertionError('Reading documents must not ask for approval'))
-        result, state, _ = self.tools.invoke('read_text_file', {'paths': [str(docx), str(pdf)]},
+        result, state, _ = self.tools.invoke('read_notes', {'paths': [str(docx), str(pdf)]},
                                              approval=no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功')
         for text in ('Order details', 'Item | Lantern', 'Paid receipt'):
@@ -1446,7 +1446,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             received = ''
             for _ in range(5):
                 piece, state, _ = self.tools.invoke(
-                    'read_text_file', {'path': str(path), 'offset': len(received), 'tail': 1},
+                    'read_notes', {'path': str(path), 'offset': len(received), 'tail': 1},
                     owner_host_turn=True)
                 self.assertEqual(state, '成功', piece)
                 match = re.search(r'\n\[[^\n]+offset=(\d+)\]$', piece)

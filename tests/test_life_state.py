@@ -250,19 +250,22 @@ class ChatPlacementTests(unittest.TestCase):
             self.assertNotIn('Time since Lan last wrote', message['content'])
             self.assertNotIn('整理实验室旧文件', message['content'])
 
-    def test_returning_chat_receives_only_activities_during_absence(self):
+    def test_returning_chat_keeps_recent_activities_without_future_records(self):
         chat = self.chat('2026-11-12T03:00:00+08:00')
         def activity(stamp, decision):
             return {'started_at': stamp, 'finished_at': stamp, 'decision': decision, 'reason': '', 'tools': [
-                        {'tool': 'write_file', 'path': decision, 'state': '成功'}],
+                        {'tool': 'scribble', 'path': decision, 'state': '成功'}],
                     'lab_files_changed': [], 'result': '完成', 'result_reason': '',
                     'current_focus': '', 'next_step': ''}
         self.store.append('fake/autonomy.jsonl', activity('2026-11-12T02:00:00+08:00', 'old'))
         self.store.append('fake/autonomy.jsonl', activity('2026-11-12T05:00:00+08:00', 'finished a drawing'))
+        self.store.append('fake/autonomy.jsonl', activity('2026-11-13T05:00:00+08:00', 'future'))
         chat.send('我回来了')
         prompt = json.dumps(self.sent[-1], ensure_ascii=False)
         self.assertIn('finished a drawing', prompt)
-        self.assertNotIn('write_file old', prompt)
+        self.assertIn('scribble(old)', prompt)
+        self.assertIn('scribble(finished a drawing)', prompt)
+        self.assertNotIn('scribble(future)', prompt)
         self.assertIn('about 6 hours', prompt)
         saved = [json.loads(line) for line in (Path(self.store.root) / 'fake' / 'chat.jsonl').read_text(
             encoding='utf-8').splitlines()]

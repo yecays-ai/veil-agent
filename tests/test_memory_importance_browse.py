@@ -60,7 +60,7 @@ class HoldImportanceTests(Base):
         for extra in ({'importance': 9}, {'pinned': True}):
             result, state, _ = self.tools.invoke('hold', {'target_id': 'mem001', 'content': 'more', **extra})
             self.assertEqual(state, '被拒绝')
-            self.assertIn('trace', result)
+            self.assertIn('trace_mem', result)
         self.assertEqual(self._count(), 0)
 
 class PinnedTests(Base):
@@ -113,20 +113,20 @@ class PinnedTests(Base):
     def test_trace_cannot_pin_during_autonomous_activity(self):
         self.write('plain')
         self.tools.begin_request(True)
-        result, state, _ = self.tools.invoke('trace', {'bucket_id': 'plain', 'pinned': 1})
+        result, state, _ = self.tools.invoke('trace_mem', {'bucket_id': 'plain', 'pinned': 1})
         self.assertEqual(state, '被拒绝')
         self.assertIn('autonomous', result)
         self.assertEqual(self._row('plain')['pinned'], 0)
 
     def test_trace_pin_needs_a_reason(self):
         self.write('plain')
-        result, state, _ = self.tools.invoke('trace', {'bucket_id': 'plain', 'pinned': 1})
+        result, state, _ = self.tools.invoke('trace_mem', {'bucket_id': 'plain', 'pinned': 1})
         self.assertEqual(state, '被拒绝')
         self.assertIn('edit_reason', result)
-        _, state, _ = self.tools.invoke('trace', {'bucket_id': 'plain', 'pinned': 1, 'edit_reason': '  '})
+        _, state, _ = self.tools.invoke('trace_mem', {'bucket_id': 'plain', 'pinned': 1, 'edit_reason': '  '})
         self.assertEqual(state, '被拒绝')
         for odd_pin in ('true', '1', 1.0):
-            _, state, _ = self.tools.invoke('trace', {'bucket_id': 'plain', 'pinned': odd_pin, 'edit_reason': '\u200b '})
+            _, state, _ = self.tools.invoke('trace_mem', {'bucket_id': 'plain', 'pinned': odd_pin, 'edit_reason': '\u200b '})
             self.assertEqual(state, '被拒绝', odd_pin)
         self.assertEqual(self._row('plain')['pinned'], 0)
 
@@ -134,7 +134,7 @@ class PinnedTests(Base):
         for i in range(PINNED_LIMIT):
             self.write(f'p{i}', folder='permanent', pinned=True)
         self.write('plain')
-        result, state, _ = self.tools.invoke('trace', {'bucket_id': 'plain', 'pinned': 1, 'edit_reason': 'why'})
+        result, state, _ = self.tools.invoke('trace_mem', {'bucket_id': 'plain', 'pinned': 1, 'edit_reason': 'why'})
         self.assertEqual(state, '被拒绝')
         self.assertIn(str(PINNED_LIMIT), result)
         self.assertEqual(self._row('plain')['pinned'], 0)
@@ -150,7 +150,7 @@ class CatalogBrowseTests(Base):
     def walk(self, **args):
         cursor, seen, total = '', [], None
         while True:
-            text, state, _ = self.native.invoke('memory_catalog', {**args, 'after': cursor})
+            text, state, _ = self.native.invoke('mem_shelf', {**args, 'after': cursor})
             self.assertEqual(state, '成功', text)
             page = json.loads(text)
             total = page['total']
@@ -185,8 +185,8 @@ class CatalogBrowseTests(Base):
         self.seed()
         for args in ({'order': 'random'}, {'created_from': '2026-13-01'}, {'created_to': 'yesterday'},
                      {'created_from': '2026-11-02', 'created_to': '2026-11-01'}, {'created_from': 5}):
-            self.assertEqual(self.native.invoke('memory_catalog', args)[1], '被拒绝', args)
-        self.assertEqual(self.native.invoke('memory_catalog', {'order': 'newest', 'after': 'gone'})[1], '被拒绝')
+            self.assertEqual(self.native.invoke('mem_shelf', args)[1], '被拒绝', args)
+        self.assertEqual(self.native.invoke('mem_shelf', {'order': 'newest', 'after': 'gone'})[1], '被拒绝')
 
 if __name__ == '__main__':
     unittest.main()

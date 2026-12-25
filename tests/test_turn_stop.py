@@ -26,7 +26,7 @@ output_cny_per_million = "8"
 
 def sends(*items, step=0):
     calls = [SimpleNamespace(id=f'call-{step}-{index}', function=SimpleNamespace(
-        name='send_message', arguments=json.dumps(item))) for index, item in enumerate(items)]
+        name='bubble_up', arguments=json.dumps(item))) for index, item in enumerate(items)]
     return SimpleNamespace(content='', tool_calls=calls, model_dump=lambda exclude_none=True: {
         'role': 'assistant', 'tool_calls': [{'id': c.id, 'type': 'function', 'function': {
             'name': c.function.name, 'arguments': c.function.arguments}} for c in calls]})

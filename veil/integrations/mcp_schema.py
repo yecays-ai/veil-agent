@@ -39,7 +39,7 @@ def model_schema(service, tool, github_work):
     if service['id'] == 'galatea_garden' and tool.name == 'get_thread':
         params = {**params, 'properties': {
             **(params.get('properties') or {}),
-            'capture': {'type': 'boolean', 'description': 'true to render a clean visual snapshot of this thread (or capture_floor) and return a temporary capture_ref for send_message.'},
+            'capture': {'type': 'boolean', 'description': 'true to render a clean visual snapshot of this thread (or capture_floor) and return a temporary capture_ref for bubble_up.'},
             'capture_floor': {'type': 'integer', 'minimum': 1, 'description': 'Optional floor number in this thread to capture instead of the opening view.'},
         }}
     description = str(tool.description or tool.name)[:500]

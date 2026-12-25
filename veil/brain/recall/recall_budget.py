@@ -119,13 +119,13 @@ def project(block, limit):
     return {**block, 'text': text, 'partial': True, 'not_shown': not preview, 'preview_body': preview}
 
 
-def reading_tools(schemas, aliases):
+def reading_tools(schemas):
     offered = {t.get('function', {}).get('name') for t in schemas or ()}
-    return {n: actual for n in ('memory_read', 'memory_timeline') if (actual := (aliases or {}).get(n, n)) in offered}
+    return {n: n for n in ('read_memory', 'memory_timeline') if n in offered}
 
 
 def read_pointer(key, event_id, tools):
-    where = ([f'{tools["memory_read"]} with memory_id "{key}"'] if 'memory_read' in tools else []) + (
+    where = ([f'{tools["read_memory"]} with memory_id "{key}"'] if 'read_memory' in tools else []) + (
         [f'{tools["memory_timeline"]} with event_id "{event_id}"'] if event_id and 'memory_timeline' in tools else [])
     return '(Use ' + ' or '.join(where) + ' to read the complete record.)' if where else ''
 

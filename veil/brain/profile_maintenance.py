@@ -35,7 +35,7 @@ def _bytes(value):
     return len(str(value or '').encode('utf-8'))
 
 
-def _full_section(section, before_bytes, after_bytes, limit, tool='profile_edit'):
+def _full_section(section, before_bytes, after_bytes, limit, tool='jot_about_lan'):
     return (f'{section} is full: {before_bytes} of {limit} UTF-8 bytes used; this write would reach {after_bytes}. '
             f'Nothing was changed. The {section} limit is {limit} UTF-8 bytes; merge, shorten or retire existing text with {tool} first. Other sections are unaffected.')
 
@@ -152,7 +152,7 @@ def format_ongoing_history(items, status, offset=0):
     end = offset + len(lines)
     header = f'{len(rows)} {status} ongoing item(s); showing {offset + 1}–{end}.'
     if end < len(rows):
-        header += f' Call ongoing_update with action=list, status={status}, offset={end} to continue.'
+        header += f' Call ongoing with action=list, status={status}, offset={end} to continue.'
     return '\n'.join([header, *lines])
 
 
@@ -232,11 +232,11 @@ class ProfileMaintenance:
     def profile_manifest(self, args=None):
         section = (args if isinstance(args, dict) else {}).get('section')
         if section is not None and section not in ALL_SECTIONS:
-            return 'section must be facts, growth, relationship or ongoing.', '被拒绝', 'profile_manifest'
+            return 'section must be facts, growth, relationship or ongoing.', '被拒绝', 'profile_sheet'
         try:
             data = self._load()
         except UserError as exc:
-            return str(exc), '被拒绝', 'profile_manifest'
+            return str(exc), '被拒绝', 'profile_sheet'
         sections = {}
         for name in ([section] if section else ALL_SECTIONS):
             block, limit, used, entries = data.get(name) or {}, self.section_budgets[name], self._section_bytes(data, name), manifest_entries(data, name)
@@ -246,7 +246,7 @@ class ProfileMaintenance:
                 **({'note': 'No entry here can be changed by you right now; there is nothing to merge or shorten.'}
                    if not any(row['editable'] for row in entries) else {}),
             }
-        return json.dumps({'sections': sections}, ensure_ascii=False), '成功', 'profile_manifest'
+        return json.dumps({'sections': sections}, ensure_ascii=False), '成功', 'profile_sheet'
 
     # ---------------------------------------------------------------- write
 
@@ -346,7 +346,7 @@ class ProfileMaintenance:
                         expected_updated_at=None, expected_fingerprint=None):
         action, text, item_id, sources = args.get('action'), args.get('text'), args.get('id'), args.get('sources', [])
         if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
-            return 'sources must be a list of strings.', '被拒绝', 'ongoing_update'
+            return 'sources must be a list of strings.', '被拒绝', 'ongoing'
         if action == 'list':
             return self._list_ongoing(args)
         with self.lock:
@@ -355,47 +355,47 @@ class ProfileMaintenance:
                 key, fingerprint = self._operation_identity('ongoing_update', args, operation_id)
                 replayed = self._idempotent_result(data, key, fingerprint)
             except UserError as exc:
-                return str(exc), '被拒绝', 'ongoing_update'
+                return str(exc), '被拒绝', 'ongoing'
             if replayed is not None:
-                return self._capacity_receipt(data, 'ongoing', replayed)
+                return self._capacity_receipt(data, 'ongoing', (*replayed[:2], 'ongoing'))
             if (expected_updated_at is not None or expected_fingerprint is not None) and (
                     data['ongoing'].get('updated_at') != expected_updated_at or _fingerprint(data, 'ongoing') != expected_fingerprint):
-                return 'The section changed after you read it. Nothing was changed; read profile_manifest again and retry.', '被拒绝', 'ongoing_update'
+                return 'The section changed after you read it. Nothing was changed; read profile_sheet again and retry.', '被拒绝', 'ongoing'
             before, before_bytes, items, stamp = deepcopy(data), self._section_bytes(data, 'ongoing'), data['ongoing']['items'], now()
             if action == 'add':
                 if not isinstance(text, str) or not text.strip():
-                    return 'text must be a non-empty string.', '被拒绝', 'ongoing_update'
+                    return 'text must be a non-empty string.', '被拒绝', 'ongoing'
                 if error := self._automatic_write_error(data, text.strip()):
-                    return error, '被拒绝', 'ongoing_update'
+                    return error, '被拒绝', 'ongoing'
                 item = {'id': uuid.uuid4().hex[:12], 'text': text.strip(), 'status': 'active', 'sources': sources,
                         'created_at': stamp, 'updated_at': stamp, 'last_verified_at': stamp}
                 items.append(item)
                 message = f'Added ongoing {item["id"]}.'
             elif action in ('update', 'complete', 'reopen'):
                 if not isinstance(item_id, str) or not item_id:
-                    return 'id is required for this action.', '被拒绝', 'ongoing_update'
+                    return 'id is required for this action.', '被拒绝', 'ongoing'
                 item = next((row for row in items if row['id'] == item_id), None)
                 if item is None:
-                    return f'No ongoing item with id {item_id}.', '被拒绝', 'ongoing_update'
+                    return f'No ongoing item with id {item_id}.', '被拒绝', 'ongoing'
                 if action == 'reopen' or (action == 'update' and args.get('status') in ('active', 'uncertain')):
                     error = self._automatic_write_error(data, item['text'])
                     if (item.get('lan_completed') and not allow_protected) or error:
-                        return error or identity_text('This task was completed by {user_name}.', self.cfg), '被拒绝', 'ongoing_update'
+                        return error or identity_text('This task was completed by {user_name}.', self.cfg), '被拒绝', 'ongoing'
                 if action == 'update':
                     if text is not None:
                         if not isinstance(text, str) or not text.strip():
-                            return 'text must be a non-empty string.', '被拒绝', 'ongoing_update'
+                            return 'text must be a non-empty string.', '被拒绝', 'ongoing'
                         if text.strip() != item['text']:
                             error = self._automatic_write_error(data, text.strip())
                             if (item.get('lan_text') and not allow_protected) or error:
-                                return error or identity_text('This task text was saved by {user_name}.', self.cfg), '被拒绝', 'ongoing_update'
+                                return error or identity_text('This task text was saved by {user_name}.', self.cfg), '被拒绝', 'ongoing'
                             item['text'] = text.strip()
                     if sources:
                         item['sources'] = sources
                     if args.get('status') in ('active', 'uncertain'):
                         item['status'] = args['status']
                     if text is None and not sources and not args.get('status'):
-                        return 'Nothing to update: pass text, sources and/or status.', '被拒绝', 'ongoing_update'
+                        return 'Nothing to update: pass text, sources and/or status.', '被拒绝', 'ongoing'
                 elif action == 'complete':
                     item.update(status='completed', completed_at=stamp)
                 else:
@@ -404,12 +404,12 @@ class ProfileMaintenance:
                 item['updated_at'] = stamp
                 message = f'Ongoing {item_id} is now {item["status"]}.'
             else:
-                return 'action must be add, update, complete, reopen or list.', '被拒绝', 'ongoing_update'
+                return 'action must be add, update, complete, reopen or list.', '被拒绝', 'ongoing'
             after_bytes, limit = self._section_bytes(data, 'ongoing'), self.section_budgets['ongoing']
             if after_bytes > limit and after_bytes > before_bytes:
-                return _full_section('ongoing', before_bytes, after_bytes, limit, 'ongoing_update (complete or shorten an item)'), '被拒绝', 'ongoing_update'
+                return _full_section('ongoing', before_bytes, after_bytes, limit, 'ongoing (complete or shorten an item)'), '被拒绝', 'ongoing'
             data['ongoing']['updated_at'] = stamp
-            result = (message, '成功', 'ongoing_update')
+            result = (message, '成功', 'ongoing')
             if key is not None:
                 self._remember_idempotent(data, key, fingerprint, result,
                                           guard={'kind': 'ongoing_item', 'id': item['id'], 'status': item['status'], 'text': _norm_text(item['text'])})
@@ -419,18 +419,18 @@ class ProfileMaintenance:
     def _list_ongoing(self, args):
         status, offset = args.get('status') or 'completed', args.get('offset', 0)
         if status not in ('completed', 'active', 'uncertain', 'all'):
-            return 'status must be completed, active, uncertain or all.', '被拒绝', 'ongoing_update'
+            return 'status must be completed, active, uncertain or all.', '被拒绝', 'ongoing'
         try:
             data = self._load()
         except UserError as exc:
-            return str(exc), '被拒绝', 'ongoing_update'
+            return str(exc), '被拒绝', 'ongoing'
         if type(offset) is not int or offset < 0:
-            return 'offset must be a non-negative integer.', '被拒绝', 'ongoing_update'
-        return format_ongoing_history(data['ongoing']['items'], status, offset), '成功', 'ongoing_update'
+            return 'offset must be a non-negative integer.', '被拒绝', 'ongoing'
+        return format_ongoing_history(data['ongoing']['items'], status, offset), '成功', 'ongoing'
 
     def profile_edit(self, args, *, approval_preview=False, approved_base=None, dream=False):
         def refused(msg, code='rejected'):
-            return msg, '被拒绝', ({'code': code} if dream else 'profile_edit')
+            return msg, '被拒绝', ({'code': code} if dream else 'jot_about_lan')
 
         if not isinstance(args, dict):
             return refused('arguments must be an object.')
@@ -455,7 +455,7 @@ class ProfileMaintenance:
                 )
                 if stale_base:
                     return refused(
-                        'The section changed after you read it. Nothing was changed; read profile_manifest again and retry.',
+                        'The section changed after you read it. Nothing was changed; read profile_sheet again and retry.',
                         'conflict_stale',
                     )
             plan = self._plan_edit(data, args, allow_protected=allow_protected)
@@ -703,7 +703,7 @@ class ProfileMaintenance:
             *(('The user approved replacing her text.',) if allow_protected and plan['protected'] else ()),
             *(note for note in plan['notes'] if note),
         ]
-        return ' '.join(parts), '成功', 'profile_edit'
+        return ' '.join(parts), '成功', 'jot_about_lan'
 
     def _locate_section(self, section, entry_id, entries):
         if not isinstance(entry_id, str):
@@ -716,19 +716,19 @@ class ProfileMaintenance:
         if prefix != section or not 0 <= index < len(entries):
             return None, f'No current {section} paragraph with id {entry_id}. Nothing was changed.'
         if _sha(entries[index]['text']) != digest:
-            return None, f'{section} changed where {entry_id} points. Nothing was changed; read profile_manifest again.'
+            return None, f'{section} changed where {entry_id} points. Nothing was changed; read profile_sheet again.'
         return index, ''
 
     def _budget_error(self, section, before, after, limit):
         return (f'{section} is full: {before} of {limit} UTF-8 bytes used; this batch would reach {after}. '
-                'Nothing was changed. Shorten or retire more entries in the same profile_edit call; profile_manifest lists their ids.')
+                'Nothing was changed. Shorten or retire more entries in the same jot_about_lan call; profile_sheet lists their ids.')
 
     def _user_name(self):
         return user_name(self.cfg)
 
     def _capacity_receipt(self, data, section, result):
         used, limit = self._section_bytes(data, section), self.section_budgets[section]
-        left, tool = max(0, limit - used), 'ongoing_update' if section == 'ongoing' else 'profile_manifest'
+        left, tool = max(0, limit - used), 'ongoing' if section == 'ongoing' else 'profile_sheet'
         hint = (f' Only {left} UTF-8 bytes remain in {section}; use {tool} to see what can be shortened or retired before writing more.'
                 if left <= TIGHT_REMAINING_BYTES else '')
         message = re.sub(rf' {section}(?: is now \d+ of \d+ bytes;|: \d+ of \d+ bytes used\.)', '', result[0])
