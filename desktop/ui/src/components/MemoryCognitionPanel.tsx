@@ -117,6 +117,7 @@ export function MemoryCognitionPanel() {
     return itemAction(key, { action: "save_" + key, items, expected_updated_at: base });
   };
   const editItem = (key: Collection, item: CognitionItem) => setItemEdit({ key, base: section?.[key]?.updated_at, item: { ...item } });
+  const itemLocked = busy || loading || !!itemEdit || !!cogEdit;
   const dirty = !!itemEdit || (!!cogEdit && cogText !== normalizeLF(section?.[cogEdit]?.text));
   useMemoryDraftGuard(busy, dirty, "认知修改尚未保存，确定放弃？");
 
@@ -216,7 +217,7 @@ export function MemoryCognitionPanel() {
                   <article key={key} className="rounded-[22px] p-5 space-y-3" style={surface}>
                     <div className="flex items-baseline justify-between pb-2.5" style={hairlineBottom}>
                       <h2 className="font-editorial text-[19px] leading-tight font-medium">{label}</h2>
-                      <div className="flex items-center gap-2"><span className="font-mono-num text-[11.5px]" style={muted}>{items.length} 条</span><MemoryButton disabled={busy || loading || !!itemEdit || !!cogEdit} onClick={() => editItem(key, {id: "new-" + crypto.randomUUID(), text: "", status: ITEM_STATUS[key][0][0], sources: []})}>添加</MemoryButton></div>
+                      <div className="flex items-center gap-2"><span className="font-mono-num text-[11.5px]" style={muted}>{items.length} 条</span><MemoryButton disabled={itemLocked} onClick={() => editItem(key, {id: "new-" + crypto.randomUUID(), text: "", status: ITEM_STATUS[key][0][0], sources: []})}>添加</MemoryButton></div>
                     </div>
                     {items.length ? (
                       <div className="space-y-2.5">
@@ -230,14 +231,14 @@ export function MemoryCognitionPanel() {
                               {item.updated_at && <span className="font-mono-num">{format(item.updated_at)}</span>}
                             </div>
                             <div className="flex flex-wrap gap-1.5">
-                              <MemoryButton disabled={busy || loading || !!itemEdit || !!cogEdit} onClick={() => editItem(key, item)}>编辑</MemoryButton>
+                              <MemoryButton disabled={itemLocked} onClick={() => editItem(key, item)}>编辑</MemoryButton>
                               {key === "relationship" && <>
-                                <MemoryButton disabled={busy || loading || !!itemEdit || !!cogEdit} onClick={() => void itemAction(key, {action: "lock_relationship", id: item.id, locked: !item.locked})}>{item.locked ? "解锁" : "锁定"}</MemoryButton>
-                                {item.status === "uncertain" && <MemoryButton disabled={busy || loading || !!itemEdit || !!cogEdit} onClick={() => void saveItem(key, {...item, status: "confirmed"}, item.id)}>确认生效</MemoryButton>}
-                                {item.status === "outdated" && <MemoryButton disabled={busy || loading || !!itemEdit || !!cogEdit} onClick={() => void itemAction(key, {action: "restore_relationship", id: item.id})}>恢复为当前</MemoryButton>}
+                                <MemoryButton disabled={itemLocked} onClick={() => void itemAction(key, {action: "lock_relationship", id: item.id, locked: !item.locked})}>{item.locked ? "解锁" : "锁定"}</MemoryButton>
+                                {item.status === "uncertain" && <MemoryButton disabled={itemLocked} onClick={() => void saveItem(key, {...item, status: "confirmed"}, item.id)}>确认生效</MemoryButton>}
+                                {item.status === "outdated" && <MemoryButton disabled={itemLocked} onClick={() => void itemAction(key, {action: "restore_relationship", id: item.id})}>恢复为当前</MemoryButton>}
                               </>}
-                              {key === "ongoing" && item.status === "completed" && <MemoryButton disabled={busy || loading || !!itemEdit || !!cogEdit} onClick={() => { const {completed_at, ...row} = item; void saveItem(key, {...row, status: "active"}, item.id); }}>重开</MemoryButton>}
-                              <MemoryButton disabled={busy || loading || !!itemEdit || !!cogEdit} onClick={() => {if(window.confirm("删除这条记录？")) void saveItem(key, null, item.id);}}>删除</MemoryButton>
+                              {key === "ongoing" && item.status === "completed" && <MemoryButton disabled={itemLocked} onClick={() => { const {completed_at, ...row} = item; void saveItem(key, {...row, status: "active"}, item.id); }}>重开</MemoryButton>}
+                              <MemoryButton disabled={itemLocked} onClick={() => {if(window.confirm("删除这条记录？")) void saveItem(key, null, item.id);}}>删除</MemoryButton>
                             </div>
                             {!!item.sources?.length && (
                               <details className="pt-1">

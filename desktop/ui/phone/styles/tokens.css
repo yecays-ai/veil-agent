@@ -1,0 +1,70 @@
+/*
+ * VEIL Phone Shell — Phone-specific visual tokens
+ * 核心主题色（--veil-ink / --veil-accent / --veil-shell-solid / --veil-glass 等）
+ * 直接复用 desktop/ui/src/index.css，确保手机桌面与聊天/账本/生活记录 100% 同源无冲突。
+ */
+
+:root,
+[data-theme="mist"] {
+  --veil-imessage-blue: #007aff;
+  --veil-icon-bg: rgba(255, 255, 255, 0.88);
+  --veil-icon-bg-alt: rgba(214, 219, 226, 0.78);
+  --veil-icon-fg: #2b3440;
+  --veil-label-color: #2b3440;
+  --veil-label-shadow: 0 1px 3px rgba(255, 255, 255, 0.65);
+  --veil-shadow-card: 0 10px 28px -12px rgba(32, 49, 68, 0.16), 0 2px 6px -2px rgba(32, 49, 68, 0.06);
+  --veil-shadow-icon: 0 6px 18px -8px rgba(32, 49, 68, 0.18), 0 1px 3px rgba(32, 49, 68, 0.06);
+  --veil-wallpaper:
+    radial-gradient(circle at 18% 14%, rgba(255, 255, 255, 0.85), transparent 48%),
+    radial-gradient(circle at 82% 28%, rgba(214, 222, 232, 0.55), transparent 52%),
+    radial-gradient(circle at 50% 88%, rgba(255, 255, 255, 0.75), transparent 55%),
+    linear-gradient(168deg, #eceef1 0%, #dfe3e8 52%, #e8eaee 100%);
+}
+
+[data-theme="parchment"] {
+  --veil-imessage-blue: #9a7d4f;
+  --veil-icon-bg: rgba(255, 253, 249, 0.9);
+  --veil-icon-bg-alt: rgba(234, 225, 210, 0.84);
+  --veil-icon-fg: #3b3229;
+  --veil-label-color: #362e26;
+  --veil-label-shadow: 0 1px 3px rgba(255, 252, 246, 0.7);
+  --veil-shadow-card: 0 10px 28px -12px rgba(68, 54, 38, 0.16), 0 2px 6px -2px rgba(68, 54, 38, 0.06);
+  --veil-shadow-icon: 0 6px 18px -8px rgba(68, 54, 38, 0.18), 0 1px 3px rgba(68, 54, 38, 0.06);
+  --veil-wallpaper:
+    radial-gradient(circle at 20% 16%, rgba(255, 250, 241, 0.88), transparent 46%),
+    radial-gradient(circle at 80% 34%, rgba(226, 206, 176, 0.42), transparent 52%),
+    radial-gradient(circle at 46% 86%, rgba(255, 252, 246, 0.76), transparent 54%),
+    linear-gradient(168deg, #f3ede2 0%, #e8dfd0 54%, #f0eae0 100%);
+}
+
+[data-theme="rose"] {
+  --veil-imessage-blue: #b85d77;
+  --veil-icon-bg: rgba(255, 252, 253, 0.9);
+  --veil-icon-bg-alt: rgba(240, 224, 230, 0.85);
+  --veil-icon-fg: #442c33;
+  --veil-label-color: #3d282e;
+  --veil-label-shadow: 0 1px 3px rgba(255, 250, 252, 0.75);
+  --veil-shadow-card: 0 10px 28px -12px rgba(96, 48, 63, 0.15), 0 2px 6px -2px rgba(96, 48, 63, 0.06);
+  --veil-shadow-icon: 0 6px 18px -8px rgba(96, 48, 63, 0.16), 0 1px 3px rgba(96, 48, 63, 0.05);
+  --veil-wallpaper:
+    radial-gradient(circle at 22% 14%, rgba(255, 250, 252, 0.88), transparent 46%),
+    radial-gradient(circle at 80% 30%, rgba(230, 186, 200, 0.36), transparent 52%),
+    radial-gradient(circle at 48% 88%, rgba(255, 251, 253, 0.78), transparent 54%),
+    linear-gradient(168deg, #f7eef1 0%, #ede0e5 55%, #f5ecee 100%);
+}
+
+[data-theme="midnight"] {
+  --veil-imessage-blue: #c5a46d;
+  --veil-icon-bg: rgba(48, 42, 36, 0.84);
+  --veil-icon-bg-alt: rgba(68, 59, 50, 0.78);
+  --veil-icon-fg: #efe9df;
+  --veil-label-color: #f2ece2;
+  --veil-label-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  --veil-shadow-card: 0 14px 36px -12px rgba(0, 0, 0, 0.52), 0 2px 10px -2px rgba(0, 0, 0, 0.34);
+  --veil-shadow-icon: 0 8px 20px -8px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --veil-wallpaper:
+    radial-gradient(circle at 20% 15%, rgba(176, 142, 92, 0.18), transparent 46%),
+    radial-gradient(circle at 82% 35%, rgba(112, 88, 60, 0.16), transparent 50%),
+    radial-gradient(circle at 50% 88%, rgba(74, 61, 48, 0.22), transparent 55%),
+    linear-gradient(170deg, #1b1714 0%, #13100e 56%, #181411 100%);
+}

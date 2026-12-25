@@ -135,6 +135,9 @@ export default function App() {
         }
         if(shouldRefresh!==false)void refresh();
       }else if(type==='bookkeepingTheme'){
+        if(typeof event.data?.theme==='string') document.documentElement.dataset.theme=event.data.theme;
+        if(typeof event.data?.safeTop==='number'&&Number.isFinite(event.data.safeTop)) style.setProperty('--bk-safe-top',`${Math.max(0,event.data.safeTop)}px`);
+        if(typeof event.data?.safeBottom==='number'&&Number.isFinite(event.data.safeBottom)) style.setProperty('--bk-safe-bottom',`${Math.max(0,event.data.safeBottom)}px`);
         for(const key of ['shell-solid','surface-strong','surface-muted','ink','ink-secondary','ink-muted','ink-faint','border']){
           const value=palette?.[key];
           if(typeof value==='string'&&CSS.supports('color',value)) style.setProperty(`--veil-ledger-${key}`,value);
@@ -383,9 +386,12 @@ export default function App() {
       )}
 
       {/* iPhone 14 Pro Max Calibrated Shell */}
-      <div className="relative w-full h-full sm:w-[430px] sm:h-[932px] sm:max-h-[94dvh] bookkeeping-page [--bookkeeping-page-alpha:1] [--bookkeeping-alpha:1] sm:rounded-[50px] sm:shadow-[0_28px_72px_-18px_rgba(61,51,42,0.22)] sm:ring-1 sm:ring-ledger-ink/[0.08] flex flex-col overflow-hidden">
-        {/* Fixed Top Bar honoring iPhone 14 Pro Max Dynamic Island top safe area */}
-        <header className="shrink-0 z-30 bookkeeping-top backdrop-blur-xl border-b border-ledger-surface-muted/60">
+      <div className="relative w-full h-full sm:w-[430px] sm:h-[932px] sm:max-h-[94dvh] bookkeeping-page sm:[--bookkeeping-page-alpha:1] sm:[--bookkeeping-alpha:1] sm:rounded-[50px] sm:shadow-[0_28px_72px_-18px_rgba(61,51,42,0.22)] sm:ring-1 sm:ring-ledger-ink/[0.08] flex flex-col overflow-hidden">
+        {/* Fixed Top Bar extending seamlessly behind iPhone Dynamic Island */}
+        <header
+          className="shrink-0 z-30 bookkeeping-top backdrop-blur-xl border-b border-ledger-surface-muted/60"
+          style={phoneShell ? { paddingTop: 'var(--bk-safe-top, 0px)' } : undefined}
+        >
           <div className="h-[50px] px-4 flex items-center justify-between">
             <div className="min-w-[56px] flex items-center justify-start">
               {isSubPage ? (

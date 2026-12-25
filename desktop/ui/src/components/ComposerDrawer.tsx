@@ -1,7 +1,6 @@
 import React, { useRef, useState } from "react";
-import { ChevronLeft, Upload } from "lucide-react";
-import { DECISION_PRESETS, GIFT_EMOJI_PRESETS } from "../constants/initialData";
-import type { StickerPack, StickerPayload } from "../types/veil";
+import { Check, ChevronLeft, SlidersHorizontal, Upload } from "lucide-react";
+import type { ReasoningEffort, StickerPack, StickerPayload, VeilModel } from "../types/veil";
 import {
   CoinDecisionIcon,
   GiftTrayIcon,
@@ -14,7 +13,16 @@ import {
 import { StickerTray } from "./StickerTray";
 import { VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
 
-export type TrayTab = "main" | "stickers" | "media" | "transfer" | "gift" | "whisper" | "decision" | "sticky";
+export type TrayTab = "main" | "stickers" | "media" | "transfer" | "gift" | "whisper" | "decision" | "sticky" | "models";
+
+export interface MobileModelPickerProps {
+  models: VeilModel[];
+  providers: { id: string; name: string }[];
+  activeModelId: string;
+  selectedProvider: string | null;
+  onSelectProvider: (id: string) => void;
+  onSelectModel: (id: string) => void;
+}
 
 export interface DrawerActions {
   stickers?: StickerPayload[];
@@ -30,6 +38,12 @@ export interface DrawerActions {
 }
 
 const QUICK_AMOUNTS = [0.5, 1.0, 5.2, 13.14];
+const GIFT_EMOJI_PRESETS = ["🎁", "💸", "🧾", "☕", "🍰", "💌", "🕷️", "🎀"];
+const DECISION_PRESETS: { question: string; options: string[] }[] = [
+  { question: "今天的纪律税怎么判？", options: ["免税放过他", "再罚 ¥0.50", "写三句好听的抵债"] },
+  { question: "今晚什么时候睡觉？", options: ["立刻乖乖盖被子", "再聊最后十分钟", "听完一首歌就睡"] },
+  { question: "明天零花钱加不加薪？", options: ["涨到 ¥1.50", "维持 ¥1.00", "先记账上观察一天"] },
+];
 const TRAY_TILES = [
   ["stickers", "表情包", StickerPackIcon],
   ["media", "媒体 / 文件", MediaFileIcon],
@@ -49,8 +63,11 @@ export function ComposerDrawer({
   onChooseFiles,
   compactMobile,
   peterName,
-  translationControl,
-  depthControl,
+  reasoningEffort,
+  reasoningEffortOptions = [],
+  onChangeReasoningEffort,
+  modelPicker,
+  onOpenChatSettings,
   stickers = [],
   stickerPacks,
   onStickerCatalog,
@@ -67,8 +84,11 @@ export function ComposerDrawer({
   onChooseFiles: (files: File[]) => void;
   compactMobile: boolean;
   peterName: string;
-  translationControl: React.ReactNode;
-  depthControl: React.ReactNode;
+  reasoningEffort?: ReasoningEffort;
+  reasoningEffortOptions?: ReasoningEffort[];
+  onChangeReasoningEffort?: (effort: ReasoningEffort) => void;
+  modelPicker?: MobileModelPickerProps;
+  onOpenChatSettings?: () => void;
 }) {
   const [transferAmount, setTransferAmount] = useState("1.00");
   const [transferNote, setTransferNote] = useState("今日零花钱");
@@ -111,50 +131,58 @@ export function ComposerDrawer({
         : undefined;
   const Panel = submit ? "form" : "div";
 
+  const activeModel = modelPicker?.models.find((m) => m.id === modelPicker.activeModelId);
+  const activeProviderId = modelPicker
+    ? (modelPicker.providers.some((p) => p.id === modelPicker.selectedProvider)
+        ? modelPicker.selectedProvider
+        : activeModel?.providerId || modelPicker.providers[0]?.id)
+    : null;
+  const providerModels = modelPicker
+    ? modelPicker.models.filter((m) => m.providerId === activeProviderId)
+    : [];
+
   return (
-    <div className="h-full px-4 py-3.5 flex flex-col overflow-hidden">
+    <div className={`${compactMobile && trayTab === "main" ? "px-4 pt-3.5 pb-3" : "h-full px-4 py-3"} flex flex-col overflow-y-auto veil-scroll`}>
       {trayTab === "main" ? (
-        <div className="flex-1 flex flex-col justify-center gap-2">
-          {compactMobile && (
-            <div className="flex items-center justify-center gap-2">
-              {translationControl}
-              {depthControl}
-            </div>
-          )}
-          <div className={`w-full grid grid-cols-4 ${compactMobile ? "gap-x-3 gap-y-4" : "gap-3"}`}>
-            {TRAY_TILES.map((tile, index) => {
+        <div className={`flex flex-col ${compactMobile ? "justify-start gap-2.5" : "flex-1 justify-center gap-2"}`}>
+          <div className={`w-full grid grid-cols-4 ${compactMobile ? "gap-x-3 gap-y-3" : "gap-3"}`}>
+            {[
+              ...TRAY_TILES.filter((tile) => (compactMobile ? tile !== null : true)),
+              ...(compactMobile && onOpenChatSettings ? ([["settings", "聊天设置", SlidersHorizontal]] as const) : []),
+            ].map((tile, index) => {
               if (!tile) return <span key={index} aria-hidden="true" />;
               const [id, label, Icon] = tile;
               return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setTrayTab(id)}
-                className={
-                  compactMobile
-                    ? "group flex flex-col items-center gap-1.5 cursor-pointer focus-visible:outline-none"
-                    : "veil-card-strong group h-[74px] px-3.5 rounded-[18px] flex items-center gap-3 transition-all duration-150 cursor-pointer hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none text-left"
-                }
-                style={compactMobile ? undefined : tileShadow}
-              >
-                <div
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => (id === "settings" ? onOpenChatSettings?.() : setTrayTab(id))}
                   className={
                     compactMobile
-                      ? "veil-card-strong w-[54px] h-[54px] rounded-[17px] flex items-center justify-center transition-all duration-150 group-active:scale-95"
-                      : "w-10 h-10 rounded-[13px] flex items-center justify-center shrink-0 transition-colors"
+                      ? "group flex flex-col items-center gap-1.5 cursor-pointer focus-visible:outline-none"
+                      : "veil-card-strong group h-[74px] px-3.5 rounded-[18px] flex items-center gap-3 transition-all duration-150 cursor-pointer hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none text-left"
                   }
-                  style={compactMobile ? tileShadow : { backgroundColor: "var(--veil-surface-muted)" }}
+                  style={compactMobile ? undefined : tileShadow}
                 >
-                  <Icon className="w-[21px] h-[21px]" />
-                </div>
-                <span
-                  className={compactMobile ? "text-[11.5px] font-medium whitespace-nowrap" : "text-[13px] font-medium whitespace-nowrap truncate"}
-                  style={{ color: compactMobile ? "var(--veil-ink-secondary)" : "var(--veil-ink)" }}
-                >
-                  {label}
-                </span>
-              </button>
-            ); })}
+                  <div
+                    className={
+                      compactMobile
+                        ? "veil-card-strong w-[48px] h-[48px] rounded-[15px] flex items-center justify-center transition-all duration-150 group-active:scale-92"
+                        : "w-10 h-10 rounded-[13px] flex items-center justify-center shrink-0 transition-colors"
+                    }
+                    style={compactMobile ? tileShadow : { backgroundColor: "var(--veil-surface-muted)" }}
+                  >
+                    <Icon className="w-[19px] h-[19px]" />
+                  </div>
+                  <span
+                    className={compactMobile ? "text-[11px] font-medium whitespace-nowrap" : "text-[13px] font-medium whitespace-nowrap truncate"}
+                    style={{ color: compactMobile ? "var(--veil-ink-secondary)" : "var(--veil-ink)" }}
+                  >
+                    {label}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
       ) : (
@@ -164,9 +192,95 @@ export function ComposerDrawer({
               <ChevronLeft className="w-4 h-4" />
               <span>返回</span>
             </button>
-            <span className="text-[12.5px] font-medium">{notePanel?.title || TRAY_TILES.find((tile) => tile?.[0] === trayTab)?.[1] || ""}</span>
+            <span className="text-[12.5px] font-medium">
+              {trayTab === "models"
+                ? "切换中转站与模型"
+                : notePanel?.title || TRAY_TILES.find((tile) => tile?.[0] === trayTab)?.[1] || ""}
+            </span>
             <span className="w-10" aria-hidden="true" />
           </div>
+
+          {trayTab === "models" && modelPicker && (
+            <div className="flex-1 flex flex-col min-h-0 gap-2.5">
+              {reasoningEffortOptions.length > 0 && onChangeReasoningEffort && (
+                <div className="flex items-center gap-2 min-w-0 shrink-0">
+                  <span className="text-[11.5px] font-medium shrink-0" style={VEIL_MUTED}>思考</span>
+                  <div
+                    className="flex-1 min-w-0 flex items-center gap-0.5 p-0.5 rounded-full overflow-x-auto veil-no-scrollbar"
+                    style={{ backgroundColor: "var(--veil-surface-muted)", border: "1px solid var(--veil-hairline)" }}
+                  >
+                    {reasoningEffortOptions.map((opt) => {
+                      const active = reasoningEffort === opt;
+                      return (
+                        <button
+                          key={opt || "default"}
+                          type="button"
+                          onClick={() => onChangeReasoningEffort(opt)}
+                          className="flex-1 min-w-[44px] h-7 px-2 rounded-full text-[11.5px] font-mono-num font-medium cursor-pointer whitespace-nowrap transition-all active:scale-95"
+                          style={{
+                            backgroundColor: active ? "var(--veil-surface-strong)" : "transparent",
+                            color: active ? "var(--veil-accent)" : "var(--veil-ink-secondary)",
+                            boxShadow: active ? "var(--veil-shadow-bubble)" : "none",
+                          }}
+                        >
+                          {opt || "默认"}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              <div className="flex items-center gap-1.5 overflow-x-auto veil-no-scrollbar shrink-0 pb-0.5">
+                {modelPicker.providers.map((p) => {
+                  const selected = p.id === activeProviderId;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      data-provider-id={p.id}
+                      onClick={() => modelPicker.onSelectProvider(p.id)}
+                      className="px-3 h-7 rounded-full text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                      style={{
+                        backgroundColor: selected ? "var(--veil-accent-soft)" : "var(--veil-surface-muted)",
+                        color: selected ? "var(--veil-accent)" : "var(--veil-ink-secondary)",
+                        border: selected ? "1px solid var(--veil-accent)" : "1px solid transparent",
+                      }}
+                    >
+                      {p.name}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex-1 overflow-y-auto veil-scroll space-y-1.5 pr-0.5">
+                {providerModels.map((m) => {
+                  const selected = m.id === modelPicker.activeModelId;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      data-model-id={m.id}
+                      onClick={() => {
+                        modelPicker.onSelectModel(m.id);
+                        setTrayTab("main");
+                      }}
+                      className="w-full px-3.5 py-2.5 rounded-[14px] flex items-center justify-between gap-2 text-left cursor-pointer"
+                      style={{
+                        backgroundColor: selected ? "var(--veil-accent-soft)" : "var(--veil-surface-strong)",
+                        border: "1px solid var(--veil-border)",
+                        color: selected ? "var(--veil-accent)" : "var(--veil-ink)",
+                      }}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-semibold truncate">{m.shortName}</div>
+                        <div className="text-[11px] truncate" style={VEIL_MUTED}>{m.variant || m.provider}</div>
+                      </div>
+                      {selected && <Check className="w-4 h-4 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {trayTab === "stickers" && (
             <StickerTray

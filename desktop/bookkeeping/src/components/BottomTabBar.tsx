@@ -63,7 +63,8 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
   return (
     <nav
       aria-label="底部主导航"
-      className="shrink-0 z-30 bg-ledger-surface-strong border-t border-ledger-border px-2 pt-1 pb-1.5 grid grid-cols-5 items-center"
+      className="shrink-0 z-30 bookkeeping-bottom border-t border-ledger-border px-2 pt-1 grid grid-cols-5 items-center"
+      style={{ paddingBottom: 'calc(var(--bk-safe-bottom, 0px) + 6px)' }}
     >
       {leftTabs.map(renderTab)}
 

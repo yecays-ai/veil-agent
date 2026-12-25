@@ -25,7 +25,7 @@ export function formatChineseDate(key: string) {
   return `${monthIndex + 1}月${day}日`;
 }
 
-export interface CalendarCell {
+interface CalendarCell {
   key: string;
   day: number;
   inMonth: boolean;

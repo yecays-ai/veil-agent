@@ -8,16 +8,7 @@ const FRAME_URL = file
   : "/mobile/bookkeeping/dist/index.html";
 const FRAME_ORIGIN = file ? "null" : location.origin;
 const TARGET_ORIGIN = file ? "*" : FRAME_ORIGIN;
-const paletteKeys = [
-  "shell-solid",
-  "surface-strong",
-  "surface-muted",
-  "ink",
-  "ink-secondary",
-  "ink-muted",
-  "ink-faint",
-  "border",
-] as const;
+const paletteKeys = ["shell-solid", "surface-strong", "surface-muted", "ink", "ink-secondary", "ink-muted", "ink-faint", "border"] as const;
 
 function bookkeepingRequest(path: unknown, body: unknown) {
   const only = (v: unknown, keys: string[]): v is Record<string, unknown> =>
@@ -58,26 +49,28 @@ export function BookkeepingView({
   phoneShellRef.current = phoneShell;
   const exitRef = useRef(onExit);
   exitRef.current = onExit;
+  const readSafeInsets = () => {
+    if (!phoneShellRef.current) return { safeTop: 0, safeBottom: 0 };
+    const probe = document.createElement("div");
+    probe.style.cssText =
+      "position:fixed;visibility:hidden;pointer-events:none;padding-top:var(--phone-safe-top,env(safe-area-inset-top,0px));padding-bottom:max(0px,calc(env(safe-area-inset-bottom,0px) - var(--phone-system-bottom,0px)))";
+    document.body.append(probe);
+    const cs = getComputedStyle(probe);
+    const rawTop = Math.round(parseFloat(cs.paddingTop) || 0);
+    const safeTop = rawTop >= 44 ? Math.max(0, rawTop - 5) : rawTop;
+    const safeBottom = Math.round(parseFloat(cs.paddingBottom) || 0);
+    probe.remove();
+    return { safeTop, safeBottom };
+  };
+
   const syncTheme = () => {
     const target = frame.current?.contentWindow;
     if (!target) return;
     const style = getComputedStyle(document.documentElement);
     const palette = Object.fromEntries(paletteKeys.map((key) => [key, style.getPropertyValue("--veil-" + key).trim()]));
-    target.postMessage(
-      {
-        type: "bookkeepingTheme",
-        palette,
-      },
-      TARGET_ORIGIN,
-    );
-    target.postMessage(
-      {
-        type: "bookkeepingRefresh",
-        alpha: phoneShellRef.current ? 1 : 0.78,
-        refresh: false,
-      },
-      TARGET_ORIGIN,
-    );
+    const { safeTop, safeBottom } = readSafeInsets();
+    target.postMessage({ type: "bookkeepingTheme", palette, safeTop, safeBottom }, TARGET_ORIGIN);
+    target.postMessage({ type: "bookkeepingRefresh", alpha: 0.78, refresh: false }, TARGET_ORIGIN);
   };
 
   useLayoutEffect(() => {
@@ -110,7 +103,13 @@ export function BookkeepingView({
 
   useEffect(() => {
     const id = requestAnimationFrame(syncTheme);
-    return () => cancelAnimationFrame(id);
+    const sub = new AbortController();
+    window.addEventListener("resize", syncTheme, { signal: sub.signal });
+    window.addEventListener("orientationchange", syncTheme, { signal: sub.signal });
+    return () => {
+      cancelAnimationFrame(id);
+      sub.abort();
+    };
   }, [theme, phoneShell]);
 
   const params = new URLSearchParams({ view, member, ...(phoneShell ? { phone: "1" } : {}) });
@@ -123,7 +122,7 @@ export function BookkeepingView({
       className={
         "block w-full h-full flex-1 min-h-0 min-w-0 border-0 " + (phoneShell ? "rounded-none" : "rounded-[20px]")
       }
-      style={{ backgroundColor: phoneShell ? "var(--veil-shell-solid)" : "transparent" }}
+      style={{ backgroundColor: "transparent" }}
       sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals"
       referrerPolicy="no-referrer"
     />

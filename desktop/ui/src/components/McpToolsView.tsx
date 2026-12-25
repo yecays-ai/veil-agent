@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Plus, RefreshCw, Plug, X, Pencil, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus, RefreshCw, Plug, X, Pencil, Trash2 } from "lucide-react";
 import { api } from "../liveChat";
 import {
   CatalogForm,
@@ -78,6 +78,7 @@ function statusLabel(s: Service, masterEnabled: boolean) {
 export function McpToolsView({ mode = "desktop" }: Props) {
   const [view, setView] = useState<View | null>(null);
   const [selected, setSelected] = useState("");
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [filter, setFilter] = useState<"all" | "active" | "disabled">("all");
   const [loading, setLoading] = useState(false);
   const [form, setForm] = useState<ReturnType<typeof blankForm> | null>(null);
@@ -148,11 +149,14 @@ export function McpToolsView({ mode = "desktop" }: Props) {
     );
   }
 
+  const isMobile = mode === "mobile";
+  const mobilePad = isMobile ? { paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)" } : undefined;
   const services = view?.services || [];
   const active = services.find((s) => s.id === selected);
   const activeCount = services.filter((s) => s.enabled).length;
   const activeToolsCount = view?.enabled ? services.reduce((n, s) => n + (s.enabled ? s.tools?.length || 0 : 0), 0) : 0;
   const shown = services.filter((s) => filter === "all" || s.enabled === (filter === "active"));
+  const switchDisabled = !view?.enabled || loading || saveTask.busy;
 
   function edit(service?: Service) {
     formBase.current = view;
@@ -273,18 +277,24 @@ export function McpToolsView({ mode = "desktop" }: Props) {
 
       {view && (
         <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
-          <aside className="md:w-[304px] lg:w-[330px] max-md:max-h-[42%] shrink-0 flex flex-col min-h-0 md:border-r max-md:border-b" style={{ borderColor: "var(--veil-hairline)" }}>
-            <div className="px-6 pt-3 shrink-0" style={{ borderBottom: "1px solid var(--veil-hairline)" }}>
+          <aside
+            className={`${isMobile ? (mobileDetailOpen ? "hidden" : "flex-1 w-full") : "md:w-[304px] lg:w-[330px] max-md:max-h-[42%] shrink-0 md:border-r max-md:border-b"} flex flex-col min-h-0`}
+            style={{ borderColor: "var(--veil-hairline)" }}
+          >
+            <div className="px-4 md:px-6 pt-2.5 shrink-0" style={{ borderBottom: "1px solid var(--veil-hairline)" }}>
               <UnderlineTabs tabs={filterTabs} active={filter} onSelect={setFilter} className="flex items-center gap-5" />
             </div>
-            <div className="flex-1 overflow-y-auto veil-scroll px-3 py-2 space-y-1">
+            <div className="flex-1 overflow-y-auto veil-scroll px-3 py-2.5 space-y-1.5" style={mobilePad}>
               {shown.map((s) => (
                 <div
                   key={s.id}
                   className="group relative flex items-center justify-between gap-3 px-3.5 py-3 rounded-[16px] transition-colors"
-                  style={{ backgroundColor: selected === s.id && !form ? "var(--veil-surface)" : "transparent" }}
+                  style={{
+                    backgroundColor: isMobile || (selected === s.id && !form) ? "var(--veil-surface)" : "transparent",
+                    border: isMobile ? "1px solid var(--veil-border)" : undefined,
+                  }}
                 >
-                  {selected === s.id && !form && (
+                  {!isMobile && selected === s.id && !form && (
                     <span className="absolute left-0 top-3 bottom-3 w-[2.5px] rounded-full" style={{ backgroundColor: "var(--veil-accent)" }} />
                   )}
                   <button
@@ -294,6 +304,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                       setSelected(s.id);
                       setForm(null);
                       setJourney(null);
+                      if (isMobile) setMobileDetailOpen(true);
                     }}
                   >
                     <span
@@ -325,21 +336,32 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                       </span>
                     </span>
                   </button>
-                  <HairlineSwitch
-                    checked={s.enabled}
-                    disabled={!view.enabled || loading || saveTask.busy}
-                    ariaLabel={`开关 ${s.id}`}
-                    stopPropagation
-                    onChange={() => void toggle(s)}
-                  />
+                  <div className="flex items-center gap-2 shrink-0">
+                    <HairlineSwitch checked={s.enabled} disabled={switchDisabled} ariaLabel={`开关 ${s.id}`} stopPropagation onChange={() => void toggle(s)} />
+                    {isMobile && <ChevronRight className="w-4 h-4 opacity-45" aria-hidden="true" />}
+                  </div>
                 </div>
               ))}
               {!shown.length && <p className="py-8 text-center text-[13.5px]" style={VEIL_MUTED}>暂无服务</p>}
             </div>
           </aside>
 
-          <div className="flex-1 min-h-0 overflow-y-auto veil-scroll px-4 md:px-9 py-7 min-w-0">
+          <div
+            className={`${isMobile && !mobileDetailOpen ? "hidden" : "flex-1"} min-h-0 overflow-y-auto veil-scroll px-4 md:px-9 py-5 md:py-7 min-w-0`}
+            style={mobilePad}
+          >
             <div className="max-w-[740px] space-y-4">
+              {isMobile && (
+                <button
+                  type="button"
+                  onClick={() => setMobileDetailOpen(false)}
+                  className="inline-flex items-center gap-1 text-[13.5px] font-medium cursor-pointer -ml-1"
+                  style={{ color: "var(--veil-accent)" }}
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>返回服务列表</span>
+                </button>
+              )}
               {form ? (
                 <CatalogForm title={editing ? "编辑服务" : "添加本地服务"} busy={loading || saveTask.busy} onSubmit={submit} onClose={() => setForm(null)}>
                   {draftField("服务标识", form, setForm, "id", { required: true, readOnly: editing }, true)}
@@ -365,12 +387,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                     </div>
                     <div className="inline-flex gap-2.5 items-center text-sm">
                       <span style={{ color: "var(--veil-ink-secondary)" }}>启用</span>
-                      <HairlineSwitch
-                        checked={active.enabled}
-                        disabled={!view.enabled || loading || saveTask.busy}
-                        ariaLabel={`启用 ${active.id}`}
-                        onChange={() => void toggle(active)}
-                      />
+                      <HairlineSwitch checked={active.enabled} disabled={switchDisabled} ariaLabel={`启用 ${active.id}`} onChange={() => void toggle(active)} />
                     </div>
                   </div>
                   {active.error && <p role="alert" className="text-sm" style={{ color: "var(--veil-danger)" }}>{active.error}</p>}

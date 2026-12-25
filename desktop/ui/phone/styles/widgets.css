@@ -1,0 +1,501 @@
+/*
+ * VEIL Phone Shell — Crafted Analog & Freestyle Widgets
+ * 参考开源小手机生态（momo.float.phone）的实体拟物与 freestyle 质感，
+ * 保持极简低饱和高级审美，与 VEIL 电脑端四套主题天然融合。
+ */
+
+/* ── Widget Cards (Minimalist & Rich Aesthetics from User Refs) ── */
+.widget-card-inner {
+  width: 100%;
+  height: 100%;
+  border-radius: 22px;
+  overflow: hidden;
+  position: relative;
+}
+
+.widget-surface {
+  background: var(--veil-glass-strong);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--veil-border);
+  box-shadow: var(--veil-shadow-card), var(--veil-glass-rim);
+}
+
+/* Clock widget (stacked editorial serif clock, high contrast across all themes & wallpapers) */
+.w-clock-minimal {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 0.92;
+  color: var(--veil-ink);
+  text-shadow: 0 2px 12px rgba(255, 255, 255, 0.35);
+}
+
+.phone-screen[data-has-wallpaper="true"] .w-clock-minimal {
+  color: #ffffff;
+  text-shadow: 0 4px 18px rgba(18, 24, 34, 0.38);
+}
+
+[data-theme="midnight"] .w-clock-minimal {
+  color: #f3ede4;
+  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.55);
+}
+
+.w-clock-digits {
+  font-size: 62px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+
+.w-clock-date {
+  margin-top: 8px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--veil-ink-secondary);
+  font-weight: 500;
+}
+
+.phone-screen[data-has-wallpaper="true"] .w-clock-date {
+  color: rgba(255, 255, 255, 0.88);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+}
+
+/* Polaroid widget wrapper & caption */
+.w-polaroid-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+}
+
+.w-polaroid-caption {
+  margin-top: 5px;
+  font-size: 10px;
+  color: #6b7280;
+  text-align: right;
+  font-style: italic;
+}
+
+/* Couple / Days Together widget */
+.w-couple {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.w-couple-avatars {
+  display: flex;
+  align-items: center;
+}
+
+.w-avatar-dot {
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 600;
+  border: 2px solid var(--veil-surface-strong);
+  background: var(--veil-surface-muted);
+  color: var(--veil-ink);
+}
+
+.w-avatar-dot + .w-avatar-dot {
+  margin-left: -10px;
+  background: var(--veil-ink);
+  color: var(--veil-canvas-bg);
+}
+
+/* Message Strip widget */
+.w-message-strip {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.w-msg-bubble-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.w-msg-bubble {
+  padding: 6px 10px;
+  border-radius: 14px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  background: var(--veil-surface-muted);
+  color: var(--veil-ink);
+}
+
+@keyframes spin-slow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes eq-bounce {
+  0%, 100% { transform: scaleY(0.32); }
+  50% { transform: scaleY(1); }
+}
+
+@keyframes soft-pulse {
+  0%, 100% { transform: scale(1); opacity: 0.9; }
+  50% { transform: scale(1.14); opacity: 1; }
+}
+
+/* ── 1. Tactile Cassette Player (立体磁带机) ── */
+.wf-cassette {
+  padding: 13px 14px;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+}
+
+.wf-tape-body {
+  position: relative;
+  width: 112px;
+  height: 74px;
+  border-radius: 10px;
+  background: linear-gradient(165deg, #f3f1ec 0%, #dfdcd5 100%);
+  border: 1px solid rgba(60, 56, 48, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 5px 12px -4px rgba(32, 28, 22, 0.2);
+  padding: 7px 8px 6px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  flex-shrink: 0;
+}
+
+[data-theme="midnight"] .wf-tape-body {
+  background: linear-gradient(165deg, #35302b 0%, #24201c 100%);
+  border-color: rgba(255, 240, 215, 0.14);
+}
+
+.wf-tape-screws {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 1px;
+}
+
+.wf-tape-screw {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(80, 74, 66, 0.34);
+  box-shadow: inset 0 0.5px 1px rgba(0, 0, 0, 0.35);
+}
+
+.wf-tape-label {
+  background: var(--veil-surface-strong);
+  border-radius: 5px;
+  padding: 4px 6px;
+  border: 1px solid var(--veil-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.wf-tape-stripe {
+  height: 2px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--veil-accent) 0%, transparent 100%);
+  opacity: 0.7;
+}
+
+.wf-tape-window {
+  height: 22px;
+  border-radius: 4px;
+  background: rgba(24, 24, 26, 0.82);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 9px;
+  position: relative;
+  overflow: hidden;
+}
+
+.wf-tape-spool {
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  border: 2px dashed rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.12);
+}
+
+.wf-tape-spool.playing {
+  animation: spin-slow 2.8s linear infinite;
+}
+
+.wf-tape-bridge {
+  width: 22px;
+  height: 8px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.wf-tape-trapezoid {
+  width: 58%;
+  height: 7px;
+  margin: 0 auto;
+  background: rgba(60, 56, 48, 0.12);
+  clip-path: polygon(10% 0, 90% 0, 100% 100%, 0 100%);
+}
+
+.wf-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2.5px;
+  height: 12px;
+}
+
+.wf-eq span {
+  width: 2.5px;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--veil-accent);
+  transform-origin: bottom;
+}
+
+.wf-eq.playing span:nth-child(1) { animation: eq-bounce 0.72s ease-in-out infinite; }
+.wf-eq.playing span:nth-child(2) { animation: eq-bounce 0.54s ease-in-out infinite 0.15s; }
+.wf-eq.playing span:nth-child(3) { animation: eq-bounce 0.86s ease-in-out infinite 0.08s; }
+.wf-eq.playing span:nth-child(4) { animation: eq-bounce 0.62s ease-in-out infinite 0.24s; }
+
+/* ── 2. Freestyle Thermal Receipt (手撕锯齿热敏账单小票) ── */
+.wf-receipt-shell {
+  width: 100%;
+  height: 100%;
+  padding: 2px 3px 6px;
+  display: flex;
+}
+
+.wf-receipt-paper {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #fffefb;
+  color: #25221e;
+  border-radius: 10px 10px 0 0;
+  padding: 10px 11px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-shadow: 0 10px 22px -10px rgba(34, 28, 22, 0.22);
+  font-family: ui-monospace, "SF Mono", "Menlo", monospace;
+}
+
+[data-theme="midnight"] .wf-receipt-paper {
+  background: #ece7de;
+  color: #1f1b18;
+}
+
+/* 真正的底部锯齿撕裂边 */
+.wf-receipt-paper::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -6px;
+  height: 6px;
+  background:
+    linear-gradient(135deg, #fffefb 33.33%, transparent 33.33%) 0 0 / 10px 100%,
+    linear-gradient(225deg, #fffefb 33.33%, transparent 33.33%) 0 0 / 10px 100%;
+}
+
+[data-theme="midnight"] .wf-receipt-paper::after {
+  background:
+    linear-gradient(135deg, #ece7de 33.33%, transparent 33.33%) 0 0 / 10px 100%,
+    linear-gradient(225deg, #ece7de 33.33%, transparent 33.33%) 0 0 / 10px 100%;
+}
+
+.wf-receipt-dash {
+  border: 0;
+  border-top: 1px dashed rgba(40, 36, 32, 0.24);
+  margin: 4px 0;
+}
+
+.wf-barcode {
+  height: 16px;
+  width: 100%;
+  margin-top: 4px;
+  opacity: 0.78;
+  background: repeating-linear-gradient(
+    90deg,
+    #25221e 0 2px,
+    transparent 2px 4px,
+    #25221e 4px 5px,
+    transparent 5px 8px,
+    #25221e 8px 11px,
+    transparent 11px 13px
+  );
+}
+
+/* ── 3. Polaroid with Washi Tape (胶带拍立得) ── */
+.wf-polaroid-frame {
+  position: relative;
+  width: 92%;
+  height: 92%;
+  background: #ffffff;
+  padding: 7px 7px 20px;
+  border-radius: 3px;
+  transform: rotate(-2.2deg);
+  box-shadow: 0 14px 28px -10px rgba(24, 30, 38, 0.28), 0 2px 6px rgba(0, 0, 0, 0.06);
+  display: flex;
+  flex-direction: column;
+}
+
+.wf-washi-tape {
+  position: absolute;
+  top: -7px;
+  left: 50%;
+  transform: translateX(-50%) rotate(2.4deg);
+  width: 46px;
+  height: 14px;
+  background: rgba(235, 229, 218, 0.72);
+  backdrop-filter: blur(4px);
+  border-left: 1px dashed rgba(120, 110, 96, 0.25);
+  border-right: 1px dashed rgba(120, 110, 96, 0.25);
+  z-index: 3;
+}
+
+.wf-polaroid-film {
+  flex: 1;
+  border-radius: 2px;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding: 7px 8px;
+}
+
+.wf-polaroid-film.scene-0 {
+  background:
+    radial-gradient(circle at 72% 28%, rgba(255, 250, 240, 0.85) 0%, transparent 36%),
+    radial-gradient(circle at 24% 72%, rgba(164, 174, 188, 0.55) 0%, transparent 55%),
+    linear-gradient(155deg, #cfd6df 0%, #9fa9b6 54%, #7f8a98 100%);
+}
+
+.wf-polaroid-film.scene-1 {
+  background:
+    radial-gradient(circle at 65% 24%, rgba(255, 232, 200, 0.85) 0%, transparent 42%),
+    linear-gradient(160deg, #e7d8c5 0%, #c8b298 52%, #8e7760 100%);
+}
+
+.wf-polaroid-film.scene-2 {
+  background:
+    radial-gradient(circle at 30% 25%, rgba(255, 240, 245, 0.75) 0%, transparent 40%),
+    linear-gradient(160deg, #dfd2d8 0%, #b59ca8 54%, #7a6470 100%);
+}
+
+/* Subtle window-blind shadow bars across the photo */
+.wf-polaroid-film::before {
+  content: "";
+  position: absolute;
+  inset: -20%;
+  background: repeating-linear-gradient(
+    -24deg,
+    rgba(255, 255, 255, 0.16) 0 12px,
+    transparent 12px 26px
+  );
+  pointer-events: none;
+}
+
+/* ── 4. Spinning Vinyl Record (旋转黑胶唱片) ── */
+.wf-vinyl {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.wf-vinyl-disc {
+  position: relative;
+  width: 92px;
+  height: 92px;
+  border-radius: 999px;
+  background:
+    radial-gradient(circle at center, #f6f2ea 0 14px, var(--veil-accent) 14px 28px, #191817 28.5px 100%),
+    repeating-radial-gradient(circle at center, rgba(255, 255, 255, 0.05) 0 1px, transparent 1px 4px);
+  box-shadow:
+    0 10px 22px -8px rgba(0, 0, 0, 0.42),
+    inset 0 0 0 2px rgba(255, 255, 255, 0.08);
+  display: grid;
+  place-items: center;
+}
+
+.wf-vinyl-disc.playing {
+  animation: spin-slow 7s linear infinite;
+}
+
+.wf-vinyl-hole {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #191817;
+}
+
+.wf-vinyl-arm {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  width: 3px;
+  height: 44px;
+  border-radius: 99px;
+  background: linear-gradient(180deg, #d7d2c8, #8c867c);
+  transform-origin: top center;
+  transform: rotate(22deg);
+  transition: transform 0.35s ease;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+}
+
+.wf-vinyl-arm.playing {
+  transform: rotate(34deg);
+}
+
+/* ── 5. Dark Literary Quote Card (暗夜杂志摘抄黑卡) ── */
+.wf-quote-dark {
+  background: linear-gradient(155deg, #252220 0%, #161412 100%);
+  color: #f3eee6;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border: 1px solid rgba(255, 245, 230, 0.1);
+  box-shadow: 0 14px 30px -12px rgba(0, 0, 0, 0.45);
+}
+
+/* ── 6. Interactive Todo Card (精致手账待办) ── */
+.wf-todo-row {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 4px 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  border-bottom: 1px dashed var(--veil-hairline);
+}
+
+.wf-todo-row:last-child {
+  border-bottom: 0;
+}
+
+.wf-heart-pulse {
+  animation: soft-pulse 1.8s ease-in-out infinite;
+}

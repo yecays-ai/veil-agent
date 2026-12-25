@@ -3,18 +3,18 @@ import { phoneUrl } from "../phone/lib/phone-url";
 import { useEffect, useMemo, useRef, useState, lazy, Suspense, startTransition } from "react";
 import { NativeWindowControls } from "./components/NativeWindowControls";
 import type { ChatMessage, NavId, ReasoningEffort, ThemeId } from "./types/veil";
-import { THEME_OPTIONS } from "./constants/settingsData";
 import { LeftNavigationRail } from "./components/LeftNavigationRail";
 import { TopModelIsland } from "./components/TopModelIsland";
 import { BookkeepingView } from "./components/BookkeepingView";
 import { SecondaryDrawer, FavoritesPanelContent } from "./components/SecondaryDrawer";
 import { AutonomousActivityView, usePendingApprovals } from "./components/AutonomousActivityView";
 import { ChatWorkspace, type ChatIntent, type ChatIntentPayload } from "./components/ChatWorkspace";
-import { VeilWallpaperLayer, APPEARANCE_KEY, loadAppearance, saveAppearance, type DesktopAppearance } from "./components/VeilWallpaperLayer";
+import { VeilWallpaperLayer, APPEARANCE_KEY, THEME_OPTIONS, loadAppearance, saveAppearance, type DesktopAppearance } from "./components/VeilWallpaperLayer";
 import { errorMessage, useStoredString } from "./components/uiPrimitives";
 import {
   api,
   decorateChatMessage,
+  previewChatText,
   deriveModelCatalog,
   fetchArchive,
   fetchStickerCatalog,
@@ -30,6 +30,7 @@ const UnifiedSettingsView = lazy(() => import("./components/UnifiedSettingsView"
 const McpToolsView = lazy(() => import("./components/McpToolsView").then((m) => ({ default: m.McpToolsView })));
 const LiveProfileView = lazy(() => import("./components/CompanionProfileView").then((m) => ({ default: m.LiveProfileView })));
 const LiveLifeRecordsView = lazy(() => import("./components/LifeRecordsView").then((m) => ({ default: m.LiveLifeRecordsView })));
+const PhoneHomeShell = lazy(() => import("../phone/PhoneHomeShell").then((m) => ({ default: m.PhoneHomeShell })));
 
 const phone = location.pathname.startsWith("/mobile") ? installMobileTransport() : null;
 const params = new URLSearchParams(location.search);
@@ -52,6 +53,7 @@ const NATIVE_VIEW: Partial<Record<NavId, string>> = {
 };
 
 function mapView(view: string | null): NavId {
+  if (phone && (!view || view === "appearance" || view === "home")) return "home";
   if (view === "favorites") return "favorites";
   if (view === "me") return detached ? "ledger" : "my-profile";
   if (view === "workspace-events" || view === "brain-cognition") return "memory-vault";
@@ -60,11 +62,47 @@ function mapView(view: string | null): NavId {
   return (Object.keys(NATIVE_VIEW) as NavId[]).find((id) => NATIVE_VIEW[id] === view) ?? "chat";
 }
 
+const THEME_COLORS: Record<ThemeId, string> = {
+  mist: "#eaecef",
+  parchment: "#f3ede2",
+  rose: "#f7eef1",
+  midnight: "#161310",
+};
+
+const MOBILE_NAV_TITLE: Partial<Record<NavId, string>> = {
+  favorites: "收藏",
+  profile: "角色档案",
+  "my-profile": "我的主页",
+};
+
+function initialTheme(): ThemeId {
+  try {
+    const saved = localStorage.getItem("veil-mobile-visual-theme");
+    const found = THEME_OPTIONS.find((t) => t.native === saved)?.id;
+    if (found) return found;
+  } catch {
+    // Ignore storage access errors
+  }
+  return phone ? "mist" : "parchment";
+}
+
 const mayNavigate = () => window.dispatchEvent(new Event("veil:before-navigate", { cancelable: true }));
 
 export default function App() {
-  const home = () => { if (mayNavigate()) location.assign(phoneUrl()); };
+  const home = () => {
+    if (!mayNavigate()) return;
+    if (phone) {
+      setActiveNav("home");
+      return;
+    }
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: "veil:phone-home" }, location.origin);
+      return;
+    }
+    location.assign(phoneUrl());
+  };
   const [activeNav, setActiveNav] = useState<NavId>(() => mapView(params.get("view")));
+  const [initialPhoneAppearance, setInitialPhoneAppearance] = useState(() => params.get("view") === "appearance");
   const [navTarget, setNavTarget] = useState<{
     review: boolean;
     instruction?: string;
@@ -72,12 +110,19 @@ export default function App() {
     ledger: "home" | "wallet" | "api_budget";
     cognition: "memories" | "cognition" | "events";
   }>({ review: false, ledger: detachedView === "me" ? "wallet" : "home", cognition: params.get("view") === "brain-cognition" ? "cognition" : params.get("view") === "workspace-events" ? "events" : "memories" });
+  // SPA navigation keeps the current app on refresh without forcing a page reload.
+  useEffect(() => {
+    if (!phone) return;
+    const view = activeNav === "home" ? (initialPhoneAppearance ? "appearance" : undefined) : activeNav === "favorites" ? "favorites" : activeNav === "memory-vault" && navTarget.cognition !== "memories" ? (navTarget.cognition === "events" ? "workspace-events" : "brain-cognition") : NATIVE_VIEW[activeNav];
+    const url = phoneUrl(view);
+    if (url !== location.pathname + location.search) history.replaceState(history.state, "", url);
+  }, [activeNav, initialPhoneAppearance, navTarget.cognition]);
   const [chatIntent, setChatIntent] = useState<ChatIntent>(null);
   const intentSeq = useRef(0);
   const pushIntent = (next: ChatIntentPayload) =>
     setChatIntent({ ...next, seq: ++intentSeq.current });
 
-  const [theme, setTheme] = useState<ThemeId>("parchment");
+  const [theme, setTheme] = useState<ThemeId>(initialTheme);
   const [appearance, setAppearance] = useState<DesktopAppearance>(loadAppearance);
   const [wallpaperUrl, updateWallpaper] = useStoredString("veil.desktop.wallpaper");
   const [chatWallpaperUrl, updateChatWallpaper] = useStoredString("veil.desktop.chat-wallpaper");
@@ -106,6 +151,8 @@ export default function App() {
     root.classList.toggle("dark", theme === "midnight");
     root.style.setProperty("--veil-bubble-opacity", String(appearance.bubbleOpacity));
     root.style.setProperty("--veil-chat-font-size", appearance.fontSize === "compact" ? "13.5px" : appearance.fontSize === "large" ? "16px" : "14.5px");
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (meta) meta.content = THEME_COLORS[theme];
   }, [theme, appearance.bubbleOpacity, appearance.fontSize]);
 
   useEffect(() => {
@@ -162,8 +209,12 @@ export default function App() {
 
   useEffect(() => {
     phone?.setMobileView(activeNav === "chat", document.querySelector<HTMLElement>("[data-chat-scroll]"));
-    return activeNav === "settings" ? phone?.configurePush(setPushState) : undefined;
   }, [activeNav]);
+
+  useEffect(() => {
+    if (!phone) return;
+    return phone.configurePush(setPushState);
+  }, []);
 
   const signals = useRef<TimelineSignals>({ error: fail });
   const timeline = useLiveTimeline(chatScope, signals, chatScope || detachedView === "life");
@@ -180,7 +231,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (activeNav !== "favorites" && !(activeNav === "journal" && chatScope)) return;
+    if (activeNav !== "favorites" && !(activeNav === "journal" && chatScope) && !(phone && activeNav === "home")) return;
     let alive = true;
     void fetchArchive(new URLSearchParams({ favorites: "1" }), true)
       .then((items) => { if (alive) setFavorites(items); })
@@ -238,7 +289,6 @@ export default function App() {
     streakDays: timeline.together.streak,
     streakLitToday: timeline.together.lit_today,
     relationship: timeline.relationship,
-    onRelationshipChange: timeline.setRelationship,
     onAvatarChange: setAvatar,
     onOpenChat: () => nav("chat"),
     onOpenFavorites: () => nav("favorites"),
@@ -281,6 +331,8 @@ export default function App() {
       onNavigate={nav}
       onOpenMemoryReview={() => { setNavTarget((t) => ({ ...t, review: true })); nav("diagnostics"); }}
       onToggleFavorite={toggleFavorite}
+      phonePush={phone ? pushState : undefined}
+      onPhonePush={phone ? (enabled) => void phone.setPushEnabled(enabled) : undefined}
       fail={fail}
       setError={setError}
     />
@@ -292,6 +344,7 @@ export default function App() {
         mode={mode}
         userName={userName}
         peterName={displayName}
+        onBackMobile={phone ? home : undefined}
         revision={timeline.lifeRevision}
         together={timeline.together.today ? timeline.together : null}
         onTogetherChange={chatScope ? timeline.setTogether : undefined}
@@ -309,6 +362,7 @@ export default function App() {
         mode={mode}
         snapshot={timeline.snapshot}
         detached={detached}
+        onBackMobile={phone ? home : undefined}
         approvals={approvals}
         approvalError={approvalError}
         onRefreshApprovals={() => void refreshApprovals()}
@@ -343,7 +397,7 @@ export default function App() {
         onExit={() => (phone ? home() : detached ? void window.veilDesktop.windowControl?.("close") : nav("chat"))}
       />
     ),
-    mcp: <McpToolsView mode={mode} />,
+    mcp: <McpToolsView mode={phone ? "mobile" : "desktop"} />,
     diagnostics: (
       <SystemWorkbenchView
         mode={mode}
@@ -356,7 +410,7 @@ export default function App() {
     ),
     settings: (
       <UnifiedSettingsView
-        phonePush={pushState}
+        phonePush={phone ? pushState : undefined}
         onPhonePush={(enabled) => void phone?.setPushEnabled(enabled)}
         theme={theme}
         onSelectTheme={selectTheme}
@@ -371,7 +425,10 @@ export default function App() {
   const pageContent =
     activeNav === "favorites" ? (
       mobile || detached ? (
-        <div className="p-4 overflow-y-auto flex-1">
+        <div
+          className="p-4 overflow-y-auto veil-scroll flex-1"
+          style={mobile ? { paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)" } : undefined}
+        >
           <FavoritesPanelContent {...favoriteProps} />
         </div>
       ) : (
@@ -385,7 +442,7 @@ export default function App() {
     <button
       onClick={() => setError("")}
       className={detachedView ? "text-xs" : mobile ? "fixed z-[95] left-4 right-4 rounded-2xl p-2.5 text-xs veil-glass-strong" : "text-xs px-3 py-2"}
-      style={detachedView ? undefined : mobile ? { top: "calc(env(safe-area-inset-top, 0px) + 12px)" } : { color: "var(--veil-ink-secondary)" }}
+      style={detachedView ? undefined : mobile ? { top: "calc(env(safe-area-inset-top, 0px) + 54px)" } : { color: "var(--veil-ink-secondary)" }}
     >
       {error} ×
     </button>
@@ -399,24 +456,94 @@ export default function App() {
     <VeilWallpaperLayer imageUrl={activeWallpaper} opacity={appearance.wallpaperOpacity} blur={appearance.wallpaperBlur} readingPage={!chatAppearance} />
   </>;
 
-  if (phone)
+  if (phone) {
+    if (activeNav === "home") {
+      const lastChat = [...timeline.messages]
+        .reverse()
+        .find((m) => (m.sender === "peter" || m.sender === "user") && !m.recalled && m.content?.trim());
+      const liveSummary = {
+        characterName: displayName,
+        userName,
+        daysTogether: timeline.together.days,
+        sinceDate: timeline.together.since || "",
+        balanceYuan: timeline.balance,
+        lastMessageText: previewChatText(lastChat?.content?.trim() || ""),
+        quotes: favoriteMessages.filter(m => m.sender === "peter" && m.content && !m.media && (!m.kind || m.kind === "text")).map(m => m.content),
+        lifeRevision: timeline.lifeRevision,
+        lastMessageTime: lastChat?.timestamp || "",
+        lastMessageAuthor: lastChat?.sender === "user" ? userName : displayName,
+        wallpaperUrl,
+        connected: Boolean(timeline.snapshot),
+      };
+      return (
+        <Suspense fallback={<div className="w-screen h-[100lvh]" style={{ background: "var(--veil-outer-bg)" }} />}>
+          <PhoneHomeShell
+            theme={theme}
+            summary={liveSummary}
+            avatarUrl={avatar}
+            phonePush={pushState}
+            onPhonePush={(enabled) => void phone.setPushEnabled(enabled)}
+            onSelectTheme={selectTheme}
+            initialAppearance={initialPhoneAppearance}
+            onOpenView={(view) => {
+              setInitialPhoneAppearance(false);
+              setActiveNav(mapView(view));
+            }}
+          />
+        </Suspense>
+      );
+    }
+
+    const isLedger = activeNav === "ledger";
+    const hasSecondaryHeader =
+      activeNav !== "chat" && activeNav !== "ledger" && activeNav !== "journal" && activeNav !== "activity";
+    const headerOwnsSafeTop = hasSecondaryHeader || activeNav === "journal" || isLedger;
     return (
       <main
         data-phone-app={activeNav}
         data-has-wallpaper={activeWallpaper ? "true" : undefined}
-        className="veil-backdrop veil-chat-atmosphere relative isolate w-full flex flex-col overflow-hidden"
-        style={{ height: "var(--phone-viewport-height, 100dvh)", paddingTop: "env(safe-area-inset-top)", transform: "translateY(var(--phone-viewport-top, 0px))" }}
+        className="veil-backdrop veil-chat-atmosphere relative isolate w-full h-full flex flex-col overflow-hidden"
+        style={{
+          paddingTop: headerOwnsSafeTop ? undefined : "var(--phone-nav-top, env(safe-area-inset-top, 0px))",
+        }}
       >
         {appearanceLayers}
         <div className="relative z-10 flex-1 flex flex-col min-h-0">
-        {activeNav !== "chat" && activeNav !== "ledger" && (
-          <button type="button" className="self-start px-4 min-h-11" onClick={home} aria-label="返回主页">‹ 返回</button>
-        )}
-        {errorBanner}
-        {page}
+          {hasSecondaryHeader && (
+            <header
+              className="shrink-0 px-3"
+              style={{
+                paddingTop: "var(--phone-nav-top, env(safe-area-inset-top, 0px))",
+                borderBottom: "1px solid var(--veil-hairline)",
+                backgroundColor: "var(--veil-glass)",
+                backdropFilter: "blur(20px) saturate(150%)",
+                WebkitBackdropFilter: "blur(20px) saturate(150%)",
+              }}
+            >
+              <div className="h-10 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-0.5 px-1.5 h-9 rounded-full text-[14.5px] font-medium cursor-pointer veil-press"
+                  style={{ color: "var(--veil-accent)" }}
+                  onClick={home}
+                  aria-label="返回主页"
+                >
+                  <span aria-hidden="true" className="text-[19px] leading-none -mt-0.5">‹</span>
+                  <span>桌面</span>
+                </button>
+                {MOBILE_NAV_TITLE[activeNav] && (
+                  <span className="text-[15px] font-semibold truncate">{MOBILE_NAV_TITLE[activeNav]}</span>
+                )}
+                <span className="w-[56px] shrink-0" aria-hidden="true" />
+              </div>
+            </header>
+          )}
+          {errorBanner}
+          {page}
         </div>
       </main>
     );
+  }
 
   if (detachedView)
     return (

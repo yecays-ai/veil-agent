@@ -175,8 +175,9 @@ export function useChatDelivery({
     beginSend();
     syncComposing(true);
     const group = crypto.randomUUID();
-    const captionText = quoted(caption.trim());
-    const requests = files.map((file, index) => {
+    const trimmedCaption = caption.trim();
+    const captionText = trimmedCaption ? quoted(trimmedCaption) : "";
+    const requests = files.map((file) => {
       const kind = mediaKind(file.type);
       let row = fileRequests.current.get(file);
       if (!row) {
@@ -187,7 +188,7 @@ export function useChatDelivery({
         };
         fileRequests.current.set(file, row);
       }
-      const text = (index === files.length - 1 && captionText) || { image: "[图片]", video: "[视频]", file: "[PDF]" }[kind];
+      const text = { image: "[图片]", video: "[视频]", file: "[PDF]" }[kind];
       return { file, row, kind, text };
     });
     for (const { file, row, kind, text } of requests)
@@ -200,6 +201,11 @@ export function useChatDelivery({
           { id: row.requestId, localUrl: url, mime: file.type, kind, name: file.name },
         );
       }
+    const textRequestId = captionText ? pending.current.get(captionText) || crypto.randomUUID() : "";
+    if (captionText) {
+      pending.current.set(captionText, textRequestId);
+      if (!captionText.startsWith("/")) optimistic(textRequestId, captionText);
+    }
     try {
       for (const { file, row, text } of requests) {
         if (row.sent) continue;
@@ -215,10 +221,15 @@ export function useChatDelivery({
         await deliver({ text, request_id: row.requestId, media: { id: row.mediaId } });
         row.sent = true;
       }
+      if (captionText) {
+        await deliver({ text: captionText, request_id: textRequestId });
+        pending.current.delete(captionText);
+      }
       setQuote(null);
       return true;
     } catch (e) {
       for (const { row } of requests) if (!row.sent) removeOptimistic(row.requestId);
+      if (captionText && textRequestId) removeOptimistic(textRequestId);
       fail(e);
       return false;
     } finally {

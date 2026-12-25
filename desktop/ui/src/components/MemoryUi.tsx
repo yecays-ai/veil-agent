@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { api, copyText } from "../liveChat";
-import { errorMessage, useDismiss } from "./uiPrimitives";
+import { errorMessage, useDismiss, VEIL_ACCENT_STYLE, VEIL_MUTED, VEIL_PANEL_STYLE } from "./uiPrimitives";
 
 export const pill = "rounded-full px-3 py-1.5 text-[12px] cursor-pointer";
-export const surface = { background: "var(--veil-surface-strong)", border: "1px solid var(--veil-border)", color: "var(--veil-ink)" };
-const accent = { background: "var(--veil-accent)", color: "var(--veil-accent-ink)" };
-export const muted = { color: "var(--veil-ink-muted)" };
+export const surface = { ...VEIL_PANEL_STYLE, color: "var(--veil-ink)" };
+export const muted = VEIL_MUTED;
 export const field = "rounded-2xl px-3 py-2 text-sm outline-none";
 export const fieldFull = "w-full rounded-2xl px-3 py-2.5 text-sm outline-none";
 export const hairlineBottom = { borderBottom: "1px solid var(--veil-hairline)" };
@@ -18,7 +17,7 @@ export const format = (s?: string) =>
 export const errorText = (e: unknown) => errorMessage(e, "读取失败，请重试");
 
 export function MemoryButton({ active, className = "", style, ...props }: ComponentProps<"button"> & { active?: boolean }) {
-  return <button className={pill + (className ? " " + className : "")} style={style ?? (active ? accent : surface)} {...props} />;
+  return <button className={pill + (className ? " " + className : "")} style={style ?? (active ? VEIL_ACCENT_STYLE : surface)} {...props} />;
 }
 
 export function VeilSelect({
@@ -267,7 +266,7 @@ export function MemorySplitPane({
   selected: boolean;
   list: ReactNode;
   children: ReactNode;
-  scroll?: "standard" | "veil";
+  scroll?: boolean;
   className?: string;
   onBack?: () => void;
   emptyText?: string;

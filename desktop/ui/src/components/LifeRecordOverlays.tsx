@@ -56,6 +56,13 @@ export function LifeRecordOverlays({
   if (!overlay) return null;
   const close = () => { if (!busy) setOverlay(null); };
   const latestPeriod = data?.periods.at(-1);
+  const errorNode = error && <p role="alert" className="text-xs" style={{ color: "var(--veil-danger)" }}>{error}</p>;
+  const cancelSave = (saveDisabled = busy, onSave?: () => void) => (
+    <div className="flex justify-end gap-4">
+      <button type="button" onClick={close}>取消</button>
+      <button type={onSave ? "button" : "submit"} disabled={saveDisabled} onClick={onSave}>保存</button>
+    </div>
+  );
 
   if (overlay.kind === "detail")
     return (
@@ -64,7 +71,7 @@ export function LifeRecordOverlays({
           <button type="button" aria-label="关闭记录" className="cursor-pointer" onClick={() => setOverlay(null)}>×</button>
         </div>
         {detailRow ? renderDetail(detailRow) : <p className="text-sm">这条生活记录已不存在</p>}
-        {error && <p role="alert" className="text-xs" style={{ color: "var(--veil-danger)" }}>{error}</p>}
+        {errorNode}
       </ModalShell>
     );
 
@@ -128,11 +135,8 @@ export function LifeRecordOverlays({
               <button type="button" className="text-xl p-1 cursor-pointer" key={emoji} onClick={() => setMood(emoji)}>{emoji}</button>
             ))}
           </div>
-          {error && <p role="alert" className="text-xs" style={{ color: "var(--veil-danger)" }}>{error}</p>}
-          <div className="flex justify-end gap-4">
-            <button type="button" onClick={close}>取消</button>
-            <button disabled={busy || selected > todayKey} type="submit">保存</button>
-          </div>
+          {errorNode}
+          {cancelSave(busy || selected > todayKey)}
         </form>
       </ModalShell>
     );
@@ -142,11 +146,8 @@ export function LifeRecordOverlays({
       <ModalShell open onClose={close} ariaLabel="纪念日" maxWidth="max-w-sm" panelClassName="rounded-[24px] p-5 space-y-4">
         <h2 className="font-editorial text-lg">纪念日</h2>
         <input type="date" max={todayKey} value={sinceDraft} onChange={(e) => setSinceDraft(e.target.value)} className={input} style={surface} />
-        {error && <p role="alert" className="text-xs" style={{ color: "var(--veil-danger)" }}>{error}</p>}
-        <div className="flex justify-end gap-4">
-          <button type="button" onClick={close}>取消</button>
-          <button type="button" disabled={busy} onClick={() => void saveSince()}>保存</button>
-        </div>
+        {errorNode}
+        {cancelSave(busy, () => void saveSince())}
       </ModalShell>
     );
 
@@ -171,7 +172,7 @@ export function LifeRecordOverlays({
             结束日期（可留空）
             <input type="date" max={todayKey} min={period.start} className={input} style={surface} value={period.end} onChange={(e) => setPeriod({ ...period, end: e.target.value })} />
           </label>
-          {error && <p role="alert" style={{ color: "var(--veil-danger)" }}>{error}</p>}
+          {errorNode}
           <div className="flex justify-between">
             <div>
               {period.previous && (
@@ -187,10 +188,7 @@ export function LifeRecordOverlays({
                 </button>
               )}
             </div>
-            <div className="flex gap-4">
-              <button type="button" onClick={close}>取消</button>
-              <button type="submit" disabled={busy}>保存</button>
-            </div>
+            {cancelSave()}
           </div>
         </form>
       </ModalShell>
@@ -270,7 +268,7 @@ export function LifeRecordOverlays({
             {busy ? "保存中…" : "保存"}
           </button>
         </div>
-        {error && <p role="alert" style={{ color: "var(--veil-danger)" }}>{error}</p>}
+        {errorNode}
       </form>
     </ModalShell>
   );

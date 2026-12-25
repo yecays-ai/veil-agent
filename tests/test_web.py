@@ -147,6 +147,11 @@ output_cny_per_million = "8"
         self.assertTrue(any(e['kind'] == 'relationship_updated' for e in events))
         reopened = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.assertEqual(chat_interactions.relationship_state(reopened), response['relationship'])
+        context = next(row['content'] for row in reopened.history if 'Current chat relationship' in str(row.get('content')))
+        self.assertIn('user=Lan, character=Test', context)
+        self.assertIn("each side's remark names the other person", context)
+        self.assertIn('"remark": "Little spider"', context)
+        self.assertIn('"remark": "Sunshine"', context)
         self.model.assert_not_called()
 
     def test_bidirectional_block_preserves_rejected_attempts_but_does_not_queue_user(self):

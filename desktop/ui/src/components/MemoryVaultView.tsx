@@ -277,7 +277,10 @@ export function MemoryVaultView({
               ))}
             </form>
 
-            <div className="flex-1 min-h-0 overflow-y-auto veil-scroll space-y-2.5 pr-1 pb-4">
+            <div
+              className="flex-1 min-h-0 overflow-y-auto veil-scroll space-y-2.5 pr-1 pb-4"
+              style={mode === "mobile" ? { paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)" } : undefined}
+            >
               {loading && <p className="text-xs" style={muted}>读取中…</p>}
               {!loading && !items.length && !error && <p className="text-sm py-8 text-center" style={muted}>没有找到记忆</p>}
               {items.map((item) => {
@@ -321,13 +324,27 @@ export function MemoryVaultView({
             </div>
           </div>
 
-          <div className={(mode === "mobile" && !selected ? "hidden " : "flex ") + "lg:col-span-8 flex-col min-h-0 overflow-y-auto veil-scroll pr-1"}>
+          <div
+            className={(mode === "mobile" && !selected ? "hidden " : "flex ") + "lg:col-span-8 flex-col min-h-0 overflow-y-auto veil-scroll pr-1"}
+            style={mode === "mobile" ? { paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)" } : undefined}
+          >
             <article className={"veil-glass-strong space-y-5 max-w-[740px] mx-auto w-full veil-stage-enter " + (mode === "mobile" ? "rounded-[22px] p-5" : "rounded-[26px] p-7 sm:p-9")}>
               {selected ? (
                 <>
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      {mode === "mobile" && <button onClick={() => changeList()} aria-label="返回"><ArrowLeft size={18} /></button>}
+                      {mode === "mobile" && (
+                        <button
+                          type="button"
+                          onClick={() => changeList()}
+                          aria-label="返回列表"
+                          className="inline-flex items-center gap-1 py-1 mb-1 text-[13px] font-medium cursor-pointer"
+                          style={{ color: "var(--veil-accent)" }}
+                        >
+                          <ArrowLeft size={16} />
+                          <span>返回列表</span>
+                        </button>
+                      )}
                       <h2 className="font-editorial text-[22px]">{selected.title}</h2>
                       <p className="text-[11px] mt-1" style={muted}>
                         {format(selected.updated_at)}

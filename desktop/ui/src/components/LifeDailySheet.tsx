@@ -87,16 +87,16 @@ export function LifeDailySheet({
     if (await action({ ...payload, create_id: newCreateId() })) setCaptureText("");
   }
 
-  const placeholder =
-    captureKind === "note"
-      ? `记一条${captureDaily ? "每日" : "今日"}待办…`
-      : captureKind === "event"
-        ? `记一条 ${formatChineseDate(selected)} 日程…`
-        : captureKind === "plan"
-          ? "开启一个新的长期打卡计划…"
-          : captureKind === "deadline"
-            ? "添加一张截止日倒数票根…"
-            : "钉一句悄悄话到绒布板…";
+  const placeholder = {
+    note: `记一条${captureDaily ? "每日" : "今日"}待办…`,
+    event: `记一条 ${formatChineseDate(selected)} 日程…`,
+    plan: "开启一个新的长期打卡计划…",
+    deadline: "添加一张截止日倒数票根…",
+    sticky: "钉一句悄悄话到绒布板…",
+  }[captureKind];
+  const trashClass = `${isMobile ? "opacity-70 active:opacity-100 p-1.5" : "opacity-0 group-hover:opacity-100 focus:opacity-100 p-1"} disabled:invisible rounded-full cursor-pointer shrink-0 transition-opacity`;
+  const strongBg = { backgroundColor: "var(--veil-surface-strong)" };
+  const miniInputClass = "h-6 px-2 rounded-lg text-[11.5px] font-mono-num focus:outline-none";
 
   return (
     <div
@@ -189,7 +189,7 @@ export function LifeDailySheet({
                     type="button"
                     disabled={!editAllowed(sch) || busy}
                     onClick={() => { if (window.confirm("删除这条日程？")) void action({ id: sch.id, delete: true }); }}
-                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 disabled:invisible p-1 rounded-full cursor-pointer shrink-0 transition-opacity"
+                    className={trashClass}
                     style={{ color: "var(--veil-ink-faint)" }}
                     aria-label="删除日程"
                   >
@@ -244,7 +244,7 @@ export function LifeDailySheet({
                       type="button"
                       disabled={!editAllowed(todo) || busy}
                       onClick={() => { if (window.confirm("删除这条待办？")) void action({ id: todo.id, delete: true }); }}
-                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 disabled:invisible p-1 rounded-full cursor-pointer transition-opacity"
+                      className={trashClass}
                       style={{ color: "var(--veil-ink-faint)" }}
                       aria-label="删除待办"
                     >
@@ -288,7 +288,7 @@ export function LifeDailySheet({
         {captureKind === "event" && (
           <div className="flex items-center gap-2 px-1">
             <span className="text-[11px]" style={VEIL_MUTED}>时间</span>
-            <input type="time" value={captureTime} onChange={(e) => setCaptureTime(e.target.value)} className="h-6 px-2 rounded-lg text-[11.5px] font-mono-num focus:outline-none" style={{ backgroundColor: "var(--veil-surface-strong)" }} />
+            <input type="time" value={captureTime} onChange={(e) => setCaptureTime(e.target.value)} className={miniInputClass} style={strongBg} />
           </div>
         )}
         {captureKind === "note" && (
@@ -301,7 +301,7 @@ export function LifeDailySheet({
         )}
         {captureKind === "deadline" && (
           <div className="flex items-center gap-1.5 px-1">
-            <input type="date" value={captureDeadlineDate} onChange={(e) => setCaptureDeadlineDate(e.target.value)} className="h-6 px-2 rounded-lg text-[11.5px] font-mono-num focus:outline-none" style={{ backgroundColor: "var(--veil-surface-strong)" }} />
+            <input type="date" value={captureDeadlineDate} onChange={(e) => setCaptureDeadlineDate(e.target.value)} className={miniInputClass} style={strongBg} />
           </div>
         )}
 
@@ -312,7 +312,7 @@ export function LifeDailySheet({
             onChange={(e) => setCaptureText(e.target.value)}
             placeholder={placeholder}
             className="flex-1 h-9 px-3 rounded-[14px] text-[13px] focus:outline-none min-w-0"
-            style={{ backgroundColor: "var(--veil-surface-strong)" }}
+            style={strongBg}
           />
           <button
             type="submit"

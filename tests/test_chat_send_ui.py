@@ -90,7 +90,7 @@ class ChatSendUITests(unittest.TestCase):
             page.set_default_timeout(10000)
             page.on('dialog', lambda dialog: dialog.accept())
             page.goto(f'http://127.0.0.1:{port}/mobile/?t={token}')
-            page.locator('.desktop-dock a[href*="view=bookkeeping"],.desktop-page a[href*="view=bookkeeping"]').first.click()
+            page.locator('[data-app-id="bookkeeping"]').first.click()
             fr=page.frame_locator('iframe[title="我们的账本"]')
             expect(fr.get_by_text('我们的账本',exact=True)).to_be_visible()
             bounds=page.locator('iframe[title="我们的账本"]').bounding_box()
@@ -98,10 +98,10 @@ class ChatSendUITests(unittest.TestCase):
             self.assertLessEqual(bounds['y']+bounds['height'],934)
             self.assertLessEqual(bounds['y'],2)
             self.assertGreater(bounds['height'],925)
-            expect(page.locator('.desktop-dock a[href*="view=chat"]')).to_be_hidden()
+            expect(page.locator('[data-app-id="messages"]')).to_be_hidden()
             fr.get_by_role('button',name='返回应用首页').click()
-            expect(page.locator('.desktop-dock a[href*="view=bookkeeping"],.desktop-page a[href*="view=bookkeeping"]').first).to_be_visible()
-            page.locator('.desktop-dock a[href*="view=bookkeeping"],.desktop-page a[href*="view=bookkeeping"]').first.click()
+            expect(page.locator('[data-app-id="bookkeeping"]').first).to_be_visible()
+            page.locator('[data-app-id="bookkeeping"]').first.click()
             fr.get_by_text('钱包详情',exact=True).click()
             fr.get_by_role('button',name='新增',exact=True).click()
             fr.get_by_placeholder('账户名称（如：信用卡、外币卡）').fill('Test cash')
@@ -193,7 +193,8 @@ class ChatSendUITests(unittest.TestCase):
                     page = browser.new_page(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True)
                     page.set_default_timeout(5000)
                     page.goto(f'http://127.0.0.1:{port}/mobile/?t={token}')
-                    page.locator('.desktop-dock a[href*="view=chat"]').first.click()
+                    page.locator('[data-app-id="messages"]').first.click()
+                    page.locator(".imsg-pinned-card").first.click()
                     box, send = page.get_by_placeholder('和 ',exact=False), page.get_by_role('button',name='发送',exact=True)
                     pixels = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAKklEQVR4nGP8z0AdwEQlcxhGDSIMRsOIMBgNI8JgNIwIg9EwIgwGXxgBAHuqAS9ARg1/AAAAAElFTkSuQmCC')
                     page.get_by_role('button',name='更多功能').click()
@@ -238,7 +239,7 @@ class ChatSendUITests(unittest.TestCase):
                     after = [row['content'] for row in fixture.store.read('test/chat.jsonl') if row.get('role') == 'user']
                     dots = page.locator('.typing-indicator i').count()
                     reply.set()
-                    expected = ['Image sent first', 'Text sent second', 'Later from the other device']
+                    expected = ['[图片]', 'Image sent first', 'Text sent second', 'Later from the other device']
                     self.assertEqual((after, dots), (expected, 3))
                     expect(page.locator('.typing-indicator')).to_have_count(0)
                     self.assertTrue(fixture.wait(lambda: [
@@ -302,7 +303,8 @@ class ChatSendUITests(unittest.TestCase):
                     uploads = []
                     page.on('request', lambda r: uploads.append(r) if r.url.endswith('/api/voice') else None)
                     page.goto(f'http://127.0.0.1:{port}/mobile/?t={token}')
-                    page.locator('.desktop-dock a[href*="view=chat"]').first.click()
+                    page.locator('[data-app-id="messages"]').first.click()
+                    page.locator(".imsg-pinned-card").first.click()
                     mic=page.get_by_test_id('ar_mic')
                     mic.click()
                     expect(page.locator('.audio-recorder.recording')).to_be_visible()
@@ -407,28 +409,42 @@ class ChatSendUITests(unittest.TestCase):
             page.on('request', lambda request: uploads.append(request) if request.url.endswith('/api/mobile/notification-icon') else None)
             base = f'http://127.0.0.1:{port}'
             page.goto(base + f'/mobile/?t={token}')
-            page.locator('.desktop-page a[href*="view=appearance"]').first.click()
+            page.get_by_role("button",name="切换到第 2 页").click()
+            page.locator('[data-app-id="appearance"]').first.click()
             picker = page.get_by_label('更换图标', exact=True)
             picker.set_input_files(file)
             dlg = page.get_by_role('dialog',name='调整图标')
             expect(dlg).to_be_visible()
             if directory := os.environ.get('VEIL_ICON_TEST_SCREENSHOT'):
                 page.screenshot(path=str(Path(directory) / 'notification-crop.png'))
-            dlg.get_by_role('button',name='Cancel',exact=True).click()
+            dlg.get_by_role('button',name='取消',exact=True).click()
             expect(dlg).to_have_count(0)
             self.assertEqual(len(uploads),0)
             picker.set_input_files(file)
             expect(dlg).to_be_visible()
-            zoom = dlg.get_by_role('slider')
-            zoom.focus()
-            for _ in range(20):
-                zoom.press('ArrowRight')
-            frame = dlg.get_by_label('裁剪图标预览', exact=True)
-            frame.focus()
-            for _ in range(5):
-                frame.press('ArrowLeft')
+            # Exercise real two-finger pinch and one-finger drag through Chromium's touch input.
+            frame = dlg.locator('.reactEasyCrop_Container')
+            media = frame.locator('img')
+            expect(dlg.get_by_role('button', name='完成')).to_be_enabled()
+            expect(dlg.get_by_role('slider')).to_have_count(0)
+            rect = frame.bounding_box()
+            x, y = rect['x']+rect['width']/2, rect['y']+rect['height']/2
+            cdp = page.context.new_cdp_session(page)
+            def touch(kind, points):
+                cdp.send('Input.dispatchTouchEvent', {'type':kind, 'touchPoints':[
+                    {'x': px, 'y': py, 'id': i} for i, (px,py) in enumerate(points)]})
+            before = media.evaluate('(e) => new DOMMatrix(getComputedStyle(e).transform).a')
+            touch('touchStart', [(x-30,y), (x+30,y)])
+            touch('touchMove', [(x-60,y), (x+60,y)])
+            page.wait_for_function("(before) => new DOMMatrix(getComputedStyle(document.querySelector('.reactEasyCrop_Image')).transform).a > before * 1.5", arg=before)
+            touch('touchEnd', [])
+            self.assertEqual(page.evaluate('visualViewport.scale'), 1)
+            touch('touchStart', [(x,y)])
+            touch('touchMove', [(x+80,y)])
+            page.wait_for_function("new DOMMatrix(getComputedStyle(document.querySelector('.reactEasyCrop_Image')).transform).e > 35")
+            touch('touchEnd', [])
             with page.expect_response(lambda res: res.url.endswith('/api/mobile/notification-icon') and res.status==200):
-                dlg.get_by_role('button',name='Save crop').click()
+                dlg.get_by_role('button',name='完成').click()
             expect(dlg).to_have_count(0)
             expect(page.get_by_text('图标已保存，主屏幕图标需重新添加网页。')).to_be_visible()
             self.assertEqual(len(uploads),1)
@@ -468,10 +484,16 @@ class ChatSendUITests(unittest.TestCase):
             css.locator('textarea').fill(':root { --fixture-chat-marker: passed; }')
             wallpaper = page.locator('section').filter(has=page.get_by_role('heading', name='聊天专属背景'))
             wallpaper.locator('input[type=file]').set_input_files({'name':'fixture.png','mimeType':'image/png','buffer':buffer.getvalue()})
+            dialog = page.get_by_role('dialog',name='调整背景图片')
+            expect(dialog).to_be_visible()
+            dialog.get_by_role('slider', name='模糊程度').fill('9')
+            dialog.get_by_role('button',name='完成').click()
+            expect(dialog).to_have_count(0)
             expect(page.locator('main[data-phone-app="chat"]')).to_have_attribute('data-has-wallpaper','true')
             painted = page.locator('main[data-phone-app="chat"] [aria-hidden="true"] > .bg-cover')
             expect(painted).to_be_visible()
-            self.assertIn('data:image/jpeg', painted.evaluate('(e) => getComputedStyle(e).backgroundImage'))
+            self.assertRegex(painted.evaluate('(e) => getComputedStyle(e).backgroundImage'), r'data:image/(?:webp|jpeg|png)')
+            self.assertEqual(painted.evaluate('(e) => getComputedStyle(e).filter'), 'blur(9px)')
             page.wait_for_function("getComputedStyle(document.documentElement).getPropertyValue('--fixture-chat-marker').trim() === 'passed'")
             self.assertEqual(page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--fixture-chat-marker').trim()"), 'passed')
             page.reload()
@@ -541,7 +563,8 @@ class ChatSendUITests(unittest.TestCase):
                 page.set_default_timeout(8000)
                 page.goto(f'http://127.0.0.1:{port}{suffix}') if mobile else open_renderer(page)
                 if mobile:
-                    page.locator('.desktop-dock a[href*="view=chat"]').first.click()
+                    page.locator('[data-app-id="messages"]').first.click()
+                    page.locator(".imsg-pinned-card").first.click()
                     draft = page.get_by_placeholder('和 ', exact=False)
                     draft.focus()
                     page.evaluate('testKeyboardHeight(534)')
@@ -568,11 +591,19 @@ class ChatSendUITests(unittest.TestCase):
                 page.get_by_role('button',name='更多功能' if mobile else '收起面板').click()
                 composer = page.get_by_placeholder('和 ', exact=False)
                 send = page.get_by_role('button', name='发送' if mobile else '发送消息',exact=True)
+                page.evaluate("""() => {
+                    window.arrivals = [];
+                    document.addEventListener('animationstart', e => {
+                      if (e.animationName === 'veil-bubble-in-user')
+                        window.arrivals.push(e.target.dataset.messageId);
+                    });
+                }""")
                 sentence = 'Same message on purpose'
                 composer.fill(sentence)
                 send.click()
                 page.wait_for_function('() => !!window.releaseSend')
                 first, = sent
+                page.wait_for_function("id => window.arrivals.includes(id)", arg=first)
                 expect(page.locator(f'[data-message-id="{first}"]')).to_have_count(1)
                 expect(page.locator(f'[data-message-id="{first}"]').get_by_text(re.compile('^已(送达|读)$'))).to_be_visible()
                 page.evaluate('() => window.releaseSend()')
@@ -595,6 +626,8 @@ class ChatSendUITests(unittest.TestCase):
                 expect(send).to_be_disabled()
                 _, second = sent
                 self.assertNotEqual(first,second)
+                page.wait_for_function('id => window.arrivals.includes(id)', arg=second)
+                self.assertEqual(page.evaluate('window.arrivals'), [first, second])
                 expect(page.locator(f'[data-message-id="{second}"]')).to_have_count(1)
                 self.assertTrue(fixture.wait(lambda: [row.get('message_id') for row in
                     fixture.store.read('test/chat.jsonl') if row.get('role')=='user'] == [first,second]))

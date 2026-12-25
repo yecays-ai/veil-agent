@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode, type RefObject } from "react";
 import { RotateCcw, X } from "lucide-react";
-import { ImageFilePicker, resizeImageToDataUrl } from "./ImagePicker";
+import { ImageFilePicker, useImageCrop } from "./ImagePicker";
 
 export const errorMessage = (e: unknown, fallback = "") =>
   e instanceof Error ? e.message : fallback || String(e);
@@ -295,6 +295,8 @@ export function WallpaperPickerCard({
   className = "rounded-[20px] p-4 space-y-3",
   strong = false,
   children,
+  blur,
+  onBlur,
 }: {
   title: string;
   description: string;
@@ -307,9 +309,13 @@ export function WallpaperPickerCard({
   className?: string;
   strong?: boolean;
   children?: ReactNode;
+  blur?: number;
+  onBlur?: (value: number) => void;
 }) {
+  const crop = useImageCrop();
   return (
     <section className={className} style={strong ? VEIL_PANEL_STYLE : VEIL_CARD_STYLE}>
+      {crop.dialog}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div>
           <h3 className={strong ? "text-[14.5px] font-semibold" : "text-[13.5px] font-semibold"}>{title}</h3>
@@ -323,7 +329,15 @@ export function WallpaperPickerCard({
             style={VEIL_ACCENT_STYLE}
             label={imageUrl ? replaceLabel : uploadLabel}
             accept="image/*"
-            onChoose={(file) => void resizeImageToDataUrl(file, 10, 1920, 0.88).then(onChange).catch(() => {})}
+            onChoose={(file) => void crop.choose(file, {
+              shape: window.innerWidth < 600 ? "portrait" : "wide",
+              title: "调整背景图片",
+              maxMB: 10,
+              blur,
+              onBlur,
+              useOriginal: true,
+              onSave: onChange,
+            })}
           />
           {imageUrl && (
             <button
@@ -347,6 +361,49 @@ export function WallpaperPickerCard({
         </div>
       )}
     </section>
+  );
+}
+
+type RangeSliderItem = readonly [
+  label: string,
+  display: string,
+  min: number,
+  max: number,
+  value: number,
+  onChange: (value: number) => void,
+];
+
+export function RangeSliders({
+  items,
+  className = "space-y-3",
+  labelClassName = "block space-y-1 text-[12px]",
+  mutedLabel = false,
+}: {
+  items: readonly RangeSliderItem[];
+  className?: string;
+  labelClassName?: string;
+  mutedLabel?: boolean;
+}) {
+  return (
+    <div className={className}>
+      {items.map(([label, display, min, max, val, onChange]) => (
+        <label key={label} className={labelClassName}>
+          <div className="flex justify-between" style={mutedLabel ? VEIL_MUTED : undefined}>
+            <span>{label}</span>
+            <span className="font-mono-num" style={mutedLabel ? undefined : VEIL_MUTED}>{display}</span>
+          </div>
+          <input
+            type="range"
+            min={min}
+            max={max}
+            step={1}
+            value={val}
+            onChange={(e) => onChange(Number(e.target.value))}
+            className="w-full accent-[var(--veil-accent)] cursor-pointer"
+          />
+        </label>
+      ))}
+    </div>
   );
 }
 

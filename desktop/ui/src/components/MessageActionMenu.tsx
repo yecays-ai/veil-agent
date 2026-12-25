@@ -10,7 +10,7 @@ import {
   Star,
   Trash2,
   Undo,
-  RefreshCw,
+  RotateCcw,
   Download,
   FileText,
   X,
@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import type { ChatMessage } from "../types/veil";
 import { PeterAvatar } from "./icons/VeilIcons";
-import { api, readMemoryRaw } from "../liveChat";
+import { previewChatText, api, readMemoryRaw } from "../liveChat";
 import { ModalShell } from "./OverlayShells";
 import { RequestStepDetails, type RequestDetail } from "./RequestStepDetails";
 import { errorMessage, useDismiss, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
@@ -139,7 +139,7 @@ export function MessageActionMenu({
       ]
     : [
         item("复制", Copy, () => onCopy(message), !message.content.trim() || !!message.media),
-        item("编辑", Pencil, inspect("edit"), !!message.media || ["transfer", "gift", "sticker"].includes(message.kind || "") || !message.content.trim()),
+        item("编辑", Pencil, inspect("edit"), (!!message.whisper && !message.whisper.revealed) || !!message.media || ["transfer", "gift", "sticker"].includes(message.kind || "") || !message.content.trim()),
         item("引用", Quote, () => onQuote(message), !message.content.trim()),
         item("记忆召回", Brain, inspect("memory"), user),
         item("本次请求", Eye, inspect("request")),
@@ -149,7 +149,7 @@ export function MessageActionMenu({
       ];
 
   if (!message.recalled && !user) actions.splice(2, 0, item("偷看心情", Eye, inspect("mood")));
-  if (onRegenerate) actions.splice(actions.length - 1, 0, item("重新生成", RefreshCw, () => onRegenerate(message.id)));
+  if (onRegenerate) actions.splice(actions.length - 1, 0, item("重新生成", RotateCcw, () => onRegenerate(message.id)));
   if (!message.recalled && user && onRecall) actions.splice(actions.length - 1, 0, item("撤回", Undo, () => onRecall(message.id), !recallAllowed));
 
   return createPortal(
@@ -366,7 +366,7 @@ export function MessageInspectorModal({
                   </p>
                 ))}
               </div>
-              {message.content && <div className="px-1 text-[11.5px] line-clamp-2" style={VEIL_MUTED}>对应气泡：“{message.content}”</div>}
+              {message.content && <div className="px-1 text-[11.5px] line-clamp-2" style={VEIL_MUTED}>对应气泡：“{previewChatText(message.content)}”</div>}
             </div>
           ) : kind === "memory" ? (
             detail.length ? (

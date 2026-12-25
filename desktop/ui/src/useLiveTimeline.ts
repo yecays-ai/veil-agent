@@ -35,6 +35,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
     let togetherDirty = true,
       nextWallet = 0;
     let stopped = false,
+      polling = false,
       timer: ReturnType<typeof setTimeout>,
       nextFull = 0;
     // Existing chat-bubbles.js reveal cadence: immediate user messages, delayed assistant bubbles.
@@ -116,6 +117,8 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
       revealNext();
     }
     async function poll() {
+      if (polling) return;
+      polling = true;
       try {
         const full = Date.now() >= nextFull;
         const data = await api<Snapshot>(
@@ -188,12 +191,20 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
       } catch (e) {
         if (!stopped) signals.current.error?.(e);
       } finally {
+        polling = false;
         if (!stopped) timer = setTimeout(poll, document.hidden || !chatScope ? 5000 : 600);
       }
     }
+    const onVisibility = () => {
+      if (stopped || document.hidden) return;
+      clearTimeout(timer);
+      void poll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     void poll();
     return () => {
       stopped = true;
+      document.removeEventListener("visibilitychange", onVisibility);
       clearTimeout(timer);
       clearTimeout(revealTimer);
       flushReplies.current = () => {};

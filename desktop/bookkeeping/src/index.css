@@ -42,10 +42,11 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The parent shell sends its desktop view alpha; mobile and standalone use opacity 1. */
+/* The parent shell sends its view alpha so VEIL theme atmosphere & wallpaper shine through. */
 .bookkeeping-page{background:color-mix(in srgb,var(--veil-ledger-shell-solid,#f9f6f0) calc(var(--bookkeeping-page-alpha,var(--bookkeeping-alpha,1))*100%), transparent)}
 @media(min-width:640px){.bookkeeping-preview{background:color-mix(in srgb,var(--veil-ledger-surface-muted,#efeae1) calc(var(--bookkeeping-alpha,1)*100%), transparent)}}
-.bookkeeping-top{background:color-mix(in srgb,var(--veil-ledger-shell-solid,#f9f6f0) calc(var(--bookkeeping-page-alpha,var(--bookkeeping-alpha,1))*86%), transparent)}
+.bookkeeping-top{background:color-mix(in srgb,var(--veil-ledger-shell-solid,#f9f6f0) calc(var(--bookkeeping-alpha,1)*72%), transparent)}
+.bookkeeping-bottom{background:color-mix(in srgb,var(--veil-ledger-surface-strong,#fffdf9) calc(var(--bookkeeping-alpha,1)*84%), transparent);backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%)}
 .bookkeeping-linen{background:color-mix(in srgb,var(--veil-ledger-surface-muted,#f2ece0) calc(var(--bookkeeping-alpha,1)*100%), transparent)}
 .bookkeeping-sheet[open]{display:flex;align-items:flex-end;justify-content:center}
 .bookkeeping-sheet::backdrop{background:#231d1961;backdrop-filter:blur(2px);animation:fadeInBackdrop .18s ease-out forwards}
@@ -55,6 +56,8 @@
   background-color: color-mix(in srgb,var(--veil-ledger-surface-strong,#fffdf9) calc(var(--bookkeeping-alpha,1)*100%), transparent);
   border: 1px solid var(--veil-ledger-border,rgba(226,217,203,.85));
   box-shadow: 0 2px 14px rgba(61, 51, 42, 0.035);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
 /* Rotate only the visible card: no stacked back face for Safari to composite. */
@@ -126,8 +129,40 @@
   }
 }
 
+/* Midnight dark theme softening for legacy pastel chip/border hexes */
+[data-theme="midnight"] :is(
+  .bg-\[\#FAF0EC\],
+  .bg-\[\#F5EFE6\],
+  .bg-\[\#FAEEEE\],
+  .bg-\[\#EEF3F7\],
+  .bg-\[\#F6EEF2\],
+  .bg-\[\#EDF5F0\],
+  .bg-\[\#FAF1E9\],
+  .bg-\[\#EEF6F4\],
+  .bg-\[\#F8F2E7\],
+  .bg-\[\#F4EFF7\],
+  .bg-\[\#FAF3EB\],
+  .bg-\[\#F3EAE0\],
+  .bg-\[\#E7DFD3\]
+) {
+  background-color: color-mix(in srgb, var(--veil-ledger-surface-muted, #302923) 90%, transparent);
+}
+
+[data-theme="midnight"] :is(
+  .border-\[\#EAE1D5\],
+  .border-\[\#E8DED0\],
+  .border-\[\#E7DDD0\]
+) {
+  border-color: var(--veil-ledger-border, rgba(224, 206, 179, 0.16));
+}
+
+[data-theme="midnight"] .warm-card {
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28);
+}
+
 /* iOS zooms focused inputs smaller than 16px. Keep native pinch zoom available. */
 @media (hover: none) and (pointer: coarse) {
   input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]),textarea,select {font-size: max(16px, 1em)}
-  .bookkeeping-sheet > * {max-height: 100%; overflow-y: auto; overscroll-behavior: contain;}
+  .bookkeeping-sheet > * {max-height: 100%; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;}
+  button {touch-action: manipulation;}
 }

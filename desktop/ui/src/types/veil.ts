@@ -1,6 +1,7 @@
 export type ThemeId = "parchment" | "rose" | "mist" | "midnight";
 
 export type NavId =
+  | "home"
   | "chat"
   | "favorites"
   | "journal"
@@ -67,6 +68,7 @@ export interface StickerPayload {
   url?: string;
   file?: string;
   sendText?: string;
+  caption?: string;
 }
 
 export type StickerPack = { id: string; name: string; stickers: StickerPayload[] };

@@ -1,3 +1,17 @@
+import type { ThemeId } from "../types/veil";
+
+// Single source of truth for VEIL's four visual themes across desktop rail, settings cards, and phone shell.
+export const THEME_OPTIONS: {
+  id: ThemeId; native: string; name: string; cardName: string; phoneName: string; desc: string;
+  swatch: string; accent: string; bg: string; ai: string; user: string; userInk: string; ink: string;
+}[] = [
+  { id: "parchment", native: "gold", name: "暖羊皮纸", cardName: "暖羊皮纸", phoneName: "暖羊皮纸", desc: "温润纸感与古铜点缀", swatch: "#D6C5A7", accent: "#9A7D4F", bg: "#EFE7DA", ai: "#FFFDFA", user: "#E4D7BE", userInk: "#2B241D", ink: "#2B251F" },
+  { id: "rose", native: "rose", name: "暮粉 Nocturne", cardName: "暮粉玫瑰", phoneName: "暮玫瑰", desc: "柔和暮色玫瑰微光", swatch: "#DFAAB8", accent: "#B85D77", bg: "#F2E2E7", ai: "#FFFCFD", user: "#C7748B", userInk: "#FFFAFB", ink: "#322227" },
+  { id: "mist", native: "blue", name: "雾岚石青", cardName: "雾岚石青", phoneName: "晨雾灰白", desc: "清冷晨雾与石青色调", swatch: "#B8C9DA", accent: "#547292", bg: "#E1E8F0", ai: "#FFFFFF", user: "#D6E1EE", userInk: "#1E2935", ink: "#1F2833" },
+  { id: "midnight", native: "night", name: "深夜黑墨", cardName: "深夜黑墨", phoneName: "午夜浓缩", desc: "低眩光深咖护眼暗色", swatch: "#2E2822", accent: "#C5A46D", bg: "#1A1714", ai: "#2B2520", user: "#42362B", userInk: "#F4EDE2", ink: "#EFE9DF" },
+];
+export const PHONE_THEMES = (["mist", "parchment", "rose", "midnight"] as const).map((id) => THEME_OPTIONS.find((theme) => theme.id === id)!);
+
 export const PROFILE_COVER =
   "radial-gradient(circle at 20% 25%, rgba(217, 179, 130, 0.45), transparent 56%), radial-gradient(circle at 82% 72%, rgba(182, 146, 102, 0.34), transparent 55%), linear-gradient(135deg, #ECE2D0 0%, #DFD0B8 100%)";
 
@@ -11,7 +25,7 @@ export interface DesktopAppearance {
   chatCustomCss: string;
 }
 
-export const DEFAULT_APPEARANCE: DesktopAppearance = {
+const DEFAULT_APPEARANCE: DesktopAppearance = {
   surfaceOpacity: 0.74,
   bubbleOpacity: 0.86,
   wallpaperBlur: 0,

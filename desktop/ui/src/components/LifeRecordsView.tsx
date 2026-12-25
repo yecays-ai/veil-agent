@@ -7,7 +7,7 @@ import { LifeDailySheet } from "./LifeDailySheet";
 import { LifeRecordOverlays, type LifeOverlay } from "./LifeRecordOverlays";
 import { LifeRecordDetails } from "./LifeRecordDetails";
 import { SparkFlameIcon } from "./icons/VeilIcons";
-import { errorMessage, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
+import { errorMessage, useAsyncTask, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
 import {
   actorOf,
   dayDifference,
@@ -57,8 +57,7 @@ export function LiveLifeRecordsView({
   onJumpToChatMessage,
 }: Props) {
   const [data, setData] = useState<Life | null>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const { busy, error, setError, run } = useAsyncTask(true);
   const [sinceDraft, setSinceDraft] = useState("");
   const [selected, setSelected] = useState(today);
   const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
@@ -112,43 +111,29 @@ export function LiveLifeRecordsView({
     return () => { alive = false; };
   }, [targetRecordId, !!data]);
 
-  async function action(payload: Record<string, unknown>) {
-    if (busy) return false;
-    setBusy(true);
-    setError("");
-    try {
-      await api("/api/life", payload);
-      if (located && payload.id === located.id) {
-        if (payload.delete) setLocated(null);
-        else {
-          try { setLocated((await api<{ found: boolean; record: Row | null }>("/api/life", { find: located.id })).record); }
-          catch { setLocated(null); }
+  const action = async (payload: Record<string, unknown>) =>
+    Boolean(
+      await run(async () => {
+        await api("/api/life", payload);
+        if (located && payload.id === located.id) {
+          if (payload.delete) setLocated(null);
+          else {
+            try { setLocated((await api<{ found: boolean; record: Row | null }>("/api/life", { find: located.id })).record); }
+            catch { setLocated(null); }
+          }
         }
-      }
-      await reload();
-      return true;
-    } catch (e) {
-      setError(errorMessage(e));
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }
+        await reload();
+        return true;
+      }),
+    );
 
-  async function saveSince() {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
+  const saveSince = async () => {
+    await run(async () => {
       await api("/api/chat/together", { since: sinceDraft });
       onTogetherChange?.(await api<Together>("/api/chat/together"));
       setOverlay(null);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  }
+    });
+  };
 
   const openForm = (row?: Row) =>
     setOverlay({
@@ -416,7 +401,7 @@ export function LiveLifeRecordsView({
                   <button
                     type="button"
                     onClick={() => { if (!note.read_only && window.confirm("删除这条便签？")) void action({ id: note.id, delete: true }); }}
-                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded-full cursor-pointer transition-opacity"
+                    className={`${isMobile ? "opacity-70 active:opacity-100 p-1.5" : "opacity-0 group-hover:opacity-100 focus:opacity-100 p-1"} rounded-full cursor-pointer transition-opacity`}
                     style={{ color: "var(--veil-ink-faint)" }}
                     disabled={note.read_only || busy}
                     aria-label="撕掉便签"
@@ -461,14 +446,26 @@ export function LiveLifeRecordsView({
     />
   );
 
+  const segStyle = (active: boolean) => ({
+    backgroundColor: active ? "var(--veil-surface-strong)" : "transparent",
+    color: active ? "var(--veil-ink)" : "var(--veil-ink-muted)",
+    boxShadow: active ? "var(--veil-shadow-bubble)" : "none",
+  });
+
   if (isMobile)
     return (
       <div className="flex-1 flex flex-col min-h-0 relative">
         <div
-          className="shrink-0 veil-safe-top px-3 pb-2.5 flex items-center justify-between gap-2"
-          style={{ backgroundColor: "var(--veil-glass)", backdropFilter: "blur(20px) saturate(150%)", WebkitBackdropFilter: "blur(20px) saturate(150%)", borderBottom: "1px solid var(--veil-hairline)" }}
+          className="shrink-0 px-3 pb-1.5 flex items-center justify-between gap-2"
+          style={{
+            paddingTop: "var(--phone-nav-top, env(safe-area-inset-top, 0px))",
+            backgroundColor: "var(--veil-glass)",
+            backdropFilter: "blur(20px) saturate(150%)",
+            WebkitBackdropFilter: "blur(20px) saturate(150%)",
+            borderBottom: "1px solid var(--veil-hairline)",
+          }}
         >
-          <button type="button" onClick={onBackMobile} className="w-9 h-9 rounded-full inline-flex items-center justify-center cursor-pointer veil-press" style={{ color: "var(--veil-ink-secondary)" }} aria-label="返回">
+          <button type="button" onClick={onBackMobile} className="w-9 h-9 rounded-full inline-flex items-center justify-center cursor-pointer veil-press" style={{ color: "var(--veil-ink-secondary)" }} aria-label="返回主页">
             <ChevronLeft className="w-5 h-5" />
           </button>
           <span className="font-editorial text-[19px] font-semibold">生活记录</span>
@@ -485,7 +482,10 @@ export function LiveLifeRecordsView({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto veil-scroll px-4 pt-3.5 veil-safe-bottom space-y-4">
+        <div
+          className="flex-1 overflow-y-auto veil-scroll px-4 pt-3.5 space-y-4"
+          style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)" }}
+        >
           <button
             type="button"
             onClick={() => setOverlay({ kind: "since" })}
@@ -515,11 +515,7 @@ export function LiveLifeRecordsView({
                 type="button"
                 onClick={() => setMobileTab(id)}
                 className="py-2 rounded-[12px] text-[12px] font-medium cursor-pointer transition-all"
-                style={{
-                  backgroundColor: mobileTab === id ? "var(--veil-surface-strong)" : "transparent",
-                  color: mobileTab === id ? "var(--veil-ink)" : "var(--veil-ink-muted)",
-                  boxShadow: mobileTab === id ? "var(--veil-shadow-bubble)" : "none",
-                }}
+                style={segStyle(mobileTab === id)}
               >
                 {label}
               </button>
@@ -581,11 +577,7 @@ export function LiveLifeRecordsView({
                     aria-selected={owner === id}
                     onClick={() => setOwner(id)}
                     className="px-3.5 h-7 rounded-full text-[12px] font-medium cursor-pointer transition-all"
-                    style={{
-                      backgroundColor: owner === id ? "var(--veil-surface-strong)" : "transparent",
-                      color: owner === id ? "var(--veil-ink)" : "var(--veil-ink-muted)",
-                      boxShadow: owner === id ? "var(--veil-shadow-bubble)" : "none",
-                    }}
+                    style={segStyle(owner === id)}
                   >
                     {label}
                   </button>

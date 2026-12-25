@@ -1,0 +1,687 @@
+/*
+ * VEIL Phone Shell — Layout, iOS Safari PWA Viewport, Dock, Grid, Gestures & iMessage
+ */
+
+.stage-root,
+.stage-root *,
+.stage-root *::before,
+.stage-root *::after {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.stage-root input,
+.stage-root textarea {
+  user-select: text;
+  -webkit-user-select: text;
+  font-family: inherit;
+}
+
+/* ── Full-bleed iOS Safari PWA Viewport (inherits 100dvh / 100lvh / --phone-viewport-height from index.css) ── */
+.stage-root {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  background: transparent;
+}
+
+.phone-screen {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--veil-wallpaper);
+  --safe-top: max(env(safe-area-inset-top, 0px), 16px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  /* 下探安全区 14px：让 iPhone 底部小黑条稳稳落在 Dock 下沿留白里，绝不悬空飞天 */
+  --dock-lift: max(calc(env(safe-area-inset-bottom, 0px) - 14px), 8px);
+}
+
+/* Subtle tactile paper/grain texture over wallpaper */
+.phone-screen::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.28;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0.055 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+
+/* ── Shared Sheet Section Labels & Pill Controls (AppearanceSheet / WidgetPickerSheet) ── */
+.preview-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--veil-ink-muted);
+  margin-bottom: 8px;
+}
+
+.preview-pill-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.preview-pill {
+  appearance: none;
+  border: 1px solid var(--veil-border);
+  background: var(--veil-surface);
+  color: var(--veil-ink);
+  border-radius: 14px;
+  padding: 9px 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.preview-pill:hover {
+  border-color: var(--veil-border-strong);
+}
+
+.preview-pill.active {
+  background: var(--veil-ink);
+  color: var(--veil-canvas-bg);
+  border-color: var(--veil-ink);
+}
+
+.preview-pill:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+/* ── Top Edit Toolbar (appears in edit mode) ── */
+.edit-topbar {
+  position: absolute;
+  top: calc(var(--safe-top) + 2px);
+  left: 16px;
+  right: 16px;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.edit-pill-btn {
+  pointer-events: auto;
+  appearance: none;
+  border: 1px solid var(--veil-border);
+  background: var(--veil-glass-strong);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  color: var(--veil-ink);
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+
+.edit-pill-btn:active {
+  transform: scale(0.95);
+}
+
+/* ── Desktop Pager & 4x6 Grid ── */
+.desktop-workspace {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding-top: calc(var(--safe-top) + 12px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: padding-top 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 编辑态给顶部「+ 小组件与风格 / 完成」留出独立高度，绝不挡住第一排小组件左上角减号 */
+.desktop-workspace.is-edit {
+  padding-top: calc(var(--safe-top) + 46px);
+}
+
+.desktop-pages-viewport {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  position: relative;
+}
+
+.desktop-pages-track {
+  display: flex;
+  height: 100%;
+  width: 100%;
+  will-change: transform;
+}
+
+.desktop-page {
+  flex: 0 0 100%;
+  width: 100%;
+  height: 100%;
+  padding: 6px 20px 8px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-rows: repeat(6, minmax(0, 1fr));
+  column-gap: 14px;
+  row-gap: 10px;
+  align-items: center;
+  justify-items: center;
+  position: relative;
+}
+
+/* ── App Icon Tile ── */
+.app-tile {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  touch-action: inherit;
+  transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.16s ease;
+}
+
+.app-tile.is-dragging-source {
+  opacity: 0.18;
+  transform: scale(0.92);
+}
+
+.app-tile.is-merge-target .app-icon-box {
+  transform: scale(1.14);
+  box-shadow:
+    0 0 0 2.5px var(--veil-accent),
+    0 10px 26px rgba(0, 0, 0, 0.18);
+}
+
+.app-icon-box {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  background: var(--veil-icon-bg);
+  color: var(--veil-icon-fg);
+  border: 1px solid var(--veil-border);
+  box-shadow: var(--veil-shadow-icon), var(--veil-glass-rim);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.16s ease;
+}
+
+.app-icon-box.tone-alt {
+  background: var(--veil-icon-bg-alt);
+}
+
+.app-tile:active:not(.is-edit) .app-icon-box {
+  transform: scale(0.9);
+}
+
+.app-icon-label {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.15;
+  color: var(--veil-label-color);
+  text-shadow: var(--veil-label-shadow);
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: 0.01em;
+}
+
+.phone-screen[data-has-wallpaper="true"] .app-icon-label {
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--veil-glass-strong) 72%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  text-shadow: none;
+}
+
+/* ── Folder Mini Grid inside Icon Box ── */
+.folder-mini-grid {
+  width: 74%;
+  height: 74%;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  grid-template-rows: repeat(2, 1fr);
+  gap: 4px;
+}
+
+.folder-mini-cell {
+  border-radius: 5px;
+  background: var(--veil-surface-muted);
+  display: grid;
+  place-items: center;
+  color: var(--veil-icon-fg);
+}
+
+/* ── Widget Tile ── */
+.widget-tile {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: stretch;
+  justify-content: stretch;
+  cursor: pointer;
+  transition: transform 0.18s ease, opacity 0.16s ease;
+}
+
+.widget-tile.is-dragging-source {
+  opacity: 0.18;
+  transform: scale(0.96);
+}
+
+.widget-remove-btn {
+  position: absolute;
+  top: -6px;
+  left: -6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1px solid var(--veil-border);
+  background: var(--veil-glass-strong);
+  color: var(--veil-ink);
+  display: grid;
+  place-items: center;
+  z-index: 12;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
+}
+
+/* ── Jiggle animation in Edit Mode ── */
+@keyframes veil-jiggle {
+  0%, 100% { transform: rotate(-1.1deg); }
+  50% { transform: rotate(1.1deg); }
+}
+
+.is-edit .app-icon-box,
+.is-edit .widget-card-inner {
+  animation: veil-jiggle 0.28s ease-in-out infinite;
+}
+
+.is-edit .app-tile:nth-child(2n) .app-icon-box,
+.is-edit .widget-tile:nth-child(2n) .widget-card-inner {
+  animation-delay: -0.14s;
+}
+
+.is-edit .app-tile.is-merge-target .app-icon-box {
+  animation: none;
+}
+
+/* ── Page Dots (iOS subtle frosted pill tray) ── */
+.page-dots {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin: 4px auto 8px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--veil-glass) 65%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--veil-hairline);
+  z-index: 5;
+}
+
+.page-dot {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--veil-ink-faint);
+  opacity: 0.55;
+  cursor: pointer;
+  transition: width 0.2s ease, opacity 0.2s ease, background 0.2s ease;
+}
+
+.page-dot.active {
+  width: 14px;
+  opacity: 1;
+  background: var(--veil-ink);
+}
+
+/* ── Bottom Dock (anchored in flex column, never flies up on iOS!) ── */
+.dock-wrap {
+  position: relative;
+  z-index: 15;
+  flex-shrink: 0;
+  padding: 2px 14px var(--dock-lift);
+  display: flex;
+  justify-content: center;
+}
+
+.dock-bar {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 58px;
+  gap: 16px;
+  align-items: center;
+  justify-content: center;
+  min-height: 82px;
+  padding: 12px 18px;
+  border-radius: 30px;
+  background: var(--veil-glass-dock);
+  backdrop-filter: blur(26px) saturate(145%);
+  -webkit-backdrop-filter: blur(26px) saturate(145%);
+  border: 1px solid var(--veil-border);
+  box-shadow:
+    var(--veil-glass-rim),
+    0 12px 32px -14px rgba(0, 0, 0, 0.18);
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+  transform: translateZ(0);
+}
+
+.dock-bar.is-drop-active {
+  border-color: var(--veil-accent);
+  box-shadow:
+    0 0 0 2px var(--veil-accent-soft),
+    0 14px 34px -12px rgba(0, 0, 0, 0.22);
+  transform: scale(1.02) translateZ(0);
+}
+
+.dock-bar .app-tile {
+  width: 58px;
+  height: 58px;
+}
+
+.dock-bar .app-icon-label {
+  display: none;
+}
+
+/* ── Drag Ghost Floating Overlay ── */
+.drag-ghost {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  transform: translate(-50%, -50%) scale(1.08);
+  filter: drop-shadow(0 16px 26px rgba(0, 0, 0, 0.24));
+  will-change: left, top;
+}
+
+/* ── Folder Expanded Modal ── */
+.folder-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  background: rgba(15, 20, 28, 0.28);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 24px;
+  touch-action: none;
+  overscroll-behavior: none;
+  animation: veil-backdrop-in 180ms ease-out both;
+}
+
+.folder-title-input {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: #ffffff;
+  font-size: 20px;
+  font-weight: 600;
+  text-align: center;
+  outline: none;
+  padding: 4px 12px;
+  border-radius: 12px;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+}
+
+.folder-title-input:focus {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.folder-panel {
+  width: min(264px, 84%);
+  padding: 24px 20px;
+  border-radius: 32px;
+  background: var(--veil-glass-strong);
+  border: 1px solid var(--veil-border);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.22);
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px 10px;
+  justify-items: center;
+  animation: veil-pop-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* ── Widget Picker Bottom Sheet ── */
+.sheet-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 70;
+  background: rgba(12, 16, 22, 0.28);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  align-items: flex-end;
+  touch-action: none;
+  overscroll-behavior: none;
+  animation: veil-backdrop-in 180ms ease-out both;
+}
+
+.sheet-panel {
+  width: 100%;
+  max-height: 76%;
+  border-radius: 28px 28px 0 0;
+  background: var(--veil-shell-solid);
+  border-top: 1px solid var(--veil-border);
+  padding: 14px 18px calc(var(--safe-bottom) + 18px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  animation: app-open 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sheet-handle {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--veil-ink-faint);
+  margin: 0 auto;
+  opacity: 0.6;
+}
+
+/* ── Fullscreen App Host (100% opaque surface — never bleeds desktop through) ── */
+.app-host {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  background: var(--veil-shell-solid);
+  display: flex;
+  flex-direction: column;
+  overscroll-behavior: none;
+  animation: app-open 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes app-open {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.app-host-header {
+  padding: max(8px, calc(var(--safe-top) - 5px)) 14px 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--veil-shell-solid);
+  border-bottom: 1px solid var(--veil-hairline);
+  flex-shrink: 0;
+}
+
+.app-back-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--veil-accent);
+  font-size: 15px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 4px;
+  cursor: pointer;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.app-back-btn:active {
+  opacity: 0.6;
+  transform: scale(0.96);
+}
+
+/* ── Native iOS iMessage Styles (Apple HIG polished) ── */
+.imsg-root {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--veil-shell-solid);
+}
+
+.imsg-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding: 12px 16px calc(var(--safe-bottom) + 24px);
+}
+
+.imsg-large-title {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 4px 0 12px;
+  color: var(--veil-ink);
+}
+
+.imsg-search {
+  width: 100%;
+  height: 38px;
+  border-radius: 12px;
+  border: 0;
+  background: var(--veil-surface-muted);
+  color: var(--veil-ink);
+  padding: 0 12px 0 34px;
+  font-size: 16px;
+  outline: none;
+}
+
+.imsg-pinned-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 18px 0 20px;
+}
+
+.imsg-pinned-card {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.imsg-pinned-card:active {
+  transform: scale(0.94);
+}
+
+.imsg-pinned-avatar {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--veil-ink);
+  background: var(--veil-surface-strong);
+  border: 1px solid var(--veil-border);
+  box-shadow: var(--veil-shadow-icon);
+}
+
+.imsg-pinned-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--veil-ink);
+  letter-spacing: 0.01em;
+}
+
+.imsg-row {
+  appearance: none;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 11px 4px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  cursor: pointer;
+  border-bottom: 1px solid var(--veil-hairline);
+  transition: background-color 0.14s ease;
+}
+
+.imsg-row:active {
+  background: var(--veil-surface-muted);
+}
+
+.imsg-row-avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 17px;
+  font-weight: 600;
+  background: var(--veil-surface-strong);
+  border: 1px solid var(--veil-border);
+  color: var(--veil-ink);
+  flex-shrink: 0;
+}

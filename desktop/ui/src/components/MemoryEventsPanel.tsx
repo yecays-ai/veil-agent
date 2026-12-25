@@ -126,7 +126,7 @@ export function MemoryEventsPanel({
       <MemorySplitPane
         mobile={mode === "mobile"}
         selected={!!story}
-        scroll="standard"
+        scroll
         onBack={() => { if (canLeave()) { setStory(null); setStageIds([]); setStageTarget(""); } }}
         emptyText="选择一段经历"
         list={

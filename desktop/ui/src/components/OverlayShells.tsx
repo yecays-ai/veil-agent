@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { X } from "lucide-react";
+import { ChevronLeft, X } from "lucide-react";
 import { useDismiss, VEIL_MUTED } from "./uiPrimitives";
 
 function portal(node: ReactNode) {
@@ -29,8 +29,14 @@ export function ModalShell({
   useDismiss(open, onClose);
   if (!open) return null;
   return portal(
-    <div className={`fixed inset-0 ${zIndex} flex items-center justify-center p-4`} role={role} aria-modal="true" aria-label={ariaLabel}>
-      <div className="veil-backdrop-enter absolute inset-0 bg-black/26 backdrop-blur-[5px]" onClick={onClose} aria-hidden="true" />
+    <div
+      className={`fixed inset-0 ${zIndex} flex items-center justify-center p-4`}
+      style={{ overscrollBehavior: "none" }}
+      role={role}
+      aria-modal="true"
+      aria-label={ariaLabel}
+    >
+      <div className="veil-backdrop-enter absolute inset-0 bg-black/26 backdrop-blur-[5px]" style={{ touchAction: "none" }} onClick={onClose} aria-hidden="true" />
       <div
         className={`veil-pop-enter relative z-10 w-full ${maxWidth} ${panelClassName} overflow-hidden`}
         style={{
@@ -52,6 +58,7 @@ export function DrawerShell({
   title,
   subtitle,
   ariaLabel,
+  mobileFullPage = false,
   children,
 }: {
   open: boolean;
@@ -59,31 +66,66 @@ export function DrawerShell({
   title: string;
   subtitle?: string;
   ariaLabel: string;
+  mobileFullPage?: boolean;
   children: ReactNode;
 }) {
   useDismiss(open, onClose);
   if (!open) return null;
-  return portal(
-    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={ariaLabel}>
-      <div className="veil-backdrop-enter absolute inset-0 bg-black/22 backdrop-blur-[4px]" onClick={onClose} aria-hidden="true" />
-      <aside
-        className="veil-drawer-enter relative z-10 w-full max-w-[420px] h-full flex flex-col overflow-hidden"
+
+  const Panel = mobileFullPage ? "div" : "aside";
+  const panel = (
+    <Panel
+      className={
+        mobileFullPage
+          ? "veil-drawer-enter fixed inset-0 z-50 flex flex-col overflow-hidden"
+          : "veil-drawer-enter relative z-10 w-full max-w-[420px] h-full flex flex-col overflow-hidden"
+      }
+      role={mobileFullPage ? "dialog" : undefined}
+      aria-modal={mobileFullPage ? "true" : undefined}
+      aria-label={mobileFullPage ? ariaLabel : undefined}
+      style={{
+        backgroundColor: "var(--veil-shell-solid)",
+        color: "var(--veil-ink)",
+        ...(mobileFullPage
+          ? { overscrollBehavior: "none" }
+          : { borderLeft: "1px solid var(--veil-border)", boxShadow: "var(--veil-shadow-shell)" }),
+      }}
+    >
+      <header
+        className={`shrink-0 flex items-center justify-between ${mobileFullPage ? "px-3 pb-2.5 gap-2" : "px-6 pb-4 gap-3"}`}
         style={{
-          backgroundColor: "var(--veil-shell-solid)",
-          borderLeft: "1px solid var(--veil-border)",
-          boxShadow: "var(--veil-shadow-shell)",
-          color: "var(--veil-ink)",
+          paddingTop: mobileFullPage ? "var(--phone-nav-top, env(safe-area-inset-top, 0px))" : "calc(env(safe-area-inset-top, 0px) + 16px)",
+          borderBottom: "1px solid var(--veil-hairline)",
+          ...(mobileFullPage
+            ? { backgroundColor: "var(--veil-glass-strong)", backdropFilter: "blur(20px)", WebkitBackdropFilter: "blur(20px)" }
+            : {}),
         }}
       >
-        <header className="shrink-0 px-6 py-4 flex items-center justify-between gap-3" style={{ borderBottom: "1px solid var(--veil-hairline)" }}>
-          <div>
-            <h2 className="font-editorial text-[22px] leading-tight font-medium">{title}</h2>
-            {subtitle && (
-              <p className="text-[11.5px] mt-0.5" style={VEIL_MUTED}>
-                {subtitle}
-              </p>
-            )}
-          </div>
+        {mobileFullPage && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={`关闭${title}`}
+            className="inline-flex items-center gap-0.5 px-2 h-9 rounded-full text-[14.5px] font-medium cursor-pointer shrink-0"
+            style={{ color: "var(--veil-accent)" }}
+          >
+            <ChevronLeft className="w-5 h-5" />
+            <span>返回</span>
+          </button>
+        )}
+        <div className={mobileFullPage ? "min-w-0 text-center" : undefined}>
+          <h2 className={mobileFullPage ? "text-[16px] leading-tight font-semibold truncate" : "font-editorial text-[22px] leading-tight font-medium"}>
+            {title}
+          </h2>
+          {subtitle && (
+            <p className={`${mobileFullPage ? "text-[11px] truncate" : "text-[11.5px]"} mt-0.5`} style={VEIL_MUTED}>
+              {subtitle}
+            </p>
+          )}
+        </div>
+        {mobileFullPage ? (
+          <span className="w-[62px] shrink-0" aria-hidden="true" />
+        ) : (
           <button
             type="button"
             onClick={onClose}
@@ -93,9 +135,23 @@ export function DrawerShell({
           >
             <X className="w-4 h-4" />
           </button>
-        </header>
-        <div className="flex-1 overflow-y-auto veil-scroll px-5 py-5">{children}</div>
-      </aside>
-    </div>,
+        )}
+      </header>
+      <div
+        className={`flex-1 overflow-y-auto veil-scroll ${mobileFullPage ? "px-4 py-4" : "px-5 py-5"}`}
+        style={{ paddingBottom: `calc(env(safe-area-inset-bottom, 0px) + ${mobileFullPage ? 28 : 24}px)` }}
+      >
+        {children}
+      </div>
+    </Panel>
+  );
+
+  return portal(
+    mobileFullPage ? panel : (
+      <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={ariaLabel}>
+        <div className="veil-backdrop-enter absolute inset-0 bg-black/22 backdrop-blur-[4px]" onClick={onClose} aria-hidden="true" />
+        {panel}
+      </div>
+    ),
   );
 }

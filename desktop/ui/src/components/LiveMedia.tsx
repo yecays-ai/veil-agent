@@ -7,7 +7,7 @@ import { errorMessage, useAsyncTask, VEIL_MUTED } from "./uiPrimitives";
 import { createPhotoStack } from "./vendor/chat-photo-stack.js";
 import "./vendor/chat-photo-stack.css";
 
-export const voiceTranscript = (message: ChatMessage) => {
+const voiceTranscript = (message: ChatMessage) => {
   const text = message.media?.transcript || message.content;
   return text && !/^\[(voice message|语音)\]$/i.test(text) ? text : "";
 };
@@ -89,15 +89,27 @@ function ImageLightbox({
   return createPortal(
     <div
       role="dialog"
+      aria-modal="true"
       aria-label="查看原图"
-      className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black/80 p-4"
+      className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black/85 p-4"
+      style={{
+        touchAction: "none",
+        paddingTop: "calc(env(safe-area-inset-top, 0px) + 16px)",
+        paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)",
+      }}
       onClick={onClose}
     >
-      <button type="button" aria-label="关闭" className="absolute right-5 top-5 text-white text-2xl cursor-pointer" onClick={onClose}>
+      <button
+        type="button"
+        aria-label="关闭"
+        className="absolute right-4 w-11 h-11 rounded-full bg-white/15 backdrop-blur-md text-white text-2xl flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+        style={{ top: "calc(env(safe-area-inset-top, 0px) + 12px)" }}
+        onClick={onClose}
+      >
         ×
       </button>
       <img
-        className="max-w-full max-h-[85vh] object-contain"
+        className="max-w-full max-h-[80dvh] object-contain select-none"
         src={current.src}
         alt={current.alt}
         onClick={(e) => e.stopPropagation()}
@@ -112,9 +124,9 @@ function ImageLightbox({
       />
       {onNavigate && items.length > 1 && (
         <nav className="flex gap-6 items-center text-white p-3" onClick={(e) => e.stopPropagation()}>
-          <button type="button" aria-label="上一张" onClick={() => onNavigate(-1)}>‹</button>
-          <span>{index + 1} / {items.length}</span>
-          <button type="button" aria-label="下一张" onClick={() => onNavigate(1)}>›</button>
+          <button type="button" aria-label="上一张" className="w-10 h-10 rounded-full bg-white/15 flex items-center justify-center text-xl cursor-pointer active:scale-95" onClick={() => onNavigate(-1)}>‹</button>
+          <span className="font-mono-num text-sm">{index + 1} / {items.length}</span>
+          <button type="button" aria-label="下一张" className="w-10 h-10 rounded-full bg-white/15 flex items-center justify-center text-xl cursor-pointer active:scale-95" onClick={() => onNavigate(1)}>›</button>
         </nav>
       )}
     </div>,

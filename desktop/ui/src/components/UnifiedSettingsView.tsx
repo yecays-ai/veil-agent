@@ -3,11 +3,12 @@ import { useEffect, useState } from "react";
 import { Plus, RefreshCw, ChevronRight, Trash2, Pencil } from "lucide-react";
 import { api } from "../liveChat";
 import type { ThemeId } from "../types/veil";
-import type { DesktopAppearance } from "./VeilWallpaperLayer";
+import { THEME_OPTIONS, type DesktopAppearance } from "./VeilWallpaperLayer";
 import {
   CatalogForm,
   CustomCssSection,
   HairlineSwitch,
+  RangeSliders,
   UnderlineTabs,
   VEIL_ACCENT_STYLE,
   VEIL_BUTTON,
@@ -88,23 +89,6 @@ const SETTINGS_TABS = [
   ["appearance", "外观与偏好"],
 ] as const;
 
-const THEME_CARDS: {
-  id: ThemeId;
-  name: string;
-  desc: string;
-  bg: string;
-  ai: string;
-  user: string;
-  userInk: string;
-  ink: string;
-  accent: string;
-}[] = [
-  { id: "parchment", name: "暖羊皮纸", desc: "温润纸感与古铜点缀", bg: "#EFE7DA", ai: "#FFFDFA", user: "#E4D7BE", userInk: "#2B241D", ink: "#2B251F", accent: "#9A7D4F" },
-  { id: "rose", name: "暮粉玫瑰", desc: "柔和暮色玫瑰微光", bg: "#F2E2E7", ai: "#FFFCFD", user: "#C7748B", userInk: "#FFFAFB", ink: "#322227", accent: "#B85D77" },
-  { id: "mist", name: "雾岚石青", desc: "清冷晨雾与石青色调", bg: "#E1E8F0", ai: "#FFFFFF", user: "#D6E1EE", userInk: "#1E2935", ink: "#1F2833", accent: "#547292" },
-  { id: "midnight", name: "深夜黑墨", desc: "低眩光深咖护眼暗色", bg: "#1A1714", ai: "#2B2520", user: "#42362B", userInk: "#F4EDE2", ink: "#EFE9DF", accent: "#C5A46D" },
-];
-
 const CONFIG_SOURCE: Record<string, string> = {
   runtime: "运行时",
   startup: "启动时",
@@ -123,23 +107,24 @@ const CONFIG_TIMING: Record<string, string> = {
 function describeConfigObs(entry: ConfigOverviewEntry, obs?: ConfigObservation) {
   if (entry.sensitive || obs?.status === "redacted") return "不显示";
   if (obs?.status === "known") return `${obs.value}（${CONFIG_SOURCE[obs.source || ""] || "来源未核实"}）`;
-  if (obs?.status === "unset") return "未设置";
-  return "无法核实";
+  return obs?.status === "unset" ? "未设置" : "无法核实";
 }
 
 function formatConfigEntry(entry: ConfigOverviewEntry) {
-  const ready =
-    entry.readiness === "configured"
-      ? "凭据已配置（未探测）"
-      : entry.readiness === "missing"
-        ? "缺少凭据"
-        : "凭据未核实";
-  return `配置：${describeConfigObs(entry, entry.configured)}；实际生效：${describeConfigObs(entry, entry.effective)}；生效时机：${CONFIG_TIMING[entry.apply_mode || ""] || "未核实"}${entry.readiness ? `；${ready}` : ""}${entry.pending_restart === true ? "；待重启" : ""}`;
+  const ready = entry.readiness === "configured"
+    ? "凭据已配置（未探测）"
+    : entry.readiness === "missing" ? "缺少凭据" : "凭据未核实";
+  return [
+    `配置：${describeConfigObs(entry, entry.configured)}`,
+    `实际生效：${describeConfigObs(entry, entry.effective)}`,
+    `生效时机：${CONFIG_TIMING[entry.apply_mode || ""] || "未核实"}`,
+    entry.readiness && ready,
+    entry.pending_restart === true && "待重启",
+  ].filter(Boolean).join("；");
 }
 
-function pickEndpoint(old: string, endpoints: Endpoint[]) {
-  return old === "builtin" || endpoints.some((e) => e.id === old) ? old : endpoints[0]?.id || "";
-}
+const pickEndpoint = (old: string, endpoints: Endpoint[]) =>
+  old === "builtin" || endpoints.some((e) => e.id === old) ? old : endpoints[0]?.id || "";
 
 function parseJsonObject(raw: string): Record<string, unknown> {
   const parsed = JSON.parse(raw);
@@ -147,61 +132,45 @@ function parseJsonObject(raw: string): Record<string, unknown> {
   return parsed;
 }
 
-type SliderSpec = readonly [string, string, number, number, number, (value: number) => Partial<DesktopAppearance>];
+type WindowsApp = { app_id: string; label: string; text_input?: boolean };
+type WindowsAppList = Record<"builtin" | "apps" | "candidates", WindowsApp[]>;
 
-function AppearanceSliders({
-  items,
-  appearance,
-  onChange,
-  gap = "gap-4",
-}: {
-  items: readonly SliderSpec[];
-  appearance: DesktopAppearance;
-  onChange: (next: DesktopAppearance) => void;
-  gap?: string;
-}) {
-  return (
-    <div className={`grid grid-cols-1 sm:grid-cols-2 ${gap}`}>
-      {items.map(([label, display, min, max, val, patch]) => (
-        <label key={label} className="space-y-1.5 text-[12.5px]">
-          <div className="flex justify-between">
-            <span>{label}</span>
-            <span className="font-mono-num" style={VEIL_MUTED}>{display}</span>
-          </div>
-          <input
-            type="range"
-            min={min}
-            max={max}
-            value={val}
-            onChange={(e) => onChange({ ...appearance, ...patch(Number(e.target.value)) })}
-            className="w-full accent-[var(--veil-accent)] cursor-pointer"
-          />
-        </label>
-      ))}
+function WindowsAppsCard() {
+  const [list, setList] = useState<WindowsAppList | null>(null);
+  const { busy, error, run } = useAsyncTask(true);
+  const load = (change?: { add: string } | { remove: string }) =>
+    void run(async () => setList(await api<WindowsAppList>("/api/windows-apps", change)));
+  const button = (label: string, click: () => void) =>
+    <button type="button" className={VEIL_BUTTON} disabled={busy} onClick={click}>{label}</button>;
+  const headings = { builtin: "内置软件", apps: "已允许", candidates: "当前可添加" };
+  return <section className={VEIL_PANEL} style={VEIL_PANEL_STYLE} aria-label="可操作的软件">
+    <div className="flex items-center justify-between gap-2">
+      <h2 className="text-sm font-medium">可操作的软件</h2>
+      {button(list ? "刷新软件列表" : "查看软件列表", () => load())}
     </div>
-  );
+    <p className="text-xs mt-1" style={VEIL_MUTED}>先在电脑上打开软件，再为它添加或撤销操作权限。</p>
+    {error && <p role="alert">{error}</p>}
+    {list && (["builtin", "apps", "candidates"] as const).map(group => (
+      <div key={group} className="mt-3 text-sm">
+        <h3>{headings[group]}</h3>
+        {!list[group].length && <p className="text-xs" style={VEIL_MUTED}>暂无</p>}
+        {list[group].map(app => <div key={app.app_id} className="flex items-center gap-2 py-1">
+          <span className="flex-1">{app.label || app.app_id}</span>
+          {group === "apps" && !app.text_input && button("允许普通输入", () => load({add: app.app_id}))}
+          {group === "apps" && button("撤销", () => load({remove: app.app_id}))}
+          {group === "candidates" && button("允许点击和普通输入", () => load({add: app.app_id}))}
+        </div>)}
+      </div>))}
+  </section>;
 }
 
-function ProviderButton({
-  active,
-  title,
-  subtitle,
-  onClick,
-}: {
-  active: boolean;
-  title: string;
-  subtitle: string;
-  onClick: () => void;
-}) {
+function ProviderButton({ active, title, subtitle, onClick }: { active: boolean; title: string; subtitle: string; onClick: () => void }) {
   return (
     <button
       type="button"
       onClick={onClick}
       className="px-3 py-1.5 rounded-full text-[12.5px] whitespace-nowrap transition-colors cursor-pointer shrink-0 md:w-full md:py-2.5 md:rounded-[14px] md:text-left md:flex md:items-center md:justify-between md:gap-2"
-      style={{
-        backgroundColor: active ? "var(--veil-accent-soft)" : "transparent",
-        color: active ? "var(--veil-ink)" : "var(--veil-ink-secondary)",
-      }}
+      style={{ backgroundColor: active ? "var(--veil-accent-soft)" : "transparent", color: active ? "var(--veil-ink)" : "var(--veil-ink-secondary)" }}
     >
       <div className="min-w-0">
         <div className="text-[13.5px] font-medium truncate">{title}</div>
@@ -227,8 +196,6 @@ export function UnifiedSettingsView({
   const [view, setView] = useState<View | null>(null);
   const [tab, setTab] = useState<"models" | "routing" | "appearance">("models");
   const [selected, setSelected] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
   const [form, setForm] = useState<
     | { kind: "endpoint"; draft: ProviderDraft }
     | { kind: "custom"; draft: ModelDraft }
@@ -240,7 +207,9 @@ export function UnifiedSettingsView({
   const [role, setRole] = useState("peter");
   const [options, setOptions] = useState("");
   const [overview, setOverview] = useState<ConfigOverviewEntry[] | null>(null);
+  const task = useAsyncTask();
   const overviewTask = useAsyncTask(true);
+  const { busy, error } = task;
 
   const endpointForm = form?.kind === "endpoint" ? form.draft : null;
   const modelForm = form?.kind === "custom" ? form.draft : null;
@@ -250,46 +219,40 @@ export function UnifiedSettingsView({
   const setBuiltinForm = (draft: BuiltinModelDraft) => setForm({ kind: "builtin", draft });
 
   async function load() {
-    setError("");
+    task.setError("");
     try {
       const data = await api<{ models: View }>("/api/events?after=999999999999&context=none");
       if (!data.models) throw Error("模型设置尚未就绪");
       setView(data.models);
       setSelected((old) => pickEndpoint(old, data.models.endpoints));
     } catch (e) {
-      setError(errorMessage(e));
+      task.setError(errorMessage(e));
     }
   }
 
-  useEffect(() => {
-    void load();
-  }, []);
-
-  useEffect(() => {
-    setOptions(JSON.stringify(view?.request_options?.[role] || {}, null, 2));
-  }, [view, role]);
+  useEffect(() => { void load(); }, []);
+  useEffect(() => { setOptions(JSON.stringify(view?.request_options?.[role] || {}, null, 2)); }, [view, role]);
 
   async function save(change: Record<string, unknown>, path = "/api/models") {
     if (busy) return false;
-    setBusy(true);
-    setError("");
-    try {
-      const data = await api<{ models: View }>(path, change);
-      setView(data.models);
-      return true;
-    } catch (e) {
-      const conflict = e as { status?: number; data?: { models?: View } };
-      if (conflict.status === 409 && conflict.data?.models) {
-        const fresh = conflict.data.models;
-        setView(fresh);
-        setSelected((old) => pickEndpoint(old, fresh.endpoints));
-        setForm(null);
-      }
-      setError(errorMessage(e));
-      return false;
-    } finally {
-      setBusy(false);
-    }
+    return Boolean(
+      await task.run(async () => {
+        try {
+          const data = await api<{ models: View }>(path, change);
+          setView(data.models);
+          return true;
+        } catch (e) {
+          const conflict = e as { status?: number; data?: { models?: View } };
+          const latest = conflict.data?.models;
+          if (conflict.status === 409 && latest) {
+            setView(latest);
+            setSelected((old) => pickEndpoint(old, latest.endpoints));
+            setForm(null);
+          }
+          throw e;
+        }
+      }),
+    );
   }
 
   async function loadOverview() {
@@ -297,7 +260,6 @@ export function UnifiedSettingsView({
       try {
         const data = await api<ConfigOverviewResponse>("/api/config/overview");
         if (data?.schema_version !== 1 || !Array.isArray(data.entries)) {
-          setOverview(null);
           throw Error("配置总览格式不受支持");
         }
         setOverview(data.entries as ConfigOverviewEntry[]);
@@ -309,11 +271,12 @@ export function UnifiedSettingsView({
   }
 
   const catalog = (endpoints: Partial<Endpoint>[], models: Model[]) => save({ endpoints, models });
-  const custom = (view?.models || []).filter((m) => !m.builtin);
+  const models = view?.models || [];
+  const custom = models.filter((m) => !m.builtin);
   const endpoint = view?.endpoints.find((e) => e.id === selected);
   const builtinView = selected === "builtin";
   const visibleModels = builtinView
-    ? (view?.models || []).filter((m) => m.builtin)
+    ? models.filter((m) => m.builtin)
     : custom.filter((m) => m.endpoint === endpoint?.id);
 
   function editModel(m: Model) {
@@ -349,18 +312,11 @@ export function UnifiedSettingsView({
     }
   }
 
-  async function fetchModels(endpointId: string) {
-    setBusy(true);
-    setError("");
-    try {
+  const fetchModels = (endpointId: string) =>
+    task.run(async () => {
       const result = await api<{ models: FetchedModel[] }>("/api/models/fetch", { endpoint_id: endpointId });
       setFetched(result.models);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  }
+    });
 
   async function removeEndpoint(p: Endpoint) {
     if (!view || !window.confirm(`删除「${p.name}」及其模型？`)) return;
@@ -406,27 +362,21 @@ export function UnifiedSettingsView({
     await catalog(view.endpoints, custom.filter((x) => x.id !== m.id));
   }
 
-  async function saveOptions() {
+  async function saveJsonOptions(asPreset = false) {
     if (!view) return;
     try {
       const parsed = parseJsonObject(options);
-      const request_options = { ...view.request_options };
-      if (Object.keys(parsed).length) request_options[role] = parsed;
-      else delete request_options[role];
-      await save({ request_options });
+      if (asPreset) {
+        if (view.presets?.[presetName] && !window.confirm("覆盖同名预设？")) return;
+        if (await save({ presets: { ...view.presets, [presetName]: parsed } })) setPresetName("");
+      } else {
+        const request_options = { ...view.request_options };
+        if (Object.keys(parsed).length) request_options[role] = parsed;
+        else delete request_options[role];
+        await save({ request_options });
+      }
     } catch (e) {
-      setError(errorMessage(e));
-    }
-  }
-
-  async function savePreset() {
-    if (!view) return;
-    try {
-      const parsed = parseJsonObject(options);
-      if (view.presets?.[presetName] && !window.confirm("覆盖同名预设？")) return;
-      if (await save({ presets: { ...view.presets, [presetName]: parsed } })) setPresetName("");
-    } catch (e) {
-      setError(errorMessage(e));
+      task.setError(errorMessage(e));
     }
   }
 
@@ -439,6 +389,10 @@ export function UnifiedSettingsView({
       });
     }
   }
+
+  const patchAppearance = (next: Partial<DesktopAppearance>) => {
+    if (appearance) onChangeAppearance?.({ ...appearance, ...next });
+  };
 
   const selectProvider = (id: string) => {
     setSelected(id);
@@ -463,11 +417,15 @@ export function UnifiedSettingsView({
               <RefreshCw size={16} />
             </button>
           </div>
-          <UnderlineTabs tabs={SETTINGS_TABS} active={tab} onSelect={setTab} className="flex items-center gap-6 overflow-x-auto veil-no-scrollbar" />
+          <UnderlineTabs tabs={SETTINGS_TABS} active={tab} onSelect={setTab}
+            className="flex items-center gap-6 overflow-x-auto veil-no-scrollbar" />
         </div>
       </header>
 
-      <div className={`flex-1 min-h-0 ${tab === "models" ? "overflow-hidden flex flex-col" : "overflow-y-auto veil-scroll px-4 md:px-10 py-6"}`}>
+      <div
+        className={`flex-1 min-h-0 ${tab === "models" ? "overflow-hidden flex flex-col" : "overflow-y-auto veil-scroll px-4 md:px-10 py-6"}`}
+        style={tab !== "models" ? { paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 32px)" } : undefined}
+      >
         <div className={`max-w-[980px] w-full mx-auto ${tab === "models" ? "flex-1 min-h-0 flex flex-col" : "space-y-4"}`}>
           {error && <p role="alert" className="text-sm" style={{ color: "var(--veil-danger)" }}>{error}</p>}
           {!view && !error && <p className="text-sm" style={VEIL_MUTED}>读取中…</p>}
@@ -510,100 +468,103 @@ export function UnifiedSettingsView({
               </aside>
 
               <div className="flex-1 min-w-0 overflow-y-auto veil-scroll px-4 py-4 veil-safe-bottom md:py-6 md:pl-8 md:pr-0 space-y-4">
-                {builtinForm ? (
+                {form ? (
                   <CatalogForm
-                    title={`编辑 ${builtinForm.endpoint_name}`}
+                    title={
+                      builtinForm ? `编辑 ${builtinForm.endpoint_name}`
+                        : endpointForm ? (endpointForm.id ? "编辑中转站" : "添加中转站")
+                        : modelForm?.id ? "编辑模型" : "添加模型"
+                    }
                     busy={busy}
-                    onSubmit={saveBuiltin}
+                    onSubmit={builtinForm ? saveBuiltin : endpointForm ? saveEndpoint : saveModel}
                     onClose={() => setForm(null)}
                     extraActions={
-                      view.models.find((m) => m.builtin && m.endpoint_name === builtinForm.endpoint_name)?.overridden && (
+                      builtinForm && view.models.find((m) => m.builtin && m.endpoint_name === builtinForm.endpoint_name)?.overridden && (
                         <button type="button" className={VEIL_BUTTON} disabled={busy} onClick={() => void resetBuiltin()}>
                           恢复默认
                         </button>
                       )
                     }
                   >
-                    {draftField("模型 ID", builtinForm, setBuiltinForm, "model", { required: true })}
-                    {draftField("API 地址", builtinForm, setBuiltinForm, "base_url", { required: true, type: "url" })}
-                    {draftField("API Key（留空保留原来的）", builtinForm, setBuiltinForm, "key", { type: "password", autoComplete: "off" })}
-                    <div className="grid grid-cols-2 gap-2">
-                      {maxInputField(builtinForm, setBuiltinForm, false)}
-                      {draftField("最大输出 tokens", builtinForm, setBuiltinForm, "max_output_tokens", { type: "number", min: "1" })}
-                    </div>
-                    {tokenPriceFields(builtinForm, setBuiltinForm, true)}
-                    <div className="grid grid-cols-2 gap-2">
-                      {protocolField(builtinForm, setBuiltinForm)}
-                      {reasoningField(builtinForm, setBuiltinForm)}
-                    </div>
-                    {thinkingField(builtinForm, setBuiltinForm)}
-                    <ProtocolOptions value={builtinForm} onChange={(value) => setBuiltinForm({ ...builtinForm, ...value })} />
-                  </CatalogForm>
-                ) : endpointForm ? (
-                  <CatalogForm
-                    title={endpointForm.id ? "编辑中转站" : "添加中转站"}
-                    busy={busy}
-                    onSubmit={saveEndpoint}
-                    onClose={() => setForm(null)}
-                  >
-                    {draftField("名称", endpointForm, setEndpointForm, "name", { required: true })}
-                    {draftField("API 地址", endpointForm, setEndpointForm, "base_url", { required: true, type: "url" })}
-                    {draftField(endpointForm.id ? "API Key（留空保留原来的）" : "API Key", endpointForm, setEndpointForm, "key", {
-                      type: "password",
-                      autoComplete: "off",
-                      required: !endpointForm.id,
-                    })}
-                  </CatalogForm>
-                ) : modelForm ? (
-                  <CatalogForm
-                    title={modelForm.id ? "编辑模型" : "添加模型"}
-                    busy={busy}
-                    onSubmit={saveModel}
-                    onClose={() => setForm(null)}
-                  >
-                    <div className="flex gap-2">
-                      <button type="button" disabled={busy} className={VEIL_BUTTON} style={VEIL_PANEL_STYLE} onClick={() => void fetchModels(modelForm.endpoint)}>
-                        获取模型列表
-                      </button>
-                      {fetched.length > 0 && (
-                        <select
-                          aria-label="选择模型"
-                          className="min-w-0 flex-1 rounded-xl px-2 text-sm"
-                          style={VEIL_INPUT_STYLE}
-                          value=""
-                          onChange={(e) => {
-                            const item = fetched.find((m) => m.id === e.target.value);
-                            if (item) {
-                              setModelForm({
-                                ...modelForm,
-                                model: item.id,
-                                max_input_tokens: String(item.max_input_tokens || modelForm.max_input_tokens),
-                              });
-                            }
-                          }}
-                        >
-                          <option value="">选择已获取模型</option>
-                          {fetched.map((m) => (
-                            <option key={m.id} value={m.id}>{m.id}</option>
-                          ))}
-                        </select>
-                      )}
-                    </div>
-                    {draftField("模型 ID", modelForm, setModelForm, "model", { required: true })}
-                    {draftField("显示名", modelForm, setModelForm, "label")}
-                    <div className="grid grid-cols-2 gap-3">
-                      {protocolField(modelForm, setModelForm)}
-                      {maxInputField(modelForm, setModelForm, true)}
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      {selectField("计费", modelForm, setModelForm, "billing", [["tokens", "按 token"], ["call", "按次"]])}
-                      {reasoningField(modelForm, setModelForm)}
-                    </div>
-                    {modelForm.billing === "call"
-                      ? draftField("每次价格（元）", modelForm, setModelForm, "cny_per_call", { type: "number", min: "0", step: "any", required: true })
-                      : tokenPriceFields(modelForm, setModelForm, false)}
-                    {thinkingField(modelForm, setModelForm)}
-                    <ProtocolOptions value={modelForm} onChange={setModelForm} />
+                    {builtinForm ? (
+                      <>
+                        {draftField("模型 ID", builtinForm, setBuiltinForm, "model", { required: true })}
+                        {draftField("API 地址", builtinForm, setBuiltinForm, "base_url", { required: true, type: "url" })}
+                        {draftField("API Key（留空保留原来的）", builtinForm, setBuiltinForm, "key", { type: "password", autoComplete: "off" })}
+                        <div className="grid grid-cols-2 gap-2">
+                          {maxInputField(builtinForm, setBuiltinForm, false)}
+                          {draftField("最大输出 tokens", builtinForm, setBuiltinForm, "max_output_tokens", { type: "number", min: "1" })}
+                        </div>
+                        {tokenPriceFields(builtinForm, setBuiltinForm, true)}
+                        <div className="grid grid-cols-2 gap-2">
+                          {protocolField(builtinForm, setBuiltinForm)}
+                          {reasoningField(builtinForm, setBuiltinForm)}
+                        </div>
+                        {thinkingField(builtinForm, setBuiltinForm)}
+                        <ProtocolOptions value={builtinForm} onChange={(value) => setBuiltinForm({ ...builtinForm, ...value })} />
+                      </>
+                    ) : endpointForm ? (
+                      <>
+                        {draftField("名称", endpointForm, setEndpointForm, "name", { required: true })}
+                        {draftField("API 地址", endpointForm, setEndpointForm, "base_url", { required: true, type: "url" })}
+                        {draftField(endpointForm.id ? "API Key（留空保留原来的）" : "API Key", endpointForm, setEndpointForm, "key", {
+                          type: "password",
+                          autoComplete: "off",
+                          required: !endpointForm.id,
+                        })}
+                      </>
+                    ) : modelForm && (
+                      <>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            className={VEIL_BUTTON}
+                            style={VEIL_PANEL_STYLE}
+                            onClick={() => void fetchModels(modelForm.endpoint)}>
+                            获取模型列表
+                          </button>
+                          {fetched.length > 0 && (
+                            <select
+                              aria-label="选择模型"
+                              className="min-w-0 flex-1 rounded-xl px-2 text-sm"
+                              style={VEIL_INPUT_STYLE}
+                              value=""
+                              onChange={(e) => {
+                                const item = fetched.find((m) => m.id === e.target.value);
+                                if (item) {
+                                  setModelForm({
+                                    ...modelForm,
+                                    model: item.id,
+                                    max_input_tokens: String(item.max_input_tokens || modelForm.max_input_tokens),
+                                  });
+                                }
+                              }}
+                            >
+                              <option value="">选择已获取模型</option>
+                              {fetched.map((m) => (
+                                <option key={m.id} value={m.id}>{m.id}</option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                        {draftField("模型 ID", modelForm, setModelForm, "model", { required: true })}
+                        {draftField("显示名", modelForm, setModelForm, "label")}
+                        <div className="grid grid-cols-2 gap-3">
+                          {protocolField(modelForm, setModelForm)}
+                          {maxInputField(modelForm, setModelForm, true)}
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                          {selectField("计费", modelForm, setModelForm, "billing", [["tokens", "按 token"], ["call", "按次"]])}
+                          {reasoningField(modelForm, setModelForm)}
+                        </div>
+                        {modelForm.billing === "call"
+                          ? draftField("每次价格（元）", modelForm, setModelForm, "cny_per_call", { type: "number", min: "0", step: "any", required: true })
+                          : tokenPriceFields(modelForm, setModelForm, false)}
+                        {thinkingField(modelForm, setModelForm)}
+                        <ProtocolOptions value={modelForm} onChange={setModelForm} />
+                      </>
+                    )}
                   </CatalogForm>
                 ) : builtinView || endpoint ? (
                   <>
@@ -618,10 +579,18 @@ export function UnifiedSettingsView({
                           </p>
                         </div>
                         <div className="flex gap-1">
-                          <button className={VEIL_BUTTON} type="button" onClick={() => { setModelForm(modelDraft(endpoint.id)); setFetched([]); }} aria-label="添加模型">
+                          <button className={VEIL_BUTTON} type="button" onClick={() => {
+                              setModelForm(modelDraft(endpoint.id));
+                              setFetched([]);
+                            }}
+                            aria-label="添加模型">
                             <Plus size={15} />
                           </button>
-                          <button className={VEIL_BUTTON} type="button" onClick={() => setEndpointForm({ id: endpoint.id, name: endpoint.name, base_url: endpoint.base_url, key: "" })} aria-label="编辑中转站">
+                          <button
+                            className={VEIL_BUTTON}
+                            type="button"
+                            onClick={() => setEndpointForm({ id: endpoint.id, name: endpoint.name, base_url: endpoint.base_url, key: "" })}
+                            aria-label="编辑中转站">
                             <Pencil size={15} />
                           </button>
                           <button className={VEIL_BUTTON} type="button" onClick={() => void removeEndpoint(endpoint)} aria-label="删除中转站">
@@ -733,7 +702,12 @@ export function UnifiedSettingsView({
                     value={options}
                     onChange={(e) => setOptions(e.target.value)}
                   />
-                  <button type="button" className={VEIL_BUTTON} style={VEIL_PANEL_STYLE} disabled={busy} onClick={() => void saveOptions()}>
+                  <button
+                    type="button"
+                    className={VEIL_BUTTON}
+                    style={VEIL_PANEL_STYLE}
+                    disabled={busy}
+                    onClick={() => void saveJsonOptions(false)}>
                     保存参数
                   </button>
                   <button
@@ -756,8 +730,7 @@ export function UnifiedSettingsView({
                           type="button"
                           className="text-xs py-1"
                           disabled={busy}
-                          onClick={() => void save({ request_options: { ...view.request_options, [role]: preset } })}
-                        >
+                          onClick={() => void save({ request_options: { ...view.request_options, [role]: preset } })}>
                           {name}
                         </button>
                         <button
@@ -780,15 +753,13 @@ export function UnifiedSettingsView({
                       style={VEIL_INPUT_STYLE}
                       aria-label="预设名称"
                       value={presetName}
-                      onChange={(e) => setPresetName(e.target.value)}
-                    />
+                      onChange={(e) => setPresetName(e.target.value)} />
                     <button
                       type="button"
                       className={VEIL_BUTTON}
                       style={VEIL_PANEL_STYLE}
                       disabled={busy || !presetName.trim()}
-                      onClick={() => void savePreset()}
-                    >
+                      onClick={() => void saveJsonOptions(true)}>
                       存为预设
                     </button>
                   </div>
@@ -797,30 +768,31 @@ export function UnifiedSettingsView({
             </div>
           )}
 
-          {phonePush && tab === "appearance" && (
-            <div className={`${VEIL_PANEL} flex items-center justify-between gap-3`} style={VEIL_PANEL_STYLE}>
-              <div>
-                <h2 className="text-sm font-medium">手机通知</h2>
-                {phonePush.message && <p className="text-xs mt-1" style={VEIL_MUTED}>{phonePush.message}</p>}
-              </div>
-              <HairlineSwitch
-                checked={phonePush.enabled}
-                disabled={phonePush.busy || !phonePush.available}
-                ariaLabel="手机通知"
-                onChange={() => onPhonePush?.(!phonePush.enabled)}
-              />
-            </div>
-          )}
-
           {tab === "appearance" && (
             <div className="space-y-5">
+              {phonePush === undefined && <WindowsAppsCard />}
+              {phonePush && (
+                <div className={`${VEIL_PANEL} flex items-center justify-between gap-3`} style={VEIL_PANEL_STYLE}>
+                  <div>
+                    <h2 className="text-sm font-medium">手机通知</h2>
+                    {phonePush.message && <p className="text-xs mt-1" style={VEIL_MUTED}>{phonePush.message}</p>}
+                  </div>
+                  <HairlineSwitch
+                    checked={phonePush.enabled}
+                    disabled={phonePush.busy || !phonePush.available}
+                    ariaLabel="手机通知"
+                    onChange={() => onPhonePush?.(!phonePush.enabled)}
+                  />
+                </div>
+              )}
+
               <section className={`${VEIL_PANEL} space-y-4`} style={VEIL_PANEL_STYLE}>
                 <div>
                   <h2 className="text-[14.5px] font-semibold">主题风格</h2>
                   <p className="text-[12px] mt-0.5" style={VEIL_MUTED}>切换全站色彩与聊天气泡基调</p>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  {THEME_CARDS.map((card) => {
+                  {THEME_OPTIONS.map((card) => {
                     const active = theme === card.id;
                     return (
                       <button
@@ -829,25 +801,22 @@ export function UnifiedSettingsView({
                         aria-pressed={active}
                         onClick={() => onSelectTheme?.(card.id)}
                         className="text-left rounded-[20px] p-3.5 transition-all cursor-pointer veil-press"
-                        style={{
-                          backgroundColor: "var(--veil-surface)",
-                          border: active ? "2px solid var(--veil-accent)" : "1px solid var(--veil-border)",
-                        }}
+                        style={{ backgroundColor: "var(--veil-surface)", border: active ? "2px solid var(--veil-accent)" : "1px solid var(--veil-border)" }}
                       >
                         <div className="h-[74px] rounded-[14px] p-2.5 flex flex-col justify-between mb-3" style={{ backgroundColor: card.bg }}>
                           <div className="flex justify-start">
-                            <span className="px-2.5 py-1 rounded-xl text-[10px]" style={{ backgroundColor: card.ai, color: card.ink }}>
-                              今天过得怎么样？
-                            </span>
+                            <span
+                              className="px-2.5 py-1 rounded-xl text-[10px]"
+                              style={{ backgroundColor: card.ai, color: card.ink }}>今天过得怎么样？</span>
                           </div>
                           <div className="flex justify-end">
-                            <span className="px-2.5 py-1 rounded-xl text-[10px]" style={{ backgroundColor: card.user, color: card.userInk }}>
-                              刚换好新主题 ✨
-                            </span>
+                            <span
+                              className="px-2.5 py-1 rounded-xl text-[10px]"
+                              style={{ backgroundColor: card.user, color: card.userInk }}>刚换好新主题 ✨</span>
                           </div>
                         </div>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[13.5px] font-semibold" style={{ color: "var(--veil-ink)" }}>{card.name}</span>
+                          <span className="text-[13.5px] font-semibold" style={{ color: "var(--veil-ink)" }}>{card.cardName}</span>
                           <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: card.accent }} />
                         </div>
                         <p className="text-[11.5px] mt-0.5" style={VEIL_MUTED}>{card.desc}</p>
@@ -858,76 +827,83 @@ export function UnifiedSettingsView({
               </section>
 
               {appearance && onChangeAppearance && (
-                <WallpaperPickerCard
-                  strong
-                  className={`${VEIL_PANEL} space-y-4`}
-                  title="背景图片"
-                  description="上传自定义背景照片，支持调节透明度与高斯模糊"
-                  imageUrl={wallpaperUrl || null}
-                  onChange={(url) => onChangeWallpaper?.(url)}
-                  uploadLabel="上传背景图"
-                  replaceLabel="更换背景图"
-                  clearLabel="清除背景"
-                >
-                  <AppearanceSliders
-                    appearance={appearance}
-                    onChange={onChangeAppearance}
-                    items={[
-                      ["背景图可见度", `${Math.round(appearance.wallpaperOpacity * 100)}%`, 15, 100, Math.round(appearance.wallpaperOpacity * 100), (v) => ({ wallpaperOpacity: v / 100 })],
-                      ["背景模糊度", `${appearance.wallpaperBlur}px`, 0, 24, appearance.wallpaperBlur, (v) => ({ wallpaperBlur: v })],
-                    ]}
-                  />
-                </WallpaperPickerCard>
-              )}
+                <>
+                  <WallpaperPickerCard
+                    strong
+                    className={`${VEIL_PANEL} space-y-4`}
+                    title="背景图片"
+                    description="上传自定义背景照片，支持调节透明度与高斯模糊"
+                    imageUrl={wallpaperUrl || null}
+                    onChange={(url) => onChangeWallpaper?.(url)}
+                    blur={appearance.wallpaperBlur}
+                    onBlur={(wallpaperBlur) => patchAppearance({ wallpaperBlur })}
+                    uploadLabel="上传背景图"
+                    replaceLabel="更换背景图"
+                    clearLabel="清除背景"
+                  >
+                    <RangeSliders
+                      className="grid grid-cols-1 sm:grid-cols-2 gap-4"
+                      labelClassName="space-y-1.5 text-[12.5px]"
+                      items={[
+                        ["背景图可见度", `${Math.round(appearance.wallpaperOpacity * 100)}%`, 15, 100,
+                          Math.round(appearance.wallpaperOpacity * 100), (v) => patchAppearance({ wallpaperOpacity: v / 100 }),
+                        ],
+                        ["背景模糊度", `${appearance.wallpaperBlur}px`, 0, 24, appearance.wallpaperBlur, (wallpaperBlur) => patchAppearance({ wallpaperBlur })],
+                      ]}
+                    />
+                  </WallpaperPickerCard>
 
-              {appearance && onChangeAppearance && (
-                <section className={`${VEIL_PANEL} space-y-5`} style={VEIL_PANEL_STYLE}>
-                  <h2 className="text-[14.5px] font-semibold">通透度与阅读偏好</h2>
-                  <AppearanceSliders
-                    appearance={appearance}
-                    onChange={onChangeAppearance}
-                    gap="gap-5"
-                    items={[
-                      ["整体界面不透明度", `${Math.round(appearance.surfaceOpacity * 100)}%`, 55, 98, Math.round(appearance.surfaceOpacity * 100), (v) => ({ surfaceOpacity: v / 100 })],
-                      ["聊天气泡不透明度", `${Math.round(appearance.bubbleOpacity * 100)}%`, 60, 100, Math.round(appearance.bubbleOpacity * 100), (v) => ({ bubbleOpacity: v / 100 })],
-                    ]}
-                  />
-                  <div className="pt-4 flex items-center justify-between gap-3 flex-wrap" style={{ borderTop: "1px solid var(--veil-hairline)" }}>
-                    <div>
-                      <div className="text-[13px] font-medium">聊天气泡字号</div>
-                      <div className="text-[11.5px] mt-0.5" style={VEIL_MUTED}>调节聊天正文的阅读大小</div>
+                  <section className={`${VEIL_PANEL} space-y-5`} style={VEIL_PANEL_STYLE}>
+                    <h2 className="text-[14.5px] font-semibold">通透度与阅读偏好</h2>
+                    <RangeSliders
+                      className="grid grid-cols-1 sm:grid-cols-2 gap-5"
+                      labelClassName="space-y-1.5 text-[12.5px]"
+                      items={[
+                        ["整体界面不透明度", `${Math.round(appearance.surfaceOpacity * 100)}%`, 55, 98,
+                          Math.round(appearance.surfaceOpacity * 100), (v) => patchAppearance({ surfaceOpacity: v / 100 }),
+                        ],
+                        ["聊天气泡不透明度", `${Math.round(appearance.bubbleOpacity * 100)}%`, 60, 100,
+                          Math.round(appearance.bubbleOpacity * 100), (v) => patchAppearance({ bubbleOpacity: v / 100 }),
+                        ],
+                      ]}
+                    />
+                    <div
+                      className="pt-4 flex items-center justify-between gap-3 flex-wrap"
+                      style={{ borderTop: "1px solid var(--veil-hairline)" }}>
+                      <div>
+                        <div className="text-[13px] font-medium">聊天气泡字号</div>
+                        <div className="text-[11.5px] mt-0.5" style={VEIL_MUTED}>调节聊天正文的阅读大小</div>
+                      </div>
+                      <div className="flex items-center gap-1.5 p-1 rounded-full" style={{ backgroundColor: "var(--veil-surface-muted)" }}>
+                        {([["compact", "紧凑"], ["normal", "标准"], ["large", "舒适"]] as const).map(([id, label]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => patchAppearance({ fontSize: id })}
+                            className="px-3.5 py-1.5 rounded-full text-[12px] font-medium cursor-pointer transition-colors"
+                            style={appearance.fontSize === id ? VEIL_ACCENT_STYLE : { backgroundColor: "transparent", color: "var(--veil-ink-secondary)" }}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5 p-1 rounded-full" style={{ backgroundColor: "var(--veil-surface-muted)" }}>
-                      {([["compact", "紧凑"], ["normal", "标准"], ["large", "舒适"]] as const).map(([id, label]) => (
-                        <button
-                          key={id}
-                          type="button"
-                          onClick={() => onChangeAppearance({ ...appearance, fontSize: id })}
-                          className="px-3.5 py-1.5 rounded-full text-[12px] font-medium cursor-pointer transition-colors"
-                          style={appearance.fontSize === id ? VEIL_ACCENT_STYLE : { backgroundColor: "transparent", color: "var(--veil-ink-secondary)" }}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </section>
-              )}
+                  </section>
 
-              {appearance && onChangeAppearance && (
-                <CustomCssSection
-                  className={`${VEIL_PANEL} space-y-3.5`}
-                  title="全局自定义 CSS"
-                  description="作用于全站界面；聊天室内的「聊天专属 CSS」可单独覆盖此处样式"
-                  value={appearance.globalCustomCss}
-                  onChange={(globalCustomCss) => onChangeAppearance({ ...appearance, globalCustomCss })}
-                  presets={[
-                    ["柔和圆角", ":root { --veil-accent: #b85d77; }\n.veil-glass, .veil-glass-strong { border-radius: 26px; }"],
-                    ["极简无边框", ".veil-glass, .veil-glass-strong { border-color: transparent !important; }"],
-                    ["暖纸高对比", ":root { --veil-ink-secondary: color-mix(in srgb, var(--veil-ink) 85%, transparent); }"],
-                  ]}
-                  placeholder={"/* 示例：覆盖全局强调色或圆角 */\n:root {\n  /* --veil-accent: #9a7d4f; */\n}"}
-                />
+                  <CustomCssSection
+                    className={`${VEIL_PANEL} space-y-3.5`}
+                    title="全局自定义 CSS"
+                    description="作用于全站界面；聊天室内的「聊天专属 CSS」可单独覆盖此处样式"
+                    value={appearance.globalCustomCss}
+                    onChange={(globalCustomCss) => patchAppearance({ globalCustomCss })}
+                    presets={[
+                      ["柔和圆角", ":root { --veil-accent: #b85d77; }\n.veil-glass, .veil-glass-strong { border-radius: 26px; }"],
+                      ["极简无边框", ".veil-glass, .veil-glass-strong { border-color: transparent !important; }"],
+                      ["暖纸高对比", ":root { --veil-ink-secondary: color-mix(in srgb, var(--veil-ink) 85%, transparent); }"],
+                    ]}
+                    placeholder={"/* 示例：覆盖全局强调色或圆角 */\n:root {\n  /* --veil-accent: #9a7d4f; */\n}"}
+                  />
+                </>
               )}
 
               <section className={`${VEIL_PANEL} space-y-3`} style={VEIL_PANEL_STYLE}>
