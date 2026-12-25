@@ -7,7 +7,7 @@ import time
 from veil.brain.storage.brain_events import STAGE_EVIDENCE
 from veil.brain.storage.brain_read import connect_readonly
 from veil.brain.storage.primitives import SOURCE_REF, norm_text as _norm_text
-from veil.core.agent_types import identity_text
+from veil.core.agent_types import character_can_read_chat, identity_text
 
 SECTIONS = ('facts', 'growth')
 ALL_SECTIONS = ('facts', 'growth', 'relationship', 'ongoing')
@@ -103,7 +103,7 @@ class LearnedEvidence:
                         if not isinstance(mid, str) or not SOURCE_REF.fullmatch(f'chat:{mid}') or (ids is not None and mid not in ids):
                             continue
                         text = row.get('content') if 'content' in row else row.get('text')
-                        if (mid not in seen and not row.get('recalled') and row.get('role') == 'user'
+                        if (mid not in seen and not row.get('recalled') and row.get('role') == 'user' and character_can_read_chat(row)
                                 and isinstance(text, str) and text.strip() and '\ufffd' not in text):
                             seen[mid] = {'role': 'user', 'text': text,
                                          'time': row.get('time') if isinstance(row.get('time'), str) else '', 'seq': seq}

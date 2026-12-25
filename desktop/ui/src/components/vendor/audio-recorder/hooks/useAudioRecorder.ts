@@ -18,7 +18,8 @@ const useAudioRecorder = (onError: (error: Error) => void, onRecorded: (blob: Bl
   const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder>();
   const handlers = useRef({ onError, onRecorded });
   handlers.current = { onError, onRecorded };
-  const session = useRef<{ recorder?: MediaRecorder } | null>(null);
+  type Session = { recorder?: MediaRecorder; finish?: (error?: Error) => void };
+  const session = useRef<Session | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
 
   const stopTimer = () => {
@@ -33,13 +34,13 @@ const useAudioRecorder = (onError: (error: Error) => void, onRecorded: (blob: Bl
     const recorder = session.current?.recorder;
     session.current = null;
     stopTimer();
-    if (recorder && recorder.state !== "inactive") recorder.stop();
-    recorder?.stream.getTracks().forEach((track) => track.stop());
+    try { if (recorder && recorder.state !== "inactive") recorder.stop(); }
+    finally { recorder?.stream.getTracks().forEach((track) => track.stop()); }
   }, []);
 
   const startRecording = async () => {
     if (session.current) return;
-    const current: { recorder?: MediaRecorder } = {};
+    const current: Session = {};
     session.current = current;
     let stream: MediaStream | undefined;
     try {
@@ -49,17 +50,23 @@ const useAudioRecorder = (onError: (error: Error) => void, onRecorded: (blob: Bl
         return;
       }
       const recorder = current.recorder = new MediaRecorder(stream);
-      recorder.addEventListener("dataavailable", (event) => {
-        recorder.stream.getTracks().forEach((track) => track.stop());
+      const chunks: Blob[] = [];
+      const finish = current.finish = (error?: Error) => {
         if (session.current !== current) return;
         session.current = null;
         stopTimer();
+        recorder.stream.getTracks().forEach((track) => track.stop());
         setMediaRecorder(undefined);
         setIsRecording(false);
         setIsPaused(false);
         setRecordingTime(0);
-        handlers.current.onRecorded(event.data);
-      }, { once: true });
+        const blob = new Blob(chunks, { type: recorder.mimeType || chunks[0]?.type });
+        if (error || !blob.size) handlers.current.onError(error || new Error("没有录到声音，请重试。"));
+        else handlers.current.onRecorded(blob);
+      };
+      recorder.addEventListener("dataavailable", (event) => { if (event.data.size) chunks.push(event.data); });
+      recorder.addEventListener("stop", () => finish(), { once: true });
+      recorder.addEventListener("error", (event) => finish((event as ErrorEvent).error || new Error("录音失败，请重试。")), { once: true });
       recorder.start();
       setMediaRecorder(recorder);
       setIsRecording(true);
@@ -67,31 +74,39 @@ const useAudioRecorder = (onError: (error: Error) => void, onRecorded: (blob: Bl
     } catch (error) {
       stream?.getTracks().forEach((track) => track.stop());
       if (session.current === current) {
-        session.current = null;
-        handlers.current.onError(error instanceof Error ? error : new Error(String(error)));
+        const reason = error instanceof Error ? error : new Error(String(error));
+        if (current.finish) current.finish(reason);
+        else { session.current = null; handlers.current.onError(reason); }
       }
     }
   };
   const stopRecording = () => {
-    const recorder = session.current?.recorder;
-    if (!recorder || recorder.state === "inactive") return;
-    recorder.stop();
+    const current = session.current;
+    const recorder = current?.recorder;
+    if (!current || !recorder) return;
+    try {
+      if (recorder.state === "inactive") throw new Error("录音已结束，请重试。");
+      recorder.stop();
+    } catch (error) { current.finish?.(error instanceof Error ? error : new Error(String(error))); }
     stopTimer();
     setRecordingTime(0);
     setIsRecording(false);
     setIsPaused(false);
   };
   const togglePauseResume = () => {
-    const recorder = session.current?.recorder;
-    if (recorder?.state === "paused") {
-      recorder.resume();
-      setIsPaused(false);
-      startTimer();
-    } else if (recorder?.state === "recording") {
-      recorder.pause();
-      setIsPaused(true);
-      stopTimer();
-    }
+    const current = session.current;
+    const recorder = current?.recorder;
+    try {
+      if (recorder?.state === "paused") {
+        recorder.resume();
+        setIsPaused(false);
+        startTimer();
+      } else if (recorder?.state === "recording") {
+        recorder.pause();
+        setIsPaused(true);
+        stopTimer();
+      }
+    } catch (error) { current?.finish?.(error instanceof Error ? error : new Error(String(error))); }
   };
   return { startRecording, stopRecording, togglePauseResume, isRecording, isPaused, recordingTime, mediaRecorder };
 };

@@ -250,11 +250,24 @@ class MobileLanTest(TestCase):
                     self.assertIn("script-src 'self'", headers['Content-Security-Policy'])
                     self.assertEqual(headers['Referrer-Policy'], 'no-referrer')
                     self.assertEqual(headers['Cache-Control'], 'no-store')
-                for ext, mime in [('js', 'text/javascript'), ('css', 'text/css')]:
-                    status, headers, _ = self.request(port, '/mobile/ui/dist/assets/index-12345678.' + ext, key=None)
-                    self.assertEqual(status, 200)
-                    self.assertTrue(headers['Content-Type'].startswith(mime))
-                    self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
+                # The workstation MIME registry must not decide browser module types (nosniff).
+                with patch('starlette.responses.guess_type', return_value=('application/octet-stream', None)):
+                    for ext, mime in [('js', 'text/javascript'), ('css', 'text/css')]:
+                        status, headers, _ = self.request(port, '/mobile/ui/dist/assets/index-12345678.' + ext, key=None)
+                        self.assertEqual(status, 200)
+                        self.assertTrue(headers['Content-Type'].startswith(mime))
+                        self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
+                    bookroot = Path(folder) / 'repo' / 'desktop' / 'bookkeeping' / 'dist'
+                    (bookroot / 'assets').mkdir(parents=True)
+                    with patch('veil.server.mobile_assets.ROOT', Path(folder) / 'repo'):
+                        for name, mime in [('index.html', 'text/html'), ('assets/chunk.js', 'text/javascript'), ('assets/style.css', 'text/css'), ('assets/card.jpg', 'image/jpeg')]:
+                            (bookroot / name).write_bytes(b'fixture')
+                            status, headers, _ = self.request(port, '/mobile/bookkeeping/dist/' + name, key=None)
+                            self.assertEqual(status, 200)
+                            self.assertTrue(headers['Content-Type'].startswith(mime))
+                            self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
+                        (bookroot / 'assets' / 'private.json').write_text('{}')
+                        self.assertEqual(self.request(port, '/mobile/bookkeeping/dist/assets/private.json', key=None)[0], 404)
                 for path in ('/mobile/ui/dist/index.html', '/mobile/ui/dist/assets/index-12345678.js.map',
                              '/mobile/ui/dist/assets/private.json', '/mobile/ui/dist/assets/../index.html',
                              '/mobile/ui/dist/assets/%2e%2e/index.html', '/mobile/ui/src/App.tsx',

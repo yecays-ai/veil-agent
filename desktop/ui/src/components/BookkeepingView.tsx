@@ -59,6 +59,8 @@ export function BookkeepingView({
   const frame = useRef<HTMLIFrameElement>(null);
   const themeRef = useRef(theme);
   themeRef.current = theme;
+  const phoneShellRef = useRef(phoneShell);
+  phoneShellRef.current = phoneShell;
   const exitRef = useRef(onExit);
   exitRef.current = onExit;
   const syncTheme = () => {
@@ -77,7 +79,7 @@ export function BookkeepingView({
     target.postMessage(
       {
         type: "bookkeepingRefresh",
-        alpha: phoneShell ? 1 : 0.78,
+        alpha: phoneShellRef.current ? 1 : 0.78,
         refresh: false,
       },
       TARGET_ORIGIN,
@@ -115,7 +117,7 @@ export function BookkeepingView({
   useEffect(() => {
     const id = requestAnimationFrame(syncTheme);
     return () => cancelAnimationFrame(id);
-  }, [theme]);
+  }, [theme, phoneShell]);
 
   const params = new URLSearchParams({ view, member, ...(phoneShell ? { phone: "1" } : {}) });
   return (

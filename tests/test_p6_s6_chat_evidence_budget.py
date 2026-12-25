@@ -36,6 +36,12 @@ class ChatEvidenceIndexTests(unittest.TestCase):
         self.assertIn('u2', index)
         self.assertEqual('missing', self.lc._chat_lookup('u1', chat_index=index)[1])
 
+    def test_rejected_user_text_is_not_source_evidence(self):
+        self.write_rows([self.user_row('u1', 'delivered'), self.user_row('u2', 'blocked', delivery_rejected='blocked')])
+        index = self.lc._chat_user_index()
+        self.assertEqual(set(index), {'u1'})
+        self.assertEqual('missing', self.lc._chat_lookup('u2', chat_index=index)[1])
+
     def test_deleted_log_is_missing_evidence(self):
         self.write_rows([self.user_row('u1', '会被删除。')])
         self.lc._chat_user_index()

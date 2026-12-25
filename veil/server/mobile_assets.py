@@ -13,6 +13,8 @@ from veil.paths import PROJECT_ROOT as ROOT, atomic_write_bytes
 UI_DIST = ROOT / 'desktop/ui/dist'
 mobile_image_lock = threading.Lock()
 MAX_MOBILE_IMAGE_BYTES = 5 * 1024 * 1024
+ASSET_TYPES = {'.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html',
+               '.jpg': 'image/jpeg', '.png': 'image/png'}
 
 
 class MobileAssets:
@@ -40,12 +42,12 @@ class MobileAssets:
         if re.fullmatch(r'ui/dist/assets/[A-Za-z0-9_-]+\.(?:css|js)', name):
             path = UI_DIST / 'assets' / name.rsplit('/', 1)[1]
             if path.is_file():
-                return FileResponse(path, headers=SECURITY_HEADERS)
+                return FileResponse(path, media_type=ASSET_TYPES[path.suffix], headers=SECURITY_HEADERS)
             return http_response(404, {'error': 'asset not available'})
-        if name == 'bookkeeping/dist/index.html' or re.fullmatch(r'bookkeeping/dist/assets/[A-Za-z0-9_.-]+', name):
+        if name == 'bookkeeping/dist/index.html' or re.fullmatch(r'bookkeeping/dist/assets/[A-Za-z0-9_.-]+\.(?:css|js|jpg)', name):
             path = ROOT / 'desktop' / name
             if path.is_file():
-                return FileResponse(path, headers=SECURITY_HEADERS)
+                return FileResponse(path, media_type=ASSET_TYPES[path.suffix], headers=SECURITY_HEADERS)
             return http_response(404, b'Bookkeeping app not built. Run setup-desktop.bat on the computer.', 'text/plain; charset=utf-8')
         if name == 'assets/notification-icon':
             icon = self._mobile_icon_path()
@@ -54,7 +56,8 @@ class MobileAssets:
             return FileResponse(ROOT / 'desktop/assets/pep.png', media_type='image/png', headers=SECURITY_HEADERS)
         if name not in ('assets/pep.png', 'mobile-push-sw.js'):
             return http_response(404, {'error': 'asset not available'})
-        return FileResponse(ROOT / 'desktop' / name, headers=SECURITY_HEADERS)
+        path = ROOT / 'desktop' / name
+        return FileResponse(path, media_type=ASSET_TYPES[path.suffix], headers=SECURITY_HEADERS)
 
     def _mobile_icon_path(self):
         return self.server.data_dir / self.server.character / 'mobile-notification-icon.jpg'

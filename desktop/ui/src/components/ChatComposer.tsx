@@ -84,6 +84,7 @@ export function ChatComposer({
 
   const controls = useAudioRecorder((e) => {
     voiceIntent.current = null;
+    setVoiceSending(false);
     setVoiceError(e.message);
     onTrayOpenChange(false);
   }, async (blob) => {

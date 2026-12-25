@@ -238,6 +238,7 @@ export function useChatDelivery({
       { id: temporary, kind: "voice", mime: file.type, localUrl: url, duration },
       true,
     );
+    let draftId = temporary;
     try {
       const recording = await voiceWav(file);
       const res = await api<{ media: ChatMedia }>("/api/voice", {
@@ -248,6 +249,7 @@ export function useChatDelivery({
         duration,
       });
       const requestId = "voice-send-" + res.media.id;
+      draftId = "voice-draft-" + res.media.id;
       setMessages((old) =>
         projectEvents(
           old.filter((m) => m.id !== temporary),
@@ -268,7 +270,7 @@ export function useChatDelivery({
     } catch (e) {
       setMessages((old) =>
         old.map((message) =>
-          message.id === temporary
+          (message.id === temporary || message.id === draftId) && message.pending
             ? {
                 ...message,
                 pending: false,

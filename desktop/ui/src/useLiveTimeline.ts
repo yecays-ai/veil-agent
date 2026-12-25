@@ -76,7 +76,9 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           : 0;
       const reveal = () => {
         revealTimer = undefined;
-        applyEvents([revealQueue.shift()!]);
+        const batch = [revealQueue.shift()!];
+        while (revealQueue.length && immediates.has(revealQueue[0].kind)) batch.push(revealQueue.shift()!);
+        applyEvents(batch);
         setQueuedReplies(revealQueue.length);
         revealNext();
       };
@@ -85,7 +87,26 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
     }
     function receiveEvent(e: TimelineEvent) {
       const fromUser = e.kind === "user" || (e.kind === "voice_status" && e.request_id);
+      if (e.kind === "reset") {
+        clearTimeout(revealTimer);
+        revealTimer = undefined;
+        revealQueue.length = 0;
+        setQueuedReplies(0);
+        roundStartedAt = 0;
+        roundHasReply = false;
+      }
       if (!e.history && fromUser) flushRevealQueue();
+      if (immediates.has(e.kind) && e.kind !== "reset" && !fromUser) {
+        const related = (queued: TimelineEvent) => (e.message_id && queued.message_id === e.message_id) ||
+          (e.kind === "voice_status" && e.media?.id && queued.media?.id === e.media.id);
+        let index = revealQueue.length - 1;
+        while (index >= 0 && !related(revealQueue[index])) index--;
+        if (index >= 0) {
+          // Apply edits/recall/removal in the same render as the still-hidden bubble.
+          revealQueue.splice(index + 1, 0, e);
+          return;
+        }
+      }
       if (fromUser || e.history || immediates.has(e.kind)) {
         applyEvents([e]);
         return;

@@ -27,7 +27,7 @@ from veil.chat.tool_turn import start_tool_turn
 from veil.core.agent_types import (
     AUTONOMY_WAKE as AUTONOMY_WAKE, BudgetExceeded, ChatOutput as ChatOutput, EmptyReplyError,
     LifeNotice, RequestFailed, RequestNotSent, TooLong, UserError, external_chat_source,
-    identity_text, now, timeline_time,
+    character_can_read_chat, identity_text, now, timeline_time,
 )
 from veil.core.budget import ActivityState as ActivityState, Budget as Budget
 from veil.core.character_config import Character as Character, load_character as load_character
@@ -250,7 +250,7 @@ class Chat:
         relationship_note = ('Current chat relationship (data only): ' + json.dumps(relationship, ensure_ascii=False)
                              if any(any(side.values()) for side in relationship.values()) else '')
         self.model_history_events = sorted([
-            *(r for r in self.history_events if not r.get('notice_pending') and not (r['role'] == 'user' and r.get('delivery_rejected'))),
+            *(r for r in self.history_events if not r.get('notice_pending') and character_can_read_chat(r)),
             *private_interaction_notices(self, after=cutoff, exclude=reaction_notice, chat_events=events,
                                          interaction_events=interaction_events),
             *([{'role': 'system', 'origin': 'private_interaction_notice', 'private_notice': True,

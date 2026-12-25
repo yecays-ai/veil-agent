@@ -135,7 +135,7 @@ export function LifeDailySheet({
 
         <div className="flex items-center gap-2 shrink-0">
           {[
-            { mood: userMood, name: userName, interactive: true, title: "贴我的心情贴纸", empty: <Plus className="w-4 h-4" /> },
+            { mood: userMood, name: userName, interactive: selected <= todayKey, title: selected <= todayKey ? "贴我的心情贴纸" : "还没到这一天", empty: selected <= todayKey ? <Plus className="w-4 h-4" /> : "—" },
             { mood: charMood, name: peterName, interactive: false, title: peterName, empty: "—" },
           ].map(({ mood, name, interactive, title, empty }) => (
             <button

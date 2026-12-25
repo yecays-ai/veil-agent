@@ -258,7 +258,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
             onClick={closeDrawer}
           />
 
-          <div className="relative z-10 w-[430px] max-w-full h-full bookkeeping-page border-l border-ledger-border shadow-2xl flex flex-col overflow-hidden">
+          <div className="relative z-10 w-[430px] max-w-full h-full bookkeeping-page [--bookkeeping-page-alpha:1] [--bookkeeping-alpha:1] border-l border-ledger-border shadow-2xl flex flex-col overflow-hidden">
             {/* Drawer Header */}
             <div className="shrink-0 h-[56px] px-4 flex items-center justify-between border-b border-ledger-surface-muted bookkeeping-top">
               <h2 className="text-[15.5px] font-semibold text-ledger-ink">

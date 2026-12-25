@@ -400,7 +400,7 @@ export default function App() {
       )}
 
       {/* iPhone 14 Pro Max Calibrated Shell */}
-      <div className="relative w-full h-full sm:w-[430px] sm:h-[932px] sm:max-h-[94dvh] bookkeeping-page sm:rounded-[50px] sm:shadow-[0_28px_72px_-18px_rgba(61,51,42,0.22)] sm:ring-1 sm:ring-ledger-ink/[0.08] flex flex-col overflow-hidden">
+      <div className="relative w-full h-full sm:w-[430px] sm:h-[932px] sm:max-h-[94dvh] bookkeeping-page [--bookkeeping-page-alpha:1] [--bookkeeping-alpha:1] sm:rounded-[50px] sm:shadow-[0_28px_72px_-18px_rgba(61,51,42,0.22)] sm:ring-1 sm:ring-ledger-ink/[0.08] flex flex-col overflow-hidden">
         {/* Fixed Top Bar honoring iPhone 14 Pro Max Dynamic Island top safe area */}
         <header className="shrink-0 z-30 bookkeeping-top backdrop-blur-xl border-b border-ledger-surface-muted/60">
           <div className="h-[50px] px-4 flex items-center justify-between">

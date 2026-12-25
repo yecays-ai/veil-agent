@@ -13,6 +13,10 @@ def external_chat_source(source):
     return source not in (None, '', 'desktop', 'phone')
 
 
+def character_can_read_chat(row):
+    return not row.get('deleted') and not (row.get('role') == 'user' and row.get('delivery_rejected'))
+
+
 class SubagentResult(str):
     """Untrusted background subagent data returned through either status tool."""
 

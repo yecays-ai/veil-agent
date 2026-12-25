@@ -102,6 +102,7 @@ function fixture(name, api, props = {}, globals = {}) {
       window: { confirm: () => true, ...globals.window },
       URLSearchParams,
       Error,
+      DOMException,
       console,
       setTimeout,
       clearTimeout,

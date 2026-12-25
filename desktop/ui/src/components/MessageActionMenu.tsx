@@ -115,7 +115,7 @@ export function MessageActionMenu({
     label, icon: <Icon className="lucide-icon" />, action, disabled, danger,
   });
 
-  const actions: Item[] = voice
+  const actions: Item[] = message.recalled ? [item("删除", Trash2, () => onDelete(message.id), false, true)] : voice
     ? [
         item("转文字", FileText, () => onToggleTranscript?.(message.id), !onToggleTranscript),
         item(message.bookmarkedByUser ? "取消收藏" : "收藏", Star, () => onToggleBookmark(message.id)),
@@ -142,8 +142,8 @@ export function MessageActionMenu({
         item("删除", Trash2, () => onDelete(message.id), false, true),
       ];
 
-  if (!user) actions.splice(2, 0, item("偷看心情", Eye, inspect("mood")));
-  if (user && onRecall) actions.splice(actions.length - 1, 0, item("撤回", Undo, () => onRecall(message.id), !recallAllowed));
+  if (!message.recalled && !user) actions.splice(2, 0, item("偷看心情", Eye, inspect("mood")));
+  if (!message.recalled && user && onRecall) actions.splice(actions.length - 1, 0, item("撤回", Undo, () => onRecall(message.id), !recallAllowed));
 
   return createPortal(
     <div className="chat-action-layer" role="dialog" aria-label="消息操作菜单">
@@ -155,6 +155,7 @@ export function MessageActionMenu({
             key={emoji}
             type="button"
             className={"chat-reaction-choice" + (message.userReaction === emoji ? " active" : "")}
+            disabled={message.recalled}
             onClick={() => { onClose(); choose(emoji); }}
             aria-label={"贴表情 " + emoji}
           >
@@ -165,6 +166,7 @@ export function MessageActionMenu({
           type="button"
           className="chat-reaction-choice chat-reaction-more"
           aria-label="更多表情"
+          disabled={message.recalled}
           onClick={() => {
             onClose();
             if (anchor) void import("./legacyReactionPicker.js").then((m) => m.openReactionPicker(anchor, choose));

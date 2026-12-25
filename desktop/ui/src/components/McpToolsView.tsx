@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus, RefreshCw, Plug, X, Pencil, Trash2 } from "lucide-react";
 import { api } from "../liveChat";
 import {
@@ -55,6 +55,10 @@ function projectConfig(view: View): { enabled: boolean; services: Service[] } {
 }
 
 const blankForm = () => ({ id: "", command: "", args: "", cwd: "", permission: "ask", enabled: true });
+const serviceForm = (s: Service) => ({
+  id: s.id, command: s.command || "", args: (s.args || []).join("\n"),
+  cwd: s.cwd || "", permission: s.permission || "ask", enabled: s.enabled,
+});
 
 function permissionLabel(s: Service) {
   if (s.managed === "nowhere") return s.direct_grant ? "已授权直接调用（停用即撤销）" : "直接调用授权已撤销";
@@ -78,6 +82,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
   const [loading, setLoading] = useState(false);
   const [form, setForm] = useState<ReturnType<typeof blankForm> | null>(null);
   const [editing, setEditing] = useState(false);
+  const formBase = useRef<View | null>(null);
   const [journey, setJourney] = useState<Journey | null>(null);
   const saveTask = useAsyncTask(true);
 
@@ -101,6 +106,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
       const data = await api<View>(retry ? "/api/mcp?retry=1" : "/api/mcp");
       setView(data);
       setSelected((old) => (data.services.some((s) => s.id === old) ? old : data.services[0]?.id || ""));
+      return data;
     } catch (e) {
       saveTask.setError(errorMessage(e));
     } finally {
@@ -112,13 +118,32 @@ export function McpToolsView({ mode = "desktop" }: Props) {
     void load();
   }, []);
 
-  async function save(change: (current: ReturnType<typeof projectConfig>) => ReturnType<typeof projectConfig>) {
+  async function save(change: (current: ReturnType<typeof projectConfig>) => ReturnType<typeof projectConfig>, base = view) {
+    if (!base || loading) return false;
     return Boolean(
       await saveTask.run(async () => {
-        const current = await api<View>("/api/mcp");
-        const result = await api<View>("/api/mcp", { ...change(projectConfig(current)), revision: current.revision });
-        setView(result);
-        return true;
+        try {
+          const result = await api<View>("/api/mcp", { ...change(projectConfig(base)), revision: base.revision });
+          setView(result);
+          return true;
+        } catch (e) {
+          if ((e as {status?: number}).status === 409) {
+            const fresh = await load();
+            if (fresh && formBase.current === base) {
+              formBase.current = fresh;
+              setForm(draft => {
+                if (!draft) return draft;
+                const old = base.services.find(s => s.id === draft.id);
+                const current = fresh.services.find(s => s.id === draft.id);
+                if (!old || !current) return draft;
+                const previous = serviceForm(old);
+                const changes = Object.fromEntries(Object.entries(draft).filter(([key, value]) => value !== previous[key as keyof typeof previous]));
+                return { ...serviceForm(current), ...changes };
+              });
+            }
+          }
+          throw e;
+        }
       }),
     );
   }
@@ -130,24 +155,14 @@ export function McpToolsView({ mode = "desktop" }: Props) {
   const shown = services.filter((s) => filter === "all" || s.enabled === (filter === "active"));
 
   function edit(service?: Service) {
+    formBase.current = view;
     setEditing(!!service);
-    setForm(
-      service
-        ? {
-            id: service.id,
-            command: service.command || "",
-            args: (service.args || []).join("\n"),
-            cwd: service.cwd || "",
-            permission: service.permission || "ask",
-            enabled: service.enabled,
-          }
-        : blankForm(),
-    );
+    setForm(service ? serviceForm(service) : blankForm());
   }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!form) return;
+    if (!form || !formBase.current) return;
     const item = {
       id: form.id.trim(),
       command: form.command.trim(),
@@ -156,12 +171,16 @@ export function McpToolsView({ mode = "desktop" }: Props) {
       enabled: form.enabled,
       permission: form.permission,
     };
+    if (editing && !formBase.current.services.some(s => s.id === item.id)) {
+      saveTask.setError("该服务已被移除，无法保存此修改。");
+      return;
+    }
     const ok = await save((current) => ({
       ...current,
       services: editing
         ? current.services.map((s) => (s.id === item.id ? { ...s, ...item, enabled: s.enabled } : s))
         : [...current.services, item],
-    }));
+    }), formBase.current);
     if (ok) {
       setSelected(item.id);
       setForm(null);
@@ -217,7 +236,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
             <span className="text-[12.5px]" style={{ color: "var(--veil-ink-secondary)" }}>MCP 服务</span>
             <HairlineSwitch
               checked={!!view?.enabled}
-              disabled={!view || saveTask.busy}
+              disabled={!view || loading || saveTask.busy}
               ariaLabel="MCP 服务"
               onChange={() => void save((current) => ({ ...current, enabled: !current.enabled }))}
             />
@@ -308,7 +327,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                   </button>
                   <HairlineSwitch
                     checked={s.enabled}
-                    disabled={!view.enabled || saveTask.busy}
+                    disabled={!view.enabled || loading || saveTask.busy}
                     ariaLabel={`开关 ${s.id}`}
                     stopPropagation
                     onChange={() => void toggle(s)}
@@ -322,7 +341,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
           <div className="flex-1 min-h-0 overflow-y-auto veil-scroll px-4 md:px-9 py-7 min-w-0">
             <div className="max-w-[740px] space-y-4">
               {form ? (
-                <CatalogForm title={editing ? "编辑服务" : "添加本地服务"} busy={saveTask.busy} onSubmit={submit} onClose={() => setForm(null)}>
+                <CatalogForm title={editing ? "编辑服务" : "添加本地服务"} busy={loading || saveTask.busy} onSubmit={submit} onClose={() => setForm(null)}>
                   {draftField("服务标识", form, setForm, "id", { required: true, readOnly: editing }, true)}
                   {draftField("启动命令", form, setForm, "command", { required: true }, true)}
                   <Field label="参数（每行一个）" plain>
@@ -348,7 +367,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                       <span style={{ color: "var(--veil-ink-secondary)" }}>启用</span>
                       <HairlineSwitch
                         checked={active.enabled}
-                        disabled={!view.enabled || saveTask.busy}
+                        disabled={!view.enabled || loading || saveTask.busy}
                         ariaLabel={`启用 ${active.id}`}
                         onChange={() => void toggle(active)}
                       />

@@ -340,6 +340,44 @@ class ChatSendUITests(unittest.TestCase):
         with web._mock_transcription(return_value=BytesIO(b'{"text":"fixture transcript"}')):
             fixture.run_loop(scenario)
 
+    def test_voice_upload_success_send_failure_marks_retained_draft(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        fixture = web.WebTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.hub.chat = web.Chat(fixture.cfg, fixture.store, web.Budget(fixture.store), fixture.model)
+        fixture.hub.ready = True
+        token = 'fictional_phone_key_12345'
+        (fixture.store.root / 'web_service.json').write_text(json.dumps({
+            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token,
+        }), encoding='utf-8')
+        with serve(create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, token, 'test')) as port, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None)
+            page = browser.new_page(viewport={'width':430,'height':932}, has_touch=True, is_mobile=True)
+            page.add_init_script("""navigator.mediaDevices.getUserMedia=async()=>{
+              const c=new AudioContext(); await c.resume(); const dest=c.createMediaStreamDestination();
+              const silence=c.createConstantSource();silence.offset.value=0;silence.connect(dest);silence.start();
+              return dest.stream;
+            };""")
+            fixture.hub.start_voice_transcription = lambda _: None  # No external STT request.
+            page.route('**/api/send', lambda route: route.fulfill(status=409, json={'error': 'fixture refused'}))
+            page.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=chat')
+            mic = page.get_by_test_id('ar_mic')
+            mic.click()
+            expect(page.locator('.audio-recorder.recording')).to_be_visible()
+            page.wait_for_timeout(1200)
+            with page.expect_response(lambda r: r.url.endswith('/api/voice') and r.status == 202) as upload:
+                mic.click()
+            media = upload.value.json()['media']
+            draft_id = 'voice-draft-' + media['id']
+            self.assertGreater((fixture.hub.media.root / media['filename']).stat().st_size, 44)
+            draft = page.locator(f'[data-message-id="{draft_id}"]')
+            expect(draft.get_by_text('没能发送，可删除这条录音。', exact=True)).to_be_visible()
+            expect(draft.locator('audio')).to_have_count(1)
+            self.assertEqual(fixture.store.read('test/chat.jsonl'), [])
+            browser.close()
+
     def test_phone_notification_icon_crop_cancel_and_save(self):
         from io import BytesIO
         from PIL import Image

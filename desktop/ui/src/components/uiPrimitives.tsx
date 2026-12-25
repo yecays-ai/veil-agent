@@ -38,20 +38,20 @@ export function useDismiss(open: boolean, onClose: () => void, containerRef?: Re
 export function useAsyncTask(guardBusy = false) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const running = useRef(false);
+  const running = useRef(0);
   const run = async <T,>(work: () => Promise<T>): Promise<T | undefined> => {
     if (guardBusy && running.current) return undefined;
-    running.current = true;
+    running.current++;
     setBusy(true);
     setError("");
     try {
       return await work();
     } catch (e) {
-      setError(errorMessage(e));
+      if (!(e instanceof DOMException && e.name === "AbortError")) setError(errorMessage(e));
       return undefined;
     } finally {
-      running.current = false;
-      setBusy(false);
+      running.current--;
+      setBusy(running.current > 0);
     }
   };
   return { busy, error, setError, run };

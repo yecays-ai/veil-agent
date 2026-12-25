@@ -53,7 +53,6 @@ const EDIT_FIELDS = [
 export function MemoryVaultView({
   mode,
   onOpenEngine,
-  mobileExternalTab,
   initialTab = "memories",
   scope,
 }: {
@@ -61,11 +60,9 @@ export function MemoryVaultView({
   scope?: "memory" | "brain";
   mode: "desktop" | "mobile";
   onOpenEngine?: () => void;
-  mobileExternalTab?: "memories" | "cognition";
 }) {
-  const [tab, setTab] = useState<VaultTab>(mobileExternalTab || initialTab);
-  const requestedTab = mode === "mobile" && mobileExternalTab ? mobileExternalTab : tab;
-  const actualTab = scope === "memory" && requestedTab === "cognition" ? "memories" : requestedTab;
+  const [tab, setTab] = useState<VaultTab>(initialTab);
+  const actualTab = scope === "memory" && tab === "cognition" ? "memories" : tab;
   const [items, setItems] = useState<Memory[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);

@@ -675,11 +675,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               {/* Top & Bottom Soft Fade Masks */}
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 top-0 h-[76px] z-20 bg-gradient-to-b from-ledger-surface-strong via-[#FFFDF9]/85 to-transparent"
+                className="pointer-events-none absolute inset-x-0 top-0 h-[76px] z-20 bg-gradient-to-b from-ledger-surface-strong via-ledger-surface-strong/85 to-transparent"
               />
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-[76px] z-20 bg-gradient-to-t from-ledger-surface-strong via-[#FFFDF9]/85 to-transparent"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-[76px] z-20 bg-gradient-to-t from-ledger-surface-strong via-ledger-surface-strong/85 to-transparent"
               />
 
               <div className="relative flex items-center justify-center gap-2">

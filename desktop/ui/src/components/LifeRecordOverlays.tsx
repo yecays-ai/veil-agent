@@ -8,7 +8,7 @@ import { VEIL_ACCENT_STYLE } from "./uiPrimitives";
 const MOOD_EMOJIS = ["🥰", "😊", "😂", "😢", "😡", "😴", "🥺", "💖", "✨", "😭", "😔", "😎"];
 
 export type LifeOverlay =
-  | { kind: "detail"; row: Row }
+  | { kind: "detail"; id: string }
   | { kind: "periodList" }
   | { kind: "mood" }
   | { kind: "since" }
@@ -18,6 +18,7 @@ export type LifeOverlay =
 
 export function LifeRecordOverlays({
   overlay,
+  detailRow,
   setOverlay,
   data,
   selected,
@@ -35,6 +36,7 @@ export function LifeRecordOverlays({
   todayKey,
 }: {
   overlay: LifeOverlay;
+  detailRow?: Row;
   setOverlay: (next: LifeOverlay) => void;
   data: Life | null;
   selected: string;
@@ -61,7 +63,8 @@ export function LifeRecordOverlays({
         <div className="flex justify-end">
           <button type="button" aria-label="关闭记录" className="cursor-pointer" onClick={() => setOverlay(null)}>×</button>
         </div>
-        {renderDetail(overlay.row)}
+        {detailRow ? renderDetail(detailRow) : <p className="text-sm">这条生活记录已不存在</p>}
+        {error && <p role="alert" className="text-xs" style={{ color: "var(--veil-danger)" }}>{error}</p>}
       </ModalShell>
     );
 
@@ -102,6 +105,7 @@ export function LifeRecordOverlays({
           className="space-y-3"
           onSubmit={(e) => {
             e.preventDefault();
+            if (selected > todayKey) return;
             void action({ mood: { date: selected, emoji: mood } }).then((ok) => { if (ok) setOverlay(null); });
           }}
         >
@@ -124,9 +128,10 @@ export function LifeRecordOverlays({
               <button type="button" className="text-xl p-1 cursor-pointer" key={emoji} onClick={() => setMood(emoji)}>{emoji}</button>
             ))}
           </div>
+          {error && <p role="alert" className="text-xs" style={{ color: "var(--veil-danger)" }}>{error}</p>}
           <div className="flex justify-end gap-4">
             <button type="button" onClick={close}>取消</button>
-            <button disabled={busy} type="submit">保存</button>
+            <button disabled={busy || selected > todayKey} type="submit">保存</button>
           </div>
         </form>
       </ModalShell>

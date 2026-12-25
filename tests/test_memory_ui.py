@@ -487,3 +487,36 @@ window.veilDesktop = new Proxy({
         expect(page.get_by_role('button',name='C',exact=True)).to_be_visible()
         expect(page.get_by_role('button',name='old list',exact=True)).to_have_count(0)
         self.assertFalse(errors,errors)
+
+    def test_mobile_memory_tabs_are_local_after_profile_navigation(self):
+        from playwright.sync_api import expect
+        browser = self.start_browser()
+        page = browser.new_page(viewport={'width':430,'height':932}, is_mobile=True, has_touch=True)
+        page.add_init_script("""
+          window.veilDesktop = {
+            request: async (path, body) => {
+              const p = new URL(path, location.href).pathname;
+              let data = {};
+              if(p==='/api/events') data={events:[],ready:true,busy:false,started_at:1,character_name:'Fixture',user_name:'Owner'};
+              else if(p==='/api/peter-page') data=path.includes('view=cognition') ? {learned:{sections:{facts:{text:'Fixture cognition'},growth:{text:'Fixture growth'}}}} : {persona:{text:'Fixture persona'},background:{text:'Fixture background'}};
+              else if(p==='/api/memory/library') data={items:[{memory_id:'m1',title:'Fixture memory'}],filtered:1};
+              else if(p==='/api/memory/events') data={events:[{event_id:'e1',title:'Fixture event'}]};
+              else if(p==='/api/message/action') data={relationship:{user:{blocked:false},character:{blocked:false}}};
+              else if(p==='/api/stickers') data={packs:[]};
+              return {ok:true,status:200,data};
+            },getAvatar:async()=>null,windowControl:async()=>false,onWindowMaximized:()=>()=>{}
+          };
+        """)
+        open_renderer(page, '?view=memory')
+        expect(page.get_by_text('Fixture memory',exact=True)).to_be_visible()
+        page.get_by_role('tab',name='共同经历').click()
+        expect(page.get_by_text('Fixture event',exact=True)).to_be_visible()
+        page.get_by_role('tab',name='习得认知').click()
+        expect(page.get_by_text('Fixture cognition',exact=True)).to_be_visible()
+        page.get_by_role('tab',name='记忆档案').click()
+        expect(page.get_by_text('Fixture memory',exact=True)).to_be_visible()
+        page.goto(RENDERER_URL + '?view=peter')
+        page.get_by_role('button',name='记忆与认知').click()
+        expect(page.get_by_text('Fixture cognition',exact=True)).to_be_visible()
+        page.get_by_role('tab',name='共同经历').click()
+        expect(page.get_by_text('Fixture event',exact=True)).to_be_visible()

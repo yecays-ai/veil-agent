@@ -25,7 +25,12 @@ test('archive attachments and original media retain their authorized metadata',(
   assert.deepEqual(rows[0].attachments,attachments);assert.deepEqual(rows[0].media.album,album);
 });
 test('recall removes media and attachment affordances rather than restoring stale files',()=>{
-  const msg=event(1,'assistant',{message_id:'voice',media:{id:'v',kind:'voice',filename:'v.webm'},attachments:[{id:'a'}]});
-  const rows=projectEvents([], [msg,event(2,'message_recalled',{message_id:'voice',recalled:true})]);
-  assert.equal(rows[0].media,undefined);assert.equal(rows[0].attachments,undefined);assert.equal(rows[0].content,'已撤回这条消息');
+  const msg=event(1,'assistant',{message_id:'voice',media:{id:'v',kind:'voice',filename:'v.webm'},attachments:[{id:'a'}],favorite:true,character_favorite:true,character_favorite_note:'secret',reactions:{user:'❤️'},has_heart:true,reply_to:'older'});
+  const rows=projectEvents([], [msg,event(2,'message_recalled',{message_id:'voice',recalled:true}),event(3,'message_updated',{message_id:'voice',favorite:true,has_heart:true,reactions:{character:'😂'}})]);
+  const restored=projectEvents([], [{...msg,recalled:true}]);
+  assert.deepEqual(rows, restored);
+  assert.equal(rows[0].recalled,true);
+  assert.equal(rows[0].content,'已撤回这条消息');
+  for(const field of ['media','attachments','bookmarkedByUser','bookmarkedByPeter','peterBookmarkNote','reactions','userReaction','hasHeart','quote','transfer','gift'])
+    assert.equal(rows[0][field],undefined,field);
 });

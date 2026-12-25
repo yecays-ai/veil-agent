@@ -18,7 +18,7 @@ function event(kind,fields){const result={id:events.length+1,kind,time:now(),tex
 for(let i=0;i<3;i++)event('user',{message_id:'photo-'+i,request_id:'photo-group_'+i,text:i===2?'Group caption':'[图片]',media:{id:'image-'+i,kind:'image',filename:'image-'+i+'.png',name:'Fixture '+i}});
 event('assistant',{message_id:'album',text:'Album',media:{id:'album-0',kind:'image',filename:'album-0.png',album:[{id:'album-1',kind:'image',filename:'album-1.png'}]}});
 event('assistant',{message_id:'single-photo',text:'Single caption',media:{id:'single-image',kind:'image',filename:'single.png'}});
-const transfer={type:'transfer',status:'pending',amount:'2.70',note:'fixture'};event('assistant',{message_id:'transfer',virtual_card:transfer});
+const transfer={type:'transfer',status:'pending',amount:'2.70',note:'fixture'};event('assistant',{message_id:'transfer',virtual_card:transfer,time:new Date(2025,0,15,12).toISOString()});
 event('assistant',{message_id:'voice',text:'[voice message]',media:{id:'voice',kind:'voice',filename:'voice.wav',duration:1,transcript:'fixture transcript'}});
 const oldRows=[{id:'archive-heart',sender:'assistant',time:now(),text:'Fictional archived note',has_heart:true,favorite:true},{id:'archive-whisper',sender:'assistant',time:now(),text:'[悄悄话]'+JSON.stringify({secret:'Fictional secret',hint:'Hint'}),favorite:true},{id:'archive-voice',sender:'assistant',time:now(),text:'[voice message]',favorite:true,media:{id:'v',kind:'voice',filename:'voice.wav',duration:1}}];
 const relationship={user:{blocked:false,remark:'',signature:'',pat_text:'揉了揉{name}的脑袋'},character:{blocked:false,remark:'',signature:'',pat_text:'拍了拍{name}的肩膀'}};

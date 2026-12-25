@@ -45,7 +45,7 @@ interface ChatStageProps extends ChatHeaderProps {
   onOpenMemoryReview?: () => void;
   showTranslation: boolean;
   isPeterTyping: boolean;
-  onToggleBookmark: (messageId: string) => void;
+  onToggleBookmark: (messageId: string, favorite?: boolean) => void;
   pendingApprovalId?: number | null;
   onAnswerApproval?: (id: number, answer: "y" | "n") => Promise<void>;
   onQuoteMessage: (message: ChatMessage) => void;
@@ -105,6 +105,7 @@ export function ChatStage({
   const [answering, setAnswering] = useState<number | null>(null);
   const translations = useRef(new Map<string, string>());
   const translating = useRef(new Set<string>());
+  const failedTranslations = useRef(new Set<string>());
   const [, setTranslationRevision] = useState(0);
   const [nudgedMsgId, setNudgedMsgId] = useState<string | null>(null);
   const [activePat, setActivePat] = useState<string | null>(null);
@@ -136,9 +137,23 @@ export function ChatStage({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const lastAvatarTapRef = useRef<{ id: string; time: number } | null>(null);
   const singleTapTimerRef = useRef<number | null>(null);
+  const highlightTimer = useRef<number | undefined>(undefined);
+  const toastTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => {
+    if (singleTapTimerRef.current !== null) window.clearTimeout(singleTapTimerRef.current);
+    window.clearTimeout(highlightTimer.current);
+    window.clearTimeout(toastTimer.current);
+  }, []);
   const followBottom = useRef(true);
   const viewed = useRef(new Set<string>());
 
+  useEffect(() => {
+    if (showTranslation && failedTranslations.current.size) {
+      for (const text of failedTranslations.current) translations.current.delete(text);
+      failedTranslations.current.clear();
+      setTranslationRevision((v) => v + 1);
+    }
+  }, [showTranslation]);
   useEffect(() => {
     if (!showTranslation || !scrollContainerRef.current) return;
     let active = true, running = 0;
@@ -151,8 +166,11 @@ export function ChatStage({
         running++;
         translating.current.add(text);
         void api<{ translation?: string; error?: string }>("/api/chat/translate", { text })
-          .then((v) => { translations.current.set(text, v.translation || v.error || "翻译失败"); bump(); })
-          .catch((e) => { translations.current.set(text, errorMessage(e, "翻译失败")); bump(); })
+          .then((v) => {
+            if (!v.translation) failedTranslations.current.add(text);
+            translations.current.set(text, v.translation || v.error || "翻译失败"); bump();
+          })
+          .catch((e) => { failedTranslations.current.add(text); translations.current.set(text, errorMessage(e, "翻译失败")); bump(); })
           .finally(() => { running--; pending.delete(text); translating.current.delete(text); drain(); });
       }
     };
@@ -174,7 +192,7 @@ export function ChatStage({
     }, { root: scrollContainerRef.current });
     scrollContainerRef.current.querySelectorAll("[data-translation-text]").forEach((node) => observer.observe(node));
     return () => { active = false; observer.disconnect(); };
-  }, [showTranslation, messages.length]);
+  }, [showTranslation, messages]);
 
   useLayoutEffect(() => {
     const el = scrollContainerRef.current;
@@ -229,22 +247,19 @@ export function ChatStage({
   }, [messages.length]);
 
   const handleJumpToMessage = (messageId: string) => {
-    window.setTimeout(() => {
-      const node = scrollContainerRef.current?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`)?.closest("div[data-message-id]");
-      if (node) {
-        node.scrollIntoView({ behavior: "smooth", block: "center" });
-        setHighlightedMsgId(messageId);
-        window.setTimeout(() => setHighlightedMsgId((cur) => (cur === messageId ? null : cur)), 1800);
-      }
-    }, 80);
+    const node = scrollContainerRef.current?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`)?.closest("div[data-message-id]");
+    if (!node) return false;
+    followBottom.current = false;
+    node.scrollIntoView({ behavior: "auto", block: "center" });
+    setHighlightedMsgId(messageId);
+    window.clearTimeout(highlightTimer.current);
+    highlightTimer.current = window.setTimeout(() => setHighlightedMsgId(null), 1800);
+    return true;
   };
 
-  useEffect(() => {
-    if (jumpToMessageId) {
-      handleJumpToMessage(jumpToMessageId);
-      onClearJumpToMessage?.();
-    }
-  }, [jumpToMessageId]);
+  useLayoutEffect(() => {
+    if (jumpToMessageId && handleJumpToMessage(jumpToMessageId)) onClearJumpToMessage?.();
+  }, [jumpToMessageId, messages]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -282,7 +297,8 @@ export function ChatStage({
 
   const showToast = (label: string) => {
     setToastText(label);
-    window.setTimeout(() => setToastText(null), 1600);
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToastText(null), 1600);
   };
   const openMenu = (message: ChatMessage, event: React.MouseEvent, anchor: HTMLElement) => {
     event.preventDefault();
@@ -318,7 +334,7 @@ export function ChatStage({
             <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => { selectedIds.forEach(onToggleBookmark); setSelectMode(false); setSelectedIds([]); }}
+                onClick={() => { selectedIds.filter((id) => messages.some((m) => m.id === id && !m.recalled && !m.bookmarkedByUser)).forEach((id) => onToggleBookmark(id, true)); setSelectMode(false); setSelectedIds([]); }}
                 className="font-medium cursor-pointer"
                 style={{ color: "var(--veil-accent)" }}
               >
@@ -415,7 +431,7 @@ export function ChatStage({
             const isHighlighted = highlightedMsgId === msg.id || !!albumMessages?.some((p) => p.id === highlightedMsgId);
             const hasReactions = Boolean(msg.reactions?.length);
             const handleOpenMenu = (e: React.MouseEvent) => openMenu(msg, e, e.currentTarget as HTMLElement);
-            const translated = !isUser && showTranslation ? translations.current.get(msg.content) || msg.translation : undefined;
+            const translated = !isUser && !msg.recalled && showTranslation ? translations.current.get(msg.content) || msg.translation : undefined;
             const isRead = receiptMessage.read || (isPeterTyping && receiptMessage.processing);
 
             const heartMessage = msg.hasHeart ? msg : albumMessages?.find((photo) => photo.hasHeart);
@@ -435,7 +451,7 @@ export function ChatStage({
                 key={msg.id}
                 data-message-id={msg.id}
                 data-push-event={msg.timelineId}
-                data-read-message={msg.sender === "peter" && msg.timelineId && msg.content !== "已撤回这条消息" ? msg.id : undefined}
+                data-read-message={msg.sender === "peter" && msg.timelineId && !msg.recalled ? msg.id : undefined}
                 className={`group flex flex-col rounded-[24px] transition-all duration-300 ${isUser ? "items-end" : "items-start"} ${isFirst ? "mt-5 first:mt-0" : hasReactions ? "mt-3" : "mt-1.5"} ${isHighlighted ? "px-2.5 py-2 -mx-2.5" : ""}`}
                 style={isHighlighted ? { backgroundColor: "var(--veil-accent-soft)", boxShadow: "0 0 0 1.5px var(--veil-accent)" } : undefined}
               >
@@ -538,7 +554,7 @@ export function ChatStage({
                           <DecisionCard decision={msg.decision} />
                         ) : msg.attachments?.length && !msg.content.trim() ? null : (
                           <div
-                            data-translation-text={!isUser && showTranslation && isBubbleTranslationText(msg.content) ? msg.content : undefined}
+                            data-translation-text={!isUser && !msg.recalled && showTranslation && isBubbleTranslationText(msg.content) ? msg.content : undefined}
                             className={`relative px-4 py-2.5 sm:px-4.5 sm:py-3 ${bubbleCorner(isUser, isFirst, isLast)} ${isUser ? "veil-bubble-user" : "veil-bubble-ai"} transition-all duration-150`}
                             style={{
                               backgroundColor: isUser ? "var(--veil-bubble-user)" : "var(--veil-bubble-ai)",
@@ -581,7 +597,7 @@ export function ChatStage({
                     {isLast && (
                       <div className={`mt-1.5 flex items-center gap-1.5 text-[11px] px-1 ${isUser ? "justify-end" : "justify-start"}`} style={{ color: "var(--veil-ink-faint)" }}>
                         <span className="font-mono-num">{receiptMessage.timestamp}</span>
-                        {isUser && receiptMessage.timelineId && !receiptMessage.pending && !receiptMessage.deliveryRejected && receiptMessage.id === latestUserId && (
+                        {isUser && receiptMessage.timelineId && !receiptMessage.recalled && !receiptMessage.pending && !receiptMessage.deliveryRejected && receiptMessage.id === latestUserId && (
                           <>
                             <span aria-hidden="true">·</span>
                             <span>{isRead ? "已读" : "已送达"}</span>
@@ -605,9 +621,9 @@ export function ChatStage({
                 aria-label="正在回复"
               >
                 <span className="text-[12.5px]" style={VEIL_MUTED}>{peterName} 正在输入</span>
-                <span className="flex items-center gap-1" aria-hidden="true">
+                <span className="typing-indicator flex items-center gap-1" aria-hidden="true">
                   {[0, 150, 300].map((delay) => (
-                    <span key={delay} className="w-1.5 h-1.5 rounded-full animate-bounce" style={{ backgroundColor: "var(--veil-accent)", animationDelay: `${delay}ms` }} />
+                    <i key={delay} className="w-1.5 h-1.5 rounded-full animate-bounce" style={{ backgroundColor: "var(--veil-accent)", animationDelay: `${delay}ms` }} />
                   ))}
                 </span>
               </div>

@@ -6,7 +6,7 @@ import re
 import uuid
 
 from veil import prompts
-from veil.core.agent_types import UserError, external_chat_source, identity_text, now, user_name
+from veil.core.agent_types import UserError, character_can_read_chat, external_chat_source, identity_text, now, user_name
 from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
 from veil.life.life_state import local_time_label
 from veil.prompts import fill
@@ -81,7 +81,7 @@ def chat_rows(chat):
 
 def _find_chat_row(chat, message_id):
     return next(({**row, 'message_id': message_id} for row in reversed(chat.store.read_incremental(chat.path))
-                 if message_id_for(row) == message_id), None)
+                 if not row.get('deleted') and message_id_for(row) == message_id), None)
 
 
 def processing_records(chat, records=None):
@@ -349,7 +349,10 @@ def recent_interaction_activity(chat, *, after='', exclude=None, include_partial
             events.append(ev)
     if not events:
         return []
-    rows = {message_id_for(r): r for r in (chat.store.read_incremental(chat.path) if chat_events is None else chat_events)}
+    rows = {message_id_for(r): r for r in (chat.store.read_incremental(chat.path) if chat_events is None else chat_events)
+            if not r.get('deleted')}
+    if not include_character:
+        events = [ev for ev in events if character_can_read_chat(rows.get(ev.get('message_id')) or {})]
     done = {e['message_id'] for e in events if e.get('state') == 'played_complete'} if include_partial else set()
     return [item for e in events[-80:] if (item := interaction_activity(chat, e, rows.get(e.get('message_id')),
                                                                         include_partial=include_partial and e.get('message_id') not in done))]
@@ -581,7 +584,7 @@ def message_record(chat, message_id, *, archive=False):
     if not archive and message_id not in {r.get('message_id') for r in chat.history_events}:
         raise MessageNotFound('这条消息不在当前对话中，请重新打开菜单后再试。')
     if match := next(((i, {**row, 'message_id': message_id}) for i, row in enumerate(chat.store.read_incremental(chat.path))
-                      if message_id_for(row) == message_id), None):
+                      if not row.get('deleted') and message_id_for(row) == message_id), None):
         return match
     raise MessageNotFound('找不到这条消息，请重新打开菜单后再试。')
 
@@ -598,7 +601,7 @@ def delete_messages(chat, message_ids):
         raise UserError('所选消息不在当前对话中，请刷新后重试。')
     if any(r.get('role') not in ('user', 'assistant') for _, r in selected):
         raise UserError('这类消息不能删除。')
-    removed = chat.store.remove_records(chat.path, [i for i, _ in selected])
+    removed = chat.store.remove_records(chat.path, [i for i, _ in selected], preserve_before=chat.session_start)
     chat.history, chat.rounds = chat.recent()
     if any(r.get('role') == 'user' for r in removed) and callable(fn := getattr(getattr(chat, 'profile', None), 'reverify_relationship_evidence', None)):
         fn()

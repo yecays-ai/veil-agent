@@ -204,14 +204,14 @@ class Store:
             os.fsync(handle.fileno())
 
     @synchronized
-    def remove_records(self, name, indexes):
+    def remove_records(self, name, indexes, *, preserve_before=0):
         """Atomically remove selected JSONL rows while preserving every other row byte for byte."""
         path = self.root / name
         if not path.exists():
             raise UserError('聊天记录已变化，请重新打开菜单后再试。')
         lines = path.read_bytes().splitlines(keepends=True)
         record_lines = [line_index for line_index, line in enumerate(lines) if line.strip()]
-        selected = set(indexes)
+        selected = sorted(set(indexes))
         if not selected or any(index < 0 or index >= len(record_lines) for index in selected):
             raise UserError('找不到这条消息，请重新打开菜单后再试。')
         removed = []
@@ -221,10 +221,17 @@ class Store:
             except (ValueError, UnicodeError) as exc:
                 raise UserError('聊天记录无法读取，已停止；请保留 data 文件夹。') from exc
         selected_lines = {record_lines[index] for index in selected}
+        # Archived chat rows keep their positions for the existing session cursor.
+        # Only identity/time remain; the deleted message and all its payload are removed.
+        tombstones = {record_lines[index]: (json.dumps({
+            'deleted': True, **{k: row[k] for k in ('message_id', 'time') if k in row}
+        }, ensure_ascii=False) + '\n').encode('utf-8')
+            for index, row in zip(selected, removed) if index < preserve_before}
         replacement = path.with_suffix('.tmp')
         try:
             with replacement.open('wb', buffering=0) as handle:
-                kept = b''.join(line for index, line in enumerate(lines) if index not in selected_lines)
+                kept = b''.join(tombstones.get(index, line) for index, line in enumerate(lines)
+                                if index not in selected_lines or index in tombstones)
                 if handle.write(kept) != len(kept):
                     raise OSError('short chat rewrite')
                 handle.flush()

@@ -184,7 +184,9 @@ test('Peter page API is allowed for the main and detached window', async () => {
   assert.equal(allowed('/api/health', 'GET'), true);
   assert.equal(allowed('/api/health', 'GET', 'chat'), false);
   assert.equal(allowed('/api/chat/search?kind=media&sender=assistant', 'GET'), true);
-  assert.equal(allowed('/api/chat/search?kind=media&sender=assistant', 'GET', 'chat'), false);
+  assert.equal(allowed('/api/chat/search?kind=media&sender=assistant', 'GET', 'chat'), true);
+  assert.equal(allowed('/api/chat/search?kind=media&sender=assistant', 'GET', 'memory'), false);
+  assert.equal(allowed('/api/chat/search?kind=media&sender=assistant', 'GET', 'activity'), false);
   assert.equal(allowed('/api/chat/search?kind=invalid', 'GET'), false);
   assert.equal(allowed('/api/chat/search?sender=invalid', 'GET'), false);
   assert.equal(allowed('/api/events?after=0&context=none', 'GET', 'activity'), true);

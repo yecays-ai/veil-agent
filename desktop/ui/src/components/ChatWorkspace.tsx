@@ -41,7 +41,7 @@ interface ChatWorkspaceProps {
   intent: ChatIntent;
   onNavigate: (id: NavId) => void;
   onOpenMemoryReview: () => void;
-  onToggleFavorite: (id: string) => void;
+  onToggleFavorite: (id: string, favorite?: boolean) => void;
   fail: (e: unknown) => void;
   setError: (v: string) => void;
 }
@@ -134,7 +134,10 @@ export function ChatWorkspace({
     syncComposing,
     composerPresence,
   });
-  signals.current = { canonical: delivery.acknowledge, error: fail, archive: (events) => setArchiveContext((old) => old && projectEvents(old, events.filter((e) => old.some((m) => m.id === e.message_id)))) };
+  signals.current = { canonical: delivery.acknowledge, error: fail, archive: (events) => {
+    if (events.some((e) => e.kind === "reset")) { ++locateSeq.current; setArchiveContext(null); setJumpTo(null); return; }
+    setArchiveContext((old) => old && projectEvents(old, events.filter((e) => old.some((m) => m.id === e.message_id))));
+  } };
 
   useEffect(() => {
     const update = () => syncComposing(composerPresence());
@@ -165,15 +168,17 @@ export function ChatWorkspace({
       setArchiveContext(rows);
       setJumpTo(id);
     } catch (e) {
-      fail(e);
+      if (sequence === locateSeq.current) fail(e);
     }
   }
 
   useEffect(() => {
     if (!intent) return;
     if (intent.type === "clearArchive") {
+      ++locateSeq.current;
       setArchiveContext(null);
     } else if (intent.type === "date") {
+      ++locateSeq.current;
       setArchiveContext(null);
       setSearchDate(intent.day);
     } else if (intent.type === "approval") {
@@ -263,7 +268,7 @@ export function ChatWorkspace({
     !snapshot?.stopped &&
     !snapshot?.transcribing_voice &&
     !sending &&
-    (!latestUser || !!(latestUser.read || latestUser.processing || latestUser.content === "已撤回这条消息")) &&
+    (!latestUser || !!(latestUser.read || latestUser.processing || latestUser.recalled)) &&
     !latestUser?.pendingVoice &&
     !latestUser?.pending &&
     !latestUser?.deliveryRejected;
@@ -278,7 +283,7 @@ export function ChatWorkspace({
           type="button"
           className="text-xs self-center rounded-full px-3 py-1 cursor-pointer"
           style={{ color: "var(--veil-accent)", background: "var(--veil-accent-soft)" }}
-          onClick={() => { setArchiveContext(null); setJumpTo(null); }}
+          onClick={() => { ++locateSeq.current; setArchiveContext(null); setJumpTo(null); }}
         >
           返回当前聊天
         </button>
@@ -305,7 +310,7 @@ export function ChatWorkspace({
         searchOpen={searchDate !== null}
         searchInitialDateKey={searchDate || null}
         onToggleSearch={() => setSearchDate((v) => (v === null ? "" : null))}
-        onToggleBookmark={(id) => archiveContext ? void action("favorite", id, { favorite: !archiveContext.find((m) => m.id === id)?.bookmarkedByUser }) : onToggleFavorite(id)}
+        onToggleBookmark={(id, favorite) => archiveContext ? void action("favorite", id, { favorite: favorite ?? !archiveContext.find((m) => m.id === id)?.bookmarkedByUser }) : onToggleFavorite(id, favorite)}
         pendingApprovalId={snapshot?.pending}
         onAnswerApproval={async (id, answer) => {
           try {
@@ -315,7 +320,7 @@ export function ChatWorkspace({
             fail(e);
           }
         }}
-        onQuoteMessage={(message) => { setQuote(message); setArchiveContext(null); setJumpTo(null); }}
+        onQuoteMessage={(message) => { ++locateSeq.current; setQuote(message); setArchiveContext(null); setJumpTo(null); }}
         onReactMessage={(id, emoji) => void action("react", id, { emoji })}
         onEditMessage={(id, content) => action("edit", id, { content })}
         onDeleteMessage={setDeleteTarget}

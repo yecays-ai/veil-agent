@@ -32,7 +32,6 @@ export interface TransferPayload {
   note: string;
   direction: "to-peter" | "from-peter";
   status: "pending" | "received" | "returned" | "declined";
-  receivedAt?: string;
 }
 
 export interface GiftPayload {
@@ -114,6 +113,7 @@ export interface ChatMessage {
   requestId?: string;
   approvalId?: number;
   deliveryRejected?: boolean;
+  recalled?: boolean;
   bookmarkedByUser?: boolean;
   bookmarkedByPeter?: boolean;
   peterBookmarkNote?: string;

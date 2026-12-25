@@ -565,7 +565,7 @@ function allowedChatRequest(pathname, method, detachedView, body) {
   try { url = new URL(pathname, 'http://127.0.0.1'); } catch { return false; }
   const route = CHAT_GET.get(url.pathname);
   if (!route || !route[0](url.searchParams, [...url.searchParams.keys()])) return false;
-  if (detachedView && (url.pathname === '/api/health' || (url.pathname === '/api/chat/search' && (url.searchParams.has('kind') || url.searchParams.has('sender'))))) return false;
+  if (detachedView && url.pathname === '/api/health') return false;
   if (allChat) return true;
   // A detached page uses canonical same-service routes; fragments or path aliases grant nothing.
   if (pathname !== url.pathname + url.search) return false;

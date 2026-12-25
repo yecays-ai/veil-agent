@@ -22,7 +22,7 @@ export const MonthlyCategorySection: React.FC<MonthlyCategorySectionProps> = ({
   const groups=useMemo(()=> (['expense','income'] as const).map(type=>{
     const rows=transactions.filter(tx=>tx.monthKey===month&&tx.type===type);
     return {type,rows:categoryTotals(categories,rows),total:rows.reduce((sum,tx)=>sum+Math.round(tx.amount*100),0)/100,count:rows.length};
-  }),[categories,transactions]);
+  }),[categories,transactions,month]);
   return (
     <div className="space-y-3.5">
       {groups.map(({type,rows,total,count})=>{

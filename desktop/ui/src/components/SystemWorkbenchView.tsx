@@ -1,6 +1,6 @@
 import { ContextOverview, type LiveContext } from "./ContextOverview";
 import { MemoryReviewDialog } from "./MemoryReviewDialog";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, Copy, FileCode2, Layers, RefreshCw, RotateCcw, Search, Terminal } from "lucide-react";
 import { api, copyText } from "../liveChat";
 import {
@@ -173,6 +173,11 @@ export function SystemWorkbenchView({
   const [hours, setHours] = useState("72");
   const [trace, setTrace] = useState<{ id: string; data: Trace } | null>(null);
   const task = useAsyncTask();
+  const loadVersion = useRef(0);
+  const requestVersion = useRef(0);
+  const traceVersion = useRef(0);
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
 
   const entries = useMemo(
     () => instructions?.categories?.flatMap((g) => g.entries.map((e) => ({ ...e, group: g.title }))) || [],
@@ -195,34 +200,54 @@ export function SystemWorkbenchView({
     }
   }, [scope, targetInstructionId]);
 
-  const load = () =>
-    task.run(async () => {
-      if (tab === "instructions") setInstructions(await api<InstructionPage>("/api/instructions"));
-      if (tab === "snapshots") {
-        const data = await api<{ items: RequestSummary[] }>("/api/request-snapshots?limit=12");
-        setSnapshots(data.items || []);
-      }
-      if (tab === "diagnostics") {
-        const [data, found] = await Promise.all([
-          api<Overview>("/api/diagnostics/overview?failures=1"),
-          api<{ items: Issue[] }>(`/api/diagnostics/issues?failures=1&hours=${encodeURIComponent(hours)}&limit=120`),
-        ]);
-        setOverview(data);
-        setIssues(found.items || []);
+  const load = () => {
+    const version = ++loadVersion.current;
+    return task.run(async () => {
+      try {
+        if (tab === "instructions") {
+          const data = await api<InstructionPage>("/api/instructions");
+          if (version === loadVersion.current) setInstructions(data);
+        }
+        if (tab === "snapshots") {
+          const data = await api<{ items: RequestSummary[] }>("/api/request-snapshots?limit=12");
+          if (version === loadVersion.current) setSnapshots(data.items || []);
+        }
+        if (tab === "diagnostics") {
+          const [data, found] = await Promise.all([
+            api<Overview>("/api/diagnostics/overview?failures=1"),
+            api<{ items: Issue[] }>(`/api/diagnostics/issues?failures=1&hours=${encodeURIComponent(hours)}&limit=120`),
+          ]);
+          if (version !== loadVersion.current) return;
+          setOverview(data);
+          setIssues(found.items || []);
+        }
+      } catch (e) {
+        if (version === loadVersion.current) throw e;
       }
     });
+  };
 
+  useEffect(() => { void load(); }, [tab, hours]);
   useEffect(() => {
-    void load();
-  }, [tab, hours]);
+    ++traceVersion.current;
+    setTrace(null);
+  }, [hours]);
 
-  const selectRequest = (id: string) =>
-    task.run(async () => {
-      const data = await api<RequestDetail>(`/api/request-snapshot?id=${encodeURIComponent(id)}`);
-      setRequest(data);
-      setSelectedRequest(id);
-      setStep(Math.max(0, (data.steps || []).length - 1));
+  const selectRequest = (id: string) => {
+    const version = ++requestVersion.current;
+    setSelectedRequest(id);
+    setRequest(null);
+    return task.run(async () => {
+      try {
+        const data = await api<RequestDetail>(`/api/request-snapshot?id=${encodeURIComponent(id)}`);
+        if (version !== requestVersion.current) return;
+        setRequest(data);
+        setStep(Math.max(0, (data.steps || []).length - 1));
+      } catch (e) {
+        if (version === requestVersion.current) throw e;
+      }
     });
+  };
 
   async function saveInstruction(reset = false) {
     if (!chosen || !chosen.editable) return;
@@ -233,7 +258,7 @@ export function SystemWorkbenchView({
         reset ? { id: chosen.id, action: "reset" } : { id: chosen.id, text: draft },
       );
       setInstructions(data.page);
-      setEditing(false);
+      if (selectedRef.current === chosen.id) setEditing(false);
     });
   }
 
@@ -241,9 +266,15 @@ export function SystemWorkbenchView({
     const key = issue.request_id ? "request_id" : issue.run_id ? "run_id" : "call_id";
     const value = issue.request_id || issue.run_id || issue.call_id;
     if (!value) return;
+    const version = ++traceVersion.current;
+    setTrace(null);
     await task.run(async () => {
-      const response = await api<{ chain: Trace }>(`/api/diagnostics/trace?${new URLSearchParams({ [key]: value })}`);
-      setTrace({ id: issue.id, data: response.chain });
+      try {
+        const response = await api<{ chain: Trace }>(`/api/diagnostics/trace?${new URLSearchParams({ [key]: value })}`);
+        if (version === traceVersion.current) setTrace({ id: issue.id, data: response.chain });
+      } catch (e) {
+        if (version === traceVersion.current) throw e;
+      }
     });
   }
 

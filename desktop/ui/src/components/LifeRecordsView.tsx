@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, CalendarHeart, ChevronLeft, MessageSquareHeart, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { api } from "../liveChat";
 import { MONTH_EN, parseDateKey } from "./CalendarMonth";
@@ -73,19 +73,22 @@ export function LiveLifeRecordsView({
   const [slipDraft, setSlipDraft] = useState("");
   const [quoteIdx, setQuoteIdx] = useState(0);
 
+  const reloadVersion = useRef(0);
   async function reload() {
+    const version = ++reloadVersion.current;
     try {
-      setData(await api<Life>("/api/life"));
+      const incoming = await api<Life>("/api/life");
+      if (version !== reloadVersion.current) return;
+      setData(incoming);
       setError("");
     } catch (e) {
-      setError(errorMessage(e));
+      if (version === reloadVersion.current) setError(errorMessage(e));
     }
   }
   useEffect(() => { void reload(); }, [revision]);
   useEffect(() => {
     if (together && overlay?.kind !== "since") setSinceDraft(together.since);
   }, [together?.since, overlay?.kind]);
-  useEffect(() => setMood(data?.moods[selected]?.user?.emoji || ""), [data, selected]);
 
   useEffect(() => {
     if (!targetRecordId || !data) return;
@@ -188,6 +191,12 @@ export function LiveLifeRecordsView({
   }
 
   const todayKey = today();
+  const openMood = (day: string) => {
+    setSelected(day);
+    if (day > todayKey) return;
+    setMood(data?.moods[day]?.user?.emoji || "");
+    setOverlay({kind: "mood"});
+  };
   const isMobile = mode === "mobile";
   const records = data?.records || [];
   const dayChecks = data?.daily_checks?.days[selected] || {};
@@ -256,7 +265,7 @@ export function LiveLifeRecordsView({
         chatDailyCounts={chatDailyCounts}
         periodContains={periodContains}
         hasEventOnDate={hasEventOnDate}
-        openMoodStamper={(day) => { setSelected(day); if (day <= todayKey) setOverlay({ kind: "mood" }); }}
+        openMoodStamper={openMood}
         onPeriod={() => setOverlay({ kind: "periodList" })}
       />
     </>
@@ -273,13 +282,13 @@ export function LiveLifeRecordsView({
       dayMood={data?.moods[selected]}
       chatCount={chatDailyCounts[selected] || 0}
       onJumpToChatDate={onJumpToChatDate}
-      onOpenMood={(day) => { setSelected(day); if (day <= todayKey) setOverlay({ kind: "mood" }); }}
+      onOpenMood={openMood}
       daySchedules={rows.filter((r) => r.kind === "event")}
       dayTodos={rows.filter((r) => r.kind === "note")}
       writer={writer}
       busy={busy}
       action={action}
-      onOpenDetail={(row) => setOverlay({ kind: "detail", row })}
+      onOpenDetail={(row) => setOverlay({ kind: "detail", id: row.id })}
       filter={filter}
       toggleHistory={() => setFilter((v) => (v === "completed" ? "all" : "completed"))}
       todoDone={todoDone}
@@ -434,6 +443,7 @@ export function LiveLifeRecordsView({
   const overlaysNode = (
     <LifeRecordOverlays
       overlay={overlay}
+      detailRow={overlay?.kind === "detail" ? records.find(row => row.id === overlay.id) ?? (located?.id === overlay.id ? located : undefined) : undefined}
       setOverlay={setOverlay}
       data={data}
       selected={selected}

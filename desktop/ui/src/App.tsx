@@ -70,8 +70,8 @@ export default function App() {
     instruction?: string;
     life?: string;
     ledger: "home" | "wallet" | "api_budget";
-    cognition: "memories" | "cognition";
-  }>({ review: false, ledger: detachedView === "me" ? "wallet" : "home", cognition: detachedView === "brain-cognition" ? "cognition" : "memories" });
+    cognition: "memories" | "cognition" | "events";
+  }>({ review: false, ledger: detachedView === "me" ? "wallet" : "home", cognition: params.get("view") === "brain-cognition" ? "cognition" : params.get("view") === "workspace-events" ? "events" : "memories" });
   const [chatIntent, setChatIntent] = useState<ChatIntent>(null);
   const intentSeq = useRef(0);
   const pushIntent = (next: ChatIntentPayload) =>
@@ -119,6 +119,7 @@ export default function App() {
       startTransition(() => setActiveNav(mapView(view)));
       if (view === "chat" && target === "favorites") startTransition(() => setActiveNav("favorites"));
       if (view === "chat" && target?.startsWith("date:")) pushIntent({ type: "date", day: target.slice(5) });
+      if (mapView(view) === "memory-vault") setNavTarget((t) => ({ ...t, cognition: view === "brain-cognition" ? "cognition" : view === "workspace-events" ? "events" : "memories" }));
       if (view === "instructions") setNavTarget((t) => ({ ...t, instruction: target }));
       if (view === "bookkeeping") setNavTarget((t) => ({ ...t, ledger: target === "api_budget" ? "api_budget" : "home" }));
       return true;
@@ -138,22 +139,22 @@ export default function App() {
     window.addEventListener("storage", appearanceChanged);
     if (chatScope) void fetchStickerCatalog().catch(() => {});
 
-    bridge.onShowView?.(open);
-    bridge.onShowActivity?.(() => open("activity"));
-    bridge.onShowSettings?.(() => open("more"));
-    bridge.onOpenApprovals?.(showApproval);
-    bridge.onOpenLifeRecord?.((id) => { if (open("life")) setNavTarget((t) => ({ ...t, life: id })); });
-    bridge.onOpenInstruction?.((id) => open("instructions", id));
-
-    const offTheme = bridge.onThemeChanged?.(applyTheme);
-    const offAvatar = bridge.onAvatarChanged?.(setAvatar);
+    const off = [
+      bridge.onShowView?.(open),
+      bridge.onShowActivity?.(() => open("activity")),
+      bridge.onShowSettings?.(() => open("more")),
+      bridge.onOpenApprovals?.(showApproval),
+      bridge.onOpenLifeRecord?.((id) => { if (open("life")) setNavTarget((t) => ({ ...t, life: id })); }),
+      bridge.onOpenInstruction?.((id) => open("instructions", id)),
+      bridge.onThemeChanged?.(applyTheme),
+      bridge.onAvatarChanged?.(setAvatar),
+    ];
     const offPush = phone?.setPushRouteHandler((route) => showApproval(route.startsWith("approval=") ? route.slice(9) : undefined));
     const offStickers = subscribeStickerCatalog(setStickerCatalog);
     return () => {
       query.removeEventListener("change", onResize);
       window.removeEventListener("storage", appearanceChanged);
-      offTheme?.();
-      offAvatar?.();
+      off.forEach((unsubscribe) => { if (typeof unsubscribe === "function") unsubscribe(); });
       offPush?.();
       offStickers();
     };
@@ -199,12 +200,13 @@ export default function App() {
     return favorites.map((m) => decorateChatMessage(m, allStickers, stickerCatalog.history));
   }, [favorites, stickerCatalog]);
 
-  const nav = (id: NavId) => {
+  const nav = (id: NavId, cognition: "memories" | "cognition" | "events" = "memories") => {
     if (detached && id !== activeNav && !(detachedView === "chat" && ["chat", "favorites"].includes(id))) {
-      void window.veilDesktop.focusView?.(NATIVE_VIEW[id] || "chat", id === "favorites" ? "favorites" : undefined);
+      void window.veilDesktop.focusView?.(id === "memory-vault" && cognition === "cognition" ? "brain-cognition" : NATIVE_VIEW[id] || "chat", id === "favorites" ? "favorites" : undefined);
       return false;
     }
-    if (id !== activeNav && !mayNavigate()) return false;
+    if ((id !== activeNav || (id === "memory-vault" && cognition !== navTarget.cognition)) && !mayNavigate()) return false;
+    if (id === "memory-vault") setNavTarget((t) => ({ ...t, cognition }));
     if (id === "chat") pushIntent({ type: "clearArchive" });
     startTransition(() => setActiveNav(id));
     return true;
@@ -219,9 +221,9 @@ export default function App() {
     else delete peterOpts.reasoning_effort;
     void api("/api/models", { request_options: { ...request_options, peter: peterOpts } }).catch(fail);
   };
-  const toggleFavorite = (id: string) => {
-    const existing = favorites.find((m) => m.id === id) || timeline.messages.find((m) => m.id === id);
-    void api("/api/message/action", { action: "favorite", message_id: id, favorite: !existing?.bookmarkedByUser }).catch(fail);
+  const toggleFavorite = (id: string, favorite?: boolean) => {
+    const existing = timeline.messages.find((m) => m.id === id) || favorites.find((m) => m.id === id);
+    void api("/api/message/action", { action: "favorite", message_id: id, favorite: favorite ?? !existing?.bookmarkedByUser }).catch(fail);
   };
   const jumpToChatMessage = (id: string) => {
     if (nav("chat")) pushIntent({ type: "message", id });
@@ -240,7 +242,7 @@ export default function App() {
     onAvatarChange: setAvatar,
     onOpenChat: () => nav("chat"),
     onOpenFavorites: () => nav("favorites"),
-    onOpenMemoryCognition: () => { setNavTarget((t) => ({ ...t, cognition: "cognition" })); nav("memory-vault"); },
+    onOpenMemoryCognition: () => nav("memory-vault", "cognition"),
   };
   const favoriteProps = {
     messages: favoriteMessages,
@@ -316,8 +318,8 @@ export default function App() {
       <MemoryVaultView
         mode={mode}
         scope={detachedView === "memory" || detachedView === "workspace-events" ? "memory" : detached ? "brain" : undefined}
-        initialTab={detachedView === "workspace-events" ? "events" : detachedView === "brain-cognition" ? "cognition" : undefined}
-        mobileExternalTab={detached ? undefined : navTarget.cognition}
+        key={navTarget.cognition}
+        initialTab={navTarget.cognition}
         onOpenEngine={() => nav("recall")}
       />
     ),

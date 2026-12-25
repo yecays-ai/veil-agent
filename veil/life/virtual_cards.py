@@ -7,7 +7,7 @@ send one. Only the recipient can receive or decline a pending card.
 import json
 import re
 import unicodedata
-from veil.core.agent_types import semantic_role
+from veil.core.agent_types import character_can_read_chat, semantic_role
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 
@@ -216,6 +216,8 @@ def card_context(events, character_name, user_name='用户'):
     """Tell Peter which cards he can act on, with the ids card_action requires."""
     lines = []
     for row in events:
+        if not character_can_read_chat(row):
+            continue
         card = row.get('virtual_card')
         message_id = row.get('message_id')
         if not isinstance(card, dict) or not isinstance(message_id, str) or semantic_role(card.get('recipient')) != 'character':

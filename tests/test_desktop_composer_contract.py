@@ -32,7 +32,10 @@ class DesktopComposerContract(unittest.TestCase):
             window.veilDesktop=new Proxy({request:async(path,body)=>{
                 calls.push({path,body});
                 if(path==='/api/stop'&&window.delayStop)return new Promise(resolve=>window.releaseStop=()=>resolve({ok:true,data:{}}));
-                return {ok:true,data:path.startsWith('/api/events')?snapshot:{}};
+                if(path.startsWith('/api/events'))return {ok:true,data:{...snapshot,events:snapshot.events.filter(e=>e.id>Number(new URL(path,location.href).searchParams.get("after")))}};
+                if(path.startsWith('/api/chat/search'))return {ok:true,data:{items:window.searchItems||[],more:false}};
+                if(path==='/api/chat/translate'){window.translationRequests ||= [];translationRequests.push(body.text);return window.failTranslation?{ok:false,data:{error:"fixture failed translation"}}:{ok:true,data:{translation:"translated "+body.text}};}
+                return {ok:true,data:{}};
             }},{get:(o,k)=>o[k]||(async()=>null)});
         """)
         page.clock.install()
@@ -87,3 +90,101 @@ class DesktopComposerContract(unittest.TestCase):
         expect(page.get_by_role('button',name='发送消息')).to_be_disabled()
         page.evaluate('() => releaseStop()')
         expect(page.get_by_role('button',name='发送消息')).to_be_enabled()
+
+    def test_hidden_reply_keeps_edit_recall_and_removal_order(self):
+        from playwright.sync_api import expect
+        page = self.open()
+        page.evaluate("""snapshot={...snapshot,busy:true,events:[
+             {id:1,kind:'assistant',text:'history',message_id:'history',time:new Date().toISOString(),history:true}
+        ]}""")
+        page.clock.run_for(1000)
+        expect(page.locator('[data-message-id="history"]')).to_be_visible()
+        page.evaluate("""snapshot.events.push(
+             {id:2,kind:'user',text:'request',message_id:'request',time:new Date().toISOString()},
+             {id:3,kind:'assistant',text:'old '.repeat(70),message_id:'edit-hidden',time:new Date().toISOString()},
+             {id:4,kind:'assistant',text:'old recall',message_id:'recall-hidden',time:new Date().toISOString(),favorite:true,has_heart:true,reactions:{user:'❤️'}},
+             {id:5,kind:'assistant',text:'must never return',message_id:'remove-hidden',time:new Date().toISOString()}
+        )""")
+        page.clock.run_for(700)
+        expect(page.locator('[data-message-id="edit-hidden"]')).to_have_count(0)
+        page.evaluate("""snapshot.events.push(
+             {id:6,kind:'message_updated',text:'edited while hidden',message_id:'edit-hidden',time:new Date().toISOString(),edited:true},
+             {id:7,kind:'message_recalled',text:'[Message recalled]',message_id:'recall-hidden',time:new Date().toISOString()},
+             {id:8,kind:'message_removed',text:'',message_id:'remove-hidden',time:new Date().toISOString()}
+        )""")
+        page.clock.run_for(9000)
+        expect(page.locator('[data-message-id="edit-hidden"]')).to_contain_text('edited while hidden')
+        expect(page.locator('[data-message-id="recall-hidden"]')).to_contain_text('已撤回这条消息')
+        expect(page.locator('[data-message-id="recall-hidden"] [aria-label*=偷看]')).to_have_count(0)
+        expect(page.locator('[data-message-id="remove-hidden"]')).to_have_count(0)
+        page.evaluate("""snapshot.events.push(
+             {id:9,kind:'assistant',text:'old queue after reset',message_id:'reset-hidden',time:new Date().toISOString()},
+             {id:10,kind:'reset',text:'',time:new Date().toISOString()}
+        )""")
+        page.clock.run_for(5000)
+        expect(page.locator('[data-message-id]')).to_have_count(0)
+
+    def test_recorder_error_after_start_unlocks_and_allows_retry(self):
+        from playwright.sync_api import expect
+        page=self.open()
+        # Dispatch through the same real recorder object used by the composer.
+        page.evaluate("""() => {
+            const Native=window.MediaRecorder;
+            window.MediaRecorder=class extends Native {
+                constructor(...args){super(...args); window.fixtureRecorder=this;}
+            };
+        }""")
+        mic=page.get_by_title('录音', exact=True)
+        mic.click()
+        expect(page.get_by_title('取消录音',exact=True)).to_be_visible()
+        page.evaluate("""fixtureRecorder.dispatchEvent(new Event('error'))""")
+        expect(page.locator('.audio-recorder.recording')).to_have_count(0)
+        expect(page.get_by_role('textbox',name='输入给 Peter 的消息')).to_be_visible()
+        mic.click()
+        expect(page.get_by_title('取消录音',exact=True)).to_be_visible()
+        page.get_by_title('取消录音',exact=True).click()
+        expect(page.locator('.audio-recorder.recording')).to_have_count(0)
+        self.assertFalse(page.evaluate("calls.some(c=>c.path==='/api/voice')"))
+
+    def test_translation_retries_after_toggle_and_edited_content(self):
+        from playwright.sync_api import expect
+        page = self.open()
+        page.evaluate("""window.failTranslation=true; snapshot.events=[
+             {id:1,kind:'assistant',text:'original fictional sentence',message_id:'t',time:new Date().toISOString(),history:true}
+        ]""")
+        page.clock.run_for(1500)
+        expect(page.locator('[data-message-id="t"]')).to_be_visible()
+        toggle=page.get_by_title('双语译文', exact=True)
+        toggle.click()
+        page.clock.run_for(1000)
+        expect(page.get_by_text('fixture failed translation',exact=True)).to_be_visible()
+        page.clock.run_for(1000)
+        self.assertEqual(page.evaluate('translationRequests'), ['original fictional sentence'])
+        page.evaluate('window.failTranslation=false')
+        toggle.click()
+        toggle.click()
+        page.clock.run_for(1000)
+        expect(page.get_by_text('translated original fictional sentence',exact=True)).to_be_visible()
+        page.evaluate("""snapshot.events.push({id:2,kind:'message_updated',message_id:'t',text:'edited fictional sentence',edited:true,time:new Date().toISOString()})""")
+        page.clock.run_for(1500)
+        expect(page.get_by_text('translated edited fictional sentence',exact=True)).to_be_visible()
+        self.assertEqual(page.evaluate('translationRequests'), ['original fictional sentence','original fictional sentence','edited fictional sentence'])
+
+    def test_jump_to_older_reply_does_not_follow_new_bottom(self):
+        from playwright.sync_api import expect
+        page=self.open()
+        page.evaluate("""snapshot.events=Array.from({length:42},(_,i)=>({id:i+1,kind:i%2?'assistant':'user',text:'Fictional message '+i+' '+('long text '.repeat(12)),message_id:'jump-'+i,time:new Date().toISOString(),history:true}));
+          window.searchItems=[{id:'jump-5',sender:'assistant',time:snapshot.events[5].time,text:snapshot.events[5].text}];""")
+        page.clock.run_for(1200)
+        expect(page.locator('[data-message-id="jump-41"]')).to_be_visible()
+        page.get_by_role('button',name='查找聊天记录').click()
+        page.get_by_placeholder('搜索关键词、文件名、链接或礼物…').fill('Fictional message 5')
+        page.clock.run_for(700)
+        page.get_by_role('button',name='定位',exact=True).click()
+        page.clock.run_for(1000)
+        def near_target():
+            return page.evaluate("""() => {const scroll=document.querySelector('[data-chat-scroll]'),r=scroll.getBoundingClientRect(),m=document.querySelector('[data-message-id="jump-5"]').getBoundingClientRect(); return m.top>=r.top-5&&m.bottom<=r.bottom+5&&scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight>500;}""")
+        self.assertTrue(near_target())
+        page.evaluate("""snapshot.events.push({id:43,kind:'assistant',text:'New bottom',message_id:'jump-new',time:new Date().toISOString()})""")
+        page.clock.run_for(2000)
+        self.assertTrue(near_target())

@@ -8,7 +8,7 @@ import time
 
 from veil import prompts
 from veil.chat.interactions import is_replaced_reply, message_id_for
-from veil.core.agent_types import BudgetExceeded, RequestNotSent, identity_text, now, user_name
+from veil.core.agent_types import BudgetExceeded, RequestNotSent, character_can_read_chat, identity_text, now, user_name
 from veil.core.model_settings import SettingsError, request_config
 from veil.life.life_state import local_time_label
 
@@ -20,6 +20,8 @@ _IN_FLIGHT, _LOCK = set(), threading.Lock()
 def conversation_groups(events, start):
     groups = []
     for row in events[start:]:
+        if row.get('deleted'):
+            continue
         role = row['role']
         if role not in ('user', 'assistant') or not isinstance(row['content'], str):
             raise ValueError('invalid chat record')
@@ -46,7 +48,7 @@ def _chunk_messages(chat, cfg, chunk_groups, system):
     reader = user_name(chat.cfg)
     lines = [(f"{reader if r.get('role') == 'user' else chat.cfg.name}: "
               f"{f'[chat:{mid}] ' if (mid := message_id_for(r)) else ''}{text}", mid)
-             for g in chunk_groups for r in g if not (r['role'] == 'user' and r.get('delivery_rejected'))
+             for g in chunk_groups for r in g if character_can_read_chat(r)
              and (text := ' '.join(str(r.get('content') or '').split()))]
     def fit(sel):
         msgs = [{'role': 'system', 'content': system}, {'role': 'user', 'content': '\n'.join(l for l, _ in sel)}]

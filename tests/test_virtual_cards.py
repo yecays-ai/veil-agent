@@ -87,6 +87,18 @@ output_cny_per_million = "8"
         self.assertIn('send_message', names)
         self.assertIn('card_action', names)
 
+    def test_blocked_card_cannot_enter_character_prompt_or_be_received(self):
+        chat_interactions.relationship_action(self.chat, 'character', {'action': 'block', 'blocked': True})
+        row, created = chat_delivery.create_virtual_card(self.chat, 'user', 'gift', {'content': 'hidden gift'})
+        self.assertTrue(created)
+        self.assertEqual(row['delivery_rejected'], 'blocked')
+        self.assertIn('hidden gift', str(self.rows()))
+        self.assertIsNone(chat_delivery.virtual_card_context(self.chat))
+        chat_interactions.relationship_action(self.chat, 'character', {'action': 'block', 'blocked': False})
+        self.assertIsNone(chat_delivery.virtual_card_context(self.chat))
+        with self.assertRaises(VirtualCardError):
+            chat_delivery.act_on_virtual_card(self.chat, 'character', row['message_id'], 'accept')
+
     def test_user_and_peter_can_send_and_only_the_recipient_can_act(self):
         row, created = chat_delivery.create_virtual_card(self.chat,
             'user', 'transfer', {'amount': '12.5', 'note': 'tea'}, client_action_id='clientid1')

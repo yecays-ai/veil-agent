@@ -157,7 +157,7 @@ export function LifeStampCalendar({
                 key={cell.key}
                 type="button"
                 onClick={() => {
-                  if (isSelected) return openMoodStamper(cell.key);
+                  if (isSelected && cell.key <= todayKey) return openMoodStamper(cell.key);
                   setSelectedDate(cell.key);
                   const parsed = parseDateKey(cell.key);
                   if (parsed.monthIndex !== viewMonth || parsed.year !== viewYear) setMonth(new Date(parsed.year, parsed.monthIndex, 1));
@@ -173,8 +173,8 @@ export function LifeStampCalendar({
                 }}
                 title={
                   chatCount > 0
-                    ? `${formatChineseDate(cell.key)} · 聊了 ${chatCount} 条消息${isSelected ? " · 再点一下贴心情" : ""}`
-                    : isSelected ? "再次点击为这天贴心情" : formatChineseDate(cell.key)
+                    ? `${formatChineseDate(cell.key)} · 聊了 ${chatCount} 条消息${isSelected && cell.key <= todayKey ? " · 再点一下贴心情" : ""}`
+                    : isSelected && cell.key <= todayKey ? "再次点击为这天贴心情" : formatChineseDate(cell.key)
                 }
               >
                 {periodContains(cell.key) && (

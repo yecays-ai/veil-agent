@@ -8,6 +8,7 @@ async function setup({
   enabled = true,
   allow = true,
   fail = false,
+  conflict = false,
 } = {}) {
   const sent = [];
   let state = {
@@ -44,6 +45,7 @@ async function setup({
       assert.ok(path.startsWith("/api/mcp"));
       if (!body) return state;
       sent.push(JSON.parse(JSON.stringify(body)));
+      if (conflict && body.revision !== state.revision) throw Object.assign(Error("配置已更新，请核对后保存"), { status: 409 });
       assert.equal(body.revision, state.revision);
       if (fail) throw Error("fixture write failed");
       state = { ...body, revision: state.revision + 1 };
@@ -53,7 +55,7 @@ async function setup({
     { window: { confirm: () => allow } },
   );
   await f.settle();
-  return { f, sent };
+  return { f, sent, update: (change) => { state = { ...change(state), revision: state.revision + 1 }; } };
 }
 const switches = (f) =>
   f.all().filter((n) => n.props.role === "switch");
@@ -83,6 +85,22 @@ test("service toggle preserves requested permission, revision and other services
   assert.equal(sent[0].services[1].adapter, "fixture");
   assert.equal(isChecked(switches(f)[1]), false);
   assert.ok(f.text(f.tree).includes("fixture write failed"));
+});
+test("MCP revision conflict reloads the displayed configuration but retains the unsaved edit", async () => {
+  const { f, sent, update } = await setup({ conflict: true, service: { command: "original" } });
+  await f.act(f.button("编辑"));
+  await f.act(f.find(n => n.type === "input" && n.props.value === "original"), "onChange", { target: { value: "my draft" } });
+  update(state => ({ ...state, services: state.services.map(s => s.id === "untouched" ? { ...s, enabled: false } : { ...s, permission: "direct" }) }));
+  const submit = () => f.act(f.find(n => n.type === "form"), "onSubmit", { preventDefault() {} });
+  await submit();
+  assert.equal(sent[0].revision, 12);
+  assert.equal(f.find(n => n.type === "input" && n.props.value === "my draft").props.value, "my draft");
+  assert.ok(f.text(f.tree).includes("配置已更新，请核对后保存"));
+  await submit();
+  assert.equal(sent[1].revision, 13);
+  assert.equal(sent[1].services[0].command, "my draft");
+  assert.equal(sent[1].services[0].permission, "direct");
+  assert.equal(sent[1].services[1].enabled, false);
 });
 test("desktop managed service requires assent and revokes the grant on disable", async () => {
   for (const [previous, allow, expected] of [

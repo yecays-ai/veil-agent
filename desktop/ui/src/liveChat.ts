@@ -83,13 +83,13 @@ declare global {
       getVisualTheme?: () => Promise<{ visualTheme?: string | null }>;
       saveTheme?: (theme: string) => Promise<unknown>;
       onThemeChanged?: (cb: (v: { visualTheme?: string | null }) => void) => void | (() => void);
-      onShowView?: (cb: (view: string, target?: string) => void) => void;
-      onShowActivity?: (cb: () => void) => void;
-      onShowSettings?: (cb: () => void) => void;
-      onOpenApprovals?: (cb: (id?: string) => void) => void;
+      onShowView?: (cb: (view: string, target?: string) => void) => void | (() => void);
+      onShowActivity?: (cb: () => void) => void | (() => void);
+      onShowSettings?: (cb: () => void) => void | (() => void);
+      onOpenApprovals?: (cb: (id?: string) => void) => void | (() => void);
       notifyApproval?: (item: unknown) => Promise<unknown>;
-      onOpenLifeRecord?: (cb: (id: string) => void) => void;
-      onOpenInstruction?: (cb: (id: string) => void) => void;
+      onOpenLifeRecord?: (cb: (id: string) => void) => void | (() => void);
+      onOpenInstruction?: (cb: (id: string) => void) => void | (() => void);
       copyText?: (text: string) => Promise<unknown>;
       openMcpPage?: (url: string) => Promise<unknown>;
       focusView?: (view: string, target?: string) => Promise<unknown>;
@@ -268,6 +268,10 @@ export async function fetchStickerCatalog(body?: Record<string, unknown>, upload
   return data;
 }
 
+function recalledMessage({ id, timelineId, sender, timestamp, dateKey, sentAt }: ChatMessage): ChatMessage {
+  return { id, timelineId, sender, timestamp, dateKey, sentAt, kind: "text", content: "已撤回这条消息", recalled: true };
+}
+
 export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]): ChatMessage[] {
   const rows = new Map(previous.map((m) => [m.id, m]));
   for (const e of events) {
@@ -330,22 +334,10 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       continue;
     }
     if (e.kind === "message_recalled") {
-      if (old)
-        rows.set(id, {
-          ...old,
-          kind: "text",
-          content: "已撤回这条消息",
-          media: undefined,
-          attachments: undefined,
-          quote: undefined,
-          hasHeart: false,
-          bookmarkedByUser: false,
-          bookmarkedByPeter: false,
-          transfer: undefined,
-          gift: undefined,
-        });
+      if (old) rows.set(id, recalledMessage(old));
       continue;
     }
+    if (old?.recalled && !e.recalled) continue;
     if (e.kind === "message_read" || e.kind === "message_processing") {
       if (old && old.sender === "user")
         rows.set(id, { ...old, ...(e.kind === "message_read" ? { read: true } : { processing: true }) });
@@ -375,7 +367,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       msg.requestId = e.request_id;
       msg.content = e.text || "";
     }
-    if (e.edited) msg.content = e.text;
+    if (e.edited) { msg.content = e.text; msg.translation = undefined; }
     if (e.has_heart !== undefined) msg.hasHeart = e.has_heart;
     if (e.kind === "approval") msg.approvalId = e.id;
     if (e.delivery_rejected === "blocked") {
@@ -425,13 +417,8 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
         declined: card.status === "declined" || card.status === "returned",
       };
     }
-    if (e.recalled) {
-      msg.content = "已撤回这条消息";
-      msg.kind = "text";
-      msg.media = msg.attachments = msg.transfer = msg.gift = undefined;
-    }
     if (e.kind === "user" && e.media?.id) rows.delete("voice-draft-" + e.media.id);
-    rows.set(id, msg);
+    rows.set(id, e.recalled ? recalledMessage(msg) : msg);
   }
   return [...rows.values()];
 }

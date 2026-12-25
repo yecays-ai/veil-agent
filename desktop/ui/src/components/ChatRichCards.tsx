@@ -171,8 +171,7 @@ export function TransferReceiptModal({
   const canAccept = transfer.direction === "from-peter" && transfer.status === "pending";
   const rows: [string, string, boolean?][] = [
     ["转账附言", transfer.note || "无附言"],
-    ["发起时间", `今天 ${message.timestamp}`, true],
-    ...(transfer.receivedAt ? [["入账时间", `今天 ${transfer.receivedAt}`, true] as [string, string, boolean]] : []),
+    ["发起时间", [message.dateKey, message.timestamp].filter(Boolean).join(" "), true],
   ];
 
   return (
