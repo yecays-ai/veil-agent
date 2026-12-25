@@ -374,18 +374,31 @@ class Memory:
             self.retrieval_failure('breath_search', exc)
 
         if prefetched is not None:
-            pool, cold, visible = self._recall_pool(normal, breath_blocks if association_enabled else [])
+            association = list(breath_blocks) if association_enabled else []
+            if association_enabled and not wake:
+                with self.mutex:
+                    excluded = {k for k, _ in normal + breath_blocks} | {
+                        k for k, turn in self.rotation.last.items() if turn >= self.rotation.turn - 2}
+                try:
+                    index = brain_retrieval.get_index(self.brain_authority.db_path, ret_cfg)
+                    sample = index.association_candidate(self.rng, excluded)
+                    association += sample
+                    self.last_recall_debug['association']['sampled'] = [k for k, _ in sample]
+                except (OSError, sqlite3.Error, ValueError) as exc:
+                    self.retrieval_failure('natural_association', exc)
+            pool, cold, visible = self._recall_pool(normal, association)
             breath_blocks = [(k, b) for k, b in breath_blocks if k not in cold]
             normal, seen = pool, {k for k, _ in pool}
-            association = [(k, b) for k, b in breath_blocks if k in visible and k not in seen] if association_enabled else []
+            association = [(k, b) for k, b in association if k in visible and k not in cold and k not in seen]
             pool = pool + association
             failure = None
             try:
                 judge_limit = (max(3, recall_cfg['rotation_candidates']) if wake
                                else max(int(ret_cfg.get('candidate_k', 8) or 8), int(judge.settings.get('ombre_candidates', 8))))
                 normal = judge.choose(
-                    query, pool, prefetched, wake=wake, candidate_limit=judge_limit + len(association),
-                    recent=recent, excluded=cold,
+                    query, normal[:judge_limit] + association, prefetched, wake=wake,
+                    candidate_limit=judge_limit + len(association),
+                    recent=recent, excluded=cold, associate=association_enabled,
                     embedding_wait_expired=(self.last_recall_debug['retrieval'].get('embedding_failure') == 'TimeoutError'))
             except Exception as exc:
                 if isinstance(exc, JudgeFailed):
@@ -571,8 +584,8 @@ class Memory:
         if unjudged_pool is not None:
             pool = normal = unjudged_pool
         debug = self.last_recall_debug
-        debug['association'] = {'mode': 'judge', 'candidates': len(pool), 'picked': [k for k, _ in normal],
-                                'reason': 'judge_selected' if normal else 'judge_selected_none'}
+        debug['association'].update(mode='judge', candidates=len(pool), picked=[k for k, _ in normal],
+                                reason='judge_selected' if normal else 'judge_selected_none')
         blocks_out, dropped = select_blocks(
             [(k, b) for k, b in normal if k in eligible], [(k, b) for k, b in opening_candidates if k in eligible],
             metas, vectors, ledger, recall_cfg, rotation=self.rotation.last,

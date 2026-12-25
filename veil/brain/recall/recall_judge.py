@@ -255,7 +255,7 @@ class RecallJudge:
                         for k, v in (('prompt_tokens', pt), ('completion_tokens', ct), ('cached_tokens', cached))}
 
     def choose(self, query, pool, prefetched, *, wake=False, max_picks=None, candidate_limit=None,
-               recent=None, excluded=(), embedding_wait_expired=False):
+               recent=None, excluded=(), associate=False, embedding_wait_expired=False):
         started = self.clock()
         embed_deadline = started + self.settings['timeout_seconds'] + 0.5
         timings, candidates, picked = {'embedding_seconds': 0.0, 'model_seconds': 0.0}, [], []
@@ -295,8 +295,10 @@ class RecallJudge:
             prompt = prompts.text('memory.judge.wake') if wake else identity_text(prompts.text('memory.judge.prompt'), self.cfg)
             ctx_label = 'Autonomous activity context' if wake else identity_text('{user_name} just said', self.cfg)
             recent_block = '' if wake else format_recent_context(recent, cfg=self.cfg)
-            user_parts = ([f'Recent conversation (context only; judge relevance to the latest message):\n{recent_block}'] if recent_block else []) + [
-                f'{ctx_label}: "{query[:QUERY_CHARS]}"', 'Saved memories:\n' + '\n'.join(lines)]
+            user_parts = ([f'Natural association: {"enabled" if associate else "disabled"}'] if not wake else [])
+            if recent_block:
+                user_parts.append(f'Recent conversation (context only):\n{recent_block}')
+            user_parts += [f'{ctx_label}: "{query[:QUERY_CHARS]}"', 'Saved memories:\n' + '\n'.join(lines)]
             future = self._pool.submit(self._ask, [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': '\n\n'.join(user_parts)}])
             model_started = self.clock()
             try:
