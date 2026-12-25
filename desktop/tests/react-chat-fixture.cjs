@@ -42,6 +42,10 @@ contextBridge.exposeInMainWorld('veilDesktop',{
     else if(path==='/api/chat/search'){const q=new URL(url,'https://fixture.invalid').searchParams;data={items:q.has('id')?oldRows.filter(row=>row.id===q.get('id')):oldRows.filter(row=>row.favorite),more:false};}
     else if(path==='/api/models/use'){activeModel=body.model;data={models:modelView()};}
     else if(path==='/api/pending-approvals')data={items:[]};
+    else if(path==='/api/request-snapshot')data={request_id:'fixture-request',failure:'fixture request failed',steps:[
+      {model:'fixture',sent:true,complete:true,estimated_tokens:12,tools:[{name:'fixture_tool',source:'fixture source',description:'fixture description',parameters:{type:'object'}}],blocks:[{role:'user',text:'fixture input',source:'fixture history'}]},
+      {model:'fixture',sent:false,complete:false,truncated_blocks:1,redacted:2,tools_complete:false,blocks:[{role:'tool',text:'fixture partial result',truncated:true,original_chars:100}]}
+    ]};
       else if(path==='/api/stickers'||path==='/api/stickers/upload'){
       if(body){const action=body.action;
         if(action==='add_pack'){const pack={id:'pack-'+(++stickerSequence),name:body.name,stickers:[]};packs.push(pack);data.pack={id:pack.id};}

@@ -25,6 +25,15 @@ let win;const failsafe=setTimeout(()=>app.exit(1),90000);
   const clickText=text=>run(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(text)})?.click()`);
   const contextMenu=async(selector)=>{await run(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);await delay(150);await run(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}))`)};
   await wait(()=>run('document.querySelectorAll(".cps").length===2'),'photo stack and backend album missing').catch(async error=>{console.error(await run('({text:document.body.innerText.slice(0,600),bridge:typeof window.veilDesktop,fixture:typeof window.fixtureCalls,groups:document.querySelectorAll(".cps").length})'));throw error});
+  await contextMenu('[data-message-id=voice] [data-message-bubble]');await clickText('本次请求');
+  await wait(()=>run('document.body.textContent.includes("未发送：仅组装预检")&&document.body.textContent.includes("fixture request failed")&&document.body.textContent.includes("已截断")'),'request inspector lost preflight, failure or truncation facts');
+  assert.ok(await run('document.body.textContent.includes("敏感串打码 2 处")&&document.body.textContent.includes("工具参数过大，已省略")'));
+  await run('[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.includes("第 1 轮")).click()');
+  await wait(()=>run('document.body.textContent.includes("已发起模型请求（不代表模型成功回复）")&&document.body.textContent.includes("fixture_tool")'),'request inspector lost sent status or tool definition');
+  await run('[...document.querySelectorAll("[role=dialog] details")].find(d=>d.querySelector("summary")?.textContent.includes("工具定义")).querySelector("summary").click()');
+  await run('[...document.querySelectorAll("[role=dialog] details")].find(d=>d.querySelector("summary")?.textContent==="fixture_tool").querySelector("summary").click()');
+  assert.ok(await run('document.body.textContent.includes("fixture description")&&document.body.textContent.includes("fixture source")&&document.body.textContent.includes("fixture input")'));
+  await clickLabel('关闭');console.log('PASS request snapshot sent/preflight, failure, truncation, redaction and tool definitions');
   assert.equal(await run('document.querySelector(".cps").querySelectorAll(".cps-photo").length'),3);
   for(const [id,caption] of [['photo-0','Group caption'],['album','Album'],['single-photo','Single caption']]){const actual=await run(`document.querySelector('[data-message-id=${id}]').textContent`);assert.equal(actual.split(caption).length-1,1,'duplicate or missing caption: '+id)}
   await run('document.querySelector(".cps-toggle").click()');await wait(()=>run('document.querySelector(".cps").classList.contains("cps-open")'),'photo stack did not expand');await delay(500);
