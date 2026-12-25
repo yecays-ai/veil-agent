@@ -41,7 +41,6 @@ export function ChatSearchModal({
   userName = "用户",
   peterName = "角色",
   activity = {},
-  decorateMessage,
 }: {
   open: boolean;
   mode: "desktop" | "mobile";
@@ -51,7 +50,6 @@ export function ChatSearchModal({
   userName?: string;
   peterName?: string;
   activity?: Record<string, number>;
-  decorateMessage?: (message: ChatMessage) => ChatMessage;
 }) {
   const [tab, setTab] = useState<Tab>("all");
   const [sender, setSender] = useState<"all" | "user" | "assistant">("all");
@@ -115,7 +113,7 @@ export function ChatSearchModal({
   const mobile = mode === "mobile";
   const catalog = getStickerCatalog();
   const stickers = catalog.packs.flatMap((p) => p.stickers);
-  const displayRows = rows.map((m) => (decorateMessage ? decorateMessage(m) : decorateChatMessage(m, stickers, catalog.history)));
+  const displayRows = rows.map((m) => decorateChatMessage(m, stickers, catalog.history));
   const locate = (id: string) => { onJumpToMessage(id); onClose(); };
   const meta = (msg: ChatMessage) => (
     <span className="text-[11px]" style={VEIL_MUTED}>

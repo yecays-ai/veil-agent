@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react
 import type { ChatMessage, NavId, ReasoningEffort, StickerCatalog } from "../types/veil";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 import type { TimelineSignals, useLiveTimeline } from "../useLiveTimeline";
-import { api, projectEvents, decorateChatMessage, fetchArchive, fetchStickerCatalog, getStickerCatalog, subscribeStickerCatalog } from "../liveChat";
+import { api, projectEvents, decorateChatMessage, fetchArchive, fetchStickerCatalog } from "../liveChat";
 import { encodeFile, useChatDelivery } from "../useChatDelivery";
 import { TopModelIsland } from "./TopModelIsland";
 import { ChatStage } from "./ChatStage";
@@ -24,6 +24,7 @@ interface ChatWorkspaceProps {
   onBackMobile?: () => void;
   isEditingMobileDraft?: () => boolean;
   timeline: ReturnType<typeof useLiveTimeline>;
+  stickerCatalog: StickerCatalog;
   signals: { current: TimelineSignals };
   pendingApprovals: ReturnType<typeof usePendingApprovals>;
   modelIsland: ComponentProps<typeof TopModelIsland>;
@@ -52,6 +53,7 @@ export function ChatWorkspace({
   onBackMobile,
   isEditingMobileDraft,
   timeline,
+  stickerCatalog,
   signals,
   pendingApprovals,
   modelIsland,
@@ -76,7 +78,6 @@ export function ChatWorkspace({
   const { messages, setMessages, snapshot, setSnapshot, together, balance, queuedReplies,
     flushReplies, setLifeRevision, relationship, setRelationship } = timeline;
   const { approvals, approvalError, decideApproval } = pendingApprovals;
-  const [stickerCatalog, setStickerCatalog] = useState<StickerCatalog>(getStickerCatalog);
   const [revealedWhispers, setRevealedWhispers] = useState<Set<string>>(() => new Set());
   const [searchDate, setSearchDate] = useState<string | null>(null);
   const [archiveContext, setArchiveContext] = useState<ChatMessage[] | null>(null);
@@ -85,9 +86,11 @@ export function ChatWorkspace({
   const [quote, setQuote] = useState<ChatMessage | null>(null);
   const [translation, setTranslation] = useState(false);
   const [sending, setSending] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<string[] | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
+  const [confirmNew, setConfirmNew] = useState(false);
+  const [showInteraction, setShowInteraction] = useState(() => localStorage.getItem("veil-show-interaction-activity") === "true");
 
   const tray = useRef(false);
   const lock = useRef(false);
@@ -98,8 +101,6 @@ export function ChatWorkspace({
   const client = useRef(crypto.randomUUID());
   const seq = useRef(0);
   const composing = useRef<boolean | undefined>(false);
-
-  useEffect(() => subscribeStickerCatalog(setStickerCatalog), []);
 
   const composerPresence = () =>
     lock.current ||
@@ -237,20 +238,29 @@ export function ChatWorkspace({
   };
 
   async function deleteMessage() {
-    const id = deleteTarget;
-    if (!id || deleting) return;
+    const ids = deleteTarget;
+    if (!ids?.length || deleting) return;
     setDeleting(true);
-    const target = (archiveContext || messages).find((m) => m.id === id);
+    const removed = new Set<string>(), persisted: string[] = [];
     try {
-      if (target?.pendingVoice && target.media?.localUrl) delivery.discardLocal(target.id);
-      else if (target?.pendingVoice && target.media?.id) await api("/api/message/action", { action: "delete", media_id: target.media.id });
-      else if (!(await action("delete", id))) return;
-      setMessages((old) => old.filter((m) => m.id !== id));
-      setArchiveContext((old) => old?.filter((m) => m.id !== id) || null);
-      setDeleteTarget(null);
+      for (const id of ids) {
+        const target = (archiveContext || messages).find((m) => m.id === id);
+        if (!target?.pendingVoice) { persisted.push(id); continue; }
+        if (target.media?.localUrl) delivery.discardLocal(id);
+        else if (target.media?.id) await api("/api/message/action", { action: "delete", media_id: target.media.id });
+        removed.add(id);
+      }
+      if (persisted.length) {
+        await api("/api/message/action", { action: "delete", ...(persisted.length === 1 ? { message_id: persisted[0] } : { message_ids: persisted }) });
+        persisted.forEach((id) => removed.add(id));
+      }
     } catch (e) {
       fail(e);
     } finally {
+      setMessages((old) => old.filter((m) => !removed.has(m.id)));
+      setArchiveContext((old) => old?.filter((m) => !removed.has(m.id)) || null);
+      const remaining = ids.filter((id) => !removed.has(id));
+      setDeleteTarget(remaining.length ? remaining : null);
       setDeleting(false);
     }
   }
@@ -258,10 +268,11 @@ export function ChatWorkspace({
   const stickers = useMemo(() => stickerCatalog.packs.flatMap((pack) => pack.stickers), [stickerCatalog]);
   const pageMessages = archiveContext || messages;
   const visibleMessages = useMemo(
-    () => pageMessages.map((m) => decorateChatMessage(m, stickers, stickerCatalog.history, revealedWhispers)),
-    [pageMessages, stickers, stickerCatalog.history, revealedWhispers],
+    () => pageMessages.filter((m) => showInteraction || !m.optionalInteraction).map((m) => decorateChatMessage(m, stickers, stickerCatalog.history, revealedWhispers)),
+    [pageMessages, stickers, stickerCatalog.history, revealedWhispers, showInteraction],
   );
 
+  const newConversationDisabled = !snapshot?.ready || snapshot.stopped || !!(snapshot.busy || queuedReplies || sending);
   const latestUser = messages.filter((m) => m.sender === "user").at(-1);
   const typing =
     !!(snapshot?.busy || queuedReplies) &&
@@ -323,8 +334,9 @@ export function ChatWorkspace({
         onQuoteMessage={(message) => { ++locateSeq.current; setQuote(message); setArchiveContext(null); setJumpTo(null); }}
         onReactMessage={(id, emoji) => void action("react", id, { emoji })}
         onEditMessage={(id, content) => action("edit", id, { content })}
-        onDeleteMessage={setDeleteTarget}
+        onDeleteMessage={(ids) => setDeleteTarget(Array.isArray(ids) ? ids : [ids])}
         onRecallMessage={(id) => void action("recall", id)}
+        onRegenerateMessage={archiveContext || snapshot?.busy || queuedReplies ? undefined : (id) => void action("regenerate", id)}
         onAcceptTransfer={(id) => void action("card_receive", id)}
         onOpenGift={(id) => void action("card_accept", id)}
         onDeclineCard={(id) => void action("card_decline", id)}
@@ -396,7 +408,7 @@ export function ChatWorkspace({
         />
       )}
       <ModalShell open={Boolean(deleteTarget)} onClose={() => !deleting && setDeleteTarget(null)} ariaLabel="删除消息" maxWidth="max-w-[320px]" zIndex="z-[90]" role="alertdialog">
-        <h2 className="text-base font-medium">删除这条消息？</h2>
+        <h2 className="text-base font-medium">{deleteTarget?.length === 1 ? "删除这条消息？" : "删除所选 " + deleteTarget?.length + " 条消息？"}</h2>
         <div className="flex justify-end gap-2 mt-5">
           <button type="button" className="px-4 py-2 rounded-full text-sm cursor-pointer" disabled={deleting} onClick={() => setDeleteTarget(null)}>
             取消
@@ -412,7 +424,19 @@ export function ChatWorkspace({
           </button>
         </div>
       </ModalShell>
+      <ModalShell open={confirmNew} onClose={() => setConfirmNew(false)} ariaLabel="新对话" maxWidth="max-w-[320px]" zIndex="z-[90]" role="alertdialog">
+        <h2 className="text-base font-medium">开启新对话？</h2>
+        <p className="mt-2 text-sm" style={{color:"var(--veil-ink-muted)"}}>历史聊天会保留，只重置当前对话上下文。</p>
+        <div className="flex justify-end gap-2 mt-4">
+          <button type="button" onClick={() => setConfirmNew(false)} className="px-4 py-2 rounded-full text-sm">取消</button>
+          <button type="button" disabled={newConversationDisabled} onClick={() => { if (newConversationDisabled || lock.current) return; setConfirmNew(false); setChatSettingsOpen(false); void delivery.send("/new", true); }} className="px-4 py-2 rounded-full text-sm" style={{background:"var(--veil-accent-soft)",color:"var(--veil-accent)"}}>开始</button>
+        </div>
+      </ModalShell>
       <ChatSettingsDrawer
+        showInteraction={showInteraction}
+        onToggleInteraction={(enabled) => { setShowInteraction(enabled); localStorage.setItem("veil-show-interaction-activity", String(enabled)); }}
+        onNewConversation={() => setConfirmNew(true)}
+        newConversationDisabled={newConversationDisabled}
         open={chatSettingsOpen}
         onClose={() => setChatSettingsOpen(false)}
         peterName={characterName}

@@ -1,5 +1,5 @@
 import {newId, INITIAL_WALLETS, CARD_BACKGROUND_PRESETS, periodKey, configurePeriod} from './ledger';
-import type {PeterWalletState} from '../types/ledger';
+import type {CardBackgroundPreset, CategoryMeta, MemberId, PeterWalletState, RealAccount, TransactionItem} from '../types/ledger';
 // file: iframes have an opaque origin; the window reference is still required.
 const parentOrigin=location.protocol==='file:'?'null':location.origin;
 export const fromParent=(event:MessageEvent)=>window.parent!==window&&event.source===window.parent&&event.origin===parentOrigin;
@@ -19,7 +19,14 @@ export async function request(path:string,data?:unknown):Promise<any>{
   if(!result?.ok)throw new Error(result?.data?.error||result?.data?.message||'账本请求失败');
   return result.data;
 }
-export function snapshotToView(raw:any) {
+type LedgerSnapshot = {
+  accounts: RealAccount[];
+  transactions: TransactionItem[];
+  categories: CategoryMeta[];
+  prefs: {bookName: string; homeHeadline: string; monthStartDay: number;
+    walletPrefs: Record<MemberId, {monthlyBudget: number; background: CardBackgroundPreset}>};
+};
+export function snapshotToView(raw:any): LedgerSnapshot {
   configurePeriod(raw.prefs.monthStartDay);
   const accounts=raw.accounts.map((a:any)=>({...a,balance:a.balance_cents/100}));
   const transactions=raw.transactions.map((t:any)=>{

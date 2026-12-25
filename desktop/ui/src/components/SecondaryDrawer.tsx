@@ -21,13 +21,17 @@ export function FavoritesPanelContent({
   peterName = "角色",
 }: FavoritesProps) {
   const [favOwner, setFavOwner] = useState<"me" | "peter">("me");
+  const [query, setQuery] = useState("");
   const favorites = {
     me: messages.filter((m) => m.bookmarkedByUser),
     peter: messages.filter((m) => m.bookmarkedByPeter),
   };
 
+  const needle = query.trim().toLowerCase();
+  const filtered = favorites[favOwner].filter((m) => [m.content, m.peterBookmarkNote, m.media?.transcript, m.media?.name, m.media?.filename, ...(m.attachments || []).flatMap((a) => [a.name, a.filename])].some((s) => s?.toLowerCase().includes(needle)));
   return (
     <>
+      <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索收藏" aria-label="搜索收藏" className="veil-card-strong w-full rounded-2xl px-3 py-2 mb-3 text-sm outline-none" />
       <div
         className="grid grid-cols-2 p-1 rounded-[18px]"
         style={{ backgroundColor: "var(--veil-surface-muted)", border: "1px solid var(--veil-border)" }}
@@ -53,7 +57,7 @@ export function FavoritesPanelContent({
       </div>
 
       <div className="space-y-3 veil-stage-enter mt-3">
-        {favorites[favOwner].map((msg) => (
+        {filtered.map((msg) => (
           <article key={msg.id} className="veil-glass p-4 rounded-[20px]" data-favorite-id={msg.id}>
             <div className="flex items-center justify-between gap-2 mb-2">
               <span className="text-[11.5px]" style={VEIL_MUTED}>
@@ -93,8 +97,8 @@ export function FavoritesPanelContent({
             )}
           </article>
         ))}
-        {favorites[favOwner].length === 0 && (
-          <p className="py-12 text-center text-[13px]" style={VEIL_MUTED}>还没有收藏</p>
+        {filtered.length === 0 && (
+          <p className="py-12 text-center text-[13px]" style={VEIL_MUTED}>{query.trim() ? "未找到收藏" : "还没有收藏"}</p>
         )}
       </div>
     </>

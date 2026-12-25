@@ -20,7 +20,7 @@ from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead, aware_record_time
 from veil.brain.storage.brain_writer import WriteConflict
 from veil.brain.storage.primitives import load_json_dict, parse_json_object
-from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError, character_name, format_cny, user_name
+from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError, character_chat_text, character_name, format_cny, message_id_for, user_name
 from veil.core.facts import estimate_request_tokens
 from veil.core.model_settings import request_config
 
@@ -125,13 +125,13 @@ class ExperienceMemory(ExperienceRecoveryMixin):
     def _visible(self, rows, start=0):
         for index in range(start, len(rows)):
             row = rows[index]
-            content = row.get('content') if isinstance(row, dict) else None
+            content = character_chat_text(row.get('content'), message_id_for(row)) if isinstance(row, dict) else None
             if (row.get('role') not in ('user', 'assistant') or not isinstance(content, str) or not content.strip()
                     or row.get('recalled') or row.get('virtual_card') or row.get('virtual_card_event')):
                 continue
             if (stamp := aware_record_time(row.get('time'))) is None:
                 continue
-            item = {'position': index, 'id': row.get('message_id'), 'time': stamp,
+            item = {'position': index, 'id': message_id_for(row), 'time': stamp,
                     'role': row['role'], 'text': ' '.join(content.split())}
             if row.get('autonomy_run_id'):
                 origin = row.get('autonomy_origin')
@@ -147,19 +147,19 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             pos = event.get('through_position')
             if type(pos) is int and 0 <= pos <= len(rows):
                 # Trust the saved index only when the surrounding message IDs still match (guards against edits/deletes).
-                matches_next = bool(next_id and pos < len(rows) and rows[pos].get('message_id') == next_id)
-                matches_prev = bool(mid and pos > 0 and rows[pos - 1].get('message_id') == mid)
+                matches_next = bool(next_id and pos < len(rows) and message_id_for(rows[pos]) == next_id)
+                matches_prev = bool(mid and pos > 0 and message_id_for(rows[pos - 1]) == mid)
                 if matches_next or matches_prev:
                     return pos
             for wanted, advance in ((next_id, 0), (mid, 1)):
                 if isinstance(wanted, str):
                     for i in range(len(rows) - 1, -1, -1):
-                        if rows[i].get('message_id') == wanted:
+                        if message_id_for(rows[i]) == wanted:
                             return i + advance
             if anchors := set(event.get('through_anchors') or []):
                 end = min(pos, len(rows)) if type(pos) is int and pos >= 0 else len(rows)
                 for i in range(end - 1, -1, -1):
-                    if rows[i].get('message_id') in anchors:
+                    if message_id_for(rows[i]) in anchors:
                         return i + 1
             if event.get('kind') == 'start':
                 if (started := aware_record_time(event.get('time'))) is None:
@@ -174,7 +174,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                 break
             start = i
         self.store.append(self.path, {'kind': 'start', 'through_position': start,
-                                      'through_message_id': rows[start - 1].get('message_id') if start else None,
+                                      'through_message_id': message_id_for(rows[start - 1]) if start else None,
                                       'time': self.budget.clock()})
         return start
 

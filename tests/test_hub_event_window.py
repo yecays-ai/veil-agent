@@ -67,6 +67,21 @@ class HubEventWindowTests(unittest.TestCase):
         self.assertEqual([(event['request_id'], event['text']) for event in self.errors()],
                          [('r2', '第二轮接口失败。')])
 
+    def test_restores_ordinary_tool_receipts_without_steered_ids(self):
+        chat = self.fake_chat(('b1', 'r1'))
+        for cid, rid, state, extra in (
+            ('c1', 'r1', '进行中', {}), ('c1', 'r1', '成功', {}),
+            ('c2', 'r2', '成功', {'chat_message_ids': ['b1'], 'autonomy_run_id': 'steered'}),
+            ('c3', 'r1', '成功', {'autonomy_run_id': 'private'}),
+            ('c4', 'unrelated', '成功', {}),
+        ):
+            self.store.append('test/tools.jsonl', dict(call_id=cid, request_id=rid,
+                tool='fixture_tool', path=cid, state=state, time='2026-12-10T22:00:01+00:00', **extra))
+        restore_chat_timeline(self.hub, chat)
+        traces = [e for e in self.hub.events if e['kind'] == 'trace']
+        self.assertEqual([(e['request_id'], e['trace']) for e in traces], [('r1', 'tool'), ('r2', 'tool')])
+        self.assertTrue(all(e['history'] for e in traces))
+
     def test_failure_already_followed_by_a_reply_is_not_restored(self):
         self.processing(dict(batch_id='b1', request_id='r1', state='failed', reason='旧失败。'),
                         dict(batch_id='b2', request_id='r2', state='replied'))

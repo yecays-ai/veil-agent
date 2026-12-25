@@ -8,7 +8,7 @@ import time
 
 from veil import prompts
 from veil.chat.interactions import is_replaced_reply, message_id_for
-from veil.core.agent_types import BudgetExceeded, RequestNotSent, character_can_read_chat, identity_text, now, user_name
+from veil.core.agent_types import BudgetExceeded, RequestNotSent, character_can_read_chat, character_chat_text, identity_text, now, user_name
 from veil.core.model_settings import SettingsError, request_config
 from veil.life.life_state import local_time_label
 
@@ -49,7 +49,7 @@ def _chunk_messages(chat, cfg, chunk_groups, system):
     lines = [(f"{reader if r.get('role') == 'user' else chat.cfg.name}: "
               f"{f'[chat:{mid}] ' if (mid := message_id_for(r)) else ''}{text}", mid)
              for g in chunk_groups for r in g if character_can_read_chat(r)
-             and (text := ' '.join(str(r.get('content') or '').split()))]
+             and (text := ' '.join(str(character_chat_text(r.get('content') or '', r.get('message_id'))).split()))]
     def fit(sel):
         msgs = [{'role': 'system', 'content': system}, {'role': 'user', 'content': '\n'.join(l for l, _ in sel)}]
         try:

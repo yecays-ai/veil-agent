@@ -18,6 +18,10 @@ import {
 interface ChatSettingsDrawerProps {
   open: boolean;
   onClose: () => void;
+  showInteraction: boolean;
+  onToggleInteraction: (enabled: boolean) => void;
+  onNewConversation: () => void;
+  newConversationDisabled: boolean;
   peterName: string;
   userName: string;
   relationship: Relationship | null;
@@ -77,6 +81,10 @@ function SettingInputRow({
 export function ChatSettingsDrawer({
   open,
   onClose,
+  showInteraction,
+  onToggleInteraction,
+  onNewConversation,
+  newConversationDisabled,
   peterName,
   userName,
   relationship,
@@ -121,6 +129,13 @@ export function ChatSettingsDrawer({
           </p>
         )}
 
+        <section className="rounded-[20px] p-4 space-y-3.5" style={VEIL_CARD_STYLE}>
+          <div className="flex items-center justify-between">
+            <span className="text-[13.5px] font-semibold">互动通知</span>
+            <HairlineSwitch ariaLabel="互动通知" checked={showInteraction} onChange={() => onToggleInteraction(!showInteraction)} />
+          </div>
+          <button type="button" disabled={newConversationDisabled} onClick={onNewConversation} className="text-[13px] cursor-pointer disabled:opacity-40" style={VEIL_ACCENT_STYLE}>新对话</button>
+        </section>
         <section className="rounded-[20px] p-4 space-y-3.5" style={VEIL_CARD_STYLE}>
           <h3 className="text-[13.5px] font-semibold">备注与称呼</h3>
           <SettingInputRow

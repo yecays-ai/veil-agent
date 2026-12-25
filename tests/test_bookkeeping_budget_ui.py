@@ -64,6 +64,18 @@ class BookkeepingBudgetUiTest(TestCase):
                     expect(frame.get_by_role('region',name='双人共享钱包卡')).to_contain_text('41.00')
                     host = page.locator('iframe[title="我们的账本"]')
                     self.assertLessEqual(abs(host.evaluate('el=>el.clientWidth-el.parentElement.clientWidth')), 2)
+                    frame.get_by_role("button", name="调整本月预算").first.click()
+                    sheet = frame.get_by_role("dialog")
+                    draft = sheet.locator("input")
+                    for amount in (25000, 35000):
+                        fixture.call("/api/bookkeeping", {"action":"save_prefs", "data":{"walletPrefs":{"lan":{"monthlyBudget_cents":amount}}}})
+                        with page.expect_response(lambda res: "/api/bookkeeping" in res.url and res.request.method == "GET"):
+                            draft.evaluate("el=>el.ownerDocument.defaultView.dispatchEvent(new Event('focus'))")
+                        expect(draft).to_have_value("250" if amount == 25000 else "321.50")
+                        if amount == 25000: draft.fill("321.50")
+                    sheet.get_by_role("button",name="保存预算").click()
+                    expect(sheet).not_to_be_visible()
+                    self.assertEqual(fixture.call("/api/bookkeeping")[1]["prefs"]["walletPrefs"]["lan"]["monthlyBudget_cents"],32150)
                     frame.get_by_role('button',name='记一笔',exact=False).first.click()
                     expect(frame.get_by_role('combobox',name='支付账户')).to_have_value('alipay')
                     for digit in ('1','7','.','3'):

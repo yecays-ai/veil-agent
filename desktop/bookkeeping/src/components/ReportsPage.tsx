@@ -32,10 +32,15 @@ interface BarBucket {
   peter: number;
 }
 
-type ReportPeriodMode = 'month' | 'year';
+type ReportPeriod = {mode: 'month' | 'year'; year: number; month: number};
+const currentPeriod = (): ReportPeriod => {
+  const key = currentMonthKey();
+  return {mode:'month',year:Number(key.slice(0,4)),month:Number(key.slice(5))};
+};
 
 const PICKER_YEARS=Array.from({length:20},(_,i)=>new Date().getFullYear()-15+i);
-const PICKER_MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+const yearWheelItems = PICKER_YEARS.map(value=>({value,label:`${value}年`}));
+const monthWheelItems = Array.from({length:12},(_,i)=>({value:i+1,label:`${i+1}月`}));
 const WHEEL_ITEM_HEIGHT = 44;
 
 interface WheelColumnProps {
@@ -72,18 +77,13 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   onDrillDownCategory,
   onSelectTransaction,
 }) => {
-  const [periodMode, setPeriodMode] = useState<ReportPeriodMode>('month');
-  const [selectedYear, setSelectedYear] = useState<number>(Number(currentMonthKey().slice(0,4)));
-  const [selectedMonth, setSelectedMonth] = useState<number>(Number(currentMonthKey().slice(5)));
+  const [period,setPeriod] = useState(currentPeriod);
+  const {mode:periodMode,year:selectedYear,month:selectedMonth} = period;
   const [reportType, setReportType] = useState<'expense' | 'income'>('expense');
   const [selectedSliceIndex, setSelectedSliceIndex] = useState<number>(0);
   const [selectedBarIndex, setSelectedBarIndex] = useState<number>(-1);
 
-  // Time Picker Sheet state
-  const [isTimeSheetOpen, setIsTimeSheetOpen] = useState<boolean>(false);
-  const [draftMode, setDraftMode] = useState<ReportPeriodMode>('month');
-  const [draftYear, setDraftYear] = useState<number>(Number(currentMonthKey().slice(0,4)));
-  const [draftMonth, setDraftMonth] = useState<number>(Number(currentMonthKey().slice(5)));
+  const [draftPeriod,setDraftPeriod] = useState<ReportPeriod | null>(null);
 
   const pad2 = (n: number) => String(n).padStart(2, '0');
   const activeMonthKey = `${selectedYear}-${pad2(selectedMonth)}`;
@@ -102,35 +102,19 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       ? selectedYear < maxYear
       : selectedYear < maxYear || selectedMonth < 12;
 
+  const selectPeriod = (next: ReportPeriod) => {
+    setPeriod(next);
+    setSelectedSliceIndex(0);
+    setSelectedBarIndex(-1);
+  };
+
   const handleStepPeriod = (delta: -1 | 1) => {
-    if (delta === -1 && !canPrev) return;
-    if (delta === 1 && !canNext) return;
-
-    if (periodMode === 'year') {
-      setSelectedYear((y) => y + delta);
-    } else {
+    if ((delta === -1 && !canPrev) || (delta === 1 && !canNext)) return;
+    if (periodMode === 'year') selectPeriod({...period,year:selectedYear+delta});
+    else {
       const next = shiftMonth(activeMonthKey, delta).key;
-      setSelectedYear(Number(next.slice(0,4)));
-      setSelectedMonth(Number(next.slice(5)));
+      selectPeriod({...period,year:Number(next.slice(0,4)),month:Number(next.slice(5))});
     }
-    setSelectedSliceIndex(0);
-    setSelectedBarIndex(-1);
-  };
-
-  const openTimePicker = () => {
-    setDraftMode(periodMode);
-    setDraftYear(selectedYear);
-    setDraftMonth(selectedMonth);
-    setIsTimeSheetOpen(true);
-  };
-
-  const confirmTimePicker = () => {
-    setPeriodMode(draftMode);
-    setSelectedYear(draftYear);
-    setSelectedMonth(draftMonth);
-    setSelectedSliceIndex(0);
-    setSelectedBarIndex(-1);
-    setIsTimeSheetOpen(false);
   };
 
   const {
@@ -222,15 +206,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
   const maxBarTotal = Math.max(...barBuckets.map((d) => d.lan + d.peter), 1);
 
-  const yearWheelItems = useMemo(
-    () => PICKER_YEARS.map((y) => ({ value: y, label: `${y}年` })),
-    []
-  );
-  const monthWheelItems = useMemo(
-    () => PICKER_MONTHS.map((m) => ({ value: m, label: `${m}月` })),
-    []
-  );
-
   return (
     <div className="px-4 pt-1.5 pb-6 space-y-3.5">
       {/* Top Bar: < [Calendar] 月份 / 年份 >  +  支出|收入 */}
@@ -248,7 +223,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
           <button
             type="button"
-            onClick={openTimePicker}
+            onClick={()=>setDraftPeriod(period)}
             aria-label="选择报表时间"
             className="h-8 px-2.5 rounded-[10px] inline-flex items-center gap-1.5 text-[14px] font-semibold text-ledger-ink tabular-nums hover:bg-ledger-surface-muted/80 active:scale-[0.98] transition-all"
           >
@@ -342,13 +317,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => {
-              setPeriodMode('month');
-              setSelectedYear(Number(currentMonthKey().slice(0,4)));
-              setSelectedMonth(Number(currentMonthKey().slice(5)));
-              setSelectedSliceIndex(0);
-              setSelectedBarIndex(-1);
-            }}
+            onClick={() => selectPeriod(currentPeriod())}
             className="mt-4 h-8 px-4 rounded-full bg-ledger-surface-muted text-[12px] font-medium text-ledger-ink-secondary hover:bg-[#E5DBCE] transition-colors"
           >
             回到本月
@@ -612,7 +581,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       )}
 
       {/* === iOS-Style Month / Year Time Picker Bottom Sheet === */}
-      {isTimeSheetOpen && (
+      {draftPeriod && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center"
           role="dialog"
@@ -621,7 +590,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         >
           <div
             className="absolute inset-0 bg-[#231D19]/35 backdrop-blur-[2px] animate-backdrop"
-            onClick={() => setIsTimeSheetOpen(false)}
+            onClick={() => setDraftPeriod(null)}
           />
 
           <div className="relative z-10 w-full max-w-[460px] bg-ledger-surface-strong rounded-t-[28px] px-5 pt-4 pb-5 shadow-[0_-18px_48px_-14px_rgba(35,29,25,0.22)] animate-sheet-up">
@@ -630,7 +599,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               <h3 className="text-[16px] font-semibold text-ledger-ink">选择时间</h3>
               <button
                 type="button"
-                onClick={() => setIsTimeSheetOpen(false)}
+                onClick={() => setDraftPeriod(null)}
                 aria-label="关闭选择时间"
                 className="absolute right-0 w-8 h-8 rounded-full flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-surface-muted transition-colors"
               >
@@ -646,12 +615,12 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                   { id: 'year', label: '年' },
                 ] as const
               ).map((tab) => {
-                const active = draftMode === tab.id;
+                const active = draftPeriod.mode === tab.id;
                 return (
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => setDraftMode(tab.id)}
+                    onClick={() => setDraftPeriod(draft=>draft&&{...draft,mode:tab.id})}
                     className={`h-10 rounded-[11px] text-[13.5px] font-medium transition-all ${
                       active
                         ? 'bg-[#FBF1E6] text-[#C87D44] font-semibold ring-1 ring-[#F1DAC2]'
@@ -685,15 +654,15 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               <div className="relative flex items-center justify-center gap-2">
                 <WheelColumn
                   items={yearWheelItems}
-                  selectedValue={draftYear}
-                  onChange={setDraftYear}
+                  selectedValue={draftPeriod.year}
+                  onChange={year=>setDraftPeriod(draft=>draft&&{...draft,year})}
                   ariaLabel="选择年份"
                 />
-                {draftMode === 'month' && (
+                {draftPeriod.mode === 'month' && (
                   <WheelColumn
                     items={monthWheelItems}
-                    selectedValue={draftMonth}
-                    onChange={setDraftMonth}
+                    selectedValue={draftPeriod.month}
+                    onChange={month=>setDraftPeriod(draft=>draft&&{...draft,month})}
                     ariaLabel="选择月份"
                   />
                 )}
@@ -703,7 +672,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             {/* Confirm CTA */}
             <button
               type="button"
-              onClick={confirmTimePicker}
+              onClick={()=>{selectPeriod(draftPeriod);setDraftPeriod(null)}}
               className="mt-5 w-full h-12 rounded-full bg-[#DE9B5C] hover:bg-[#D18B4A] active:scale-[0.98] text-[#FFFDF9] text-[15px] font-semibold shadow-[0_8px_20px_-6px_rgba(222,155,92,0.55)] transition-all"
             >
               确定

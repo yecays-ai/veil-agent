@@ -351,7 +351,10 @@ export function ChatComposer({
           }
           style={{ ...(compactMobile ? {} : { borderBottom: "1px solid var(--veil-hairline)" }), color: "var(--veil-ink-secondary)" }}
         >
-          <span className="truncate">引用 {quotedMessage.sender === "peter" ? peterName : "我"}：{quotedMessage.content}</span>
+          <div className="chat-quote-preview flex-1 min-w-0">
+              <strong>{quotedMessage.sender === "peter" ? peterName : "我"}</strong>
+              <span>{quotedMessage.content}</span>
+            </div>
           <button
             type="button"
             onClick={onClearQuote}
@@ -411,6 +414,8 @@ export function ChatComposer({
   return (
     <div
       ref={composerRef}
+      onDragOver={(e) => { if (!compactMobile && e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
+      onDrop={(e) => { if (!compactMobile && e.dataTransfer.files.length) { e.preventDefault(); if (!disabled && !voiceActive) void chooseFiles(Array.from(e.dataTransfer.files)); } }}
       className={compactMobile ? "shrink-0" : "shrink-0 px-4 sm:px-8 pb-4 pt-1.5"}
       style={
         compactMobile

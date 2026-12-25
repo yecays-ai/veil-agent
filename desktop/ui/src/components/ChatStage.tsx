@@ -1,24 +1,28 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, Check, CircleAlert, Info } from "lucide-react";
+import { ChevronDown, Check, CircleAlert, Info, Heart, Star } from "lucide-react";
 import { ChatMessage } from "../types/veil";
 import { LiveMedia, LiveAttachments, PhotoAlbum, photoGroup, useVoiceTranscripts } from "./LiveMedia";
 import { api, copyText } from "../liveChat";
 import { PeterAvatar, ProfileSoftIcon } from "./icons/VeilIcons";
 import { ChatHeader, type ChatHeaderProps } from "./ChatHeader";
 import {
-  DecisionCard,
-  GiftCard,
+  ArchiveMedia,
   GiftRevealModal,
-  MusicCard,
-  StickerBubble,
   ToolReasoningBlock,
-  TransferCard,
   TransferReceiptModal,
-  WhisperCard,
 } from "./ChatRichCards";
 import { MessageActionMenu, MessageInspectorKind, MessageInspectorModal } from "./MessageActionMenu";
 import { ChatSearchModal } from "./ChatSearchModal";
 import { errorMessage, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
+
+// Original bubble formatter: React escapes all text; only these three formats are supported.
+function formatBubble(text: string) {
+  return text.split(/(\x60{3}[\s\S]*?\x60{3})/).map((block, i) => block.startsWith("\x60\x60\x60") && block.endsWith("\x60\x60\x60")
+    ? <pre key={i}><code>{block.slice(3, -3).replace(/^[^\n]*\n/, "").replace(/\n$/, "")}</code></pre>
+    : <React.Fragment key={i}>{block.split(/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*)/).map((part, j) =>
+      part.startsWith("\x60") && part.endsWith("\x60") && part.length > 2 ? <code key={j}>{part.slice(1, -1)}</code> :
+      part.startsWith("**") && part.endsWith("**") && part.length > 4 ? <strong key={j}>{part.slice(2, -2)}</strong> : part)}</React.Fragment>);
+}
 
 function isBubbleTranslationText(text: string) {
   const prose = text
@@ -51,8 +55,9 @@ interface ChatStageProps extends ChatHeaderProps {
   onQuoteMessage: (message: ChatMessage) => void;
   onReactMessage: (messageId: string, emoji: string) => void;
   onEditMessage: (messageId: string, nextContent: string) => Promise<boolean>;
-  onDeleteMessage: (messageId: string) => void;
+  onDeleteMessage: (messageId: string | string[]) => void;
   onRecallMessage?: (messageId: string) => void;
+  onRegenerateMessage?: (messageId: string) => void;
   onAcceptTransfer: (messageId: string) => void;
   onOpenGift: (messageId: string) => void;
   onRevealWhisper: (messageId: string) => void;
@@ -83,6 +88,7 @@ export function ChatStage({
   onEditMessage,
   onDeleteMessage,
   onRecallMessage,
+  onRegenerateMessage,
   onAcceptTransfer,
   onOpenGift,
   onRevealWhisper,
@@ -129,6 +135,14 @@ export function ChatStage({
   const [activeCard, setActiveCard] = useState<{ id: string; kind: "transfer" | "gift" } | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  useEffect(() => {
+    if (!selectMode || !selectedIds.length) return;
+    const remaining = selectedIds.filter((id) => messages.some((m) => m.id === id));
+    if (remaining.length !== selectedIds.length) {
+      setSelectedIds(remaining);
+      if (!remaining.length) setSelectMode(false);
+    }
+  }, [messages, selectMode, selectedIds]);
   const [toastText, setToastText] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
@@ -310,6 +324,10 @@ export function ChatStage({
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
 
   const liveMenuMsg = messages.find((m) => m.id === menuMessageId);
+  const latestTurn = messages.filter((m) => m.sender !== "system" && !m.recalled && !m.transfer && !m.gift).at(-1);
+  const canRegenerate = latestTurn?.sender === "peter" && liveMenuMsg?.sender === "peter" &&
+    !!latestTurn.requestId && latestTurn.requestId === liveMenuMsg.requestId && !liveMenuMsg.recalled &&
+    !liveMenuMsg.deliveryRejected && !liveMenuMsg.transfer && !liveMenuMsg.gift;
   const liveInspectorMsg = messages.find((m) => m.id === inspector?.id);
   const liveCard = messages.find((m) => m.id === activeCard?.id);
 
@@ -332,6 +350,11 @@ export function ChatStage({
           <div className="veil-card-strong max-w-[820px] mx-auto px-4 py-2 rounded-2xl flex items-center justify-between text-[12.5px]">
             <span>已选择 <span className="font-mono-num font-semibold">{selectedIds.length}</span> 条消息</span>
             <div className="flex items-center gap-3">
+              <button type="button" onClick={() => {
+                const ids = messages.filter((m) => m.sender !== "system" && !m.pending).map((m) => m.id);
+                setSelectedIds(ids.slice(-100));
+                if (ids.length > 100) showToast("每次最多选择 100 条消息");
+              }} className="cursor-pointer" style={VEIL_MUTED}>全选</button>
               <button
                 type="button"
                 onClick={() => { selectedIds.filter((id) => messages.some((m) => m.id === id && !m.recalled && !m.bookmarkedByUser)).forEach((id) => onToggleBookmark(id, true)); setSelectMode(false); setSelectedIds([]); }}
@@ -339,6 +362,9 @@ export function ChatStage({
                 style={{ color: "var(--veil-accent)" }}
               >
                 批量收藏
+              </button>
+              <button type="button" disabled={!selectedIds.length || selectedIds.length > 100 || selectedIds.some((id) => messages.some((m) => m.id === id && m.pending))} onClick={() => onDeleteMessage(selectedIds)} className="font-medium cursor-pointer disabled:opacity-40" style={{ color: "var(--veil-danger)" }}>
+                批量删除
               </button>
               <button type="button" onClick={() => { setSelectMode(false); setSelectedIds([]); }} className="cursor-pointer" style={VEIL_MUTED}>
                 完成
@@ -431,7 +457,7 @@ export function ChatStage({
             const isHighlighted = highlightedMsgId === msg.id || !!albumMessages?.some((p) => p.id === highlightedMsgId);
             const hasReactions = Boolean(msg.reactions?.length);
             const handleOpenMenu = (e: React.MouseEvent) => openMenu(msg, e, e.currentTarget as HTMLElement);
-            const translated = !isUser && !msg.recalled && showTranslation ? translations.current.get(msg.content) || msg.translation : undefined;
+            const translated = !isUser && !msg.recalled && showTranslation ? translations.current.get(msg.content) : undefined;
             const isRead = receiptMessage.read || (isPeterTyping && receiptMessage.processing);
 
             const heartMessage = msg.hasHeart ? msg : albumMessages?.find((photo) => photo.hasHeart);
@@ -498,15 +524,15 @@ export function ChatStage({
                             className={`veil-card-strong absolute -top-3 ${isUser ? "-left-2.5" : "-right-2.5"} z-10 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full`}
                             style={{ boxShadow: "0 0 0 2px var(--veil-shell-bg), 0 4px 10px -2px rgba(42, 33, 24, 0.16)" }}
                           >
-                            {msg.reactions.map((emoji) => (
+                            {[...new Set(msg.reactions)].map((emoji) => (
                               <button
                                 key={emoji}
                                 type="button"
-                                onClick={(e) => { e.stopPropagation(); onReactMessage(msg.id, emoji); }}
+                                onClick={(e) => { e.stopPropagation(); onReactMessage(msg.id, msg.userReaction === emoji ? "" : emoji); }}
                                 className="px-0.5 text-[12.5px] leading-none cursor-pointer transition-transform hover:scale-120 active:scale-90"
                                 title="轻点取消此贴纸回应"
                               >
-                                {emoji}
+                                {emoji}{msg.reactions!.filter((r) => r === emoji).length > 1 && <small> {msg.reactions!.filter((r) => r === emoji).length}</small>}
                               </button>
                             ))}
                           </div>
@@ -540,18 +566,10 @@ export function ChatStage({
                             <LiveMedia message={msg} showTranscript={transcripts.open.has(msg.id)} transcriptStatus={transcripts.status[msg.id]} />
                             {mediaCaption(msg) && <p className="text-sm whitespace-pre-wrap break-words px-1">{mediaCaption(msg)}</p>}
                           </div>
-                        ) : msg.kind === "transfer" && msg.transfer ? (
-                          <TransferCard transfer={msg.transfer} peterName={peterName} onClick={() => setActiveCard({ id: msg.id, kind: "transfer" })} />
-                        ) : msg.kind === "gift" && msg.gift ? (
-                          <GiftCard gift={msg.gift} peterName={peterName} onClick={() => setActiveCard({ id: msg.id, kind: "gift" })} />
-                        ) : msg.kind === "sticker" && msg.sticker ? (
-                          <StickerBubble sticker={msg.sticker} />
-                        ) : msg.kind === "music" && msg.music ? (
-                          <MusicCard music={msg.music} />
-                        ) : msg.kind === "whisper" && msg.whisper ? (
-                          <WhisperCard whisper={msg.whisper} onReveal={() => onRevealWhisper(msg.id)} />
-                        ) : msg.kind === "decision" && msg.decision ? (
-                          <DecisionCard decision={msg.decision} />
+                        ) : msg.transfer || msg.gift || msg.sticker || msg.music || msg.whisper || msg.decision ? (
+                          <ArchiveMedia message={msg} peterName={peterName}
+                            onOpenOriginal={() => setActiveCard({ id: msg.id, kind: msg.transfer ? "transfer" : "gift" })}
+                            onReveal={() => onRevealWhisper(msg.id)} />
                         ) : msg.attachments?.length && !msg.content.trim() ? null : (
                           <div
                             data-translation-text={!isUser && !msg.recalled && showTranslation && isBubbleTranslationText(msg.content) ? msg.content : undefined}
@@ -568,13 +586,13 @@ export function ChatStage({
                               <button
                                 type="button"
                                 onClick={() => msg.quote?.id && onLocateArchive?.(msg.quote.id)}
-                                className="block mb-2 px-2.5 py-1.5 rounded-xl text-[12px] truncate max-w-[320px] cursor-pointer"
-                                style={{ backgroundColor: "var(--veil-surface-muted)", color: "var(--veil-ink-secondary)" }}
-                              >
-                                回复 {msg.quote.sender === "peter" ? peterName : userName}：{msg.quote.preview}
+                                className="chat-quote-preview"
+                                >
+                                  <strong>{msg.quote.sender === "peter" ? peterName : userName}</strong>
+                                  <span>{msg.quote.preview}</span>
                               </button>
                             )}
-                            <p className={`text-[14.5px] leading-[1.6] whitespace-pre-wrap break-words ${heartMessage && !translated ? "pr-4" : "pr-1"}`}>{msg.content}</p>
+                            <div className={`chat-bubble-content text-[14.5px] leading-[1.6] whitespace-pre-wrap break-words ${heartMessage && !translated ? "pr-4" : "pr-1"}`}>{formatBubble(msg.content)}</div>
                             {translated && (
                               <div className={`veil-bubble-translation mt-2 pt-2 text-[13px] leading-[1.6] ${heartMessage ? "pr-4" : "pr-1"}`} style={{ borderTop: "1px solid var(--veil-hairline)", color: "var(--veil-ink-secondary)" }}>
                                 {translated}
@@ -584,6 +602,12 @@ export function ChatStage({
                         )}
                         {!(msg.attachments?.length && !msg.content.trim()) && moodButton}
                       </div>
+                      {(msg.bookmarkedByUser || msg.bookmarkedByPeter) && (
+                        <span className="inline-flex items-center gap-1 self-start" style={{ color: "var(--veil-accent)" }}>
+                          {msg.bookmarkedByUser && <Star size={13} aria-label="已收藏" />}
+                          {msg.bookmarkedByPeter && <Heart size={13} aria-label={peterName + "收藏了这条消息"} />}
+                        </span>
+                      )}
                       {msg.deliveryRejected && <CircleAlert size={18} className="shrink-0" style={{ color: "var(--veil-danger)" }} aria-label="消息被拒收" />}
                     </div>
 
@@ -620,12 +644,7 @@ export function ChatStage({
                 role="status"
                 aria-label="正在回复"
               >
-                <span className="text-[12.5px]" style={VEIL_MUTED}>{peterName} 正在输入</span>
-                <span className="typing-indicator flex items-center gap-1" aria-hidden="true">
-                  {[0, 150, 300].map((delay) => (
-                    <i key={delay} className="w-1.5 h-1.5 rounded-full animate-bounce" style={{ backgroundColor: "var(--veil-accent)", animationDelay: `${delay}ms` }} />
-                  ))}
-                </span>
+                <span className="typing-indicator" aria-hidden="true"><i /><i /><i /></span>
               </div>
             </div>
           )}
@@ -665,13 +684,14 @@ export function ChatStage({
           onClose={() => setMenuMessageId(null)}
           onReact={onReactMessage}
           onCopy={(msg) => {
-            const text = showTranslation && msg.translation ? `${msg.content}\n${msg.translation}` : msg.content;
-            void copyText(text).then(() => showToast("已复制到剪贴板")).catch(() => showToast("复制失败"));
+            void copyText(msg.content).then(() => showToast("已复制到剪贴板")).catch(() => showToast("复制失败"));
           }}
           onQuote={onQuoteMessage}
           onToggleBookmark={onToggleBookmark}
           onDelete={onDeleteMessage}
           onRecall={onRecallMessage}
+          alreadyAnswered={messages.some((m) => m.sender === "peter" && !!liveMenuMsg.requestId && m.requestId === liveMenuMsg.requestId)}
+          onRegenerate={canRegenerate ? onRegenerateMessage : undefined}
           onToggleTranscript={(id) => void transcripts.toggle(id)}
           onToggleSelectMode={(id) => { setSelectMode(true); setSelectedIds([id]); }}
           onOpenInspector={(m, kind) => setInspector({ id: m.id, kind })}

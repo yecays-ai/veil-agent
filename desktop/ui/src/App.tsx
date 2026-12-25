@@ -262,6 +262,7 @@ export default function App() {
       onBackMobile={phone ? home : undefined}
       isEditingMobileDraft={phone ? () => phone.isEditingDraft() : undefined}
       timeline={timeline}
+      stickerCatalog={stickerCatalog}
       signals={signals}
       pendingApprovals={pendingApprovals}
       modelIsland={modelIsland}

@@ -6,7 +6,8 @@ import ipaddress
 import json
 from pathlib import Path
 import re
-from veil.server.chat_timeline import MESSAGE_ID, valid_message_action
+from veil.core.agent_types import MESSAGE_ID_RE
+from veil.server.chat_timeline import valid_message_action
 import ssl
 from urllib.parse import urlencode
 
@@ -210,12 +211,12 @@ class MobileGateway(MobileAssets, HTTPTransport):
                 raise ValueError('invalid snapshot list request')
             return None
         if path == '/api/request-snapshot':
-            if fields not in ({'id'}, {'message_id'}) or not MESSAGE_ID.fullmatch(next(iter(strict.values()))[0]):
+            if fields not in ({'id'}, {'message_id'}) or not MESSAGE_ID_RE.fullmatch(next(iter(strict.values()))[0]):
                 raise ValueError('invalid snapshot request')
             return None
         required = {'id'}
         if (not required <= fields <= required | {'offset', 'version', 'message_id'}
-                or not all(MESSAGE_ID.fullmatch(strict[key][0]) for key in ('id', 'message_id') if key in strict)
+                or not all(MESSAGE_ID_RE.fullmatch(strict[key][0]) for key in ('id', 'message_id') if key in strict)
                 or not re.fullmatch(r'[0-9]{1,8}', strict.get('offset', ['0'])[0])
                 or ('version' in strict and not re.fullmatch(r'[a-fA-F0-9]{64}', strict['version'][0]))):
             raise ValueError('invalid message details request')

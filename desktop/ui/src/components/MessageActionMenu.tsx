@@ -10,6 +10,7 @@ import {
   Star,
   Trash2,
   Undo,
+  RefreshCw,
   Download,
   FileText,
   X,
@@ -20,6 +21,7 @@ import type { ChatMessage } from "../types/veil";
 import { PeterAvatar } from "./icons/VeilIcons";
 import { api, readMemoryRaw } from "../liveChat";
 import { ModalShell } from "./OverlayShells";
+import { RequestStepDetails, type RequestDetail } from "./RequestStepDetails";
 import { errorMessage, useDismiss, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
 import "./message-actions.css";
 
@@ -37,6 +39,8 @@ interface MessageActionMenuProps {
   onToggleBookmark: (id: string) => void;
   onDelete: (id: string) => void;
   onRecall?: (id: string) => void;
+  alreadyAnswered?: boolean;
+  onRegenerate?: (id: string) => void;
   onToggleTranscript?: (id: string) => void;
   onToggleSelectMode: (id: string) => void;
   onOpenInspector: (message: ChatMessage, kind: MessageInspectorKind) => void;
@@ -53,6 +57,8 @@ export function MessageActionMenu({
   onToggleBookmark,
   onDelete,
   onRecall,
+  alreadyAnswered,
+  onRegenerate,
   onToggleTranscript,
   onToggleSelectMode,
   onOpenInspector,
@@ -108,7 +114,7 @@ export function MessageActionMenu({
   const voice = message.media?.kind === "voice" || message.media?.mime?.startsWith("audio/");
   const inspect = (kind: MessageInspectorKind) => () => onOpenInspector(message, kind);
   const choose = (emoji: string) => onReact(message.id, message.userReaction === emoji ? "" : emoji);
-  const recallAllowed = user && !!onRecall && !!message.sentAt && Date.now() - Date.parse(message.sentAt) <= 120000 && !message.read;
+  const recallAllowed = user && !!onRecall && !!message.requestId && !!message.sentAt && Date.now() >= Date.parse(message.sentAt) && Date.now() - Date.parse(message.sentAt) <= 120000 && !alreadyAnswered;
 
   type Item = { label: string; icon: React.ReactNode; disabled?: boolean; danger?: boolean; action: () => void };
   const item = (label: string, Icon: React.ElementType, action: () => void, disabled = false, danger = false): Item => ({
@@ -143,6 +149,7 @@ export function MessageActionMenu({
       ];
 
   if (!message.recalled && !user) actions.splice(2, 0, item("偷看心情", Eye, inspect("mood")));
+  if (onRegenerate) actions.splice(actions.length - 1, 0, item("重新生成", RefreshCw, () => onRegenerate(message.id)));
   if (!message.recalled && user && onRecall) actions.splice(actions.length - 1, 0, item("撤回", Undo, () => onRecall(message.id), !recallAllowed));
 
   return createPortal(
@@ -251,10 +258,10 @@ export function MessageInspectorModal({
     void (async () => {
       try {
         if (kind === "request") {
-          const value = await api<{ steps?: any[] }>("/api/request-snapshot?message_id=" + encodeURIComponent(message.id));
+          const value = await api<RequestDetail>("/api/request-snapshot?message_id=" + encodeURIComponent(message.id));
           if (alive) {
             const steps = value.steps || [];
-            setDetail(steps);
+            setDetail(value);
             if (steps.length) setExpandedIndex(steps.length - 1);
           }
           return;
@@ -387,39 +394,26 @@ export function MessageInspectorModal({
                 这条回复延续了当前对话的自然上下文，未额外命中长期记忆库的新条目。
               </div>
             )
-          ) : detail.length ? (
-            detail.map((r: any, i: number) => (
+          ) : detail.steps?.length ? (
+            (detail as RequestDetail).steps.map((r, i) => (
               <AccordionCard
                 key={i}
                 open={expandedIndex === i}
                 onToggle={() => setExpandedIndex(expandedIndex === i ? null : i)}
                 header={
                   <>
-                    <div className="text-[13px] font-medium truncate">第 {i + 1} 次请求 · {r.model || "未记录"}</div>
+                    <div className="text-[13px] font-medium truncate">第 {i + 1} 轮 · {r.sent === false ? "仅预检" : r.sent === true ? "已发起" : "发送状态未记录"} · {r.model || "未记录"}</div>
                     <div className="font-mono-num text-[11px] mt-0.5" style={VEIL_MUTED}>
                       约 {r.estimated_tokens ?? "—"} tok · {Array.isArray(r.tools) ? r.tools.length : 0} 项工具
                     </div>
                   </>
                 }
               >
-                {Array.isArray(r.blocks) && (
-                  <div className="space-y-2">
-                    {r.blocks.map((block: any, j: number) => (
-                      <div key={j} className="p-2.5 rounded-[12px]" style={{ backgroundColor: "var(--veil-surface-muted)" }}>
-                        <div className="text-[11px] font-medium mb-1" style={{ color: "var(--veil-accent)" }}>
-                          {block.role || block.kind || "上下文"}
-                        </div>
-                        <p className="text-[12px] leading-relaxed whitespace-pre-wrap break-words max-h-[160px] overflow-y-auto veil-scroll" style={{ color: "var(--veil-ink-secondary)" }}>
-                          {typeof block.text === "string" ? block.text : JSON.stringify(block, null, 2)}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                <RequestStepDetails bundle={detail as RequestDetail} current={r} onOpenInstruction={window.veilDesktop.openInstruction ? (id) => void window.veilDesktop.openInstruction!(id).then((ok) => { if (ok) onClose(); }) : undefined} />
               </AccordionCard>
             ))
           ) : (
-            <p className="text-[13px] px-1" style={VEIL_MUTED}>没有这一轮的快照记录。</p>
+            <p className="text-[13px] px-1" style={VEIL_MUTED}>{detail.failure ? `本轮模型失败记录：${detail.failure}` : "没有这一轮的快照记录。"}</p>
           )}
         </div>
       )}

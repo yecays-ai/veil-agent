@@ -9,10 +9,9 @@ from veil.chat import delivery as chat_delivery, interactions as chat_interactio
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN
 from veil.chat.delivery import latest_read_message_id, latest_reply_message_id, unresolved_chat_notice
 from veil.chat.reply_cadence import reconcile_reply_later
-from veil.core.agent_types import ChatOutput, UserError, identity_text, timeline_time
+from veil.core.agent_types import ChatOutput, MESSAGE_ID_RE, UserError, identity_text, timeline_time
 
 REACTION_REPLY_WINDOW_SECONDS = 300
-MESSAGE_ID = re.compile(r'[A-Za-z0-9_-]{1,100}')
 CARD_ACTIONS = {'create_transfer': 'transfer', 'create_gift': 'gift', 'card_receive': 'receive', 'card_accept': 'accept', 'card_decline': 'decline'}
 MEMORY_KIND_LABELS = {
     'search': '搜索命中', 'feel': '情绪相关', 'context': '借上文命中', 'opening': '开场', 'rotation': '轮换选出',
@@ -30,7 +29,7 @@ class ChatAction:
 
 
 def _valid_id(value):
-    return isinstance(value, str) and bool(MESSAGE_ID.fullmatch(value))
+    return isinstance(value, str) and bool(MESSAGE_ID_RE.fullmatch(value))
 
 
 def valid_message_action(body):
@@ -205,7 +204,7 @@ def _offer_reaction_reply(hub, payload):
 def publish_interaction_update(hub, chat, payload):
     kind, mid = payload.get('kind'), payload.get('message_id')
     if kind == 'user_activity':
-        hub.push('interaction_activity', payload['text'], time=payload['time'],
+        hub.push('interaction_activity', payload['text'], time=payload['time'], optional_interaction=payload.get('optional_interaction', False),
                  **({k: payload[k] for k in ('pat_actor', 'pat_body')} if payload.get('pat_actor') else {}))
         if 'relationship' in payload:
             hub.push('relationship_updated', '', relationship=payload['relationship'])
@@ -250,15 +249,19 @@ def restore_chat_timeline(hub, chat):
     records = chat_interactions.processing_records(chat)
     interaction_events = chat_interactions.read_interactions(chat, records)
     states, cutoff = chat_interactions.project_message_states(chat, interaction_events), getattr(chat, 'history_window', {}).get('cutoff', '')
-    activities = [{'role': 'interaction_activity', 'content': i['text'], 'time': i['time'],
+    activities = [{'role': 'interaction_activity', 'content': i['text'], 'time': i['time'], 'optional_interaction': i.get('optional_interaction', False),
                    **({k: i[k] for k in ('pat_actor', 'pat_body')} if i.get('pat_actor') else {})}
                   for i in chat_interactions.recent_interaction_activity(chat, after=cutoff, include_character=True,
                                                                         interaction_events=interaction_events)]
     heart_ids = _heart_ids(chat, chat.history_events)
-    user_ids = {row['message_id'] for row in chat.history_events if row['role'] == 'user' and not row.get('recalled')}
+    visible = [row for row in chat.history_events if not row.get('recalled') and not row.get('delivery_rejected')]
+    user_ids = {row['message_id'] for row in visible if row['role'] == 'user'}
+    request_ids = {row['request_id'] for row in visible if row['role'] in ('user', 'assistant') and row.get('request_id')}
     traces = {}
     for row in chat.store.read_incremental(f'{chat.cfg.id}/tools.jsonl'):
-        if not user_ids.intersection(row.get('chat_message_ids') or ()) or not row.get('call_id') or row.get('state') == '进行中':
+        linked = user_ids.intersection(row.get('chat_message_ids') or ()) or (
+            not row.get('autonomy_run_id') and row.get('request_id') in request_ids)
+        if not linked or not row.get('call_id') or row.get('state') == '进行中':
             continue
         state, name = row.get('result_state') or row['state'], row['tool']
         if state == '成功' and (row.get('canonical_name') or name) in ('send_message', 'stay_silent', 'reply_later', 'message_interact'):
@@ -278,7 +281,7 @@ def restore_chat_timeline(hub, chat):
                      elapsed=msg['elapsed'], history=True)
             continue
         if msg['role'] == 'interaction_activity':
-            hub.push('interaction_activity', msg['content'], time=msg['time'], history=True,
+            hub.push('interaction_activity', msg['content'], time=msg['time'], history=True, optional_interaction=msg['optional_interaction'],
                      **({k: msg[k] for k in ('pat_actor', 'pat_body')} if msg.get('pat_actor') else {}))
             continue
         state = states.get(msg['message_id']) or {}

@@ -1,5 +1,7 @@
 """Shared types and errors used across the Agent's core modules."""
+import json
 import re
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -15,6 +17,44 @@ def external_chat_source(source):
 
 def character_can_read_chat(row):
     return not row.get('deleted') and not (row.get('role') == 'user' and row.get('delivery_rejected'))
+
+
+MESSAGE_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,100}$')
+QQ_CHANNEL_TAG = '[Lan sent this on QQ; she is away from the computer.]\n'
+
+
+def message_id_for(event):
+    if isinstance(existing := event.get('message_id'), str) and MESSAGE_ID_RE.fullmatch(existing):
+        return existing
+    return 'legacy-' + uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(',', ':'))).hex
+
+
+def whisper_payload(text):
+    if not isinstance(text, str):
+        return None
+    text = text.removeprefix(QQ_CHANNEL_TAG)
+    if not text.startswith('[悄悄话]'):
+        return None
+    try:
+        data = json.loads(text[len('[悄悄话]'):])
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get('secret'), str) else None
+
+
+def character_chat_text(text, message_id=None):
+    if (card := whisper_payload(text)) is None:
+        return text
+    hint = card.get('hint')
+    return ('[Sealed whisper' + (f' chat:{message_id}' if message_id else '') + ']'
+            + (f' Hint: {hint}' if isinstance(hint, str) and hint else '')
+            + ' Open by exact message ID using search_chat_history if you choose.')
+
+
+def character_chat_batch_text(text, rows=(), message_id=None):
+    if rows and any(whisper_payload(r.get('content')) for r in rows):
+        return '\n'.join(character_chat_text(r.get('content') or '', r.get('message_id')) for r in rows)
+    return character_chat_text(text, message_id)
 
 
 class SubagentResult(str):

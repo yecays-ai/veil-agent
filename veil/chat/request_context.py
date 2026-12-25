@@ -17,7 +17,7 @@ from veil.chat.interactions import (
     autonomy_message_note, is_interaction_states_note, private_note_replies, private_note_sources,
     project_open_state, recall_context,
 )
-from veil.core.agent_types import SubagentResult, TooLong, UserError, identity_names, identity_text
+from veil.core.agent_types import QQ_CHANNEL_TAG, SubagentResult, TooLong, UserError, character_chat_batch_text, character_chat_text, identity_names, identity_text
 from veil.core.facts import (
     MIN_PLAUSIBLE_USAGE_RATIO, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio,
     estimate_message_tokens, estimate_request_tokens, image_tokens_for_provider,
@@ -33,7 +33,6 @@ PRIVATE_HEART_PREFIX = 'Where I left off emotionally:'
 OMITTED_RESULT = 'Tool result exceeded this request input limit and was omitted.'
 IMAGE_OMITTED_RESULT = 'Image not sent; the model has not seen it.'
 OMITTED_DISPLAY = 'The tool result exceeded this request limit and was omitted from the model context.'
-QQ_CHANNEL_TAG = '[Lan sent this on QQ; she is away from the computer.]\n'
 _UNTRUSTED_END = re.compile(
     r'</(untrusted_(?:mcp|browser|xiaohongshu|desktop_file|windows_desktop|host_output|web_history|tool_history|subagent)'
     r'(?:_[1-9][0-9]*)?)>\s*$')
@@ -93,10 +92,10 @@ def with_message_source(content, source):
 def user_message_content(chat, text, media, user_events=None):
     events = [row for row in (user_events or []) if isinstance(row, dict)]
     if not events:
-        return chat._photo_content(text, media)
+        return chat._photo_content(character_chat_text(text), media)
     parts = []
     for row in events:
-        content = row.get('content') if isinstance(row.get('content'), str) else ''
+        content = character_chat_text(row.get('content'), row.get('message_id')) if isinstance(row.get('content'), str) else ''
         if isinstance(rm := row.get('media'), dict):
             content = chat._photo_content(content or ('[图片]' if rm.get('kind') != 'voice' else ''), rm)
         if content:
@@ -146,7 +145,7 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
                 photo_start = i + 1
                 break
     for i, msg in enumerate(events):
-        role, content = msg['role'], msg['content']
+        role, content = msg['role'], character_chat_text(msg['content'], msg.get('message_id'))
         if msg.get('recalled'):
             content = '[Message recalled]'
         else:
@@ -513,8 +512,8 @@ class TurnContext:
         self.history, self.auxiliary_context = history, aux
 
     def refresh_input(self, sent_messages, item, *, history, background, recall_id, record_pending):
-        self.current_text += '\n' + str(item)
-        new_rows = chat_delivery._incoming_rows(getattr(item, 'user_events', None) or [])
+        new_rows = chat_delivery._incoming_rows(chat_delivery._steer_events(item))
+        self.current_text += '\n' + character_chat_batch_text(str(item), new_rows)
         new_ids = [mid for r in new_rows if (mid := r.get('message_id')) and mid not in self.mids]
         self.mids.extend(new_ids)
         if new_ids and self.tool_schema:
@@ -696,7 +695,7 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
         else [{'content': text, 'message_id': message_id, 'media': media}]
     )
     request.mids = [r.get('message_id') for r in request.rows if r.get('message_id')]
-    bg_query = (text if isinstance(text, str) else '') + ('\n' + extra_context if autonomy and extra_context else '')
+    bg_query = (request.current_text if isinstance(text, str) else '') + ('\n' + extra_context if autonomy and extra_context else '')
     request.background_message, request.background_details = background_context(cfg.background, bg_query, chat.history)
     work_cp = None
     if not autonomy and not (chat.bg and chat.bg.is_glance) and (cfg.context or {}).get('work_checkpoint', True):
@@ -750,7 +749,7 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
     request.time_ledger = {'role': 'system', 'content': changing + ('\n\n' + heart_prompt if request.heart_enabled else '')}
     request.add(req, ('memory.ongoing', request.ongoing), ('extra', extra_context if reply_later_batch else None), ('time_ledger', request.time_ledger))
     events = getattr(chat, 'model_history_events', chat.history_events)[:len(chat.history)]
-    ucontent = chat._user_content(text, media, request.rows if user_events else None)
+    ucontent = chat._user_content(text, media, request.rows if user_events or character_chat_text(text, message_id) != text else None)
     if images := [{'type': 'image_url', 'image_url': {'url': u}} for u in (transient_images or ()) if isinstance(u, str) and u.startswith('data:image/')]:
         ucontent = [*(ucontent if isinstance(ucontent, list) else [{'type': 'text', 'text': str(ucontent or '')}]), *images]
     prev_time = events[-1].get('time') if events else None

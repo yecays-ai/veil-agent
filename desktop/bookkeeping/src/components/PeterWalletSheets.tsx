@@ -1,6 +1,6 @@
-import {BottomSheet,sheetPanelClass} from './BottomSheet';
+import {BottomSheet,sheetPanelClass,SheetClose} from './BottomSheet';
 import React, { useState } from 'react';
-import { Trash2, X } from 'lucide-react';
+import { Trash2 } from 'lucide-react';
 import { formatCurrency } from '../ledger/ledger';
 import { PeterReceiptActionType, PeterReceiptItem } from '../types/ledger';
 
@@ -168,7 +168,7 @@ function ReceiptForm({heading,subtitle,amountLabel,placeholder,defaultTitle,init
     <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3.5"/>
     <div className="flex items-start justify-between gap-3 mb-4">
      <div><h3 className="text-[16px] font-semibold text-ledger-ink">{heading}</h3><p className="mt-0.5 text-[11.5px] text-ledger-ink-muted">{subtitle}</p></div>
-     <button type="button" aria-label="关闭" onClick={onClose} className="w-9 h-9 -mr-1.5 -mt-1 flex items-center justify-center rounded-full text-ledger-ink-muted hover:bg-ledger-surface-muted transition-colors"><X className="w-4.5 h-4.5 stroke-[1.8]"/></button>
+     <SheetClose onClose={onClose} raised />
     </div>
     <div className="rounded-[16px] bg-ledger-shell-solid border border-ledger-border px-4 py-2.5">
      <div className="text-[11px] text-ledger-ink-muted mb-1 flex justify-between"><span>{amountLabel}</span>{balanceHint&&<span className="tabular-nums">{balanceHint}</span>}</div>

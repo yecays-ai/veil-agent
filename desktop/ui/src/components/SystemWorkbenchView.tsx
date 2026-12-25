@@ -1,4 +1,5 @@
 import { ContextOverview, type LiveContext } from "./ContextOverview";
+import { RequestStepDetails, type RequestDetail } from "./RequestStepDetails";
 import { MemoryReviewDialog } from "./MemoryReviewDialog";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, Copy, FileCode2, Layers, RefreshCw, RotateCcw, Search, Terminal } from "lucide-react";
@@ -46,28 +47,7 @@ type RequestSummary = {
   redacted?: number;
   truncated_blocks?: number;
 };
-type Block = {
-  title?: string;
-  role?: string;
-  text?: string;
-  source?: string;
-  label?: string;
-  chars?: number;
-  original_chars?: number;
-  bytes?: number;
-  truncated?: boolean;
-};
-type RequestStep = {
-  kind?: string;
-  created_at?: string;
-  model?: string;
-  estimated_tokens?: number;
-  sent?: boolean;
-  cache_prefix?: number;
-  blocks?: Block[];
-  tools?: { name?: string; source?: string; description?: string; parameters?: unknown }[];
-};
-type RequestDetail = { steps: RequestStep[] };
+
 type Issue = {
   id: string;
   time?: string;
@@ -109,6 +89,7 @@ type Trace = {
 };
 
 const PRE_CLASS = "whitespace-pre-wrap break-words text-[12px] leading-relaxed select-text";
+
 const HAIRLINE_CARD = { backgroundColor: "var(--veil-surface)", border: "1px solid var(--veil-hairline)" };
 
 function WorkbenchRow({
@@ -463,31 +444,9 @@ export function SystemWorkbenchView({
                 )}
               </div>
               <p className="text-xs mt-1" style={VEIL_MUTED}>
-                {formatShortTime(current.created_at)} · {current.sent === false ? "未发送" : "已发起"} · 约 {current.estimated_tokens ?? "—"} tokens
+                {formatShortTime(current.created_at)} · {current.sent === false ? "未发送" : current.sent === true ? "已发起" : "发送状态未记录"} · 约 {current.estimated_tokens ?? "—"} tokens
               </p>
-              {!!current.tools?.length && (
-                <details className="mt-4">
-                  <summary className="cursor-pointer text-sm">工具定义 · {current.tools.length}</summary>
-                  {current.tools.map((t, i) => (
-                    <details key={i} className="mt-2 text-xs">
-                      <summary>{t.name}</summary>
-                      <pre className={PRE_CLASS}>{[t.source, t.description, JSON.stringify(t.parameters || {}, null, 2)].filter(Boolean).join("\n")}</pre>
-                    </details>
-                  ))}
-                </details>
-              )}
-              {(current.blocks || []).map((block, i) => (
-                <details key={i} className="py-3" style={{ borderBottom: "1px solid var(--veil-hairline)" }}>
-                  <summary className="cursor-pointer text-sm">
-                    {block.title || block.label || block.role || "内容"}{" "}
-                    <span className="text-xs" style={VEIL_MUTED}>
-                      · {block.original_chars ?? block.chars ?? 0} 字符{block.truncated ? " · 已截断" : ""}
-                    </span>
-                  </summary>
-                  <p className="text-xs mt-2" style={VEIL_MUTED}>{block.source}</p>
-                  <pre className={`${PRE_CLASS} mt-2`}>{block.text || "（空）"}</pre>
-                </details>
-              ))}
+              <RequestStepDetails bundle={request!} current={current} onOpenInstruction={window.veilDesktop.openInstruction ? (id) => void window.veilDesktop.openInstruction!(id) : undefined} />
             </>
           )}
         </div>

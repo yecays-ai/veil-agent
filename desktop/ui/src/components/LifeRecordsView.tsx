@@ -224,7 +224,7 @@ export function LiveLifeRecordsView({
   const peak = getPeakChatDay(chatDailyCounts, todayKey);
   const favoriteQuotes = favoriteQuoteMessages
     .filter((m) => m.content && !m.media && (!m.kind || m.kind === "text"))
-    .map((m) => ({ linkedMessageId: m.id, text: m.content, translation: m.translation, dateLabel: `${m.dateKey || ""} · ${m.timestamp}` }));
+    .map((m) => ({ linkedMessageId: m.id, text: m.content, dateLabel: `${m.dateKey || ""} · ${m.timestamp}` }));
   const activeQuote = favoriteQuotes[quoteIdx % Math.max(1, favoriteQuotes.length)];
 
   const renderRow = (row: Row) => (
@@ -368,7 +368,6 @@ export function LiveLifeRecordsView({
             </div>
           </div>
           <p className="text-[13.5px] leading-relaxed line-clamp-3">{activeQuote.text}</p>
-          {activeQuote.translation && <p className="text-[12px] mt-1.5 leading-relaxed line-clamp-2" style={VEIL_MUTED}>{activeQuote.translation}</p>}
         </div>
       )}
 
