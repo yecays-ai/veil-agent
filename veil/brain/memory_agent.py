@@ -406,7 +406,7 @@ class Memory:
                 else:
                     failure = {'reason': 'unexpected', 'detail': type(exc).__name__}
                     self.retrieval_failure('recall_judge', exc)
-                self.last_recall_debug['degraded'] = {'stage': 'judge', **failure, 'fallback': 'pool' if wake else 'today_pool'}
+                self.last_recall_debug['degraded'] = {'stage': 'judge', **failure, 'fallback': 'pool' if wake else 'search_pool'}
                 if wake:
                     normal = list(pool)
             choice = dict(getattr(judge, 'last_choice', {}) or {})
@@ -503,7 +503,7 @@ class Memory:
                 if event:
                     item.update(event_id=event['event_id'], written=event.get('last_saved_at') or '',
                                 stage_count=event.get('stage_count'), story_pending=bool(event.get('story_pending')),
-                                whole=not (bool(event.get('story_pending')) or body != ' '.join((event.get('story') or '').split())))
+                                whole=not (bool(event.get('story_pending')) or body.split() != (event.get('story') or '').split()))
                 offers[key] = item
             return offers
 
