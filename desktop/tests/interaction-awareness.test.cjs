@@ -13,6 +13,6 @@ test('reaction and favorite updates are applied to the original message, not a s
   assert.deepEqual(removed[0].reactions,[]);assert.equal(removed[0].userReaction,undefined);assert.equal(removed[0].bookmarkedByPeter,false);
 });
 test('interaction notification retains the actual timeline id and remains separate from the message',()=>{
-  const rows=projectEvents([], [event(1,'user',{message_id:'v',text:'[voice message]',media:{id:'voice1',kind:'voice'}}),event(2,'interaction_notice',{text:'Ghost replayed your voice'})]);
-  assert.equal(rows.length,2);assert.equal(rows[0].content,'[voice message]');assert.equal(rows[1].sender,'system');assert.equal(rows[1].timelineId,2);
+  const rows=projectEvents([], [event(1,'user',{message_id:'v',text:'[voice message]',media:{id:'voice1',kind:'voice'}}),event(2,'interaction_notice',{message_id:'v',text:'Ghost replayed your voice'}),event(3,'interaction_activity',{message_id:'v',text:'Ghost saved your voice'})]);
+  assert.deepEqual(rows.map(r=>[r.id,r.sender,r.timelineId]),[['v','user',1],['event-2','system',2],['event-3','system',3]]);assert.equal(rows[0].content,'[voice message]');assert.equal(rows[0].media.id,'voice1');
 });

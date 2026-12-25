@@ -8,7 +8,7 @@ for(const [offset,value] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']])silence.set(
 for(const [offset,value] of [[4,silence.length-8],[16,16],[24,8000],[28,16000],[40,16000]])header.setUint32(offset,value,true);
 for(const [offset,value] of [[20,1],[22,1],[32,2],[34,16]])header.setUint16(offset,value,true);
 const voiceUrl=URL.createObjectURL(new Blob([silence],{type:'audio/wav'}));
-const calls=[], events=[], media=new Map();let busy=false, activeModel='fixture';
+const calls=[], events=[], media=new Map();let busy=false, activeModel='fixture', failVoiceSend=false;
 const models=[{id:'fixture',model:'fixture',label:'Fixture',endpoint:'first',endpoint_name:'First relay'},
   {id:'other-fixture',model:'other-fixture',label:'Other fixture',endpoint:'second',endpoint_name:'Second relay'}];
 const modelView=()=>({use:{peter:activeModel},endpoints:[{id:'first',name:'First relay'},{id:'second',name:'Second relay'}],models});
@@ -21,15 +21,17 @@ event('assistant',{message_id:'single-photo',text:'Single caption',media:{id:'si
 const transfer={type:'transfer',status:'pending',amount:'2.70',note:'fixture'};event('assistant',{message_id:'transfer',virtual_card:transfer,time:new Date(2025,0,15,12).toISOString()});
 event('assistant',{message_id:'voice',text:'[voice message]',media:{id:'voice',kind:'voice',filename:'voice.wav',duration:1,transcript:'fixture transcript'}});
 const oldRows=[{id:'archive-heart',sender:'assistant',time:now(),text:'Fictional archived note',has_heart:true,favorite:true},{id:'archive-whisper',sender:'assistant',time:now(),text:'[悄悄话]'+JSON.stringify({secret:'Fictional secret',hint:'Hint'}),favorite:true},{id:'archive-voice',sender:'assistant',time:now(),text:'[voice message]',favorite:true,media:{id:'v',kind:'voice',filename:'voice.wav',duration:1}}];
+oldRows.push({id:'archive-file',sender:'assistant',time:now(),text:'Fictional file note',favorite:true,attachments:[{id:'a'.repeat(32),filename:'unique_saved_attachment.html',name:'Unique Attachment',view:'html',mime:'text/html',size:10}]});
 const relationship={user:{blocked:false,remark:'',signature:'',pat_text:'揉了揉{name}的脑袋'},character:{blocked:false,remark:'',signature:'',pat_text:'拍了拍{name}的肩膀'}};
 contextBridge.exposeInMainWorld('fixturePat',()=>event('interaction_activity',{pat_actor:'character',pat_body:'揉了揉Mira的脑袋',text:'Ghost 揉了揉Mira的脑袋'}));
 contextBridge.exposeInMainWorld('fixtureRejected',()=>{event('user',{message_id:'rejected-u',text:'Fictional rejected user',delivery_rejected:'blocked'});event('assistant',{message_id:'rejected-c',text:'Fictional rejected character',delivery_rejected:'blocked'})});
 event('assistant',{message_id:'voice-failed',text:'[voice message]',media:{id:'voice-failed',kind:'voice',filename:'voice.wav',duration:1,transcription_error:'fixture initial error'}});
 contextBridge.exposeInMainWorld('fixtureCalls',()=>calls);
+contextBridge.exposeInMainWorld('fixtureFailVoiceSend',()=>{failVoiceSend=true});
 contextBridge.exposeInMainWorld('fixtureChatActions',()=>{
   event('user',{message_id:'action-u',request_id:'client-action-req',text:'Fictional question'});
   event('trace',{trace:'tool',request_id:'model-action-req',text:'Fixture tool receipt'});
-  event('interaction_activity',{optional_interaction:true,text:'Fixture optional interaction'});
+  event('interaction_activity',{message_id:'action-u',optional_interaction:true,text:'Fixture optional interaction'});
   event('assistant',{message_id:'action-a',request_id:'model-action-req',reply_to:'action-u',quote_text:'Fictional question',text:'Fictional **reply**',favorite:true,character_favorite:true,reactions:{user:'❤️',character:'❤️'}});
 });
 contextBridge.exposeInMainWorld('fixtureProcessing',active=>{busy=active;if(active){const latest=events.filter(e=>e.kind==='user').at(-1);if(latest)event('message_processing',{message_id:latest.message_id})}});
@@ -60,14 +62,14 @@ contextBridge.exposeInMainWorld('veilDesktop',{
     else if(path==='/api/chat/together')data={days:1,streak:0,today:'2026-12-24',activity:{}};
     else if(path==='/api/media'||path==='/api/voice') {const id='fixture-media-'+(media.size+1),kind=path==='/api/voice'?'voice':'image'; const item={id,kind,name:body.name,filename:id+(kind==='voice'?'.wav':'.png'),duration:body.duration,mime:body.mime};media.set(id,item);data={media:item};}
     else if(path==='/api/voice/retry'){const m={id:body.media_id,kind:'voice',filename:'voice.wav',duration:1,transcript:'fixture retried transcript',transcription_pending:false,transcription_error:''};event('voice_status',{media:m});data={media:m,transcript:m.transcript};}
-    else if(path==='/api/send'){event('user',{message_id:'canonical-'+(events.length+1),request_id:body.request_id,text:body.text,media:body.media&&media.get(body.media.id)});}
+    else if(path==='/api/send'){if(failVoiceSend&&body.media){failVoiceSend=false;return {ok:false,status:503,data:{error:'fixture send failed'}}}event('user',{message_id:'canonical-'+(events.length+1),request_id:body.request_id,text:body.text,media:body.media&&media.get(body.media.id)});}
     else if(path==='/api/message/action'&&body?.action==='relationship_state')data={relationship};
     else if(path==='/api/message/action'&&body?.action==='pat'){event('interaction_activity',{pat_actor:'user',pat_body:'拍了拍Ghost的肩膀',text:'Mira 拍了拍Ghost的肩膀'});data={relationship};}
     else if(path==='/api/message/action'&&body?.action==='heart')data={ok:true,note:'Fictional private feeling'};
     else if(path==='/api/message/action'&&body?.action==='edit'){const row=oldRows.find(r=>r.id===body.message_id);if(row)row.text=body.content;event('message_updated',{message_id:body.message_id,text:body.content,edited:true});}
     else if(path==='/api/message/action'&&body?.action==='react'){const row=oldRows.find(r=>r.id===body.message_id);if(row)row.reactions={user:body.emoji};event('message_updated',{message_id:body.message_id,reactions:{user:body.emoji}});}
     else if(path==='/api/message/action'&&body?.action==='favorite'){const row=oldRows.find(r=>r.id===body.message_id);if(row)row.favorite=body.favorite;event('message_updated',{message_id:body.message_id,favorite:body.favorite});}
-    else if(path==='/api/message/action'&&body?.action==='delete')for(const id of body.message_ids||[body.message_id])event('message_removed',{message_id:id});
+    else if(path==='/api/message/action'&&body?.action==='delete'){if(body.media_id)event('message_removed',{media_id:body.media_id});else for(const id of body.message_ids||[body.message_id])event('message_removed',{message_id:id});}
     else if(path==='/api/message/action'&&body?.action==='card_decline')event('message_updated',{message_id:body.message_id,virtual_card:{...transfer,status:'returned'}});
     else if(path==='/api/message/action'&&body?.action==='recall')event('message_recalled',{message_id:body.message_id});
     return {ok:true,status:200,data};

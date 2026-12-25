@@ -114,7 +114,7 @@ export function MessageActionMenu({
   const voice = message.media?.kind === "voice" || message.media?.mime?.startsWith("audio/");
   const inspect = (kind: MessageInspectorKind) => () => onOpenInspector(message, kind);
   const choose = (emoji: string) => onReact(message.id, message.userReaction === emoji ? "" : emoji);
-  const recallAllowed = user && !!onRecall && !!message.sentAt && Date.now() >= Date.parse(message.sentAt) && Date.now() - Date.parse(message.sentAt) <= 120000 && !alreadyAnswered;
+  const recallAllowed = user && !!onRecall && !!message.requestId && !!message.sentAt && Date.now() >= Date.parse(message.sentAt) && Date.now() - Date.parse(message.sentAt) <= 120000 && !alreadyAnswered;
 
   type Item = { label: string; icon: React.ReactNode; disabled?: boolean; danger?: boolean; action: () => void };
   const item = (label: string, Icon: React.ElementType, action: () => void, disabled = false, danger = false): Item => ({

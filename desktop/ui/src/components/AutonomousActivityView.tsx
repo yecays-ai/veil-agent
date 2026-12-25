@@ -82,8 +82,8 @@ interface Props {
   detached?: boolean;
   approvals?: Approval[];
   approvalError?: string;
-  onRefreshApprovals?: () => void;
-  onDecideApproval?: (id: string, decision: "approved" | "denied") => Promise<void>;
+  onRefreshApprovals: () => void;
+  onDecideApproval: (id: string, decision: "approved" | "denied") => Promise<void>;
   onBackMobile?: () => void;
 }
 
@@ -203,7 +203,7 @@ export function AutonomousActivityView({
   const change = (path: string, body: unknown) =>
     task.run(async () => {
       await api(path, body);
-      onRefreshApprovals?.();
+      onRefreshApprovals();
     });
 
   const choose = (row: ToolActivity) => {
@@ -214,7 +214,7 @@ export function AutonomousActivityView({
   const refresh = () => {
     setSelected(null);
     setFrozenRows(null);
-    onRefreshApprovals?.();
+    onRefreshApprovals();
   };
 
   const toggleExpand = (key: string) => setExpandedTerminal((s) => ({ ...s, [key]: !s[key] }));
@@ -433,7 +433,7 @@ export function AutonomousActivityView({
       <PendingApprovalCards
         approvals={approvals}
         error={approvalError}
-        onDecide={onDecideApproval || (async (id, decision) => { await change("/api/pending-approvals", { id, decision }); })}
+        onDecide={onDecideApproval}
       />
       {mode === "mobile" ? (
         <>

@@ -184,10 +184,11 @@ export function decorateChatMessage(
   const match = /^\[表情包：([^\[\]\/\n]{1,30})\/([^\[\]\n]{1,40})\]/.exec(message.content);
   if (!match) return message;
   const sticker = stickers.find((s) => s.sendText?.toLowerCase() === match[0].toLowerCase());
+  const file = stickerHistory[match[0]];
   return {
     ...message,
     kind: "sticker",
-    sticker: { id: sticker?.id || message.id, label: match[2], url: sticker?.url, file: stickerHistory[match[0]] },
+    sticker: { id: sticker?.id || message.id, label: match[2], url: sticker?.url, file: sticker?.url && sticker.file === file ? undefined : file },
   };
 }
 
@@ -277,7 +278,7 @@ function recalledMessage({ id, timelineId, sender, timestamp, dateKey, sentAt }:
 export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]): ChatMessage[] {
   const rows = new Map(previous.map((m) => [m.id, m]));
   for (const e of events) {
-    const id = e.message_id || "event-" + e.id;
+    const id = e.kind === "interaction_activity" || e.kind === "interaction_notice" ? "event-" + e.id : e.message_id || "event-" + e.id;
     if (e.kind === "trace" && e.trace) {
       let block: ChatMessage | undefined;
       for (const row of Array.from(rows.values()).reverse()) {
@@ -371,7 +372,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       msg.requestId = e.request_id;
       msg.content = e.text || "";
     }
-    if (e.edited) { msg.content = e.text; msg.translation = undefined; }
+    if (e.edited) msg.content = e.text;
     if (e.has_heart !== undefined) msg.hasHeart = e.has_heart;
     if (e.kind === "approval") msg.approvalId = e.id;
     if (e.delivery_rejected === "blocked") {

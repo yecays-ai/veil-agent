@@ -6,15 +6,10 @@ import { api, copyText } from "../liveChat";
 import { PeterAvatar, ProfileSoftIcon } from "./icons/VeilIcons";
 import { ChatHeader, type ChatHeaderProps } from "./ChatHeader";
 import {
-  DecisionCard,
-  GiftCard,
+  ArchiveMedia,
   GiftRevealModal,
-  MusicCard,
-  StickerBubble,
   ToolReasoningBlock,
-  TransferCard,
   TransferReceiptModal,
-  WhisperCard,
 } from "./ChatRichCards";
 import { MessageActionMenu, MessageInspectorKind, MessageInspectorModal } from "./MessageActionMenu";
 import { ChatSearchModal } from "./ChatSearchModal";
@@ -462,7 +457,7 @@ export function ChatStage({
             const isHighlighted = highlightedMsgId === msg.id || !!albumMessages?.some((p) => p.id === highlightedMsgId);
             const hasReactions = Boolean(msg.reactions?.length);
             const handleOpenMenu = (e: React.MouseEvent) => openMenu(msg, e, e.currentTarget as HTMLElement);
-            const translated = !isUser && !msg.recalled && showTranslation ? translations.current.get(msg.content) || msg.translation : undefined;
+            const translated = !isUser && !msg.recalled && showTranslation ? translations.current.get(msg.content) : undefined;
             const isRead = receiptMessage.read || (isPeterTyping && receiptMessage.processing);
 
             const heartMessage = msg.hasHeart ? msg : albumMessages?.find((photo) => photo.hasHeart);
@@ -571,18 +566,10 @@ export function ChatStage({
                             <LiveMedia message={msg} showTranscript={transcripts.open.has(msg.id)} transcriptStatus={transcripts.status[msg.id]} />
                             {mediaCaption(msg) && <p className="text-sm whitespace-pre-wrap break-words px-1">{mediaCaption(msg)}</p>}
                           </div>
-                        ) : msg.kind === "transfer" && msg.transfer ? (
-                          <TransferCard transfer={msg.transfer} peterName={peterName} onClick={() => setActiveCard({ id: msg.id, kind: "transfer" })} />
-                        ) : msg.kind === "gift" && msg.gift ? (
-                          <GiftCard gift={msg.gift} peterName={peterName} onClick={() => setActiveCard({ id: msg.id, kind: "gift" })} />
-                        ) : msg.kind === "sticker" && msg.sticker ? (
-                          <StickerBubble sticker={msg.sticker} />
-                        ) : msg.kind === "music" && msg.music ? (
-                          <MusicCard music={msg.music} />
-                        ) : msg.kind === "whisper" && msg.whisper ? (
-                          <WhisperCard whisper={msg.whisper} onReveal={() => onRevealWhisper(msg.id)} />
-                        ) : msg.kind === "decision" && msg.decision ? (
-                          <DecisionCard decision={msg.decision} />
+                        ) : msg.transfer || msg.gift || msg.sticker || msg.music || msg.whisper || msg.decision ? (
+                          <ArchiveMedia message={msg} peterName={peterName}
+                            onOpenOriginal={() => setActiveCard({ id: msg.id, kind: msg.transfer ? "transfer" : "gift" })}
+                            onReveal={() => onRevealWhisper(msg.id)} />
                         ) : msg.attachments?.length && !msg.content.trim() ? null : (
                           <div
                             data-translation-text={!isUser && !msg.recalled && showTranslation && isBubbleTranslationText(msg.content) ? msg.content : undefined}
@@ -697,8 +684,7 @@ export function ChatStage({
           onClose={() => setMenuMessageId(null)}
           onReact={onReactMessage}
           onCopy={(msg) => {
-            const text = showTranslation && msg.translation ? `${msg.content}\n${msg.translation}` : msg.content;
-            void copyText(text).then(() => showToast("已复制到剪贴板")).catch(() => showToast("复制失败"));
+            void copyText(msg.content).then(() => showToast("已复制到剪贴板")).catch(() => showToast("复制失败"));
           }}
           onQuote={onQuoteMessage}
           onToggleBookmark={onToggleBookmark}

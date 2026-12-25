@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {projectEvents}=require('../ui/src/liveChat.ts');
+const {projectEvents,decorateChatMessage}=require('../ui/src/liveChat.ts');
 const time='2026-12-24T10:00:00Z';
 const event=(id,kind,fields={})=>({id,kind,time,text:'',...fields});
 
@@ -33,4 +33,11 @@ test('recall removes media and attachment affordances rather than restoring stal
   assert.equal(rows[0].content,'已撤回这条消息');
   for(const field of ['media','attachments','bookmarkedByUser','bookmarkedByPeter','peterBookmarkNote','reactions','userReaction','hasHeart','quote','transfer','gift'])
     assert.equal(rows[0][field],undefined,field);
+});
+
+test('historical sticker file wins over a current same-name replacement',()=>{
+  const tag='[表情包：pack/sticker]', m={id:'m',content:tag}, current={id:'s',label:'sticker',sendText:tag,url:'current.png',file:'current.png'};
+  assert.equal(decorateChatMessage(m,[current],{[tag]:'historical.png'}).sticker.file,'historical.png');
+  assert.equal(decorateChatMessage(m,[current],{[tag]:'current.png'}).sticker.file,undefined);
+  assert.equal(decorateChatMessage(m,[],{[tag]:'historical.png'}).sticker.file,'historical.png');
 });

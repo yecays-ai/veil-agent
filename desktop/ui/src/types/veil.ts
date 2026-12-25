@@ -103,7 +103,6 @@ export interface ChatMessage {
   sender: "peter" | "user" | "system";
   kind?: "text" | "transfer" | "gift" | "sticker" | "system" | "music" | "whisper" | "decision";
   content: string;
-  translation?: string;
   timestamp: string;
   dateKey?: string; // e.g. '2026-12-24'
   read?: boolean;

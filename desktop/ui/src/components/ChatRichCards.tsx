@@ -36,8 +36,8 @@ export function StickerBubble({
   );
 }
 
-export function ArchiveMedia({ message, fallback, peterName, onOpenOriginal }: { message: ChatMessage; fallback?: React.ReactNode; peterName?: string; onOpenOriginal?: () => void }) {
-  return message.transfer && onOpenOriginal ? <TransferCard transfer={message.transfer} peterName={peterName} onClick={onOpenOriginal} /> : message.gift && onOpenOriginal ? <GiftCard gift={message.gift} peterName={peterName} onClick={onOpenOriginal} /> : message.whisper ? <WhisperCard whisper={message.whisper} /> : message.decision ? <DecisionCard decision={message.decision} /> : message.music ? <MusicCard music={message.music} /> : message.sticker ? (
+export function ArchiveMedia({ message, fallback, peterName, onOpenOriginal, onReveal }: { message: ChatMessage; fallback?: React.ReactNode; peterName?: string; onOpenOriginal?: () => void; onReveal?: () => void }) {
+  return message.transfer && onOpenOriginal ? <TransferCard transfer={message.transfer} peterName={peterName} onClick={onOpenOriginal} /> : message.gift && onOpenOriginal ? <GiftCard gift={message.gift} peterName={peterName} onClick={onOpenOriginal} /> : message.whisper ? <WhisperCard whisper={message.whisper} onReveal={onReveal} /> : message.decision ? <DecisionCard decision={message.decision} /> : message.music ? <MusicCard music={message.music} /> : message.sticker ? (
     <StickerBubble sticker={message.sticker} onContextMenu={(e) => e.preventDefault()} />
   ) : message.media && (!fallback || message.media.filename) ? (
     <LiveMedia message={message} compact />

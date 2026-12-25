@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react
 import type { ChatMessage, NavId, ReasoningEffort, StickerCatalog } from "../types/veil";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 import type { TimelineSignals, useLiveTimeline } from "../useLiveTimeline";
-import { api, projectEvents, decorateChatMessage, fetchArchive, fetchStickerCatalog, getStickerCatalog, subscribeStickerCatalog } from "../liveChat";
+import { api, projectEvents, decorateChatMessage, fetchArchive, fetchStickerCatalog } from "../liveChat";
 import { encodeFile, useChatDelivery } from "../useChatDelivery";
 import { TopModelIsland } from "./TopModelIsland";
 import { ChatStage } from "./ChatStage";
@@ -24,6 +24,7 @@ interface ChatWorkspaceProps {
   onBackMobile?: () => void;
   isEditingMobileDraft?: () => boolean;
   timeline: ReturnType<typeof useLiveTimeline>;
+  stickerCatalog: StickerCatalog;
   signals: { current: TimelineSignals };
   pendingApprovals: ReturnType<typeof usePendingApprovals>;
   modelIsland: ComponentProps<typeof TopModelIsland>;
@@ -52,6 +53,7 @@ export function ChatWorkspace({
   onBackMobile,
   isEditingMobileDraft,
   timeline,
+  stickerCatalog,
   signals,
   pendingApprovals,
   modelIsland,
@@ -76,7 +78,6 @@ export function ChatWorkspace({
   const { messages, setMessages, snapshot, setSnapshot, together, balance, queuedReplies,
     flushReplies, setLifeRevision, relationship, setRelationship } = timeline;
   const { approvals, approvalError, decideApproval } = pendingApprovals;
-  const [stickerCatalog, setStickerCatalog] = useState<StickerCatalog>(getStickerCatalog);
   const [revealedWhispers, setRevealedWhispers] = useState<Set<string>>(() => new Set());
   const [searchDate, setSearchDate] = useState<string | null>(null);
   const [archiveContext, setArchiveContext] = useState<ChatMessage[] | null>(null);
@@ -100,8 +101,6 @@ export function ChatWorkspace({
   const client = useRef(crypto.randomUUID());
   const seq = useRef(0);
   const composing = useRef<boolean | undefined>(false);
-
-  useEffect(() => subscribeStickerCatalog(setStickerCatalog), []);
 
   const composerPresence = () =>
     lock.current ||
@@ -242,17 +241,26 @@ export function ChatWorkspace({
     const ids = deleteTarget;
     if (!ids?.length || deleting) return;
     setDeleting(true);
-    const target = ids.length === 1 ? (archiveContext || messages).find((m) => m.id === ids[0]) : undefined;
+    const removed = new Set<string>(), persisted: string[] = [];
     try {
-      if (target?.pendingVoice && target.media?.localUrl) delivery.discardLocal(target.id);
-      else if (target?.pendingVoice && target.media?.id) await api("/api/message/action", { action: "delete", media_id: target.media.id });
-      else await api("/api/message/action", { action: "delete", ...(ids.length === 1 ? { message_id: ids[0] } : { message_ids: ids }) });
-      setMessages((old) => old.filter((m) => !ids.includes(m.id)));
-      setArchiveContext((old) => old?.filter((m) => !ids.includes(m.id)) || null);
-      setDeleteTarget(null);
+      for (const id of ids) {
+        const target = (archiveContext || messages).find((m) => m.id === id);
+        if (!target?.pendingVoice) { persisted.push(id); continue; }
+        if (target.media?.localUrl) delivery.discardLocal(id);
+        else if (target.media?.id) await api("/api/message/action", { action: "delete", media_id: target.media.id });
+        removed.add(id);
+      }
+      if (persisted.length) {
+        await api("/api/message/action", { action: "delete", ...(persisted.length === 1 ? { message_id: persisted[0] } : { message_ids: persisted }) });
+        persisted.forEach((id) => removed.add(id));
+      }
     } catch (e) {
       fail(e);
     } finally {
+      setMessages((old) => old.filter((m) => !removed.has(m.id)));
+      setArchiveContext((old) => old?.filter((m) => !removed.has(m.id)) || null);
+      const remaining = ids.filter((id) => !removed.has(id));
+      setDeleteTarget(remaining.length ? remaining : null);
       setDeleting(false);
     }
   }
@@ -264,6 +272,7 @@ export function ChatWorkspace({
     [pageMessages, stickers, stickerCatalog.history, revealedWhispers, showInteraction],
   );
 
+  const newConversationDisabled = !snapshot?.ready || snapshot.stopped || !!(snapshot.busy || queuedReplies || sending);
   const latestUser = messages.filter((m) => m.sender === "user").at(-1);
   const typing =
     !!(snapshot?.busy || queuedReplies) &&
@@ -420,14 +429,14 @@ export function ChatWorkspace({
         <p className="mt-2 text-sm" style={{color:"var(--veil-ink-muted)"}}>历史聊天会保留，只重置当前对话上下文。</p>
         <div className="flex justify-end gap-2 mt-4">
           <button type="button" onClick={() => setConfirmNew(false)} className="px-4 py-2 rounded-full text-sm">取消</button>
-          <button type="button" onClick={() => { setConfirmNew(false); setChatSettingsOpen(false); void delivery.send("/new", true); }} className="px-4 py-2 rounded-full text-sm" style={{background:"var(--veil-accent-soft)",color:"var(--veil-accent)"}}>开始</button>
+          <button type="button" disabled={newConversationDisabled} onClick={() => { if (newConversationDisabled || lock.current) return; setConfirmNew(false); setChatSettingsOpen(false); void delivery.send("/new", true); }} className="px-4 py-2 rounded-full text-sm" style={{background:"var(--veil-accent-soft)",color:"var(--veil-accent)"}}>开始</button>
         </div>
       </ModalShell>
       <ChatSettingsDrawer
         showInteraction={showInteraction}
         onToggleInteraction={(enabled) => { setShowInteraction(enabled); localStorage.setItem("veil-show-interaction-activity", String(enabled)); }}
         onNewConversation={() => setConfirmNew(true)}
-        newConversationDisabled={!!(snapshot?.busy || queuedReplies || sending)}
+        newConversationDisabled={newConversationDisabled}
         open={chatSettingsOpen}
         onClose={() => setChatSettingsOpen(false)}
         peterName={characterName}
