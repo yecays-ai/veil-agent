@@ -131,7 +131,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                 continue
             if (stamp := aware_record_time(row.get('time'))) is None:
                 continue
-            item = {'position': index, 'id': row.get('message_id'), 'time': stamp,
+            item = {'position': index, 'id': message_id_for(row), 'time': stamp,
                     'role': row['role'], 'text': ' '.join(content.split())}
             if row.get('autonomy_run_id'):
                 origin = row.get('autonomy_origin')
@@ -147,19 +147,19 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             pos = event.get('through_position')
             if type(pos) is int and 0 <= pos <= len(rows):
                 # Trust the saved index only when the surrounding message IDs still match (guards against edits/deletes).
-                matches_next = bool(next_id and pos < len(rows) and rows[pos].get('message_id') == next_id)
-                matches_prev = bool(mid and pos > 0 and rows[pos - 1].get('message_id') == mid)
+                matches_next = bool(next_id and pos < len(rows) and message_id_for(rows[pos]) == next_id)
+                matches_prev = bool(mid and pos > 0 and message_id_for(rows[pos - 1]) == mid)
                 if matches_next or matches_prev:
                     return pos
             for wanted, advance in ((next_id, 0), (mid, 1)):
                 if isinstance(wanted, str):
                     for i in range(len(rows) - 1, -1, -1):
-                        if rows[i].get('message_id') == wanted:
+                        if message_id_for(rows[i]) == wanted:
                             return i + advance
             if anchors := set(event.get('through_anchors') or []):
                 end = min(pos, len(rows)) if type(pos) is int and pos >= 0 else len(rows)
                 for i in range(end - 1, -1, -1):
-                    if rows[i].get('message_id') in anchors:
+                    if message_id_for(rows[i]) in anchors:
                         return i + 1
             if event.get('kind') == 'start':
                 if (started := aware_record_time(event.get('time'))) is None:
@@ -174,7 +174,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                 break
             start = i
         self.store.append(self.path, {'kind': 'start', 'through_position': start,
-                                      'through_message_id': rows[start - 1].get('message_id') if start else None,
+                                      'through_message_id': message_id_for(rows[start - 1]) if start else None,
                                       'time': self.budget.clock()})
         return start
 

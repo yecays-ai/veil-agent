@@ -14,7 +14,8 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
   onClose,
   onSaveBudget,
 }) => {
-  const [inputValue, setInputValue] = useState(() => String(wallet.monthlyBudget));
+  const [draft, setInputValue] = useState<string>();
+  const inputValue = draft ?? String(wallet.monthlyBudget);
 
   const handleInputChange = (raw: string) => {
     // Allow any digits and at most one decimal point with up to 2 decimal places
@@ -37,7 +38,7 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isValid) return;
-    if(await onSaveBudget(Math.round(parsedValue * 100) / 100))onClose();
+    if(draft === undefined || await onSaveBudget(Math.round(parsedValue * 100) / 100))onClose();
   };
 
   return (
