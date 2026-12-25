@@ -409,7 +409,7 @@ export function MessageInspectorModal({
                   </>
                 }
               >
-                <RequestStepDetails bundle={detail as RequestDetail} current={r} />
+                <RequestStepDetails bundle={detail as RequestDetail} current={r} onOpenInstruction={window.veilDesktop.openInstruction ? (id) => void window.veilDesktop.openInstruction!(id).then((ok) => { if (ok) onClose(); }) : undefined} />
               </AccordionCard>
             ))
           ) : (

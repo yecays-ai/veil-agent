@@ -446,7 +446,7 @@ export function SystemWorkbenchView({
               <p className="text-xs mt-1" style={VEIL_MUTED}>
                 {formatShortTime(current.created_at)} · {current.sent === false ? "未发送" : current.sent === true ? "已发起" : "发送状态未记录"} · 约 {current.estimated_tokens ?? "—"} tokens
               </p>
-              <RequestStepDetails bundle={request!} current={current} />
+              <RequestStepDetails bundle={request!} current={current} onOpenInstruction={window.veilDesktop.openInstruction ? (id) => void window.veilDesktop.openInstruction!(id) : undefined} />
             </>
           )}
         </div>

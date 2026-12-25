@@ -43,7 +43,7 @@ contextBridge.exposeInMainWorld('veilDesktop',{
     else if(path==='/api/models/use'){activeModel=body.model;data={models:modelView()};}
     else if(path==='/api/pending-approvals')data={items:[]};
     else if(path==='/api/request-snapshot')data={request_id:'fixture-request',failure:'fixture request failed',steps:[
-      {model:'fixture',sent:true,complete:true,estimated_tokens:12,tools:[{name:'fixture_tool',source:'fixture source',description:'fixture description',parameters:{type:'object'}}],blocks:[{role:'user',text:'fixture input',source:'fixture history'}]},
+      {model:'fixture',sent:true,complete:true,estimated_tokens:12,tools:[{name:'fixture_tool',instruction_id:'tool.fixture',source:'fixture source',description:'fixture description',parameters:{type:'object'}}],blocks:[{role:'user',text:'fixture input',source:'fixture history'}]},
       {model:'fixture',sent:false,complete:false,truncated_blocks:1,redacted:2,tools_complete:false,blocks:[{role:'tool',text:'fixture partial result',truncated:true,original_chars:100}]}
     ]};
       else if(path==='/api/stickers'||path==='/api/stickers/upload'){
@@ -71,5 +71,5 @@ contextBridge.exposeInMainWorld('veilDesktop',{
     else if(path==='/api/message/action'&&body?.action==='card_decline')event('message_updated',{message_id:body.message_id,virtual_card:{...transfer,status:'returned'}});
     else if(path==='/api/message/action'&&body?.action==='recall')event('message_recalled',{message_id:body.message_id});
     return {ok:true,status:200,data};
-  },mediaUrl:async name=>name.endsWith('.wav')?voiceUrl:png,stickerUrl:async()=>png,getAvatar:async()=>null,windowControl:async()=>false,onWindowMaximized:()=>()=>{},
+  },openInstruction:async id=>{calls.push({path:'open-instruction',body:{id}});return true;},mediaUrl:async name=>name.endsWith('.wav')?voiceUrl:png,stickerUrl:async()=>png,getAvatar:async()=>null,windowControl:async()=>false,onWindowMaximized:()=>()=>{},
 });

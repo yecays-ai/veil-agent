@@ -90,6 +90,7 @@ declare global {
       onOpenApprovals?: (cb: (id?: string) => void) => void | (() => void);
       notifyApproval?: (item: unknown) => Promise<unknown>;
       onOpenLifeRecord?: (cb: (id: string) => void) => void | (() => void);
+      openInstruction?: (id: string) => Promise<boolean>;
       onOpenInstruction?: (cb: (id: string) => void) => void | (() => void);
       copyText?: (text: string) => Promise<unknown>;
       openMcpPage?: (url: string) => Promise<unknown>;

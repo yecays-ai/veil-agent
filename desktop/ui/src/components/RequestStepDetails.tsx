@@ -10,6 +10,7 @@ type Block = {
   original_chars?: number;
   bytes?: number;
   truncated?: boolean;
+  instruction_id?: string;
 };
 type RequestStep = {
   complete?: boolean;
@@ -27,13 +28,16 @@ type RequestStep = {
   sent?: boolean;
   cache_prefix?: number;
   blocks?: Block[];
-  tools?: { name?: string; source?: string; description?: string; parameters?: unknown }[];
+  tools?: { name?: string; source?: string; description?: string; parameters?: unknown; instruction_id?: string }[];
 };
 export type RequestDetail = { request_id?: string; failure?: string; steps: RequestStep[] };
 
 const PRE_CLASS = "whitespace-pre-wrap break-words text-[12px] leading-relaxed select-text";
 
-export function RequestStepDetails({ bundle, current }: { bundle: RequestDetail; current: RequestStep }) {
+export function RequestStepDetails({ bundle, current, onOpenInstruction }: { bundle: RequestDetail; current: RequestStep; onOpenInstruction?: (id: string) => void }) {
+  const edit = (id?: string) => id && onOpenInstruction && (
+    <button type="button" className="mt-2 text-xs underline cursor-pointer" onClick={() => onOpenInstruction(id)}>编辑指令</button>
+  );
   const comparison = current.comparison;
   return (
     <>
@@ -55,6 +59,7 @@ export function RequestStepDetails({ bundle, current }: { bundle: RequestDetail;
             <details key={i} className="mt-2 text-xs">
               <summary>{t.name}</summary>
               <pre className={PRE_CLASS}>{[t.source, t.description, JSON.stringify(t.parameters || {}, null, 2)].filter(Boolean).join("\n")}</pre>
+              {edit(t.instruction_id)}
             </details>
           ))}
         </details>
@@ -68,6 +73,7 @@ export function RequestStepDetails({ bundle, current }: { bundle: RequestDetail;
             </span>
           </summary>
           <p className="text-xs mt-2" style={VEIL_MUTED}>{block.source}</p>
+          {edit(block.instruction_id)}
           <pre className={`${PRE_CLASS} mt-2`}>{block.text || "（空）"}</pre>
         </details>
       ))}
