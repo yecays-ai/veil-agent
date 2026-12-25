@@ -1,5 +1,6 @@
 """Local self-written stdio service lifecycle on the existing MCP connection layer."""
 from pathlib import Path
+import json
 import os
 import re
 import shutil
@@ -9,6 +10,13 @@ from veil.paths import PROJECT_ROOT as ROOT
 
 
 NAME = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
+TOOL_PREFIX = 'mcp__'
+_TOOL_NAME = re.compile(r'mcp__([a-z][a-z0-9_]{0,31}?)__(.+)')
+
+
+def split_tool_name(name):
+    match = _TOOL_NAME.fullmatch(name) if isinstance(name, str) else None
+    return match.groups() if match else (None, None)
 
 
 class MCPConfigError(ValueError):
@@ -18,7 +26,8 @@ class MCPConfigError(ValueError):
 BUILTIN_ADAPTERS = {'qq': 'qq-account.json'}
 CHROME_BRIDGE_SERVICE = 'chrome_bridge'
 CHROME_BRIDGE_PORT = 18787
-MANAGED_SERVICES = ('nowhere', CHROME_BRIDGE_SERVICE, 'github')
+GITHUB_SERVICE = 'github'
+MANAGED_SERVICES = ('nowhere', CHROME_BRIDGE_SERVICE, GITHUB_SERVICE)
 GITHUB_MCP_VERSION = 'v1.14.0'
 
 
@@ -108,6 +117,102 @@ def validate_service(raw):
         result['managed'] = managed
         result['direct_grant'] = direct_grant
     return result
+
+
+def validate_config(raw):
+    if not isinstance(raw, dict) or not isinstance(raw.get('enabled'), bool):
+        raise MCPConfigError('MCP 总开关无效。')
+    services = raw.get('services')
+    if not isinstance(services, list):
+        raise MCPConfigError('MCP 服务列表无效。')
+    result = [validate_service(row) for row in services]
+    managed = [s['managed'] for s in result if s.get('managed')]
+    if len(set(managed)) != len(managed) or sum(not (s.get('managed') or s.get('builtin')) for s in result) > 20:
+        raise MCPConfigError('最多配置 20 个本地 MCP 服务，受管服务不能重复。')
+    if len({i['id'] for i in result}) != len(result):
+        raise MCPConfigError('服务 ID 不能重复。')
+    adapters = [i['adapter'] for i in result if i.get('builtin')]
+    if len(set(adapters)) != len(adapters):
+        raise MCPConfigError('内置 MCP 集成不能重复配置。')
+    return {'enabled': raw['enabled'], 'services': result}
+
+def _unique_id(base, taken, limit=32):
+    candidate, suffix = base[:limit], 2
+    while candidate in taken:
+        candidate = base[:limit - len(f'_{suffix}')] + f'_{suffix}'
+        suffix += 1
+    return candidate
+
+
+def registry_config(path, initial_services, character_id):
+    """Load the saved registry and propose installed-service migrations without changing it."""
+    existed = path.exists()
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        raw = {'enabled': False, 'services': []}
+    removed = False
+    if isinstance(raw, dict) and isinstance(raw.get('services'), list):
+        kept, off = [], set()
+        for row in raw['services']:
+            retired = row.get('adapter', row.get('id')) if isinstance(row, dict) and row.get('builtin') is True else None
+            if isinstance(row, dict) and row.get('managed') == 'playwright':
+                retired = CHROME_BRIDGE_SERVICE
+            elif retired is None or retired in BUILTIN_ADAPTERS:
+                kept.append(row)
+                continue
+            if row.get('enabled') is False:
+                off.add(retired)
+        removed = len(kept) != len(raw['services'])
+        raw['services'] = kept
+        if off:
+            initial_services = [{**s, 'enabled': False} if s.get('managed') in off else s
+                                for s in initial_services or ()]
+    config = validate_config(raw)
+    installed = {s.get('managed') for s in initial_services or ()}
+    rows = {s['id']: s for s in config['services']
+            if not s['enabled'] or s.get('managed') not in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE) or s['managed'] in installed}
+    providers = {s.get('adapter') or s.get('managed'): s for s in rows.values() if s.get('builtin') or s.get('managed')}
+    adapters = ({'id': sid, 'adapter': sid, 'builtin': True, 'enabled': False}
+                for sid, fname in BUILTIN_ADAPTERS.items() if (path.parent / fname).is_file())
+    for item in [*adapters, *(initial_services or ())]:
+        provider = item.get('adapter') or item.get('managed')
+        current = providers.get(provider)
+        if current:
+            if item.get('managed'):
+                # Only switches/consent belong to the saved row; launch details come from this installation.
+                rows[current['id']] = {**item, 'id': current['id'], 'enabled': current['enabled'],
+                                       'direct_grant': current.get('direct_grant', False)}
+            continue
+        sid = item['id']
+        if sid in rows:
+            prefix = 'veil' if item.get('builtin') else re.sub(r'[^a-z0-9_]', '_', character_id.lower())
+            sid = _unique_id(f"{prefix if prefix[:1].isalpha() else 'veil_' + prefix}_{sid}", rows)
+        rows[sid] = {**item, 'id': sid}
+    services = list(rows.values())
+    proposed = {'enabled': config['enabled'] or (not existed and any(r['enabled'] for r in services)),
+                'services': services} if removed or services != config['services'] else None
+    return config, proposed
+
+
+def editable_config(raw, current_config):
+    if isinstance(raw, dict) and isinstance(raw.get('services'), list):
+        rows = list(raw['services'])
+        managed = {r['id']: r for r in current_config['services'] if r.get('managed')}
+        for i, row in enumerate(rows):
+            if not isinstance(row, dict):
+                continue
+            key = row.get('id')
+            current = managed.get(key) if isinstance(key, str) else None
+            if current and not row.get('builtin') and row.get('managed', current['managed']) == current['managed']:
+                del managed[key]
+                rows[i] = {**current, 'enabled': row.get('enabled', current['enabled'])}
+                if current['managed'] == 'nowhere':
+                    rows[i]['direct_grant'] = row.get('direct_grant', current.get('direct_grant') is True and rows[i]['enabled'])
+            elif row.get('managed'):
+                raise MCPConfigError('只能使用程序注册的受管服务配置。')
+        raw = {**raw, 'services': [*rows, *managed.values()]}
+    return validate_config(raw)
 
 
 def local_script(service):

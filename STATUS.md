@@ -2,7 +2,7 @@
 
 ## 正式运行
 
-- **2026-12-25 核对**：正式源码为 `15cece4e`（[#701](https://github.com/yecays-ai/veil-agent/pull/701)），同日已通过正式更新流程部署，桌面和手机 HTTPS 健康接口 ready。后续只读检查确认本机主线未改变；新版 React 候选尚未替换正式 Peter。
+- **2026-12-25 14:13 核对**：正式源码为 `e38fd8f9`（[#702](https://github.com/yecays-ai/veil-agent/pull/702)），已合并并通过正式更新流程部署。4,394 个文件冷备成功，桌面构建版本与源码一致，Peter ready；手机 HTTPS 重新启动，主页、聊天及 JS 资产均 200。
 - **用户签收**：实体打印、QQ 基本私聊与说说、原生听音和重听通知、网易云播放、VPN 连接、淘宝到扫码待付款订单、跨日心境延续均有独立真实反馈。各功能最终签收范围与未验边界见 [验收清单](docs/ACCEPTANCE.md)。
 
 ## 当前进度
@@ -16,7 +16,9 @@
 - **聊天与媒体（[#680](https://github.com/yecays-ai/veil-agent/pull/680)、[#688](https://github.com/yecays-ai/veil-agent/pull/688)、[#690](https://github.com/yecays-ai/veil-agent/pull/690)、[#691](https://github.com/yecays-ai/veil-agent/pull/691)，已部署）**：收敛消息处理读取、输入归属、语音即时显示与交互回执；统一 OpenAI 兼容和 Gemini 原生协议、原音优先、后台转写、PDF/视频/YouTube、可选生图及脸部参考。工作区共用页面、删重叠 CSS，#691 生产净减 223 行。真实原音与重听已签收，剩余模型线路、双端布局、通知边界随实际使用验收。
 - **执行平台（[#684](https://github.com/yecays-ai/veil-agent/pull/684)、[#687](https://github.com/yecays-ai/veil-agent/pull/687)、[#689](https://github.com/yecays-ai/veil-agent/pull/689)、[#692](https://github.com/yecays-ai/veil-agent/pull/692)、[#694](https://github.com/yecays-ai/veil-agent/pull/694)，已部署）**：真实 Chrome Bridge 21 项、官方 GitHub MCP 91 项按需发现、通用桌面控制与原生普通输入；旧浏览器、Guest、只读 GitHub、旧小红书侧车、Lab Docker Python 已移除。#694 原生输入、UIA 选择、QQ 已确认未读轮询、图片附言与转账/礼物体验已随主线部署，不是本地候选。普通操作按授权直接执行；敏感写入、真实付款、主线合并保留原边界。已真实操作网易云、VPN、浏览器、GitHub 读取，剩余细分场景见验收清单。
 - **Brain、Dream 与数据维护（[#681](https://github.com/yecays-ai/veil-agent/pull/681)、[#682](https://github.com/yecays-ai/veil-agent/pull/682)、[#686](https://github.com/yecays-ai/veil-agent/pull/686)，已部署）**：现行冷备与恢复共用回滚，SQLite 永久删除标记不复活，去除退休运行残留与重复维护。正式 Dream、召回、自主活动已有运行结果；12-29 复查真实记忆效果，自然联想不足另记优化。Lan 无日常旧备份回滚需求，正式恢复不为验收而执行。
-- **新版界面**：Lan 12-25 确认本地桌面预览可推送。React 共用消息和业务底座、原小手机主页独立、账本独立；旧聊天脚本与叠加 CSS 退役。恢复关系交互、历史心情、记忆治理及自主活动接话回执。已在 #701 基础对齐，隔离测试和构建见验收清单；未合并、未部署，不把预览签收当正式体验。
+- **新版界面（#702 已部署）**：Lan 确认本地桌面预览并授权合并部署。React 共用消息和业务底座、原小手机主页独立、账本独立；旧聊天脚本与叠加 CSS 退役。关系交互、历史心情、记忆治理及自主活动接话回执均纳入真实数据链路；隔离回归与五套 CI 通过，真实手机和麦克风日常体验仍待签收。
+
+- **MCP 职责收敛（候选）**：`mcp_services.py` 1164→748 行，官方 stdio 传输与 Fetch 共用；注册配置、模型 schema、工具名/分组规则回归各自已有模块。实际生产净减 3 行，最终关键回归通过；未部署。Hub 后续独立审计。
 
 ## 历史
 

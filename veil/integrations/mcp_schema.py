@@ -1,4 +1,6 @@
-"""JSON Schema normalization for model providers receiving MCP tools."""
+"""MCP tool schemas exposed to model providers."""
+from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE
+from veil.integrations.mcp_policy import GITHUB_SERVICE, GITHUB_WORK_TOOLS
 
 
 def normalize_schema(schema):
@@ -30,3 +32,30 @@ def normalize_schema(schema):
         if isinstance(node.get(field), dict):
             node[field] = normalize_schema(node[field])
     return node
+
+
+def model_schema(service, tool, github_work):
+    params = normalize_schema(tool.inputSchema)
+    if service['id'] == 'galatea_garden' and tool.name == 'get_thread':
+        params = {**params, 'properties': {
+            **(params.get('properties') or {}),
+            'capture': {'type': 'boolean', 'description': 'true to render a clean visual snapshot of this thread (or capture_floor) and return a temporary capture_ref for send_message.'},
+            'capture_floor': {'type': 'integer', 'minimum': 1, 'description': 'Optional floor number in this thread to capture instead of the opening view.'},
+        }}
+    description = str(tool.description or tool.name)[:500]
+    if service.get('managed') == GITHUB_SERVICE and github_work:
+        repo, prefix, default = github_work
+        if tool.name in GITHUB_WORK_TOOLS:
+            description += f' Direct in {repo} on your {prefix}<short-slug> branch, based on {default}.'
+            if tool.name == 'push_files':
+                description += ' Creates the branch if missing, in the same call.'
+            elif tool.name == 'create_pull_request':
+                description += ' Use that branch as head; leave merging to the owner.'
+        elif {'owner', 'repo'} <= (params.get('properties') or {}).keys():
+            description += f' Local checkout: {repo}.'
+    elif service.get('managed') == CHROME_BRIDGE_SERVICE and tool.name == 'browser_click':
+        params = {**params, 'properties': {**(params.get('properties') or {}), 'text': {'type': 'string', 'description': 'Click unique exact visible text when no ref is available.'}}}
+        description += ' Prefer exact visible text for custom controls instead of JavaScript. Click already returns a new snapshot.'
+    elif service.get('managed') == CHROME_BRIDGE_SERVICE and tool.name == 'browser_evaluate':
+        description += ' For custom players, target the first video with `HTMLMediaElement.prototype.play.call(document.querySelector("video"))` (also pause or audio).'
+    return description, params

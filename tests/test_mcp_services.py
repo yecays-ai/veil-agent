@@ -10,8 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.integrations import mcp_services
+from veil.integrations import mcp_services, mcp_stdio
 from veil.integrations.mcp_schema import normalize_schema
+from veil.integrations.mcp_local import validate_config
 from veil.integrations.mcp_services import MCPConfigError, MCPConflict, MCPServices
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
@@ -37,7 +38,7 @@ class MCPServicesTest(unittest.TestCase):
             python = Path(directory) / 'python.exe'
             pythonw = Path(directory) / 'pythonw.exe'
             pythonw.touch()
-            command, args = mcp_services._stdio_server_command(
+            command, args = mcp_stdio._stdio_server_command(
                 str(Path(directory) / 'galatea-mcp.cmd'), ['value & more'], windows=True,
                 executable=python)
         self.assertEqual(Path(command), pythonw)
@@ -49,12 +50,12 @@ class MCPServicesTest(unittest.TestCase):
 
     def test_windows_batch_service_quotes_cmd_redirection_characters(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
-            _command, args = mcp_services._stdio_server_command(
+            _command, args = mcp_stdio._stdio_server_command(
                 'C:/node/npx.CMD', ['--proxy-bypass', '<-loopback>', 'a|b', 'plain'], windows=True,
                 executable=Path(directory) / 'python.exe')
         self.assertTrue(args[5].endswith('--proxy-bypass "<-loopback>" "a|b" plain'), args[5])
         with self.assertRaises(mcp_services.MCPConfigError):
-            mcp_services._stdio_server_command('C:/node/npx.CMD', ['say "hi" & more'], windows=True)
+            mcp_stdio._stdio_server_command('C:/node/npx.CMD', ['say "hi" & more'], windows=True)
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=Path(__file__).parent)
@@ -172,14 +173,14 @@ asyncio.run(run())
 
     def test_startup_allows_slow_bridge_and_timeout_message_is_readable(self):
         # Ticket 200: cmd -> npx -> mcp-remote took ~8s alone; the old 10s/12s limits failed it intermittently.
-        self.assertGreaterEqual(mcp_services.START_TIMEOUT, 60)
-        self.assertGreater(mcp_services.START_WATCHDOG, mcp_services.START_TIMEOUT)
+        self.assertGreaterEqual(mcp_stdio.START_TIMEOUT, 60)
+        self.assertGreater(mcp_stdio.START_WATCHDOG, mcp_stdio.START_TIMEOUT)
         wrapped = ExceptionGroup('unhandled errors in a TaskGroup', [TimeoutError()])
-        message = mcp_services._startup_failure_message(wrapped)
+        message = mcp_stdio._startup_failure_message(wrapped)
         self.assertIn('启动超时', message)
         self.assertNotIn('TaskGroup', message)
-        self.assertEqual(mcp_services._startup_failure_message(RuntimeError('boom')), 'boom')
-        self.assertEqual(mcp_services._startup_failure_message(RuntimeError('')), 'MCP 服务启动失败。')
+        self.assertEqual(mcp_stdio._startup_failure_message(RuntimeError('boom')), 'boom')
+        self.assertEqual(mcp_stdio._startup_failure_message(RuntimeError('')), 'MCP 服务启动失败。')
 
     def test_failure_and_validation(self):
         with self.assertRaises(MCPConfigError):
@@ -432,7 +433,7 @@ asyncio.run(run())
             manager.close()
 
     def test_observer_url_only_accepts_loopback_root(self):
-        from veil.integrations.mcp_services import _local_observer_url
+        from veil.integrations.mcp_stdio import _local_observer_url
         self.assertEqual(_local_observer_url('Open: http://127.0.0.1:8712'), 'http://127.0.0.1:8712')
         self.assertEqual(_local_observer_url('Open: http://127.0.0.1:8712/'), 'http://127.0.0.1:8712')
         self.assertIsNone(_local_observer_url('http://example.com:8712'))
@@ -443,7 +444,7 @@ asyncio.run(run())
     def test_managed_nowhere_cannot_be_duplicated(self):
         service = self.managed_nowhere()
         with self.assertRaises(MCPConfigError):
-            MCPServices._validate({'enabled': False, 'services': [service, {**service, 'id': 'peter_nowhere'}]})
+            validate_config({'enabled': False, 'services': [service, {**service, 'id': 'peter_nowhere'}]})
 
     def test_stop_interrupts_inflight_call(self):
         stop = threading.Event()
@@ -479,7 +480,7 @@ asyncio.run(run())
                 self.assertEqual(self.manager.invoke('mcp__other__echo', {'text': 'same connection'}, None)[0],
                                  'same connection')
                 if fail_old:
-                    raise mcp_services.MCPCallUncertain('late receipt')
+                    raise mcp_stdio.MCPCallUncertain('late receipt')
                 self.assertEqual(call({})[1], '出错')
                 return value
             with patch.object(old, 'call', delayed):
@@ -491,7 +492,7 @@ asyncio.run(run())
         self.manager.save(self.config(permission='direct'))
         self.await_status('connected')
         results = {}
-        with patch('veil.integrations.mcp_services.CALL_TIMEOUT', 0.5):
+        with patch('veil.integrations.mcp_stdio.CALL_TIMEOUT', 0.5):
             def call(key, info):
                 results[key] = self.manager.invoke(f'mcp__echo__{key}', info, None)
 
@@ -651,7 +652,7 @@ class GardenCaptureTests(unittest.TestCase):
             manager._link('galatea_garden').worker = worker
             with patch.object(manager, '_worker', return_value=worker):
                 schemas = manager.schemas()
-                with patch('veil.integrations.mcp_services.normalize_schema', side_effect=AssertionError):
+                with patch('veil.integrations.mcp_schema.normalize_schema', side_effect=AssertionError):
                     self.assertEqual(manager.schemas(), schemas)
             props = schemas[0]['function']['parameters']['properties']
             self.assertIn('capture', props)
@@ -809,8 +810,11 @@ class GardenCaptureTests(unittest.TestCase):
             self.assertIsNone(manager._link('badtool').worker)
             self.assertIsNone(manager.view()['error'])
 
-            with self.assertRaises(MCPConflict):
-                manager.activate_local(config, row, manager.revision + 1, threading.Event())
+            with patch.object(manager, '_start_worker') as start:
+                for revision in (None, manager.revision + 1):
+                    with self.assertRaises(MCPConflict):
+                        manager.activate_local(config, row, revision, threading.Event())
+                start.assert_not_called()
 
             manager.closed.set()
             with self.assertRaisesRegex(MCPConfigError, 'closed'):
@@ -1083,7 +1087,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
             manager = MCPServices(Path(tmp) / 'mcp.json')
             self.addCleanup(manager.close)
             bridge = self.managed('chrome_bridge')
-            with patch.object(mcp_services, '_Worker') as worker, patch.object(mcp_services.socket, 'socket') as socket:
+            with patch.object(mcp_services, 'StdioWorker') as worker, patch.object(mcp_services.socket, 'socket') as socket:
                 with self.assertRaises(MCPConfigError):
                     manager._start_worker(bridge)
                 socket.assert_not_called()
@@ -1187,8 +1191,8 @@ class NativeMCPPolicyTests(unittest.TestCase):
             manager._link('chrome_bridge').worker = worker
             self.addCleanup(setattr, manager._link('chrome_bridge'), 'worker', None)
             cases = [
-                (mcp_services.MCPCallUncertain('MCP 工具调用超时，执行结果未知。'), '超时', '结果未知'),
-                (mcp_services.MCPCallUncertain('MCP 调用已停止，执行结果未知。'), '已停止', '结果未知'),
+                (mcp_stdio.MCPCallUncertain('MCP 工具调用超时，执行结果未知。'), '超时', '结果未知'),
+                (mcp_stdio.MCPCallUncertain('MCP 调用已停止，执行结果未知。'), '已停止', '结果未知'),
                 (RuntimeError('MCP 工具返回错误：Error: Chrome extension is not connected. private fixture'),
                  'windows_launch', '出错'),
                 (RuntimeError('private fixture browser error'), 'RuntimeError', '出错'),
@@ -1402,7 +1406,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
                     self.assertEqual(sum(c.args[0] == 'browser_click' for c in worker.call.call_args_list), 0 if changed else 1)
 
     def test_resource_bodies_and_images_survive_mcp_result_conversion(self):
-        from veil.integrations.mcp_services import _mcp_content_text, _mcp_result_value
+        from veil.integrations.mcp_stdio import _mcp_content_text, _mcp_result_value
         text = _mcp_content_text([SimpleNamespace(type='resource', resource=SimpleNamespace(
             uri='repo://x/file.py', text='def answer(): return 42'))])
         self.assertIn('def answer', text)
@@ -1418,7 +1422,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
 
     def test_only_bridge_screenshots_are_shareable_captures(self):
         from veil.chat.attachment_utils import printer_image_result, register_tool_captures
-        from veil.integrations.mcp_services import _mcp_result_value
+        from veil.integrations.mcp_stdio import _mcp_result_value
         png = ('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/'
                'ScLttAAAAABJRU5ErkJggg==')
         blocks = [SimpleNamespace(type='image', mimeType='image/png', data=png)]
