@@ -20,7 +20,7 @@ class CapabilityTransactionTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.store = Store(self.root / 'data')
         self.manager = self.open_manager()
-        self.manager._record_capabilities(['read_text_file'])
+        self.manager._record_capabilities(['read_notes'])
 
     def open_manager(self):
         manager = FilesystemTools.__new__(FilesystemTools)
@@ -75,32 +75,32 @@ class CapabilityTransactionTests(unittest.TestCase):
 
     def test_manifest_writes_from_two_managers_keep_tools_enabled(self):
         other = self.open_manager()
-        self.interleave(lambda: self.manager._record_capabilities(['read_text_file', 'write_file']),
-                        lambda: other._record_capabilities(['read_text_file']))
+        self.interleave(lambda: self.manager._record_capabilities(['read_notes', 'scribble']),
+                        lambda: other._record_capabilities(['read_notes']))
         row = self.read()
         self.assertEqual(row['version'], 1)
         self.assertEqual(row['folder'], self.manager.folder_name)
         self.assertNotIn(str(self.root), json.dumps(row))
-        self.assertEqual(row['tools'], {'read_text_file': 'allow'})
+        self.assertEqual(row['tools'], {'read_notes': 'allow'})
         self.assertTrue(other.enabled)
 
     def test_change_record_and_manifest_write_preserve_each_other(self):
         self.interleave(lambda: record_capability_change(self.manager.cap_path, 'Fixture setting changed.'),
-                        lambda: self.manager._record_capabilities(['read_text_file', 'write_file', 'read_image']))
+                        lambda: self.manager._record_capabilities(['read_notes', 'scribble', 'look_pic']))
         row = self.read()
-        self.assertEqual(row['tools'], {'read_text_file': 'allow', 'write_file': 'allow', 'read_image': 'allow'})
+        self.assertEqual(row['tools'], {'read_notes': 'allow', 'scribble': 'allow', 'look_pic': 'allow'})
         self.assertIn('Fixture setting changed.', [item['text'] for item in row['capability_updates']])
         self.assertIn('Fixture setting changed.', capability_record(self.manager.cap_path))
-        self.assertIn('write_file: unavailable → allow', capability_record(self.manager.cap_path))
-        self.assertIn('read_image: unavailable → allow', capability_record(self.manager.cap_path))
-        self.manager._record_capabilities(['read_text_file'])
-        self.assertIn('write_file: allow → unavailable', capability_record(self.manager.cap_path))
+        self.assertIn('scribble: unavailable → allow', capability_record(self.manager.cap_path))
+        self.assertIn('look_pic: unavailable → allow', capability_record(self.manager.cap_path))
+        self.manager._record_capabilities(['read_notes'])
+        self.assertIn('scribble: allow → unavailable', capability_record(self.manager.cap_path))
 
     def test_failed_replace_keeps_original_and_stops_tools(self):
         before = self.manager.cap_path.read_bytes()
         with patch('veil.core.capability_state.os.replace', side_effect=OSError('fictional storage failure')):
             with self.assertRaises(UserError):
-                self.manager._record_capabilities(['write_file'])
+                self.manager._record_capabilities(['scribble'])
         self.assertEqual(self.manager.cap_path.read_bytes(), before)
         self.assertFalse(self.manager.enabled)
 

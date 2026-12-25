@@ -299,7 +299,7 @@ class LabPreview:
         self._lock = threading.Lock()
         self._used = 0
         self.tools = [type("Tool", (), {
-            "name": "preview_lab_page",
+            "name": "test_drive",
             "description": (
                 'Preview a workspace HTML page: screenshot, JavaScript errors and missing '
                 'resources. Isolated from network, files outside the page assets and '

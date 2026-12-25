@@ -89,7 +89,7 @@ class ApiRoutes:
         version = query.get('version', [None])[0]
         if version is not None:
             args['version'] = version
-        rendered, state, _ = self.hub.memory_tools.invoke('memory_read', args)
+        rendered, state, _ = self.hub.memory_tools.invoke('read_memory', args)
         if state != '成功':
             return http_response(404 if state == '被拒绝' else 503, {'error': rendered})
         else:

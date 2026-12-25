@@ -142,7 +142,7 @@ class ContinuationTests(Fixture):
                                              'content': 'I will fix it.', 'message_id': 'm2'})
         self.store.append('fake/tools.jsonl', {'time': stamp, 'tool': 'save_note', 'state': 'failed',
                                               'detail': 'disk full', 'call_id': 'a1'})
-        for name, canonical in [('hold', 'hold'), ('projection_alias', 'memory_read'), ('trace', 'trace')]:
+        for name, canonical in [('hold', 'hold'), ('projection_alias', 'read_memory'), ('trace', 'trace')]:
             self.store.append('fake/tools.jsonl', {'time': stamp, 'tool': name, 'canonical_name': canonical,
                                                   'state': '成功', 'detail': 'old summary rather than evidence'})
         self.store.append('fake/autonomy.jsonl', {'finished_at': stamp, 'result': 'studied tides'})
@@ -163,16 +163,16 @@ class ContinuationTests(Fixture):
         tool, = [r for r in records if r['kind'] == 'tool']
         self.assertEqual((tool['tool'], tool['state'], tool['text']), ('save_note', 'failed', 'disk full'))
         self.assertTrue(any(r['text'] == 'studied tides' for r in records))
-        search, _, _ = self.native.invoke('breath_search', {'query': 'Tide'})
+        search, _, _ = self.native.invoke('recall', {'query': 'Tide'})
         mid = search.split('[Memory ID: ')[1].split(' |')[0]
         eid = search.split('memory_timeline event_id: ')[1].split(']')[0]
-        before, _, _ = self.native.invoke('memory_read', {'memory_id': mid})
+        before, _, _ = self.native.invoke('read_memory', {'memory_id': mid})
         self.assertIn(story, json.loads(before)['text'])
         for i in range(2, 11):
             receipt, status, _ = self.save(f'Walk {i}.', 'Tide', link_to=mid)
             self.assertEqual(status, '成功', receipt)
         self.assertEqual([len(p['stages']) for p in requests], [1] * 10)
-        read, _, _ = self.native.invoke('memory_read', {'memory_id': mid})
+        read, _, _ = self.native.invoke('read_memory', {'memory_id': mid})
         self.assertEqual(json.loads(read)['text'], json.loads(before)['text'])
         line, _, _ = self.native.invoke('memory_timeline', {'event_id': eid})
         self.assertIn('of 10', line)
@@ -182,7 +182,7 @@ class ContinuationTests(Fixture):
         for i in range(7):
             receipt, status, _ = self.save(f'Blue lantern observation {i}.', 'Blue lantern')
             self.assertEqual(status, '成功', receipt)
-        search, status, _ = self.native.invoke('breath_search', {'query': 'Blue lantern'})
+        search, status, _ = self.native.invoke('recall', {'query': 'Blue lantern'})
         self.assertEqual(status, '成功', search)
         mid = search.split('[Memory ID: ')[1].split(' |')[0]
         eid = search.split('memory_timeline event_id: ')[1].split(']')[0]
@@ -205,7 +205,7 @@ class ContinuationTests(Fixture):
         self.assertEqual(payload['existing_story'], correction)
         self.assertFalse(payload['review_all_stages'])
         self.assertEqual([s['text'] for s in payload['stages']], ['The glass moved.'])
-        read, status, _ = self.native.invoke('memory_read', {'memory_id': mid})
+        read, status, _ = self.native.invoke('read_memory', {'memory_id': mid})
         self.assertEqual(status, '成功', read)
         self.assertIn(final, json.loads(read)['text'])
         self.assertNotIn('draft', json.loads(read)['text'])
@@ -349,7 +349,7 @@ class ContinuationTests(Fixture):
         event_id = next(iter(self.events.events()))
         key = self.events.events()[event_id]['memory_id']
         # Archived target: an explicit link_to must not silently write into something Lan cannot see.
-        self.memory.call('trace', {'bucket_id': key, 'archive': True})
+        self.memory.call('trace_mem', {'bucket_id': key, 'archive': True})
         self.assertFalse(self.memory.refresh_visibility(key))
         self.native.search_results[key] = self.rows()[key]['content']
         result, state, _ = self.save('A hidden continuation.', 'The blue lamp', link_to=key)
@@ -503,7 +503,7 @@ class ContinuationTests(Fixture):
         unrelated = 'A separate account argument. ACCOUNT-ONLY.'
         result, status, _ = self.save(opening, 'The lantern')
         self.assertEqual(status, '成功', result)
-        search, status, _ = self.native.invoke('breath_search', {'query': 'lantern'})
+        search, status, _ = self.native.invoke('recall', {'query': 'lantern'})
         self.assertEqual(status, '成功', search)
         mid = search.split('[Memory ID: ')[1].split(' |')[0]
         eid = search.split('memory_timeline event_id: ')[1].split(']')[0]
@@ -513,7 +513,7 @@ class ContinuationTests(Fixture):
 
         correction = 'I no longer blame her: the lantern was just a reflection.'
         revision = correction + ' ' + unrelated
-        _, status, _ = self.native.invoke('breath_search', {'query': 'lantern'})
+        _, status, _ = self.native.invoke('recall', {'query': 'lantern'})
         self.assertEqual(status, '成功')
         receipt, status, _ = self.save(revision, target_id=mid)
         self.assertEqual(status, '成功', receipt)
@@ -542,7 +542,7 @@ class ContinuationTests(Fixture):
         self.assertEqual(final['existing_story'], revision)
         self.assertEqual(final['earlier_stage_draft'], opening.strip())
         self.assertEqual(final['stages'][0]['text'], later)
-        read, status, _ = self.native.invoke('memory_read', {'memory_id': mid})
+        read, status, _ = self.native.invoke('read_memory', {'memory_id': mid})
         self.assertEqual(status, '成功', read)
         self.assertIn(correction, json.loads(read)['text'])
         self.assertNotIn('ACCOUNT-ONLY', json.loads(read)['text'])
@@ -770,7 +770,7 @@ class RepairTests(Fixture):
         self.assertEqual(len(events), 2)
         first, second = list(events.values())
         key = first['memory_id']
-        self.memory.call('trace', {'bucket_id': key, 'archive': True})
+        self.memory.call('trace_mem', {'bucket_id': key, 'archive': True})
         self.assertIsNone(self.events.detail(first['event_id']))
         self.assertIsNone(self.events.timeline(first['event_id']))
         stage_id = self.events.stages(first['event_id'])[0]['stage_id']
@@ -825,7 +825,7 @@ class BackgroundFlowTests(Fixture):
         self.assertNotIn('story', revisions[-1])
         self.assertEqual(len(self.rows()), 3)
         for word, other in [('garden', 'ocean'), ('ocean', 'garden')]:
-            found, status, _ = self.native.invoke('breath_search', {'query': word})
+            found, status, _ = self.native.invoke('recall', {'query': word})
             self.assertEqual(status, '成功', found)
             event = found.split('memory_timeline event_id: ')[1].split(']')[0]
             line, status, _ = self.native.invoke('memory_timeline', {'event_id': event})

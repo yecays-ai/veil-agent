@@ -49,16 +49,16 @@ class BrainOnlyTests(BrainFixture):
         memory_id = text.split('→')[1]
         from veil.brain.recall.brain_retrieval import render
         args = {'query': 'pineapple', 'max_results': 5}
-        hits = self.memory.call('breath_search', args, search_rows=True)
+        hits = self.memory.call('recall', args, search_rows=True)
         self.assertEqual((hits[0]['id'], hits[0]['body']), (memory_id, 'pineapple pizza evening'))
-        self.assertEqual(self.memory.call('breath_search', args), render(hits))
+        self.assertEqual(self.memory.call('recall', args), render(hits))
         self.memory.refresh_opening()
         self.assertIn(f'[bucket_id:{memory_id}]', str(self.memory.context('')))
         with BrainRead(self.db) as reader:
             self.assertEqual(reader.memory(memory_id)['vector_state'], 'ready')
         tools = NativeMemoryTools(self.memory, 8192, model=Mock())
         names = {tool.name for tool in tools.tools}
-        self.assertIn('trace', names)
+        self.assertIn('trace_mem', names)
         self.assertNotIn('dream', names)
 
     def test_pinned_and_importance_are_written_to_brain(self):
@@ -71,7 +71,7 @@ class BrainOnlyTests(BrainFixture):
         self.assertEqual(row['importance'], 10)
         self.memory.refresh_opening()
         self.assertIn('Core', str(self.memory.context('')))
-        self.memory.call('trace', {'bucket_id': memory_id, 'pinned': False, 'importance': 4,
+        self.memory.call('trace_mem', {'bucket_id': memory_id, 'pinned': False, 'importance': 4,
                                    'edit_reason': 'no longer a core promise'})
         with BrainRead(self.db) as reader:
             row = reader.memory(memory_id)
@@ -82,7 +82,7 @@ class BrainOnlyTests(BrainFixture):
         memory_id = self.memory.call('hold', {'content': 'metadata only body', 'title': 'Old'}).split('→')[1]
         with BrainRead(self.db) as reader:
             before = reader.all_vectors().get(memory_id)
-        self.memory.call('trace', {'bucket_id': memory_id, 'title': 'New', 'importance': 7,
+        self.memory.call('trace_mem', {'bucket_id': memory_id, 'title': 'New', 'importance': 7,
                                    'edit_reason': 'rename only'})
         with BrainRead(self.db) as reader:
             after = reader.all_vectors().get(memory_id)
@@ -117,7 +117,7 @@ class BrainOnlyTests(BrainFixture):
         self.assertNotIn(hidden, str(messages))
         self.assertEqual(self.memory.last_recall_debug['opening'], [pin, low])
 
-        self.memory.call('trace', {'bucket_id': pin, 'pinned': False, 'importance': 1,
+        self.memory.call('trace_mem', {'bucket_id': pin, 'pinned': False, 'importance': 1,
                                    'edit_reason': 'not core anymore'})
         self.memory.refresh_opening()
         with patch.object(self.memory, 'search_candidates', return_value=[]):

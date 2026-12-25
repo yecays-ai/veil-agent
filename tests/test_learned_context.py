@@ -9,13 +9,13 @@ from veil.brain.learned_context import LearnedContext
 
 
 def add_note(profile, section, text, **evidence):
-    return profile.invoke('profile_edit', {'section': section, 'ops': [
+    return profile.invoke('jot_about_lan', {'section': section, 'ops': [
         {'op': 'add', 'text': text, **evidence},
     ]})
 
 
 def note_id(profile, section, text):
-    raw, state, _ = profile.invoke('profile_manifest', {'section': section})
+    raw, state, _ = profile.invoke('profile_sheet', {'section': section})
     assert state == '成功', raw
     entries = json.loads(raw)['sections'][section]['entries']
     return next(row['id'] for row in entries if row['text'] == text)
@@ -24,7 +24,7 @@ def note_id(profile, section, text):
 def replace_note(profile, section, old, new, **evidence):
     ref = note_id(profile, section, old)
     op = {'op': 'replace', 'id': ref, 'text': new, **evidence} if new else {'op': 'retire', 'id': ref}
-    return profile.invoke('profile_edit', {'section': section, 'ops': [op]})
+    return profile.invoke('jot_about_lan', {'section': section, 'ops': [op]})
 
 
 class LearnedContextTests(unittest.TestCase):
@@ -121,17 +121,17 @@ class LearnedContextTests(unittest.TestCase):
         # Ticket 409: the save path returned a 1-tuple, so the caller's three-value unpack
         # raised and every successful save was reported as invalid JSON.
         result, state, name = add_note(self.ctx, 'growth', 'She hates being managed.')
-        self.assertEqual((state, name), ('成功', 'profile_edit'))
+        self.assertEqual((state, name), ('成功', 'jot_about_lan'))
         self.assertIn('Saved', result)
 
         result, state, name = replace_note(self.ctx, 'growth', 'She hates being managed.', 'She hates being managed, not being cared for.')
-        self.assertEqual((state, name), ('成功', 'profile_edit'))
+        self.assertEqual((state, name), ('成功', 'jot_about_lan'))
         self.assertIn('Saved', result)
         self.assertIn('not being cared for', self.ctx.read()['growth']['text'])
 
     def test_stable_and_dynamic_blocks(self):
         add_note(self.ctx, 'growth', 'When she is angry, do not explain like a report.')
-        self.ctx.invoke('ongoing_update', {'action': 'add', 'text': 'We argued about the desk; she has not replied.',
+        self.ctx.invoke('ongoing', {'action': 'add', 'text': 'We argued about the desk; she has not replied.',
                                            'sources': ['chat:m1']})
         stable = self.ctx.context()
         self.assertIn('RELATIONSHIP GROWTH', stable)
@@ -145,36 +145,36 @@ class LearnedContextTests(unittest.TestCase):
 
     def test_finished_items_are_not_injected_but_their_count_is(self):
         # Ticket 413: archived is gone; finished items leave the context but he is told how many exist.
-        self.ctx.invoke('ongoing_update', {'action': 'add', 'text': 'unfinished'})
+        self.ctx.invoke('ongoing', {'action': 'add', 'text': 'unfinished'})
         item_id = self.ctx.read()['ongoing']['items'][0]['id']
-        self.ctx.invoke('ongoing_update', {'action': 'complete', 'id': item_id})
+        self.ctx.invoke('ongoing', {'action': 'complete', 'id': item_id})
         dynamic = self.ctx.dynamic_context()
         self.assertNotIn('unfinished', dynamic)
         self.assertIn('1 finished item(s)', dynamic)
-        self.assertIn('ongoing_update', dynamic)
-        self.ctx.invoke('ongoing_update', {'action': 'reopen', 'id': item_id})
+        self.assertIn('ongoing', dynamic)
+        self.ctx.invoke('ongoing', {'action': 'reopen', 'id': item_id})
         reopened = self.ctx.dynamic_context()
         self.assertIn('unfinished', reopened)
         self.assertNotIn('finished item(s)', reopened)
 
     def test_archive_action_is_gone(self):
-        self.ctx.invoke('ongoing_update', {'action': 'add', 'text': 'still open'})
+        self.ctx.invoke('ongoing', {'action': 'add', 'text': 'still open'})
         item_id = self.ctx.read()['ongoing']['items'][0]['id']
-        text, state, _ = self.ctx.invoke('ongoing_update', {'action': 'archive', 'id': item_id})
+        text, state, _ = self.ctx.invoke('ongoing', {'action': 'archive', 'id': item_id})
         self.assertEqual(state, '被拒绝')
         self.assertIn('complete', text)
         self.assertEqual(self.ctx.read()['ongoing']['items'][0]['status'], 'active')
 
     def test_list_returns_finished_items_with_their_completion_time(self):
-        self.ctx.invoke('ongoing_update', {'action': 'add', 'text': 'argument about the desk'})
+        self.ctx.invoke('ongoing', {'action': 'add', 'text': 'argument about the desk'})
         item_id = self.ctx.read()['ongoing']['items'][0]['id']
-        self.ctx.invoke('ongoing_update', {'action': 'complete', 'id': item_id})
-        text, state, _ = self.ctx.invoke('ongoing_update', {'action': 'list'})
+        self.ctx.invoke('ongoing', {'action': 'complete', 'id': item_id})
+        text, state, _ = self.ctx.invoke('ongoing', {'action': 'list'})
         self.assertEqual(state, '成功')
         self.assertIn(item_id, text)
         self.assertIn('argument about the desk', text)
         self.assertIn('completed ', text)
-        active, _, _ = self.ctx.invoke('ongoing_update', {'action': 'list', 'status': 'active'})
+        active, _, _ = self.ctx.invoke('ongoing', {'action': 'list', 'status': 'active'})
         self.assertIn('No active', active)
 
     def test_old_archived_entries_read_as_completed(self):
@@ -196,10 +196,10 @@ class LearnedContextTests(unittest.TestCase):
         # Ticket 413: what the model never sees must not block new ongoing items.
         small = LearnedContext(self.root, 'test', {
             'file': 'learned-context.json', 'legacy_file': 'about-lan.md', 'max_bytes': 100})
-        small.invoke('ongoing_update', {'action': 'add', 'text': 'a' * 40})
+        small.invoke('ongoing', {'action': 'add', 'text': 'a' * 40})
         item_id = small.read()['ongoing']['items'][0]['id']
-        small.invoke('ongoing_update', {'action': 'complete', 'id': item_id})
-        result, state, _ = small.invoke('ongoing_update', {'action': 'add', 'text': 'b' * 40})
+        small.invoke('ongoing', {'action': 'complete', 'id': item_id})
+        result, state, _ = small.invoke('ongoing', {'action': 'add', 'text': 'b' * 40})
         self.assertEqual(state, '成功', result)
 
     def test_section_budget_rejects_without_changing_and_isolates_sections(self):
@@ -211,7 +211,7 @@ class LearnedContextTests(unittest.TestCase):
         self.assertEqual(state, '被拒绝')
         self.assertIn('growth is full', result)
         self.assertIn('of 40 UTF-8 bytes', result)
-        self.assertIn('profile_edit', result)
+        self.assertIn('jot_about_lan', result)
         self.assertEqual(small.read()['growth']['text'], '')
         # Another section with available budget still succeeds.
         _, rel_state, _ = add_note(small, 'relationship', 'Agree to keep things concise.', status='uncertain')
@@ -220,7 +220,7 @@ class LearnedContextTests(unittest.TestCase):
     def test_replace_only_within_section(self):
         add_note(self.ctx, 'growth', 'growth only')
         ref = note_id(self.ctx, 'facts', 'Lan likes blue.')
-        result, state, _ = self.ctx.invoke('profile_edit', {'section': 'growth', 'ops': [
+        result, state, _ = self.ctx.invoke('jot_about_lan', {'section': 'growth', 'ops': [
             {'op': 'replace', 'id': ref, 'text': 'x'},
         ]})
         self.assertEqual(state, '被拒绝')
@@ -260,7 +260,7 @@ class LearnedContextTests(unittest.TestCase):
         self.assertEqual(reopened.read_version_history(), [old_change])
 
     def test_empty_ongoing_text_is_rejected(self):
-        _, state, _ = self.ctx.invoke('ongoing_update', {'action': 'add', 'text': '  '})
+        _, state, _ = self.ctx.invoke('ongoing', {'action': 'add', 'text': '  '})
         self.assertEqual(state, '被拒绝')
 
     def test_a_governed_claim_is_the_same_wording_only(self):

@@ -101,7 +101,7 @@ class EventMemoryTests(unittest.TestCase):
         events.record('Went back for the catalogue', 'Evening exhibition',
                       event_id=later['event_id'], at='2026-10-16')
 
-        text, state, _ = self.native.invoke('memory_read', {'memory_id': later['memory_id']})
+        text, state, _ = self.native.invoke('read_memory', {'memory_id': later['memory_id']})
         self.assertEqual(state, '成功')
         self.assertEqual(json.loads(text)['related_memories'], [
             {'memory_id': earlier['memory_id'], 'title': 'Old entrance'}])
@@ -143,14 +143,14 @@ class EventMemoryTests(unittest.TestCase):
             results = [m['content'] for m in messages if m['role'] == 'tool']
             if not results:
                 self.assertFalse(any(tail in m['content'] for m in messages if isinstance(m.get('content'), str)))
-                name, args = 'breath_search', {'query': 'observatory'}
+                name, args = 'recall', {'query': 'observatory'}
             elif len(results) == 1:
                 event_id = re.search(r'memory_timeline event_id: ([\w-]+)', results[-1]).group(1)
                 name, args = 'memory_timeline', {'event_id': event_id}
             elif len(results) == 2:
                 self.assertNotIn(tail, results[-1])
                 ref = re.search(r'evidence \(chat; outer sender: user[^\n]*\[(chat:[^\]]+)\]', results[-1]).group(1)
-                name, args = 'search_chat_history', {'message_id': ref}
+                name, args = 'dig_back', {'message_id': ref}
             else:
                 self.assertIn(message, results[-1])
                 return SimpleNamespace(content=tail, tool_calls=[]), 120, 20, 0, 'stop'
@@ -167,7 +167,7 @@ class EventMemoryTests(unittest.TestCase):
         chat.tools = self.tools
         chat.opening_pending = False
         chat.send('Where exactly did I say the observatory spare key was?')
-        self.assertEqual(['breath_search', 'memory_timeline', 'search_chat_history'], called)
+        self.assertEqual(['recall', 'memory_timeline', 'dig_back'], called)
         self.assertIn(tail, [row['content'] for row in self.base_store.read(path) if row['role'] == 'assistant'])
 
     def test_trace_uses_visible_spacing_and_restore_recovers_the_original_title(self):
@@ -183,12 +183,12 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(self.native.events.detail(event['event_id'])['story'], story)
         visible = self.memory.content_for(memory_id)
         self.assertEqual(visible, 'First sentence. Second sentence.')
-        result, state, _ = self.native.invoke('trace', {
+        result, state, _ = self.native.invoke('trace_mem', {
             'bucket_id': memory_id, 'old_str': visible, 'new_str': 'Corrected sentence.'})
         self.assertEqual(state, '成功', result)
         old_version = self.native.panel_versions(memory_id)[0]
         self.assertEqual((old_version['title'], old_version['body']), ('Original title', story))
-        result, state, _ = self.native.invoke('trace', {
+        result, state, _ = self.native.invoke('trace_mem', {
             'bucket_id': memory_id, 'content': 'Corrected again.', 'title': 'New title'})
         self.assertEqual(self.native.events.detail(event['event_id'])['story'], 'Corrected again.')
         self.assertEqual(self.memory.content_for(memory_id), 'Corrected again.')
@@ -243,9 +243,9 @@ class EventMemoryTests(unittest.TestCase):
         event_id, memory_id = event['event_id'], event['memory_id']
         model = Mock(side_effect=[
             (fixture.message([fixture.tool_call('memory_timeline', json.dumps({'event_id': event_id}), 'timeline')]), 50, 10, 0),
-            (fixture.message([fixture.tool_call('trace', json.dumps({
+            (fixture.message([fixture.tool_call('trace_mem', json.dumps({
                 'bucket_id': memory_id, 'content': 'The charcoal note got a drawing.',
-                'edit_reason': 'Shorten the story'}), 'trace')]), 50, 10, 0),
+                'edit_reason': 'Shorten the story'}), 'trace_mem')]), 50, 10, 0),
             (fixture.message(content='I combined the stages.'), 50, 10, 0),
             (fixture.message(content='The stages still exist.'), 50, 10, 0),
         ])
@@ -272,7 +272,7 @@ class EventMemoryTests(unittest.TestCase):
         memory_id, row = next(iter(self.rows().items()))
         for extra in ({}, {'title': 'A renamed note'}):
             with self.subTest(extra=extra):
-                result, state, _ = self.native.invoke('trace', {
+                result, state, _ = self.native.invoke('trace_mem', {
                     'bucket_id': memory_id, 'content': row['content'], **extra,
                 })
                 self.assertEqual(state, '成功', result)
@@ -454,7 +454,7 @@ class EventMemoryTests(unittest.TestCase):
                                at='2026-01-01T00:00:00+00:00')
         event_id, memory_id = result['event_id'], result['memory_id']
         story = 'The note stayed on the desk after we talked.'
-        self.memory.call('trace', {'bucket_id': memory_id, 'content': story})
+        self.memory.call('trace_mem', {'bucket_id': memory_id, 'content': story})
         from datetime import datetime
         events.append_ledger('event-revision', {
             'state': 'begin', 'event_id': event_id, 'revision_id': 'legacy-written',
@@ -704,7 +704,7 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(state, '成功', result)
         event = next(iter(self.native.events.events().values()))
         key = event['memory_id']
-        self.memory.call('trace', {'bucket_id': key, 'archive': True})
+        self.memory.call('trace_mem', {'bucket_id': key, 'archive': True})
         self.assertIsNone(self.native.events.timeline(event['event_id']))
         self.assertIsNone(self.native.events.detail(event['event_id']))
         self.assertEqual(self.native.events.visible_events(), [])
@@ -1059,7 +1059,7 @@ class EventMemoryTests(unittest.TestCase):
         moved = events.detail(new)
         self.assertEqual((first, first), tuple(events.detail(old['event_id'])[k] for k in ('first_at','last_at')))
         self.assertEqual((second, second), tuple(moved[k] for k in ('first_at','last_at')))
-        rendered, state, _ = self.native.invoke('memory_read', {'memory_id': moved['memory_id']})
+        rendered, state, _ = self.native.invoke('read_memory', {'memory_id': moved['memory_id']})
         self.assertEqual(state, '成功')
         self.assertIn(note, rendered)
         self.assertIn(note, events.timeline(new)[0])
@@ -1190,7 +1190,7 @@ class EventMemoryTests(unittest.TestCase):
 
     def test_continuation_reports_pending_without_idle_dream_embedding(self):
         self.save('The rooftop telescope broke.', 'Telescope')
-        text, state, _ = self.native.invoke('breath_search', {'query': 'telescope'})
+        text, state, _ = self.native.invoke('recall', {'query': 'telescope'})
         key = next(iter(self.native.search_results))
         self.assertIn(key, text)
         text, state, _ = self.native.invoke('hold', {

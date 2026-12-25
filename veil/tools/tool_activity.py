@@ -7,6 +7,7 @@ from veil.brain.content_safety import safe_tool_activity_detail
 from veil.core.agent_types import timeline_time
 from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE
 from veil.life.life_state import local_time_label
+from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 from veil.tools.tool_facts import (
     LOOP_DEDUP_TOOLS, classify_tool_fact_row, strip_link_credentials, tool_fact_rows, unresolved_autonomous_actions,
 )
@@ -42,8 +43,8 @@ def interrupted_tool_action_context(store, character, tool_rows, limit=8, *, aut
     candidates = {}
     for row in tool_rows:
         if (not isinstance(row, dict) or row.get('state') != '成功' or not row.get('request_id')
-                or row.get('path') in LOOP_DEDUP_TOOLS | {'send_message', 'breath_search'}
-                or row.get('tool') in LOOP_DEDUP_TOOLS | {'expand_capability', 'breath_search'}):
+                or recorded_tool_name(row) in LOOP_DEDUP_TOOLS | {'bubble_up', 'expand_capability', 'recall'}
+                or row.get('path') in LOOP_DEDUP_TOOLS | {'bubble_up', 'recall'}):
             continue
         stamp = str(row.get('time') or '')
         if stamp and stamp > replies.get(row['request_id'], ''):
@@ -54,9 +55,8 @@ def interrupted_tool_action_context(store, character, tool_rows, limit=8, *, aut
     if not candidates:
         return ''
     rows = max(candidates.values(), key=lambda items: str(items[-1].get('time') or ''))
-    rows = list({(row.get('tool'), row.get('path')): row for row in rows}.values())[-limit:]
-    actions = '\n'.join('- ' + str(row.get('tool')) + ': ' + str(row.get('path') or row.get('tool'))
-                        + ' — success' for row in rows)
+    actions = list(dict.fromkeys((recorded_tool_name(row), recorded_target(row, row.get('path'))) for row in rows))[-limit:]
+    actions = '\n'.join(f'- {name}' + (f': {target}' if target else '') + ' — success' for name, target in actions)
     return prompts.text('chat.interrupted_actions').replace('{actions}', actions)
 
 
@@ -68,10 +68,10 @@ def _result_object(result):
     return parsed if isinstance(parsed, dict) else {}
 
 
-def nowhere_activity_metadata(canonical_name, logged_name, args, result, state):
+def nowhere_activity_metadata(canonical_name, args, result, state):
     """Add optional Nowhere display metadata to the existing role-scoped tool ledger.
 
-    Aliased MCP tools keep their canonical name for display. The upstream ``say``
+    The upstream ``say``
     result only acknowledges the save; it does not echo the submitted text, so
     preserve that input only after Nowhere confirms it was saved.
     """
@@ -79,8 +79,6 @@ def nowhere_activity_metadata(canonical_name, logged_name, args, result, state):
     if not normalized.startswith('mcp_nowhere_'):
         return {}
     metadata = {}
-    if logged_name and logged_name != canonical_name:
-        metadata['canonical_tool'] = canonical_name
     if normalized != 'mcp_nowhere_say' or state != '成功':
         return metadata
     if not isinstance(args, dict) or not isinstance(args.get('text'), str):
@@ -104,7 +102,7 @@ _MCP_RESULT_KEYS = (
     'id', 'thread_id', 'reply_id', 'bottle_id', 'post_id', 'floor',
     'reply_to', 'title', 'status', 'ok', 'liked',
 )
-_TOOL_FACTS_ALWAYS_SKIP = frozenset({'expand_capability', 'breath_search', 'stay_silent', 'reply_later', 'search_chat_history'})
+_TOOL_FACTS_ALWAYS_SKIP = frozenset({'expand_capability', 'recall', 'stay_silent', 'reply_later', 'dig_back'})
 
 
 def _format_scalar_fields(mapping, keys):
@@ -128,14 +126,12 @@ def _format_scalar_fields(mapping, keys):
     return safe_tool_activity_detail(', '.join(parts), limit=140)
 
 
-def mcp_tool_fact_metadata(canonical_name, logged_name, args, result, state):
+def mcp_tool_fact_metadata(canonical_name, args, result, state):
     """Extract sanitized target and result identifiers for MCP tool calls."""
     name = str(canonical_name or '')
     if not name.startswith('mcp__'):
         return {}
     metadata = {}
-    if logged_name and logged_name != canonical_name:
-        metadata['canonical_tool'] = canonical_name
     target = _format_scalar_fields(args, _MCP_TARGET_KEYS)
     if target:
         metadata['tool_target'] = target
@@ -151,13 +147,13 @@ def mcp_tool_fact_metadata(canonical_name, logged_name, args, result, state):
     return metadata
 
 
-def tool_activity_metadata(canonical_name, logged_name, args, result, state, *, private=False):
+def tool_activity_metadata(canonical_name, args, result, state, *, private=False):
     if private:
         args, result = {}, None
     payload = _result_object(result) if state == '成功' and (canonical_name or '').startswith('mcp__') else result
-    metadata = nowhere_activity_metadata(canonical_name, logged_name, args, payload, state)
-    metadata.update(mcp_tool_fact_metadata(canonical_name, logged_name, args, payload, state))
-    if canonical_name == 'read_text_file' and isinstance(args, dict) and 'paths' in args and state == '成功':
+    metadata = nowhere_activity_metadata(canonical_name, args, payload, state)
+    metadata.update(mcp_tool_fact_metadata(canonical_name, args, payload, state))
+    if canonical_name == 'read_notes' and isinstance(args, dict) and 'paths' in args and state == '成功':
         metadata['batch_read'] = True
     receipt = getattr(result, 'memory_receipt', None) if state == '成功' else None
     if receipt:
@@ -166,7 +162,7 @@ def tool_activity_metadata(canonical_name, logged_name, args, result, state, *, 
             if canonical_name == 'memory_timeline' and type(stage_count) is int and 0 <= stage_count <= 999999:
                 metadata.update(tool_target=f'event_id={target_id}',
                                 result_id=f'{stage_count} timeline stages at the time of the read')
-            elif canonical_name == 'trace' and edited is True:
+            elif canonical_name == 'trace_mem' and edited is True:
                 metadata.update(tool_target=f'memory_id={target_id}',
                                 result_id='memory body edited; previous version kept; no timeline stages merged')
     return metadata
@@ -180,14 +176,14 @@ def visible_tool_timeline(rows, after):
         stamp, call = row.get('time', ''), row.get('call_id')
         if not call:
             continue
-        if row.get('tool') == 'screen_pop' and row.get('screen_pop_event') == 'shown':
+        if recorded_tool_name(row) == 'ambush_screen' and row.get('screen_pop_event') == 'shown':
             label = '弹幕' if row.get('screen_pop_style') == 'danmaku' else '弹窗'
             if str(row.get('autonomy_run_id') or '').startswith('glance:'):
                 label = '瞄一眼 · ' + label
             original = row.get('screen_pop_text')
             content = f'{label}已显示' + (f'：{original}' if isinstance(original, str) and original else '。')
             private = ''
-        elif (row.get('canonical_name') or row.get('tool')) == 'mcp__printer__print_note' and row.get('state') == '成功':
+        elif recorded_tool_name(row) == 'mcp__printer__print_note' and row.get('state') == '成功':
             _, marker, private = str(row.get('detail') or '').partition('纸条原文：')
             if not marker or not private.strip():
                 continue
@@ -209,15 +205,15 @@ def recent_tool_facts_context(tool_rows, *, limit=12, max_chars=1800):
     """Project concise, program-confirmed facts from tools.jsonl for chat and autonomy turns."""
     facts, succeeded = [], set()
     for row, orphaned in reversed(list(tool_fact_rows(tool_rows))):
-        action = str(row.get('canonical_name') or row.get('canonical_tool') or row.get('tool') or '')
+        action = recorded_tool_name(row)
         if not action or action in _TOOL_FACTS_ALWAYS_SKIP:
             continue
         confirmed_tag, status = classify_tool_fact_row(row, orphaned=orphaned)
-        if status == 'succeeded' and (action == 'send_message' or row.get('path') == 'send_message'):
+        if status == 'succeeded' and (action == 'bubble_up' or row.get('path') == 'bubble_up'):
             continue
         stamp = local_time_label(row.get('time'), include_seconds=True)
         clean = strip_link_credentials if action.startswith('mcp__') else str
-        target = clean(str(row.get('tool_target') or row.get('path') or action)).strip()
+        target = clean(str(recorded_target(row, row.get('tool_target') or row.get('path') or ''))).strip()
         key = action, target
         if status == 'failed' and key in succeeded:
             continue  # This is the recent view, not the complete audit log.

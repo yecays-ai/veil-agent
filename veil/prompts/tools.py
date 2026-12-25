@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 
 from veil.core.agent_types import UserError
+from veil.tools.recorded_tools import LEGACY_NAMES
 
 NAME = re.compile(r'^[A-Za-z0-9_]{1,80}$')
 MAX_BYTES = 4000
@@ -37,7 +38,7 @@ class ToolText:
                 return dict(self._cache)
             found = {}
             try:
-                paths = sorted(self.dir.glob('tool.*.md'))
+                paths = sorted(self.dir.glob('tool.*.md'), key=lambda p: (p.name[5:-3] not in LEGACY_NAMES, p.name))
             except OSError:
                 paths = []
             for path in paths:
@@ -49,7 +50,7 @@ class ToolText:
                 except (OSError, UnicodeDecodeError):
                     continue
                 if text.strip():
-                    found[name] = text
+                    found[LEGACY_NAMES.get(name, name)] = text
             self._cache = found
             self._stamp = stamp
             return dict(found)
@@ -58,7 +59,7 @@ class ToolText:
         return self.all().get(name) or default
 
     def save(self, name, text):
-        if not isinstance(name, str) or not NAME.match(name):
+        if not isinstance(name, str) or not NAME.fullmatch(name) or name in LEGACY_NAMES:
             raise UserError('工具名无效。')
         if not isinstance(text, str):
             raise UserError('内容必须是文字。')
@@ -88,10 +89,10 @@ class ToolText:
         return {'name': name, 'text': self.text(name, ''), 'bytes': size}
 
     def reset(self, name):
-        if not isinstance(name, str) or not NAME.fullmatch(name):
+        if not isinstance(name, str) or not NAME.fullmatch(name) or name in LEGACY_NAMES:
             raise UserError('工具名无效。')
         with self.lock:
-            target = self.dir / ('tool.' + name + '.md')
-            if target.exists():
-                target.replace(target.with_name(target.name + '.before-reset-' + uuid.uuid4().hex))
+            for target in self.dir.glob('tool.*.md'):
+                if LEGACY_NAMES.get(stem := target.name[5:-3], stem) == name:
+                    target.replace(target.with_name(target.name + '.before-reset-' + uuid.uuid4().hex))
             self._stamp = None

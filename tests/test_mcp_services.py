@@ -1221,7 +1221,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
                 (mcp_stdio.MCPCallUncertain('MCP 工具调用超时，执行结果未知。'), '超时', '结果未知'),
                 (mcp_stdio.MCPCallUncertain('MCP 调用已停止，执行结果未知。'), '已停止', '结果未知'),
                 (RuntimeError('MCP 工具返回错误：Error: Chrome extension is not connected. private fixture'),
-                 'windows_launch', '出错'),
+                 'open_app', '出错'),
                 (RuntimeError('private fixture browser error'), 'RuntimeError', '出错'),
             ]
             with patch.object(manager, '_worker_status', return_value='connected'), \
@@ -1456,7 +1456,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
         chat = SimpleNamespace(turn=SimpleNamespace(captures={}))
         screenshot = _mcp_result_value('shot', blocks, browser_capture=True)
         result = register_tool_captures(chat, screenshot)
-        self.assertIn('send_message', result)
+        self.assertIn('bubble_up', result)
         self.assertEqual([p.data for p in chat.turn.captures.values()], [base64.b64decode(png)])
         self.assertEqual(_mcp_result_value('generic image', blocks).capture_payload, ())
         self.assertEqual(printer_image_result('private proof', blocks).capture_payload, ())

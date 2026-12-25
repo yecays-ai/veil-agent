@@ -14,7 +14,6 @@ from veil import prompts
 from veil.autonomy import wake_context
 from veil.autonomy.wake_record import finish_result
 from veil.chat import tool_schemas as chat_tools
-from veil.tools.tool_aliases import canonical_tool_name
 from veil.tools.tool_facts import interrupted_wake_tools, lab_files_changed
 from veil.core.agent_types import (
     AUTONOMY_WAKE, GLANCE_WAKE, BudgetExceeded, EmptyReplyError, RequestFailed, RequestNotSent, TooLong, UserError, identity_text, not_asked, now,
@@ -238,16 +237,16 @@ class AutonomyController:
         except OSError as exc:
             raise UserError('Scheduled wake state could not be updated safely; no wake was started. Keep the data folder intact.') from exc
 
-    def set_next_wake(self, args):
+    def set_my_alarm(self, args):
         if not isinstance(args, dict):
-            return 'The scheduled wake was not changed because the arguments are invalid.', '被拒绝', 'set_next_wake'
+            return 'The scheduled wake was not changed because the arguments are invalid.', '被拒绝', 'set_my_alarm'
         at, reason, cancel = args.get('at'), args.get('reason', ''), args.get('cancel', '')
         if not isinstance(at, str) or not isinstance(cancel, str):
-            return 'The at value must be a local ISO timestamp, or an empty string to cancel.', '被拒绝', 'set_next_wake'
+            return 'The at value must be a local ISO timestamp, or an empty string to cancel.', '被拒绝', 'set_my_alarm'
         if not at.strip():
             target = cancel.strip()
             if not target:
-                return 'To cancel a scheduled wake, give its ID or use cancel: all.', '被拒绝', 'set_next_wake'
+                return 'To cancel a scheduled wake, give its ID or use cancel: all.', '被拒绝', 'set_my_alarm'
             chosen = [a for a in self._pending_alarms() if target == 'all' or a['alarm_id'] == target]
             if not chosen:
                 return 'There is no matching scheduled wake to cancel.', '成功', 'no scheduled wake'
@@ -257,32 +256,32 @@ class AutonomyController:
                 return 'The scheduled wake could not be cancelled safely; its previous state was preserved.', '出错', 'cancel scheduled wake'
             return f'Cancelled {len(chosen)} scheduled wake(s).', '成功', 'cancel scheduled wake'
         if not self.activity.enabled():
-            return 'Autonomous activity is paused. Resume it before scheduling a wake.', '被拒绝', 'set_next_wake'
+            return 'Autonomous activity is paused. Resume it before scheduling a wake.', '被拒绝', 'set_my_alarm'
         if not isinstance(reason, str):
-            return 'The reason must be one short sentence.', '被拒绝', 'set_next_wake'
+            return 'The reason must be one short sentence.', '被拒绝', 'set_my_alarm'
         reason = ' '.join(reason.split())
         if not reason or len(reason) > MAX_ALARM_REASON_CHARS:
-            return f'The reason must contain 1 to {MAX_ALARM_REASON_CHARS} characters.', '被拒绝', 'set_next_wake'
+            return f'The reason must contain 1 to {MAX_ALARM_REASON_CHARS} characters.', '被拒绝', 'set_my_alarm'
         try:
             scheduled = datetime.fromisoformat(at.strip()).astimezone()
         except (ValueError, OverflowError, OSError):
-            return 'The at value must be a valid local ISO timestamp.', '被拒绝', 'set_next_wake'
+            return 'The at value must be a valid local ISO timestamp.', '被拒绝', 'set_my_alarm'
         current = datetime.now().astimezone()
         if scheduled < (earliest := current + self.min_alarm_gap):
-            return f'The wake time cannot be earlier than {earliest.isoformat()}. No alarm was saved.', '被拒绝', 'set_next_wake'
+            return f'The wake time cannot be earlier than {earliest.isoformat()}. No alarm was saved.', '被拒绝', 'set_my_alarm'
         if scheduled > current + timedelta(days=MAX_ALARM_DAYS):
-            return f'The scheduled time cannot be more than {MAX_ALARM_DAYS} days from now.', '被拒绝', 'set_next_wake'
+            return f'The scheduled time cannot be more than {MAX_ALARM_DAYS} days from now.', '被拒绝', 'set_my_alarm'
         if self.quiet_enabled() and self._quiet_bounds(scheduled):
             return (identity_text(f'{scheduled.isoformat()} is inside the night quiet hours ({self.quiet_text()}) {{user_name}} set; '
-                                  'no autonomous wake happens then. Choose a time outside them.', getattr(self.chat, 'cfg', None)), '被拒绝', 'set_next_wake')
+                                  'no autonomous wake happens then. Choose a time outside them.', getattr(self.chat, 'cfg', None)), '被拒绝', 'set_my_alarm')
         try:
             alarms = self._read_alarms()
             if sum(a['state'] == 'pending' for a in alarms) >= MAX_PENDING_ALARMS:
-                return f'You already have {MAX_PENDING_ALARMS} scheduled wakes waiting. Cancel one first.', '被拒绝', 'set_next_wake'
+                return f'You already have {MAX_PENDING_ALARMS} scheduled wakes waiting. Cancel one first.', '被拒绝', 'set_my_alarm'
             alarm = {'alarm_id': uuid.uuid4().hex[:8], 'at': scheduled.isoformat(), 'reason': reason, 'state': 'pending', 'set_at': current.isoformat()}
             self._save_alarms(alarms + [alarm])
         except OSError:
-            return 'The scheduled wake could not be saved safely; the previous state was preserved.', '出错', 'set_next_wake'
+            return 'The scheduled wake could not be saved safely; the previous state was preserved.', '出错', 'set_my_alarm'
         day = self._today(scheduled)
         used, limit = self._eligible_count(day), self.activity.wake_limit(self.chat.cfg, day)
         note = (f' All {limit} wakes for that day are already used, so it will not happen; choose a later day.' if used >= limit
@@ -306,9 +305,9 @@ class AutonomyController:
             return {'mode': 'normal', 'since': until}
         return {**{k: v for k, v in data.items() if k != 'time'}, 'until': until, 'set_at': set_at, 'since': set_at}
 
-    def set_wake_rhythm(self, args):
+    def adjust_my_clock(self, args):
         if not isinstance(args, dict) or args.get('mode') not in RHYTHM_MODES:
-            return 'mode must be one of: ' + ', '.join(RHYTHM_MODES) + '.', '被拒绝', 'set_wake_rhythm'
+            return 'mode must be one of: ' + ', '.join(RHYTHM_MODES) + '.', '被拒绝', 'adjust_my_clock'
         mode, current = args['mode'], datetime.now().astimezone()
         if mode == 'normal':
             if self._read_rhythm()['mode'] == 'normal':
@@ -317,23 +316,23 @@ class AutonomyController:
                 self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-rhythm.json',
                                         {'mode': 'quieter', 'until': current.isoformat(), 'set_at': current.isoformat(), 'reason': 'ended early'})
             except OSError:
-                return 'The rhythm could not be changed safely; the previous setting stays.', '出错', 'set_wake_rhythm'
+                return 'The rhythm could not be changed safely; the previous setting stays.', '出错', 'adjust_my_clock'
             return 'Your natural wake rhythm is back to normal now.', '成功', 'rhythm normal'
         minutes, reason = args.get('minutes'), args.get('reason', '')
         if type(minutes) is not int or not MIN_RHYTHM_MINUTES <= minutes <= MAX_RHYTHM_MINUTES:
-            return f'minutes must be a whole number from {MIN_RHYTHM_MINUTES} to {MAX_RHYTHM_MINUTES}; the setting ends by itself after that.', '被拒绝', 'set_wake_rhythm'
+            return f'minutes must be a whole number from {MIN_RHYTHM_MINUTES} to {MAX_RHYTHM_MINUTES}; the setting ends by itself after that.', '被拒绝', 'adjust_my_clock'
         if not isinstance(reason, str) or not ' '.join(reason.split()) or len(reason) > MAX_ALARM_REASON_CHARS:
-            return f'The reason must contain 1 to {MAX_ALARM_REASON_CHARS} characters.', '被拒绝', 'set_wake_rhythm'
+            return f'The reason must contain 1 to {MAX_ALARM_REASON_CHARS} characters.', '被拒绝', 'adjust_my_clock'
         record = {'mode': mode, 'until': (current + timedelta(minutes=minutes)).isoformat(), 'set_at': current.isoformat(), 'reason': ' '.join(reason.split())}
         if mode == 'custom':
             interval = args.get('interval_minutes')
             if type(interval) is not int or not MIN_CUSTOM_INTERVAL <= interval <= MAX_CUSTOM_INTERVAL:
-                return f'custom needs interval_minutes from {MIN_CUSTOM_INTERVAL} to {MAX_CUSTOM_INTERVAL}.', '被拒绝', 'set_wake_rhythm'
+                return f'custom needs interval_minutes from {MIN_CUSTOM_INTERVAL} to {MAX_CUSTOM_INTERVAL}.', '被拒绝', 'adjust_my_clock'
             record['interval_minutes'] = interval
         try:
             self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-rhythm.json', record)
         except OSError:
-            return 'The rhythm could not be changed safely; the previous setting stays.', '出错', 'set_wake_rhythm'
+            return 'The rhythm could not be changed safely; the previous setting stays.', '出错', 'adjust_my_clock'
         return (identity_text(f'Natural wake rhythm set: {self.rhythm_text()} Scheduled wakes you set still ring. '
                               "{user_name}'s daily limit and quiet hours still apply.", getattr(self.chat, 'cfg', None)), '成功', f'rhythm {mode} {minutes}min')
 
@@ -425,7 +424,7 @@ class AutonomyController:
         tools = interrupted_wake_tools(self.chat.store.read_incremental(f'{self.chat.cfg.id}/tools.jsonl'), wake_id)
         self._append({
             'started_at': wake_id, 'finished_at': now(), 'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
-            'tools': tools, 'lab_files_changed': lab_files_changed(tools, lambda n: canonical_tool_name(self.chat.tool_aliases, n)),
+            'tools': tools, 'lab_files_changed': lab_files_changed(tools),
             'result': '部分完成' if any(i['state'] in ('成功', '已降级', '部分完成', '结果未确认') for i in tools) else '失败',
             'result_reason': '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。', 'current_focus': '',
             'next_step': '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。',
@@ -609,7 +608,7 @@ class AutonomyController:
             tool_rows = self.chat.store.read_tail(f'{self.chat.cfg.id}/tools.jsonl', 3000)
         except (OSError, UserError, ValueError):
             return ''
-        return wake_context.reads_text(wake_context.unchanged_read_lines(self.rows, tool_rows, workspace, lambda n: canonical_tool_name(self.chat.tool_aliases, n)))
+        return wake_context.reads_text(wake_context.unchanged_read_lines(self.rows, tool_rows, workspace))
 
     def _capture_approval(self, prompt):
         bg = getattr(self.chat, 'bg', None)
@@ -721,7 +720,7 @@ class AutonomyController:
                 turn = bg.turn if turn is None and bg is not None else turn
                 if not record['tools'] and turn is not None and turn.autonomy:
                     record['tools'] = [dict(i) for i in turn.tool_summaries]
-                record['lab_files_changed'] = lab_files_changed(record['tools'], lambda n: canonical_tool_name(self.chat.tool_aliases, n))
+                record['lab_files_changed'] = lab_files_changed(record['tools'])
                 finish_result(record, turn.tool_stop_reason if turn is not None else '', budget_exhausted)
                 record['finished_at'] = now()
                 cost = self.chat.budget.wake_cost(self.chat.cfg.id, started_at)
@@ -864,7 +863,7 @@ class GlanceController:
         tools = self.chat.windows
         if tools is None:
             return None, None, 'Windows 桌面观察不可用。'
-        foreground, state, _ = tools.invoke('windows_foreground', {})
+        foreground, state, _ = tools.invoke('peek_screen', {})
         if state not in ('成功', '已降级'):
             return None, str(foreground), None
         if state == '已降级':
@@ -890,7 +889,7 @@ class GlanceController:
         if callable(getattr(tools, 'begin_request', None)):
             tools.begin_request()
         observed, state, _ = tools.invoke(
-            'windows_observe', {'window_id': window_id, 'visual_fallback': 'force'},
+            'eye_window', {'window_id': window_id, 'visual_fallback': 'force'},
             should_stop=self.should_yield)
         if state != '成功':
             # Window known but its contents unreadable (games, canvases, or protected):

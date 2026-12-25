@@ -183,7 +183,7 @@ class FakeTools:
 
     def __init__(self):
         self.tools = [
-            SimpleNamespace(name='write_file', description='Write a workspace file.',
+            SimpleNamespace(name='scribble', description='Write a workspace file.',
                             inputSchema={'type': 'object', 'properties': {
                                 'path': {'type': 'string'}, 'content': {'type': 'string'}},
                                 'required': ['path', 'content']}),
@@ -270,9 +270,9 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         def reply(request):
             current = len(harness.calls)
-            if current <= 42 and any(t['function']['name'] == 'write_file' for t in request['tools'] or []):
+            if current <= 42 and any(t['function']['name'] == 'scribble' for t in request['tools'] or []):
                 return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
-                    _tool_call(f'write-{current}', 'write_file', {'path': f'part-{current}.txt', 'content': 'done'}),
+                    _tool_call(f'write-{current}', 'scribble', {'path': f'part-{current}.txt', 'content': 'done'}),
                 ]))
             return _fixture_reply('fake-primary', 'Finished.')
 
@@ -291,7 +291,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             if current == 10:
                 return _fixture_reply('fake-primary', 'Gave up.')
             return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
-                _tool_call(f'read-{current}', 'read_text_file', {'path': 'unchanged.txt'}),
+                _tool_call(f'read-{current}', 'read_notes', {'path': 'unchanged.txt'}),
             ]))
 
         harness = FakeProviderHarness({'fake-primary': reply})
@@ -309,14 +309,14 @@ class G202ModelRoutingTests(unittest.TestCase):
         def reply(request):
             current = len(harness.calls)
             if current == 1:
-                calls = [_tool_call('bubble', 'send_message', {'text': bubble, 'done': False})]
+                calls = [_tool_call('bubble', 'bubble_up', {'text': bubble, 'done': False})]
             else:
-                self.assertTrue(any(t['function']['name'] == 'run_command' for t in request['tools']))
+                self.assertTrue(any(t['function']['name'] == 'shell' for t in request['tools']))
                 if current >= 3:
                     self.assertTrue(any('positive integer seconds' in str(m.get('content')) for m in request['messages']))
                 if current >= 10:
                     return _fixture_reply('fake-primary', 'Gave up.')
-                calls = [_tool_call(f'command-{current}', 'run_command', {'command': 'unused', 'timeout': 0})]
+                calls = [_tool_call(f'command-{current}', 'shell', {'command': 'unused', 'timeout': 0})]
             return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=calls))
 
         harness = FakeProviderHarness({'fake-primary': reply})
@@ -358,7 +358,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self.assertEqual(request['max_tokens'], 4096 if step == 1 else 8192)
                 cfg.models.data['output_limits']['tools'] = 8192
                 return httpx.Response(200, json=_completion_json('deepseek-flash', tool_calls=[
-                    _tool_call(f'save-{step}', 'write_file', {'path': f'note-{step}.txt', 'content': 'done'}),
+                    _tool_call(f'save-{step}', 'scribble', {'path': f'note-{step}.txt', 'content': 'done'}),
                 ]))
             self.assertLessEqual(request['max_tokens'], 512)
             return _fixture_reply('deepseek-flash', 'Saved the notes.')
@@ -369,7 +369,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         cfg.autonomy['max_tool_steps'] = 2
         self.assertEqual(chat.send('Write the note.', autonomy=True), 'Saved the notes.')
         self.assertEqual(tools.invocations, [
-            ('write_file', {'path': f'note-{step}.txt', 'content': 'done'}) for step in (1, 2)])
+            ('scribble', {'path': f'note-{step}.txt', 'content': 'done'}) for step in (1, 2)])
         self.assertEqual(len(harness.calls), 3)
 
     def test_truncated_autonomy_receipt_does_not_pay_for_provider_failover(self):
@@ -417,7 +417,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         def backup(request):
             if request['tools']:
                 return httpx.Response(200, json=_completion_json('fake-backup', tool_calls=[
-                    _tool_call('write', 'write_file', {'path': 'note.txt', 'content': 'result'}),
+                    _tool_call('write', 'scribble', {'path': 'note.txt', 'content': 'result'}),
                 ]))
             self.assertTrue(any(row['role'] == 'system' and 'Tool steps are finished' in row['content']
                                 for row in request['messages']))
@@ -517,7 +517,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
     def test_tool_continuation_uses_new_saved_chat_model(self):
         completion = _completion_json('fake-primary', tool_calls=[
-            _tool_call('first', 'write_file', {'path': 'note.txt', 'content': 'ok'})])
+            _tool_call('first', 'scribble', {'path': 'note.txt', 'content': 'ok'})])
         harness = FakeProviderHarness({
             'fake-primary': lambda _: httpx.Response(200, json=completion),
             'fake-backup': lambda _: _fixture_reply('fake-backup', 'Done.'),
@@ -541,7 +541,7 @@ class G202ModelRoutingTests(unittest.TestCase):
     def test_switched_route_keeps_tool_receipts_but_not_other_routes_reasoning(self):
         def tool_reply(model, call_id, field):
             result = _completion_json(model, tool_calls=[
-                _tool_call(call_id, 'write_file', {'path': call_id + '.txt', 'content': 'ok'})])
+                _tool_call(call_id, 'scribble', {'path': call_id + '.txt', 'content': 'ok'})])
             result['choices'][0]['message'][field] = call_id + '-fixture'
             return httpx.Response(200, json=result)
 
@@ -616,7 +616,7 @@ class G202ModelRoutingTests(unittest.TestCase):
     def test_resetting_to_current_route_preserves_its_continuation_field(self):
         def first(_):
             response = _completion_json('fake-primary', tool_calls=[
-                _tool_call('reset', 'model_routing', {'action': 'reset'}),
+                _tool_call('reset', 'swap_brain', {'action': 'reset'}),
             ])
             response['choices'][0]['message']['reasoning_content'] = 'continuation-fixture'
             return httpx.Response(200, json=response)
@@ -648,7 +648,7 @@ class G202ModelRoutingTests(unittest.TestCase):
     def test_same_route_underreported_input_is_not_calibration_evidence(self):
         replies = iter([
             _completion_json('fake-primary', tool_calls=[
-                _tool_call('write', 'write_file', {'path': 'order.txt', 'content': 'done'}),
+                _tool_call('write', 'scribble', {'path': 'order.txt', 'content': 'done'}),
             ], prompt_tokens=7500),
             _completion_json('fake-primary', 'Done.', prompt_tokens=3000),
         ])
@@ -793,7 +793,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             if any(msg['role'] == 'tool' for msg in req['messages']):
                 return httpx.Response(401, json={'error': {'message': 'bad key sk-secret123'}})
             return httpx.Response(200, json=_completion_json(
-                'fake-primary', tool_calls=[_tool_call('write', 'write_file', {'path': 'safe.txt', 'content': 'hello'})]))
+                'fake-primary', tool_calls=[_tool_call('write', 'scribble', {'path': 'safe.txt', 'content': 'hello'})]))
 
         def backup(req):
             self.assertTrue(req['tools'])
@@ -821,7 +821,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(reply, 'Backup ok.')
         # The authorized backup takes the step with tools even without a capability flag.
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary', 'fake-unknown-caps'])
-        self.assertEqual(tools.invocations, [('write_file', {'path': 'safe.txt', 'content': 'hello'})])
+        self.assertEqual(tools.invocations, [('scribble', {'path': 'safe.txt', 'content': 'hello'})])
 
         # Now mark ledger unverified: must stop before ANY dispatch or failover.
         ledger_recovery.mark_unverified(store.root, 'test_corrupt_ledger', 'test', 'costs.jsonl')
@@ -897,12 +897,12 @@ class G202ModelRoutingTests(unittest.TestCase):
                 call = {'path': 'note.txt', 'content': 'v1'}
                 primary = iter([
                     httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
-                        _tool_call('first', 'write_file', call)])),
+                        _tool_call('first', 'scribble', call)])),
                     httpx.Response(503, json={'error': {'message': 'primary down mid-turn'}}),
                 ])
                 backup = iter([
                     httpx.Response(200, json=_completion_json('fake-backup', tool_calls=[
-                        _tool_call('duplicate', 'write_file', call)])),
+                        _tool_call('duplicate', 'scribble', call)])),
                     _fixture_reply('fake-backup', 'Done.'),
                 ])
                 harness = FakeProviderHarness({'fake-primary': lambda _: next(primary),
@@ -945,7 +945,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         from veil.server.web_agent import Hub
 
         (self.root / 'characters' / 'test' / 'character.toml').write_text(
-            CHARACTER_TOML + '\n[tool_aliases]\nsend_message = "bubble_up"\n', encoding='utf-8')
+            CHARACTER_TOML, encoding='utf-8')
 
         phase = {'ready': False, 'called': False, 'ordinary': False}
 
@@ -1243,17 +1243,17 @@ class G202ModelRoutingTests(unittest.TestCase):
     def test_chosen_route_not_blocked_by_stale_tool_metadata(self):
         self._write_character(CHARACTER_TOML.replace('supports_tools = true', 'supports_tools = false', 1))
         def primary(req):
-            self.assertTrue(any(tool['function']['name'] == 'write_file' for tool in req['tools']))
+            self.assertTrue(any(tool['function']['name'] == 'scribble' for tool in req['tools']))
             if any(msg['role'] == 'tool' for msg in req['messages']):
                 return _fixture_reply('fake-primary', 'Done.')
             return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
-                _tool_call('write', 'write_file', {'path': 'safe.txt', 'content': 'hello'}),
+                _tool_call('write', 'scribble', {'path': 'safe.txt', 'content': 'hello'}),
             ]))
         harness = FakeProviderHarness({'fake-primary': primary})
         tools = FakeTools()
         _, _, _, chat, _ = self._make_chat(harness, tools=tools)
         self.assertEqual(chat.send('Write a fixture.'), 'Done.')
-        self.assertEqual(tools.invocations, [('write_file', {'path': 'safe.txt', 'content': 'hello'})])
+        self.assertEqual(tools.invocations, [('scribble', {'path': 'safe.txt', 'content': 'hello'})])
 
     def test_unlabelled_default_can_take_over_after_a_manual_switch_fails(self):
         def primary(req):
@@ -1261,7 +1261,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             if any(msg.get('role') == 'tool' for msg in req['messages']):
                 return _fixture_reply('fake-primary', 'Continued.')
             return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
-                _tool_call('pick', 'model_routing', {'action': 'select', 'model_id': 'builtin:backup'})]))
+                _tool_call('pick', 'swap_brain', {'action': 'select', 'model_id': 'builtin:backup'})]))
 
         def unavailable(req):
             self.assertTrue(req['tools'])
@@ -1280,9 +1280,9 @@ class G202ModelRoutingTests(unittest.TestCase):
 
     def _check_glance_delivery(self, done, screen_only):
         self._write_character(CHARACTER_TOML.replace('supports_tools = true\n', '', 1)
-                             + '\n[tool_aliases]\nsend_message = "bubble_up"\nscreen_pop = "ambush_your_screen"\n')
+                            )
         tools = FakeTools()
-        tools.tools.append(SimpleNamespace(name='screen_pop', description='Show the payload.',
+        tools.tools.append(SimpleNamespace(name='ambush_screen', description='Show the payload.',
                                            inputSchema={'type': 'object', 'properties': {'text': {'type': 'string'}}}))
         shown = []
 
@@ -1296,7 +1296,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             args = {'text': 'Back at the desk'}
             if done is not None:
                 args['done'] = done
-            calls = [_tool_call('screen', 'ambush_your_screen', {'text': 'A little wave'})]
+            calls = [_tool_call('screen', 'ambush_screen', {'text': 'A little wave'})]
             if not screen_only:
                 calls.append(_tool_call('bubble', 'bubble_up', args))
             if screen_only and len(harness.calls) > 1:
@@ -1334,7 +1334,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             step['primary'] += 1
             if step['primary'] == 1:
                 return httpx.Response(200, json=_completion_json(
-                    'fake-primary', tool_calls=[_tool_call('m1', 'model_routing', {'action': 'inspect'})]))
+                    'fake-primary', tool_calls=[_tool_call('m1', 'swap_brain', {'action': 'inspect'})]))
             if step['primary'] == 2:
                 # Inspect result must include configured, active, authorized candidates, capabilities, health, pricing.
                 tool_text = next(m['content'] for m in reversed(req['messages']) if m.get('role') == 'tool')
@@ -1344,7 +1344,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 assert 'builtin:keyed_unauth' not in ids
                 return httpx.Response(200, json=_completion_json(
                     'fake-primary', tool_calls=[_tool_call(
-                        'm2', 'model_routing', {'action': 'select', 'model_id': 'builtin:backup', 'reason': 'lower cost'})]))
+                        'm2', 'swap_brain', {'action': 'select', 'model_id': 'builtin:backup', 'reason': 'lower cost'})]))
             return _fixture_reply('fake-primary', 'Next turn back on default.')
 
         def backup_handler(_req):
@@ -1490,7 +1490,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                     self.assertEqual(request['seed'], 19 if expected else None)
                     if len(harness.calls) == 1:
                         return httpx.Response(200, json=_completion_json('other-model', tool_calls=[
-                            _tool_call('status-1', 'autonomy_history', {}),
+                            _tool_call('status-1', 'my_log', {}),
                         ]))
                     self.assertEqual(request['messages'][-1]['role'], 'tool')
                     return _fixture_reply('other-model', 'Finished the wake.')
@@ -1501,7 +1501,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                     self.assertEqual(chat.send('Check recent activity.', autonomy=True), 'Finished the wake.')
                 self.assertEqual(len(harness.calls), 2)
                 self.assertTrue(all(call['max_tokens'] == 4096 for call in harness.calls))
-                history = [r for r in store.read('test/tools.jsonl') if r.get('tool') == 'autonomy_history']
+                history = [r for r in store.read('test/tools.jsonl') if r.get('tool') == 'my_log']
                 self.assertEqual(history[0]['call_id'], history[1]['call_id'])
                 self.assertTrue(history[0]['call_id'].endswith(':status-1'))
                 self.assertEqual([r['state'] for r in history], ['进行中', '成功'])

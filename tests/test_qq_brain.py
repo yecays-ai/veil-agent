@@ -78,7 +78,7 @@ class QQBrainTest(QQFixture):
         self.restart_product()
         wake([
             expand,
-            ('breath_search', {'query': contact}, None),
+            ('recall', {'query': contact}, None),
             ('mcp__qq__browse', browse_source, check_recall),
             ('hold', lambda: {'target_id': memory_id, 'content': body(after)}, check_source),
         ])
@@ -95,7 +95,7 @@ class QQBrainTest(QQFixture):
 
         wake([
             expand,
-            ('breath_search', {'query': contact}, None),
+            ('recall', {'query': contact}, None),
             ('mcp__qq__browse', browse_source, check_updated),
         ], finish=check_source)
         self.assertFalse(any(op == 'send_private_msg' for op, _ in self.endpoint.calls))

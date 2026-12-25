@@ -248,7 +248,7 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
         # 1. Native trace refuses locked memory.
         native = NativeMemoryTools(mem)
         native.search_results[mid] = 'User curated tea note.'
-        _, state, _ = native.invoke('trace', {
+        _, state, _ = native.invoke('trace_mem', {
             'bucket_id': mid, 'content': 'Automated overwrite attempt', 'edit_reason': 'auto',
         })
         self.assertEqual(state, '被拒绝')
@@ -318,13 +318,13 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
         self.assertEqual(rev_a, rev_b)
         self.assertTrue(rev_a.startswith('v2:'))
 
-        mem.call('trace', {
+        mem.call('trace_mem', {
             'bucket_id': mid, 'content': 'Window A body', 'title': 'Shared Doc',
             'edit_reason': 'win A', 'expected_sha256': rev_a,
         })
 
         with self.assertRaises(brain_writer.WriteConflict):
-            mem.call('trace', {
+            mem.call('trace_mem', {
                 'bucket_id': mid, 'content': 'Window B body', 'title': 'Shared Doc',
                 'edit_reason': 'win B', 'expected_sha256': rev_b,
             })
@@ -333,7 +333,7 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
             self.assertEqual(reader.memory(mid)['body'], 'Window A body')
         rev_b_fresh = brain_read.memory_revision(db_path, mid, full=True)
         self.assertNotEqual(rev_b_fresh, rev_b)
-        mem.call('trace', {
+        mem.call('trace_mem', {
             'bucket_id': mid, 'content': 'Window B merged body', 'title': 'Shared Doc',
             'edit_reason': 'win B retry', 'expected_sha256': rev_b_fresh,
         })
@@ -358,7 +358,7 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
         )
         self.assertNotIn(mid, [r['id'] for r in raw_hits])
         self.assertNotIn(mid, [r['id'] for r in mem.search('Ephemeral lantern', rows=True)])
-        tool_text, tool_state, _ = native.invoke('breath_search', {'query': 'Ephemeral lantern'})
+        tool_text, tool_state, _ = native.invoke('recall', {'query': 'Ephemeral lantern'})
         self.assertEqual(tool_state, '成功')
         self.assertNotIn(mid, tool_text)
         mem.opening = []
@@ -367,12 +367,12 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
         # 2. Rejecting delete request restores visibility in BOTH raw search and product entry.
         native._save_delete_request({'request_id': 'del-1', 'memory_id': mid, 'status': 'rejected'})
         self.assertIn(mid, [r['id'] for r in mem.search('Ephemeral lantern', rows=True)])
-        tool_text2, _, _ = native.invoke('breath_search', {'query': 'Ephemeral lantern'})
+        tool_text2, _, _ = native.invoke('recall', {'query': 'Ephemeral lantern'})
         self.assertIn(mid, tool_text2)
 
         # 3. Edit + lock, then ACTUALLY EXECUTE panel_restore_version and verify restored body, versions, and protection state!
         rev1 = brain_read.memory_revision(db_path, mid, full=True)
-        mem.call('trace', {
+        mem.call('trace_mem', {
             'bucket_id': mid, 'content': 'Ephemeral lantern edited v2.',
             'edit_reason': 'edit v2', 'expected_sha256': rev1,
         })
@@ -394,7 +394,7 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
         self.assertTrue(mem.erase(mid))
         self.assertIsNone(mem.content_for(mid))
         self.assertEqual(mem.search('Ephemeral lantern', rows=True), [])
-        tool_text3, _, _ = native.invoke('breath_search', {'query': 'Ephemeral lantern'})
+        tool_text3, _, _ = native.invoke('recall', {'query': 'Ephemeral lantern'})
         self.assertNotIn(mid, tool_text3)
         self.assertNotIn('Ephemeral lantern', str(mem.context('Ephemeral lantern')))
 

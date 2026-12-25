@@ -7,7 +7,7 @@ from veil.chat.interactions import PROCESSING_LOG, interaction_activity, publish
 from veil.core.agent_types import ToolRejected, now
 
 WALLET_TOOL = {'type': 'function', 'function': {
-    'name': 'wallet',
+    'name': 'pocket',
     'description': 'View your virtual allowance or move it between pocket and savings, set a savings goal, record a virtual expense, gift or debt/credit. Debt and credit change the same signed pocket balance; savings goal shortfall includes any overdraft. No real money. Only the owner can reward, fine, edit or delete.',
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['view', 'save', 'withdraw', 'goal', 'gift', 'expense', 'owe', 'owed']},
@@ -150,7 +150,7 @@ def invoke(chat, args, record_id=None):
     history = result['transactions'][::-1]
     result.update(transactions=history[offset:offset+20], total=len(history),
                   next_offset=offset+20 if offset+20 < len(history) else None)
-    return json.dumps(result, ensure_ascii=False), '成功', 'wallet'
+    return json.dumps(result, ensure_ascii=False), '成功', 'pocket'
 
 
 def context_line(chat, events=None):
@@ -161,4 +161,4 @@ def context_line(chat, events=None):
         return f"{'-' if cents < 0 else ''}¥{abs(cents)//100}.{abs(cents)%100:02d}"
     return (f"Virtual wallet (not real money): pocket {money(state['pocket_cents'])}, "
             f"savings {money(state['savings_cents'])}. "
-            "Open your self tool group and use wallet to see history or manage it.")
+            "Open your self tool group and use pocket to see history or manage it.")

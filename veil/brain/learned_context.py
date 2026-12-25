@@ -666,11 +666,11 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         if not isinstance(args, dict):
             return 'arguments must be an object.', '被拒绝', name
         try:
-            if name == 'profile_manifest':
+            if name == 'profile_sheet':
                 return self.profile_manifest(args)
-            if name == 'profile_edit':
+            if name == 'jot_about_lan':
                 return self.profile_edit(args)
-            if name == 'ongoing_update':
+            if name == 'ongoing':
                 return self._invoke_ongoing(args, operation_id, **kwargs)
             return 'Unknown profile tool.', '被拒绝', name
         except UserError as exc:

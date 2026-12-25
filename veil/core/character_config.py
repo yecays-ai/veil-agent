@@ -13,7 +13,6 @@ from veil.paths import lab_name_problem
 from veil.persona import persona_versions
 from veil.persona.background import background_path
 from veil.persona.voice_style import voice_path
-from veil.tools.tool_aliases import validate_tool_aliases
 from veil.tools.tool_groups import TOOL_GROUPS
 
 
@@ -42,7 +41,6 @@ class Character:
     # Ticket 134: background memory work uses this model; None means the chat model.
     background_provider: dict = None
     models: object = None
-    tool_aliases: dict = None
     # Ticket 390: ordinary-chat work checkpoint (see [context] in character.toml).
     context: dict = None
     # Ticket 394: where the persona file is, for saving it from the Peter page.
@@ -270,7 +268,6 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
             'apps_file': apps_file,
             'idle_seconds': idle_seconds,
         }
-    tool_aliases = validate_tool_aliases(cfg.get('tool_aliases'))
     screen_pop = cfg.get('screen_pop')
     if screen_pop is not None:
         screen_pop = {'enabled': _enabled_table(screen_pop, 'screen_pop')}
@@ -281,7 +278,7 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
         # Native memory runs on the tool loop; files stay off unless [tools] says otherwise.
         tools = {'enabled': False, 'folder': f'data/{character_id}/workspace',
                  'max_steps': 6, 'max_result_bytes': 8192}
-    return tools, windows_observation, windows_interaction, tool_aliases, screen_pop
+    return tools, windows_observation, windows_interaction, screen_pop
 
 
 def load_character(root, character_id):
@@ -304,7 +301,7 @@ def load_character(root, character_id):
         (models, provider_name, provider, background_provider,
          chat_output_limit, tools_output_limit) = _startup_models(root, character_id, cfg)
         (tools, windows_observation, windows_interaction,
-         tool_aliases, screen_pop) = _tool_settings(root, cfg, character_id, tools_output_limit)
+         screen_pop) = _tool_settings(root, cfg, character_id, tools_output_limit)
         autonomy = dict(cfg.get('autonomy', {}))
         interval = positive_int(autonomy.get('interval_minutes', 180))
         daily_runs = positive_int(autonomy.get('daily_max_runs', 6))
@@ -418,7 +415,6 @@ def load_character(root, character_id):
                          background=str(background_path(persona_path)),
                          voice_style=str(voice_path(persona_path)),
                          background_provider=background_provider, models=models, model_revision=models.revision,
-                         tool_aliases=tool_aliases,
                          context={'work_checkpoint': keep_checkpoint},
                          user_persona=user_persona, root=str(root), user_name=str(cfg.get('user_name') or '用户'))
     except UserError:

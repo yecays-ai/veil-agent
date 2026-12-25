@@ -70,15 +70,15 @@ class LearnedContextChatTests(unittest.TestCase):
             instruction = next(row['content'] for row in messages if 'Current user message references' in (row.get('content') or ''))
             source = re.findall(r'chat:[a-zA-Z0-9_-]+', instruction)[-1]
             self.assertIn('section "facts"', instruction)
-            self.assertIn('profile_edit', {t['function']['name'] for t in kwargs['tools']})
+            self.assertIn('jot_about_lan', {t['function']['name'] for t in kwargs['tools']})
             results = [row['content'] for row in messages if row['role'] == 'tool']
             if not results:
-                return response(name='profile_manifest', args={'section': 'facts'})
+                return response(name='profile_sheet', args={'section': 'facts'})
             if len(results) == 1:
                 entries = json.loads(results[-1])['sections']['facts']['entries']
                 old = next((row for row in entries if row['text'] == dialogue[0][1]), None)
                 op = {'op': 'replace', 'id': old['id']} if old else {'op': 'add'}
-                return response(name='profile_edit', args={'section': 'facts', 'ops': [
+                return response(name='jot_about_lan', args={'section': 'facts', 'ops': [
                     {**op, 'text': fact, 'sources': [source]}]})
             self.assertIn('Saved', results[-1])
             return response('got it')
@@ -108,7 +108,7 @@ class LearnedContextChatTests(unittest.TestCase):
         chat.send(agreement, message_id='source1')
         add_note(chat.profile, 'relationship', agreement, status='confirmed', sources=['chat:source1'])
         add_note(chat.profile, 'growth', 'Anger needs repair, not a report.')
-        chat.profile.invoke('ongoing_update', {'action': 'add', 'text': 'Lan is angry and has not replied.'})
+        chat.profile.invoke('ongoing', {'action': 'add', 'text': 'Lan is angry and has not replied.'})
         self.assertEqual(chat.profile.relationship_items()[0]['status'], 'confirmed')
         (self.root / 'persona/test.md').write_text('A new persona', encoding='utf-8')
         chat.reload_persona()

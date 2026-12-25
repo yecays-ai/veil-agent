@@ -26,7 +26,7 @@ CONTEXT_LIMIT_MARKERS = (
 )
 
 MODEL_ROUTING_TOOL = {'type': 'function', 'function': {
-    'name': 'model_routing',
+    'name': 'swap_brain',
     'description': ('Inspect current and actual model/channel, authorized candidates, capabilities, recent failures, '
                     'cooldowns, latency and cost, or temporarily switch to an authorized candidate for this turn without changing the long-term default.'),
     'parameters': {'type': 'object', 'properties': {
@@ -368,26 +368,26 @@ class ModelRouter:
     def invoke_tool(self, cfg, budget, model, args, *, role='peter', messages=None, tools=None, actual_model=None, find_paused_task=None, autonomy=False):
         action = args.get('action') if isinstance(args, dict) else None
         if action not in ('inspect', 'select', 'reset'):
-            return 'model_routing requires action: inspect, select, or reset.', '被拒绝', 'model_routing'
+            return 'swap_brain requires action: inspect, select, or reset.', '被拒绝', 'swap_brain'
         if action == 'inspect':
             return json.dumps(self.inspect_state(cfg, budget, role=role, actual_model=actual_model, find_paused_task=find_paused_task),
-                              ensure_ascii=False, separators=(',', ':')), '成功', 'model_routing'
+                              ensure_ascii=False, separators=(',', ':')), '成功', 'swap_brain'
         if action == 'reset':
             self.turn.override = self.turn.candidate_id = None
-            return 'Temporary model override cleared; using the configured default model.', '成功', 'model_routing'
+            return 'Temporary model override cleared; using the configured default model.', '成功', 'swap_brain'
         if not (mid := args.get('model_id').strip() if isinstance(args.get('model_id'), str) else ''):
-            return 'select requires model_id from model_routing(action="inspect").', '被拒绝', 'model_routing'
+            return 'select requires model_id from swap_brain(action="inspect").', '被拒绝', 'swap_brain'
         if (cand := next((c for c in self._candidates_for_role(cfg, role) if c['id'] == mid), None)) is None:
-            return f'Model {mid!r} is not an authorized candidate for this role (having an API key does not grant authorization).', '被拒绝', 'model_routing'
+            return f'Model {mid!r} is not an authorized candidate for this role (having an API key does not grant authorization).', '被拒绝', 'swap_brain'
         try:
             reason, _ = self._prepare_candidate(cfg, budget, model, cand, role, messages, tools, select_only=True, autonomy=autonomy)
         except UserError as exc:
-            return f'Cannot switch model: {exc}', '被拒绝', 'model_routing'
+            return f'Cannot switch model: {exc}', '被拒绝', 'swap_brain'
         if reason:
-            return f'Model {mid!r} cannot be selected right now ({reason}).', '被拒绝', 'model_routing'
+            return f'Model {mid!r} cannot be selected right now ({reason}).', '被拒绝', 'swap_brain'
         self.turn.override = {**_model_info(cand), 'provider': cand['provider'], 'temporary': True, 'reason': str(args.get('reason') or '').strip()[:200]}
         return (f"Temporarily switched to authorized candidate {cand['id']} "
-                f"({cand['provider'].get('model')}, channel {cand['name']}) for this turn. Long-term default is unchanged."), '成功', 'model_routing'
+                f"({cand['provider'].get('model')}, channel {cand['name']}) for this turn. Long-term default is unchanged."), '成功', 'swap_brain'
 
     @staticmethod
     def _output_capacity(cfg, role, tool_turn):
@@ -417,7 +417,7 @@ class ModelRouter:
         return replace(cfg, max_output_tokens=tokens)
 
     def _prepare_candidate(self, base_cfg, budget, model, candidate, role, messages, tools, *, autonomy=False, budget_preflight=False,
-                           select_only=False, switched_tool_route=False, precomputed_tokens=None, transform_messages=None, ignore_cooldown=False,
+                           select_only=False, switched_tool_route=False, precomputed_tokens=None, ignore_cooldown=False,
                            media_dir=None, transcribe=None):
         from veil.chat.attachment_utils import project_media
         cfg, mid = self._candidate_cfg(base_cfg, candidate, role, tools, autonomy=autonomy), candidate['id']
@@ -455,7 +455,7 @@ class ModelRouter:
             tokens = budget.input_tokens(cfg, history, tools)
         if tokens is not None and tokens > cfg.provider['max_input_tokens']:
             return 'context_too_long', None
-        outbound = transform_messages(history) if transform_messages else history
+        outbound = history
         if media_dir is not None and not select_only:
             outbound = project_media(outbound, protocol=proto, images=allow_image, audio=allow_audio, files=allow_pdf, video=allow_video,
                                      media_dir=media_dir, transcribe=transcribe)
@@ -542,7 +542,7 @@ class ModelRouter:
         return False
 
     def dispatch_step(self, chat, *, role, messages, tools, request_id, autonomy, tool_turn, precomputed_tokens=None,
-                      reservation=None, previous_usage=(None, None), short_receipt=False, transform_messages=None, prepare_step=None,
+                      reservation=None, previous_usage=(None, None), short_receipt=False, prepare_step=None,
                       voice_listener=None):
         chat.budget._require_verified()
         chat.budget.totals()
@@ -564,7 +564,7 @@ class ModelRouter:
                 try:
                     reason, prep = self._prepare_candidate(chat.cfg, chat.budget, chat.model, cand, role, messages, tools, autonomy=chat.turn.autonomy,
                                                            switched_tool_route=tool_turn and not same, precomputed_tokens=precomputed_tokens if same else None,
-                                                           transform_messages=transform_messages, ignore_cooldown=not autonomy and cand is ordered[0],
+                                                           ignore_cooldown=not autonomy and cand is ordered[0],
                                                            media_dir=self.store.root / chat.cfg.id / 'media', transcribe=getattr(chat, 'voice_info', None))
                 except RequestNotSent as exc:
                     not_sent_err = exc

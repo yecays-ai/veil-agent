@@ -220,7 +220,7 @@ class MemoryTests(unittest.TestCase):
         self.store.replace('fake/memory/_agent/state.jsonl',
                            {'state': {'entries': {key: {'hidden': True, 'deleted': True}}}})
         archived = self.save('archived not deleted')
-        self.memory.call('trace', {'bucket_id': archived, 'archive': True})
+        self.memory.call('trace_mem', {'bucket_id': archived, 'archive': True})
         reopened = self.open()
         self.assertIsNone(self._brain_row(reopened, key))
         self.assertIsNotNone(self._brain_row(reopened, archived))
@@ -345,10 +345,10 @@ class MemoryTests(unittest.TestCase):
     def test_memory_tool_diagnostic_keeps_only_the_safe_error_code(self):
         with patch('veil.brain.recall.brain_retrieval.active_search', side_effect=MemoryToolError('unknown')):
             with self.assertRaises(MemoryToolError):
-                self.memory.call('breath_search', {'query': 'FICTIONAL_QUERY'})
+                self.memory.call('recall', {'query': 'FICTIONAL_QUERY'})
         row = json.loads(self.diagnostics_text().splitlines()[-1])
         self.assertEqual(row, {
-            'time': row['time'], 'code': 'memory_tool_failed', 'tool': 'breath_search',
+            'time': row['time'], 'code': 'memory_tool_failed', 'tool': 'recall',
             'error_type': 'MemoryToolError', 'error_code': 'unknown',
         })
         self.assertNotIn('FICTIONAL_QUERY', self.diagnostics_text())

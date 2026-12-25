@@ -12,7 +12,6 @@ from veil.core.budget import ActivityState
 from veil.core.model_routing import MODEL_ROUTING_TOOL
 from veil.tools import pending_approvals as approval_requests, tool_failures
 from veil.tools.subagents import SUBAGENT_TOOL
-from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name
 
 _ESC_MAP = {'\n': '\\n', '\r': '\\r', '\t': '\\t'}
 
@@ -35,13 +34,13 @@ def _p(typ, *, description=None, **kw):
 
 
 _COUNT = {'count': _p('integer', description='Default 3.', minimum=1, maximum=10)}
-CAPABILITY_HISTORY = _fn('capability_history', description='Look up the dated record of when your abilities were added or changed. Read-only; it grants nothing.')
-AUTONOMY_HISTORY = _fn('autonomy_history', description='Read your recent autonomous activities, newest first.', props=_COUNT)
+CAPABILITY_HISTORY = _fn('patch_notes', description='Look up the dated record of when your abilities were added or changed. Read-only; it grants nothing.')
+AUTONOMY_HISTORY = _fn('my_log', description='Read your recent autonomous activities, newest first.', props=_COUNT)
 AUTONOMY_HISTORY_WITH_STATUS = _fn(
-    'autonomy_history', description='See what you’ve been up to on your own, or check how many wakes you have left today. Read-only.',
+    'my_log', description='See what you’ve been up to on your own, or check how many wakes you have left today. Read-only.',
     props={'view': _p('string', description='Recent activities (default), or today’s wake count and remaining wakes.', enum=['recent', 'wakes_today']), **_COUNT})
 AUTONOMY_SET_NEXT_WAKE = _fn(
-    'set_next_wake',
+    'set_my_alarm',
     description=('Set an alarm to wake yourself at an exact local time, with a short note to your future self about why '
                  '(what you want to continue, or that you want to come back to the user). You can keep several alarms; '
                  'each rings once. It must be at least 15 minutes from now and no more than 7 days away. Alarms ring even '
@@ -51,7 +50,7 @@ AUTONOMY_SET_NEXT_WAKE = _fn(
            'reason': _p('string', description='One short note to your future self: why you want to wake then.', maxLength=300),
            'cancel': _p('string', description='Only with an empty at: the alarm id to cancel, or "all".', maxLength=32)}, req=('at', 'reason'))
 REQUEST_APPROVAL = _fn(
-    'request_approval',
+    'beg_lan',
     description='Ask {user_name} with one decision card: enable a disabled feature, extra_wake, budget for one activity, or action for a decision only. Do not duplicate another tool’s approval card.',
     props={'kind': _p('string', enum=['budget', 'action', 'extra_wake', 'enable']),
            'amount_cny': _p('number', description='Required for budget; yuan.', minimum=0, maximum=50),
@@ -60,14 +59,14 @@ REQUEST_APPROVAL = _fn(
            'reason': _p('string', description='Why this is needed.', maxLength=200),
            'activity': _p('string', description='Budget activity; default autonomy.', enum=['autonomy', 'glance', 'chat'])}, req=('kind', 'summary', 'reason'))
 APPROVAL_EXTRA_WAKE = _fn(
-    'request_approval',
+    'beg_lan',
     description='Ask {user_name} for one more wake today if there’s something you want to come back to. This only sends a request; it does not change today’s budget or bypass quiet hours.',
     props={
         **{k: REQUEST_APPROVAL['function']['parameters']['properties'][k] for k in ('summary', 'reason')},
         'kind': _p('string', enum=['extra_wake']),
     }, req=('kind', 'summary', 'reason'))
 AUTONOMY_SET_WAKE_RHYTHM = _fn(
-    'set_wake_rhythm',
+    'adjust_my_clock',
     description=('Choose how often you wake on your own for a while. normal: the usual rhythm. quieter: fewer natural wakes. '
                  'silent: no natural wakes at all (alarms you set still ring). custom: about every interval_minutes. The choice '
                  'lasts minutes, then goes back to normal by itself; mode normal ends it early. Setting it again replaces the current choice.'),
@@ -75,18 +74,18 @@ AUTONOMY_SET_WAKE_RHYTHM = _fn(
            'minutes': _p('integer', description='How long the choice lasts (not needed for normal).', minimum=15, maximum=4320),
            'interval_minutes': _p('integer', description='Only for custom: average minutes between natural wakes.', minimum=30, maximum=360),
            'reason': _p('string', description='One short sentence on why, for your future self.', maxLength=300)}, req=('mode',))
-SEND_MESSAGE = _fn('send_message', props={'text': _p('string'), 'done': _p('boolean', description='True ends the turn.')}, req=())
+SEND_MESSAGE = _fn('bubble_up', props={'text': _p('string'), 'done': _p('boolean', description='True ends the turn.')}, req=())
 STAY_SILENT = _fn('stay_silent')
 REPLY_LATER = _fn('reply_later', props={
     'minutes': _p('integer', minimum=1), 'at': _p('string', maxLength=64),
     'note': _p('string', minLength=1, maxLength=300), 'cancel': _p('boolean'),
 })
-RECALL_MESSAGE = _fn('recall_message', props={'message_id': _p('string', minLength=1, maxLength=100)}, req=('message_id',))
+RECALL_MESSAGE = _fn('unsend', props={'message_id': _p('string', minLength=1, maxLength=100)}, req=('message_id',))
 GENERATE_IMAGE = _fn(
     'generate_image',
     description=('Generate an image with the configured image model (incurs image-gen cost). '
                  'Set include_self_reference=true only when depicting yourself so your saved face reference and fixed appearance are passed as model input; '
-                 'describe clothing, pose, scene, and expression in prompt. Returns a capture_ref you can send with send_message(capture_ref=...).'),
+                 'describe clothing, pose, scene, and expression in prompt. Returns a capture_ref you can send with bubble_up(capture_ref=...).'),
     props={'prompt': _p('string', minLength=1, maxLength=2000, description='Visual description of scene, clothing, pose, expression, and style.'),
            'include_self_reference': _p('boolean', description='True only when generating yourself; attaches your saved face reference.'),
            'aspect_ratio': _p('string', enum=['1:1', '3:4', '4:3', '9:16', '16:9'], description='Optional aspect ratio.')},
@@ -102,12 +101,12 @@ SECTION_PARAM = _p('string', description='facts=user details; growth=your lesson
 RELATIONSHIP_STATUS = _p('string', description='relationship only: confirmed needs user evidence (chat:/event:/memory:); else uncertain.', enum=['confirmed', 'uncertain'])
 RELATIONSHIP_SOURCES = _p('array', description='Cite chat:<id> for facts, or chat:/event:/memory: for relationship.', items=_p('string'))
 PROFILE_MANIFEST = _fn(
-    'profile_manifest',
+    'profile_sheet',
     description="Read the editable profile on demand: each section's used/limit bytes and every current entry's id, exact text, author, lock, sources, byte size and whether it needs the user's approval. Use it before merging, shortening or retiring anything; do not guess ids or old text. Not carried on every turn.",
     props={'section': _p('string', description='Omit to read all four sections.', enum=['facts', 'growth', 'relationship', 'ongoing'])})
 PROFILE_EDIT = _fn(
-    'profile_edit',
-    description='Atomic profile edit (read profile_manifest first). Ops: add (text), replace (id, text, optional inherit_from), retire (id). To merge, replace one with inherit_from and retire the others. Omit sources when reorganizing; new claims need sources. User-authored entries need approval; locked entries cannot change.',
+    'jot_about_lan',
+    description='Atomic profile edit (read profile_sheet first). Ops: add (text), replace (id, text, optional inherit_from), retire (id). To merge, replace one with inherit_from and retire the others. Omit sources when reorganizing; new claims need sources. User-authored entries need approval; locked entries cannot change.',
     props={'section': SECTION_PARAM, 'ops': _p('array', minItems=1, maxItems=20, items={
         'type': 'object', 'required': ['op'], 'additionalProperties': False, 'properties': {
             'op': _p('string', enum=['add', 'replace', 'retire']), 'id': _p('string', description='Manifest id for replace/retire.'),
@@ -115,7 +114,7 @@ PROFILE_EDIT = _fn(
             'inherit_from': _p('array', description='Merged ids whose evidence carries over.', items=_p('string')),
         }})}, req=('section', 'ops'))
 ONGOING_TOOL = _fn(
-    'ongoing_update',
+    'ongoing',
     description='Track unfinished promises, plans, disputes, or active work (shown every turn; keep short). Check chat/memory before add/update/complete and keep sources (or status=uncertain). For complete, cite ending evidence in sources. Use action=list to read completed items. Shorten or complete old items when near budget.',
     props={'action': _p('string', enum=['add', 'update', 'complete', 'reopen', 'list']), 'id': _p('string', description='Required for update/complete/reopen.'),
            'offset': _p('integer', description='Pagination offset for list.', minimum=0), 'text': _p('string', description='Short current state (required for add).'),
@@ -211,7 +210,7 @@ def tool_schemas(chat, inventory=False, full=False):
     from veil.life.life_records import LIFE_TOOL
     from veil.life.wallet import WALLET_TOOL
     from veil.life.bookkeeping import BOOKKEEPING_TOOL
-    from veil.tools.tool_access import LOCAL_TOOL_POLICIES, permitted_tools
+    from veil.tools.tool_access import permitted_tools
 
     configurable, tcfg = inventory or full, chat.cfg.tools or {}
     tools_on, host_on = tcfg.get('enabled', True), tcfg.get('host_execution') is True
@@ -268,13 +267,6 @@ def tool_schemas(chat, inventory=False, full=False):
         schemas = [s for s in schemas if s['function']['name'] not in omitted]
         if hidden:
             schemas.append(expand_schema(hidden, local_mcp='mcp_local' in omitted, directories=directories))
-    reserved = LOCAL_TOOL_POLICIES.keys() | {
-        'send_message', 'recall_message', 'message_interact', 'card_action', 'stay_silent', 'reply_later', 'screen_pop',
-        'capability_history', 'autonomy_history', 'search_chat_history', 'profile_manifest', 'profile_edit', 'ongoing_update',
-        'thought', 'life_record', 'wallet', 'bookkeeping', 'long_task_status', 'long_task_update', 'set_next_wake', 'set_wake_rhythm',
-        'request_approval', 'expand_capability', 'stickers', 'mcp_status', 'mcp_local', 'model_routing', 'subagent', 'experience_reflect', 'generate_image',
-    }
-    schemas, active_aliases = alias_tool_schemas(schemas, chat.tool_aliases, reserved)
     if overrides := prompts.tool_overrides():
         for i, s in enumerate(schemas):
             fn = s.get('function') or {}
@@ -283,10 +275,8 @@ def tool_schemas(chat, inventory=False, full=False):
     schemas[:] = (render_tool_identity(s, chat.cfg) for s in schemas)
     if inventory:
         from veil.tools.tool_groups import inventory as tool_inventory
-        return tool_inventory(schemas, chat.tool_groups, active_aliases,
+        return tool_inventory(schemas, chat.tool_groups,
                               services=chat.mcp_services, selected=chat.expanded_groups)
-    if not full:
-        chat.active_tool_aliases = active_aliases
     return schemas
 
 
@@ -323,9 +313,7 @@ def expand_capability(chat, arguments):
     if directory and all(g in catalogs for g in opened):
         return directory, '成功', 'expand_capability'
     schemas = tool_schemas(chat)
-    originals = {alias: name for name, alias in chat.active_tool_aliases.items()}
-    available, _ = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy,
-                                   originals=originals)
+    available, _ = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
     names = [name for g in opened for name in available.get(g, ())]
     return f'Available next step: {", ".join(names) or "none"}. {directory}'.rstrip(), '成功', 'expand_capability'
 
@@ -336,10 +324,7 @@ def _tick_expanded_groups(chat, autonomy):
 
 def _resolve_tool_name(chat, name, schemas=None):
     schemas = tool_schemas(chat) if schemas is None else schemas
-    active = getattr(schemas, 'aliases', chat.active_tool_aliases)
-    rev = {a: o for o, a in active.items()}
-    avail = {rev.get(n, n) for s in schemas if (n := s.get('function', {}).get('name')) is not None}
-    return resolve_tool_name(name, chat.tool_aliases, active, avail)
+    return name if any(s.get('function', {}).get('name') == name for s in schemas) else None
 
 
 def current_request_tool_schemas(chat):
@@ -351,14 +336,13 @@ def current_capability_snapshot(chat, schemas=None, *, include_names=True):
     if schemas is None:
         active = chat._active_capability_schemas
         schemas = active if active is not None else current_request_tool_schemas(chat)
-    groups, offered_names, rev = {}, [], {a: o for o, a in getattr(schemas, 'aliases', chat.active_tool_aliases).items()}
+    groups, offered_names = {}, []
     for s in schemas:
         if not isinstance(name := s.get('function', {}).get('name'), str):
             continue
-        canonical = rev.get(name, name)
         offered_names.append(name)
-        policy = chat.mcp_services.permission_for(canonical) if canonical.startswith('mcp__') else tool_policy(canonical)
-        label = capability_policy_label(policy, canonical, chat.cfg)
+        policy = chat.mcp_services.permission_for(name) if name.startswith('mcp__') else tool_policy(name)
+        label = capability_policy_label(policy, name, chat.cfg)
         if include_names:
             groups.setdefault(label, []).append(name)
         else:

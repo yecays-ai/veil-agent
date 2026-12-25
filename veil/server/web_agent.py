@@ -596,7 +596,7 @@ class Hub:
         def save(command, context, event, total, item):
             request_id, call_id, run_id = context
             style, stamp = command['style'], now()
-            row = {'request_id': request_id, 'call_id': call_id, 'tool': 'screen_pop',
+            row = {'request_id': request_id, 'call_id': call_id, 'tool': 'ambush_screen',
                    'path': style, 'state': '成功', 'time': stamp, 'screen_pop_event': event,
                    'screen_pop_style': style, 'screen_pop_total': total}
             if run_id:

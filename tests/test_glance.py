@@ -67,8 +67,8 @@ class GlanceObservationTests(unittest.TestCase):
         self.assertEqual(metadata['title'], 'Library')
         self.assertIn('Steam', observed)
         self.assertEqual(glance.chat.windows.invoke.call_args_list, [
-            call('windows_foreground', {}),
-            call('windows_observe', {'window_id': 'w1', 'visual_fallback': 'force'}, should_stop=glance.should_yield),
+            call('peek_screen', {}),
+            call('eye_window', {'window_id': 'w1', 'visual_fallback': 'force'}, should_stop=glance.should_yield),
         ])
 
     def test_glance_runs_even_when_global_activity_is_paused(self):

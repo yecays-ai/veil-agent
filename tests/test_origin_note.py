@@ -14,21 +14,21 @@ OK = '成功'
 class OriginNoteTests(unittest.TestCase):
     def test_garden_tools_become_a_place(self):
         tools = [{'tool': 'mcp__galatea_garden__create_reply', 'path': 'x', 'state': OK},
-                 {'tool': 'send_message', 'path': 'hi', 'state': OK}]
+                 {'tool': 'bubble_up', 'path': 'hi', 'state': OK}]
         self.assertEqual(origin_note(tools), 'the garden forum')
 
     def test_island_and_forum_both_named_failed_tools_ignored(self):
         tools = [{'tool': 'mcp__galatea_garden__nostos_status', 'path': '', 'state': OK},
                  {'tool': 'mcp__galatea_garden__list_threads', 'path': '', 'state': OK},
-                 {'tool': 'web_search', 'path': '', 'state': '出错'}]
+                 {'tool': 'rabbit_hole', 'path': '', 'state': '出错'}]
         self.assertEqual(origin_note(tools), 'the garden forum, the garden island game')
 
     def test_nothing_notable_gives_no_note(self):
-        self.assertEqual(origin_note([{'tool': 'send_message', 'path': '', 'state': OK}]), '')
+        self.assertEqual(origin_note([{'tool': 'bubble_up', 'path': '', 'state': OK}]), '')
         self.assertEqual(origin_note([]), '')
 
     def test_lab_write_and_unknown_service(self):
-        tools = [{'tool': 'write_file', 'path': 'a.md', 'state': OK},
+        tools = [{'tool': 'scribble', 'path': 'a.md', 'state': OK},
                  {'tool': 'mcp__newthing__do', 'path': '', 'state': OK}]
         self.assertEqual(origin_note(tools), 'another service, your lab')
 
@@ -38,8 +38,8 @@ class OriginNoteTests(unittest.TestCase):
         self.assertEqual(origin_note([dict(printed, state='\u51fa\u9519')]), '')
 
     def test_alias_is_resolved(self):
-        tools = [{'tool': 'alias_reply', 'path': '', 'state': OK}]
-        self.assertEqual(origin_note(tools, lambda n: 'mcp__galatea_garden__create_reply'), 'the garden forum')
+        tools = [{'tool': 'scribble', 'path': '', 'state': OK}]
+        self.assertEqual(origin_note(tools), 'your lab')
 
 
 class HistoryTests(unittest.TestCase):

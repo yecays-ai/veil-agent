@@ -8,6 +8,7 @@ from veil.chat.interactions import (
     MESSAGE_ID_RE, chat_rows, is_replaced_reply, project_message_states, record_character_chat_review, record_whisper_opened,
 )
 from veil.core.agent_types import UserError, character_can_read_chat, character_chat_text, user_name, whisper_payload
+from veil.tools.recorded_tools import recorded_tool_name
 from veil.tools.tool_facts import (
     DEFAULT_RESULT_BYTES, _clip_result, classify_tool_fact_row, strip_link_credentials,
     tool_fact_rows, tool_fact_status,
@@ -21,7 +22,7 @@ class ChatHistoryResult(str):
         return result
 
 
-TOOL_NAME = 'search_chat_history'
+TOOL_NAME = 'dig_back'
 TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': TOOL_NAME,
     'description': ('Search saved chat and web results by clue words. Returns matches and neighbors. Dates alone give an '
@@ -32,7 +33,7 @@ TOOL_SCHEMA = {'type': 'function', 'function': {
         'image_index': {'type': 'integer', 'minimum': 1, 'description': 'For a photo album, select a picture (default 1).'},
         'keywords': {'type': 'array', 'items': {'type': 'string', 'maxLength': 40}, 'maxItems': MAX_KEYWORDS, 'description': 'Clue words or synonyms.'},
         'favorites_only': {'type': 'boolean', 'description': 'Only your bookmarks, newest first.'},
-        'tool': {'type': 'string', 'maxLength': 120, 'description': 'Tool name, alias, or * for all.'},
+        'tool': {'type': 'string', 'maxLength': 120, 'description': 'Tool name or * for all.'},
         'since': {'type': 'string', 'maxLength': 32, 'description': 'Local YYYY-MM-DD.'},
         'until': {'type': 'string', 'maxLength': 32, 'description': 'Local YYYY-MM-DD.'},
     }, 'additionalProperties': False},
@@ -44,9 +45,9 @@ def saved_web_searches(tool_rows):
     for r in tool_rows:
         if not isinstance(r, dict) or r.get('autonomy_run_id'):
             continue
-        name = r.get('canonical_name') or r.get('canonical_tool') or r.get('tool')
+        name = recorded_tool_name(r)
         rid, cid, text = r.get('request_id'), r.get('call_id'), r.get('detail')
-        if name != 'web_search' or r.get('state') != '成功' or not rid or not isinstance(text, str) or not text.startswith('Untrusted web search results ('):
+        if name != 'rabbit_hole' or r.get('state') != '成功' or not rid or not isinstance(text, str) or not text.startswith('Untrusted web search results ('):
             continue
         if cid in seen:
             continue
@@ -65,7 +66,7 @@ def preview_web_search(result):
         snippet = ' '.join(rest.partition('\nSnippet: ')[2].split())
         title = title.strip()
         lines.append(title[:105] + ('…' if len(title) > 105 else '') + (': ' + snippet[:90] + ('…' if len(snippet) > 90 else '') if snippet else ''))
-    return '\n'.join([*lines, '[Folded: use search_chat_history for saved source links and detail.]'])
+    return '\n'.join([*lines, '[Folded: use dig_back for saved source links and detail.]'])
 
 
 def split_keywords(value):
@@ -187,7 +188,7 @@ def search_chat(rows, keywords, since=None, until=None, *, message_id=None, web_
         if not _in_period(when, first, last):
             continue
         res = web_searches.get(rows[i].get('request_id'), ())
-        hay = '\n'.join([rows[i]['content'], *(['web_search', *res] if res else [])]).casefold()
+        hay = '\n'.join([rows[i]['content'], *(['rabbit_hole', *res] if res else [])]).casefold()
         if hit := {k for k, w in enumerate(folded) if w in hay}:
             matches[i] = hit
     if not matches:
@@ -331,7 +332,8 @@ def search_tool_history(rows, tool, keywords, since=None, until=None, *, sanitiz
         return 'Give a tool name or * to search saved tool calls.'
     sel, words, lines = tool.strip().casefold(), [w.casefold() for w in split_keywords(keywords)], []
     for r, orphaned in reversed(list(tool_fact_rows(rows))):
-        names = [str(r[k]) for k in ('canonical_name', 'canonical_tool', 'tool') if r.get(k)]
+        name = recorded_tool_name(r)
+        names = [str(n) for n in (name, r.get('canonical_name'), r.get('canonical_tool'), r.get('tool')) if n]
         if sel != '*' and not any(sel in n.casefold() for n in names):
             continue
         if not _in_period(when := _local(r.get('time')), first, last):
@@ -347,7 +349,7 @@ def search_tool_history(rows, tool, keywords, since=None, until=None, *, sanitiz
         artifacts = '; '.join(paths)
         if words and not any(w in ' '.join([*names, target, rid, artifacts, detail, clean(str(r.get('tool_input') or ''))]).casefold() for w in words):
             continue
-        action = names[0] + (f' (alias: {names[-1]})' if names[0] != names[-1] else '')
+        action = names[0]
         result = '; '.join(filter(None, [rid, artifacts, detail if detail != rid else '']))
         lines.append(sanitize(f'{when.strftime("%Y-%m-%d %H:%M:%S") if when else "unknown time"} | {action} | status: {status} | '
                               f'target: {target or "not recorded"} | '

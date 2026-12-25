@@ -121,7 +121,7 @@ class HostJobs(JobRecords):
     def active_context(self):
         with self.lock:
             ids = ', '.join(self.active)
-        return f'Active host jobs: {ids}. Use long_task_status; completion will arrive automatically.' if ids else ''
+        return f'Active host jobs: {ids}. Use quest_check; completion will arrive automatically.' if ids else ''
 
     def start(self, command, cwd, timeout, should_stop, *, detach=False):
         task = current_execution_task()
@@ -232,7 +232,7 @@ class HostJobs(JobRecords):
                     LOG.exception('Could not finalize subagent child job %s', job)
             return
         try:
-            self.notices.add(f"Host job {job} {data['status']}. Use long_task_status with job_id for results.",
+            self.notices.add(f"Host job {job} {data['status']}. Use quest_check with job_id for results.",
                              kind='host_job', execution_task_id=data['execution_task_id'], notice_id=job)
             with self.lock:
                 self._save(dict(data, notified=True))

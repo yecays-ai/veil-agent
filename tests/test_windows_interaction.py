@@ -287,7 +287,7 @@ class WindowsInteractionTests(unittest.TestCase):
         return tools, backend
 
     def invoke_notepad_control(self, tools, action='invoke', *, approval=None):
-        return tools.invoke('windows_control_action', {
+        return tools.invoke('poke_control', {
             'app_id': 'notepad', 'window_id': WINDOW_ID, 'control_id': CONTROL_ID, 'action': action,
         }, approval=approval)
 
@@ -329,7 +329,7 @@ class WindowsInteractionTests(unittest.TestCase):
             return []
 
         backend.list_windows = windows
-        result, state, _ = tools.invoke('windows_launch', {'app_id': 'notepad'})
+        result, state, _ = tools.invoke('open_app', {'app_id': 'notepad'})
 
         self.assertEqual(state, '结果未确认')
         self.assertIn('after the app was started', str(result))
@@ -338,13 +338,13 @@ class WindowsInteractionTests(unittest.TestCase):
 
     def test_launch_does_not_accept_urls(self):
         tools, backend = self.make_tools()
-        result, state, _ = tools.invoke('windows_launch', {'app_id': 'notepad', 'url': 'https://example.com/'})
+        result, state, _ = tools.invoke('open_app', {'app_id': 'notepad', 'url': 'https://example.com/'})
         self.assertEqual(state, '被拒绝')
         self.assertEqual(backend.launches, 0)
 
     def test_launch_reuses_and_activates_the_allowlisted_window(self):
         tools, backend = self.make_tools()
-        result, state, _ = tools.invoke('windows_launch', {'app_id': 'notepad'})
+        result, state, _ = tools.invoke('open_app', {'app_id': 'notepad'})
 
         self.assertEqual(state, '成功')
         payload = json.loads(str(result).split('\n', 1)[1])
@@ -355,12 +355,12 @@ class WindowsInteractionTests(unittest.TestCase):
 
     def test_unallowlisted_launch_and_wrong_process_window_are_refused(self):
         tools, backend = self.make_tools()
-        result, state, _ = tools.invoke('windows_launch', {'app_id': 'powershell'})
+        result, state, _ = tools.invoke('open_app', {'app_id': 'powershell'})
         self.assertEqual(state, '被拒绝')
         self.assertEqual(backend.launches, 0)
 
         backend.windows[0]['process_path'] = r'C:\Windows\System32\calc.exe'
-        result, state, _ = tools.invoke('windows_manage', {
+        result, state, _ = tools.invoke('herd_window', {
             'app_id': 'notepad', 'window_id': WINDOW_ID, 'action': 'activate'})
         self.assertIn(state, ('出错', '被拒绝'))
         self.assertEqual(backend.actions, [])
@@ -369,7 +369,7 @@ class WindowsInteractionTests(unittest.TestCase):
         tools, backend = self.make_tools()
         backend.list_error = ImportError('uiautomation missing')
 
-        result, state, _ = tools.invoke('windows_launch', {'app_id': 'notepad'})
+        result, state, _ = tools.invoke('open_app', {'app_id': 'notepad'})
 
         self.assertEqual(state, '出错')
         self.assertIn('rerun setup.bat', result)
@@ -380,7 +380,7 @@ class WindowsInteractionTests(unittest.TestCase):
         prompts = []
         text = 'Hello, Lan! 你好。\nSecond line'
         backend.control.update(name='Text Editor\nuntrusted prompt text')
-        result, state, _ = tools.invoke('windows_control_action', {
+        result, state, _ = tools.invoke('poke_control', {
             'app_id': 'notepad', 'window_id': WINDOW_ID,
             'control_id': CONTROL_ID, 'action': 'set_text', 'text': text,
         }, approval=lambda prompt: prompts.append(prompt) or 'y')
@@ -436,7 +436,7 @@ class WindowsInteractionTests(unittest.TestCase):
             **backend.control,
             'ancestor_labels': ('Delete menu',),
         }
-        result, state, _ = tools.invoke('windows_control_action', {
+        result, state, _ = tools.invoke('poke_control', {
             'app_id': 'notepad', 'window_id': WINDOW_ID,
             'control_id': CONTROL_ID, 'action': 'set_text', 'text': 'not written',
         }, approval=lambda _prompt: 'y')
@@ -466,7 +466,7 @@ class WindowsInteractionTests(unittest.TestCase):
         tools, backend = self.make_tools()
         backend.control.update(name='Bold', type='ButtonControl', patterns=['invoke', 'toggle'])
         for action in ('invoke', 'toggle'):
-            result, state, _ = tools.invoke('windows_control_action', {
+            result, state, _ = tools.invoke('poke_control', {
                 'app_id': 'notepad', 'window_id': WINDOW_ID,
                 'control_id': CONTROL_ID, 'action': action,
             })
@@ -513,7 +513,7 @@ class WindowsInteractionTests(unittest.TestCase):
     def test_unverified_action_is_uncertain_and_not_retried(self):
         tools, backend = self.make_tools()
         backend.confirm_action = False
-        result, state, _ = tools.invoke('windows_control_action', {
+        result, state, _ = tools.invoke('poke_control', {
             'app_id': 'notepad', 'window_id': WINDOW_ID,
             'control_id': CONTROL_ID, 'action': 'set_text', 'text': 'one shot',
         }, approval=lambda _prompt: 'y')
@@ -524,16 +524,16 @@ class WindowsInteractionTests(unittest.TestCase):
         from veil.tools.tool_facts import record_tool_activity, safe_tool_activity_detail, side_effect_receipts
         from veil.system.runtime_monitor import RuntimeMonitor
 
-        name = 'windows_control_action'
+        name = 'poke_control'
         self.assertEqual(state, '结果未确认')
         self.assertTrue(LongTaskStore.is_side_effect(name))
-        self.assertFalse(LongTaskStore.is_side_effect('windows_observe'))
+        self.assertFalse(LongTaskStore.is_side_effect('eye_window'))
         for outcome, flag in ((state, True), ('结果未知', True), ('结果不确定', False)):
             with tempfile.TemporaryDirectory() as directory:
                 store = Store(Path(directory))
                 for status in ('进行中', outcome):
                     record_tool_activity(store, 'test', 'req', name, 'notepad', status,
-                                         canonical_name=name, retry_of_request_id=None, regeneration_parent=None,
+                                         retry_of_request_id=None, regeneration_parent=None,
                                          autonomy_run_id=None, autonomous=False, call_id='set', detail=str(result),
                                          stamp='2026-12-10T17:00:00+08:00', metadata={'side_effect': flag})
                 rows = store.read('test/tools.jsonl')
@@ -554,21 +554,21 @@ class WindowsInteractionTests(unittest.TestCase):
     def test_recent_human_input_or_pause_prevents_action(self):
         monitor = FakeInputMonitor(idle=False)
         tools, backend = self.make_tools(monitor=monitor)
-        result, state, _ = tools.invoke('windows_manage', {
+        result, state, _ = tools.invoke('herd_window', {
             'app_id': 'notepad', 'window_id': WINDOW_ID, 'action': 'activate'})
         self.assertEqual(state, '中断')
         self.assertEqual(backend.actions, [])
 
         monitor.idle = True
         result, state, _ = tools.invoke(
-            'windows_manage', {'app_id': 'notepad', 'window_id': WINDOW_ID,
+            'herd_window', {'app_id': 'notepad', 'window_id': WINDOW_ID,
                                'action': 'activate'}, should_stop=lambda: True)
         self.assertEqual(state, '中断')
         self.assertEqual(backend.actions, [])
 
         monitor.input_during_idle_check = True
         result, state, _ = tools.invoke(
-            'windows_manage', {'app_id': 'notepad', 'window_id': WINDOW_ID,
+            'herd_window', {'app_id': 'notepad', 'window_id': WINDOW_ID,
                                'action': 'activate'})
         self.assertEqual(state, '中断')
         self.assertEqual(backend.actions, [])
@@ -684,7 +684,7 @@ class WindowsInteractionTests(unittest.TestCase):
 
                 backend._find_control = find
                 tools, _ = self.make_tools(backend=backend, monitor=FakeInputMonitor())
-                result, state, _ = tools.invoke('windows_control_action', dict(app_id='notepad', window_id=WINDOW_ID,
+                result, state, _ = tools.invoke('poke_control', dict(app_id='notepad', window_id=WINDOW_ID,
                     action=action, control_id=_control_identity(WINDOW_ID, target, (index,), target.AutomationId, target.ControlTypeName, target.Name)),
                     should_stop=lambda: stopped)
                 self.assertEqual(api.ControlFromHandle.call_count, 1 if change == 'password' else 2)
@@ -796,7 +796,7 @@ class WindowsInteractionTests(unittest.TestCase):
     def test_shared_desktop_lock_prevents_interaction(self):
         tools, backend = self.make_tools()
         with desktop_access(timeout=0):
-            result, state, _ = tools.invoke('windows_manage', {
+            result, state, _ = tools.invoke('herd_window', {
                 'app_id': 'notepad', 'window_id': WINDOW_ID, 'action': 'activate'})
 
         self.assertEqual(state, '被拒绝')
@@ -804,18 +804,18 @@ class WindowsInteractionTests(unittest.TestCase):
         self.assertEqual(backend.actions, [])
 
     def test_program_policy_marks_interactions_as_controlled(self):
-        self.assertEqual(tool_policy('windows_launch'), 'desktop_control')
-        self.assertEqual(tool_policy('windows_list'), 'desktop_read')
-        self.assertEqual(tool_policy('windows_discover_apps'), 'desktop_read')
-        self.assertEqual(tool_policy('desktop_icons_read'), 'desktop_read')
-        self.assertEqual(tool_policy('desktop_icons_arrange'), 'desktop_control')
-        self.assertEqual(tool_policy('desktop_icons_restore'), 'desktop_control')
-        self.assertEqual(tool_policy('windows_canvas_action'), 'desktop_control')
+        self.assertEqual(tool_policy('open_app'), 'desktop_control')
+        self.assertEqual(tool_policy('snooping_around'), 'desktop_read')
+        self.assertEqual(tool_policy('scout_apps'), 'desktop_read')
+        self.assertEqual(tool_policy('scout_icons'), 'desktop_read')
+        self.assertEqual(tool_policy('tidy_icons'), 'desktop_control')
+        self.assertEqual(tool_policy('restore_icons'), 'desktop_control')
+        self.assertEqual(tool_policy('poke_canvas'), 'desktop_control')
         offered = permitted_tools(WINDOWS_INTERACTION_TOOL_SCHEMAS)
         self.assertEqual({item['function']['name'] for item in offered}, {
-            'windows_discover_apps', 'windows_launch', 'windows_manage', 'windows_control_action',
-            'windows_canvas_action',
-            'desktop_icons_read', 'desktop_icons_arrange', 'desktop_icons_restore',
+            'scout_apps', 'open_app', 'herd_window', 'poke_control',
+            'poke_canvas',
+            'scout_icons', 'tidy_icons', 'restore_icons',
         })
 
     def test_chat_uses_configured_windows_adapter_without_leaking_typed_text(self):
@@ -861,7 +861,7 @@ idle_seconds = 3
                 files = FilesystemTools(root, cfg, store)
                 directory, windows, interaction, *_ = open_tool_services(stack, files, None, None, None)
             text = 'Hello, Lan! 你好。'
-            call = _call('windows_control_action', {
+            call = _call('poke_control', {
                 'app_id': 'notepad', 'window_id': WINDOW_ID, 'control_id': CONTROL_ID,
                 'action': 'set_text', 'text': text,
             }, 'desktop-call')
@@ -870,7 +870,7 @@ idle_seconds = 3
             def model(messages, **kwargs):
                 requests.append(list(messages))
                 if len(requests) == 1:
-                    self.assertIn('windows_control_action', {item['function']['name'] for item in kwargs['tools']})
+                    self.assertIn('poke_control', {item['function']['name'] for item in kwargs['tools']})
                     return _tool_msg([call]), 100, 20, 0, 'stop'
                 return _text_msg('The note is visible.'), 100, 20, 0, 'stop'
 
@@ -906,7 +906,7 @@ idle_seconds = 3
                 raw = {'name': 'Fixture Chrome', 'target': path, 'args': '', 'source': 'registry_app_paths'}
                 with patch.object(tools.discovery, 'discover_raw_candidates', return_value=[raw]), \
                         patch.object(tools.discovery.backend, 'file_exists', return_value=True):
-                    self.assertEqual(tools.invoke('windows_discover_apps', {'query': 'Fixture Chrome'})[1], '成功')
+                    self.assertEqual(tools.invoke('scout_apps', {'query': 'Fixture Chrome'})[1], '成功')
                 row, = tools.discovered_applications.values()
                 self.assertTrue(row['can_launch'])
                 self.assertFalse(row['can_interact'])
@@ -919,14 +919,14 @@ idle_seconds = 3
 
                 backend.start_application = Mock(side_effect=start)
                 for invalid in ({'app_id': path}, {**args, 'url': 'https://example.invalid/'}):
-                    self.assertEqual(tools.invoke('windows_launch', invalid, approval, **actor)[1], '被拒绝')
-                self.assertEqual(tools.invoke('windows_launch', args, approval)[1], '被拒绝')
+                    self.assertEqual(tools.invoke('open_app', invalid, approval, **actor)[1], '被拒绝')
+                self.assertEqual(tools.invoke('open_app', args, approval)[1], '被拒绝')
                 backend.start_application.assert_not_called()
-                result, state, _ = tools.invoke('windows_launch', args, approval, **actor)
+                result, state, _ = tools.invoke('open_app', args, approval, **actor)
                 self.assertEqual(state, '成功', result)
                 backend.start_application.assert_called_once()
                 denied = {**args, 'window_id': window_id, 'control_id': 'c-' + '1' * 24, 'action': 'invoke'}
-                self.assertEqual(tools.invoke('windows_control_action', denied, approval, **actor)[1], '被拒绝')
+                self.assertEqual(tools.invoke('poke_control', denied, approval, **actor)[1], '被拒绝')
                 approval.assert_not_called()
 
     def test_windows_discover_apps_lists_and_filters_applications(self):
@@ -966,14 +966,14 @@ idle_seconds = 3
         ]
         tools.discovery = mock_discovery
 
-        result, state, summary = tools.invoke('windows_discover_apps', {})
+        result, state, summary = tools.invoke('scout_apps', {})
         self.assertEqual(state, '成功')
         self.assertIn('发现 Windows 软件 2 款', str(result))
         self.assertEqual(len(tools.discovered_applications), 2)
         self.assertIn('app_paint', tools.discovered_applications)
 
         # Test query filter
-        filtered_result, f_state, _ = tools.invoke('windows_discover_apps', {'query': 'paint'})
+        filtered_result, f_state, _ = tools.invoke('scout_apps', {'query': 'paint'})
         self.assertEqual(f_state, '成功')
         self.assertIn('app_paint', str(filtered_result))
         self.assertNotIn('app_calc', str(filtered_result))
@@ -1013,7 +1013,7 @@ idle_seconds = 3
         self.assertEqual(tools.application_id_for(backend.windows[0]), 'app_paint')
 
         # Launch reuses existing window
-        result, state, summary = tools.invoke('windows_launch', {'app_id': 'app_paint'})
+        result, state, summary = tools.invoke('open_app', {'app_id': 'app_paint'})
         self.assertEqual(state, '成功')
         self.assertIn('已复用现有窗口', result.activity_detail)
         self.assertEqual(backend.actions, [('activate', None)])
@@ -1022,7 +1022,7 @@ idle_seconds = 3
         tools.discovered_applications['app_paint']['activation_id'] = 'Fixture.App_aabb!Paint'
         backend.windows[0]['state'] = 'minimized'
         backend.start_application = Mock(side_effect=lambda *_: backend.windows[0].update(state='visible'))
-        result, state, _ = tools.invoke('windows_launch', {'app_id': 'app_paint'})
+        result, state, _ = tools.invoke('open_app', {'app_id': 'app_paint'})
         self.assertEqual(state, '成功')
         backend.start_application.assert_called_once()
         self.assertEqual(backend.actions, [('activate', None)])
@@ -1033,7 +1033,7 @@ idle_seconds = 3
                                         input_monitor=FakeInputMonitor())
 
         # Non-existent app_id
-        res, state, _ = tools.invoke('windows_launch', {'app_id': 'app_unknown'})
+        res, state, _ = tools.invoke('open_app', {'app_id': 'app_unknown'})
         self.assertEqual(state, '被拒绝')
         self.assertIn('未找到该应用', res.activity_detail)
 
@@ -1049,7 +1049,7 @@ idle_seconds = 3
             'can_observe': True,
             'can_interact': False,
         }
-        res2, state2, _ = tools.invoke('windows_launch', {'app_id': 'app_unlaunchable'})
+        res2, state2, _ = tools.invoke('open_app', {'app_id': 'app_unlaunchable'})
         self.assertEqual(state2, '被拒绝')
         self.assertIn('安全规则拒绝启动', res2.activity_detail)
 
@@ -1093,7 +1093,7 @@ idle_seconds = 3
                 args = {'app_id': 'app_paint', 'window_id': WINDOW_ID, 'control_id': CONTROL_ID, 'action': action}
                 if action == 'set_text':
                     args['text'] = r'C:\test.txt'
-                res, state, _ = tools.invoke('windows_control_action', args)
+                res, state, _ = tools.invoke('poke_control', args)
                 if reason:
                     self.assertEqual(state, '被拒绝')
                     self.assertIn(reason, str(res))
@@ -1117,7 +1117,7 @@ idle_seconds = 3
         tools.lab = Path(folder.name)
 
         def perform(action, *, app_id='app_paint', **args):
-            return tools.invoke('windows_canvas_action', {
+            return tools.invoke('poke_canvas', {
                 'app_id': app_id, 'window_id': WINDOW_ID, 'action': action, **args,
             })
 
@@ -1350,9 +1350,9 @@ class ApprovedAppCardTests(unittest.TestCase):
             app_args = {'app_id': 'fastorange', 'window_id': self.WID}
             approval = Mock(side_effect=AssertionError('ordinary playback should not ask'))
             with execution_task('fixture-play'), host_work_scope(None):
-                for name, rest in [('windows_manage', {'action': 'restore'}),
-                                   ('windows_control_action', {'control_id': CONTROL_ID, 'action': 'set_text', 'text': 'sample'}),
-                                   ('windows_control_action', {'control_id': CONTROL_ID, 'action': 'invoke'})]:
+                for name, rest in [('herd_window', {'action': 'restore'}),
+                                   ('poke_control', {'control_id': CONTROL_ID, 'action': 'set_text', 'text': 'sample'}),
+                                   ('poke_control', {'control_id': CONTROL_ID, 'action': 'invoke'})]:
                     if rest['action'] == 'invoke':
                         backend.control.update(type='ButtonControl', name='Play', patterns=['invoke'])
                     result, state, _ = tools.invoke(name, app_args | rest, approval, owner_task=True)
@@ -1362,15 +1362,15 @@ class ApprovedAppCardTests(unittest.TestCase):
             invoke_args = app_args | {'control_id': CONTROL_ID, 'action': 'invoke'}
             deny = Mock(return_value='n')
             with execution_task('fixture-deny'):
-                tools.invoke('windows_control_action', invoke_args, deny)
+                tools.invoke('poke_control', invoke_args, deny)
                 work = HostWork(tools.character_id, 'revoked task')
                 work.cancelled.set()
                 with host_work_scope(work):
-                    tools.invoke('windows_control_action', invoke_args, deny, owner_task=True)
+                    tools.invoke('poke_control', invoke_args, deny, owner_task=True)
                 with subagent_scope('fixture-child'):
-                    tools.invoke('windows_control_action', invoke_args, deny, owner_task=True, autonomous=True)
+                    tools.invoke('poke_control', invoke_args, deny, owner_task=True, autonomous=True)
             self.assertEqual(len(backend.actions), 3)
-            self.assertEqual(tools.invoke('windows_control_action', invoke_args, approval, autonomous=True)[1], '成功')
+            self.assertEqual(tools.invoke('poke_control', invoke_args, approval, autonomous=True)[1], '成功')
             approval.assert_not_called()
 
     def test_visual_click_only_asks_for_risky_controls_not_names(self):
@@ -1384,7 +1384,7 @@ class ApprovedAppCardTests(unittest.TestCase):
             denied = Mock(return_value='n')
             with execution_task('fixture-play'), host_work_scope(HostWork(tools.character_id, 'fixture owner')):
                 def call(**overrides):
-                    return tools.invoke('windows_control_action', args | overrides, denied, owner_task=True)
+                    return tools.invoke('poke_control', args | overrides, denied, owner_task=True)
                 self.assertEqual(call()[1], '成功')
                 self.assertEqual(call(action='visual_scroll', steps=-1)[1], '成功')
                 for label in ('Play', '', 'Favorites', '播放全部'):
@@ -1413,12 +1413,12 @@ class ApprovedAppCardTests(unittest.TestCase):
                 self.assertEqual(call(effect='ordinary')[1], '被拒绝')
                 self.assertEqual(backend.apply_visual_input.call_count, 8)
                 self.assertEqual(denied.call_count, 6)
-                self.assertEqual(tools.invoke('windows_control_action', args, denied)[1], '被拒绝')
+                self.assertEqual(tools.invoke('poke_control', args, denied)[1], '被拒绝')
             tools.cfg = SimpleNamespace(tools={'host_execution': True})
             meta.update(type='ButtonControl', name='Play', automation_id='', ancestor_labels=())
-            self.assertEqual(tools.invoke('windows_control_action', args, autonomous=True)[1], '成功')
+            self.assertEqual(tools.invoke('poke_control', args, autonomous=True)[1], '成功')
             meta['name'] = 'Send'
-            self.assertEqual(tools.invoke('windows_control_action', args, autonomous=True)[1], '被拒绝')
+            self.assertEqual(tools.invoke('poke_control', args, autonomous=True)[1], '被拒绝')
             self.assertEqual(backend.apply_visual_input.call_count, 9)
             self.assertFalse((Path(directory) / 'approved.json').exists())
 
@@ -1462,11 +1462,11 @@ class ApprovedAppCardTests(unittest.TestCase):
             backend.apply_visual_input = Mock()
             denied = Mock(return_value='n')
             with execution_task('fixture-double'), host_work_scope(HostWork(tools.character_id, 'select a song')):
-                self.assertEqual(tools.invoke('windows_control_action', args, denied, owner_task=True)[1], '成功')
+                self.assertEqual(tools.invoke('poke_control', args, denied, owner_task=True)[1], '成功')
                 self.assertEqual(backend.apply_visual_input.call_args.kwargs['clicks'], 2)
                 denied.assert_not_called()
                 meta['name'] = 'Send'
-                self.assertEqual(tools.invoke('windows_control_action', args, denied, owner_task=True)[1], '被拒绝')
+                self.assertEqual(tools.invoke('poke_control', args, denied, owner_task=True)[1], '被拒绝')
                 denied.assert_called_once()
                 backend.apply_visual_input.assert_called_once()
 
@@ -1488,7 +1488,7 @@ class ApprovedAppCardTests(unittest.TestCase):
                 backend.apply_visual_input = apply
                 approval = Mock(return_value='y')
                 with execution_task('fixture-send'), host_work_scope(HostWork(tools.character_id, 'fixture owner')):
-                    result, state, _ = tools.invoke('windows_control_action', args, approval, owner_task=True)
+                    result, state, _ = tools.invoke('poke_control', args, approval, owner_task=True)
                 self.assertEqual(state == '成功', change == 'none', result)
                 self.assertEqual(sent.call_count, int(change == 'none'))
                 approval.assert_called_once()
@@ -1540,7 +1540,7 @@ class ApprovedAppCardTests(unittest.TestCase):
                         patch('win32gui.GetClassName', return_value='Fixture'), \
                         patch('win32process.GetWindowThreadProcessId', side_effect=lambda *_: (1, 999 if hovered and change == 'pid' else selected['pid'])), \
                         execution_task('fixture-pause'), host_work_scope(HostWork(tools.character_id, 'pause a song')):
-                    result, state, _ = tools.invoke('windows_control_action', args, approval, owner_task=True)
+                    result, state, _ = tools.invoke('poke_control', args, approval, owner_task=True)
                 self.assertEqual(state == '成功', change in ('inert', 'unknown', 'id', 'bounds'), result)
                 self.assertEqual(backend._send_visual_input.call_count, int(change in ('inert', 'unknown', 'id', 'bounds')))
                 backend.read_controls.assert_called_once()
@@ -1554,22 +1554,22 @@ class ApprovedAppCardTests(unittest.TestCase):
             self.assertEqual(tools.candidate_for_window(window)['pattern'],
                              'c:\\users\\x\\appdata\\local\\apps\\2.0\\*\\fastorange.exe')
             args = {'app_id': 'fastorange', 'window_id': self.WID, 'action': 'activate'}
-            _result, state, _ = tools.invoke('windows_manage', args, approval)
+            _result, state, _ = tools.invoke('herd_window', args, approval)
             self.assertEqual(state, '成功')
             self.assertEqual(len(asked), 1)
             self.assertIn('fastorange', (Path(directory) / 'approved.json').read_text(encoding='utf-8'))
-            _result, state, _ = tools.invoke('windows_manage', args, approval)
+            _result, state, _ = tools.invoke('herd_window', args, approval)
             self.assertEqual(len(asked), 1, 'approved apps must not ask again')
             again, _b, approval2, asked2 = self.make(directory, [])
             self.assertIn('fastorange', again.applications)
-            _result, state, _ = again.invoke('windows_manage', args, approval2)
+            _result, state, _ = again.invoke('herd_window', args, approval2)
             self.assertEqual((state, asked2), ('成功', []))
 
     def test_declining_stores_nothing_and_blocked_apps_are_never_offered(self):
         with tempfile.TemporaryDirectory() as directory:
             tools, backend, approval, asked = self.make(directory, ['n'])
             args = {'app_id': 'fastorange', 'window_id': self.WID, 'action': 'activate'}
-            _result, state, _ = tools.invoke('windows_manage', args, approval)
+            _result, state, _ = tools.invoke('herd_window', args, approval)
             self.assertEqual(state, '被拒绝')
             self.assertFalse((Path(directory) / 'approved.json').exists())
             backend.windows[1]['process_path'] = 'c:\\windows\\system32\\cmd.exe'
@@ -1579,7 +1579,7 @@ class ApprovedAppCardTests(unittest.TestCase):
         from veil.windows.windows_interaction import list_approved_apps, remove_approved_app
         with tempfile.TemporaryDirectory() as directory:
             tools, _backend, approval, _asked = self.make(directory, ['y'])
-            tools.invoke('windows_manage', {'app_id': 'fastorange', 'window_id': self.WID, 'action': 'activate'}, approval)
+            tools.invoke('herd_window', {'app_id': 'fastorange', 'window_id': self.WID, 'action': 'activate'}, approval)
             path = Path(directory) / 'approved.json'
             self.assertEqual([a['app_id'] for a in list_approved_apps(path)], ['fastorange'])
             self.assertFalse(remove_approved_app(path, 'nope'))
@@ -1598,7 +1598,7 @@ class ApprovedAppCardTests(unittest.TestCase):
             self.assertTrue(tools.approve_open_app('fastorange'))
             tools, backend, _, _ = self.make(directory, [])
             self.assertIn('set_text', tools.applications['fastorange']['actions'])
-            result, state, _ = tools.invoke('windows_control_action', {
+            result, state, _ = tools.invoke('poke_control', {
                 'app_id': 'fastorange', 'window_id': self.WID, 'control_id': CONTROL_ID,
                 'action': 'set_text', 'text': 'Sunflower',
             }, Mock(side_effect=AssertionError('ordinary input must not ask')))
@@ -1645,7 +1645,7 @@ class ApprovedAppCardTests(unittest.TestCase):
             with patch.object(tools, '_save_approved_app', side_effect=PermissionError('fixture')):
                 with self.assertRaises(PermissionError):
                     tools.approve_open_app('fastorange')
-                _result, state, _ = tools.invoke('windows_manage', args, approval)
+                _result, state, _ = tools.invoke('herd_window', args, approval)
             self.assertEqual(state, '被拒绝')
             self.assertNotIn('fastorange', tools.applications)
 

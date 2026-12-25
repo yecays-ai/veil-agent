@@ -98,7 +98,7 @@ class FreeReplyTests(unittest.TestCase):
 
     def test_failed_reaction_is_not_a_reply_or_read_receipt(self):
         model, _ = _model_script(
-            _tool_message(('react', 'message_interact',
+            _tool_message(('react', 'nudge',
                            {'action': 'react', 'message_id': 'input', 'emoji': '✨'})),
             _text_message(''), _text_message(''),
         )
@@ -243,7 +243,7 @@ class FreeReplyTests(unittest.TestCase):
         model, _ = _model_script(
             _tool_message(('call_later', 'reply_later', {'minutes': 5, 'note': 'wait'}),
                           ('call_cancel', 'reply_later', {'cancel': True})),
-            _tool_message(('call_send', 'send_message', {'text': 'nevermind, here is the answer', 'done': True})),
+            _tool_message(('call_send', 'bubble_up', {'text': 'nevermind, here is the answer', 'done': True})),
         )
         outputs = []
         chat = Chat(self.cfg, self.store, Budget(self.store), model, output=outputs.append)
@@ -496,8 +496,8 @@ class LanWroteMeanwhileTests(unittest.TestCase):
 
     def test_done_does_not_end_the_turn_over_her_newer_message(self):
         chat, prompts = self.chat_with([
-            _tool_message(('a', 'send_message', {'text': 'about dragons', 'done': True})),
-            _tool_message(('b', 'send_message', {'text': 'oh, the money. sorry', 'done': True})),
+            _tool_message(('a', 'bubble_up', {'text': 'about dragons', 'done': True})),
+            _tool_message(('b', 'bubble_up', {'text': 'oh, the money. sorry', 'done': True})),
         ], ['wait, my money!!'])
         self.assertEqual(chat.send('so, 一言难尽'), 'oh, the money. sorry')
         self.assertEqual(len(prompts), 2)
@@ -506,7 +506,7 @@ class LanWroteMeanwhileTests(unittest.TestCase):
 
     def test_plain_text_after_steer_is_not_swallowed_as_restatement(self):
         chat, prompts = self.chat_with([
-            _tool_message(('a', 'send_message', {'text': 'bubble one'})),
+            _tool_message(('a', 'bubble_up', {'text': 'bubble one'})),
             _text_message('answer to the new thing'),
         ], ['new thing'])
         self.assertEqual(chat.send('hi'), 'answer to the new thing')
@@ -515,7 +515,7 @@ class LanWroteMeanwhileTests(unittest.TestCase):
     def test_silence_is_reconsidered_when_she_writes_again(self):
         chat, prompts = self.chat_with([
             _tool_message(('a', 'stay_silent', {})),
-            _tool_message(('b', 'send_message', {'text': 'ok ok I am here', 'done': True})),
+            _tool_message(('b', 'bubble_up', {'text': 'ok ok I am here', 'done': True})),
         ], ['TALK BACK NOW'])
         self.assertEqual(chat.send('do not reply'), 'ok ok I am here')
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')

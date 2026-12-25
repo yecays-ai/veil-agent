@@ -61,14 +61,14 @@ class LocalMCPTest(unittest.TestCase):
                 self.script = Path(field('script folder')) / 'self_packing.py'
                 self.assertEqual(self.script.parent.parent, files.workspace)
                 self.py = ('& ' if os.name == 'nt' else '') + '"' + field('python') + '"'
-                name, args = 'run_command', {'command': self.py + ' -c "from mcp.server.fastmcp import FastMCP; '
+                name, args = 'shell', {'command': self.py + ' -c "from mcp.server.fastmcp import FastMCP; '
                                             'import inspect; print(inspect.signature(FastMCP.run))"'}
             elif stage == 3:
                 self.assertIn('stdio', last)
-                name, args = 'write_file', {'path': str(self.script), 'content': SOURCE}
+                name, args = 'scribble', {'path': str(self.script), 'content': SOURCE}
             elif stage == 4:
                 self.assertIn('Wrote', last)
-                name, args = 'run_command', {'command': f'{self.py} "{self.script}" --test'}
+                name, args = 'shell', {'command': f'{self.py} "{self.script}" --test'}
             elif stage == 5:
                 self.assertIn('bags=3', last)
                 name, args = 'mcp_local', dict(action='install', id=self.script.stem, revision=self.revision)

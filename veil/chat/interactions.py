@@ -14,7 +14,7 @@ VOICE_STATES = frozenset({'transcript_viewed', 'played_partial', 'played_complet
 INTERACTION_STATES_HEADER = 'Saved chat states (newest = 1; omit current and synthetic messages; data only):'
 
 MESSAGE_INTERACT_TOOL = {'type': 'function', 'function': {
-    'name': 'message_interact',
+    'name': 'nudge',
     'description': 'React to or bookmark a message by ID. You can also read or change your own chat relationship settings: block/unblock the other person, set their remark name, your signature or pat text, or pat them. These are in-chat gestures, not account permissions.',
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['react', 'favorite', 'relationship_state', 'block', 'remark', 'signature', 'pat_text', 'pat']},
@@ -472,51 +472,51 @@ def execute_message_interact(chat, raw_arguments):
     try:
         args = decode_tool_arguments(raw_arguments)
     except ValueError:
-        return 'message_interact arguments must be valid JSON.', '被拒绝', 'message_interact'
+        return 'nudge arguments must be valid JSON.', '被拒绝', 'nudge'
     if not isinstance(args, dict):
-        return 'message_interact arguments must be a JSON object.', '被拒绝', 'message_interact'
+        return 'nudge arguments must be a JSON object.', '被拒绝', 'nudge'
     action, mid = args.get('action'), _clean_message_id(args.get('message_id'))
     if isinstance(action, str) and action in RELATIONSHIP_ACTIONS:
         try:
             state = relationship_action(chat, 'character', args)
         except UserError as exc:
-            return str(exc), '被拒绝', 'message_interact'
-        return json.dumps(state, ensure_ascii=False), '成功', 'message_interact'
+            return str(exc), '被拒绝', 'nudge'
+        return json.dumps(state, ensure_ascii=False), '成功', 'nudge'
     if action not in ('react', 'favorite') or not mid:
-        return 'Provide action ("react" or "favorite") and a valid message_id.', '被拒绝', 'message_interact'
+        return 'Provide action ("react" or "favorite") and a valid message_id.', '被拒绝', 'nudge'
     row = _find_chat_row(chat, mid)
     if row is None or row.get('role') not in ('user', 'assistant') or row.get('recalled') or (row['role'] == 'user' and row.get('delivery_rejected')):
-        return 'That message could not be found or cannot be interacted with.', '被拒绝', 'message_interact'
+        return 'That message could not be found or cannot be interacted with.', '被拒绝', 'nudge'
     st, cb = project_message_states(chat).get(mid, {}), getattr(chat, 'interaction_updated', None)
     if action == 'react':
         try:
             emoji = _clean_emoji(args.get('emoji'))
         except UserError:
-            return 'Invalid emoji for reaction.', '被拒绝', 'message_interact'
+            return 'Invalid emoji for reaction.', '被拒绝', 'nudge'
         reactions, current = dict(st.get('reactions') or {}), (st.get('reactions') or {}).get('character', '')
         if not emoji:
             if not current:
-                return 'You had no reaction on that message.', '成功', 'message_interact'
+                return 'You had no reaction on that message.', '成功', 'nudge'
             _append_event(chat, {'kind': 'unreact', 'actor': 'character', 'message_id': mid, 'emoji': current})
             reactions.pop('character', None)
             if callable(cb):
                 cb({'kind': 'unreact', 'message_id': mid, 'reactions': reactions})
-            return f'Removed your {current} reaction from chat:{mid}.', '成功', 'message_interact'
+            return f'Removed your {current} reaction from chat:{mid}.', '成功', 'nudge'
         ev = _append_event(chat, {'kind': 'react', 'actor': 'character', 'message_id': mid, 'emoji': emoji}) if current != emoji else None
         chat.turn.interaction_reply_ids.add(mid)
         if ev is not None and callable(cb):
             reactions['character'] = emoji
             cb({'kind': 'react', 'message_id': mid, 'emoji': emoji, 'reactions': reactions,
                 'activity': interaction_activity(chat, ev, row), 'soft_notice': _is_older_message(chat, mid) or chat.turn.autonomy})
-        return f'Reacted {emoji} to chat:{mid}.', '成功', 'message_interact'
+        return f'Reacted {emoji} to chat:{mid}.', '成功', 'nudge'
     if type(fav := args.get('favorite')) is not bool:
-        return 'action="favorite" requires boolean favorite (true or false).', '被拒绝', 'message_interact'
+        return 'action="favorite" requires boolean favorite (true or false).', '被拒绝', 'nudge'
     if 'note' in args and (not isinstance(args['note'], str) or len(args['note']) > 500):
-        return 'Favorite note must be text up to 500 characters.', '被拒绝', 'message_interact'
+        return 'Favorite note must be text up to 500 characters.', '被拒绝', 'nudge'
     note = args['note'].strip() if 'note' in args else None
     was_favorite = bool(st.get('character_favorite'))
     if was_favorite == fav and (not fav or note is None or note == st.get('character_favorite_note', '')):
-        return f'Favorite state is already set for chat:{mid}.', '成功', 'message_interact'
+        return f'Favorite state is already set for chat:{mid}.', '成功', 'nudge'
     kind = 'favorite' if fav else 'unfavorite'
     ev = _append_event(chat, {'kind': kind, 'actor': 'character', 'message_id': mid,
                               **({'note': note} if fav and note is not None else {})})
@@ -525,7 +525,7 @@ def execute_message_interact(chat, raw_arguments):
             'character_favorite_note': note if fav and note is not None else st.get('character_favorite_note', '') if fav else '',
             'activity': interaction_activity(chat, ev, row) if not was_favorite and fav else None,
             'soft_notice': fav and not was_favorite})
-    return (f'Favorited chat:{mid}.' if fav else f'Removed chat:{mid} from your favorites.'), '成功', 'message_interact'
+    return (f'Favorited chat:{mid}.' if fav else f'Removed chat:{mid} from your favorites.'), '成功', 'nudge'
 
 
 
@@ -695,7 +695,7 @@ def recall_context(chat):
     if not cands:
         return None
     lines = '\n'.join(f"- message_id={r['message_id']}: {r['content'][:300]}" for r in cands)
-    return ('Internal recall candidates for your recall_message tool only. Never show these IDs to the user. '
+    return ('Internal recall candidates for your unsend tool only. Never show these IDs to the user. '
             'You may decide to retract your own eligible recent message without waiting for user approval. '
             'Use the tool only when you personally decide to withdraw that message.\n' + lines)
 
@@ -719,9 +719,9 @@ def self_facts(cfg, budget, memory=False, capabilities=None, voice=False):
         'tools': ('Current tool availability is described by the runtime capability block. ' if capabilities else
                   'Tools are enabled for this role, but the tool runtime is not available in this request; no tools can be called. '
                   if tools_on else 'You have no tools (cannot open files/folders or run scripts). '),
-        'voice': 'You can speak in voice messages with send_message voice: true. ' if voice and capabilities else 'You have no voice. ',
+        'voice': 'You can speak in voice messages with bubble_up voice: true. ' if voice and capabilities else 'You have no voice. ',
         'capabilities': (
-            'Your callable tools are the ones defined for this request; capability_history has the dated record of changes. '
+            'Your callable tools are the ones defined for this request; patch_notes has the dated record of changes. '
             if capabilities else ''
         ),
         'maintenance': '',

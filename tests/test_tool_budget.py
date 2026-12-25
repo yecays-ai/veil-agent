@@ -12,7 +12,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.tools.tool_groups import ALWAYS_ON, BUDGET, GROUP_TOOL_NAMES, group_of, inventory
-from veil.tools.tool_aliases import alias_tool_schemas
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 
 PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'lab', 'self',
@@ -70,13 +69,13 @@ class RegistryTests(unittest.TestCase):
         from veil.autonomy import long_tasks
         from veil.tools.subagents import SUBAGENT_READONLY_NAMES
         from veil.tools.tool_access import READ_ONLY_TOOLS, tools_with
-        self.assertIn('read_text_file', READ_ONLY_TOOLS)
-        self.assertFalse(long_tasks.LongTaskStore.is_side_effect('read_text_file'))
-        self.assertTrue(long_tasks.LongTaskStore.is_side_effect('write_file'))
+        self.assertIn('read_notes', READ_ONLY_TOOLS)
+        self.assertFalse(long_tasks.LongTaskStore.is_side_effect('read_notes'))
+        self.assertTrue(long_tasks.LongTaskStore.is_side_effect('scribble'))
         self.assertTrue(SUBAGENT_READONLY_NAMES.isdisjoint(tools_with('w')))
         self.assertEqual(tools_with('r') & tools_with('w'), frozenset())
         self.assertEqual(tools_with('d') & tools_with('w'), frozenset())
-        self.assertNotIn('run_command', SUBAGENT_READONLY_NAMES)
+        self.assertNotIn('shell', SUBAGENT_READONLY_NAMES)
 
 
 class BudgetTests(unittest.TestCase):
@@ -90,13 +89,12 @@ class BudgetTests(unittest.TestCase):
 
     def test_inventory_reports_sizes_groups_and_overruns(self):
         big = 'x' * (BUDGET['group'] + 1)
-        schemas, aliases = alias_tool_schemas(
-            [schema('hold'), schema('trace'), schema('mcp__weather__today', big)], {'hold': 'keep_this'})
-        report = inventory(schemas, PETER_GROUPS, aliases, selected=['mcp__weather__today'])
+        schemas = [schema('hold'), schema('trace_mem'), schema('mcp__weather__today', big)]
+        report = inventory(schemas, PETER_GROUPS, selected=['mcp__weather__today'])
         by_tool = {row['tool']: row for row in report['rows']}
-        self.assertEqual(by_tool['hold']['name'], 'keep_this')
+        self.assertEqual(by_tool['hold']['name'], 'hold')
         self.assertIsNone(by_tool['hold']['group'])
-        self.assertEqual(by_tool['trace']['group'], 'memory_admin')
+        self.assertEqual(by_tool['trace_mem']['group'], 'memory_admin')
         self.assertEqual(report['always_on_bytes'], by_tool['hold']['bytes'])
         self.assertEqual([(item['kind'], item['group']) for item in report['over']], [('group', 'mcp_weather')])
 
@@ -114,7 +112,7 @@ tool_groups = [{groups}]
 ''')
         store = Store(root / 'data')
         self.tools = SimpleNamespace(begin_request=lambda autonomy=False: None,
-            tools=[tool('read_text_file'), tool('read_image'), tool('hold'), tool('trace')],
+            tools=[tool('read_notes'), tool('look_pic'), tool('hold'), tool('trace_mem')],
             capability_event=None, capability_event_model=None, description='Tools. ',
             preview_summary=Mock(return_value='x'), invoke=Mock(return_value=('ok', '成功', 'x')))
         self.chat = Chat(self.cfg, store, Budget(store), Mock(), tools=self.tools, output=lambda *_: None)
@@ -153,7 +151,6 @@ tool_groups = [{groups}]
 
         root, store = Path(self.tmp.name), self.chat.store
         self.cfg.web = {'enabled': True}
-        self.cfg.tool_aliases = {'web_search': 'rabbit_hole', 'web_fetch': 'skim_page'}
         self.cfg.provider['max_input_tokens'] = 16000
         result_url = 'https://example.org/fixture'
         worker = Mock()
@@ -171,7 +168,7 @@ tool_groups = [{groups}]
             seen.append(names)
             if len(seen) == 1:
                 self.assertTrue({'rabbit_hole', 'skim_page', 'expand_capability'} <= names)
-                self.assertTrue({'web_research', 'run_command'}.isdisjoint(names))
+                self.assertTrue({'dig_deep', 'shell'}.isdisjoint(names))
                 reply = _tool_msg([_call('rabbit_hole', {'query': 'fictional example'}, 'search')])
             elif len(seen) == 2:
                 self.assertTrue(any(result_url in str(row['content']) for row in messages if row['role'] == 'tool'))
@@ -196,15 +193,12 @@ tool_groups = [{groups}]
     def test_work_entry_points_are_visible_on_the_first_model_request(self):
         self.chat.tool_groups = tuple(g for g in PETER_GROUPS if g != 'web')
         self.cfg.provider['max_input_tokens'] = 65536
-        direct = {'run_command', 'list_directory', 'read_text_file', 'write_file',
-                  'windows_observe', 'peek_screen', 'snooping_around', 'desktop_icons_read',
-                  'desktop_icons_arrange', 'desktop_icons_restore', 'preview_lab_page', 'open_lab_game',
-                  'lab_file_digest', 'ambush_your_screen'}
-        extra = {'web_search', 'web_fetch', 'web_research', 'read_image', 'windows_control_action'}
-        self.chat.tool_aliases = {'windows_foreground': 'peek_screen', 'windows_list': 'snooping_around',
-                                  'screen_pop': 'ambush_your_screen'}
-        aliases = {name: original for original, name in self.chat.tool_aliases.items()}
-        self.tools.tools = [tool(aliases.get(n, n)) for n in sorted(direct | extra)]
+        direct = {'shell', 'case_the_lab', 'read_notes', 'scribble',
+                  'eye_window', 'peek_screen', 'snooping_around', 'scout_icons',
+                  'tidy_icons', 'restore_icons', 'test_drive', 'launch_game',
+                  'file_hash', 'ambush_screen'}
+        extra = {'rabbit_hole', 'skim_page', 'dig_deep', 'look_pic', 'poke_control'}
+        self.tools.tools = [tool(n) for n in sorted(direct | extra)]
         printer = {'mcp__printer__preview_note', 'mcp__printer__preview_image', 'mcp__printer__submit_print'}
         self.chat.mcp_services.schemas.return_value = [schema(n) for n in sorted(printer | {'mcp__printer__read_print'})]
         seen = []
@@ -217,7 +211,7 @@ tool_groups = [{groups}]
         self.assertEqual(len(seen), 2)
         for names in seen:
             self.assertEqual(set(names) & (direct | extra), direct)
-            self.assertLessEqual(printer | {'send_message'}, set(names))
+            self.assertLessEqual(printer | {'bubble_up'}, set(names))
             self.assertNotIn('mcp__printer__read_print', names)
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web', 'lab', 'desktop_control']}))
         self.assertLessEqual(extra, self.names())
@@ -225,8 +219,8 @@ tool_groups = [{groups}]
 
     def test_everyday_tools_stay_and_rare_ones_wait_behind_expand(self):
         names = self.names()
-        self.assertLessEqual({'read_text_file', 'hold', 'send_message', 'expand_capability'}, names)
-        for hidden in ('read_image', 'trace', 'mcp__galatea_garden__get_thread',
+        self.assertLessEqual({'read_notes', 'hold', 'bubble_up', 'expand_capability'}, names)
+        for hidden in ('look_pic', 'trace_mem', 'mcp__galatea_garden__get_thread',
                        'mcp__nowhere__walk', 'mcp__weather__today'):
             self.assertNotIn(hidden, names)
         expand = next(item for item in chat_tools.tool_schemas(self.chat) if item['function']['name'] == 'expand_capability')
@@ -319,22 +313,19 @@ tool_groups = [{groups}]
         from veil.prompts.instructions import _tool_rows
 
         self.cfg.tools['host_execution'] = True
-        self.tools.tools.append(tool('run_command'))
-        self.chat.tool_aliases = {'run_command': 'build_here'}
-        self.chat.active_tool_aliases = {'read_text_file': 'existing_turn'}
+        self.tools.tools.append(tool('shell'))
         description = 'A saved host-tool description.'
-        with patch('veil.prompts.tool_overrides', return_value={'build_here': description}):
+        with patch('veil.prompts.tool_overrides', return_value={'shell': description}):
             schemas = chat_tools.tool_schemas(self.chat, full=True)
             inventory_rows = chat_tools.tool_schemas(self.chat, inventory=True)['rows']
             editor_rows = _tool_rows(self.chat)
-        definition = next(x for x in schemas if x['function']['name'] == 'build_here')
+        definition = next(x for x in schemas if x['function']['name'] == 'shell')
         self.assertEqual(definition['function']['description'], description)
-        row = next(x for x in inventory_rows if x['tool'] == 'run_command')
-        self.assertEqual(row['name'], 'build_here')
+        row = next(x for x in inventory_rows if x['tool'] == 'shell')
+        self.assertEqual(row['name'], 'shell')
         self.assertEqual(row['bytes'], len(json.dumps(definition, ensure_ascii=False).encode('utf-8')))
-        editor = next(x for x in editor_rows if x['id'] == 'tool.build_here')
+        editor = next(x for x in editor_rows if x['id'] == 'tool.shell')
         self.assertEqual(editor['text'], description)
-        self.assertEqual(self.chat.active_tool_aliases, {'read_text_file': 'existing_turn'})
 
 
 if __name__ == '__main__':

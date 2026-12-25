@@ -36,7 +36,7 @@ class GlanceContinuityTests(unittest.TestCase):
                 'application': 'Chrome', 'title': 'Fictional AI Forum',
                 'raw_uia': 'PRIVATE RAW WINDOW CONTENT'},
             'decision': 'I noticed a discussion about AI companions and made a joke.',
-            'tools': [{'tool': 'screen_pop', 'path': 'danmaku', 'state': '成功'}],
+            'tools': [{'tool': 'ambush_screen', 'path': 'danmaku', 'state': '成功'}],
             'result': '完成', 'result_reason': 'Displayed one joke.',
         }
 
@@ -162,7 +162,7 @@ class GlanceContinuityTests(unittest.TestCase):
         self.assertNotIn('PRIVATE RAW WINDOW CONTENT', context)
 
     def test_trajectory_distinguishes_confirmed_delivery_from_glance_failure(self):
-        cfg = replace(self.cfg, glance={'enabled': True}, tool_aliases={'screen_pop': 'fictional_danmaku'})
+        cfg = replace(self.cfg, glance={'enabled': True})
         chat = Chat(cfg, self.store, self.budget, self.model)
         hub = Hub('Test', ActivityState(self.store.root / 'test/resident-state.json'))
         hub.chat = chat
@@ -173,7 +173,7 @@ class GlanceContinuityTests(unittest.TestCase):
             with self.subTest(state=state):
                 row = {**self.glance_row(stamp), 'result': '失败', 'decision': '',
                        'result_reason': '停止派发。（builtin:fake:image_unsupported）',
-                       'tools': [{'tool': 'fictional_danmaku', 'state': state}]}
+                       'tools': [{'tool': 'ambush_your_screen', 'state': state}]}
                 self.store.replace(glance.last_path, {'activity': row})
                 shown = hub.snapshot(0)['glance_activity'][0]
                 self.assertEqual(shown['result'], expected)

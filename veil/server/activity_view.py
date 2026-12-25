@@ -4,6 +4,7 @@ from collections import Counter
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.core.agent_types import UserError
 from veil.tools.tool_facts import tool_call_groups, tool_call_outcome
+from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 
 
 def tool_activity_snapshot(hub, limit=240):
@@ -22,14 +23,14 @@ def tool_activity_snapshot(hub, limit=240):
         return cached[1]
     try:
         rows = chat.store.read_tail(name, 6000)
-        counts = Counter(row['tool'] for row in rows if isinstance(row, dict)
+        counts = Counter(recorded_tool_name(row) for row in rows if isinstance(row, dict)
                          and isinstance(row.get('tool'), str) and row.get('state') != '进行中')
     except (OSError, UserError, ValueError):
         # Older corrupt inventory-only rows must not break recent activity.
         rows, counts = chat.store.read_tail(name, 5000), Counter()
     projected = []
-    memory_names = {'hold', 'breath_search', 'trace', 'dream', 'letter_write', 'letter_read',
-                    'letter_lock_update', 'I', 'memory_history', 'memory_catalog', 'memory_read'}
+    memory_names = {'hold', 'recall', 'trace_mem', 'dream', 'letter_write', 'letter_read',
+                    'letter_lock_update', 'I', 'memory_history', 'mem_shelf', 'read_memory'}
 
     def legacy_id(row):
         return 'legacy:' + ':'.join(str(row.get(key, '')) for key in ('request_id', 'time', 'tool', 'path'))
@@ -40,26 +41,26 @@ def tool_activity_snapshot(hub, limit=240):
             row = call[-1]
         item = {'call_id': call_id, 'request_id': request_id, 'started_at': call[0].get('time')}
         projected.append(item)
-        item.update({key: row[key] for key in ('tool', 'path', 'state', 'result_state') if key in row})
+        item.update({key: row[key] for key in ('path', 'state', 'result_state') if key in row})
+        item['tool'] = recorded_tool_name(row)
+        item['path'] = recorded_target(row, item.get('path') or '')
         for field, text_limit in (('detail', 2000), ('tool_input', 1000)):
             if field in row and (field == 'detail' or isinstance(row[field], str)):
                 item[field] = safe_tool_activity_detail(row[field], limit=text_limit)
         if row.get('tool_input_truncated') is True:
             item['tool_input_truncated'] = True
-        if isinstance(row.get('canonical_tool'), str):
-            item['canonical_tool'] = row['canonical_tool']
         run = row.get('autonomy_run_id')
         glance = str(run or '').startswith('glance:')
-        long_task = row['tool'].startswith('long_task_')
+        long_task = item['tool'] in ('quest_check', 'quest_update')
         item['source'] = ('瞄一眼' if glance else '自主活动' if run else
                           '委派任务' if row.get('category') == 'delegate' else '长期任务' if long_task else '聊天')
-        item['category'] = ('glance' if glance else 'memory' if row['tool'] in memory_names else
+        item['category'] = ('glance' if glance else 'memory' if item['tool'] in memory_names else
                             'long_task' if long_task else 'tool')
         if run:
             item['autonomy_run_id'] = run
         if not orphaned or not row.get('state'):
             item['finished_at'] = row.get('time')
-        if row['tool'] != 'screen_pop':
+        if item['tool'] != 'ambush_screen':
             continue
         events = [event for event in call if event.get('screen_pop_event') in ('shown', 'dismissed', 'finished')]
         if not events:
@@ -139,7 +140,7 @@ def _tool_inventory(chat, counts):
     listed = getattr(chat, 'tool_inventory_snapshot', None)
     if not isinstance(listed, dict):
         return None
-    rows = [dict(row, recent_calls=sum(counts.get(name, 0) for name in {row['name'], row['tool']}))
+    rows = [dict(row, recent_calls=counts.get(row['name'], 0))
             for row in listed.get('rows', [])]
     return {**listed, 'rows': rows, 'recent_call_total': counts.total()}
 

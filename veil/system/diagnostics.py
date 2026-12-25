@@ -17,6 +17,7 @@ import json
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from veil.tools.recorded_tools import recorded_tool_name
 from veil.autonomy.phone_push import FAILURE_LOG, failure_issues
 from veil.brain.content_safety import redact_text
 from veil.paths import atomic_write_bytes
@@ -69,7 +70,7 @@ GROUP_LABELS = {
     'other': '未分组的新工具', 'lab': '实验台与工作区文件', 'self': '作息与记录',
 }
 MEMORY_TOOLS = {
-    'hold', 'breath_search', 'trace', 'memory_read', 'memory_catalog',
+    'hold', 'recall', 'trace_mem', 'read_memory', 'mem_shelf',
     'memory_history', 'memory_timeline',
 }
 def _clamp_hours(hours):
@@ -338,7 +339,7 @@ def _model_module(contexts, providers):
 
 
 def _memory_module(tools, memory_diag, memory_live):
-    memory_ok = _latest(tools, lambda row: row.get('tool') in MEMORY_TOOLS and row.get('state') == '成功')
+    memory_ok = _latest(tools, lambda row: recorded_tool_name(row) in MEMORY_TOOLS and row.get('state') == '成功')
     memory_fail = _latest(memory_diag, lambda row: _text(row.get('code')).startswith('retrieval') or
                           row.get('code') in ('memory_tool_failed', 'provider_input_context_limit'))
     if memory_fail and (memory_ok is None or memory_fail[0] > memory_ok[0]):
@@ -446,7 +447,7 @@ def _tools_module(tools):
     tool_ok = _latest(tools, lambda row: row.get('state') == '成功')
     if tool_fail and (tool_ok is None or tool_fail[0] > tool_ok[0]):
         return _module('tools', 'error', 'tools.jsonl 的最新失败晚于最近一次成功',
-                               reason=f"{tool_fail[1].get('tool')}："
+                               reason=f"{recorded_tool_name(tool_fail[1])}："
                                       f"{redact_text(tool_fail[1].get('detail'))[:80]}",
                                last_ok=tool_ok[0] if tool_ok else None, last_fail=tool_fail[0])
     elif tool_ok:
@@ -573,13 +574,13 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
         state = row.get('state')
         if row.get('fact_status') == 'unconfirmed' or (state == '出错' and row.get('foreground_unknown') is True):
             issues.append(_issue(when, 'tools', 'unknown_side_effect', 'attention',
-                                 f"{row.get('tool')} 执行结果未确认",
+                                 f"{recorded_tool_name(row)} 执行结果未确认",
                                  detail=row.get('detail'), request_id=request_id, run_id=run_id, call_id=call_id))
         elif state in ('出错', '失败'):
-            issues.append(_issue(when, 'tools', 'tool_error', 'error', f"{row.get('tool')} 执行失败",
+            issues.append(_issue(when, 'tools', 'tool_error', 'error', f"{recorded_tool_name(row)} 执行失败",
                                  detail=row.get('detail'), request_id=request_id, run_id=run_id, call_id=call_id))
         elif state == '被拒绝':
-            issues.append(_issue(when, 'tools', 'denial', 'notice', f"{row.get('tool')} 被拒绝",
+            issues.append(_issue(when, 'tools', 'denial', 'notice', f"{recorded_tool_name(row)} 被拒绝",
                                  detail=row.get('detail') or '这条记录没有保留拒绝原因。',
                                  request_id=request_id, run_id=run_id, call_id=call_id))
     for when, row in _recent(history[AUTONOMY_LOG], cutoff, 'finished_at', 'started_at'):
@@ -596,7 +597,7 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
             issues.append(_issue(when, 'memory', 'memory_retrieval', 'error',
                                  f"记忆检索在 {row.get('stage')} 阶段失败", detail=row.get('error_type'), confirmed=False))
         elif code == 'memory_tool_failed':
-            issues.append(_issue(when, 'memory', 'memory_tool', 'error', f"记忆工具 {row.get('tool')} 失败",
+            issues.append(_issue(when, 'memory', 'memory_tool', 'error', f"记忆工具 {recorded_tool_name(row)} 失败",
                                  detail=row.get('error_type'), confirmed=False))
         elif code == 'provider_input_context_limit':
             issues.append(_issue(when, 'memory', 'memory_limit', 'notice',
@@ -632,7 +633,7 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
                                  detail=runtime_status.get('action'), confirmed=False,
                                  extra={'classification': runtime_status.get('classification')}))
     for when, item in _recent(unconfirmed, cutoff):
-        issues.append(_issue(when, 'tools', 'unknown_side_effect', 'attention', f"{item.get('tool')} 的结果没有确认",
+        issues.append(_issue(when, 'tools', 'unknown_side_effect', 'attention', f"{recorded_tool_name(item)} 的结果没有确认",
                              detail='副作用可能已经发生；程序已阻止自动重试。',
                              request_id=item.get('request_id'), call_id=item.get('call_id'),
                              extra={'note': '需要先核对目标，再决定是否重试'}))

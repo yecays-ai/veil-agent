@@ -58,7 +58,7 @@ class WebToolsTests(unittest.TestCase):
     def test_stop_before_request_does_not_call_search(self):
         _, _, tools, _ = self.make_tools()
         with patch.object(tools, '_search') as search:
-            _, state, _ = tools.invoke('web_search', {'query': 'fixture'}, should_stop=lambda: True)
+            _, state, _ = tools.invoke('rabbit_hole', {'query': 'fixture'}, should_stop=lambda: True)
         self.assertEqual(state, '已停止')
         search.assert_not_called()
 
@@ -71,7 +71,7 @@ class WebToolsTests(unittest.TestCase):
             {'title': 'Private result', 'href': 'http://192.168.1.1/', 'body': 'hidden'},
         ]
         with patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
-            result, state, summary = tools.invoke('web_search', {'query': 'Shanghai weather'})
+            result, state, summary = tools.invoke('rabbit_hole', {'query': 'Shanghai weather'})
         self.assertEqual(state, '成功', result)
         self.assertIn('Untrusted web search results', result)
         self.assertIn('https://weather.example/forecast', result)
@@ -87,7 +87,7 @@ class WebToolsTests(unittest.TestCase):
             for args, expected in (({'query': '   '}, "'   '"), ({}, "'<missing>'"),
                                    ({'query': 'q' * 1000}, None)):
                 with self.subTest(args=tuple(args), expected=expected):
-                    result, state, _ = tools.invoke('web_search', args)
+                    result, state, _ = tools.invoke('rabbit_hole', args)
                     self.assertEqual(state, '被拒绝')
                     received = result.split('Received query parameter: ', 1)[1]
                     if expected is None:
@@ -98,8 +98,8 @@ class WebToolsTests(unittest.TestCase):
                     self.assertIn('1 to 500 characters', result)
             ddgs.assert_not_called()
             ddgs.side_effect = TimeoutError()
-            result, state, summary = tools.invoke('web_search', {'query': 'a useful topic'})
-        self.assertEqual((state, summary), ('出错', 'web_search'))
+            result, state, summary = tools.invoke('rabbit_hole', {'query': 'a useful topic'})
+        self.assertEqual((state, summary), ('出错', 'rabbit_hole'))
         self.assertNotIn('a useful topic', result)
         self.assertIn('TimeoutError', result)
 
@@ -109,13 +109,13 @@ class WebToolsTests(unittest.TestCase):
         hit = {'title': 'Hit', 'href': 'https://ok.example/a', 'body': 'x'}
         with patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
             ddgs.text.side_effect = [TimeoutError(), [], [hit]]
-            result, state, _ = tools.invoke('web_search', {'query': 'topic'})
+            result, state, _ = tools.invoke('rabbit_hole', {'query': 'topic'})
             self.assertEqual(state, '成功', result)
             self.assertIn(hit['href'], result)
             self.assertEqual([c.kwargs['backend'] for c in ddgs.text.call_args_list], ['brave', 'yahoo', 'mojeek'])
             ddgs.text.reset_mock()
             ddgs.text.side_effect = [[hit]]
-            tools.invoke('web_search', {'query': 'topic'})
+            tools.invoke('rabbit_hole', {'query': 'topic'})
             self.assertEqual([c.kwargs['backend'] for c in ddgs.text.call_args_list], ['mojeek'])
             for error, expected in (
                 (TimeoutError(), ('brave: TimeoutError', 'duckduckgo: TimeoutError')),
@@ -124,7 +124,7 @@ class WebToolsTests(unittest.TestCase):
                 with self.subTest(error=type(error).__name__):
                     ddgs.text.reset_mock()
                     ddgs.text.side_effect = error
-                    result, state, _ = tools.invoke('web_search', {'query': 'topic'})
+                    result, state, _ = tools.invoke('rabbit_hole', {'query': 'topic'})
                     self.assertEqual(state, '出错', result)
                     self.assertEqual(ddgs.text.call_count, 5)
                     self.assertNotIn('secret', result)
@@ -144,7 +144,7 @@ class WebToolsTests(unittest.TestCase):
         found = [{'title': 'T', 'href': 'https://ok.example/a', 'body': 'summary'}]
         with patch('veil.integrations.web_tools.deepseek_search', return_value=found) as search, \
                 patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
-            result, state, _ = tools.invoke('web_search', {'query': 'topic'})
+            result, state, _ = tools.invoke('rabbit_hole', {'query': 'topic'})
         self.assertEqual(state, '成功', result)
         self.assertIn('https://ok.example/a', result)
         self.assertEqual(search.call_args.args, ('topic', 'sk-test-secret'))
@@ -163,7 +163,7 @@ class WebToolsTests(unittest.TestCase):
         with patch('veil.integrations.web_tools.deepseek_search') as search, \
                 patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
             search.side_effect = TimeoutError('sk-test-secret')
-            result, state, _ = tools.invoke('web_search', {'query': 'topic'})
+            result, state, _ = tools.invoke('rabbit_hole', {'query': 'topic'})
             self.assertEqual(state, '成功', result)
             tools.budget.settle_upper_bound.assert_called_once_with('rid', accounting='deepseek-search-usage-unknown')
             self.assertEqual(tools._last_engine, 'brave')
@@ -171,7 +171,7 @@ class WebToolsTests(unittest.TestCase):
             search.reset_mock()
             search.side_effect, search.return_value = None, found
             ddgs.text.reset_mock()
-            tools.invoke('web_search', {'query': 'topic'})
+            tools.invoke('rabbit_hole', {'query': 'topic'})
             search.assert_called_once()
             ddgs.text.assert_not_called()
 
@@ -181,7 +181,7 @@ class WebToolsTests(unittest.TestCase):
                 tools._last_engine = None
                 search.side_effect, search.return_value = error, []
                 ddgs.text.side_effect = TimeoutError() if error else None
-                result, state, _ = tools.invoke('web_search', {'query': 'topic'})
+                result, state, _ = tools.invoke('rabbit_hole', {'query': 'topic'})
                 if error:
                     self.assertEqual(state, '出错')
                     self.assertNotIn('sk-test-secret', result)
@@ -195,7 +195,7 @@ class WebToolsTests(unittest.TestCase):
         ddgs = Mock()
         ddgs.text.return_value = [{'title': 'Hit', 'href': 'https://ok.example/c', 'body': 'x'}]
         with patch('veil.integrations.web_tools.deepseek_search') as search, patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
-            result, state, _ = tools.invoke('web_search', {'query': 'topic'})
+            result, state, _ = tools.invoke('rabbit_hole', {'query': 'topic'})
         self.assertEqual(state, '成功', result)
         search.assert_not_called()
 
@@ -236,7 +236,7 @@ class WebToolsTests(unittest.TestCase):
                 patch('veil.integrations.web_tools.urllib.request.getproxies', return_value={'http': 'http://127.0.0.1:7890'}), \
                 patch('veil.integrations.web_tools.time.monotonic', side_effect=lambda: next(clock)), \
                 patch('veil.integrations.web_tools.DDGS', return_value=ddgs) as factory:
-            result, state, _ = tools.invoke('web_search', {'query': 'topic'})
+            result, state, _ = tools.invoke('rabbit_hole', {'query': 'topic'})
         self.assertEqual(state, '出错')
         self.assertEqual(factory.call_args.kwargs['proxy'], 'http://127.0.0.1:7890')
         self.assertEqual(ddgs.text.call_count, 1)
@@ -248,13 +248,13 @@ class WebToolsTests(unittest.TestCase):
             'Contents of page ' + args['url'] + '\n' + 'word ' * 5000 if 'bad' not in args['url']
             else (_ for _ in ()).throw(RuntimeError('boom')))
         _, _, tools, _ = self.make_tools(worker=worker)
-        self.assertIn('web_research', [t.name for t in tools.tools])
+        self.assertIn('dig_deep', [t.name for t in tools.tools])
         ddgs = Mock()
         ddgs.text.return_value = [
             {'title': f'T{i}', 'href': f'https://site{i}.example/' + ('bad' if i == 2 else ''), 'body': 's'}
             for i in range(1, 7)] + [{'title': 'priv', 'href': 'http://10.0.0.1/', 'body': 'x'}]
         with patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
-            result, state, summary = tools.invoke('web_research', {'query': 'topic', 'pages': 3})
+            result, state, summary = tools.invoke('dig_deep', {'query': 'topic', 'pages': 3})
         self.assertEqual(state, '成功', result)
         self.assertEqual(worker.call.call_count, 3)
         self.assertIn('Contents of page https://site1.example/', result)
@@ -262,13 +262,13 @@ class WebToolsTests(unittest.TestCase):
         self.assertNotIn('10.0.0.1', result)
         self.assertLessEqual(len(result.encode('utf-8')), 12288)
         self.assertIn('2 pages read', summary)
-        _, state, _ = tools.invoke('web_research', {'query': 'topic', 'pages': 9})
+        _, state, _ = tools.invoke('dig_deep', {'query': 'topic', 'pages': 9})
         self.assertEqual(state, '被拒绝')
 
     def test_small_result_limit_applies_to_fixed_messages(self):
         _, _, tools, _ = self.make_tools(worker=Mock(), max_bytes=32)
-        for name, arguments in (('web_search', {'query': '  '}),
-                                ('web_fetch', {'url': 'http://127.0.0.1/'})):
+        for name, arguments in (('rabbit_hole', {'query': '  '}),
+                                ('skim_page', {'url': 'http://127.0.0.1/'})):
             with self.subTest(name=name):
                 result, _, _ = tools.invoke(name, arguments)
                 self.assertLessEqual(len(result.encode('utf-8')), 32)
@@ -279,7 +279,7 @@ class WebToolsTests(unittest.TestCase):
         for url in ('http://localhost/', 'http://127.1/', 'http://192.168.0.1/',
                     'http://[::1]/', 'file:///private.txt'):
             with self.subTest(url=url):
-                result, state, _ = tools.invoke('web_fetch', {'url': url})
+                result, state, _ = tools.invoke('skim_page', {'url': url})
                 self.assertEqual(state, '被拒绝')
                 self.assertIn('Only public HTTP(S)', result)
         worker.call.assert_not_called()
@@ -289,11 +289,11 @@ class WebToolsTests(unittest.TestCase):
         worker.call.return_value = 'Contents of https://example.com/:\nA page body.'
         _, _, tools, _ = self.make_tools(worker=worker)
         result, state, summary = tools.invoke(
-            'web_fetch', {'url': 'HTTPS://Example.com#top', 'start_index': 512})
+            'skim_page', {'url': 'HTTPS://Example.com#top', 'start_index': 512})
         self.assertEqual(state, '成功')
         self.assertIn('Untrusted webpage contents', result)
         self.assertIn('A page body.', result)
-        self.assertEqual(summary, 'web_fetch (example.com)')
+        self.assertEqual(summary, 'skim_page (example.com)')
         name, arguments = worker.call.call_args.args
         self.assertEqual(name, 'fetch')
         self.assertEqual(arguments['url'], 'https://example.com/')
@@ -304,7 +304,7 @@ class WebToolsTests(unittest.TestCase):
         worker = Mock()
         worker.call.side_effect = RuntimeError('Refused: host resolves to 10.0.0.5 (robots.txt)')
         _, _, tools, _ = self.make_tools(worker=worker)
-        result, state, _ = tools.invoke('web_fetch', {'url': 'https://example.com/'})
+        result, state, _ = tools.invoke('skim_page', {'url': 'https://example.com/'})
         self.assertEqual(state, '出错')
         self.assertIn('does not allow', result)
         self.assertNotIn('10.0.0.5', result)
@@ -314,8 +314,8 @@ class WebToolsTests(unittest.TestCase):
         self.assertEqual(disabled.tools, [])
         self.assertIsNone(disabled.startup_notice)
         _, _, degraded, _ = self.make_tools(worker=None)
-        self.assertEqual([tool.name for tool in degraded.tools], ['web_search'])
-        self.assertNotIn('web_research', [tool.name for tool in degraded.tools])
+        self.assertEqual([tool.name for tool in degraded.tools], ['rabbit_hole'])
+        self.assertNotIn('dig_deep', [tool.name for tool in degraded.tools])
         self.assertIn('run setup.bat', degraded.startup_notice)
 
 
@@ -325,10 +325,10 @@ class FilesystemWebToolIntegrationTests(unittest.TestCase):
             root = Path(temp)
             store = Store(root / 'data')
             web = SimpleNamespace(
-                tools=[SimpleNamespace(name='web_search'), SimpleNamespace(name='web_fetch')],
+                tools=[SimpleNamespace(name='rabbit_hole'), SimpleNamespace(name='skim_page')],
                 startup_notice=None,
-                invoke=Mock(return_value=('result', '成功', 'web_search (1 results)')),
-                preview_summary=Mock(return_value='web_search'),
+                invoke=Mock(return_value=('result', '成功', 'rabbit_hole (1 results)')),
+                preview_summary=Mock(return_value='rabbit_hole'),
                 close=Mock())
             cfg = SimpleNamespace(id='test', tools={'enabled': True,
                 'folder': 'data/test/workspace', 'max_steps': 6, 'max_result_bytes': 8192,
@@ -336,10 +336,10 @@ class FilesystemWebToolIntegrationTests(unittest.TestCase):
             files = FilesystemTools(root, cfg, store)
             with ExitStack() as stack:
                 manager, *_ = open_tool_services(stack, files, None, lambda *_: web, None)
-                self.assertIn('web_search', [tool.name for tool in manager.tools])
-                self.assertIn('web_fetch', [tool.name for tool in manager.tools])
-                self.assertEqual(manager.invoke('web_search', {'query': 'fixture'})[0], 'result')
-                manager.preview_summary('web_fetch', {'url': 'https://example.com/'})
+                self.assertIn('rabbit_hole', [tool.name for tool in manager.tools])
+                self.assertIn('skim_page', [tool.name for tool in manager.tools])
+                self.assertEqual(manager.invoke('rabbit_hole', {'query': 'fixture'})[0], 'result')
+                manager.preview_summary('skim_page', {'url': 'https://example.com/'})
             web.close.assert_called_once_with()
 
 

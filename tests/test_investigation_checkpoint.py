@@ -17,11 +17,11 @@ class InvestigationCheckpointTests(unittest.TestCase):
 
     def test_persists_real_tool_states_and_resumes_from_goal_not_a_plan(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
-        checkpoint.record('Find the fictional answer.', 'request-1', 'read_text_file',
+        checkpoint.record('Find the fictional answer.', 'request-1', 'read_notes',
                           {'path': 'notes.txt'}, '成功', 'notes.txt', 'confirmed fictional fact')
-        checkpoint.record('Find the fictional answer.', 'request-1', 'write_file',
+        checkpoint.record('Find the fictional answer.', 'request-1', 'scribble',
                           {'path': 'answer.txt'}, '被拒绝', 'answer.txt', 'approval denied')
-        checkpoint.record('Find the fictional answer.', 'request-1', 'write_file',
+        checkpoint.record('Find the fictional answer.', 'request-1', 'scribble',
                           {'path': 'answer.txt'}, '结果未知', 'answer.txt', 'process ended after dispatch')
         checkpoint.interrupt('step_limit')
 
@@ -36,23 +36,23 @@ class InvestigationCheckpointTests(unittest.TestCase):
         self.assertIn('Find the fictional answer.', context)
         self.assertIn('confirmed fictional fact', context)
         self.assertIn('unconfirmed outcomes', context)
-        self.assertIsNone(checkpoint.resume_guard('read_text_file', {'path': 'notes.txt'}))
-        self.assertIn('unknown outcome', checkpoint.resume_guard('write_file', {'path': 'answer.txt'}))
+        self.assertIsNone(checkpoint.resume_guard('read_notes', {'path': 'notes.txt'}))
+        self.assertIn('unknown outcome', checkpoint.resume_guard('scribble', {'path': 'answer.txt'}))
 
     def test_resumed_execution_records_unknown_outcome_and_latest_stop_reason(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
-        checkpoint.record('Investigate A.', 'request-1', 'write_file', {'path': 'a.txt'},
+        checkpoint.record('Investigate A.', 'request-1', 'scribble', {'path': 'a.txt'},
                           '结果未知', 'a.txt', 'execution started')
         checkpoint.interrupt('step_limit')
 
-        checkpoint.record('Investigate A.', 'request-2', 'write_file', {'path': 'a.txt'},
+        checkpoint.record('Investigate A.', 'request-2', 'scribble', {'path': 'a.txt'},
                           '结果未知', 'a.txt', 'resumed execution started', resuming=True)
         checkpoint.interrupt('user_stop', 'request-2', resuming=True)
 
         saved = checkpoint.read()
         self.assertEqual(saved['reason'], 'user_stop')
         self.assertEqual(saved['evidence'][-1]['state'], '结果未确认')
-        self.assertIn('unknown outcome', checkpoint.resume_guard('write_file', {'path': 'a.txt'}))
+        self.assertIn('unknown outcome', checkpoint.resume_guard('scribble', {'path': 'a.txt'}))
 
     def test_user_verified_nonexecution_releases_only_the_matching_checkpoint(self):
         from tests.timeline_support import historical_user_receipt
@@ -60,29 +60,48 @@ class InvestigationCheckpointTests(unittest.TestCase):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
         for call_id in ('a', 'b'):
             args = {'path': call_id + '.txt'}
-            checkpoint.record('Investigate A.', 'request-1', 'write_file', args, '结果未知',
+            checkpoint.record('Investigate A.', 'request-1', 'scribble', args, '结果未知',
                               args['path'], '', call_id=call_id)
             self.store.append('test/tools.jsonl', {
-                'request_id': 'request-1', 'call_id': call_id, 'tool': 'write_file', 'state': '结果未知',
+                'request_id': 'request-1', 'call_id': call_id, 'tool': 'scribble', 'state': '结果未知',
                 'arguments_hash': tool_arguments_hash(json.dumps(args)), 'foreground_unknown': True,
                 'side_effect': True, 'path': args['path'],
             })
         historical_user_receipt(self.store, 'test', 'request-1', 'a',
                                                 'not_executed', 'Confirmed in fixture')
-        self.assertIsNone(checkpoint.resume_guard('write_file', {'path': 'a.txt'}))
-        self.assertIn('do not replay', checkpoint.resume_guard('write_file', {'path': 'b.txt'}))
+        self.assertIsNone(checkpoint.resume_guard('scribble', {'path': 'a.txt'}))
+        self.assertIn('do not replay', checkpoint.resume_guard('scribble', {'path': 'b.txt'}))
+
+    def test_old_checkpoint_released_only_by_matching_renamed_receipt(self):
+        checkpoint = InvestigationCheckpoint(self.store, 'test')
+        args = {'path': 'synthetic.txt'}
+        digest = tool_arguments_hash(json.dumps(args))
+        checkpoint.record('Investigate fixture.', 'request-old', 'write_file', args, '结果未知',
+                          args['path'], '', call_id='original', side_effect=True)
+        terminal = {'request_id': 'request-old', 'call_id': 'original', 'tool': 'shell',
+                    'arguments_hash': digest, 'state': '已核实未执行', 'verified_by': 'user',
+                    'path': args['path']}
+        self.store.append('test/tools.jsonl', terminal)
+        self.assertIn('do not replay', checkpoint.resume_guard('scribble', args))
+        terminal['tool'] = 'scribble'
+        self.store.append('test/tools.jsonl', {**terminal, 'arguments_hash': 'wrong-hash'})
+        self.assertIn('do not replay', checkpoint.resume_guard('scribble', args))
+        self.store.append('test/tools.jsonl', terminal)
+        self.assertIsNone(checkpoint.resume_guard('scribble', args))
+        self.store.append('test/tools.jsonl', {**terminal, 'tool': 'shell'})
+        self.assertIn('do not replay', checkpoint.resume_guard('scribble', args))
 
     def test_rejected_stopped_and_unknown_side_effects_are_blocked(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
         for state, path in (('被拒绝', 'rejected.txt'), ('已停止', 'stopped.txt'),
                             ('结果未知', 'unknown.txt')):
-            checkpoint.record('Investigate A.', 'request-1', 'write_file', {'path': path},
+            checkpoint.record('Investigate A.', 'request-1', 'scribble', {'path': path},
                               state, path, 'synthetic outcome')
-            self.assertIn('do not replay', checkpoint.resume_guard('write_file', {'path': path}))
+            self.assertIn('do not replay', checkpoint.resume_guard('scribble', {'path': path}))
 
     def test_interruption_survives_completion_unless_its_owner_resumes(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
-        checkpoint.record('Investigate A.', 'request-1', 'read_text_file',
+        checkpoint.record('Investigate A.', 'request-1', 'read_notes',
                           {'path': 'a.txt'}, '成功', 'a.txt', 'confirmed fact')
         checkpoint.interrupt('step_limit', 'request-1')
 
@@ -95,8 +114,8 @@ class InvestigationCheckpointTests(unittest.TestCase):
 
     def test_production_alias_is_classified_by_canonical_name(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
-        for alias, canonical, path in (('read_the_notes', 'read_text_file', 'notes.txt'),
-                                       ('scribble', 'write_file', 'answer.txt')):
+        for alias, canonical, path in (('read_the_notes', 'read_notes', 'notes.txt'),
+                                       ('scribble', 'scribble', 'answer.txt')):
             checkpoint.record('Answer from the notes.', 'request-1', alias, {'path': path},
                               '成功', path, 'confirmed', canonical_name=canonical)
         checkpoint.interrupt('step_limit', 'request-1')
@@ -129,7 +148,7 @@ class InvestigationCheckpointTests(unittest.TestCase):
 
     def test_partial_wake_blocks_replayed_write_but_allows_read_only(self):
         walk, read = 'mcp__nowhere__walk', 'mcp__nowhere__where_am_i'
-        for minute, reason in ((30, '未成功或结果不可用的工具操作：run_command（出错）'),
+        for minute, reason in ((30, '未成功或结果不可用的工具操作：shell（出错）'),
                                (40, '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。')):
             with self.subTest(reason=reason):
                 self.record_wake_receipt(walk, {}, '成功', minute=minute, reason=reason)
@@ -158,9 +177,9 @@ class InvestigationCheckpointTests(unittest.TestCase):
         from veil.autonomy.long_tasks import LongTaskStore
 
         tasks = LongTaskStore(self.store, 'test')
-        tasks.invoke('long_task_update', {'action': 'create', 'title': 'Test', 'goal': 'Move once'})
+        tasks.invoke('quest_update', {'action': 'create', 'title': 'Test', 'goal': 'Move once'})
         task = tasks.read()
-        task['pending_action'] = {'tool': 'move_lab_file', 'target': 'lab/old.txt',
+        task['pending_action'] = {'tool': 'shove_it', 'target': 'lab/old.txt',
                                   'started_at': task['created_at']}
         tasks.path.write_text(json.dumps(task), encoding='utf8')
         checkpoint = InvestigationCheckpoint(self.store, 'test', tasks)
@@ -168,12 +187,12 @@ class InvestigationCheckpointTests(unittest.TestCase):
             regeneration_parent_message_id=None, retry_of_request_id=None)
         for destination, should_block in [('lab/old.txt', True), ('lab/new.txt', False)]:
             args = {'source': 'lab/from.txt', 'destination': destination}
-            target = tasks.checkpoint_target('move_lab_file', args, 'move_lab_file')
-            self.assertEqual(bool(guard('move_lab_file', args, 'move_lab_file', True, target)), should_block)
+            target = tasks.checkpoint_target('shove_it', args, 'shove_it')
+            self.assertEqual(bool(guard('shove_it', args, 'shove_it', True, target)), should_block)
 
     def test_retry_can_reobserve_window_but_cannot_repeat_write(self):
-        for name in ('windows_foreground', 'windows_list', 'windows_observe', 'write_file'):
-            args = {'window_id': 'w-1'} if name == 'windows_observe' else {}
+        for name in ('peek_screen', 'snooping_around', 'eye_window', 'scribble'):
+            args = {'window_id': 'w-1'} if name == 'eye_window' else {}
             self.store.append('test/tools.jsonl', {
                 'request_id': 'original', 'call_id': name, 'tool': name,
                 'canonical_name': name, 'arguments_hash': tool_arguments_hash(json.dumps(args)),
@@ -182,10 +201,10 @@ class InvestigationCheckpointTests(unittest.TestCase):
         guard = InvestigationCheckpoint(self.store, 'test').tool_replay_guard(
             autonomy=False, checkpoint_resuming=False, history_events=[],
             regeneration_parent_message_id=None, retry_of_request_id='original')
-        for name in ('windows_foreground', 'windows_list', 'windows_observe'):
-            args = {'window_id': 'w-1'} if name == 'windows_observe' else {}
+        for name in ('peek_screen', 'snooping_around', 'eye_window'):
+            args = {'window_id': 'w-1'} if name == 'eye_window' else {}
             self.assertIsNone(guard(name, args, name, None))
-        self.assertIn('earlier attempt', guard('write_file', {}, 'write_file', None))
+        self.assertIn('earlier attempt', guard('scribble', {}, 'scribble', None))
 
     def test_wake_presence_text_reports_idle_lock_and_phone_source(self):
         from types import SimpleNamespace

@@ -413,7 +413,7 @@ class P6S2SecondReviewFixesTests(BrainMemoryFixture):
         em.sidecar = SimpleNamespace(get=lambda _key: {})
         orig_write_story = em.story.compose
         def sneaky_edit(*args, **kwargs):
-            memory.brain_authority.call('trace', {'bucket_id': memory_id, 'content': 'Lan manual edit'})
+            memory.brain_authority.call('trace_mem', {'bucket_id': memory_id, 'content': 'Lan manual edit'})
             return orig_write_story(*args, **kwargs)
         with patch.object(em.story, 'compose', side_effect=sneaky_edit):
             res = em.record('third stage', 'Trip', event_id=created['event_id'])
@@ -425,7 +425,7 @@ class P6S2SecondReviewFixesTests(BrainMemoryFixture):
         em = EventMemory(memory, {'enabled': True}, model=Mock(), budget=memory.budget)
         rec = em.record('2026-11-25 went hiking', 'Old Event Title')
         mid = rec['memory_id']
-        memory.brain_authority.call('trace', {'bucket_id': mid, 'title': 'Panel Edited Title'})
+        memory.brain_authority.call('trace_mem', {'bucket_id': mid, 'title': 'Panel Edited Title'})
         ok = em.revise(rec['event_id'], '2026-11-25 went hiking with tea', title='')
         self.assertEqual(ok, 'revised')
         self.assertEqual(memory.title_for(mid), 'Panel Edited Title')

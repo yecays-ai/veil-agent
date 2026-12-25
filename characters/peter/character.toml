@@ -188,32 +188,3 @@ idle_seconds = 3
 [desktop_file_read]
 # Allow reading visible non-sensitive files in the previously authorized Windows user folders.
 enabled = true
-
-[tool_aliases]
-windows_foreground = "peek_screen"
-windows_list = "snooping_around"
-windows_discover_apps = "scout_apps"
-desktop_icons_read = "scout_desktop_icons"
-desktop_icons_arrange = "tidy_desktop_icons"
-desktop_icons_restore = "restore_desktop_layout"
-list_directory = "case_the_lab"
-read_text_file = "read_the_notes"
-write_file = "scribble"
-move_lab_file = "shove_it"
-lab_file_digest = "fingerprint_file"
-preview_lab_page = "test_drive"
-send_message = "bubble_up"
-recall_message = "take_it_back"
-stay_silent = "ghost_mode"
-reply_later = "bookmark_thought"
-screen_pop = "ambush_your_screen"
-set_next_wake = "set_my_alarm"
-set_wake_rhythm = "adjust_my_clock"
-autonomy_history = "what_did_i_do"
-capability_history = "patch_notes"
-long_task_status = "check_the_quest"
-long_task_update = "update_the_quest"
-profile_edit = "jot_about_lan"
-web_search = "rabbit_hole"
-web_fetch = "skim_page"
-web_research = "dig_deep"

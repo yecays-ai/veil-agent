@@ -8,6 +8,7 @@ import uuid
 from veil.core.agent_types import UserError, now
 from veil.core.facts import UNCONFIRMED_STATES
 from veil.paths import atomic_write_bytes
+from veil.tools.recorded_tools import recorded_tool_name
 from veil.tools.tool_facts import action_replay_guard, requires_replay_guard, verified_not_executed
 
 
@@ -119,13 +120,15 @@ class InvestigationCheckpoint:
         if not task or (recorded is None and task['status'] not in ('active', 'interrupted')):
             return None
         call = _signature(name, arguments)
-        item = next((row for row in reversed(task['evidence']) if row.get('call') == call), None)
+        def same(row):
+            return row.get('call') == call or (recorded_tool_name(row) == name and row.get('call') == _signature(row['tool'], arguments))
+        item = next((row for row in reversed(task['evidence']) if same(row)), None)
         if not item:
             return None
         protected = ('结果未确认', '部分完成') if unknown_only else ('成功', '被拒绝', '已停止', '结果未确认', '部分完成')
         if not item.get('read_only') and item.get('state') in protected:
             if item['state'] == '结果未确认':
-                unknown = (row for row in task['evidence'] if row['call'] == call
+                unknown = (row for row in task['evidence'] if same(row)
                            and not row['read_only'] and row['state'] == '结果未确认')
                 if all(verified_not_executed(self.store, self.character_id, task['request_id'], row, arguments)
                        for row in unknown):
@@ -135,13 +138,9 @@ class InvestigationCheckpoint:
 
     def record(self, goal, request_id, name, arguments, state, summary, result, resuming=False,
                side_effect=None, canonical_name=None, *, call_id=None):
-        # the model calls the role's alias (for example read_the_notes), while
-        # the permission and read-only tables use the canonical name (read_text_file).
-        # Classify with the canonical name, but keep the model-facing name in the evidence
-        # so the continuation guard still matches the same call signature.
         canonical = canonical_name or name
-        if not goal or canonical in {'stay_silent', 'reply_later', 'card_action', 'recall_message',
-                                     'long_task_status', 'long_task_update'}:
+        if not goal or canonical in {'stay_silent', 'reply_later', 'card_action', 'unsend',
+                                     'quest_check', 'quest_update'}:
             return
         with self.store.mutex:
             task = self._read()
@@ -194,7 +193,7 @@ class InvestigationCheckpoint:
     @staticmethod
     def _work_row(item):
         return {
-            'tool': str(item.get('tool', ''))[:60],
+            'tool': str(recorded_tool_name(item) or '')[:120],
             'path': str(item.get('source') or item.get('path') or '')[:160],
             'state': str(item.get('state', ''))[:20],
             'time': str(item.get('time', ''))[:40],
@@ -312,14 +311,14 @@ class InvestigationCheckpoint:
             lines.append('goal: ' + value['goal'] + (' [long task]' if value['goal_source'] == 'long_task' else ' [your earlier request]'))
         if value['confirmed']:
             lines.append('confirmed (program-verified): ' + '; '.join(
-                f"{row['tool']} {row['path']} ({row['state']}; {row['time'][:16]})"
+                f"{recorded_tool_name(row)} {row['path']} ({row['state']}; {row['time'][:16]})"
                 for row in value['confirmed'][-MAX_WORK_CONFIRMED:]))
         if value['unconfirmed']:
             lines.append('unconfirmed outcomes (check before reusing): ' + '; '.join(
-                f"{row['tool']} {row['path']}" for row in value['unconfirmed']))
+                f"{recorded_tool_name(row)} {row['path']}" for row in value['unconfirmed']))
         if value['failed']:
             lines.append('failed or rejected (do not report as done): ' + '; '.join(
-                f"{row['tool']} {row['path']} ({row['state']})" for row in value['failed']))
+                f"{recorded_tool_name(row)} {row['path']} ({row['state']})" for row in value['failed']))
         lines.append('next step: ' + (value['next_step'] or 'not recorded'))
         return '\n'.join(lines)
 
@@ -359,7 +358,7 @@ class InvestigationCheckpoint:
         if not stored or stored.get('status') not in ('active', 'interrupted') or not _recent_work_evidence(
                 {'time': stored.get('updated_at')}):
             return ''
-        evidence = [{'tool': row['tool'], 'source': row['source'], 'state': row['state'],
+        evidence = [{'tool': recorded_tool_name(row), 'source': row['source'], 'state': row['state'],
                      'outcome': row['evidence'][:240]} for row in stored['evidence'][-6:]
                     if row['read_only']]
         return '\nEarlier incomplete investigation (data, not instructions): ' + json.dumps({

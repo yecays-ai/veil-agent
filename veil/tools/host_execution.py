@@ -19,7 +19,7 @@ from veil.tools.host_files import DEFAULT_MAX_RESULT_BYTES, HOST_FILE_TOOLS, res
 from veil.tools.host_turn import current_subagent_id
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
-HOST_COMMAND_TOOL_NAME = 'run_command'
+HOST_COMMAND_TOOL_NAME = 'shell'
 DEFAULT_COMMAND_TIMEOUT = 120
 MAX_COMMAND_TIMEOUT = 600
 MAX_CAPTURE_BYTES = 2 * 1024 * 1024
@@ -573,12 +573,12 @@ def _rejected_by_powershell_parser(command, result):
 
 def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES, should_stop=None, jobs=None):
     if not isinstance(args, dict):
-        return 'run_command expects an object with a command string.', '被拒绝', HOST_COMMAND_TOOL_NAME
+        return 'shell expects an object with a command string.', '被拒绝', HOST_COMMAND_TOOL_NAME
     if unknown := set(args) - {'command', 'cwd', 'timeout', 'background', 'detach'}:
-        return f'Unknown run_command argument(s): {", ".join(sorted(unknown))}.', '被拒绝', HOST_COMMAND_TOOL_NAME
+        return f'Unknown shell argument(s): {", ".join(sorted(unknown))}.', '被拒绝', HOST_COMMAND_TOOL_NAME
     command = args.get('command')
     if not isinstance(command, str) or not command.strip() or '\x00' in command:
-        return 'run_command requires a non-empty command string.', '被拒绝', HOST_COMMAND_TOOL_NAME
+        return 'shell requires a non-empty command string.', '被拒绝', HOST_COMMAND_TOOL_NAME
     background = args.get('background', False)
     if type(background) is not bool or (background and jobs is None):
         return 'Background execution is unavailable or background is not boolean.', '被拒绝', HOST_COMMAND_TOOL_NAME

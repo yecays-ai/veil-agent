@@ -35,15 +35,14 @@ from veil.tools.tool_access import WINDOWS_WRITES, replay_has_side_effect
 from veil.tools.tool_activity import (
     PRIVATE_BROWSER_RESULT, mcp_tool_fact_metadata, private_browser_tool, tool_activity_metadata, visible_tool_timeline,
 )
-from veil.tools.tool_aliases import alias_system_messages
 from veil.tools.tool_facts import LOOP_DEDUP_TOOLS, autonomous_receipt_metadata, record_tool_activity
 
 LIMIT_MESSAGE = 'The tool-step limit for this request has been reached.'
 LENGTH_STOP_MESSAGE = '模型回复达到输出上限，结果不完整。'
 BUDGET_REFUSAL = 'Continuing would exceed the spending limit.'
 BUDGET_STOP = 'The spending limit for this request has been reached; no further tools ran.'
-INDIVIDUAL_RECEIPT = frozenset({'stickers', 'life_record', 'thought', 'set_next_wake', 'set_wake_rhythm'})
-LOOP_MESSAGE_TOOLS = frozenset({'send_message', 'stay_silent', 'reply_later'})
+INDIVIDUAL_RECEIPT = frozenset({'stickers', 'life_record', 'thought', 'set_my_alarm', 'adjust_my_clock'})
+LOOP_MESSAGE_TOOLS = frozenset({'bubble_up', 'stay_silent', 'reply_later'})
 
 
 def _confirm_delivery(chat, turn, request_id, model_messages, shown_thoughts):
@@ -127,8 +126,6 @@ class TurnRunSpec:
     checkpoint_goal: Any
     retry_of_request_id: Any
     tools_enabled: bool
-    tool_aliases: Any
-    tool_groups: tuple
     run_id: Any
     initial_trim_note: str
     step_limits: tuple
@@ -177,7 +174,7 @@ def start_tool_turn(chat, context, request_id, processing_batch, checkpoint_goal
     )
     spec = TurnRunSpec(
         request_id=request_id, checkpoint_goal=checkpoint_goal, retry_of_request_id=retry_of_request_id,
-        tools_enabled=chat.tool_mode, tool_aliases=chat.tool_aliases, tool_groups=tuple(chat.tool_groups or ()),
+        tools_enabled=chat.tool_mode,
         run_id=chat.bg.run_id if autonomy and chat.bg else None,
         initial_trim_note=chat.trim_note if chat.trim_noted else '',
         step_limits=chat_tools._tool_step_limits(chat, autonomy) if chat.tool_mode else (None, 0, float('inf')),
@@ -196,7 +193,7 @@ class ToolTurn:
         self.user_notices, self.user_stop, self.runtime_monitor = deps.user_notices, deps.user_stop, deps.runtime_monitor
         self.model_router, self.output = deps.model_router, deps.output
         self.autonomy, self.tools_enabled = turn.autonomy, spec.tools_enabled
-        self.tool_aliases, self.tool_groups, self.run_id = spec.tool_aliases, spec.tool_groups, spec.run_id
+        self.run_id = spec.run_id
         self.request_id, self.checkpoint_goal, self.retry_of_request_id = (
             spec.request_id, spec.checkpoint_goal, spec.retry_of_request_id,
         )
@@ -257,24 +254,20 @@ class ToolTurn:
         self.no_progress_batches = self.no_progress_nudges = self.empty_memory_notices_omitted = 0
         self.mixed_sent_messages, self.loop_progress_seen, self.next_reservation = [], set(), self.request_id
 
-    def _transform(self, messages):
-        return alias_system_messages(messages, self.tool_aliases, self.tool_groups) if self.tools_enabled else messages
-
     def log_tool(self, name, path, state, call_id=None, detail=None, **metadata):
         observe = metadata.pop('_observe_runtime', True)
         metadata['execution_task_id'] = self.execution_task_id
         if self.turn.steered_message_ids:
             metadata['chat_message_ids'] = list(self.turn.steered_message_ids)
             metadata['chat_elapsed'] = round(time.monotonic() - self.turn.trace_started, 1)
-        canonical = self._resolve_tool(name, self.offered) or name
         row = record_tool_activity(
             self.store, self.cfg.id, self.request_id, name, path if isinstance(path, str) else name, state,
-            canonical_name=canonical, retry_of_request_id=None if self.autonomy else self.retry_of_request_id,
+            retry_of_request_id=None if self.autonomy else self.retry_of_request_id,
             regeneration_parent=self.regeneration_parent, autonomy_run_id=self.run_id, autonomous=self.autonomy,
             call_id=call_id, detail=detail, stamp=now(), metadata=metadata, result_limit=(self.cfg.tools or {}).get('max_result_bytes', 8192))
         if row.get('side_effect'):
             self.replay_rows.append(row)
-        if row['canonical_name'] == 'mcp__printer__print_note' and callable(self.publish_timeline):
+        if name == 'mcp__printer__print_note' and callable(self.publish_timeline):
             for receipt in visible_tool_timeline([row], ''):
                 self.publish_timeline(receipt)
         if observe and self.runtime_monitor and state != '进行中':
@@ -282,7 +275,7 @@ class ToolTurn:
                 f'{"receipt" if self.autonomy else "foreground"}:{self.request_id}:{call_id}'
                 if call_id and not self.replay_task_id and (self.autonomy or row.get('foreground_unknown')) else None
             )
-            self.runtime_monitor.observe_tool(canonical, state, receipt=receipt, **metadata)
+            self.runtime_monitor.observe_tool(name, state, receipt=receipt, **metadata)
 
     def _fit_context(self, offered):
         if (size := self.context.fit_old_tool_results(offered)) is None:
@@ -462,7 +455,7 @@ class ToolTurn:
         if self.offered and self.run_cap is not None and self.run_id:
             room = self.run_cap - self.budget.wake_cost(self.cfg.id, self.run_id)
             minimum = self.budget.estimate_reserve_amount(replace(self.active_cfg, max_output_tokens=1), estimated_input_tokens=estimated)
-            if not (room > 0 and (room >= minimum or self._wake_tool_route_fits(self._transform(self.messages), self.offered, room))):
+            if not (room > 0 and (room >= minimum or self._wake_tool_route_fits(self.messages, self.offered, room))):
                 self.turn.autonomy_cost_limited, self.offered = True, None
                 self._refresh_capabilities(self.messages, None)
                 estimated = self.context.request_size(None)
@@ -472,7 +465,7 @@ class ToolTurn:
                 role=self.context.role, messages=self.messages, tools=self.offered, request_id=self.request_id,
                 autonomy=self.autonomy, tool_turn=self.tools_enabled, precomputed_tokens=estimated, reservation=hold,
                 previous_usage=(self.context.measured_tokens, self.context.measured_bytes),
-                short_receipt=self.autonomy and self.text_only_recovery, transform_messages=self._transform, prepare_step=self._prepare_model_step,
+                short_receipt=self.autonomy and self.text_only_recovery, prepare_step=self._prepare_model_step,
                 voice_listener=self.hooks.record_voice_listen)
         except TooLong:
             self._log_step_context(self.offered, step, estimated, sent=False, usage_status='preflight',
@@ -621,7 +614,7 @@ class ToolTurn:
                              finish_reason=finish, prompt_tokens=prompt, completion_tokens=completion,
                              reasoning_chars=len(reasoning) if isinstance(reasoning, str) else 0)
             raise RequestFailed('模型返回了空内容，这次没发出新回复。没有自动重试。')
-        if raw_format := raw_tool_call_text_format(content, self.tool_aliases):
+        if raw_format := raw_tool_call_text_format(content):
             self.final = self.turn.tool_stop_reason = '接口返回了无法识别的工具调用文本；这段内容未执行，请重试。'
             self._diagnostic(
                 'raw_tool_call_text', format=raw_format, request_id=self.request_id, step=step,
@@ -674,7 +667,7 @@ class ToolTurn:
             args = decode_tool_arguments(call.function.arguments) or {}
             summary = (
                 self.preview_summary(canonical_name, args)
-                if self.preview_summary and canonical_name not in (None, 'send_message') else call.function.name
+                if self.preview_summary and canonical_name not in (None, 'bubble_up') else call.function.name
             )
         except (ValueError, TypeError, AttributeError):
             summary = call.function.name
@@ -685,7 +678,7 @@ class ToolTurn:
         from veil.tools.tools_agent import display_call
         from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
         sent_before = len(self.turn.sent_messages)
-        refused = bool(refusal or (overflow and canonical_name != 'send_message'))
+        refused = bool(refusal or (overflow and canonical_name != 'bubble_up'))
         call_id = f'{self.request_id}:{step}:{getattr(call, "id", None) or ("budget" if refusal else call_index)}'
         args, summary, cp_name, classified = self._preview_call(call, canonical_name)
         private_browser = private_browser_tool(self.mcp_services, cp_name)
@@ -697,13 +690,13 @@ class ToolTurn:
             if not self.autonomy:
                 self._record_checkpoint(call.function.name, args if isinstance(args, dict) else {}, '被拒绝', summary, refusal, classified, cp_name, call_id)
             return False, False, unsent_reply
-        explicit_continue = canonical_name == 'send_message' and isinstance(args, dict) and args.get('done') is False
+        explicit_continue = canonical_name == 'bubble_up' and isinstance(args, dict) and args.get('done') is False
         bg_job = (
-            (cp_name == 'long_task_status' and isinstance(args, dict) and ('job_id' in args or args.get('action') == 'list'))
-            or (cp_name == 'subagent' and isinstance(args, dict))
+            (cp_name == 'quest_check' and isinstance(args, dict) and ('job_id' in args or args.get('action') == 'list'))
+            or (cp_name == 'minime' and isinstance(args, dict))
         )
-        classified = (True if cp_name in ('set_next_wake', 'set_wake_rhythm') else sticker_write_requested(args) if cp_name == 'stickers'
-                      else isinstance(args, dict) and args.get('action') not in ('list', 'view') if cp_name in ('life_record', 'thought', 'wallet', 'bookkeeping')
+        classified = (True if cp_name in ('set_my_alarm', 'adjust_my_clock') else sticker_write_requested(args) if cp_name == 'stickers'
+                      else isinstance(args, dict) and args.get('action') not in ('list', 'view') if cp_name in ('life_record', 'thought', 'pocket', 'ledger')
                       else args.get('action') in ('start', 'stop') if bg_job else classified)
         private_print, private_thought = cp_name in PRIVATE_PRINT_TOOLS, cp_name == 'thought'
         record_inv = not (self.autonomy or private_print or private_thought or bg_job)
@@ -719,7 +712,7 @@ class ToolTurn:
                 call.function.name, summary, '进行中', call_id=call_id, arguments_hash=args_hash,
                 side_effect=side_effect, task_id=self.replay_task_id,
                 **autonomous_receipt_metadata(cp_name, target, self.autonomy),
-                **mcp_tool_fact_metadata(canonical_name, call.function.name, {} if private_print or private_browser else args, None, ''),
+                **mcp_tool_fact_metadata(canonical_name, {} if private_print or private_browser else args, None, ''),
             )
             if record_inv:
                 self._record_checkpoint(
@@ -740,7 +733,7 @@ class ToolTurn:
                     self._record_checkpoint(call.function.name, args, '结果未知', summary, note, replay_se, cp_name, call_id)
                 raise
         unknown_side_effect = execution.outcome_unknown or (
-            self.autonomy and cp_name not in WINDOWS_WRITES | {'hold', 'trace'}
+            self.autonomy and cp_name not in WINDOWS_WRITES | {'hold', 'trace_mem'}
         )
         if side_effect and execution.state == '出错' and unknown_side_effect:
             execution = replace(execution, state='结果未确认')
@@ -757,7 +750,7 @@ class ToolTurn:
             github_read=(classified is False and cp_name.startswith('mcp__') and self.mcp_services.managed_provider(cp_name) == 'github'),
         )
         state, raw_result = execution.state, execution.result
-        if canonical_name == 'send_message' and state == '成功' and self.turn.sent_messages:
+        if canonical_name == 'bubble_up' and state == '成功' and self.turn.sent_messages:
             self.mixed_sent_messages.extend(self.turn.sent_messages[sent_before:])
         if state == '成功' and getattr(execution.result, 'capture_payload', None):
             execution = replace(execution, result=self._register_captures(execution.result))
@@ -806,7 +799,7 @@ class ToolTurn:
                 log_detail = f'{log_detail} {rt}'
             if state != '成功' and execution.failure_detail:
                 log_detail = execution.failure_detail
-        meta = tool_activity_metadata(cp_name, call.function.name, args, raw_result, state, private=private_print or private_thought or private_browser or bg_job)
+        meta = tool_activity_metadata(cp_name, args, raw_result, state, private=private_print or private_thought or private_browser or bg_job)
         self._record_tool_result(
             call, execution, result_state, display_detail, self.summaries,
             lambda n, p, st, **m: self.log_tool(
@@ -816,7 +809,7 @@ class ToolTurn:
             canonical_name=canonical_name)
         self.summaries[-1].update(autonomy_tool_refs(meta))
         self.context.results[call.id] = self.summaries[-1], call_id
-        if state == '成功' and (canonical_name in ('stay_silent', 'reply_later') or (canonical_name == 'send_message' and args.get('done') is True)):
+        if state == '成功' and (canonical_name in ('stay_silent', 'reply_later') or (canonical_name == 'bubble_up' and args.get('done') is True)):
             self.hooks.finish_steer(self.request_id)
         return advances, explicit_continue, unsent_reply
 
@@ -852,14 +845,14 @@ class ToolTurn:
         batch_start, names = len(self.summaries), [self._resolve_tool(c.function.name, self.offered) for c in message.tool_calls]
         unsent_reply = (
             not (self.autonomy or self.context.role == 'glance' or self.mixed_sent_messages)
-            and bool((message.content or '').strip()) and 'send_message' not in names
+            and bool((message.content or '').strip()) and 'bubble_up' not in names
         )
         for idx, (call, cname) in enumerate(zip(message.tool_calls, names)):
             if not self.autonomy and self.user_stop.is_set():
                 self.interrupt('user_stop')
                 self.final = self._end_turn_here()
                 return False
-            refused = bool(refusal or (overflow and cname != 'send_message'))
+            refused = bool(refusal or (overflow and cname != 'bubble_up'))
             if self.autonomy and not refused and self.autonomy_tool_steps >= self.autonomy_tool_limit:
                 self.turn.autonomy_step_limited = True
                 self.final = f'Autonomous activity reached the {self.autonomy_tool_limit}-tool-step limit for this run.'
@@ -884,7 +877,7 @@ class ToolTurn:
             return False
         mixed, batch_rows = self.mixed_sent_messages, self.summaries[batch_start:]
         if (not self.autonomy and not self.turn.reply_later_called and not self.turn.silent_chosen and not self.turn.turn_done
-                and all(n == 'send_message' for n in names) and batch_rows
+                and all(n == 'bubble_up' for n in names) and batch_rows
                 and all(r.get('state') == '成功' for r in batch_rows) and not step_explicit_continue and mixed):
             self.turn.turn_done = self.turn.message_turn_done = True
         self.no_progress_batches = 0 if batch_new_info else self.no_progress_batches + 1

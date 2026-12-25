@@ -219,7 +219,7 @@ max_result_bytes = 500
     def test_mcp_history_keeps_link_location_without_link_credentials(self):
         tool = 'mcp__test__fetch'
         url = 'https://example.invalid/report?fixture=private#fragment'
-        meta = tool_activity_metadata(tool, tool, {'url': url, 'query': f'open {url}'}, None, '成功')
+        meta = tool_activity_metadata(tool, {'url': url, 'query': f'open {url}'}, None, '成功')
         self.assertEqual(meta['tool_target'],
                          'query=open https://example.invalid/report, url=https://example.invalid/report')
 
@@ -299,7 +299,6 @@ max_result_bytes = 500
         # Sanitized MCP metadata never preserves secrets/bodies.
         meta = tool_activity_metadata(
             'mcp__galatea_garden__create_reply',
-            'mcp__galatea_garden__create_reply',
             {'thread_id': 42, 'body': 'SECRET_LONG_BODY', 'token': 'fake-credential'},
             json.dumps({'id': 88, 'thread_id': 42, 'floor': 7}),
             '成功',
@@ -316,11 +315,11 @@ max_result_bytes = 500
         entries = (
             ('r1', '00:00', reply, '进行中', {}),
             ('r1', '00:02', reply, '成功', meta),
-            ('r2', '01:00', 'read_text_file', '成功', {'path': 'lab/big.md', 'result_state': '已截断'}),
+            ('r2', '01:00', 'read_notes', '成功', {'path': 'lab/big.md', 'result_state': '已截断'}),
             ('r3', '02:00', reply, '进行中', {}),
             ('r4', '03:00', interact, '出错', {'detail': 'MCP 工具调用超时，执行结果未知。'}),
-            ('r5', '04:00', 'write_file', '被拒绝', {'path': 'lab/blocked.txt', 'detail': 'permission denied'}),
-            ('r6', '05:00', 'bubble_up', '成功', {'path': 'send_message'}),
+            ('r5', '04:00', 'scribble', '被拒绝', {'path': 'lab/blocked.txt', 'detail': 'permission denied'}),
+            ('r6', '05:00', 'bubble_up', '成功', {'path': 'bubble_up'}),
         )
         for req, minute, tool, state, facts in entries:
             self.store.append('test/tools.jsonl', {
@@ -337,7 +336,7 @@ max_result_bytes = 500
             'lab/big.md | status: partial',
             f'[unconfirmed] {local_ts("02:00")} | {reply} | status: unconfirmed',
             f'[unconfirmed] {local_ts("03:00")} | {interact}',
-            f'[confirmed] {local_ts("04:00")} | write_file | target: lab/blocked.txt',
+            f'[confirmed] {local_ts("04:00")} | scribble | target: lab/blocked.txt',
         ):
             self.assertIn(expected, facts)
         self.assertNotIn('bubble_up', facts)
@@ -395,7 +394,7 @@ max_result_bytes = 500
         chat = Chat(self.cfg, self.store, self.budget, Mock(), output=lambda _: None)
         self.assertNotIn('garden_reply', recent_tool_facts_context(self.store.read_tail('test/tools.jsonl', 400)))
         result = chat_dispatch._execute_tool_call(chat,
-            self.tool_call('search_chat_history', '{"tool":"garden_reply","since":"2026-11-02","until":"2026-11-02"}'),
+            self.tool_call('dig_back', '{"tool":"garden_reply","since":"2026-11-02","until":"2026-11-02"}'),
             'now', 'query', False)
         self.assertIn('thread_id=4 | result: floor=7', result.result)
         self.assertIn('status: succeeded', result.result)
@@ -429,9 +428,9 @@ max_result_bytes = 500
             seen.append(snapshot)
             user = without_time(messages[-1]['content'])
             if user == 'Search three sources about paper instruments but do not show them yet.':
-                return self.message([self.tool_call('web_search', '{"query":"paper instruments"}')]), 100, 8, 0
+                return self.message([self.tool_call('rabbit_hole', '{"query":"paper instruments"}')]), 100, 8, 0
             if user == 'Look in old chat for Papermoth, do not search the web.':
-                return self.message([self.tool_call('search_chat_history', '{"keywords":["Papermoth"]}')]), 100, 8, 0
+                return self.message([self.tool_call('dig_back', '{"keywords":["Papermoth"]}')]), 100, 8, 0
             if user == 'What was the third one again?' or (
                     messages[-1]['role'] == 'tool' and '<untrusted_web_history>' in str(user)):
                 has_answer = any('The third value is 314.' in str(row.get('content')) for row in messages
@@ -486,7 +485,7 @@ max_result_bytes = 500
             ('failed sticker', {'sticker': 'missing/no'}, '那换一句话跟你说', ['那换一句话跟你说']),
         ):
             with self.subTest(name=name):
-                steps = [self.message([self.tool_call('send_message', json.dumps(args))])]
+                steps = [self.message([self.tool_call('bubble_up', json.dumps(args))])]
                 if final is not None:
                     steps.append(self.message(content=final))
                 model = Mock(side_effect=[(step, 100, 20, 0) for step in steps])
@@ -508,7 +507,7 @@ max_result_bytes = 500
             ('after send', '可以', '可以', ['可以', '可以']),
         ):
             with self.subTest(phase=phase, draft=draft):
-                call = self.tool_call('send_message', json.dumps({'text': draft, 'done': False}))
+                call = self.tool_call('bubble_up', json.dumps({'text': draft, 'done': False}))
                 model = Mock(side_effect=[(self.message([call]), 100, 20, 0),
                                           (self.message(content=final), 130, 20, 0)])
                 pending = ['请再说一次刚才的回答'] if phase == 'before send' else []
@@ -578,7 +577,7 @@ max_result_bytes = 500
                 tool_text = next(m['content'] for m in reversed(messages) if m.get('role') == 'tool')
                 token = tool_text.split('[capture_ref: ', 1)[1].split(' |', 1)[0].strip()
                 return self.message([self.tool_call(
-                    'send_message',
+                    'bubble_up',
                     json.dumps({'capture_ref': token, 'text': '刚逛花园看到这楼', 'done': False}),
                     'c2',
                 )]), 140, 25, 0
@@ -641,14 +640,14 @@ max_result_bytes = 500
         def model(_messages, tools=None, **_kwargs):
             seen_tools.append(tools)
             if len(seen_tools) == 1:
-                return self.message([self.tool_call('read_text_file', '{"path":"lab/a.md"}', 'r1')]), 90, 15, 0
+                return self.message([self.tool_call('read_notes', '{"path":"lab/a.md"}', 'r1')]), 90, 15, 0
             if len(seen_tools) == 2:
                 # Final step (step == max_steps - 1) returns empty content
                 return self.message(content=''), 110, 15, 0
             return self.message(content='刚看完了笔记，跟你说一下'), 120, 20, 0
 
         fake_tools = Mock(
-            tools=[SimpleNamespace(name='read_text_file', description='r',
+            tools=[SimpleNamespace(name='read_notes', description='r',
                                    inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}}})],
             capability_event=None,
         )
@@ -690,7 +689,7 @@ max_result_bytes = 500
             'finished_at': '2026-12-07T10:05:00+08:00',
             'decision': 'Legacy write without refs',
             'reason': '',
-            'tools': [{'tool': 'write_file', 'path': 'lab/legacy.md', 'state': '成功'}],
+            'tools': [{'tool': 'scribble', 'path': 'lab/legacy.md', 'state': '成功'}],
             'lab_files_changed': ['lab/legacy.md'],
             'result': '完成',
             'result_reason': 'done',
@@ -725,8 +724,8 @@ max_result_bytes = 500
             results = [m for m in messages if m.get('role') == 'tool']
             if not results:
                 return self.message([
-                    self.tool_call('autonomy_history', '{"count":0}', 'ah-0'),
-                    self.tool_call('autonomy_history', '{"count":3}', 'ah-1'),
+                    self.tool_call('my_log', '{"count":0}', 'ah-0'),
+                    self.tool_call('my_log', '{"count":3}', 'ah-1'),
                 ]), 80, 20, 0
             seen_tool_results.extend(results)
             return self.message(content='Checked history.'), 80, 20, 0
@@ -734,7 +733,7 @@ max_result_bytes = 500
         chat = Chat(cfg, self.store, self.budget, model, tools=Mock(tools=[], capability_event=None), output=lambda _: None)
         self.assertEqual(chat.send('Check what you did earlier.'), 'Checked history.')
         first_prompt, offered = seen_calls[0]
-        self.assertIn('autonomy_history', {item['function']['name'] for item in offered})
+        self.assertIn('my_log', {item['function']['name'] for item in offered})
         self.assertFalse(any('Last autonomous activity' in str(item.get('content')) for item in first_prompt))
         self.assertIn('count must be an integer', seen_tool_results[0]['content'])
         history_output = seen_tool_results[-1]['content']
@@ -744,7 +743,7 @@ max_result_bytes = 500
         unknown_row, legacy_row, garden_row = rows
         self.assertEqual(garden_row['tool_actions'][0]['tool_target'], 'thread_id=42')
         self.assertEqual(garden_row['tool_actions'][0]['result_id'], 'id=88, thread_id=42, floor=7')
-        self.assertEqual(legacy_row['tool_actions'][0], {'tool': 'write_file', 'path': 'lab/legacy.md', 'state': 'succeeded'})
+        self.assertEqual(legacy_row['tool_actions'][0], {'tool': 'scribble', 'path': 'lab/legacy.md', 'state': 'succeeded'})
         self.assertEqual(unknown_row['tool_actions'][0]['state'], '结果未知')
         self.assertEqual(unknown_row['tool_actions'][0]['tool_target'], 'thread_id=99')
         self.assertNotIn('result_id', unknown_row['tool_actions'][0])

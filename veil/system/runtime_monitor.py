@@ -10,7 +10,7 @@ class RuntimeMonitor:
 
     _VALID_STATES = {'healthy', 'recovered', 'attention', 'paused'}
     _VALID_CLASSIFICATIONS = {'healthy', 'safe_recovery', 'safe_to_retry', 'unknown'}
-    _MEMORY_MUTATIONS = {'hold', 'trace'}
+    _MEMORY_MUTATIONS = {'hold', 'trace_mem'}
 
     def __init__(self, store, character_id, activity_enabled):
         self.store = store

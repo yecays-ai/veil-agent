@@ -10,6 +10,7 @@ from veil.brain.storage.primitives import (
 )
 from veil.core.agent_types import UserError
 from veil.life.life_state import local_time_label
+from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 
 MAX_ITEMS = 5
 MAX_CONTEXT_BYTES = 18000
@@ -81,10 +82,9 @@ def begin_glance(store, cfg, started_at):
 
 def glance_activity_outcome(activity, cfg):
     result, reason = activity.get('result', ''), str(activity.get('result_reason') or '')
-    aliases = {alias: name for name, alias in (getattr(cfg, 'tool_aliases', None) or {}).items()}
-    delivered = {aliases.get(a.get('tool'), a.get('tool')) for a in activity.get('tools') or ()
+    delivered = {recorded_tool_name(a) for a in activity.get('tools') or ()
                  if isinstance(a, dict) and a.get('state') == '成功'}
-    labels = [label for name, label in (('screen_pop', '屏幕消息已显示'), ('send_message', '聊天消息已送达')) if name in delivered]
+    labels = [label for name, label in (('ambush_screen', '屏幕消息已显示'), ('bubble_up', '聊天消息已送达')) if name in delivered]
     if result in ('失败', '搁置', '部分完成'):
         if labels:
             result = '部分完成'
@@ -130,7 +130,7 @@ def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOM
             continue
         ok, bad = [], []
         for it in [t for t in (row.get('tools') or ()) if isinstance(t, dict)][:6]:
-            tname, target, state = str(it.get('tool') or '').strip(), str(it.get('tool_target') or it.get('path') or '').strip(), str(it.get('state') or '').strip()
+            tname, target, state = str(recorded_tool_name(it) or '').strip(), str(recorded_target(it, it.get('tool_target') or it.get('path')) or '').strip(), str(it.get('state') or '').strip()
             if not (label := f'{tname}({target})' if target and target != tname else tname):
                 continue
             if state == '成功':

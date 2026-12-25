@@ -37,18 +37,18 @@ HOLD = SimpleNamespace(name='hold', inputSchema={
         'person, keeping what changed or still matters to you. A save may show related memories. Use '
         'target_id to rewrite your understanding of the same event, or link_to for a later stage of it, '
         'not a side conversation that reminded you of it. Only say you remembered it if this tool succeeded.'))
-SEARCH = SimpleNamespace(name='breath_search', inputSchema={
+SEARCH = SimpleNamespace(name='recall', inputSchema={
     'type': 'object', 'required': ['query'], 'additionalProperties': False,
     'properties': {'query': {'type': 'string'},
                    'date_from': {'type': 'string', 'description': 'Created on or after YYYY-MM-DD.'},
                    'date_to': {'type': 'string', 'description': 'Created on or before YYYY-MM-DD.'}}},
     description='Find saved memories when automatic recall misses them.')
 
-TRACE = SimpleNamespace(name='trace', inputSchema={
+TRACE = SimpleNamespace(name='trace_mem', inputSchema={
     'type': 'object', 'required': ['bucket_id'], 'additionalProperties': False,
     'properties': {
         'bucket_id': {'type': 'string', 'description':
-            'ID of a memory shown in this conversation (automatic recall or breath_search).'},
+            'ID of a memory shown in this conversation (automatic recall or recall).'},
         'content': {'type': 'string', 'description':
             'Replace the whole body with this text. Leave it empty with old_str/new_str.'},
         'old_str': {'type': 'string', 'description':
@@ -75,7 +75,7 @@ TRACE = SimpleNamespace(name='trace', inputSchema={
         'delete_reason': {'type': 'string', 'description': 'Why this memory should be deleted.'},
     }}, description=(
         'Correct or rethink an existing memory by its exact bucket_id; never guess an ID. '
-        'Do not use trace to append another telling of the same event or side talk. A real later recurrence can go '
+        'Do not use trace_mem to append another telling of the same event or side talk. A real later recurrence can go '
         'in its timeline with hold/link_to. content replaces the whole body; '
         'or old_str/new_str replaces one exact passage; not both. title renames it. importance 1-10 controls '
         'how strongly it surfaces; pinned=true keeps it in the opening front row (needs edit_reason and '
@@ -86,16 +86,16 @@ TRACE = SimpleNamespace(name='trace', inputSchema={
 MEMORY_HISTORY = SimpleNamespace(name='memory_history', inputSchema={
     'type': 'object', 'required': ['memory_id'], 'additionalProperties': False,
     'properties': {'memory_id': {'type': 'string', 'description':
-        'Stable memory ID from breath_search.'}}},
-    description='Read the older versions saved before trace edits or hold(target_id) additions; '
+        'Stable memory ID from recall.'}}},
+    description='Read the older versions saved before trace_mem edits or hold(target_id) additions; '
                 'hidden memories are unavailable.')
 
-MEMORY_CATALOG = SimpleNamespace(name='memory_catalog', description=(
+MEMORY_CATALOG = SimpleNamespace(name='mem_shelf', description=(
     'List visible memory IDs, titles and creation dates, five per page, from local metadata. order: "id" '
     '(default, stable ID order), "newest" or "oldest" by creation time. created_from / created_to '
     '(YYYY-MM-DD, inclusive, optional) keep only memories created in that period; use them to walk a time '
     'span. Each result has total (all matches), items and next_after; pass next_after as after, with the same '
-    'order and dates, to continue; an empty next_after means done. Use memory_read for current text; '
+    'order and dates, to continue; an empty next_after means done. Use read_memory for current text; '
     'memory_history contains only older versions.'), inputSchema={
         'type': 'object', 'additionalProperties': False, 'properties': {
             'after': {'type': 'string'},
@@ -104,15 +104,15 @@ MEMORY_CATALOG = SimpleNamespace(name='memory_catalog', description=(
             'created_to': {'type': 'string', 'description': 'YYYY-MM-DD, inclusive.'}}})
 MEMORY_TIMELINE = SimpleNamespace(name='memory_timeline', description=(
     'Read one experience: the whole story, then its stages with evidence, one page at a time. '
-    'Use a [chat:ID] evidence link with search_chat_history(message_id) for the original message. '
+    'Use a [chat:ID] evidence link with dig_back(message_id) for the original message. '
     'Use next_offset from the previous answer to continue; read only.'),
     inputSchema={
         'type': 'object', 'required': ['event_id'], 'additionalProperties': False, 'properties': {
             'event_id': {'type': 'string'},
             'offset': {'type': 'integer', 'minimum': 0},
             'limit': {'type': 'integer', 'minimum': 1, 'maximum': 60}}})
-MEMORY_READ = SimpleNamespace(name='memory_read', description=(
-    'Read a visible memory and its metadata by memory_id from memory_catalog. For more, pass '
+MEMORY_READ = SimpleNamespace(name='read_memory', description=(
+    'Read a visible memory and its metadata by memory_id from mem_shelf. For more, pass '
     'next_offset as offset (Unicode characters), and version. Stop at null; restart if version changes. '
     'Read-only; no model or embeddings.'), inputSchema={
         'type': 'object', 'required': ['memory_id'], 'additionalProperties': False,
@@ -144,8 +144,9 @@ def render_memory_read_page(key, raw, offset, version, related, result_limit):
 
 
 def is_memory_tool_record(row):
-    name = row.get('canonical_name') or row.get('tool')
-    return name in NATIVE_TOOLS or name == 'search_chat_history'
+    from veil.tools.recorded_tools import recorded_tool_name
+    name = recorded_tool_name(row)
+    return name in NATIVE_TOOLS or name == 'dig_back'
 
 
 class MemoryToolResult(str):

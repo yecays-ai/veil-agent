@@ -38,14 +38,14 @@ persistent_append_file = "growth-journal.md"
         operation = {'append_file': 'append', 'create_directory': 'mkdir', 'delete_file': 'delete'}.get(name)
         if operation:
             args['operation'] = operation
-            name = 'write_file'
+            name = 'scribble'
         if content is not None:
             args['content'] = content
         return (tools or self.tools).invoke(name, args,
             self.no_approval if approval is None else approval)
 
     def move(self, source, destination, tools=None):
-        return (tools or self.tools).invoke('move_lab_file',
+        return (tools or self.tools).invoke('shove_it',
             {'source': source, 'destination': destination}, self.no_approval)
 
     def test_backup_collision_keeps_the_existing_version(self):
@@ -103,17 +103,17 @@ persistent_append_file = "growth-journal.md"
         journal = self.tools.workspace / 'growth-journal.md'
         journal.write_bytes(b'original journal')
         self.assertEqual(self.call('grant_append', 'growth-journal.md', approval=lambda _: 'y')[1], '被拒绝')
-        self.call('write_file', 'lab/notes.md', 'fictional notes')
+        self.call('scribble', 'lab/notes.md', 'fictional notes')
         self.call('append_file', 'lab/notes.md', 'continued')
         self.assertFalse(self.tools.grant_path.exists())
         self.assertEqual(journal.read_bytes(), b'original journal')
         self.assertEqual(self.call('append_file', 'growth-journal.md', '\nsecond', tools=self.open_tools(), approval=lambda _: 'y')[1], '成功')
         # Ticket 247: the rest of the workspace is Peter's too, directly and without asking.
-        self.assertEqual(self.call('write_file', 'outside.md', 'new')[1], '成功')
+        self.assertEqual(self.call('scribble', 'outside.md', 'new')[1], '成功')
         self.assertEqual(self.call('append_file', 'outside.md', 'more')[1], '成功')
         self.assertEqual(self.call('create_directory', 'projects/game')[1], '成功')
         # The journal keeps its own rules: no overwrite, edit, delete or move.
-        self.assertEqual(self.call('write_file', 'growth-journal.md', 'overwrite')[1], '被拒绝')
+        self.assertEqual(self.call('scribble', 'growth-journal.md', 'overwrite')[1], '被拒绝')
         for name in ('edit_file', 'delete_file'):
             self.assertEqual(self.call(name, 'growth-journal.md')[1], '被拒绝')
         for name in ('move_file', 'execute_script'):
@@ -127,7 +127,7 @@ persistent_append_file = "growth-journal.md"
         original = bytes(range(256)) * 8192
         target.write_bytes(original)
 
-        result = self.tools.invoke('write_file', {'operation': 'delete', 'path': 'lab/large.bin'},
+        result = self.tools.invoke('scribble', {'operation': 'delete', 'path': 'lab/large.bin'},
                                    self.no_approval)
         self.assertEqual(result[1], '成功', result)
         self.assertFalse(target.exists())
@@ -139,23 +139,23 @@ persistent_append_file = "growth-journal.md"
 
     def test_peter_can_edit_overwrite_and_delete_his_own_files_and_every_old_version_is_kept(self):
         versions = self.root / 'data/test/own-work-versions'
-        self.assertEqual(self.call('write_file', 'projects/page.html', '<p>one</p>')[1], '成功')
-        self.assertEqual(self.call('write_file', 'projects/page.html', '<p>two</p>')[1], '成功')
-        edited = self.tools.invoke('write_file', {'operation': 'edit', 'path': 'projects/page.html', 'edits': [
+        self.assertEqual(self.call('scribble', 'projects/page.html', '<p>one</p>')[1], '成功')
+        self.assertEqual(self.call('scribble', 'projects/page.html', '<p>two</p>')[1], '成功')
+        edited = self.tools.invoke('scribble', {'operation': 'edit', 'path': 'projects/page.html', 'edits': [
             {'oldText': 'two', 'newText': 'three'}]}, self.no_approval)
         self.assertEqual(edited[1], '成功', edited)
         self.assertEqual((self.tools.workspace / 'projects/page.html').read_text(encoding='utf-8'), '<p>three</p>')
-        self.assertEqual(self.tools.invoke('write_file', {'operation': 'edit', 'path': 'projects/page.html', 'edits': [
+        self.assertEqual(self.tools.invoke('scribble', {'operation': 'edit', 'path': 'projects/page.html', 'edits': [
             {'oldText': 'missing', 'newText': 'x'}]}, self.no_approval)[1], '被拒绝')
         self.assertEqual(self.call('delete_file', 'projects/page.html')[1], '成功')
         self.assertFalse((self.tools.workspace / 'projects/page.html').exists())
-        absent, state, _ = self.tools.invoke('lab_file_digest', {'path': 'projects/page.html'})
+        absent, state, _ = self.tools.invoke('file_hash', {'path': 'projects/page.html'})
         self.assertEqual(state, '成功')
         self.assertEqual(json.loads(absent), {'path': 'projects/page.html', 'exists': False})
         kept = sorted(p.read_text(encoding='utf-8') for p in (versions / 'workspace/projects').iterdir())
         self.assertEqual(kept, ['<p>one</p>', '<p>three</p>', '<p>two</p>'])
         # Lab files use the same store as before.
-        self.call('write_file', 'lab/a.md', 'a1')
+        self.call('scribble', 'lab/a.md', 'a1')
         self.assertEqual(self.call('delete_file', 'lab/a.md')[1], '成功')
         self.assertEqual([p.read_text(encoding='utf-8') for p in (versions / 'lab').iterdir()], ['a1'])
         self.assertEqual(self.call('delete_file', 'projects')[1], '被拒绝')
@@ -165,16 +165,16 @@ persistent_append_file = "growth-journal.md"
         target = self.tools.workspace / 'projects/lines.txt'
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b'first\r\nsecond\r\n')
-        result = self.tools.invoke('write_file', {'operation': 'edit', 'path': 'projects/lines.txt', 'edits': [
+        result = self.tools.invoke('scribble', {'operation': 'edit', 'path': 'projects/lines.txt', 'edits': [
             {'oldText': 'first\nsecond\n', 'newText': 'one\ntwo\n'}]}, self.no_approval)
         self.assertEqual(result[1], '成功', result)
         self.assertEqual(target.read_bytes(), b'one\r\ntwo\r\n')
 
     def test_files_move_anywhere_in_the_workspace_without_overwriting(self):
-        self.call('write_file', 'a/one.md', 'one')
+        self.call('scribble', 'a/one.md', 'one')
         self.assertEqual(self.move('a/one.md', 'b/two.md')[1], '成功')
         self.assertEqual((self.tools.workspace / 'b/two.md').read_text(encoding='utf-8'), 'one')
-        self.call('write_file', 'c.md', 'c')
+        self.call('scribble', 'c.md', 'c')
         self.assertEqual(self.move('b/two.md', 'c.md')[1], '被拒绝')
         self.assertEqual(self.move('b/two.md', '../out.md')[1], '被拒绝')
 
@@ -276,7 +276,7 @@ persistent_append_file = "growth-journal.md"
                 patch('veil.tools.tools_agent._rename_noreplace') as rename:
             for source in ('lab/missing.html', '@desktop/page.html', '@DESKTOP\\page.html'):
                 result, state, _ = self.move(source, 'lab/gallery/page.html')
-                monitor.observe_tool('move_lab_file', state, autonomy=True)
+                monitor.observe_tool('shove_it', state, autonomy=True)
                 self.assertEqual(state, '被拒绝', result)
                 self.assertIn('No file was moved.', result)
                 self.assertTrue(activity.enabled())
@@ -309,7 +309,7 @@ persistent_append_file = "growth-journal.md"
         with patch('veil.tools.tools_agent._rename_noreplace', side_effect=rename), \
                 patch.object(Path, 'stat', fail_verification):
             result, state, _ = self.move('lab/source.html', 'lab/target.html')
-            monitor.observe_tool('move_lab_file', state, autonomy=True)
+            monitor.observe_tool('shove_it', state, autonomy=True)
         self.assertEqual(state, '出错', result)
         self.assertEqual(target.read_bytes(), b'original')
         self.assertTrue(activity.enabled())
@@ -335,23 +335,23 @@ persistent_append_file = "growth-journal.md"
         path = self.lab / 'archive/large.bin'
         path.parent.mkdir(parents=True)
         path.write_bytes(content)
-        result, state, _ = self.tools.invoke('lab_file_digest', {'path': 'lab/archive/large.bin'})
+        result, state, _ = self.tools.invoke('file_hash', {'path': 'lab/archive/large.bin'})
         self.assertEqual(state, '成功', result)
         self.assertEqual(json.loads(result), {
             'path': 'lab/archive/large.bin', 'byte_length': len(content),
             'sha256': hashlib.sha256(content).hexdigest()})
-        absent, state, _ = self.tools.invoke('lab_file_digest', {'path': 'missing.bin'})
+        absent, state, _ = self.tools.invoke('file_hash', {'path': 'missing.bin'})
         self.assertEqual((state, json.loads(absent)), ('成功', {'path': 'missing.bin', 'exists': False}))
-        denied, state, _ = self.tools.invoke('lab_file_digest', {'path': '../outside.bin'})
+        denied, state, _ = self.tools.invoke('file_hash', {'path': '../outside.bin'})
         self.assertEqual(state, '被拒绝', denied)
 
     def test_move_tool_is_lab_only_and_never_exposes_filesystem_server_move(self):
         names = {tool.name for tool in self.tools.tools}
-        self.assertIn('move_lab_file', names)
-        self.assertIn('lab_file_digest', names)
+        self.assertIn('shove_it', names)
+        self.assertIn('file_hash', names)
         self.assertNotIn('move_file', {item['function']['name']
                                       for item in permitted_tools(self.tools.tools)})
-        self.call('write_file', 'lab/source.md', 'original')
+        self.call('scribble', 'lab/source.md', 'original')
         result, state, _ = self.tools.invoke('move_file', {
             'source': 'lab/source.md', 'destination': 'lab/wrong.md',
         })
@@ -363,9 +363,9 @@ persistent_append_file = "growth-journal.md"
         self.cfg.tools['lab'] = False
         still = self.open_tools()
         self.assertIsNone(still.lab)
-        self.assertIn('move_lab_file', {tool.name for tool in still.tools})
-        self.assertNotIn('preview_lab_page', {t['function']['name'] for t in permitted_tools(still.tools)})
-        self.assertEqual(self.call('write_file', 'lab/new.md', 'new', tools=still)[1], '成功')
+        self.assertIn('shove_it', {tool.name for tool in still.tools})
+        self.assertNotIn('test_drive', {t['function']['name'] for t in permitted_tools(still.tools)})
+        self.assertEqual(self.call('scribble', 'lab/new.md', 'new', tools=still)[1], '成功')
 
     @unittest.skipUnless(os.name == 'nt', 'Windows junction behavior')
     def test_windows_junction_root_disables_lab(self):
@@ -377,9 +377,9 @@ persistent_append_file = "growth-journal.md"
         reopened = self.open_tools()
         self.assertIsNone(reopened.lab)
         names = {t.name for t in reopened.tools}
-        self.assertIn('write_file', names)
+        self.assertIn('scribble', names)
         self.assertNotIn('create_directory', names)
-        self.assertNotIn('open_lab_game', names)
+        self.assertNotIn('launch_game', names)
         from contextlib import ExitStack
         from veil.tools.tools_agent import open_tool_services
         with ExitStack() as stack:
@@ -397,7 +397,7 @@ persistent_append_file = "growth-journal.md"
             self.skipTest('symlinks unavailable')
         reopened = self.open_tools()
         self.assertIsNone(reopened.lab)
-        self.assertEqual(self.call('write_file', 'ordinary.md', 'x', tools=reopened)[1], '成功')
+        self.assertEqual(self.call('scribble', 'ordinary.md', 'x', tools=reopened)[1], '成功')
 
     @unittest.skipUnless(os.name == 'nt', 'Windows junction behavior')
     def test_windows_nested_junction_cannot_escape_in_move_lab_file(self):
@@ -423,21 +423,21 @@ persistent_append_file = "growth-journal.md"
         self.cfg = load_character(self.root, 'test')
         reopened = self.open_tools()
         self.assertEqual(reopened.lab.name, 'atelier')
-        self.assertEqual(self.call('write_file', 'atelier/v1.md', 'notes', tools=reopened)[1], '成功')
+        self.assertEqual(self.call('scribble', 'atelier/v1.md', 'notes', tools=reopened)[1], '成功')
 
     def test_peter_creates_reads_and_reopens_a_lab_file_without_approval(self):
         path = 'lab/research/v1.md'
         original = '# First draft\n原文\r\n'
         actions = iter([
-            ('write_file', {'operation': 'mkdir', 'path': 'lab/research'}),
-            ('write_file', {'path': path, 'content': original}),
-            ('write_file', {'path': path, 'content': '\nsecond', 'operation': 'append'}),
-            ('list_directory', {'path': 'lab/research'}),
-            ('read_text_file', {'path': path}),
-            ('read_text_file', {'path': 'lab/research/absent.md'}),
+            ('scribble', {'operation': 'mkdir', 'path': 'lab/research'}),
+            ('scribble', {'path': path, 'content': original}),
+            ('scribble', {'path': path, 'content': '\nsecond', 'operation': 'append'}),
+            ('case_the_lab', {'path': 'lab/research'}),
+            ('read_notes', {'path': path}),
+            ('read_notes', {'path': 'lab/research/absent.md'}),
             None,
-            ('write_file', {'path': path, 'content': '\nthird', 'operation': 'append'}),
-            ('read_text_file', {'path': path}),
+            ('scribble', {'path': path, 'content': '\nthird', 'operation': 'append'}),
+            ('read_notes', {'path': path}),
             None,
         ])
         receipts = []
@@ -447,7 +447,7 @@ persistent_append_file = "growth-journal.md"
                 receipts.append(messages[-1]['content'])
             action = next(actions)
             offered = {t['function']['name'] for t in kwargs.get('tools') or []}
-            self.assertTrue({'write_file', 'preview_lab_page', 'lab_file_digest', 'open_lab_game'} <= offered)
+            self.assertTrue({'scribble', 'test_drive', 'file_hash', 'launch_game'} <= offered)
             self.assertFalse({'move_file', 'grant_append'} & offered)
             calls = []
             if action:

@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from veil import prompts
+from veil.core.agent_types import UserError
 import veil.prompts.inline as inline
 from veil.prompts.store import PromptStore
 
@@ -228,7 +229,7 @@ class InlineProseTests(unittest.TestCase):
 
 
 class ToolRowTests(unittest.TestCase):
-    def make_chat(self, tmp, description, aliases=None):
+    def make_chat(self, tmp, description):
         from dataclasses import replace
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -236,12 +237,26 @@ class ToolRowTests(unittest.TestCase):
         from veil.core.veil_agent import Budget, Chat
 
         cfg, store = _make_role(Path(tmp), web_enabled=False)
-        cfg = replace(cfg, tool_aliases=aliases or {})
         tools = SimpleNamespace(tools=[SimpleNamespace(
-            name='windows_list', description=description, inputSchema={'type': 'object'})])
+            name='snooping_around', description=description, inputSchema={'type': 'object'})])
         chat = Chat(cfg, store, Budget(store), Mock(), tools=tools, output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
         return chat
+
+    def test_saved_tool_description_survives_rename_without_restoring_an_alias(self):
+        from veil.prompts.tools import ToolText
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'tool.read_the_notes.md').write_text('Lan’s original wording.', encoding='utf-8')
+            tools = ToolText(root)
+            self.assertEqual(tools.all(), {'read_notes': 'Lan’s original wording.'})
+            tools.save('read_notes', 'Current wording.')
+            self.assertEqual(tools.all(), {'read_notes': 'Current wording.'})
+            with self.assertRaises(UserError):
+                tools.save('read_the_notes', 'Obsolete edit')
+            tools.reset('read_notes')
+            self.assertEqual(tools.all(), {})
+            self.assertEqual(len(list(root.glob('*.before-reset-*'))), 2)
 
     def test_tool_rows_come_from_the_tool_list_and_are_editable(self):
         import json
@@ -270,7 +285,7 @@ class ToolRowTests(unittest.TestCase):
                             return json.load(response)
                     def tool_row(page):
                         return next(row for group in page['categories'] for row in group['entries']
-                                    if row['id'] == 'tool.windows_list')
+                                    if row['id'] == 'tool.snooping_around')
 
                     row = tool_row(call())
                     self.assertEqual(row['text'], 'Original tool text.')
@@ -281,7 +296,7 @@ class ToolRowTests(unittest.TestCase):
                     self.assertEqual(refreshed['text'], 'Edited tool text.')
                     self.assertTrue(refreshed['overridden'])
                     self.assertEqual(tool_row(call())['text'], 'Edited tool text.')
-                    self.assertEqual(prompts.tool_overrides().get('windows_list'), 'Edited tool text.')
+                    self.assertEqual(prompts.tool_overrides().get('snooping_around'), 'Edited tool text.')
                     from veil.prompts import instructions
                     with self.assertRaises(Exception):
                         instructions.save('tool.', 'x')
@@ -290,32 +305,6 @@ class ToolRowTests(unittest.TestCase):
                     server.server_close()
             finally:
                 prompts._tools = old
-
-    def test_alias_tool_rows_use_the_name_the_model_sees(self):
-        from veil.prompts import instructions
-        from veil.prompts.tools import ToolText
-
-        from unittest.mock import patch
-
-        with tempfile.TemporaryDirectory() as tmp:
-            old = prompts._tools
-            try:
-                prompts._tools = ToolText(tmp)
-                chat = self.make_chat(tmp, 'List windows.', {'search': 'lookup'})
-                service_schema = {'type': 'function', 'function': {
-                    'name': 'mcp__service__search', 'description': 'Search text.',
-                    'parameters': {'type': 'object'},
-                }}
-                with patch.object(chat.mcp_services, 'schemas', return_value=[service_schema]):
-                    rows = [row for row in instructions._tool_rows(chat) if row['id'] == 'tool.lookup']
-                    self.assertEqual(rows[0]['text'], 'Search text.')
-                    self.assertIsNone(instructions.save('tool.lookup', 'Edited by Lan.'))
-                    rows = [row for row in instructions._tool_rows(chat) if row['id'] == 'tool.lookup']
-                    self.assertEqual(rows[0]['text'], 'Edited by Lan.')
-                    self.assertTrue(rows[0]['overridden'])
-            finally:
-                prompts._tools = old
-
 
 class SendProtocolUnificationTests(unittest.TestCase):
     def test_legacy_send_message_override_strips_retired_protocol_and_keeps_user_custom(self):

@@ -173,7 +173,7 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         legacy = self.memory(recall={'association_enabled': False, 'cooldown_turns': 0, 'excerpt_chars': limit})
         cut, refs = self.recall(legacy, 'lake letter')
         self.assertEqual(refs, ['long'])
-        self.assertIn('memory_read with memory_id "long"', cut)
+        self.assertIn('read_memory with memory_id "long"', cut)
         self.assertLess(len(cut), len(ROWS['long']['content']) + 300)
         stored = legacy.content_for('long')
         self.assertIn(ROWS['long']['content'], stored)  # the memory itself is untouched

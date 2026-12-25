@@ -83,7 +83,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
 
         self.embedding_sender(response=edit_title)
         with self.assertRaises(brain_writer.WriteConflict):
-            self.memory.call('trace', {'bucket_id': key, 'content': 'Peter rewrite', 'title': 'Peter title'})
+            self.memory.call('trace_mem', {'bucket_id': key, 'content': 'Peter rewrite', 'title': 'Peter title'})
         self.assertEqual(self.monitor.snapshot()['code'], 'memory_operation_not_sent')
         self.assertEqual(self.monitor.snapshot()['classification'], 'safe_to_retry')
         self.assertEqual(self.query('SELECT body,title FROM memories'), [('Original body', 'Lan edited this')])
@@ -114,10 +114,10 @@ class MemoryFailureClassificationTests(unittest.TestCase):
                 args = {'bucket_id': key, **changes}
                 with patch.object(self.memory.brain_authority, 'acknowledge', side_effect=SystemExit):
                     with self.assertRaises(SystemExit):
-                        self.memory.call('trace', args)
+                        self.memory.call('trace_mem', args)
                 with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
                     before = db.execute('SELECT count(*) FROM write_journal').fetchone()[0]
-                reply = self.memory.call('trace', args)
+                reply = self.memory.call('trace_mem', args)
                 self.assertIn(key, reply)
                 with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
                     self.assertEqual(db.execute('SELECT count(*) FROM write_journal').fetchone()[0], before)
@@ -351,12 +351,12 @@ output_cny_per_million = "8"
         cfg = replace(self.cfg, tools={'enabled': True, 'folder': 'data/test/workspace',
                                        'max_steps': 3, 'max_result_bytes': 8192})
         call = SimpleNamespace(id='preview-call', function=SimpleNamespace(
-            name='preview_lab_page', arguments=json.dumps({'path': 'lab/game.html'})))
+            name='test_drive', arguments=json.dumps({'path': 'lab/game.html'})))
         first = SimpleNamespace(content=None, tool_calls=[call],
                                 model_dump=lambda exclude_none=True: {
                                     'role': 'assistant', 'content': None, 'tool_calls': [{
                                         'id': 'preview-call', 'type': 'function', 'function': {
-                                            'name': 'preview_lab_page',
+                                            'name': 'test_drive',
                                             'arguments': call.function.arguments}}]})
         final = SimpleNamespace(content='I can see the rendered Lab page.', tool_calls=[],
                                 model_dump=lambda exclude_none=True: {
@@ -366,7 +366,7 @@ output_cny_per_million = "8"
         image_uri = self.image_uri
 
         from veil.tools.tool_access import ToolBinding, ToolDirectory
-        schema = SimpleNamespace(name='preview_lab_page', description='preview',
+        schema = SimpleNamespace(name='test_drive', description='preview',
                                  inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}},
                                               'required': ['path'], 'additionalProperties': False})
         tools = ToolDirectory([ToolBinding(

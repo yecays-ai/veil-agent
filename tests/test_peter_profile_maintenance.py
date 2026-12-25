@@ -1,6 +1,6 @@
 """Peter's maintenance loop, from the information he actually receives.
 
-Every id, exact text, author and byte count used below comes from profile_manifest or from the
+Every id, exact text, author and byte count used below comes from profile_sheet or from the
 receipt; the test never feeds him an id or original text that the product did not show him.
 """
 from veil.chat import tool_dispatch as chat_dispatch
@@ -92,13 +92,13 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
             name=name, arguments=json.dumps(args, ensure_ascii=False)))
 
     def run_tool(self, chat, name, args):
-        offered = {'profile_edit': [PROFILE_EDIT], 'profile_manifest': [PROFILE_MANIFEST],
-                   'ongoing_update': [ONGOING_TOOL]}[name]
+        offered = {'jot_about_lan': [PROFILE_EDIT], 'profile_sheet': [PROFILE_MANIFEST],
+                   'ongoing': [ONGOING_TOOL]}[name]
         return chat_dispatch._execute_tool_call(chat, self.call(name, args), 'req-1', 'call-1', False, offered)
 
     def manifest(self, chat, section=None):
         args = {'section': section} if section else {}
-        result = self.run_tool(chat, 'profile_manifest', args)
+        result = self.run_tool(chat, 'profile_sheet', args)
         self.assertEqual('成功', result.state, result.result)
         return json.loads(result.result)['sections']
 
@@ -147,7 +147,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         a, b = entries[first], entries[second]
         self.assertEqual('character', a['author'])
         self.assertFalse(a['requires_approval'])
-        result = self.run_tool(chat, 'profile_edit', {'section': 'relationship', 'ops': [
+        result = self.run_tool(chat, 'jot_about_lan', {'section': 'relationship', 'ops': [
             {'op': 'replace', 'id': a['id'], 'text': merged_text, 'inherit_from': [b['id']]},
             {'op': 'retire', 'id': b['id']},
         ]})
@@ -189,7 +189,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         for decision in ('denied', 'edited', 'approved'):
             with self.subTest(decision=decision):
                 target = self.entry(chat, 'relationship', old)
-                result = self.run_tool(chat, 'profile_edit', {'section': 'relationship', 'ops': [
+                result = self.run_tool(chat, 'jot_about_lan', {'section': 'relationship', 'ops': [
                     {'op': 'replace', 'id': target['id'], 'text': new},
                 ]})
                 expected = '成功' if decision == 'approved' else '被拒绝'
@@ -212,7 +212,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual('character', by_text[mine]['author'])
         self.assertEqual('user', by_text[hers]['author'])
         self.assertEqual('user', by_text['她周末一般不出门。']['author'])
-        result = self.run_tool(chat, 'profile_edit', {
+        result = self.run_tool(chat, 'jot_about_lan', {
             'section': 'facts', 'ops': [{'op': 'replace', 'id': by_text[mine]['id'], 'text': '她喜欢早上喝热茶。'}]})
         self.assertEqual('成功', result.state, result.result)
         self.assertIn('她喜欢早上喝热茶。', self.manifest(chat, 'facts')['facts']['entries'][0]['text'])
@@ -228,7 +228,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         matching = [row for row in rows if row['text'] == duplicate]
         self.assertEqual(['unknown', 'unknown'], [row['author'] for row in matching])
         self.assertTrue(all(row['requires_approval'] for row in matching))
-        denied = self.run_tool(chat, 'profile_edit', {'section': 'facts',
+        denied = self.run_tool(chat, 'jot_about_lan', {'section': 'facts',
                                'ops': [{'op': 'retire', 'id': matching[1]['id']}]})
         self.assertEqual('被拒绝', denied.state)
         self.assertEqual(1, len(approvals))
@@ -244,15 +244,15 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         rows[0].pop('completed_at')
         self.seed(ongoing=rows)
         chat = self.chat()
-        done = self.run_tool(chat, 'ongoing_update', {'action': 'complete', 'id': 'o1'})
+        done = self.run_tool(chat, 'ongoing', {'action': 'complete', 'id': 'o1'})
         self.assertEqual('成功', done.state, done.result)
-        listed = self.run_tool(chat, 'ongoing_update', {'action': 'list', 'status': 'all'})
+        listed = self.run_tool(chat, 'ongoing', {'action': 'list', 'status': 'all'})
         self.assertEqual('成功', listed.state, listed.result)
         self.assertIn('- o1', listed.result)
         self.assertIn(rows[0]['text'], listed.result)
         args, seen = {'action': 'list', 'status': 'completed'}, []
         for _ in range(len(rows)):
-            page = self.run_tool(chat, 'ongoing_update', args)
+            page = self.run_tool(chat, 'ongoing', args)
             self.assertEqual('成功', page.state, page.result)
             seen.extend(re.findall(r'^- (o\d+) ', page.result, re.M))
             cursor = re.search(r'offset=(\d+) to continue', page.result.splitlines()[0])
@@ -313,7 +313,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.seed(facts='第一段。\n\n第二段。\n\n第三段。')
         chat = self.chat()
         rows = {row['text']: row for row in self.manifest(chat, 'facts')['facts']['entries']}
-        result = self.run_tool(chat, 'profile_edit', {
+        result = self.run_tool(chat, 'jot_about_lan', {
             'section': 'facts',
             'ops': [
                 {'op': 'retire', 'id': rows['第一段。']['id']},
@@ -327,7 +327,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.seed(facts='第一段。\n\n第二段。')
         chat = self.chat()
         chat.profile.save_section('facts', '第一段。')
-        result = self.run_tool(chat, 'profile_edit', {
+        result = self.run_tool(chat, 'jot_about_lan', {
             'section': 'facts', 'ops': [{'op': 'add', 'text': '第二段。'}]})
         self.assertEqual('被拒绝', result.state, result.result)
         self.assertIn('vetoed', result.result)
@@ -343,7 +343,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         seen = []
         chat = self.chat(lambda prompt: (seen.append(prompt), 'y')[1])
         rows = {row['text']: row for row in self.manifest(chat, 'relationship')['relationship']['entries']}
-        result = self.run_tool(chat, 'profile_edit', {
+        result = self.run_tool(chat, 'jot_about_lan', {
             'section': 'relationship',
             'ops': [
                 {'op': 'replace', 'id': rows[old]['id'], 'text': new},
@@ -365,7 +365,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.seed()
         chat = self.chat()
         chat.send('我喜欢先看短摘要。', message_id='src-1')
-        result = self.run_tool(chat, 'profile_edit', {
+        result = self.run_tool(chat, 'jot_about_lan', {
             'section': 'relationship',
             'ops': [{'op': 'add', 'text': '她喜欢先看短摘要。', 'status': 'confirmed',
                      'sources': ['chat:src-1']}]})
@@ -383,7 +383,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         chat = self.chat(lambda prompt: seen.append(prompt) or decision)
         for decision in ('n', 'y'):
             with self.subTest(decision=decision):
-                result = self.run_tool(chat, 'ongoing_update', {'action': 'update', 'id': 'o1', 'text': new})
+                result = self.run_tool(chat, 'ongoing', {'action': 'update', 'id': 'o1', 'text': new})
                 self.assertEqual('成功' if decision == 'y' else '被拒绝', result.state, result.result)
                 self.assertIn(old, seen[-1])
                 self.assertIn(new, seen[-1])

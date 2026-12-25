@@ -78,14 +78,14 @@ class WakeControlTests(unittest.TestCase):
         start = datetime(2026, 10, 27, 8, 0).astimezone()
         quieter = [self.controller._natural_wait(start + timedelta(minutes=7 * i), 225) for i in range(200)]
         self.assertGreater(sum(quieter) / len(quieter), 150)
-        result, state, _ = self.controller.set_wake_rhythm(
+        result, state, _ = self.controller.adjust_my_clock(
             {'mode': 'quieter', 'minutes': 120, 'reason': 'I want to read quietly for a while.'})
         self.assertEqual(state, '成功')
         self.assertIn('quieter', self.controller.wake_count_text())
         self.assertIn('read quietly', self.controller.wake_count_text())
-        _, state, _ = self.controller.set_wake_rhythm({'mode': 'custom', 'minutes': 60, 'reason': 'x'})
+        _, state, _ = self.controller.adjust_my_clock({'mode': 'custom', 'minutes': 60, 'reason': 'x'})
         self.assertEqual(state, '被拒绝')
-        _, state, _ = self.controller.set_wake_rhythm(
+        _, state, _ = self.controller.adjust_my_clock(
             {'mode': 'custom', 'minutes': 60, 'interval_minutes': 45, 'reason': 'Busy afternoon.'})
         self.assertEqual(state, '成功')
         self.assertIn('every 45 minutes', self.controller.rhythm_text())
@@ -94,12 +94,12 @@ class WakeControlTests(unittest.TestCase):
             clock.now.return_value = later
             clock.fromisoformat = datetime.fromisoformat
             self.assertEqual(self.controller._read_rhythm()['mode'], 'normal')
-        _, state, _ = self.controller.set_wake_rhythm({'mode': 'normal'})
+        _, state, _ = self.controller.adjust_my_clock({'mode': 'normal'})
         self.assertEqual(state, '成功')
         self.assertTrue(self.controller.rhythm_text().startswith('normal'))
 
     def test_silent_stops_natural_wakes_but_his_alarm_still_rings(self):
-        _, state, _ = self.controller.set_wake_rhythm(
+        _, state, _ = self.controller.adjust_my_clock(
             {'mode': 'silent', 'minutes': 180, 'reason': 'Lan is asleep.'})
         self.assertEqual(state, '成功')
         self.controller.started_at -= timedelta(hours=10)
@@ -175,9 +175,9 @@ class WakeControlTests(unittest.TestCase):
 
     def test_rhythm_tool_is_offered_as_a_direct_action(self):
         names = {schema['function']['name'] for schema in chat_tools.tool_schemas(self.chat)}
-        self.assertIn('set_wake_rhythm', names)
-        self.assertEqual(tool_policy('set_wake_rhythm'), 'allow')
-        call = SimpleNamespace(function=SimpleNamespace(name='set_wake_rhythm', arguments=json.dumps({
+        self.assertIn('adjust_my_clock', names)
+        self.assertEqual(tool_policy('adjust_my_clock'), 'allow')
+        call = SimpleNamespace(function=SimpleNamespace(name='adjust_my_clock', arguments=json.dumps({
             'mode': 'quieter', 'minutes': 60, 'reason': 'Resting.'})))
         execution = chat_dispatch._execute_tool_call(self.chat, call, 'request', 'call', False)
         self.assertEqual(execution.state, '成功')

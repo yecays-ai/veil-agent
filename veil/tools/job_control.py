@@ -10,7 +10,7 @@ def task_jobs(jobs, task_id):
 
 
 def is_live_job_poll(name, args, result):
-    if (name != 'long_task_status' or not isinstance(args, dict) or not args.get('job_id')
+    if (name != 'quest_check' or not isinstance(args, dict) or not args.get('job_id')
             or args.get('action', 'status') not in ('status', 'output') or not isinstance(result, str)):
         return False
     try:
