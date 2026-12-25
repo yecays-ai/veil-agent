@@ -1,24 +1,22 @@
 import { useState } from "react";
 import { ChevronLeft, ChevronRight, Search, SquarePen } from "lucide-react";
 import type { LivePhoneSummary } from "../lib/veil-api";
-import { phoneUrl } from "../lib/phone-url";
 
 interface MessagesSheetProps {
   summary: LivePhoneSummary;
   onClose: () => void;
+  onOpenView: (view: string) => void;
 }
 
 /**
  * iPhone 原生 iMessage 风格联系人入口：
- * 展示当前活跃角色的实时对话摘要，点击直接进入 VEIL 真实聊天页（/mobile/?view=chat）。
+ * 展示当前活跃角色的实时对话摘要，点击在手机壳内直接打开 VEIL 真实手机版聊天页。
  */
-export function MessagesSheet({ summary, onClose }: MessagesSheetProps) {
+export function MessagesSheet({ summary, onClose, onOpenView }: MessagesSheetProps) {
   const [query, setQuery] = useState("");
   const charInitial = Array.from(summary.characterName)[0]?.toUpperCase() || "V";
 
-  const openRealChat = () => {
-    location.assign(phoneUrl("chat"));
-  };
+  const openRealChat = () => onOpenView("chat");
 
   const threads = [
     {
@@ -37,7 +35,7 @@ export function MessagesSheet({ summary, onClose }: MessagesSheetProps) {
       time: "归档",
       preview: "查看你和角色收藏下来的重要消息",
       active: false,
-      onOpen: () => location.assign(phoneUrl("favorites")),
+      onOpen: () => onOpenView("favorites"),
     },
   ].filter(
     (t) =>
@@ -116,7 +114,7 @@ export function MessagesSheet({ summary, onClose }: MessagesSheetProps) {
               <button
                 type="button"
                 className="imsg-pinned-card"
-                onClick={() => location.assign(phoneUrl("peter"))}
+                onClick={() => onOpenView("peter")}
               >
                 <div className="imsg-pinned-avatar" style={{ opacity: 0.78 }}>
                   ✦
@@ -127,7 +125,7 @@ export function MessagesSheet({ summary, onClose }: MessagesSheetProps) {
               <button
                 type="button"
                 className="imsg-pinned-card"
-                onClick={() => location.assign(phoneUrl("favorites"))}
+                onClick={() => onOpenView("favorites")}
               >
                 <div className="imsg-pinned-avatar" style={{ opacity: 0.78 }}>
                   ♡

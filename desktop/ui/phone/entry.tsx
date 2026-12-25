@@ -27,15 +27,23 @@ import { WidgetPickerSheet } from "./shell/WidgetPickerSheet";
 import { MessagesSheet } from "./apps/MessagesSheet";
 import { AppearanceSheet } from "./apps/AppearanceSheet";
 
+type ActiveOverlay =
+  | { kind: "messages" }
+  | { kind: "appearance" }
+  | { kind: "view"; view: string }
+  | null;
+
 function PhoneApp() {
-  const initialOverlay =
-    new URLSearchParams(location.search).get("view") === "appearance" ? "appearance" : null;
+  const initialOverlay: ActiveOverlay =
+    new URLSearchParams(location.search).get("view") === "appearance"
+      ? { kind: "appearance" }
+      : null;
 
   const [state, setState] = useState<DesktopState>(loadDesktopState);
   const [summary, setSummary] = useState<LivePhoneSummary>(INITIAL_LIVE_SUMMARY);
   const [currentPage, setCurrentPage] = useState(0);
   const [editMode, setEditMode] = useState(false);
-  const [overlay, setOverlay] = useState<"messages" | "appearance" | null>(initialOverlay);
+  const [overlay, setOverlay] = useState<ActiveOverlay>(initialOverlay);
   const [openFolderId, setOpenFolderId] = useState<FolderId | null>(null);
   const [showWidgetPicker, setShowWidgetPicker] = useState(false);
 
@@ -54,10 +62,19 @@ function PhoneApp() {
     const onVisible = () => {
       if (document.visibilityState === "visible") refresh();
     };
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== location.origin) return;
+      if (event.data?.type === "veil:phone-home") {
+        setOverlay(null);
+        refresh();
+      }
+    };
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("message", onMessage);
     return () => {
       alive = false;
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("message", onMessage);
     };
   }, []);
 
@@ -72,18 +89,23 @@ function PhoneApp() {
     setOpenFolderId(null);
   };
 
+  const handleOpenView = (view: string) => {
+    setEditMode(false);
+    setOverlay({ kind: "view", view });
+  };
+
   const handleOpenApp = (appId: BuiltinAppId) => {
     setEditMode(false);
     if (appId === "messages") {
-      setOverlay("messages");
+      setOverlay({ kind: "messages" });
       return;
     }
     if (appId === "appearance") {
-      setOverlay("appearance");
+      setOverlay({ kind: "appearance" });
       return;
     }
     const def = APP_REGISTRY[appId];
-    location.assign(phoneUrl(def.view));
+    handleOpenView(def.view);
   };
 
   const openFolder = openFolderId ? state.folders[openFolderId] ?? null : null;
@@ -151,11 +173,15 @@ function PhoneApp() {
         />
       )}
 
-      {overlay === "messages" && (
-        <MessagesSheet summary={summary} onClose={() => setOverlay(null)} />
+      {overlay?.kind === "messages" && (
+        <MessagesSheet
+          summary={summary}
+          onClose={() => setOverlay(null)}
+          onOpenView={handleOpenView}
+        />
       )}
 
-      {overlay === "appearance" && (
+      {overlay?.kind === "appearance" && (
         <AppearanceSheet
           theme={state.theme}
           preset={state.preset}
@@ -163,7 +189,18 @@ function PhoneApp() {
           onSelectTheme={handleSelectTheme}
           onSelectPreset={handleSelectPreset}
           onOpenWidgetPicker={() => setShowWidgetPicker(true)}
+          onOpenView={handleOpenView}
         />
+      )}
+
+      {overlay?.kind === "view" && (
+        <div className="app-host" data-embedded-view={overlay.view}>
+          <iframe
+            className="phone-app-frame"
+            title={overlay.view}
+            src={phoneUrl(overlay.view)}
+          />
+        </div>
       )}
     </PhoneViewportShell>
   );

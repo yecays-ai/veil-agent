@@ -352,6 +352,12 @@ textarea {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  transition: padding-top 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 编辑态给顶部「+ 小组件与风格 / 完成」留出独立高度，绝不挡住第一排小组件左上角减号 */
+.desktop-workspace.is-edit {
+  padding-top: calc(var(--safe-top) + 46px);
 }
 
 .desktop-pages-viewport {
@@ -925,6 +931,15 @@ textarea {
   display: flex;
   flex-direction: column;
   animation: app-open 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.phone-app-frame {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: var(--veil-canvas-bg);
 }
 
 @keyframes app-open {

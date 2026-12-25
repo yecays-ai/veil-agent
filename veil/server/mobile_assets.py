@@ -36,7 +36,7 @@ class MobileAssets:
             page = re.sub(r'<link[^>]*rel="preconnect"[^>]*>', '', page)
             page = re.sub(r'(rel="apple-touch-icon" href=")[^"]+', lambda m: m[1] + icon, page)
             page = page.replace('./assets/', '/mobile/ui/dist/assets/').replace("connect-src 'none'", "connect-src 'self'")
-            csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+            csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'"
             return http_response(200, page.encode('utf-8'), 'text/html; charset=utf-8', {'Content-Security-Policy': csp})
         name = url.path.removeprefix('/mobile/')
         if re.fullmatch(r'ui/dist/assets/[A-Za-z0-9_-]+\.(?:css|js)', name):

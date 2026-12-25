@@ -63,7 +63,14 @@ function mapView(view: string | null): NavId {
 const mayNavigate = () => window.dispatchEvent(new Event("veil:before-navigate", { cancelable: true }));
 
 export default function App() {
-  const home = () => { if (mayNavigate()) location.assign(phoneUrl()); };
+  const home = () => {
+    if (!mayNavigate()) return;
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: "veil:phone-home" }, location.origin);
+      return;
+    }
+    location.assign(phoneUrl());
+  };
   const [activeNav, setActiveNav] = useState<NavId>(() => mapView(params.get("view")));
   const [navTarget, setNavTarget] = useState<{
     review: boolean;

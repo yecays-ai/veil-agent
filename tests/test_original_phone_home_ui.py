@@ -62,12 +62,13 @@ class OriginalPhoneHome(unittest.TestCase):
                     if screen:
                         page.screenshot(path=str(Path(screen) / f"home-{height}.png"))
 
-                    # Open iMessage contacts sheet -> jump into real VEIL chat -> return home
+                    # Open iMessage contacts sheet -> open embedded real VEIL mobile chat -> return home
                     dock.locator(".app-tile").first.tap()
                     expect(page.locator(".imsg-large-title")).to_have_text("信息")
                     page.locator(".imsg-pinned-card").first.tap()
-                    expect(page.locator("main[data-phone-app]")).to_have_attribute("data-phone-app", "chat")
-                    page.get_by_role("button", name="返回主页", exact=True).tap()
+                    chat_frame = page.frame_locator("iframe.phone-app-frame")
+                    expect(chat_frame.locator("main[data-phone-app]")).to_have_attribute("data-phone-app", "chat")
+                    chat_frame.get_by_role("button", name="返回主页", exact=True).tap()
                     expect(workspace).to_be_visible()
 
                     self.assertEqual(errors, [])

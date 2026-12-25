@@ -1,6 +1,5 @@
 import { ChevronLeft } from "lucide-react";
 import type { LayoutPresetId, ThemeId } from "../model/types";
-import { phoneUrl } from "../lib/phone-url";
 
 interface AppearanceSheetProps {
   theme: ThemeId;
@@ -9,6 +8,7 @@ interface AppearanceSheetProps {
   onSelectTheme: (theme: ThemeId) => void;
   onSelectPreset: (preset: LayoutPresetId) => void;
   onOpenWidgetPicker: () => void;
+  onOpenView: (view: string) => void;
 }
 
 const THEMES: readonly { id: ThemeId; label: string }[] = [
@@ -25,6 +25,7 @@ export function AppearanceSheet({
   onSelectTheme,
   onSelectPreset,
   onOpenWidgetPicker,
+  onOpenView,
 }: AppearanceSheetProps) {
   return (
     <div className="app-host">
@@ -90,7 +91,7 @@ export function AppearanceSheet({
           type="button"
           className="preview-pill"
           style={{ width: "100%", padding: "12px 16px", borderRadius: 18 }}
-          onClick={() => location.assign(phoneUrl("more"))}
+          onClick={() => onOpenView("more")}
         >
           前往 VEIL 统一配置（推送 / 壁纸 / 模型）
         </button>
