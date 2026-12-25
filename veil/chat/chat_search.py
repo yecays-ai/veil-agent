@@ -26,7 +26,7 @@ TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': TOOL_NAME,
     'description': ('Search saved chat and web results by clue words. Returns matches and neighbors. Dates alone give an '
                     'overview; resolve relative dates first. Saved messages include chat: IDs; open one by ID (including '
-                    'original photos or audio, or to open a sealed whisper). Use tool for past calls or favorites_only for bookmarks.'),
+                    'original photos or audio). Use tool for past calls or favorites_only for bookmarks.'),
     'parameters': {'type': 'object', 'properties': {
         'message_id': {'type': 'string', 'maxLength': 105, 'description': 'Exact chat:<id>.'},
         'image_index': {'type': 'integer', 'minimum': 1, 'description': 'For a photo album, select a picture (default 1).'},
