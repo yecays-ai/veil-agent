@@ -178,7 +178,8 @@ def output_capacity(provider, data, role, tool_turn):
     if options is None:
         options = request_options_for(provider, data, role)
     native_out, native_win = native_token_limits(provider)
-    caps = (data.get('output_limits', {}).get('tools' if tool_turn else 'chat'), provider.get('max_output_tokens'),
+    caps = (data.get('output_limits', {}).get('tools' if tool_turn else 'chat') if tool_turn is not None else None,
+            provider.get('max_output_tokens'),
             provider.get('provider_output_tokens'), options.get('max_tokens'),
             options.get('extra_body', {}).get('max_completion_tokens'), native_out)
     return min(filter(None, caps), default=None), native_win
@@ -188,7 +189,7 @@ def _provider_name(model_id, provider):
     return model_id.removeprefix(BUILTIN_PREFIX) if model_id.startswith(BUILTIN_PREFIX) else provider['endpoint_name']
 
 
-def request_config(cfg, role, default, *, ceiling=False):
+def request_config(cfg, role, default, *, ceiling=False, chat_limit=True):
     models = getattr(cfg, 'models', None)
     if models is None:
         p = dict(cfg.provider)
@@ -201,7 +202,7 @@ def request_config(cfg, role, default, *, ceiling=False):
     if not (p := models._provider(data, mid)):
         raise SettingsError('请先在模型设置里选择可用的模型。')
     p['_request_options'], p['_settings_revision'] = request_options_for(p, data, role), rev
-    lim, _ = output_capacity(p, data, role, False)
+    lim, _ = output_capacity(p, data, role, False if chat_limit else None)
     if models.blocked or models.revision != rev or models.data is not data:
         raise SettingsError('准备模型请求时设置已变更，本次未发送。')
     out = (min(default, lim) if ceiling else lim) if lim else default
