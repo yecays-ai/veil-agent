@@ -91,6 +91,12 @@ function PhoneApp() {
 
   const handleOpenView = (view: string) => {
     setEditMode(false);
+    // 真机手机端直接顶层进入 VEIL 原生手机页面（保留完整 env(safe-area-inset-top)、软键盘与推送能力）；
+    // 电脑大屏预览时留在 393px 手机画框内嵌展示手机版 UI。
+    if (window.matchMedia("(max-width: 500px)").matches) {
+      location.assign(phoneUrl(view));
+      return;
+    }
     setOverlay({ kind: "view", view });
   };
 
