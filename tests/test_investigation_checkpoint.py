@@ -90,6 +90,44 @@ class InvestigationCheckpointTests(unittest.TestCase):
         self.assertIsNone(checkpoint.resume_guard('scribble', args))
         self.store.append('test/tools.jsonl', {**terminal, 'tool': 'shell'})
         self.assertIn('do not replay', checkpoint.resume_guard('scribble', args))
+        self.store.append('test/tools.jsonl', terminal)
+        checkpoint.record('Investigate fixture.', 'request-new', 'scribble', args, '结果未知',
+                          args['path'], '', call_id='new', side_effect=True, resuming=True)
+        checkpoint.record('Investigate fixture.', 'request-new', 'scribble', args, '成功',
+                          args['path'], '', call_id='new', side_effect=True, resuming=True)
+        self.assertEqual([(row['tool'], row['state']) for row in checkpoint.read()['evidence']],
+                         [('scribble', '成功')])
+
+    def test_renamed_checkpoint_consolidates_exact_call_and_preserves_different_arguments(self):
+        checkpoint = InvestigationCheckpoint(self.store, 'test')
+        args = {'path': 'fixture.txt'}
+        checkpoint.record('Inspect fixture.', 'request-old', 'write_file', args, '结果未知',
+                          args['path'], '', side_effect=True)
+        checkpoint.record('Inspect fixture.', 'request-old', 'scribble', {'path': 'other.txt'}, '成功',
+                          'other.txt', '', side_effect=True)
+        self.assertIn('do not replay', checkpoint.resume_guard('scribble', args))
+        checkpoint.record('Inspect fixture.', 'request-old', 'write_file', args, '结果未知',
+                          args['path'], '', side_effect=True)
+        checkpoint.record('Inspect fixture.', 'request-old', 'scribble', args, '成功',
+                          args['path'], '', side_effect=True)
+        rows = checkpoint.read()['evidence']
+        self.assertEqual([r['state'] for r in rows], ['结果未确认', '成功', '成功'])
+        self.assertEqual(rows[-1]['tool'], 'scribble')
+
+    def test_custom_old_checkpoint_name_requires_matching_persisted_receipt(self):
+        checkpoint = InvestigationCheckpoint(self.store, 'test')
+        args = {'path': 'fixture.txt'}
+        checkpoint.record('Inspect fixture.', 'request-old', 'save_it', args, '成功',
+                          args['path'], '', side_effect=True, call_id='old')
+        receipt = {'request_id': 'request-old', 'call_id': 'old', 'tool': 'save_it',
+                   'canonical_name': 'write_file', 'arguments_hash': tool_arguments_hash(json.dumps(args)),
+                   'state': '成功'}
+        self.store.append('test/tools.jsonl', {**receipt, 'request_id': 'unrelated'})
+        self.assertIsNone(checkpoint.resume_guard('scribble', args))
+        self.store.append('test/tools.jsonl', receipt)
+        self.assertIn('do not replay', checkpoint.resume_guard('scribble', args))
+        self.assertIsNone(checkpoint.resume_guard('shell', args))
+        self.assertIsNone(checkpoint.resume_guard('scribble', {'path': 'other.txt'}))
 
     def test_rejected_stopped_and_unknown_side_effects_are_blocked(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')

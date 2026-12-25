@@ -84,7 +84,7 @@ LEGACY_NAMES = {
 
 def recorded_tool_name(row):
     name = row.get("canonical_name") or row.get("canonical_tool") or row.get("tool")
-    return LEGACY_NAMES.get(name, name)
+    return LEGACY_NAMES.get(name, name) if isinstance(name, str) else ''
 
 
 def recorded_target(row, target):

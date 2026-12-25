@@ -80,10 +80,25 @@ def begin_glance(store, cfg, started_at):
         ]})
 
 
-def glance_activity_outcome(activity, cfg):
+def glance_activity_outcome(activity, cfg, store=None):
     result, reason = activity.get('result', ''), str(activity.get('result_reason') or '')
     delivered = {recorded_tool_name(a) for a in activity.get('tools') or ()
                  if isinstance(a, dict) and a.get('state') == '成功'}
+    # Older custom names were saved in the glance summary without a canonical name.
+    # The original tool ledger can identify them, but only within this exact glance.
+    if store and activity.get('started_at') and result in ('失败', '搁置', '部分完成'):
+        from veil.tools.tool_groups import group_of
+        from veil.tools.tool_facts import tool_fact_rows
+        unknown = {name for name in delivered if name and group_of(name) == 'other'}
+        if unknown:
+            run_id = 'glance:' + activity['started_at']
+            try:
+                rows = (r for r in store.read_incremental(f'{cfg.id}/tools.jsonl')
+                        if isinstance(r, dict) and r.get('autonomy_run_id') == run_id)
+                delivered.update(recorded_tool_name(r) for r, orphaned in tool_fact_rows(rows)
+                                 if not orphaned and r.get('tool') in unknown and r.get('state') == '成功')
+            except (OSError, UserError):
+                pass  # No confirmed historical receipt; never infer delivery.
     labels = [label for name, label in (('ambush_screen', '屏幕消息已显示'), ('bubble_up', '聊天消息已送达')) if name in delivered]
     if result in ('失败', '搁置', '部分完成'):
         if labels:

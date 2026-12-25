@@ -49,7 +49,7 @@ try:
     assert state == "成功"
     from veil.core.facts import tool_arguments_hash
     args = {"path":"workspace/effect.txt","content":"effect"}
-    tasks.store.append("peter/tools.jsonl", {"tool":"scribble","state":"进行中",
+    tasks.store.append("peter/tools.jsonl", {"tool":"write_file","state":"进行中",
        "path":"workspace/effect.txt","request_id":"write-once","call_id":"call",
        "side_effect":True,"autonomy_run_id":"old-run","task_id":tasks.read()["task_id"],
        "arguments_hash":tool_arguments_hash(json.dumps(args))})

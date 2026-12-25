@@ -6,10 +6,10 @@ from pathlib import Path
 import uuid
 
 from veil.core.agent_types import UserError, now
-from veil.core.facts import UNCONFIRMED_STATES
+from veil.core.facts import UNCONFIRMED_STATES, tool_arguments_hash
 from veil.paths import atomic_write_bytes
 from veil.tools.recorded_tools import recorded_tool_name
-from veil.tools.tool_facts import action_replay_guard, requires_replay_guard, verified_not_executed
+from veil.tools.tool_facts import action_replay_guard, requires_replay_guard, tool_fact_rows, verified_not_executed
 
 
 MAX_EVIDENCE = 16
@@ -114,22 +114,38 @@ class InvestigationCheckpoint:
                                      unknown_only=not (checkpoint_resuming or recorded))
         return continuation
 
+    def _matching_call(self, row, task, name, arguments):
+        # Keep old signatures intact; the role-local receipt can identify a custom old alias.
+        if row.get('call') != _signature(row['tool'], arguments):
+            return None
+        if recorded_tool_name(row) == name:
+            return row
+        if row.get('canonical_name') or not row.get('call_id'):
+            return None
+        request_id = row.get('request_id') or task['request_id']
+        args_hash = tool_arguments_hash(json.dumps(arguments))
+        receipts = (receipt for receipt in self.store.read_incremental(f'{self.character_id}/tools.jsonl')
+                    if isinstance(receipt, dict) and receipt.get('request_id') == request_id
+                    and receipt.get('call_id') == row['call_id'])
+        for receipt, _ in tool_fact_rows(receipts):
+            if (receipt.get('tool') == row['tool'] and recorded_tool_name(receipt) == name
+                    and receipt.get('arguments_hash') == args_hash):
+                return {**row, 'canonical_name': name}
+        return None
+
     def resume_guard(self, name, arguments, recorded=None, *, unknown_only=False):
         """Keep a continuation from silently replaying known work."""
         task = recorded if recorded is not None else self.read()
         if not task or (recorded is None and task['status'] not in ('active', 'interrupted')):
             return None
-        call = _signature(name, arguments)
-        def same(row):
-            return row.get('call') == call or (recorded_tool_name(row) == name and row.get('call') == _signature(row['tool'], arguments))
-        item = next((row for row in reversed(task['evidence']) if same(row)), None)
+        matches = [matched for row in task['evidence'] if (matched := self._matching_call(row, task, name, arguments))]
+        item = matches[-1] if matches else None
         if not item:
             return None
         protected = ('结果未确认', '部分完成') if unknown_only else ('成功', '被拒绝', '已停止', '结果未确认', '部分完成')
         if not item.get('read_only') and item.get('state') in protected:
             if item['state'] == '结果未确认':
-                unknown = (row for row in task['evidence'] if same(row)
-                           and not row['read_only'] and row['state'] == '结果未确认')
+                unknown = (row for row in matches if not row['read_only'] and row['state'] == '结果未确认')
                 if all(verified_not_executed(self.store, self.character_id, task['request_id'], row, arguments)
                        for row in unknown):
                     return None
@@ -160,10 +176,19 @@ class InvestigationCheckpoint:
             item = {'time': now(), 'tool': name, 'call': _signature(name, arguments),
                     'state': state, 'read_only': not side_effect,
                     'source': str(summary)[:240], 'evidence': safe_tool_activity_detail(result, limit=600)}
+            if canonical != name:
+                item['canonical_name'] = canonical
             if call_id:
                 item.update(request_id=request_id, call_id=call_id)
-            if state != '结果未确认' and task['evidence'] and task['evidence'][-1].get('call') == item['call'] \
-                    and task['evidence'][-1].get('state') == '结果未确认':
+            # A user-confirmed nonexecution can legitimately precede a new call. Retire
+            # that stale unknown evidence without touching its original receipt.
+            task['evidence'] = [old for old in task['evidence']
+                                if not (old['state'] == '结果未确认' and not old['read_only']
+                                        and (matched := self._matching_call(old, task, canonical, arguments))
+                                        and verified_not_executed(self.store, self.character_id, task['request_id'], matched, arguments))]
+            if (state != '结果未确认' and task['evidence'] and task['evidence'][-1].get('state') == '结果未确认'
+                    and (not task['evidence'][-1].get('call_id') or task['evidence'][-1].get('call_id') == call_id)
+                    and self._matching_call(task['evidence'][-1], task, canonical, arguments)):
                 task['evidence'][-1] = item
             else:
                 task['evidence'].append(item)

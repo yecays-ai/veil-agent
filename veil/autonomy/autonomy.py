@@ -979,4 +979,4 @@ class GlanceController:
         except (OSError, ValueError, UnicodeError, AttributeError):
             last = None
         return {'glance_enabled': enabled, 'glance_next_at': self._next_at.isoformat() if self._next_at else None,
-                'glance_activity': [glance_activity_outcome(last, self.chat.cfg)] if isinstance(last, dict) else []}
+                'glance_activity': [glance_activity_outcome(last, self.chat.cfg, self.chat.store)] if isinstance(last, dict) else []}

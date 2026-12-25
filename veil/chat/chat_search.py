@@ -188,7 +188,7 @@ def search_chat(rows, keywords, since=None, until=None, *, message_id=None, web_
         if not _in_period(when, first, last):
             continue
         res = web_searches.get(rows[i].get('request_id'), ())
-        hay = '\n'.join([rows[i]['content'], *(['rabbit_hole', *res] if res else [])]).casefold()
+        hay = '\n'.join([rows[i]['content'], *(['rabbit_hole', 'web_search', *res] if res else [])]).casefold()
         if hit := {k for k, w in enumerate(folded) if w in hay}:
             matches[i] = hit
     if not matches:

@@ -327,6 +327,14 @@ class ReviewFixTests(Base):
         self.assertNotIn('user:pass', text)
         self.assertIn('[已隐藏]', text)
 
+    def test_trace_survives_malformed_historical_tool_name(self):
+        write_rows(self.role_root / 'tools.jsonl', [
+            {'time': iso(5), 'request_id': 'req-A', 'tool': ['broken'], 'state': '成功'},
+            {'time': iso(4), 'request_id': 'req-A', 'tool': 'legacy', 'canonical_name': {'bad': 1}},
+            {'time': iso(3), 'request_id': 'req-A', 'tool': 'write_file', 'state': '成功'}])
+        chain = diagnostics.trace(self.root, self.role, request_id='req-A')
+        self.assertEqual([r['tool'] for r in chain['tools']], ['', '', 'scribble'])
+
     def test_missing_or_unrelated_ids_do_not_confirm_a_trace(self):
         write_rows(self.role_root / 'tools.jsonl', [
             {'request_id': 'req-A', 'autonomy_run_id': 'wake-a', 'tool': 'first'},

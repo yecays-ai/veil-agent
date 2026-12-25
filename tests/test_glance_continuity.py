@@ -186,6 +186,21 @@ class GlanceContinuityTests(unittest.TestCase):
         self.store.replace(glance.last_path, {'activity': row})
         self.assertEqual(hub.snapshot(0)['glance_activity'][0]['result'], '搁置')
 
+    def test_custom_old_glance_tool_recovers_only_its_own_confirmed_receipt(self):
+        from veil.brain.recent_experiences import glance_activity_outcome
+        stamp = now()
+        row = {**self.glance_row(stamp), 'result': '失败', 'tools': [{'tool': 'custom_pop', 'state': '成功'}]}
+        receipt = {'tool': 'custom_pop', 'canonical_name': 'screen_pop', 'state': '成功',
+                   'request_id': 'old', 'call_id': 'pop', 'autonomy_run_id': 'glance:' + stamp}
+        self.store.append('test/tools.jsonl', {**receipt, 'autonomy_run_id': 'unrelated'})
+        self.assertEqual(glance_activity_outcome(row, self.cfg, self.store)['result'], '失败')
+        self.store.append('test/tools.jsonl', {**receipt, 'state': '结果未确认'})
+        self.assertEqual(glance_activity_outcome(row, self.cfg, self.store)['result'], '失败')
+        self.store.append('test/tools.jsonl', receipt)
+        result = glance_activity_outcome(row, self.cfg, self.store)
+        self.assertEqual(result['result'], '部分完成')
+        self.assertIn('屏幕消息已显示', result['result_reason'])
+
     def test_unconfirmed_cancelled_and_stale_display_callbacks_cannot_invent_text(self):
         stamp = now()
         begin_glance(self.store, self.cfg, stamp)

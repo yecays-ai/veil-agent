@@ -93,9 +93,10 @@ class ActivityMonitorTests(unittest.TestCase):
         ordinary = 'authorization is required to access the API'
         self.assertEqual(safe_tool_activity_detail(ordinary), ordinary)
 
-        self.store.append('test/tools.jsonl', {'call_id': 'old', 'tool': 'read_notes',
+        self.store.append('test/tools.jsonl', {'call_id': 'old', 'tool': 'read_text_file',
             'path': 'lab/notes.md', 'state': '成功', 'detail': '{"password":"hunter2"}'})
         item = tool_activity_snapshot(self.hub)[0][0]
+        self.assertEqual(item['tool'], 'read_notes')
         self.assertNotIn('hunter2', item['detail'])
 
     def test_workspace_shares_ledger_read_and_refreshes_counts_without_new_context_log(self):

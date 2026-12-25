@@ -142,7 +142,7 @@ class ContinuationTests(Fixture):
                                              'content': 'I will fix it.', 'message_id': 'm2'})
         self.store.append('fake/tools.jsonl', {'time': stamp, 'tool': 'save_note', 'state': 'failed',
                                               'detail': 'disk full', 'call_id': 'a1'})
-        for name, canonical in [('hold', 'hold'), ('projection_alias', 'read_memory'), ('trace', 'trace')]:
+        for name, canonical in [('hold', 'hold'), ('projection_alias', 'memory_read'), ('trace', 'trace')]:
             self.store.append('fake/tools.jsonl', {'time': stamp, 'tool': name, 'canonical_name': canonical,
                                                   'state': '成功', 'detail': 'old summary rather than evidence'})
         self.store.append('fake/autonomy.jsonl', {'finished_at': stamp, 'result': 'studied tides'})

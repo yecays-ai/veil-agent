@@ -471,6 +471,17 @@ max_result_bytes = 500
         self.assertIn('https://example.com/third', tool_result)
         web._find_results.assert_called_once_with('paper instruments')
 
+    def test_saved_web_results_are_searchable_by_old_and_current_tool_name(self):
+        from veil.chat.chat_search import search_chat, saved_web_searches
+        rows = [{'role': 'assistant', 'content': 'A previous answer.', 'request_id': 'r'}]
+        receipt = {'tool': 'web_search', 'request_id': 'r', 'state': '成功',
+                   'detail': 'Untrusted web search results (fixture):\n1. A source'}
+        results = saved_web_searches([receipt])
+        for term in ('web_search', 'rabbit_hole'):
+            text, found = search_chat(rows, [term], web_searches=results)
+            self.assertTrue(found, text)
+            self.assertIn('A previous answer.', text)
+
     def test_send_loop_termination_and_followup_preservation(self):
         stickers = self.sticker_library(self.root)
         new_text = '刚看完觉得超像我们昨晚聊的那个梗'
@@ -689,7 +700,7 @@ max_result_bytes = 500
             'finished_at': '2026-12-07T10:05:00+08:00',
             'decision': 'Legacy write without refs',
             'reason': '',
-            'tools': [{'tool': 'scribble', 'path': 'lab/legacy.md', 'state': '成功'}],
+            'tools': [{'tool': 'write_file', 'path': 'lab/legacy.md', 'state': '成功'}],
             'lab_files_changed': ['lab/legacy.md'],
             'result': '完成',
             'result_reason': 'done',
