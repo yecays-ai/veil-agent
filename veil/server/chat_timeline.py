@@ -9,10 +9,9 @@ from veil.chat import delivery as chat_delivery, interactions as chat_interactio
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN
 from veil.chat.delivery import latest_read_message_id, latest_reply_message_id, unresolved_chat_notice
 from veil.chat.reply_cadence import reconcile_reply_later
-from veil.core.agent_types import ChatOutput, UserError, identity_text, timeline_time
+from veil.core.agent_types import ChatOutput, MESSAGE_ID_RE, UserError, identity_text, timeline_time
 
 REACTION_REPLY_WINDOW_SECONDS = 300
-MESSAGE_ID = re.compile(r'[A-Za-z0-9_-]{1,100}')
 CARD_ACTIONS = {'create_transfer': 'transfer', 'create_gift': 'gift', 'card_receive': 'receive', 'card_accept': 'accept', 'card_decline': 'decline'}
 MEMORY_KIND_LABELS = {
     'search': '搜索命中', 'feel': '情绪相关', 'context': '借上文命中', 'opening': '开场', 'rotation': '轮换选出',
@@ -30,7 +29,7 @@ class ChatAction:
 
 
 def _valid_id(value):
-    return isinstance(value, str) and bool(MESSAGE_ID.fullmatch(value))
+    return isinstance(value, str) and bool(MESSAGE_ID_RE.fullmatch(value))
 
 
 def valid_message_action(body):

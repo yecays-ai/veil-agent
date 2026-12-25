@@ -2,7 +2,6 @@
 from collections import OrderedDict
 from datetime import datetime, timezone
 import json
-import re
 
 from veil import prompts
 from veil.core.agent_types import MESSAGE_ID_RE, UserError, character_can_read_chat, character_chat_text, external_chat_source, identity_text, message_id_for, now, user_name
