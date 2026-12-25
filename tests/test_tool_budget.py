@@ -275,8 +275,9 @@ tool_groups = [{groups}]
         self.assertEqual(choose('github', tools=['get_me'])[1], '成功')
         self.assertIn(official, self.names())
         self.assertGreater(chat_tools.tool_schemas(self.chat, inventory=True)['group_bytes']['github'], 0)
-        for wrong in ([custom], ['create_issue'], ['invented'], ['get_me'] * 4):
+        for wrong in ([custom], ['create_issue'], ['invented']):
             self.assertEqual(choose('github', tools=wrong)[1], '被拒绝')
+        self.assertEqual(choose('github', tools=['get_me'] * 4)[1], '成功')
         self.assertTrue({custom, write}.isdisjoint(self.names()))
         self.assertEqual(choose('github_write', tools=['create_issue'])[1], '成功')
         self.assertIn(write, self.names())

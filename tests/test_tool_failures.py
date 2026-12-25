@@ -160,6 +160,20 @@ max_result_bytes = 200
                                function=SimpleNamespace(name=name, arguments=arguments))
         return chat_dispatch._execute_tool_call(self.chat, call, 'probe', 'step:0', False, offered)
 
+    def test_tool_rejection_and_hard_budget_failure_remain_distinct(self):
+        from veil.core.agent_types import BudgetExceeded, ToolRejected, UserError
+        with patch.object(chat_dispatch, '_dispatch_builtin', side_effect=ToolRejected('Correct this input.')):
+            rejected = self.probe('read_text_file', '{}')
+            self.assertEqual((rejected.state, rejected.result), ('被拒绝', 'Correct this input.'))
+        for error in (BudgetExceeded('Budget reached.'), UserError('Budget ledger unavailable.')):
+            with patch.object(chat_dispatch, '_dispatch_builtin', side_effect=error):
+                with self.assertRaises(type(error)):
+                    self.probe('read_text_file', '{}')
+        with patch.object(chat_dispatch, '_dispatch_builtin', side_effect=RuntimeError('Unknown outcome')):
+            failure = self.probe('read_text_file', '{}')
+            self.assertEqual(failure.state, '出错')
+            self.assertTrue(failure.outcome_unknown)
+
     def test_json_parse_failure_redacts_the_arguments(self):
         execution = self.probe('read_text_file', '{"api_key": "fixture-value", bad')
         self.assertIn('not a valid JSON object', str(execution.result))

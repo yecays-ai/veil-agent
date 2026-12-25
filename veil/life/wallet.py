@@ -4,7 +4,7 @@ import json
 import uuid
 
 from veil.chat.interactions import PROCESSING_LOG, interaction_activity, publish_event, read_interactions
-from veil.core.agent_types import UserError, now
+from veil.core.agent_types import ToolRejected, now
 
 WALLET_TOOL = {'type': 'function', 'function': {
     'name': 'wallet',
@@ -58,12 +58,12 @@ def snapshot(chat, events=None):
 
 def update(chat, args, *, actor, record_id=None):
     if not isinstance(args, dict):
-        raise UserError('Invalid wallet request.')
+        raise ToolRejected('Invalid wallet request.')
     action = args.get('action')
     if action == 'view':
         return snapshot(chat)
     if not isinstance(action, str) or action not in SHARED_ACTIONS | (OWNER_ACTIONS if actor == 'user' else set()):
-        raise UserError('Wallet action is unavailable. Only the owner can reward, fine, edit or delete.')
+        raise ToolRejected('Wallet action is unavailable. Only the owner can reward, fine, edit or delete.')
     event = {'kind': 'wallet', 'actor': actor, 'action': action, 'id': record_id or uuid.uuid4().hex}
     if action in ('edit', 'delete'):
         event.update(target_id=args.get('target_id'), target_revision=args.get('target_revision'))
@@ -71,14 +71,14 @@ def update(chat, args, *, actor, record_id=None):
         amount, reason = args.get('amount_cents'), args.get('reason')
         reason = reason.strip() if isinstance(reason, str) else ''
         if type(amount) is not int or not 0 < amount <= MAX_CENTS or len(reason) > 240:
-            raise UserError('Enter a positive amount in whole cents.')
+            raise ToolRejected('Enter a positive amount in whole cents.')
         event.update(amount_cents=amount, reason=reason)
     with chat.store.mutex:
         rows = _rows(chat)
         state = snapshot(chat, rows)
         if record_id and (previous := next((row for row in rows if row['id'] == record_id), None)):
             if any(previous.get(k) != v for k, v in event.items()):
-                raise UserError('This wallet request ID was already used.')
+                raise ToolRejected('This wallet request ID was already used.')
             queue_reward_wake(chat, previous)
             return state
         if action == 'gift' and record_id and record_id.startswith('transfer-'):
@@ -87,21 +87,21 @@ def update(chat, args, *, actor, record_id=None):
         if action in ('edit', 'delete'):
             target = next((row for row in state['transactions'] if row['id'] == event['target_id']), None)
             if not target or target['revision'] != event['target_revision']:
-                raise UserError('This receipt changed. Return and open it again.')
+                raise ToolRejected('This receipt changed. Return and open it again.')
             if action == 'delete':
                 event.update(amount_cents=target['amount_cents'], reason=target['reason'])
             elif all(event[k] == target[k] for k in ('amount_cents', 'reason')):
                 return state
         underlying = target['action'] if target else action
         if action != 'delete' and underlying == 'goal' and not event['reason']:
-            raise UserError('A savings goal needs a name.')
+            raise ToolRejected('A savings goal needs a name.')
         event['at'] = now()
         state = snapshot(chat, [*rows, event])
         increasing_savings = underlying == 'save' and (not target or action == 'edit' and event['amount_cents'] > target['amount_cents'])
         if state['savings_cents'] < 0 or (increasing_savings and state['pocket_cents'] < 0):
-            raise UserError('Not enough virtual money in pocket or savings for this change.')
+            raise ToolRejected('Not enough virtual money in pocket or savings for this change.')
         if max(abs(state['pocket_cents']), state['savings_cents'], abs(state['pocket_cents'] + state['savings_cents'])) > MAX_CENTS:
-            raise UserError('Virtual balance is too large.')
+            raise ToolRejected('Virtual balance is too large.')
         chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
     publish_event(chat, event)
     queue_reward_wake(chat, event)
@@ -121,7 +121,7 @@ def require_transfer_funds(chat, balance, amount):
              'amount_cents': amount, 'available_cents': balance}
     chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
     publish_event(chat, event)
-    raise UserError(f'余额不足 (insufficient pocket balance): ¥{Decimal(balance)/100:.2f}; requested ¥{Decimal(amount)/100:.2f}. No money was transferred.')
+    raise ToolRejected(f'余额不足 (insufficient pocket balance): ¥{Decimal(balance)/100:.2f}; requested ¥{Decimal(amount)/100:.2f}. No money was transferred.')
 
 
 def check_transfer(chat, card):
@@ -133,7 +133,7 @@ def settle_transfer(chat, card, message_id, action):
     record_id = 'transfer-' + message_id
     if action != 'receive':
         if any(event['id'] == record_id for event in _rows(chat)):
-            raise UserError('This transfer was already recorded. Receive it again to finish the receipt.')
+            raise ToolRejected('This transfer was already recorded. Receive it again to finish the receipt.')
         return
     incoming = card['recipient'] == 'character'
     update(chat, {'action': 'reward' if incoming else 'gift',
@@ -145,7 +145,7 @@ def settle_transfer(chat, card, message_id, action):
 def invoke(chat, args, record_id=None):
     offset = args.get('offset', 0) if isinstance(args, dict) else 0
     if type(offset) is not int or offset < 0:
-        raise UserError('Invalid wallet history offset.')
+        raise ToolRejected('Invalid wallet history offset.')
     result = update(chat, args, actor='character', record_id=record_id)
     history = result['transactions'][::-1]
     result.update(transactions=history[offset:offset+20], total=len(history),

@@ -7,7 +7,7 @@ from contextlib import closing
 from datetime import date, datetime
 from uuid import uuid4
 
-from veil.core.agent_types import UserError
+from veil.core.agent_types import ToolRejected, UserError
 
 DEFAULT_CATEGORIES = [
     dict(id=i, label=l, type=t, iconId=icon, barColor=color, tintBg=f'bg-[{bg}]')
@@ -32,7 +32,7 @@ DEFAULT_ACCOUNT = dict(id='alipay', name='支付宝', kind='alipay', subtitle='�
 
 def require(condition, message='Invalid bookkeeping data.'):
     if not condition:
-        raise UserError(message)
+        raise ToolRejected(message)
 
 
 def cents(value, positive=False):
@@ -137,8 +137,9 @@ def validate_entity(table, data, state, *, importing=False):
                 item['accountName'] = (account or {}).get('name','')
         else:
             item['accountName'] = string(data.get('accountName',''))
-        require(any(c['id'] == item['category'] and c['type'] == item['type'] for c in state['categories']),
-                'Choose a matching category.')
+        matching = [c['id'] for c in state['categories'] if c['type'] == item['type']]
+        require(item['category'] in matching,
+                'Choose a matching category. Valid IDs: ' + ', '.join(matching))
     return item
 
 
@@ -214,7 +215,10 @@ def execute(chat, body=None, *, actor='user', record_id=None):
             save(db, 'accounts', DEFAULT_ACCOUNT)
         from veil.life.wallet import snapshot
         wallet = snapshot(chat)
-        state = get_state(db, wallet)
+        try:
+            state = get_state(db, wallet)
+        except ToolRejected as exc:
+            raise UserError('Stored bookkeeping balances are invalid; keep the data folder intact.') from exc
         if body is None:
             return state
         require(isinstance(body,dict))
@@ -267,7 +271,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
                 notice = next((t for t in state['transactions'] if t['id'] == ident), None)
             db.execute(f'DELETE FROM {table} WHERE id=?',(ident,))
         else:
-            raise UserError('Unknown bookkeeping action.')
+            raise ToolRejected('Unknown bookkeeping action.')
         result = get_state(db, wallet)
     if notice:
         from veil.chat.interactions import _append_event
@@ -305,7 +309,8 @@ def invoke(chat, args, record_id):
     result.pop('wallet')
     if args['action'] == 'add_transaction':
         receipt = next((row for row in result['transactions'] if row['id'] == record_id), None)
-        require(receipt is not None, 'Transaction receipt unavailable.')
+        if receipt is None:
+            raise RuntimeError('Transaction receipt unavailable.')
         return dump({'transaction': receipt}), '成功', 'bookkeeping'
     member, month, offset = args.get('memberId'), args.get('month'), args.get('offset', 0)
     require(member in (None, 'lan', 'peter') and type(offset) is int and offset >= 0)

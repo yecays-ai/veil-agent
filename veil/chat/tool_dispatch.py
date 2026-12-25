@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from veil.chat import delivery as chat_delivery, reply_cadence as chat_cadence, tool_schemas as chat_tools
 from veil.chat.interactions import RecallRejected, execute_message_interact
-from veil.core.agent_types import UserError, _ToolExecution, now
+from veil.core.agent_types import ToolRejected, UserError, _ToolExecution, now
 from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
 from veil.core.model_settings import request_options_for
 from veil.integrations.mcp_local import change_local
@@ -344,6 +344,8 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
         msg = 'The program rejected this call because the arguments are not a valid JSON object.' + (
             ' The tool received: ' + tool_failures.redact(raw).replace('\n', ' ')[:160] if isinstance(raw, str) and raw.strip() else '')
         result, state, summary = msg, '被拒绝', canonical
+    except ToolRejected as exc:
+        result, state, summary = str(exc), '被拒绝', canonical
     except UserError:
         raise
     except Exception as exc:

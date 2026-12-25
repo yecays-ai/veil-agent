@@ -21,6 +21,10 @@ class UserError(Exception):
     """An expected, user-safe Agent error."""
 
 
+class ToolRejected(UserError):
+    """A tool refused an action without performing it; the model can correct the call."""
+
+
 class TooLong(UserError):
     """Nothing was saved or sent; the session can carry on."""
 

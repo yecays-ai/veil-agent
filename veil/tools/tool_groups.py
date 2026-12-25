@@ -189,8 +189,8 @@ def expand_schema(hidden, *, local_mcp, directories):
         'description': 'Open tools for the next step: ' + listing + '. Use listed tools directly. Permissions unchanged.',
         'parameters': {'type': 'object', 'properties': {
             'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(hidden)}, 'minItems': 1},
-            **({'tools': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 3,
-                          'description': 'Directories: omit to list names; choose up to 3 exact names for this turn.'}}
+            **({'tools': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1,
+                          'description': 'Large directories only: omit to list names, or choose exact names within the definition byte budget. Ordinary groups open directly.'}}
                if directories.intersection(hidden) else {}),
             'reason': {'type': 'string'},
         }, 'required': ['groups'], 'additionalProperties': False}}}
