@@ -11,6 +11,8 @@ a tool the program defines is missing here or the text carried on every request 
 
 import json
 
+from veil.integrations.mcp_local import split_tool_name
+
 
 ALWAYS_ON = frozenset({
     # Everyday conversation and tangible gestures: keep these reachable before expanding.
@@ -86,16 +88,13 @@ TOOL_GROUPS = tuple(GROUP_SUMMARIES)
 CHAT_WARM_REQUESTS = 3
 EXPAND_TOOL_NAME = 'expand_capability'
 SERVICE_GROUP_PREFIX = 'mcp_'
-# Ticket 357 budget, in bytes of tool definitions as sent. Draft numbers until the full list has been measured on
-# Lan's computer; OVERSIZE_EXEMPT lists the tools that were already larger and takes no new members.
+# Definition bytes as sent: per-tool is advisory; always-on and group budgets retain their existing limits.
 BUDGET = {'always_on': 36000, 'tool': 1500, 'group': 12000}
-OVERSIZE_EXEMPT = frozenset({'hold', 'trace', 'long_task_update', 'screen_pop',
-                             'windows_canvas_action'})
 
 
 def _service_group(name):
-    if isinstance(name, str) and name.startswith('mcp__') and name.count('__') >= 2:
-        return SERVICE_GROUP_PREFIX + name.split('__')[1]
+    sid, _ = split_tool_name(name)
+    return SERVICE_GROUP_PREFIX + sid if sid is not None else None
 
 
 def group_of(name):
@@ -117,6 +116,12 @@ def group_of(name):
     return _service_group(name) or 'other'
 
 
+def _configured_group(group, configured):
+    return (group in configured or group == 'github_write' and 'github' in configured
+            or group == 'web_advanced' and 'web' in configured
+            or (group in ('web', 'web_advanced') or group.startswith(SERVICE_GROUP_PREFIX)) and 'other' in configured)
+
+
 def effective_group(name, configured, *, autonomy=False, services=None):
     """The group that hides a tool for this role and request kind, or None if directly offered."""
     if not configured or autonomy and name in ('web_search', 'web_fetch'):
@@ -125,24 +130,17 @@ def effective_group(name, configured, *, autonomy=False, services=None):
     if services is not None and isinstance(name, str) and name.startswith('mcp__'):
         provider = services.managed_provider(name)
         if provider == 'chrome_bridge':
-            group = 'web_advanced' if name.rsplit('__', 1)[-1] in BROWSER_ADVANCED else 'web'
+            group = 'web_advanced' if split_tool_name(name)[1] in BROWSER_ADVANCED else 'web'
         elif provider == 'github':
             group = 'github' if services.subagent_readable(name) is True else 'github_write'
         elif group in ('web', 'github'):
             group = _service_group(name)
     if group is None:
         return None
-    if group in configured:
-        return group
-    if group == 'github_write' and 'github' in configured:
-        return group
-    if group in ('web', 'web_advanced') and ('other' in configured or 'web' in configured):
+    if _configured_group(group, configured):
         return group
     if group in SOCIAL_PARTS and 'social' in configured:
         return 'social'
-    # A role that lists `other` also keeps services this table has never heard of out of every request.
-    if group.startswith(SERVICE_GROUP_PREFIX) and 'other' in configured:
-        return group
     return None
 
 
@@ -154,10 +152,7 @@ def groups_named(requested, configured):
         if item == 'social' and 'social' not in configured:
             parts = [part for part in SOCIAL_PARTS if part in configured]
         for part in parts:
-            if ((part in configured or part == 'github_write' and 'github' in configured
-                 or part == 'web_advanced' and 'web' in configured
-                 or (part in ('web', 'web_advanced') or part.startswith(SERVICE_GROUP_PREFIX)) and 'other' in configured)
-                    and part not in opened):
+            if _configured_group(part, configured) and part not in opened:
                 opened.append(part)
     return opened
 

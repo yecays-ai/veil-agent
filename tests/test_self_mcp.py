@@ -330,7 +330,7 @@ class LocalMCPTest(unittest.TestCase):
                     self.assertEqual(refused[1], '被拒绝')
                     self.assertFalse(mark.exists())
                 timeout = 1 if reason == 'timeout' else 10
-                with patch('veil.integrations.mcp_services.CALL_TIMEOUT', timeout):
+                with patch('veil.integrations.mcp_stdio.CALL_TIMEOUT', timeout):
                     if reason == 'stop':
                         from threading import Thread
                         def cancel_after_write():

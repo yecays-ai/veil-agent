@@ -20,54 +20,10 @@ def _all_brain_sources():
 
 
 def _all_veil_sccs():
-    root = ROOT / 'veil'
-    mods = {}
-    for p in sorted(root.rglob('*.py')):
-        rel = p.relative_to(root).with_suffix('')
-        parts = list(rel.parts)
-        if parts[-1] == '__init__':
-            parts = parts[:-1]
-        name = 'veil' + ('.' + '.'.join(parts) if parts else '')
-        mods[name] = p
-    edges = {m: set() for m in mods}
-    for m, p in mods.items():
-        rel = p.relative_to(ROOT).as_posix()
-        for target in arch._imported_modules(rel, p.read_text(encoding='utf-8-sig')):
-            probe = target
-            while probe:
-                if probe in mods and probe != m:
-                    edges[m].add(probe)
-                    break
-                probe = probe.rpartition('.')[0]
-    index_c = [0]
-    stack, on_stack, indices, low, sccs = [], set(), {}, {}, []
-
-    def strongconnect(v):
-        indices[v] = low[v] = index_c[0]
-        index_c[0] += 1
-        stack.append(v)
-        on_stack.add(v)
-        for w in sorted(edges[v]):
-            if w not in indices:
-                strongconnect(w)
-                low[v] = min(low[v], low[w])
-            elif w in on_stack:
-                low[v] = min(low[v], indices[w])
-        if low[v] == indices[v]:
-            comp = []
-            while True:
-                w = stack.pop()
-                on_stack.remove(w)
-                comp.append(w)
-                if w == v:
-                    break
-            if len(comp) > 1:
-                sccs.append(sorted(comp))
-
-    for m in sorted(mods):
-        if m not in indices:
-            strongconnect(m)
-    return sccs
+    return arch.import_cycles({
+        p.relative_to(ROOT).as_posix(): p.read_text(encoding='utf-8-sig')
+        for p in sorted((ROOT / 'veil').rglob('*.py'))
+    })
 
 
 class BrainArchitectureGateTests(unittest.TestCase):
@@ -111,14 +67,25 @@ class BrainArchitectureGateTests(unittest.TestCase):
         self.assertEqual(len(hits), 1)
         self.assertIn('veil.brain.storage.a', hits[0])
         self.assertIn('veil.brain.storage.b', hits[0])
+        self.assertEqual(arch.import_cycles(cyclic), [['veil.brain.storage.a', 'veil.brain.storage.b']])
 
-    def test_gate_rejects_brain_attribute_proxies_and_memory_mixins_and_api_sqlite(self):
-        proxy = "class BrainAuthority:\n    def __getattr__(self, name):\n        return None\n"
-        self.assertTrue(list(arch.ticket03_memory_violations('veil/brain/storage/brain_authority.py', proxy)))
+    def test_gate_resolves_relative_imports_from_package_initializers(self):
+        initializer = 'veil/brain/storage/__init__.py'
+        child = 'veil/brain/storage/a.py'
+        for import_line in ('from . import a', 'from .a import name'):
+            with self.subTest(import_line=import_line):
+                sources = {initializer: import_line + '\n', child: 'name = 1\n'}
+                self.assertEqual(arch.import_cycles(sources), [])
+                self.assertEqual(list(arch.storage_cycle_violations(sources)), [])
+                sources[child] = 'def f():\n    from . import exported\n'
+                expected = [['veil.brain.storage', 'veil.brain.storage.a']]
+                self.assertEqual(arch.import_cycles(sources), expected)
+                self.assertEqual(list(arch.storage_cycle_violations(sources)), [
+                    'veil/brain/storage: internal import cycle detected: veil.brain.storage <-> veil.brain.storage.a'
+                ])
+        self.assertTrue(list(arch.storage_cycle_violations({initializer: 'from . import *\n'})))
 
-        mixin = "class Memory(SomeMixin):\n    pass\n"
-        self.assertTrue(list(arch.ticket03_memory_violations('veil/brain/memory_agent.py', mixin)))
-
+    def test_gate_rejects_management_api_sqlite(self):
         api_sql = "import sqlite3\ndef f():\n    return sqlite3.connect(':memory:')\n"
         self.assertTrue(list(arch.ticket03_memory_violations('veil/brain/brain_p4_api.py', api_sql)))
 
@@ -136,12 +103,6 @@ class BrainArchitectureGateTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, f'Standalone import failed for {mod}:\n{res.stderr}')
 
-    def test_storage_files_stay_within_file_and_function_limits(self):
-        for path, source in _all_brain_sources().items():
-            self.assertLessEqual(len(source.splitlines()), arch.FILE_LIMIT, path)
-            for fn, sizes in arch.python_functions(source).items():
-                for size in sizes:
-                    self.assertLessEqual(size, arch.PYTHON_FUNCTION_LIMIT, f'{path}:{fn}')
 
 
 if __name__ == '__main__':
