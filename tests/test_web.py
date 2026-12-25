@@ -882,7 +882,9 @@ output_cny_per_million = "8"
         from veil.chat.attachment_utils import inspect_attachment
         from tests.test_free_reply import _text_message, _tool_message
 
-        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8})
+        # This tests quote/file and regeneration semantics, not a deliberately tight model budget.
+        cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 12000},
+                      tools={'enabled': True, 'max_steps': 8})
         requests = []
 
         def model(messages, **kwargs):
