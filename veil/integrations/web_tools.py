@@ -157,7 +157,7 @@ def _fetch_python(root, platform=None):
 
 def _FetchWorker(python):
     """Start the pinned mcp-server-fetch process on the shared MCP client."""
-    from veil.integrations.mcp_services import open_stdio_client
+    from veil.integrations.mcp_stdio import StdioWorker
     # The fetch subprocess only needs the runtime path, UTF-8, and standard proxy settings.
     # In particular, do not pass provider credentials.
     keys = ('HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy',
@@ -167,12 +167,16 @@ def _FetchWorker(python):
         if key in os.environ:
             environment[key] = os.environ[key]
     environment.update({'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'})
-    worker = open_stdio_client('fetch', str(python), ['-m', 'mcp_server_fetch'], environment=environment,
-                               start_timeout=45, call_timeout=FETCH_CALL_TIMEOUT_SECONDS,
-                               survive_timeout=True)
-    if 'fetch' not in {tool.name for tool in worker.tools}:
+    worker = StdioWorker({'id': 'fetch', 'command': str(python), 'args': ['-m', 'mcp_server_fetch'], 'cwd': None},
+                         environment, start_timeout=45, call_timeout=FETCH_CALL_TIMEOUT_SECONDS,
+                         survive_timeout=True, result_limit=None)
+    try:
+        worker.wait_ready(None)
+        if not any(tool.name == 'fetch' for tool in worker.tools):
+            raise RuntimeError('fetch MCP server has no fetch tool')
+    except BaseException:
         worker.close()
-        raise RuntimeError('fetch MCP server has no fetch tool')
+        raise
     return worker
 
 

@@ -5,10 +5,9 @@ import re
 import subprocess
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE
+from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE, GITHUB_SERVICE
 from veil.paths import PROJECT_ROOT
 
-GITHUB_SERVICE = 'github'
 CHROME_NOT_CONNECTED = (
     'Chrome Bridge 未连接。若已配对且 Chrome 已关闭，打开 desktop_control，'
     '用应用发现找到 Chrome，将返回的 app_id 交给 windows_launch，'

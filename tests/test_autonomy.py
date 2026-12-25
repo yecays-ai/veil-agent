@@ -1202,7 +1202,7 @@ daily_budget_cny = "2"
                     return True
                 complete = Mock()
                 item = ChatInput('', {'id': 'fixture', 'kind': 'voice'}, complete)
-                with patch.object(self.hub, 'start_voice_transcription', return_value=Mock(wait=finish_transcript)):
+                with patch.object(self.hub.media, 'start_voice_transcription', return_value=Mock(wait=finish_transcript)):
                     if shutdown:
                         with self.assertRaises(EOFError):
                             self.hub._chat_input(item)

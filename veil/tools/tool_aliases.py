@@ -2,6 +2,8 @@
 import copy
 import re
 
+from veil.integrations.mcp_local import split_tool_name
+
 
 TOOL_NAME = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 
@@ -88,11 +90,8 @@ def alias_tool_schemas(schemas, aliases, reserved_names=()):
     original_names = [name for name in original_names if isinstance(name, str)]
     active = {}
     for name in original_names:
-        alias_key = name
-        if name.startswith('mcp__'):
-            pieces = name.split('__', 2)
-            if len(pieces) == 3 and pieces[2] in aliases:
-                alias_key = pieces[2]
+        _, short = split_tool_name(name)
+        alias_key = short if short in aliases else name
         if alias_key in aliases:
             candidate = aliases[alias_key]
             # MCP tools from separate services may share a short name. Keep
@@ -104,10 +103,7 @@ def alias_tool_schemas(schemas, aliases, reserved_names=()):
         function = schema.get('function')
         name = function.get('name') if isinstance(function, dict) else None
         references = dict(aliases)
-        alias_key = name
-        if isinstance(name, str) and name.startswith('mcp__'):
-            pieces = name.split('__', 2)
-            alias_key = pieces[2] if len(pieces) == 3 else name
+        alias_key = split_tool_name(name)[1] or name
         if alias_key in aliases and name not in active:
             references.pop(alias_key, None)
         # An enum value is an identifier the model must pass verbatim; a same-word alias must not rewrite it.

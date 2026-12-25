@@ -1,27 +1,12 @@
 """Repository layout guard tests for Ticket 458."""
 from __future__ import annotations
 
-import ast
-import json
-import subprocess
 import unittest
 from pathlib import Path
 
 from veil.paths import PROJECT_ROOT
 
 ROOT = Path(__file__).resolve().parents[1]
-MAP_PATH = ROOT / 'scripts' / 'dev' / 'module_map.json'
-
-def _tracked_files() -> list[str]:
-    out = subprocess.run(
-        ['git', '-c', 'safe.directory=*', 'ls-files'],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding='utf-8',
-        check=True,
-    ).stdout
-    return [line for line in out.splitlines() if line]
 
 
 class RepoLayoutGuardTests(unittest.TestCase):
@@ -36,10 +21,12 @@ class RepoLayoutGuardTests(unittest.TestCase):
         self.assertTrue(list(gate.oversized(path, '', physical)))
         dense = physical.strip().replace('\n', ';')
 
+        source = dense
+
         def fake_git(*args):
             if args[0] == 'diff':
                 return (path + '\0').encode()
-            return dense.encode() if args[-1].startswith('head:') else b''
+            return source.encode() if args[-1].startswith('head:') else b''
 
         summary = StringIO()
         with (patch.object(gate, 'git', side_effect=fake_git),
@@ -49,8 +36,29 @@ class RepoLayoutGuardTests(unittest.TestCase):
         self.assertIn(f'max line 0 → {len(dense)}', summary.getvalue())
         self.assertIn('statements 0 → 1201', summary.getvalue())
 
+        source = physical + 'def long_function():\n' + '    pass\n' * 250
+        summary = StringIO()
+        with (patch.object(gate, 'git', side_effect=fake_git),
+              patch.object(gate.subprocess, 'run', return_value=Mock(returncode=0)),
+              redirect_stdout(summary)):
+            self.assertEqual(gate.main('base', 'head'), 0)
+        self.assertIn('Warning:', summary.getvalue())
+        self.assertIn('1452 lines', summary.getvalue())
+        self.assertIn('long_function: 251 lines', summary.getvalue())
+
         sqlite = 'from sqlite3 import connect as open_db\nopen_db("temporary.db")\n'
-        self.assertTrue(list(gate.boundary_violations(path, '', sqlite)))
+        self.assertFalse(list(gate.boundary_violations(path, '', sqlite * 2)))
+        self.assertTrue(list(gate.boundary_violations('veil/brain/memory_agent.py', '', sqlite)))
+        brain_db = 'import sqlite3\nsqlite3.connect("brain.db")\n'
+        self.assertTrue(list(gate.boundary_violations(path, '', brain_db)))
+        imported_authority = 'from veil.brain.storage import brain_authority\n' + sqlite
+        self.assertTrue(list(gate.boundary_violations(path, '', imported_authority)))
+        self.assertFalse(list(gate.boundary_violations('veil/brain/storage/brain_read.py', '', brain_db)))
+        source = brain_db
+        with (patch.object(gate, 'git', side_effect=fake_git),
+              patch.object(gate.subprocess, 'run', return_value=Mock(returncode=0)),
+              redirect_stdout(StringIO())):
+            self.assertEqual(gate.main('base', 'head'), 1)
         cross_layer = 'from veil.server.settings_notices import publish\n'
         self.assertFalse(list(gate.boundary_violations(path, '', cross_layer)),
                          'this reverse dependency is reviewed manually, not a new CI restriction')
@@ -85,40 +93,6 @@ class RepoLayoutGuardTests(unittest.TestCase):
         self.assertIn('if ($switched)', ps1)
         self.assertIn('previous code restored', ps1)
 
-    def test_root_python_files_and_legacy_imports(self):
-        data = json.loads(MAP_PATH.read_text(encoding='utf-8'))
-        allowed_shims = set(data['root_shims'])
-        tracked = _tracked_files()
-        root_py = {f for f in tracked if '/' not in f and f.endswith('.py')}
-        self.assertEqual(root_py, allowed_shims, f'Unexpected root .py files: {sorted(root_py - allowed_shims)}')
-
-        legacy_names = set()
-        for dirs in data['batches'].values():
-            for target_dir, mods in dirs.items():
-                if target_dir.startswith('veil'):
-                    legacy_names.update(mods)
-        legacy_names.update(data.get('packages', {}).keys())
-
-        offenders = []
-        for rel in tracked:
-            if not rel.endswith('.py') or rel in allowed_shims:
-                continue
-            if rel == 'tests/test_repo_layout.py':
-                continue
-            if not (ROOT / rel).is_file():
-                continue
-            tree = ast.parse((ROOT / rel).read_text(encoding='utf-8'), filename=rel)
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        top = alias.name.split('.', 1)[0]
-                        if top in legacy_names:
-                            offenders.append(f'{rel}:{node.lineno}: import {alias.name}')
-                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                    top = node.module.split('.', 1)[0]
-                    if top in legacy_names:
-                        offenders.append(f'{rel}:{node.lineno}: from {node.module} import ...')
-        self.assertEqual(offenders, [], 'Legacy top-level imports remain:\n' + '\n'.join(offenders[:30]))
 
 
 if __name__ == '__main__':

@@ -15,8 +15,8 @@ import time
 
 from veil.autonomy import phone_push
 from veil.autonomy.autonomy import AutonomyController, BackgroundRunState, GlanceController
-from veil.chat import interactions as chat_interactions, tool_schemas as chat_tools, voice_output
-from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles
+from veil.chat import interactions as chat_interactions, tool_schemas as chat_tools
+from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles, media_ids as _media_ids
 from veil.chat.delivery import (
     flush_autonomy_messages, settle_submission,
 )
@@ -42,7 +42,6 @@ from veil.tools.tool_activity import visible_tool_timeline
 from veil.tools.tool_facts import append_tool_receipt
 from veil.windows.screen_pop import ScreenPop
 
-MAX_ACTIVE_VOICE_TRANSCRIPTIONS = 4
 MAX_LIVE_EVENTS, EVENT_TRIM_SLACK, APPROVAL_WAIT_SECONDS = 5000, 500, 600
 logger = logging.getLogger(__name__)
 
@@ -79,7 +78,6 @@ class Hub:
         self.background_state = BackgroundRunState(on_change=self.input_coordinator.notify_all)
         self._approval_answer = None
         self.screen_pop = ScreenPop(lambda: self.stopping or self.stopped)
-        self.voice_jobs, self.voice_jobs_lock = {}, threading.Lock()
         self.emitted_error_requests = OrderedDict()
         self.capability_record, self.current_capabilities = (lambda: None), (lambda: 'Current capabilities are not available.')
         self.runtime_status = lambda: {'state': 'healthy', 'classification': 'healthy', 'message': '运行正常。'}
@@ -104,49 +102,8 @@ class Hub:
             settings_notices.approval_decided(self, item, ChatAction)
         return item
 
-    def transcribe_voice(self, media_id):
-        with self.media.lock:
-            row = self.media.index.get(media_id)
-            if not row or row.get('kind') != 'voice':
-                return None, '录音不存在或已损坏。'
-            path, mime, name = self.media.root / row['filename'], row['mime'], row['filename']
-        try:
-            raw = path.read_bytes()
-        except OSError:
-            err = '录音文件无法读取，录音已保留；可以重试识别。'
-            self.media.record_voice_result(media_id, '', err)
-            return None, err
-        transcript, err = voice_output.transcribe_voice(self.config_root, raw, mime, name)
-        self.media.record_voice_result(media_id, transcript or '', err or '')
-        return transcript, err
-
-    def start_voice_transcription(self, media_id):
-        with self.voice_jobs_lock:
-            if current := self.voice_jobs.get(media_id):
-                return current
-            if (media := self.media.info(media_id)) and media.get('transcript'):
-                done = threading.Event()
-                done.set()
-                return done
-            if len(self.voice_jobs) >= MAX_ACTIVE_VOICE_TRANSCRIPTIONS:
-                self.media.record_voice_result(media_id, '', '语音识别任务较多，录音已保留；可以稍后重试识别。')
-                return None
-            done = self.voice_jobs[media_id] = threading.Event()
-
-        def run():
-            try:
-                self.transcribe_voice(media_id)
-            finally:
-                done.set()
-                with self.voice_jobs_lock:
-                    if self.voice_jobs.get(media_id) is done:
-                        self.voice_jobs.pop(media_id, None)
-
-        threading.Thread(target=run, name='voice-transcription', daemon=True).start()
-        return done
-
     def retry_voice_transcription(self, media_id, timeout=50, *, interruptible=False):
-        if not (finished := self.start_voice_transcription(media_id)):
+        if not (finished := self.media.start_voice_transcription(self.config_root, media_id)):
             return None, (self.media.info(media_id) or {}).get('transcription_error') or '语音识别任务较多，请稍后重试。'
         deadline = time.monotonic() + timeout
         done = False
@@ -534,20 +491,18 @@ class Hub:
         existing = next((r for r in reversed(chat.store.read_incremental(chat.path)) if r.get('message_id') == request_id), None)
         if existing is not None:
             previous = existing.get('media') or {}
-            previous_ids = [i['id'] for i in [previous, *previous.get('album', [])] if i.get('id')]
-            ids = [i['id'] for i in [row.get('media') or {}, *((row.get('media') or {}).get('album') or [])] if i.get('id')]
+            previous_ids = _media_ids(previous)
+            ids = _media_ids(row.get('media'))
             status = 'duplicate' if _submission_digest(existing.get('content') or '', previous_ids) == _submission_digest(text, ids) else 'conflict'
             return SubmissionReceipt(status), None
         chat.store.append(chat.path, row)
         return SubmissionReceipt('blocked'), row
 
     def _remove_unreferenced_media(self, media):
-        ids = lambda items: {i['id'] for i in items if isinstance(i, dict) and isinstance(i.get('id'), str)}
-        album = lambda item: [item, *(item.get('album') or [])] if isinstance(item, dict) else []
-        if not (candidates := ids(media if isinstance(media, list) else album(media))):
+        if not (candidates := set(_media_ids(*(media if isinstance(media, list) else [media])))):
             return
         for row in self.chat.store.read_incremental(self.chat.path):
-            candidates.difference_update(ids([*album(row.get('media')), *(row.get('attachments') or [])]))
+            candidates.difference_update(_media_ids(row.get('media'), *(row.get('attachments') or [])))
         for mid in candidates:
             self.media.discard(mid)
 
@@ -555,15 +510,12 @@ class Hub:
         self.push('message_updated', content or '', message_id=message_id, virtual_card=card)
 
     def publish_recalled(self, row):
-        self.push('message_recalled', '[Message recalled]', message_id=row['message_id'])
-        try:
-            self._remove_unreferenced_media([row.get('media'), *(row.get('attachments') or [])])
-        except (OSError, UserError):
-            pass
+        self.publish_removed([row], recalled=True)
 
-    def publish_removed(self, rows):
+    def publish_removed(self, rows, *, recalled=False):
         for row in rows:
-            self.push('message_removed', '', message_id=row['message_id'])
+            self.push('message_recalled' if recalled else 'message_removed',
+                      '[Message recalled]' if recalled else '', message_id=row['message_id'])
             try:
                 self._remove_unreferenced_media([row.get('media'), *(row.get('attachments') or [])])
             except (OSError, UserError):
@@ -755,7 +707,7 @@ def serve_chat(chat, hub, acceptance=False):
     for row in history:
         if row.get('role') == 'user' and row.get('delivery_rejected') and (request_id := row.get('request_id')):
             media = row.get('media') or {}
-            ids = [i['id'] for i in [media, *media.get('album', [])] if i.get('id')]
+            ids = _media_ids(media)
             hub.input_coordinator.remember_submission(request_id, _submission_digest(row.get('content') or '', ids))
     completed_voice = {
         m['media'].get('id') for m in history
@@ -770,7 +722,7 @@ def serve_chat(chat, hub, acceptance=False):
             hub.push('user', media.get('transcript') or '', time=now(), history=True, media=dict(media))
     for row in incoming:
         mid, text, media = row.get('message_id'), row.get('content') or '', row.get('media')
-        mids = [i['id'] for i in [media, *((media or {}).get('album') or [])] if isinstance(i, dict) and isinstance(i.get('id'), str)]
+        mids = _media_ids(media)
         hub._enqueue(text, media, row.get('request_id') or mid, True, row.get('source'), row.get('time'), _submission_digest(text, mids), mid)
         hub.busy = True
     hub.autonomy, hub.glance = (None, None) if acceptance else (AutonomyController(chat, hub), GlanceController(chat, hub))
