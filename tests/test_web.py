@@ -1043,23 +1043,24 @@ output_cny_per_million = "8"
             try:
                 self.assertTrue(entered.wait(3))
                 _, state = self.call('/api/events?after=0&compact=1')
-                self.assertTrue(state['busy'])
+                self.assertFalse(state['busy'])
                 self.assertTrue(state['message_action_busy'])
                 self.assertTrue(self.hub.input_coordinator.is_empty())
+                self.assertEqual(self.call('/api/message/action', {
+                    'action': 'delete', 'message_id': 'delete-target',
+                })[0], 409)
+                self.assertEqual(self.call('/api/request-reply', {})[0], 202)
             finally:
                 release.set()
                 worker.join(5)
         self.assertEqual(result, [200])
         _, state = self.call('/api/events?after=0&compact=1')
         self.assertFalse(state['message_action_busy'])
-        self.assertFalse(state['busy'])
+        self.assertTrue(state['busy'])
+        self.assertTrue(self.hub.input_coordinator.has_action('request_reply'))
         self.assertTrue(any(e['kind'] == 'message_removed' and e.get('message_id') == 'delete-target'
                             for e in state['events']))
         self.model.assert_not_called()
-        self.assertEqual(self.call('/api/send', {'text': 'A new fictional request'})[0], 200)
-        _, state = self.call('/api/events?after=0&compact=1')
-        self.assertTrue(state['busy'])
-        self.assertFalse(state['message_action_busy'])
 
     def test_delete_and_recall_chat_actions_clean_attachment_snapshots(self):
         raw = b'Fictional attachment data.'

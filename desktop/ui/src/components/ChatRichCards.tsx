@@ -232,14 +232,23 @@ export function TransferReceiptModal({
   );
 }
 
+const giftAction = {
+  pending: "查看礼物",
+  accepted: "已收下",
+  declined: "已退回",
+  returned: "已退回",
+} as const;
+
 function giftStatus(gift: GiftPayload, peterName: string) {
-  const recipient = gift.direction === "to-peter" ? `${peterName} ` : "你";
-  if (gift.declined || gift.opened) return recipient + (gift.declined ? "已退回" : "已收下");
-  return gift.direction === "to-peter" ? `待 ${peterName} 领取` : "待领取";
+  const outgoing = gift.direction === "to-peter";
+  if (gift.status === "pending") return outgoing ? `待 ${peterName} 领取` : "待领取";
+  const recipient = outgoing ? `${peterName} ` : "你";
+  return recipient + giftAction[gift.status];
 }
 
 function GiftCard({ gift, peterName = "Peter", onClick }: { gift: GiftPayload; peterName?: string; onClick: () => void }) {
-  const settled = gift.opened || gift.declined;
+  const settled = gift.status !== "pending";
+  const accepted = gift.status === "accepted";
   return (
     <button
       type="button"
@@ -263,7 +272,7 @@ function GiftCard({ gift, peterName = "Peter", onClick }: { gift: GiftPayload; p
         <div className="min-w-0 flex-1 pr-2">
           <span className="block text-[14px] font-semibold truncate">{gift.name}</span>
           <div className="text-[12px] line-clamp-1 mt-0.5" style={{ color: "var(--veil-ink-secondary)" }}>
-            {gift.opened ? gift.note : giftStatus(gift, peterName)}
+            {accepted ? gift.note : giftStatus(gift, peterName)}
           </div>
         </div>
       </div>
@@ -276,7 +285,7 @@ function GiftCard({ gift, peterName = "Peter", onClick }: { gift: GiftPayload; p
           <span>{gift.direction === "from-peter" ? `${peterName} 的礼物` : `送给 ${peterName} 的礼物`}</span>
         </span>
         <span className="font-medium flex items-center gap-0.5" style={{ color: settled ? "var(--veil-ink-muted)" : "var(--veil-accent)" }}>
-          <span>{gift.declined ? "已退回" : gift.opened ? "已收下" : "查看礼物"}</span>
+          <span>{giftAction[gift.status]}</span>
           <ChevronRight className="w-3 h-3 transition-transform group-hover/gift:translate-x-0.5" />
         </span>
       </div>
@@ -299,8 +308,9 @@ export function GiftRevealModal({
 }) {
   const gift = message.gift;
   if (!gift) return null;
-  const isUnwrapped = gift.opened || gift.direction === "to-peter";
-  const canAccept = !isUnwrapped && !gift.declined && !message.deliveryRejected;
+  const accepted = gift.status === "accepted";
+  const isUnwrapped = accepted || gift.direction === "to-peter";
+  const canAccept = gift.direction === "from-peter" && gift.status === "pending" && !message.deliveryRejected;
 
   return (
     <ReceiptDialog gift onClose={onClose}>
@@ -315,7 +325,7 @@ export function GiftRevealModal({
           {gift.direction === "from-peter" ? `来自 ${peterName} 的礼物` : `你送给 ${peterName} 的礼物`} · <span className="font-mono-num">{message.timestamp}</span>
         </div>
         <h3 className="font-editorial text-[24px] font-medium mt-1">{gift.name}</h3>
-        <div className="mt-1.5 text-[12px] font-medium" style={{ color: gift.opened ? "var(--veil-positive)" : "var(--veil-accent)" }}>
+        <div className="mt-1.5 text-[12px] font-medium" style={{ color: accepted ? "var(--veil-positive)" : "var(--veil-accent)" }}>
           {message.deliveryRejected ? "消息已拒收" : giftStatus(gift, peterName)}
         </div>
         {isUnwrapped ? (
@@ -333,7 +343,7 @@ export function GiftRevealModal({
             {onDeclineCard && <ReceiptButton onClick={() => { onDeclineCard(message.id); onClose(); }}>退回</ReceiptButton>}
           </>
         ) : (
-          <ReceiptButton onClick={onClose}>{gift.opened ? "收好珍藏" : "知道了"}</ReceiptButton>
+          <ReceiptButton onClick={onClose}>{accepted ? "收好珍藏" : "知道了"}</ReceiptButton>
         )}
       </div>
     </ReceiptDialog>

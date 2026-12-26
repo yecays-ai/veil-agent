@@ -33,10 +33,10 @@ class DesktopComposerContract(unittest.TestCase):
                 calls.push({path,body});
                 if(path==='/api/stop'&&window.delayStop)return new Promise(resolve=>window.releaseStop=()=>resolve({ok:true,data:{}}));
                 if(path==='/api/message/action'&&body?.action==='delete'&&window.delayDelete){
-                    snapshot.busy=snapshot.message_action_busy=true;
+                    snapshot.message_action_busy=true;
                     return new Promise(resolve=>window.releaseDelete=()=>{
                         snapshot.events.push({id:3,kind:'message_removed',message_id:body.message_id,text:'',time:new Date().toISOString()});
-                        snapshot.busy=snapshot.message_action_busy=false;
+                        snapshot.message_action_busy=false;
                         resolve({ok:true,data:{}});
                     });
                 }
@@ -83,6 +83,7 @@ class DesktopComposerContract(unittest.TestCase):
                 page.wait_for_function("() => !!window.releaseDelete")
                 page.clock.run_for(2200)
                 expect(page.locator('.typing-indicator i')).to_have_count(0)
+                expect(page.locator('[data-mode="stop"]')).to_have_count(0)
                 page.evaluate('() => releaseDelete()')
                 page.clock.run_for(1000)
                 expect(target).to_have_count(0)
@@ -91,6 +92,7 @@ class DesktopComposerContract(unittest.TestCase):
                 page.evaluate("snapshot.busy=true")
                 page.clock.run_for(1000)
                 expect(page.locator('.typing-indicator i')).to_have_count(3)
+                expect(page.locator('[data-mode="stop"]')).to_be_visible()
                 page.evaluate("snapshot.busy=false")
                 page.clock.run_for(1000)
                 expect(page.locator('.typing-indicator i')).to_have_count(0)

@@ -189,7 +189,7 @@ def project_timeline_quotes(chat, events):
 
 def _offer_reaction_reply(hub, payload):
     with hub.cond:
-        if not hub.ready or hub.busy or hub.stopping or hub.stopped or hub.is_user_composing():
+        if not hub.ready or hub.chat_occupied or hub.stopping or hub.stopped or hub.is_user_composing():
             return
         last = next((r for r in reversed(hub.events) if r['kind'] in ('user', 'assistant') and r.get('message_id')), None)
         if (
@@ -314,11 +314,9 @@ def message_action(hub, action, message_id=None, *, message_ids=None, content=No
     with hub.cond:
         if hub.stopping or hub.stopped:
             return 'Agent 服务已退出。'
-        if hub.busy or hub.input_coordinator.submission_pending or hub.autonomy_busy:
+        if hub.chat_occupied or hub.input_coordinator.submission_pending or hub.autonomy_busy:
             return identity_text('{character_name} 正在处理消息，请稍后再试。', getattr(hub.chat, 'cfg', None))
-        hub.busy = True
-        hub.message_action_busy = action != 'regenerate'
-    queued = False
+        hub.message_action_busy = True
     try:
         if is_card:
             from veil.life.virtual_cards import VirtualCardError, client_action_id
@@ -346,7 +344,7 @@ def message_action(hub, action, message_id=None, *, message_ids=None, content=No
             user, removed = chat_delivery.prepare_regeneration(hub.chat, message_id)
             with hub.cond:
                 hub.input_coordinator.enqueue(ChatAction('regenerate', {'user': user, 'remove_ids': removed}))
-                queued = True
+                hub.busy = True
             return '已开始重新生成。'
         if action == 'delete':
             rows = chat_interactions.delete_messages(hub.chat, ids)
@@ -368,10 +366,10 @@ def message_action(hub, action, message_id=None, *, message_ids=None, content=No
     except OSError:
         return '虚拟卡片未能安全保存，请保留数据后重试。' if is_card else '消息记录未能安全更新，请保留数据后重试。'
     finally:
-        if not queued:
-            with hub.cond:
-                hub.busy = hub.message_action_busy = False
-                hub.cond.notify_all()
+        # A reply can start during a save. Release only the lock owned by this action.
+        with hub.cond:
+            hub.message_action_busy = False
+            hub.cond.notify_all()
 
 
 def message_memory(hub, message_id):

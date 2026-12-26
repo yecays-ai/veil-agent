@@ -58,10 +58,7 @@ class ChatSendUITests(unittest.TestCase):
     def test_phone_gateway_receipt_and_retry(self):
         self.check_delivery(mobile=True)
 
-    def test_wallet_on_phone_and_desktop(self):
-        from playwright.sync_api import expect, sync_playwright
-        from veil.chat.delivery import create_virtual_card, act_on_virtual_card
-
+    def paired_chat(self):
         fixture = web.WebTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
@@ -78,6 +75,14 @@ class ChatSendUITests(unittest.TestCase):
         def request(path, body=None):
             status, data = fixture.call(path, body)
             return {'ok': status == 200, 'status': status, 'data': data}
+
+        return fixture, token, request
+
+    def test_wallet_on_phone_and_desktop(self):
+        from playwright.sync_api import expect, sync_playwright
+        from veil.chat.delivery import create_virtual_card, act_on_virtual_card
+
+        fixture, token, request = self.paired_chat()
 
         def account_balance():
             return next(a['balance_cents'] for a in request('/api/bookkeeping')['data']['accounts']
@@ -172,22 +177,8 @@ class ChatSendUITests(unittest.TestCase):
         from veil.chat.delivery import create_virtual_card, card_action
         from veil.server.chat_timeline import bubble_fields
 
-        fixture = web.WebTests()
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        fixture.hub.chat = web.Chat(fixture.cfg, fixture.store, web.Budget(fixture.store),
-                                    fixture.model, output=fixture.hub.output)
+        fixture, token, request = self.paired_chat()
         fixture.hub.chat.bind_channel_hooks(virtual_card_changed=fixture.hub.publish_virtual_card)
-        fixture.hub.ready = True
-        fixture.hub.busy = False
-        token = 'fictional_phone_key_12345'
-        (fixture.store.root / 'web_service.json').write_text(json.dumps({
-            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token,
-        }), encoding='utf8')
-
-        def request(path, body=None):
-            status, data = fixture.call(path, body)
-            return {'ok': status == 200, 'status': status, 'data': data}
 
         def incoming(content):
             row, _ = create_virtual_card(fixture.hub.chat, 'assistant', 'gift', {'content': content})
@@ -254,26 +245,12 @@ class ChatSendUITests(unittest.TestCase):
         from unittest.mock import patch
         from playwright.sync_api import expect, sync_playwright
 
-        fixture = web.WebTests()
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        fixture.hub.chat = web.Chat(fixture.cfg, fixture.store, web.Budget(fixture.store),
-                                    fixture.model, output=fixture.hub.output)
-        fixture.hub.ready = True
-        token = 'fictional_phone_key_12345'
-        (fixture.store.root / 'web_service.json').write_text(json.dumps({
-            'port': fixture.port, 'token': web.TOKEN,
-            'gateway_token': fixture.server.gateway_token,
-        }), encoding='utf8')
+        fixture, token, request = self.paired_chat()
         today = date.today()
         days = [today.replace(day=n).isoformat() for n in range(1, 6) if n != today.day][:4]
         counts = dict(zip(days, [301, 401, 501, 601]))
         together = {'today': today.isoformat(), 'days': 1, 'streak': 1, 'since': '',
                     'lit_today': True, 'activity': counts, 'keepsakes': []}
-
-        def request(path, body=None):
-            status, data = fixture.call(path, body)
-            return {'ok': status == 200, 'status': status, 'data': data}
 
         def assert_shades(page):
             cells = [page.locator(f'button[title*="{count} 条消息"]') for count in counts.values()]

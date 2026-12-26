@@ -88,6 +88,10 @@ class Hub:
     autonomy_busy = property(lambda self: self.background_state.busy)
     autonomy_interrupted = property(lambda self: self.background_state.interrupted)
 
+    @property
+    def chat_occupied(self):
+        return self.busy or self.message_action_busy
+
     def pending_approvals(self):
         return self.chat.pending_approvals.list()
 
@@ -412,7 +416,7 @@ class Hub:
             return self.refresh_models()
 
     def save_models(self, payload):
-        return self._change_models(lambda m: m.save(payload, busy=self.busy or self.autonomy_busy))
+        return self._change_models(lambda m: m.save(payload, busy=self.chat_occupied or self.autonomy_busy))
 
     def use_model(self, role, model_id):
         return self._change_models(lambda m: m.use(role, model_id))

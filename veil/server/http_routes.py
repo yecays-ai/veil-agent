@@ -110,7 +110,7 @@ class ApiRoutes:
         compact = query.get('compact') == ['1']
         if after == 0 and not compact:
             self.hub.models_reload_pending = True
-        if self.hub.models_reload_pending and not self.hub.busy:
+        if self.hub.models_reload_pending and not self.hub.chat_occupied:
             models = getattr(getattr(self.hub.chat, 'cfg', None), 'models', None)
             env_lock = getattr(models, 'env_lock', None)
             lock = getattr(models, 'lock', None)
@@ -675,7 +675,7 @@ class ApiRoutes:
                         data['maintenance'] = chat.user_notices.maintenance_items()
                         data['unverified_actions'] = list(unresolved_autonomous_actions(
                             chat.store, role, bg.run_id if (bg := getattr(chat, 'bg', None)) else None, recent_limit=20))
-                        if not self.hub.busy:
+                        if not self.hub.chat_occupied:
                             subagents = getattr(chat.user_notices, 'subagents', None)
                             data['unverified_actions'].extend(unresolved_foreground_actions(
                                 chat.store, role, active_subagents=getattr(subagents, 'active', ())))

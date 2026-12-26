@@ -16,7 +16,8 @@ test('card actions reflect server status rather than optimistically changing pay
   rows=projectEvents(rows,[event(2,'message_updated',{message_id:'transfer',virtual_card:{...card,status:'returned'}})]);
   assert.equal(rows[0].transfer.status,'returned');
   rows=projectEvents(rows,[event(3,'user',{message_id:'gift',virtual_card:{type:'gift',status:'accepted',icon:'🎁',content:'note'}})]);
-  assert.equal(rows[1].gift.opened,true);assert.equal(rows[1].gift.direction,'to-peter');
+  assert.equal(rows[1].gift.status, 'accepted');
+  assert.equal(rows[1].gift.direction, 'to-peter');
 });
 test('archive attachments and original media retain their authorized metadata',()=>{
   const attachments=[{id:'a'.repeat(32),filename:'sample.html',mime:'text/html',view:'html',name:'Sample',size:40}];
@@ -78,7 +79,7 @@ test('receipts keep the original direction and hide internal text in previews an
   assert.equal(transfer.transfer.receipt, true);
   assert.equal(transfer.content, '[转账回执] ¥1.00');
   assert.equal(gift.gift.direction, 'from-peter');
-  assert.equal(gift.gift.declined, true);
+  assert.equal(gift.gift.status, 'declined');
   assert.equal(reply.quote.preview, '[礼物回执]');
   assert.equal(previewChatText(raw), '[转账回执]');
   assert.equal(previewChatText(`[VEIL虚拟礼物 ${id}] private note`), '[礼物]');
