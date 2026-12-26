@@ -1,3 +1,6 @@
+import silkDusk from '../assets/images/card_bg_silk_dusk_1798053950226.jpg';
+import midtownNight from '../assets/images/card_bg_midtown_night_1798053950185.jpg';
+import crimsonSilk from '../assets/images/card_bg_crimson_silk_1798053951428.jpg';
 import { CardBackgroundPreset, CategoryMeta, MemberId, TransactionCategory, TransactionItem, WalletProfile } from '../types/ledger';
 
 export const localDate = (date = new Date()) => [String(date.getFullYear()).padStart(4,'0'), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
@@ -62,7 +65,7 @@ export const CARD_BACKGROUND_PRESETS: CardBackgroundPreset[] = [
     name: '雾蓝黄昏',
     subtitle: '微光海岸线',
     kind: 'image',
-    imageUrl: new URL('../assets/images/card_bg_silk_dusk_1798053950226.jpg', import.meta.url).href,
+    imageUrl: silkDusk,
     gradientClass: 'from-[#364954] via-[#405561] to-[#26343D]',
   },
   {
@@ -70,7 +73,7 @@ export const CARD_BACKGROUND_PRESETS: CardBackgroundPreset[] = [
     name: '中城天台',
     subtitle: '雨后纽约夜色',
     kind: 'image',
-    imageUrl: new URL('../assets/images/card_bg_midtown_night_1798053950185.jpg', import.meta.url).href,
+    imageUrl: midtownNight,
     gradientClass: 'from-[#22344D] via-[#2B3D57] to-[#1A2434]',
   },
   {
@@ -78,7 +81,7 @@ export const CARD_BACKGROUND_PRESETS: CardBackgroundPreset[] = [
     name: '蛛丝绯绸',
     subtitle: '暗红哑光丝纹',
     kind: 'image',
-    imageUrl: new URL('../assets/images/card_bg_crimson_silk_1798053951428.jpg', import.meta.url).href,
+    imageUrl: crimsonSilk,
     gradientClass: 'from-[#5A262D] via-[#451D23] to-[#291115]',
   },
   {
