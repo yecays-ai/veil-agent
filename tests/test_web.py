@@ -589,6 +589,28 @@ output_cny_per_million = "8"
         self.assertEqual(self.call('/api/life', {'find': 'nope'})[1]['found'], False)
         self.assertEqual(self.call('/api/life', {'find': hers['id'], 'id': 'x'})[0], 400)
 
+    def test_weekly_carryover_http_and_role_followup_share_calendar(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat = chat
+        with patch('veil.life.life_records.now', return_value='2026-12-25T10:00:00+08:00') as clock:
+            status, body = self.call('/api/life', {'kind': 'note', 'title': 'Pack', 'repeat': 'weekly', 'date': '2026-12-25'})
+            self.assertEqual(status, 200)
+            key = body['record']['id']
+            clock.return_value = '2026-12-26T10:00:00+08:00'
+            args = {'id': key, 'occurrence_day': '2026-12-25'}
+            self.assertEqual(self.call('/api/life', {**args, 'occurrence_day': '2026-12-26', 'state': 'completed'})[0], 400)
+            self.assertEqual(self.call('/api/life', {**args, 'state': 'completed'})[0], 200)
+            payload = self.call('/api/life')[1]
+            self.assertEqual(payload['daily_checks']['days']['2026-12-25'][key]['state'], 'completed')
+            self.assertEqual(payload['records'][0]['date'], '2026-12-25')
+            self.assertEqual(self.call('/api/life', {**args, 'state': 'active'})[0], 200)
+            self.assertEqual(chat.life_records.invoke({'action': 'followup', 'id': key, 'date': '2026-12-25', 'followup_status': 'completed'})[1], '成功')
+            payload = self.call('/api/life')[1]
+            self.assertEqual(payload['daily_checks']['days']['2026-12-25'][key]['state'], 'completed')
+            notices = [e for e in self.hub.events if e.get('kind') == 'notice' and e.get('life_id') == key]
+            self.assertEqual(len(notices), 1)
+            self.assertIn('标成已完成', notices[0]['text'])
+
     def test_shared_deadline_from_life_page_and_chat_without_reminders(self):
         from datetime import timedelta
         from tests.test_tools import ToolLoopTests

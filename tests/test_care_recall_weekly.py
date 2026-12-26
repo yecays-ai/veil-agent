@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -94,6 +94,11 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             self.assertFalse(any('打包快递' in c for c in clues_before))
             clues_after = due_life_clues(rows, '2026-12-26', checks=fmap, reference='2026-12-26T15:30:00+08:00')
             self.assertTrue(any('打包快递' in c for c in clues_after))
+            clock.return_value = '2026-12-26T15:30:00+08:00'
+            listed = json.loads(records.invoke({'action': 'list', 'kind': 'note'})[0])
+            occurrence = next(r for r in listed if r['id'] == pack['id'])['occurrence']
+            self.assertNotIn('followup', occurrence)
+            self.assertEqual(records.daily_checks()['days']['2026-12-25'][pack['id']]['followup'], 'snoozed')
 
             # 3. cancelled for this week via real tool invoke -> disappears; then restored via active -> reappears
             res = records.invoke({'action': 'followup', 'id': ship['id'], 'date': '2026-12-26', 'followup_status': 'cancelled'})
@@ -143,6 +148,48 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             self.assertIn('Ship [today]', state_brief(life_rows=records.read(), today='2026-12-26', checks=records.daily_checks()))
             clock.return_value = '2027-01-02T10:00:00+08:00'
             self.assertIn('Ship [today]', state_brief(life_rows=records.read(), today='2027-01-02', checks=records.daily_checks()))
+
+    @patch('veil.life.life_records.now', return_value='2026-12-25T10:00:00+08:00')
+    def test_cross_day_notice_and_legacy_undo(self, clock):
+        with tempfile.TemporaryDirectory() as tmp:
+            records = LifeRecords(Store(Path(tmp)), 'fixture')
+            row = records.write({'kind': 'note', 'title': 'Pack', 'date': '2026-12-25', 'repeat': 'weekly'}, 'user')
+            records.write({'id': row['id'], 'state': 'completed'}, 'user')
+            records.write({'id': row['id'], 'title': 'Pack updated'}, 'user')
+            # Before the check log existed, history provided the completion evidence.
+            records.checks_path.unlink()
+            clock.return_value = '2026-12-26T10:00:00+08:00'
+            records.on_lan_record_changed = Mock()
+            args = {'id': row['id'], 'occurrence_day': '2026-12-25'}
+            with self.assertRaisesRegex(ValueError, 'no longer editable'):
+                records.write({**args, 'occurrence_day': '2026-12-26', 'state': 'active'}, 'user')
+            before = records.write({**args, 'state': 'completed'}, 'character')
+            self.assertEqual(before['completed_at'], '2026-12-25T10:00:00+08:00')
+            records.on_lan_record_changed.assert_not_called()
+            records.write({**args, 'state': 'active'}, 'character')
+            previous, after = records.on_lan_record_changed.call_args.args
+            self.assertEqual((previous['state'], after['state'], after['date']), ('completed', 'active', '2026-12-25'))
+            self.assertEqual(records.daily_checks()['days']['2026-12-25'][row['id']]['state'], 'unchecked')
+            self.assertIn('Pack updated', state_brief(life_rows=records.read(), today='2026-12-26', checks=records.daily_checks()))
+            records.write({**args, 'state': 'completed'}, 'user')
+            brief = state_brief(life_rows=records.read(), today='2026-12-26',
+                                reference=clock.return_value, checks=records.daily_checks())
+            self.assertIn('checked today by', brief)
+            self.assertIn('Pack updated', brief)
+            self.assertNotIn('unconfirmed from yesterday', brief)
+            self.assertEqual(records.read()[0]['date'], '2026-12-25')
+
+    @patch('veil.life.life_records.now', return_value='2026-12-25T10:00:00+08:00')
+    def test_same_day_legacy_undo_is_not_reconstructed_as_done(self, clock):
+        with tempfile.TemporaryDirectory() as tmp:
+            records = LifeRecords(Store(Path(tmp)), 'fixture')
+            row = records.write({'kind': 'note', 'title': 'Pack', 'repeat': 'weekly', 'date': '2026-12-25',
+                                 'state': 'completed'}, 'user')
+            records.checks_path.unlink()
+            records.write({'id': row['id'], 'state': 'active', 'occurrence_day': '2026-12-25'}, 'user')
+            checks = records.daily_checks()
+            self.assertEqual(checks['days']['2026-12-25'][row['id']]['state'], 'unchecked')
+            self.assertIn('Pack [today]', state_brief(life_rows=records.read(), today='2026-12-25', checks=checks))
 
 
 if __name__ == '__main__':

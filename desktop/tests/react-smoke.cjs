@@ -36,6 +36,17 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   shell.openExternal=async url=>{external.push(url)}; // Record calls; never launch a real browser.
 
   const fixtureDay=new Date().toLocaleDateString('sv-SE');
+  const yesterday=new Date();yesterday.setDate(yesterday.getDate()-1);
+  const fixtureYesterday=yesterday.toLocaleDateString('sv-SE'),lifeWrites=[];
+  const weekly=(id,title,date)=>({id,kind:'note',title,content:'',date,state:'active',repeat:'weekly',created_by:'character'});
+  const weeklyRecords=[weekly('weekly-yesterday','Fictional weekly check',fixtureYesterday),
+    weekly('weekly-cancelled','Fictional cancelled weekly',fixtureDay),weekly('weekly-snoozed','Fictional snoozed weekly',fixtureDay),
+    weekly('weekly-expired','Fictional expired weekly',fixtureDay)];
+  const lifeChecks={[fixtureYesterday]:{'weekly-yesterday':{state:'unchecked'}},[fixtureDay]:{
+    'weekly-cancelled':{state:'unchecked',followup:'cancelled'},
+    'weekly-snoozed':{state:'unchecked',followup:'snoozed',snoozed_until:new Date(Date.now()+3600000).toISOString()},
+    'weekly-expired':{state:'unchecked',followup:'snoozed',snoozed_until:new Date(Date.now()-3600000).toISOString()}
+  }};
   const token='test-local-fixture', requests=[], events=[{id:1,kind:'assistant',text:'Fictional saved history',message_id:'history-1',history:true,time:new Date().toISOString()}];
   server=http.createServer(async (req,res)=>{
     const u=new URL(req.url,'http://127.0.0.1'); requests.push([req.method,u.pathname]);
@@ -91,7 +102,19 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     else if(u.pathname==='/api/brain/consolidation') data={available:true};
     else if(u.pathname==='/api/brain/health') data={report:{summary:{status_label:'Fictional health status'},checks:[]},markdown:'Fictional health report',settings:{enabled:true,schedule:'manual_only'}};
     else if(u.pathname==='/api/brain/recall-turns') data={items:[{request_id:'fixture-recall',summary:'Fictional recall turn',model:'fictional-recall-model'}],total:1};
-    else if(u.pathname==='/api/life') data={records:[{id:'fixture-lan-event',kind:'event',title:'Fictional user event',content:'',date:new Date().toLocaleDateString('sv-SE'),state:'active',created_by:'user'},{id:'fixture-character-event',kind:'event',title:'Fictional character event',content:'',date:new Date().toLocaleDateString('sv-SE'),state:'active',created_by:'character'}],moods:{},periods:[],auto_record_enabled:false};
+    else if(u.pathname==='/api/life'){
+      if(req.method==='POST'){
+        let raw='';for await(const chunk of req)raw+=chunk;
+        const change=JSON.parse(raw);
+        if(change.occurrence_day && weeklyRecords.some(row=>row.id===change.id)){
+          lifeWrites.push(change);
+          lifeChecks[change.occurrence_day][change.id]={state:change.state==='completed'?'completed':'unchecked',at:new Date().toISOString(),by:'user'};
+        }
+      }
+      data={records:[{id:'fixture-lan-event',kind:'event',title:'Fictional user event',content:'',date:fixtureDay,state:'active',created_by:'user'},
+        {id:'fixture-character-event',kind:'event',title:'Fictional character event',content:'',date:fixtureDay,state:'active',created_by:'character'},...weeklyRecords],
+        daily_checks:{started:fixtureYesterday,days:lifeChecks},moods:{},periods:[],auto_record_enabled:false};
+    }
     else if(u.pathname==='/api/screen-pop/next') data={commands:[]};
     else if(u.pathname==='/api/bookkeeping') data={accounts:[],transactions:[],categories:[],prefs:{bookName:"Fixture ledger",homeHeadline:"Fixture day",monthStartDay:1,walletPrefs:{}},wallet:{revision:1,pocket_cents:0,savings_cents:0,transactions:[]}};
     else if(u.pathname==='/api/budget/summary') data={schema_version:1,day:'2026-12-24',daily:cap,monthly:cap,pending_cny:0,ledger_unverified:false,categories:[],breakdown:[],cognitive_consolidation:consolidation};
@@ -316,6 +339,29 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
       await wait(()=>current.call('document.body.textContent.includes("Fictional user event") && document.body.textContent.includes("Fictional character event")'),'life list lost author records');
       await current.call(`[...document.querySelectorAll('button[role=tab]')].find(b=>b.textContent.trim()==="Ghost").click()`);
       await wait(()=>current.call('!document.body.textContent.includes("Fictional user event") && document.body.textContent.includes("Fictional character event")'),'life author filter not using canonical author');
+      const weeklyRow=title=>`[...document.querySelectorAll('button')].find(b=>b.textContent.includes(${JSON.stringify(title)}))`;
+      assert.ok(await current.call(`${weeklyRow('Fictional cancelled weekly')}.textContent.includes('已取消本次')`));
+      assert.ok(await current.call(`${weeklyRow('Fictional snoozed weekly')}.textContent.includes('推迟至')`));
+      assert.equal(await current.call(`${weeklyRow('Fictional expired weekly')}.textContent.includes('推迟至')`),false);
+      await current.call(`${weeklyRow('Fictional cancelled weekly')}.click()`);
+      await current.call('[...document.querySelectorAll("button")].find(b=>b.textContent==="恢复待办").click()');
+      await wait(()=>current.call(`!${weeklyRow('Fictional cancelled weekly')}.textContent.includes('已取消本次')`),'cancelled occurrence did not reopen');
+      await current.call('document.querySelector("button[aria-label=关闭记录]").click()');
+      const previousTitle=`${yesterday.getMonth()+1}月${yesterday.getDate()}日`;
+      const previousCell=`[...document.querySelectorAll('button[title]')].find(b=>b.title.startsWith(${JSON.stringify(previousTitle)}))`;
+      if(!await current.call(`!!${previousCell}`)) await current.call('document.querySelector("button[aria-label=上个月]").click()');
+      await current.call(`${previousCell}.click()`);
+      const check=`${weeklyRow('Fictional weekly check')}?.parentElement.querySelector('button[aria-pressed]')`;
+      await wait(()=>current.call(`(${check})?.disabled===false && (${check})?.getAttribute('aria-pressed')==='false'`),'yesterday weekly check is not actionable');
+      await current.call(`${check}.click()`);
+      await wait(()=>current.call(`(${check})?.getAttribute('aria-pressed')==='true'`),'yesterday weekly completion not rendered from daily checks');
+      await current.call(`${weeklyRow('Fictional weekly check')}.click()`);
+      await wait(()=>current.call('[...document.querySelectorAll("button")].some(b=>b.textContent==="撤回完成")'),'yesterday weekly detail missing undo');
+      await current.call('[...document.querySelectorAll("button")].find(b=>b.textContent==="撤回完成").click()');
+      await wait(()=>current.call(`(${check})?.getAttribute('aria-pressed')==='false'`),'yesterday weekly undo not rendered');
+      assert.deepEqual(lifeWrites,[{id:'weekly-cancelled',state:'active',occurrence_day:fixtureDay},{id:'weekly-yesterday',state:'completed',occurrence_day:fixtureYesterday},{id:'weekly-yesterday',state:'active',occurrence_day:fixtureYesterday}]);
+      await current.call('document.querySelector("button[aria-label=关闭记录]").click()');
+      await current.call('[...document.querySelectorAll("button")].find(b=>b.textContent==="回到今天").click()');
       assert.equal(await current.call('window.veilDesktop.request("/api/chat/together",{since:"2000-01-01"}).then(r=>r.status)'),403);
       assert.equal(await current.call('window.veilDesktop.focusView("chat","date:2026-12-25\\n")'),false);
       assert.equal(await current.call('window.veilDesktop.focusView("chat","file:///forbidden")'),false);

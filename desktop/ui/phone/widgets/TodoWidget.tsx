@@ -1,18 +1,22 @@
 import { useEffect, useState } from "react";
 import { Check, Sparkles } from "lucide-react";
 import { api } from "../../src/liveChat";
-import { due, recurring, selectLifeRows, today, type Life, type Row } from "../../src/components/lifeRecordsModel";
+import { followupLabel, selectLifeRows, today, todoCanToggle, todoDone, todoToggleBody, type DayCheck, type Life, type Row } from "../../src/components/lifeRecordsModel";
 
 export function TodoWidget({ revision }: { revision: number }) {
-  const [todos, setTodos] = useState<Row[]>([]);
+  const [list, setList] = useState<{ rows: Row[]; day: string; checks: Record<string, DayCheck> }>(() => ({ rows: [], day: today(), checks: {} }));
+  const [clock, setClock] = useState(Date.now);
+  const { rows: todos, day, checks } = list;
   const [todoBusy, setTodoBusy] = useState(false);
   const [todoError, setTodoError] = useState("");
 
   async function reloadTodos() {
     const life = await api<Life>("/api/life");
     const day = today();
-    const rows = selectLifeRows(life.records, day, day, "all", life.daily_checks?.days[day] || {});
-    setTodos(rows.filter(row => row.kind === "note"));
+    const checks = life.daily_checks?.days[day] || {};
+    const rows = selectLifeRows(life.records, day, day, "all", checks);
+    setList({ rows: rows.filter(row => row.kind === "note"), day, checks });
+    setClock(Date.now());
     setTodoError("");
   }
   useEffect(() => {
@@ -21,6 +25,7 @@ export function TodoWidget({ revision }: { revision: number }) {
     const checkDay = () => {
       const next = today();
       if (day !== next) { day = next; reload(); }
+      setClock(Date.now());
     };
     reload();
     const timer = window.setInterval(checkDay, 15000);
@@ -31,7 +36,8 @@ export function TodoWidget({ revision }: { revision: number }) {
   async function toggleTodo(row: Row) {
     setTodoBusy(true);
     try {
-      await api("/api/life", { id: row.id, state: row.state === "completed" ? "active" : "completed" });
+      if (day !== today()) { await reloadTodos(); return; }
+      await api("/api/life", todoToggleBody(row, day, todoDone(row, day, day, checks[row.id])));
       await reloadTodos();
     } catch {
       setTodoError("更新失败");
@@ -40,7 +46,7 @@ export function TodoWidget({ revision }: { revision: number }) {
     }
   }
 
-  const doneCount = todos.filter((t) => t.state === "completed").length;
+  const doneCount = todos.filter((t) => todoDone(t, day, day, checks[t.id])).length;
   return (
     <div className="widget-card-inner widget-surface px-[13px] py-3 flex flex-col justify-between">
       <div className="flex justify-between items-center">
@@ -53,7 +59,8 @@ export function TodoWidget({ revision }: { revision: number }) {
         {todoError && <span role="status">{todoError}</span>}
         {!todos.length && !todoError && <span>今天没有待办</span>}
         {todos.slice(0, 3).map((item) => {
-          const done = item.state === "completed";
+          const done = todoDone(item, day, day, checks[item.id]);
+          const followup = followupLabel(checks[item.id], clock);
           return (
             <button
               key={item.id}
@@ -61,8 +68,7 @@ export function TodoWidget({ revision }: { revision: number }) {
               className="wf-todo-row"
               aria-pressed={done}
               disabled={
-                todoBusy || item.read_only || ["expired", "cancelled"].includes(item.state) ||
-                (recurring(item) && !due(item, today()))
+                todoBusy || day !== today() || !todoCanToggle(item, day, day)
               }
               onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => { e.stopPropagation(); void toggleTodo(item); }}
@@ -74,7 +80,7 @@ export function TodoWidget({ revision }: { revision: number }) {
                 {done && <Check size={9} strokeWidth={3} />}
               </span>
               <span className={done ? "line-through" : ""} style={{ color: done ? "var(--veil-ink-muted)" : "var(--veil-ink)" }}>
-                {item.title}
+                {item.title}{followup && <small className="ml-1">· {followup}</small>}
               </span>
             </button>
           );

@@ -59,6 +59,19 @@ def weekly_occurrence(start, today):
     return None
 
 
+def current_weekly_check(entry, at):
+    """Project the current follow-up without rewriting historical check rows."""
+    if entry.get('followup') != 'snoozed':
+        return entry
+    try:
+        until = datetime.fromisoformat(entry.get('snoozed_until', ''))
+        if until.tzinfo is not None and until > at:
+            return entry
+    except (TypeError, ValueError):
+        pass
+    return {key: value for key, value in entry.items() if key not in ('followup', 'snoozed_until')}
+
+
 def effective(row, today=None):
     """Repeating to-dos show as unchecked once their completion day has passed."""
     if isinstance(row, dict) and row.get('kind') == 'sticky':
@@ -218,12 +231,19 @@ class LifeRecords:
             original=prior
             recurring = body.get('repeat', (prior or {}).get('repeat')) in ('daily', 'weekly')
             record_id = key or creation
-            checks = (self.daily_checks([], record_id=record_id) if record_id and
+            check_rows = [prior] if prior and prior.get('repeat') == 'weekly' else []
+            checks = (self.daily_checks(check_rows, record_id=record_id) if record_id and
                       (recurring or (prior or {}).get('repeat') in ('daily', 'weekly')) else {'days': {}})
             if prior: prior=effective(prior)
             current=datetime.fromisoformat(now())
             today=current.date().isoformat()
             yesterday=(current.date()-timedelta(days=1)).isoformat()
+            if 'occurrence_day' in body:
+                if (not prior or prior.get('repeat') != 'weekly' or prior.get('state') not in ('active', 'completed')
+                        or set(body) != {'id', 'state', 'occurrence_day'} or body.get('state') not in ('completed', 'active')
+                        or not body['occurrence_day'] or body['occurrence_day'] != weekly_occurrence(prior.get('date'), today)):
+                    raise ValueError('This weekly occurrence is no longer editable. Refresh the calendar.')
+                body = {key: value for key, value in body.items() if key != 'occurrence_day'}
             target_day=body.get('date')
             cross_day=(actor=='character' and prior and prior.get('repeat')=='daily'
                        and body.get('state')=='completed' and set(body)<= {'id','state','date'}
@@ -238,20 +258,35 @@ class LifeRecords:
                                 and not weekly_due(prior.get('date'), today)
                                 and weekly_due(prior.get('date'), yesterday))
             if cross_day or weekly_carryover:
-                stamp=now()
+                stamp = current.isoformat()
                 state = body['state']
                 checked = checks['days'].get(yesterday, {}).get(prior['id'], {})
-                if checked.get('state', 'unchecked') != _check_state(state) or checked.get('followup'):
+                if (weekly_carryover and not checked and original.get('state') == 'completed'
+                        and _local_day(original.get('completed_at')) == yesterday):
+                    checked = {'state': 'completed', 'at': original['completed_at'], 'by': original.get('updated_by')}
+                before_state = 'completed' if checked.get('state') == 'completed' else 'active'
+                changed = before_state != state or bool(checked.get('followup'))
+                done_at = checked.get('at') if before_state == state == 'completed' else stamp
+                if weekly_carryover and not changed:
+                    return {**prior, 'state': state, 'completion_day': yesterday,
+                            'completed_at': done_at if state == 'completed' else None, 'today_state': 'active'}
+                if weekly_carryover:
+                    self._catch_up_last_day(original, today, checks)
+                if changed:
                     self._log_check(prior, state, actor, stamp, day=yesterday)
-                saved={**original,'state':'active','completed_at':None,
-                       'revision':original.get('revision',0)+1,
-                       'updated_at':stamp,'updated_by':actor,
-                       'last_completed_at':stamp if state == 'completed' else None,
-                       'last_completion_day':yesterday if state == 'completed' else None}
-                rows[rows.index(original)]=saved
+                saved = {**original, 'state': 'active', 'completed_at': None,
+                         'revision': original.get('revision', 0)+1,
+                         'updated_at': stamp, 'updated_by': actor,
+                         'last_completed_at': done_at if state == 'completed' else None,
+                         'last_completion_day': yesterday if state == 'completed' else None}
+                rows[rows.index(original)] = saved
                 self._save(rows, document)
-                return {**saved, 'state': state, 'completion_day': yesterday,
-                        'completed_at': stamp if state == 'completed' else None, 'today_state': 'active'}
+                result = {**saved, 'state': state, 'completion_day': yesterday,
+                          'completed_at': done_at if state == 'completed' else None, 'today_state': 'active'}
+                if weekly_carryover:
+                    self._notify_record_change({**prior, 'state': before_state, 'date': yesterday},
+                                               {**result, 'date': yesterday}, actor, auto)
+                return result
             kind=body.get('kind',prior.get('kind') if prior else None)
             title=body.get('title',prior.get('title') if prior else None)
             content=body.get('content',prior.get('content','') if prior else '')
@@ -318,15 +353,23 @@ class LifeRecords:
             # a tick saved while the log could not be written is caught up on the next save, and a note that just
             # became daily gets its first line. Repeating the same save adds nothing.
             checked = checks['days'].get(stamp[:10], {}).get(row['id'], {})
+            reopen_weekly = (repeat == 'weekly' and body.get('state') == 'active'
+                             and prior and prior.get('state') == 'completed')
             if repeat in ('daily', 'weekly') and (checked.get('state', 'unchecked') != _check_state(state)
-                    or 'state' in body and checked.get('followup')):
+                    or 'state' in body and checked.get('followup') or reopen_weekly):
                 self._log_check(row, state, actor, stamp)
-        if (actor=='character' and not auto and prior and prior.get('created_by')=='user' and callable(self.on_lan_record_changed)
-                and any(prior.get(k)!=row.get(k) for k in ('title','content','date','time','state','kind','repeat'))):
-            try: self.on_lan_record_changed(prior,row)
-            except Exception as exc:   # the edit is already saved
-                logging.getLogger(__name__).warning('Life record saved but its notice failed (%s)', type(exc).__name__)
+        self._notify_record_change(prior, row, actor, auto)
         return row
+
+    def _notify_record_change(self, prior, row, actor, auto):
+        if (actor == 'character' and not auto and prior and prior.get('created_by') == 'user'
+                and callable(self.on_lan_record_changed)
+                and any(prior.get(k) != row.get(k) for k in ('title', 'content', 'date', 'time', 'state', 'kind', 'repeat'))):
+            try:
+                self.on_lan_record_changed(prior, row)
+            except Exception as exc:  # the edit is already saved
+                logging.getLogger(__name__).warning('Life record saved but its notice failed (%s)', type(exc).__name__)
+
     def delete(self, key, actor='user'):
         actor=semantic_role(actor)
         with self.store.mutex:
@@ -632,7 +675,7 @@ class LifeRecords:
             if not occurrence or day != occurrence:
                 raise ValueError('followup requires a weekly occurrence due today or yesterday')
             if status in ('completed', 'active'):
-                result = self.write({'id': key, 'state': status}, 'character')
+                result = self.write({'id': key, 'state': status, 'occurrence_day': day}, 'character')
                 return json.dumps(result, ensure_ascii=False), '成功', row['title']
             if status not in ('reminded', 'snoozed', 'cancelled'):
                 raise ValueError('invalid weekly followup status')
@@ -688,13 +731,14 @@ class LifeRecords:
                     rows.sort(key=lambda r:(r.get('date',''),r.get('time') or '99:99'))
                     return json.dumps(rows[:200],ensure_ascii=False),'成功','life records'
                 checks = self.daily_checks()['days'] if any(row.get('repeat') == 'weekly' for row in rows) else {}
-                today = now()[:10]
+                current = datetime.fromisoformat(now())
+                today = current.date().isoformat()
                 for row in rows:
                     if row.get('repeat') == 'weekly':
                         if day := weekly_occurrence(row['date'], today):
                             entry = checks.get(day, {}).get(row['id'])
                             if entry:
-                                row['occurrence'] = {'day': day, **entry}
+                                row['occurrence'] = {'day': day, **current_weekly_check(entry, current)}
                 rows=fold_completed(rows)[0]
                 return json.dumps(rows[-100:],ensure_ascii=False),'成功','life records'
             if action == 'reply':

@@ -8,7 +8,7 @@ from datetime import date as calendar_date, datetime, timedelta
 
 from veil import prompts
 from veil.core.agent_types import identity_fields, identity_text, semantic_role
-from veil.life.life_records import effective, weekly_occurrence
+from veil.life.life_records import current_weekly_check, effective, weekly_occurrence
 
 # Ticket 597: model history and the chat window share this timeline separator.
 TIME_SEPARATOR_MINUTES = 15
@@ -188,16 +188,15 @@ def _weekly_open(rows, today, checks, reference):
         day = weekly_occurrence(row.get('date'), today)
         if not day:
             continue
-        entry = days.get(day, {}).get(row.get('id'), {})
+        entry = current_weekly_check(days.get(day, {}).get(row.get('id'), {}),
+                                     _time(reference) or datetime.now().astimezone())
         if entry.get('state') == 'completed' or entry.get('followup') == 'cancelled':
             continue
         if not entry and (row.get('last_completion_day') == day or
                           _is_same_local_day(row.get('last_completed_at'), day, reference)):
             continue
-        status, until = entry.get('followup'), entry.get('snoozed_until')
-        if status == 'snoozed' and _time(until) and _time(reference) and _time(reference) >= _time(until):
-            status, until = None, None
-        yield {**row, 'date': day, '_carryover': day != today, '_followup': status, '_snoozed_until': until}
+        yield {**row, 'date': day, '_carryover': day != today, '_followup': entry.get('followup'),
+               '_snoozed_until': entry.get('snoozed_until')}
 
 
 def _state_data_with_meta(task=None, task_history=(), life_rows=(), today='', moods=None, reference=None, checks=None):
@@ -270,16 +269,20 @@ def _state_data_with_meta(task=None, task_history=(), life_rows=(), today='', mo
                         **({'followup': r['_followup']} if r.get('_followup') else {}),
                         **({'snoozed_until': r['_snoozed_until']} if r.get('_snoozed_until') else {}))
                   for r in todos[:MAX_OPEN_TODOS]]
-    completed_today_by_lan = sorted(
-        (_item(r['title'], 'completed', r.get('completed_at') or r.get('date'),
-               completed_at=r.get('completed_at'))
-         for r in rows
-         if r.get('kind') == 'note' and r.get('state') == 'completed'
-         and r.get('updated_by') == 'user'
-         and _is_same_local_day(r.get('completed_at'), today, today_stamp)),
-        key=lambda item: str(item.get('completed_at') or ''),
-        reverse=True,
-    )[:MAX_FINISHED]
+    completed_today_by_lan = [
+        _item(r['title'], 'completed', r.get('completed_at') or r.get('date'), completed_at=r.get('completed_at'))
+        for r in rows if r.get('kind') == 'note' and r.get('state') == 'completed'
+        and r.get('updated_by') == 'user' and _is_same_local_day(r.get('completed_at'), today, today_stamp)]
+    yesterday = _plus_days(today, -1)
+    yesterday_checks = (checks or {}).get('days', {}).get(yesterday, {})
+    for r in rows:
+        entry = yesterday_checks.get(r.get('id'), {})
+        if (r.get('kind') == 'note' and r.get('repeat') == 'weekly'
+                and entry.get('state') == 'completed' and semantic_role(entry.get('by')) == 'user'
+                and _is_same_local_day(entry.get('at'), today, today_stamp)):
+            completed_today_by_lan.append(_item(r['title'], 'completed', yesterday, completed_at=entry['at']))
+    completed_today_by_lan.sort(key=lambda item: str(item.get('completed_at') or ''), reverse=True)
+    completed_today_by_lan = completed_today_by_lan[:MAX_FINISHED]
     in_progress = in_progress[:1 + MAX_PLANS]
     if not (in_progress or not_in_progress or finished or events or todos or today_moods or completed_today_by_lan):
         return None, 0, {}, today_stamp
