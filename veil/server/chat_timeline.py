@@ -418,8 +418,7 @@ def _row_view(row, stars=None, attachment_info=None, heart_ids=()):
         result['media'] = {k: media[k] for k in ('id', 'filename', 'kind', 'mime', 'name', 'duration', 'transcript') if k in media}
         if isinstance(media.get('album'), list):
             result['media']['album'] = [{k: item[k] for k in ('id', 'filename', 'kind', 'mime', 'name', 'duration', 'transcript') if k in item} for item in media['album'] if isinstance(item, dict)]
-    if isinstance(card := row.get('virtual_card'), dict):
-        result['virtual_card'] = card
+    result.update({k: row[k] for k in ('virtual_card', 'virtual_card_event') if isinstance(row.get(k), dict)})
     if attachment_info and isinstance(row.get('attachments'), list):
         result['attachments'] = [{k: info[k] for k in ('id','filename','mime','view','name','size','kind') if k in info}
                                  for item in row['attachments'] if isinstance(item, dict) and (info := attachment_info(item.get('id')))]
@@ -430,7 +429,7 @@ def _archive_kind(row):
     text = row.get('content') or ''
     media = row.get('media') or {}
     mime = media.get('mime') or ''
-    if row.get('virtual_card') or text.startswith(('[小决定]','[悄悄话]')):
+    if row.get('virtual_card') or row.get('virtual_card_event') or text.startswith(('[小决定]','[悄悄话]')):
         return 'keepsakes'
     if text.startswith('[表情包：') or media.get('kind') in ('image', 'voice', 'video') or mime.startswith(('image/', 'audio/', 'video/')):
         return 'media'

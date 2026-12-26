@@ -33,6 +33,7 @@ export interface TransferPayload {
   note: string;
   direction: "to-peter" | "from-peter";
   status: "pending" | "received" | "returned" | "declined";
+  receipt?: boolean;
 }
 
 export interface GiftPayload {

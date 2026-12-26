@@ -167,6 +167,88 @@ class ChatSendUITests(unittest.TestCase):
             expect(fr.get_by_role('button',name='删除',exact=True)).to_have_count(0)
             browser.close()
 
+    def test_gift_receipts_on_phone_and_desktop(self):
+        from playwright.sync_api import expect, sync_playwright
+        from veil.chat.delivery import create_virtual_card, card_action
+        from veil.server.chat_timeline import bubble_fields
+
+        fixture = web.WebTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.hub.chat = web.Chat(fixture.cfg, fixture.store, web.Budget(fixture.store),
+                                    fixture.model, output=fixture.hub.output)
+        fixture.hub.chat.bind_channel_hooks(virtual_card_changed=fixture.hub.publish_virtual_card)
+        fixture.hub.ready = True
+        fixture.hub.busy = False
+        token = 'fictional_phone_key_12345'
+        (fixture.store.root / 'web_service.json').write_text(json.dumps({
+            'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token,
+        }), encoding='utf8')
+
+        def request(path, body=None):
+            status, data = fixture.call(path, body)
+            return {'ok': status == 200, 'status': status, 'data': data}
+
+        def incoming(content):
+            row, _ = create_virtual_card(fixture.hub.chat, 'assistant', 'gift', {'content': content})
+            fixture.hub.push('assistant', row['content'], **bubble_fields(fixture.hub, row))
+            return row['message_id']
+
+        def outgoing(kind, fields):
+            self.assertEqual(fixture.call('/api/message/action', {'action': 'create_' + kind, 'card': {**fields, 'client_id': 'fixture-' + kind}})[0], 200)
+            return fixture.store.read(fixture.hub.chat.path)[-1]['message_id']
+
+        accepted, declined = incoming('Fictional flower'), incoming('Fictional book')
+        sent = outgoing('gift', {'icon': '🎁', 'content': 'Fictional note'})
+        sent_transfer = outgoing('transfer', {'amount': '1', 'note': 'Fictional transfer'})
+        for mid, action in ((sent, 'decline'), (sent_transfer, 'receive')):
+            self.assertEqual(card_action(fixture.hub.chat, json.dumps({'message_id': mid, 'action': action}))[1], '成功')
+
+        phone = serve(create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, token, 'test'))
+        with phone as port, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None)
+            desktop = browser.new_page(viewport={'width':1440,'height':900})
+            desktop.expose_function('fixtureRequest', request)
+            desktop.add_init_script("""window.veilDesktop=new Proxy({request:window.fixtureRequest,
+                detachedViews:async()=>[],getVisualTheme:async()=>({visualTheme:'rose'}),getAvatar:async()=>'',getPinned:async()=>false},
+                {get:(o,k)=>o[k]||(async()=>null)});""")
+            open_renderer(desktop)
+            mobile = browser.new_page(viewport={'width':430,'height':932},has_touch=True,is_mobile=True)
+            mobile.goto(f'http://127.0.0.1:{port}/mobile/?t={token}')
+            mobile.locator('[data-app-id="messages"]').first.click()
+            mobile.locator(".imsg-pinned-card").first.click()
+            for page, mid, action, state in ((desktop, accepted, '领取礼物', '已收下'), (mobile, declined, '退回', '已退回')):
+                page.locator(f'[data-message-id="{mid}"] [data-message-bubble] button').click()
+                dialog = page.get_by_role('dialog', name='礼物详情')
+                expect(dialog.get_by_role('button', name='领取礼物')).to_be_visible()
+                expect(dialog.get_by_role('button', name='退回')).to_be_visible()
+                dialog.get_by_role('button', name=action).click()
+                if action == '领取礼物':
+                    expect(dialog.get_by_text('Fictional flower',exact=True)).to_be_visible()
+                    dialog.get_by_role('button', name='收好珍藏').click()
+                expect(page.locator(f'[data-message-id="{mid}"]')).to_contain_text(state)
+                page.locator(f'[data-message-id="{mid}"] [data-message-bubble] button').click()
+                expect(dialog.get_by_role('button', name='领取礼物')).to_have_count(0)
+                expect(dialog.get_by_role('button', name='退回')).to_have_count(0)
+                dialog.get_by_role('button', name='关闭').click()
+
+            receipts = request('/api/chat/search?kind=keepsakes')['data']['items']
+            receipts = [row for row in receipts if 'virtual_card_event' in row]
+            self.assertEqual(len(receipts), 4)
+            for page in (desktop, mobile):
+                for row in receipts:
+                    card = page.locator(f'[data-message-id="{row["id"]}"] [data-message-bubble]')
+                    expect(card).to_contain_text('礼物回执' if row['virtual_card_event']['type'] == 'gift' else '转账回执')
+                    expect(card).not_to_contain_text('[VEIL')
+                page.locator(f'[data-message-id="{sent}"] [data-message-bubble] button').click()
+                dialog = page.get_by_role('dialog', name='礼物详情')
+                expect(dialog).to_contain_text('Test 已退回')
+                expect(dialog.get_by_role('button', name='领取礼物')).to_have_count(0)
+                expect(dialog.get_by_role('button', name='退回')).to_have_count(0)
+                dialog.get_by_role('button', name='知道了').click()
+            browser.close()
+        fixture.model.assert_not_called()
+
     def test_phone_keeps_image_ahead_of_followup_and_shows_reply_dots(self):
         import base64
         from threading import Event

@@ -35,6 +35,7 @@ export type TimelineEvent = {
   media?: ChatMessage["media"];
   attachments?: ChatMessage["attachments"];
   virtual_card?: { type: string; status: string; amount: string; note: string; icon: string; content: string };
+  virtual_card_event?: { type: "transfer" | "gift"; actor: "user" | "character"; action: "receive" | "accept" | "decline" | "return"; amount?: string; note?: string; icon?: string; content?: string };
 };
 
 export type Snapshot = {
@@ -451,23 +452,29 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
         ...e.media,
         kind: e.media.kind || (e.media.mime?.startsWith("audio/") ? "voice" : e.media.mime?.startsWith("image/") ? "image" : "file"),
       };
-    const card = e.virtual_card;
+    const receipt = e.virtual_card_event;
+    const card = e.virtual_card || (receipt && {
+      ...receipt,
+      status: receipt.action === "receive" ? "received" : receipt.action === "accept" ? "accepted" : "declined",
+    });
+    const direction = (receipt ? receipt.actor === "user" : msg.sender !== "user") ? "from-peter" : "to-peter";
     if (card?.type === "transfer") {
       msg.kind = "transfer";
       msg.transfer = {
         amount: Number(card.amount),
-        note: card.note,
-        direction: msg.sender === "user" ? "to-peter" : "from-peter",
+        note: card.note || "",
+        direction,
+        receipt: !!receipt,
         status: card.status as NonNullable<ChatMessage["transfer"]>["status"],
       };
     }
     if (card?.type === "gift") {
       msg.kind = "gift";
       msg.gift = {
-        emoji: card.icon,
-        name: "礼物",
-        note: card.content,
-        direction: msg.sender === "user" ? "to-peter" : "from-peter",
+        emoji: card.icon || "🎁",
+        name: receipt ? "礼物回执" : "礼物",
+        note: card.content || "",
+        direction,
         opened: card.status === "accepted",
         declined: card.status === "declined" || card.status === "returned",
       };
@@ -493,6 +500,7 @@ type ArchiveItem = {
   media?: ChatMessage["media"];
   attachments?: ChatMessage["attachments"];
   virtual_card?: TimelineEvent["virtual_card"];
+  virtual_card_event?: TimelineEvent["virtual_card_event"];
 };
 
 function archiveMessages(items: ArchiveItem[]): ChatMessage[] {
@@ -514,6 +522,7 @@ function archiveMessages(items: ArchiveItem[]): ChatMessage[] {
       media: r.media,
       attachments: r.attachments,
       virtual_card: r.virtual_card,
+      virtual_card_event: r.virtual_card_event,
     })),
   ).map((m) => ({ ...m, timelineId: undefined }));
 }
