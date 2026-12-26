@@ -31,6 +31,12 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   let mcpView={enabled:true,revision:8,services:[{id:'sample',enabled:true,permission:'ask',status:'connected',tools:['fixture-first-tool']},{id:'galatea_garden',builtin:true,enabled:true,status:'connected',tools:['fixture-garden-tool']} ]};
   let appAllowed=false; const appWrites=[];
   const modelWrites=[],external=[],relationshipWrites=[],budgetWrites=[];
+  const instructionWrites=[],approvalWrites=[],activityWrites=[];
+  let instructionPage={generated_at:'2026-12-26T10:00:00Z',categories:[{title:'核心',entries:[
+    {id:'inst-a',title:'指令A',kind:'prompt',text:'原文A',editable:true,overridden:false},
+    {id:'inst-b',title:'指令B',kind:'prompt',text:'原文B',editable:true,overridden:true},
+  ]}]};
+  let delayNextInstruction=false,releaseInstruction,pendingApprovals=[],activityEnabled=false;
   let consolidation={enabled:false,daily_cap_cny:1,interval_hours:8,max_runs_per_day:2,settings_revision:3,spent_cny:0,pending_cny:0,remaining_cny:1,status_text:'Fixture off'};
   const cap={spent_cny:0,limit_cny:10,remaining_cny:10};
   shell.openExternal=async url=>{external.push(url)}; // Record calls; never launch a real browser.
@@ -53,7 +59,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     res.setHeader('Content-Type','application/json');
     if(req.headers['x-token']!==token){res.statusCode=403;return res.end('{}');}
     let data={ok:true};
-    if (u.pathname==='/api/events') data={events:events.filter(e=>e.id>Number(u.searchParams.get('after'))),ready:true,busy,tool_activity:[{call_id:"fixture-tool",tool:"fixture-tool",detail:"Fictional tool result",state:"\u6210\u529f",category:"tool"}],started_at:1,name:'Ghost',character_name:'Ghost',user_name:'Mira',activity_enabled:false,glance_enabled:false,models:modelView,...(!u.searchParams.has('context')&&!u.searchParams.has('compact')?{live_context:liveContext()}: {})};
+    if (u.pathname==='/api/events') data={events:events.filter(e=>e.id>Number(u.searchParams.get('after'))),ready:true,busy,tool_activity:[{call_id:"fixture-tool",tool:"fixture-tool",detail:"Fictional tool result",state:"\u6210\u529f",category:"tool"}],started_at:1,name:'Ghost',character_name:'Ghost',user_name:'Mira',activity_enabled:activityEnabled,glance_enabled:false,models:modelView,...(!u.searchParams.has('context')&&!u.searchParams.has('compact')?{live_context:liveContext()}: {})};
     else if(u.pathname==='/api/send'){
       let raw='';for await(const chunk of req)raw+=chunk;
       const body=JSON.parse(raw); assert.equal(req.headers.origin,'http://127.0.0.1:'+server.address().port);
@@ -80,7 +86,11 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     }
     else if(u.pathname==='/api/voice-style') {let raw='';for await(const chunk of req)raw+=chunk;voiceStyle={...voiceStyle,...JSON.parse(raw)};data={voice_style:voiceStyle};}
     else if(u.pathname==='/api/work-checkpoint') {let raw='';for await(const chunk of req)raw+=chunk;assert.deepEqual(JSON.parse(raw),{action:'close',id:checkpoint.id});checkpoint={...checkpoint,status:'closed'};data={work_checkpoint:checkpoint};}
-    else if(u.pathname==='/api/pending-approvals') data={items:[]};
+    else if(u.pathname==='/api/pending-approvals') {
+      if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);approvalWrites.push(body);pendingApprovals=pendingApprovals.filter(x=>x.id!==body.id);}
+      data={items:pendingApprovals};
+    }
+    else if(u.pathname==='/api/activity') {let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);activityWrites.push(body);activityEnabled=body.enabled;data={ok:true};}
     else if(u.pathname==='/api/stickers') data={packs:[]};
     else if(u.pathname==='/api/peter-page') {
       if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw); const group=body.action.includes('ongoing')?'ongoing':'relationship';const block=cognition.learned[group];assert.equal(body.expected_updated_at,block.updated_at);
@@ -94,8 +104,22 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
       if(['remark','signature','pat_text'].includes(body.action))relationship.user[body.action]=body.value;
       if(body.action==='block')relationship.user.blocked=body.blocked;
       data={relationship};}
-    else if(u.pathname==='/api/instructions') data={categories:[]};
-    else if(u.pathname==='/api/request-snapshots') data={items:[{request_id:'fixture-request',model:'fictional-snapshot-model',steps:1}]};
+    else if(u.pathname==='/api/instructions') {
+      if(req.method==='POST'){
+        let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);instructionWrites.push(body);
+        instructionPage={...instructionPage,categories:[{title:'核心',entries:instructionPage.categories[0].entries.map(e=>e.id!==body.id?e:body.action==='reset'?{...e,text:'默认B',overridden:false}:{...e,text:body.text,overridden:true})}]};
+        data={page:instructionPage};
+      } else if(delayNextInstruction){
+        delayNextInstruction=false;await new Promise(r=>{releaseInstruction=r;});
+        data={generated_at:'2026-12-26T09:00:00Z',categories:[{title:'旧',entries:[{id:'stale',title:'过期指令',kind:'prompt',text:'stale'}]}]};
+      } else data=instructionPage;
+    }
+    else if(u.pathname==='/api/request-snapshots') data={items:[{request_id:'fixture-request',kind:'chat',model:'fictional-snapshot-model',steps:2}]};
+    else if(u.pathname==='/api/request-snapshot') data={request_id:'fixture-request',steps:[{model:'snap-step-1',created_at:'2026-12-26T10:00:00Z',sent:true,estimated_tokens:100},{model:'snap-step-2',created_at:'2026-12-26T10:01:00Z',sent:true,estimated_tokens:200}]};
+    else if(u.pathname==='/api/diagnostics/overview') data={generated_at:'2026-12-26T10:02:00Z',service:{ready:true,model:'fixture-model'}};
+    else if(u.pathname==='/api/diagnostics/issues') {const h=u.searchParams.get('hours')||'72';data={items:[{id:'iss-'+h,title:'异常-'+h+'h',module_label:'chat',request_id:'tr-'+h}]};}
+    else if(u.pathname==='/api/diagnostics/trace') data={chain:{request_id:u.searchParams.get('request_id'),note:'trace-'+u.searchParams.get('request_id')}};
+    else if(u.pathname==='/api/diagnostics/memory-review') data={items:[{ref:'r1',source_key:'k1',title:'核查草稿1',draft:'草稿正文',status:'pending',reason:'测试',message_count:2,time:'2026-12-26T10:00:00Z'}]};
     else if(u.pathname==='/api/memory/library') data={items:[{memory_id:'mem_fixture',title:'Fictional memory title',body:'Fictional memory detail'}],filtered:1};
     else if(u.pathname==='/api/memory/events') data={events:[{event_id:'evt_fixture',title:'Fictional event'}]};
     else if(u.pathname==='/api/brain/overview') data={counts:{active:1,archived:0},layers:[]};
@@ -211,16 +235,71 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   assert.deepEqual(budgetWrites,[{values:{enabled:true,daily_budget_cny:1.5,interval_hours:9,max_runs_per_day:3},expected_revision:3}]);
   await wait(()=>bookCall(`(${consForm}).textContent.includes("已保存")`),'ledger save result absent');
   await run(`document.querySelector('button[aria-label="指令与诊断"]').click()`);
+  await wait(()=>run('[...document.querySelectorAll("button")].some(b=>b.textContent.includes("指令A"))'),'instructions list not loaded');
+  await run('[...document.querySelectorAll("button")].find(b=>b.textContent.includes("指令A")).click()');
+  await wait(()=>run('[...document.querySelectorAll("button")].some(b=>b.textContent==="修改")'),'instruction edit button missing');
+  await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="修改").click()');
+  await wait(()=>run('!!document.querySelector("textarea")'),'instruction editor textarea missing');
+  await run(`(()=>{const e=document.querySelector("textarea");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(e,"未保存草稿A");e.dispatchEvent(new Event("input",{bubbles:true}));})()`);
   await wait(()=>run('[...document.querySelectorAll("[role=tab]")].some(e=>e.textContent.includes("请求快照"))'),'context tab missing');
   await run('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("请求快照")).click()');
   await wait(()=>run('[...document.querySelectorAll("summary")].some(e=>e.textContent==="当前上下文")'),'live context entry missing');
   await run('[...document.querySelectorAll("summary")].find(e=>e.textContent==="当前上下文").click()');
   await wait(()=>run('document.body.textContent.includes("Fictional current task") && document.body.textContent.includes("1234 tokens")'),'live context missing actual checkpoint and token evidence');
+  await run('[...document.querySelectorAll("button")].find(b=>b.textContent.includes("fictional-snapshot-model")).click()');
+  await wait(()=>run('document.body.textContent.includes("snap-step-2")'),'snapshot detail not loaded');
+  await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="第 1 轮").click()');
+  await wait(()=>run('document.body.textContent.includes("snap-step-1")'),'snapshot step switch failed');
   await run(`document.querySelector('input[aria-label="说话方式"]').click()`);
   await wait(async()=>voiceStyle.enabled && await run('[...document.querySelectorAll("button")].some(b=>b.textContent==="结束断点"&&!b.disabled)'),
     'voice style save did not finish before checkpoint close');
   await run('window.confirm=()=>true;[...document.querySelectorAll("button")].find(e=>e.textContent==="结束断点").click()');
   await wait(()=>checkpoint.status==='closed','checkpoint close did not use the real endpoint');
+  // Diagnostics tab: time filter, trace, and MemoryReviewDialog portal unmount across tab switches
+  await run('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("系统诊断")).click()');
+  await wait(()=>run('document.body.textContent.includes("异常-72h")'),'diagnostics issues not loaded');
+  await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="查看这一轮").click()');
+  await wait(()=>run('document.body.textContent.includes("trace-tr-72")'),'diagnostics trace not loaded');
+  await run(`(()=>{const s=document.querySelector("select");s.value="24";s.dispatchEvent(new Event("change",{bubbles:true}));})()`);
+  await wait(()=>run('document.body.textContent.includes("异常-24h") && !document.body.textContent.includes("trace-tr-72")'),'diagnostics time filter did not refresh or clear trace');
+  await run('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="待核查草稿").click()');
+  await wait(()=>run('!!document.querySelector("[role=dialog][aria-label=待核查的记忆草稿]") && document.body.textContent.includes("核查草稿1")'),'memory review dialog portal did not open');
+  // Switch back to Instructions tab while review dialog is open -> portal must unmount and draft must survive
+  const instructionReads=()=>requests.filter(([method,url])=>method==='GET'&&url==='/api/instructions').length;
+  const previousReads=instructionReads();
+  await run('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("指令集")).click()');
+  await wait(()=>run('!document.querySelector("[role=dialog][aria-label=待核查的记忆草稿]")'),'memory review portal leaked across tab switch');
+  assert.equal(await run('document.querySelector("textarea")?.value'),'未保存草稿A','instruction draft lost across 3-tab round-trip');
+  // Wait for the entry refresh before clicking, then control the old response explicitly.
+  const refreshReady=()=>run('document.querySelector("button[aria-label=刷新]")?.disabled===false');
+  await wait(()=>instructionReads()>previousReads,'instruction re-entry request did not start');
+  await wait(refreshReady,'instruction re-entry refresh did not finish');
+  delayNextInstruction=true;
+  await run('document.querySelector("button[aria-label=刷新]").click()');
+  await wait(()=>typeof releaseInstruction==='function','slow instruction request did not start');
+  await run('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("请求快照")).click()');
+  await wait(()=>run('!![...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("请求快照")&&e.getAttribute("aria-selected")==="true")'),'snapshot tab did not activate');
+  instructionPage.categories[0].entries[0].title='指令A（最新）';
+  await run('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("指令集")).click()');
+  await wait(()=>run('document.body.textContent.includes("指令A（最新）")'),'fresh instruction response was not rendered');
+  releaseInstruction();
+  await wait(refreshReady,'slow instruction request did not finish');
+  assert.equal(await run('document.body.textContent.includes("指令A（最新）") && !document.body.textContent.includes("过期指令")'),true,'stale instruction response overwrote fresh list');
+  assert.equal(await run('document.querySelector("textarea")?.value'),'未保存草稿A','instruction draft lost after stale refresh guard');
+  await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="保存").click()');
+  await wait(()=>instructionWrites.length===1,'instruction save not sent');
+  assert.deepEqual(instructionWrites[0],{id:'inst-a',text:'未保存草稿A'});
+  await run('[...document.querySelectorAll("button")].find(b=>b.textContent.includes("指令B")).click()');
+  await run('window.confirm=()=>true;[...document.querySelectorAll("button")].find(b=>b.textContent.includes("恢复默认")).click()');
+  await wait(()=>instructionWrites.length===2,'instruction reset not sent');
+  assert.deepEqual(instructionWrites[1],{id:'inst-b',action:'reset'});
+  // Re-enter Diagnostics and verify MemoryReviewDialog reopens and closes cleanly
+  await run('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("系统诊断")).click()');
+  await wait(()=>run('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="待核查草稿")'),'review trigger missing on re-enter');
+  await run('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="待核查草稿").click()');
+  await wait(()=>run('!!document.querySelector("[role=dialog][aria-label=待核查的记忆草稿]")'),'review dialog did not reopen');
+  await run('document.querySelector("[role=dialog][aria-label=待核查的记忆草稿] button[aria-label=关闭]").click()');
+  await wait(()=>run('!document.querySelector("[role=dialog][aria-label=待核查的记忆草稿]")'),'review dialog did not close');
   await run(`document.querySelector('button[aria-label="聊天"]').click()`);
   await wait(()=>run(`!!document.querySelector('button[aria-label="聊天设置"]')`),'chat settings missing');
   await run(`document.querySelector('button[aria-label="聊天设置"]').click()`);
@@ -293,6 +372,33 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   await activity.call('document.querySelector("[aria-label=合回主窗口]").click()');
   await wait(()=>activity.detached.isDestroyed(),'merge-back did not close detached window');
   await wait(()=>run('document.body.textContent.includes("fixture-tool")'),'merge-back did not select activity in the main window');
+  // PendingApprovals + AutonomousActivityView: approve card once, toggle switch, freeze/resume
+  pendingApprovals=[{id:'ap-smoke',status:'pending',kind:'action',prompt:'允许执行测试动作'}];
+  await run('document.querySelector("button[aria-label=刷新申请列表]").click()');
+  await wait(()=>run('document.body.textContent.includes("允许执行测试动作")'),'pending approval card not rendered in activity');
+  const approvalColor=()=>run('getComputedStyle(document.querySelector("[data-approval-id=ap-smoke]")).backgroundColor');
+  const previousApprovalColor=await approvalColor();
+  await run('document.querySelector("button[aria-label=统一配置]").click()');
+  await wait(()=>run('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="外观与偏好")'),'appearance tab missing');
+  await run('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="外观与偏好").click()');
+  const surfaceSlider='[...document.querySelectorAll("label")].find(e=>e.textContent.includes("整体界面不透明度"))?.querySelector("input[type=range]")';
+  await wait(()=>run(`!!(${surfaceSlider})`),'surface opacity slider missing');
+  await run(`(()=>{const e=${surfaceSlider};Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"55");e.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+  await wait(()=>run('JSON.parse(localStorage.getItem("veil.desktop.appearance")||"{}").surfaceOpacity===0.55'),'surface opacity setting did not update');
+  await run('document.querySelector("button[aria-label=自主活动]").click()');
+  await wait(()=>run('!!document.querySelector("[data-approval-id=ap-smoke]")'),'approval card missing after opacity change');
+  assert.notEqual(await approvalColor(),previousApprovalColor,'approval card ignored desktop surface opacity');
+  await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="同意一次").click()');
+  await wait(()=>approvalWrites.length===1,'approval decision not posted');
+  assert.deepEqual(approvalWrites,[{id:'ap-smoke',decision:'approved'}]);
+  await wait(()=>run('!document.body.textContent.includes("允许执行测试动作")'),'approved card still visible');
+  await run('document.querySelector("button[role=switch][aria-label=自主活动]").click()');
+  await wait(()=>activityWrites.length===1,'activity toggle not posted');
+  assert.deepEqual(activityWrites,[{enabled:true}]);
+  await wait(()=>run('document.querySelector("button[role=switch][aria-label=自主活动]")?.getAttribute("aria-checked")==="true"'),'activity switch did not reflect enabled state from server');
+  await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="暂停").click()');
+  await wait(()=>run('[...document.querySelectorAll("button")].some(b=>b.textContent==="继续")'),'terminal freeze toggle failed');
+  await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="继续").click()');
   busy=false;
   const context=await openView('context','/api/request-snapshots','fictional-snapshot-model');
   assert.equal(await context.call('document.querySelectorAll("[role=tab]").length'),1);assert.equal(viewCalls('context').some(c=>c.path==='/api/instructions'),false);

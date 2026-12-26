@@ -295,8 +295,9 @@ class BrainAuthority:
             **({'importance': args['importance']} if isinstance(args.get('importance'), int) else {}),
             **({'pinned': args['pinned'], **({'importance': 10} if args['pinned'] else {})} if 'pinned' in args and isinstance(args['pinned'], bool) else {}),
         }
+        panel_edit = bool(args.get('_panel_edit'))
         archive, restore, body_changed, seen_bodies = args.get('archive') in (1, True), args.get('restore') in (1, True), False, args.get('_seen_bodies') or {}
-        if (not args.get('_panel_edit') and (changes or archive or restore or merge_into or seen_bodies)
+        if (not panel_edit and (changes or archive or restore or merge_into or seen_bodies)
                 and _locked_memory(conn, (memory_id, *seen_bodies, merge_into if isinstance(merge_into, str) else None))):
             raise ProjectionLocked('This memory was locked on the memory page; nothing was changed.')
         if isinstance(merge_into, str) and merge_into:
@@ -308,25 +309,26 @@ class BrainAuthority:
                 if src not in current or current[src][0] != seen:
                     raise brain_writer.WriteConflict(src)
         if changes or archive or restore:
-            event = memory_story(conn, memory_id) if args.get('_panel_edit') else None
-            if args.get('_panel_edit') and body and (event[0] if event else None) != args.get('_panel_event'):
+            event = memory_story(conn, memory_id) if panel_edit else None
+            if panel_edit and body and (event[0] if event else None) != args.get('_panel_event'):
                 raise brain_writer.WriteConflict(memory_id)
-            story, next_story = (event[1] if event else None), args.get('_panel_story')
+            story, panel_story = (event[1] if event else None), args.get('_panel_story')
+            story_edit = panel_story if panel_story and panel_story != story else None
             if changes:
-                brain_writer._check_expected_sha(conn, memory_id, str(args.get('expected_sha256') or ''), story=story, require_full=bool(next_story))
+                brain_writer._check_expected_sha(conn, memory_id, str(args.get('expected_sha256') or ''), story=story, require_full=bool(panel_story))
                 res = brain_writer.apply_update_memory(
                     conn, memory_id, changes, vector=vector[0], state=vector[1],
                     operation_reason=args.get('edit_reason') or 'trace', why_remembered=args.get('why_remembered') or '',
                     archive_raw=bool(args.get('archive_raw')),
-                    archive_body=story if story and (next_story != story or len(changes) > 1 or 'body' not in changes) else None,
-                    event_id=event[0] if event and next_story and next_story != story else '', embedder_model=model)
+                    archive_body=story if story and (panel_story != story or len(changes) > 1 or 'body' not in changes) else None,
+                    event_id=event[0] if event and story_edit else '', embedder_model=model)
                 status, body_changed = res['status'], res.get('body_changed', False)
             if archive:
                 brain_writer.apply_set_state(conn, memory_id, archived=True)
             if restore:
                 brain_writer.apply_set_state(conn, memory_id, archived=False)
-            stamp = datetime.now().astimezone().isoformat() if args.get('_panel_edit') else None
-            story_edit, title_edit = (next_story if next_story and next_story != story else None), changes.get('title')
+            stamp = datetime.now().astimezone().isoformat() if panel_edit else None
+            title_edit = changes.get('title')
             event_changed = bool(event and (story_edit or title_edit) and conn.execute(
                 'UPDATE events SET title=coalesce(?,title),story=coalesce(?,story),updated_at=? '
                 'WHERE event_id=? AND (title IS NOT coalesce(?,title) OR ? IS NOT NULL)',

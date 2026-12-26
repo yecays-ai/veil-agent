@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { ChevronLeft, RefreshCw, Square, Terminal } from "lucide-react";
 import { api, messageStamp } from "../liveChat";
 import { parse as parseNowhere } from "./nowhereActivity.js";
+import { PendingApprovalCards, type Approval } from "./PendingApprovals";
 import {
   HairlineSwitch,
   VEIL_ACCENT_STYLE,
@@ -63,16 +64,6 @@ type Snapshot = {
   glance_activity?: ActivityRun[];
   active_background_jobs?: number;
   active_subagents?: number;
-};
-
-type Approval = {
-  id: string;
-  status: string;
-  kind: string;
-  prompt: string;
-  created_at?: string;
-  expires_at?: string;
-  amount_cny?: string;
 };
 
 interface Props {
@@ -599,14 +590,14 @@ export function AutonomousActivityView({
   return (
     <div
       className={
-        mode === "mobile"
+        compact
           ? "flex-1 flex flex-col min-h-0 px-4 pt-1.5 pb-2"
           : "flex-1 min-h-0 flex flex-col px-8 lg:px-12 pt-4 pb-8 max-w-[1320px] w-full mx-auto overflow-hidden"
       }
     >
-      <header className={`flex items-center justify-between gap-2 shrink-0 ${mode === "mobile" ? "pb-2.5" : "pb-5"}`}>
+      <header className={`flex items-center justify-between gap-2 shrink-0 ${compact ? "pb-2.5" : "pb-5"}`}>
         <div className="flex items-center gap-1 min-w-0">
-          {mode === "mobile" && onBackMobile && (
+          {compact && onBackMobile && (
             <button
               type="button"
               onClick={onBackMobile}
@@ -617,12 +608,12 @@ export function AutonomousActivityView({
               <ChevronLeft size={21} strokeWidth={2.1} />
             </button>
           )}
-          <h1 className={mode === "mobile" ? "font-editorial text-[22px] font-semibold truncate" : "font-editorial text-[28px] font-medium"} style={{ color: "var(--veil-ink)" }}>
+          <h1 className={compact ? "font-editorial text-[22px] font-semibold truncate" : "font-editorial text-[28px] font-medium"} style={{ color: "var(--veil-ink)" }}>
             自主活动
           </h1>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          {mode === "mobile" && (
+          {compact && (
             <div className="inline-flex items-center p-0.5 rounded-full" style={{ backgroundColor: "var(--veil-surface-muted)", border: "1px solid var(--veil-hairline)" }}>
               {([["timeline", "时间线"], ["terminal", "终端"]] as const).map(([id, label]) => (
                 <button
@@ -659,7 +650,7 @@ export function AutonomousActivityView({
         error={approvalError}
         onDecide={onDecideApproval}
       />
-      {mode === "mobile" ? (
+      {compact ? (
         mobileTab === "timeline" ? (
           mobileTimeline
         ) : (
@@ -681,106 +672,4 @@ export function AutonomousActivityView({
       )}
     </div>
   );
-}
-
-export function PendingApprovalCards({
-  approvals,
-  error,
-  onDecide,
-  target,
-}: {
-  approvals: Approval[];
-  error?: string;
-  onDecide: (id: string, decision: "approved" | "denied") => Promise<void>;
-  target?: string | null;
-}) {
-  const decisionTask = useAsyncTask(true);
-
-  useEffect(() => {
-    if (target) {
-      document.querySelector<HTMLElement>(`[data-approval-id="${CSS.escape(target)}"]`)?.scrollIntoView({ block: "nearest" });
-    }
-  }, [target, approvals.length]);
-
-  if (!approvals.length && !error && !decisionTask.error) return null;
-
-  return (
-    <div className="shrink-0 max-h-[35vh] overflow-y-auto veil-scroll space-y-2 px-2">
-      {(error || decisionTask.error) && (
-        <p className="text-xs" style={{ color: "var(--veil-danger)" }}>{decisionTask.error || error}</p>
-      )}
-      {approvals.map((approval) => (
-        <article key={approval.id} data-approval-id={approval.id} className="p-3 rounded-2xl" style={VEIL_PANEL_STYLE}>
-          <div className="text-xs" style={VEIL_MUTED}>
-            {approval.kind === "budget"
-              ? `预算申请 ¥${approval.amount_cny || ""}`
-              : approval.kind === "enable"
-                ? "申请开启"
-                : "待你决定"}{" "}
-            · {when(approval.expires_at)} 到期
-          </div>
-          <p className="text-sm mt-1 whitespace-pre-wrap">{approval.prompt}</p>
-          <div className="flex justify-end gap-2 mt-2">
-            {(["denied", "approved"] as const).map((decision) => (
-              <button
-                key={decision}
-                disabled={decisionTask.busy}
-                className="px-3 py-1.5 rounded-full text-xs cursor-pointer"
-                style={decision === "approved" ? VEIL_ACCENT_STYLE : { background: "var(--veil-surface-muted)", color: "var(--veil-ink)" }}
-                onClick={() => void decisionTask.run(() => onDecide(approval.id, decision))}
-              >
-                {decision === "approved" ? (approval.kind === "enable" ? "同意开启" : "同意一次") : "拒绝"}
-              </button>
-            ))}
-          </div>
-        </article>
-      ))}
-    </div>
-  );
-}
-
-// One approval owner for chat and activity, including notifications outside the active window.
-export function usePendingApprovals(enabled: boolean, notify: boolean) {
-  const [approvals, setApprovals] = useState<Approval[]>([]);
-  const [approvalError, setApprovalError] = useState("");
-  const primed = useRef(false);
-  const seenApprovals = useRef(new Set<string>());
-  const approvalSequence = useRef(0);
-
-  async function refreshApprovals() {
-    const seq = ++approvalSequence.current;
-    try {
-      const { items } = await api<{ items: Approval[] }>("/api/pending-approvals");
-      if (seq !== approvalSequence.current) return;
-      const pending = items.filter((item) => item.status === "pending");
-      const fresh = pending.filter((item) => !seenApprovals.current.has(item.id));
-      if (notify && primed.current && fresh.length && !document.hasFocus()) {
-        void window.veilDesktop.notifyApproval?.(fresh[0]);
-      }
-      primed.current = true;
-      seenApprovals.current = new Set(pending.map((item) => item.id));
-      setApprovals(pending);
-      setApprovalError("");
-    } catch {
-      if (seq === approvalSequence.current) setApprovalError("没能读取最新申请，请重试");
-    }
-  }
-
-  useEffect(() => {
-    if (!enabled) return;
-    void refreshApprovals();
-    const timer = setInterval(refreshApprovals, 10000);
-    return () => {
-      clearInterval(timer);
-      approvalSequence.current++;
-    };
-  }, [enabled]);
-
-  async function decideApproval(id: string, decision: "approved" | "denied") {
-    await api("/api/pending-approvals", { id, decision });
-    setApprovals((old) => old.filter((item) => item.id !== id));
-    void refreshApprovals();
-  }
-
-  return { approvals, approvalError, refreshApprovals, decideApproval };
 }

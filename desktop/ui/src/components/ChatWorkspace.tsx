@@ -10,7 +10,7 @@ import { TopModelIsland } from "./TopModelIsland";
 import { ChatStage } from "./ChatStage";
 import { ChatComposer } from "./ChatComposer";
 import { ChatSettingsDrawer } from "./ChatSettingsDrawer";
-import { PendingApprovalCards, type usePendingApprovals } from "./AutonomousActivityView";
+import { PendingApprovalCards, type usePendingApprovals } from "./PendingApprovals";
 import { ModalShell } from "./OverlayShells";
 import { useStoredString } from "./uiPrimitives";
 
