@@ -15,6 +15,7 @@ from veil.paths import PROJECT_ROOT as ROOT
 PROMPT_MODULES = (
     'veil/core/veil_agent.py',
     'veil/core/budget.py',
+    'veil/core/budget_reporting.py',
     'veil/core/model_client.py',
     'veil/core/model_routing.py',
     'veil/tools/pending_approvals.py',
