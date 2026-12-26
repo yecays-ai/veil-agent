@@ -204,8 +204,6 @@ def request_config(cfg, role, default, *, ceiling=False, chat_limit=True):
     mid = models._effective_id(data, role)
     if not (p := models._provider(data, mid)):
         raise SettingsError('请先在模型设置里选择可用的模型。')
-    if role == 'peter' and p.get('protocol') == PLAN_PROTOCOL:
-        return request_config(cfg, 'background', default, ceiling=ceiling, chat_limit=chat_limit)
     p['_request_options'], p['_settings_revision'] = request_options_for(p, data, role), rev
     lim, _ = output_capacity(p, data, role, False if chat_limit else None)
     if models.blocked or models.revision != rev or models.data is not data:
@@ -528,14 +526,14 @@ class ModelSettings:
             raise SettingsError('模型要选一个接口。')
         plan = endpoint_ids[item['endpoint']].get('auth') == PLAN_PROTOCOL
         billing = 'subscription' if plan else item.get('billing')
-        if not plan and billing not in ('call', 'tokens'):
-            raise SettingsError('计费方式要选“按次”或“按 token”。')
+        if billing not in ('call', 'tokens', 'subscription'):
+            raise SettingsError('计费方式要选“按次”、“按 token”或“订阅额度”。')
         model = {'id': mid, 'endpoint': item['endpoint'], 'model': _text(item.get('model'), '模型名', 200),
                  'label': _text(item['label'], '显示名', 40) if str(item.get('label') or '').strip() else '',
                  'thinking': item.get('thinking', True) is not False, 'billing': billing}
         if billing == 'call':
             model['cny_per_call'] = str(_decimal(item.get('cny_per_call'), '每次价格', maximum=Decimal(100)))
-        elif not plan:
+        elif billing == 'tokens':
             model.update({k: str(v) for k, v in _token_prices(item).items()})
         try:
             mi = int(item.get('max_input_tokens', DEFAULT_MAX_INPUT))
@@ -584,7 +582,8 @@ class ModelSettings:
         if not ep:
             return None
         p = {'model': model['model'], 'base_url': ep['base_url'], 'api_key_env': ep['key_env'],
-             'protocol': model.get('protocol', 'openai'), 'thinking': 'enabled' if model['thinking'] else 'disabled',
+             'protocol': model.get('protocol', 'openai'), 'billing': model['billing'],
+             'thinking': 'enabled' if model['thinking'] else 'disabled',
              'max_input_tokens': model['max_input_tokens'], 'label': model['label'] or model['model'], 'endpoint_name': ep['name'],
              **{k: model[k] for k in MODEL_CAPABILITIES if k in model},
              **{k: Decimal(model.get(k, 0)) for k in TOKEN_PRICES}}
@@ -596,7 +595,7 @@ class ModelSettings:
         if role in ('glance', 'autonomy') and model_id == FOLLOW_CHAT:
             return True
         p = self._provider(data, model_id)
-        return p is not None and (role == 'peter' or p.get('protocol') != PLAN_PROTOCOL)
+        return p is not None and (role != 'image_gen' or p.get('protocol') != PLAN_PROTOCOL)
 
     def selected(self, role):
         with self.lock:
@@ -619,8 +618,6 @@ class ModelSettings:
     def chosen(self, role):
         if choice := self.startup_choice(role):
             return choice
-        if role in ('autonomy', 'glance', 'delegate') and self._active_provider(self.data, 'peter').get('protocol') == PLAN_PROTOCOL:
-            raise SettingsError(f'ChatGPT 订阅仅供聊天，请为{ROLE_LABELS[role]}单独选择模型。')
         if role == 'image_gen':
             raise SettingsError('尚未配置可选生图模型。')
         raise SettingsError(f'还没有可用的{ROLE_LABELS[role]}模型；请先在模型设置里选择。')
@@ -647,8 +644,8 @@ class ModelSettings:
                 return True
             if model_id not in self.data['authorized_models'] or not self._choice_ok(self.data, role, model_id):
                 return False
-            return (self._provider(self.data, primary)['protocol'] != PLAN_PROTOCOL
-                    or self._provider(self.data, model_id)['protocol'] == PLAN_PROTOCOL)
+            return (self._provider(self.data, primary).get('billing') != 'subscription'
+                    or self._provider(self.data, model_id).get('billing') == 'subscription')
 
     def authorized_candidates(self, role='peter'):
         with _ENV_LOCK, self.lock:

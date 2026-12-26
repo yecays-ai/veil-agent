@@ -4,6 +4,7 @@ import random
 import sys
 import time
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -88,6 +89,12 @@ class GlanceController:
 
     def _budget_available(self):
         today, cap = self.chat.budget.clock()[:10], self.chat.budget.glance_daily
+        models = getattr(self.chat.cfg, 'models', None)
+        if models and (choice := models.startup_choice('glance')):
+            cfg = replace(self.chat.cfg, provider=choice[2], max_output_tokens=1)
+            if not self.chat.budget.estimate_reserve_amount(cfg):
+                self._budget_day = today
+                return today, True
         if today == self._budget_day and cap == self._budget_cap and time.monotonic() - self._budget_checked_at < 30:
             return today, self._budget_available_cache
         spent, pending = self.chat.budget.category_totals(self.chat.cfg.id, category='glance')

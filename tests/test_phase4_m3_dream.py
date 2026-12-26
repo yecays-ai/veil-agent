@@ -81,6 +81,21 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(status, '成功', text)
         return text
 
+    def test_free_dream_runs_at_zero_money_cap(self):
+        now = ['2026-12-04T23:45:00+08:00']
+        _, cfg, budget, memory, profile, native = self.brain(now)
+        self.hold(native, 'Monday', 'A shared fictional work session.')
+        cfg.provider.update(input_cny_per_million=Decimal(0), output_cny_per_million=Decimal(0),
+                            cached_input_cny_per_million=Decimal(0), billing='subscription')
+        model = Mock(return_value=('{"cognition_updates":[],"event_moves":[],"event_closures":[]}', 1, 1, 0, 'stop'))
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        cons.update_settings({'enabled': True, 'min_new_items': 1, 'daily_budget_cny': 0})
+        self.assertEqual(cons.status()['effective']['code'], 'active')
+        result = cons.tick()
+        self.assertTrue(result['ok'], result)
+        model.assert_called_once()
+        self.assertEqual(Decimal(cons.status()['budget']['spent_cny']), Decimal(0))
+
     def test_unreadable_billing_leaves_interrupted_dream_pending_without_dispatch(self):
         _, _, budget, memory, profile, _ = self.brain(['2026-12-04T23:45:00+08:00'])
         cons = self.dream(memory, profile)

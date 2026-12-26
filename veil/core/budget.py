@@ -318,7 +318,7 @@ class Budget:
         return (self.glance_daily if category == 'glance' else self.autonomy_daily) + self.current_grant(stamp)
 
     def _enforce_category_budget(self, category, character, amount, *, stamp, ledger):
-        if category not in ('autonomy', 'glance'):
+        if not amount or category not in ('autonomy', 'glance'):
             return ledger
         cap = self._activity_cap(category, stamp)
         used, pending = self._category_from_totals(ledger, character, stamp, category)
@@ -330,6 +330,8 @@ class Budget:
         return ledger
 
     def _enforce_period_budget(self, ledger, stamp, amount):
+        if not amount:
+            return
         day, month, pending = self._period_totals(ledger, stamp)
         dcap, mcap = self._effective_limits(stamp)
         for label, used, cap in (('日', day, dcap), ('月', month, mcap)):
@@ -396,9 +398,11 @@ class Budget:
         if context_window is not None:
             ceiling = max(0, min(ceiling, context_window - in_tok))
         in_cost = self.estimate_reserve_amount(replace(cfg, max_output_tokens=0), estimated_input_tokens=in_tok)
+        price = cfg.provider['output_cny_per_million']
+        if not in_cost and not price:
+            return ceiling
         if room < in_cost:
             return 0
-        price = cfg.provider['output_cny_per_million']
         return ceiling if not price or cfg.provider.get('cny_per_call') else min(ceiling, int((room - in_cost) * MILLION / (price * output_budget_divisor)))
 
     def _lookup_reservation(self, request_id):
@@ -458,7 +462,7 @@ class Budget:
             category_daily = category_daily()
         if category_daily is not None:
             cap = Decimal(str(category_daily))
-            if sum(self._category_from_totals(ledger, character, stamp, module)) + amount > cap:
+            if amount and sum(self._category_from_totals(ledger, character, stamp, module)) + amount > cap:
                 raise BudgetExceeded(f'{module} 已达到 ¥{cap}/日上限，未发送。')
             if module != category:
                 metadata['module_category'] = module

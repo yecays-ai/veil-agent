@@ -221,7 +221,16 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 shared[key] = None
         return {'day': day or self._now()[:10], 'cap': str(Decimal(str(values['daily_budget_cny']))), **shared}
 
+    def _free_model(self):
+        try:
+            cfg = request_config(self.cfg, 'background', 1, ceiling=True)
+        except SettingsError:
+            return False
+        return not self.budget.estimate_reserve_amount(cfg)
+
     def _budget_recovered(self, state, values, today):
+        if self._free_model():
+            return True
         snap = state.get('budget_exhausted_snapshot')
         if not isinstance(snap, dict):
             return False
@@ -680,11 +689,12 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         runs_today = int(state.get('runs_today') or 0) if state.get('day') == today else 0
         running = self._run_lock.locked()
         nights = max(1, -(-int(values['interval_hours']) // 24))
+        free = self._free_model()
         eff_code, eff_text = (
             ('disabled', '已关闭（默认关闭）') if not values['enabled']
-            else ('paused_budget_zero', '已开启但日额度为 ¥0（暂停运行）') if cap <= 0
+            else ('paused_budget_zero', '已开启但日额度为 ¥0（暂停运行）') if cap <= 0 and not free
             else ('budget_unavailable', '今日费用账本暂不可读（未统计为 0，发送前仍受预算上限约束）') if remaining is None
-            else ('budget_exhausted', '今日额度已用完（次日自动恢复）') if remaining <= 0
+            else ('budget_exhausted', '今日额度已用完（次日自动恢复）') if remaining <= 0 and not free
             else ('daily_limit_reached', f"今日已达次数上限（{runs_today}/{values['max_runs_per_day']}）") if runs_today >= int(values['max_runs_per_day'])
             else ('running', '后台巩固运行中') if running
             else ('active', '已启用 · 每晚检查增量' if nights == 1 else f'已启用 · 每 {nights} 晚检查增量')

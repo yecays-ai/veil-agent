@@ -170,6 +170,8 @@ def is_image_input_rejection(exc):
 
 
 def _pricing_summary(provider):
+    if provider.get('billing') == 'subscription':
+        return {'billing': 'subscription'}
     if provider.get('cny_per_call'):
         return {'billing': 'call', 'cny_per_call': format_cny(provider['cny_per_call'])}
     return {'billing': 'tokens', **{k: format_cny(provider.get(k, Decimal(0))) for k in TOKEN_PRICES}}

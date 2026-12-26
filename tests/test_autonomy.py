@@ -654,6 +654,22 @@ daily_budget_cny = "2"
         self.assertEqual(tools.invoke.call_count, 60)
         self.assertIn('60', controller.rows[-1]['result_reason'])
 
+    def test_subscription_wake_keeps_tools_at_zero_money_budget(self):
+        from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL
+
+        models = self.cfg.models
+        view = models.save({'endpoints': [{'name': 'Subscription', 'auth': PLAN_PROTOCOL, 'base_url': PLAN_URL}], 'models': []})
+        endpoint = view['endpoints'][0]
+        view = models.save({'endpoints': [endpoint], 'models': [{'endpoint': endpoint['id'],
+                            'model': 'gpt-6.3-astra', 'billing': 'subscription', 'max_input_tokens': 100000}]})
+        mid = next(m['id'] for m in view['models'] if not m['builtin'])
+        models.use('autonomy', mid)
+        controller, tools, model = self.wake_with_endless_reads({'max_tool_steps': 3}, completion=1,
+                                                               limits={'autonomy': '0'})
+        self.assertEqual(tools.invoke.call_count, 3)
+        self.assertEqual(Decimal(controller.rows[-1]['cost_cny']), Decimal(0))
+        self.assertIn('3', controller.rows[-1]['result_reason'])
+
     def test_without_a_run_budget_the_configured_step_limit_still_applies(self):
         controller, tools, model = self.wake_with_endless_reads({}, completion=1, batch=2)
         self.assertEqual(tools.invoke.call_count, 20)
