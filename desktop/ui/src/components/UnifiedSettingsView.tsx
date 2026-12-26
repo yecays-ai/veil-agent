@@ -13,14 +13,12 @@ import {
   useAsyncTask,
 } from "./uiPrimitives";
 import {
-  INITIAL_MODELS_TAB_STATE,
   SettingsModelsTab,
   pickEndpoint,
   type ModelsTabState,
   type SettingsView,
 } from "./SettingsModelsTab";
 import {
-  INITIAL_ROUTING_TAB_STATE,
   SettingsRoutingTab,
   type RoutingTabState,
 } from "./SettingsRoutingTab";
@@ -60,8 +58,8 @@ export function UnifiedSettingsView({
 }: Props) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [tab, setTab] = useState<"models" | "routing" | "appearance">("models");
-  const [modelsState, setModelsState] = useState<ModelsTabState>(INITIAL_MODELS_TAB_STATE);
-  const [routingState, setRoutingState] = useState<RoutingTabState>(INITIAL_ROUTING_TAB_STATE);
+  const [modelsState, setModelsState] = useState<ModelsTabState>({ selected: "", form: null, fetched: [] });
+  const [routingState, setRoutingState] = useState<RoutingTabState>({ role: "peter", options: "", presetName: "" });
   const [overview, setOverview] = useState<ConfigOverviewEntry[] | null>(null);
   const task = useAsyncTask();
   const overviewTask = useAsyncTask(true);

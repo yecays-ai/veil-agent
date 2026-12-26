@@ -23,12 +23,6 @@ export type RoutingTabState = {
   presetName: string;
 };
 
-export const INITIAL_ROUTING_TAB_STATE: RoutingTabState = {
-  role: "peter",
-  options: "",
-  presetName: "",
-};
-
 function parseJsonObject(raw: string): Record<string, unknown> {
   const parsed = JSON.parse(raw);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw Error("参数应为 JSON 对象");

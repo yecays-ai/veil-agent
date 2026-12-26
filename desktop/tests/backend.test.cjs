@@ -59,7 +59,7 @@ test('a stale agent endpoint is replaced after the service restarts with a new p
   assert.equal(published, 1);
 });
 
-test('screen-pop host manages popup/danmaku lifecycle, IPC events, and quit flush', async () => {
+function createScreenPopFixture({ failLoad = false } = {}) {
   const { EventEmitter } = require('node:events');
   const ipcHandlers = {};
   const createdWindows = [];
@@ -79,6 +79,7 @@ test('screen-pop host manages popup/danmaku lifecycle, IPC events, and quit flus
     setIgnoreMouseEvents() {}
     isDestroyed() { return this.destroyed; }
     async loadURL(url) {
+      if (failLoad) throw new Error('simulated loadURL failure');
       assert.equal(url, screenPopURL);
       setImmediate(() => ipcHandlers['screen-pop:ready']({ sender: this.webContents, senderFrame: { url: screenPopURL } }));
     }
@@ -95,7 +96,7 @@ test('screen-pop host manages popup/danmaku lifecycle, IPC events, and quit flus
     safeContents: () => {},
     endpointRequest: async (route, _method, body) => {
       if (route === '/api/screen-pop/claim') {
-        const style = body.id === 'danmaku-1' ? 'danmaku' : 'popup';
+        const style = body.id.startsWith('popup') ? 'popup' : 'danmaku';
         return {
           command: {
             id: body.id, text: 'hello', style, name: 'Mira', color: '#ff8899',
@@ -103,10 +104,7 @@ test('screen-pop host manages popup/danmaku lifecycle, IPC events, and quit flus
           },
         };
       }
-      if (route === '/api/screen-pop/event') {
-        eventsPosted.push(body);
-        return { ok: true };
-      }
+      if (route === '/api/screen-pop/event') { eventsPosted.push(body); return { ok: true }; }
       return { commands: [] };
     },
     electron: {
@@ -118,6 +116,11 @@ test('screen-pop host manages popup/danmaku lifecycle, IPC events, and quit flus
       ipcMain: { on: (ch, fn) => { ipcHandlers[ch] = fn; } },
     },
   });
+  return { host, ipcHandlers, createdWindows, eventsPosted };
+}
+
+test('screen-pop host manages popup/danmaku lifecycle, IPC events, and quit flush', async () => {
+  const { host, ipcHandlers, createdWindows, eventsPosted } = createScreenPopFixture();
   host.registerIpc();
   await host.show('danmaku-1');
   if (process.platform === 'win32') {
@@ -140,55 +143,12 @@ test('screen-pop host manages popup/danmaku lifecycle, IPC events, and quit flus
 });
 
 test('screen-pop host cleans up loadURL failure without unhandled ready rejection', async () => {
-  const { EventEmitter } = require('node:events');
   const unhandled = [];
   const onUnhandled = reason => unhandled.push(reason);
   process.on('unhandledRejection', onUnhandled);
-  const createdWindows = [];
-  class FailingLoadWindow extends EventEmitter {
-    constructor() {
-      super();
-      this.destroyed = false;
-      this.webContents = { send() {} };
-      createdWindows.push(this);
-    }
-    setAlwaysOnTop() {}
-    setVisibleOnAllWorkspaces() {}
-    setIgnoreMouseEvents() {}
-    isDestroyed() { return this.destroyed; }
-    async loadURL() { throw new Error('simulated loadURL failure'); }
-    showInactive() {}
-    close() { this.destroy(); }
-    destroy() { if (!this.destroyed) { this.destroyed = true; this.emit('closed'); } }
-  }
   try {
-    const host = createScreenPopHost({
-      getEndpoint: () => ({ origin: 'http://127.0.0.1:9999', url: 'http://127.0.0.1:9999/?t=tok' }),
-      onEndpointDiscovered: () => {},
-      getAgentRoot: () => 'root',
-      isQuitting: () => false,
-      getCharacterName: () => 'Mira',
-      safeContents: () => {},
-      endpointRequest: async route => (
-        route === '/api/screen-pop/claim'
-          ? {
-            command: {
-              id: 'pop-load-fail', text: 'hello', style: 'danmaku', name: 'Mira', color: '#ff8899',
-              animation: 'scroll', position: 'top', duration: 3,
-            },
-          }
-          : { ok: true }
-      ),
-      electron: {
-        BrowserWindow: FailingLoadWindow,
-        screen: {
-          getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 720 } }),
-          getAllDisplays: () => [{ bounds: { x: 0, y: 0, width: 1280, height: 720 } }],
-        },
-        ipcMain: { on() {} },
-      },
-    });
-    await host.show('pop-load-fail');
+    const { host, createdWindows } = createScreenPopFixture({ failLoad: true });
+    await host.show('danmaku-load-fail');
     await new Promise(resolve => setImmediate(resolve));
     if (process.platform === 'win32') {
       assert.equal(createdWindows.length, 1);

@@ -59,12 +59,6 @@ export type ModelsTabState = {
   fetched: FetchedModel[];
 };
 
-export const INITIAL_MODELS_TAB_STATE: ModelsTabState = {
-  selected: "",
-  form: null,
-  fetched: [],
-};
-
 export const pickEndpoint = (old: string, endpoints: SettingsEndpoint[]) =>
   old === "builtin" || endpoints.some((e) => e.id === old) ? old : endpoints[0]?.id || "";
 
