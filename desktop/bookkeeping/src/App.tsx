@@ -139,7 +139,11 @@ export default function App() {
       }else if(type==='bookkeepingTheme'){
         const names = event.data.memberNames;
         if (typeof names?.lan === 'string' && typeof names?.peter === 'string') {
-          setMemberNames(current => current.lan === names.lan && current.peter === names.peter ? current : names);
+          const next = {
+            lan: names.lan.trim() || defaultMemberNames.lan,
+            peter: names.peter.trim() || defaultMemberNames.peter,
+          };
+          setMemberNames(current => current.lan === next.lan && current.peter === next.peter ? current : next);
         }
         if(typeof event.data?.theme==='string') document.documentElement.dataset.theme=event.data.theme;
         if(typeof event.data?.safeTop==='number'&&Number.isFinite(event.data.safeTop)) style.setProperty('--bk-safe-top',`${Math.max(0,event.data.safeTop)}px`);
@@ -195,8 +199,6 @@ export default function App() {
       return {
         ...base,
         displayName: memberNames[id],
-        cardTitle: memberNames[id] + ' 的账户余额',
-        roleLabel: memberNames[id] + ' 的钱包',
         balance,
         monthlyIncome: inc,
         monthlyExpense: exp,

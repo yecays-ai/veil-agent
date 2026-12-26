@@ -123,7 +123,7 @@ const SingleCardFace: React.FC<SingleCardFaceProps> = ({
         {/* Middle Row: Warm Editorial Serif Balance + Income/Expense */}
         <div className="mt-0.5">
           <div className="flex items-center gap-1.5 text-[11.5px] text-[#FFF8F0]/78 tracking-[0.01em]">
-            <span>{wallet.cardTitle}</span>
+            <span>{wallet.displayName} 的账户余额</span>
             {wallet.id === 'peter' ? (
               <MinimalSpiderMark className="w-3 h-3 text-[#F5A8A3]" />
             ) : (

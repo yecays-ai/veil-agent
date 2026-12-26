@@ -111,8 +111,6 @@ export const INITIAL_WALLETS: Record<MemberId, WalletProfile> = {
   lan: {
     id: 'lan',
     displayName: '用户',
-    cardTitle: '我的账户余额',
-    roleLabel: '我的钱包',
     balance: 0,
     monthlyIncome: 0,
     monthlyExpense: 0,
@@ -122,8 +120,6 @@ export const INITIAL_WALLETS: Record<MemberId, WalletProfile> = {
   peter: {
     id: 'peter',
     displayName: '角色',
-    cardTitle: '角色 的账户余额',
-    roleLabel: '他的钱包',
     balance: 0,
     monthlyIncome: 0,
     monthlyExpense: 0,

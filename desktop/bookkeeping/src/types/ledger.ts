@@ -23,8 +23,6 @@ export interface CardBackgroundPreset {
 export interface WalletProfile {
   id: MemberId;
   displayName: string;
-  cardTitle: string;
-  roleLabel: string;
   balance: number;
   monthlyIncome: number;
   monthlyExpense: number;

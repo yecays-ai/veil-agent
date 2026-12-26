@@ -47,7 +47,7 @@ export const BackgroundPickerSheet: React.FC<BackgroundPickerSheetProps> = ({
         <div className="flex items-center justify-between mb-4">
           <div>
             <h3 className="text-[15px] font-semibold text-ledger-ink">
-              更换「{wallet.roleLabel}」卡面背景
+              更换「{wallet.displayName} 的钱包」卡面背景
             </h3>
             <p className="text-[11.5px] text-ledger-ink-muted mt-0.5">
               仅修改 {wallet.displayName} 这一面，另一面会保持原样

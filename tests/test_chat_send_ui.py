@@ -104,6 +104,12 @@ class ChatSendUITests(unittest.TestCase):
             expect(fr.get_by_role('button',name='切换到 River')).to_be_visible()
             expect(fr.get_by_role('button',name='切换到 Mira')).to_be_visible()
             expect(fr.get_by_text('River 的账户余额',exact=True)).to_be_visible()
+            page.evaluate("""() => document.querySelector('iframe[title="我们的账本"]').contentWindow
+                .postMessage({type:'bookkeepingTheme', memberNames:{lan:' ',peter:'  '}}, location.origin)""")
+            expect(fr.get_by_text('用户 的账户余额',exact=True)).to_be_visible()
+            page.evaluate("""() => document.querySelector('iframe[title="我们的账本"]').contentWindow
+                .postMessage({type:'bookkeepingTheme', memberNames:{lan:'  River ',peter:' Mira  '}}, location.origin)""")
+            expect(fr.get_by_text('River 的账户余额',exact=True)).to_be_visible()
             fr.get_by_role('button',name='更换 River 卡面背景').click()
             expect(fr.get_by_text('更换「River 的钱包」卡面背景',exact=True)).to_be_visible()
             fr.get_by_role('button',name='关闭',exact=True).click()
