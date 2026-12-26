@@ -319,7 +319,15 @@ def expand_capability(chat, arguments):
 
 
 def _tick_expanded_groups(chat, autonomy):
-    chat.expanded_groups = {} if autonomy else {g: n - 1 for g, n in chat.expanded_groups.items() if n > 1}
+    if autonomy:
+        if chat._saved_chat_expanded_groups is None:
+            chat._saved_chat_expanded_groups = chat.expanded_groups
+        chat.expanded_groups = {}
+        return
+    saved = chat._saved_chat_expanded_groups
+    chat._saved_chat_expanded_groups = None
+    source = saved if saved is not None else chat.expanded_groups
+    chat.expanded_groups = {g: n - 1 for g, n in source.items() if n > 1}
 
 
 def _resolve_tool_name(chat, name, schemas=None):

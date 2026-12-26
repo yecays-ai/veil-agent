@@ -786,7 +786,7 @@ output_cny_per_million = "8"
         names = ('poke_control', 'herd_window', 'open_app')
         schemas = [SimpleNamespace(name=name, description='Fixture Windows action', inputSchema={'type': 'object'})
                    for name in names]
-        interaction = Mock(tools=schemas)
+        interaction = Mock(tools=schemas, applications={})
         interaction.invoke.return_value = ('Fixture receipt.', '成功', 'desktop action')
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2, 'host_execution': False})
         files = FilesystemTools(self.root, cfg, self.store)

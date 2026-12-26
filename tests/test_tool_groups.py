@@ -179,5 +179,29 @@ tool_groups = ["web", "github"]
             load_character(root, 'test')
 
 
+    def test_background_wakes_preserve_hot_groups_before_context_budgeting(self):
+        from veil.core import veil_agent
+        self.chat.cfg.provider['max_input_tokens'] = 32768
+        self.tools.tools.append(tool('dig_deep'))
+        chat_tools.expand_capability(self.chat, '{"groups":["web"]}')
+        schemas = []
+        prepare = veil_agent.prepare_request
+        def capture(*args, **kwargs):
+            schemas.append({s['function']['name'] for s in kwargs['tool_schema']})
+            return prepare(*args, **kwargs)
+        from tests.test_subagents import _text_msg
+        self.chat.model.return_value = (_text_msg('Done'), 50, 5, 0, 'stop')
+        with patch.object(veil_agent, 'prepare_request', side_effect=capture):
+            self.chat.send('Wake fixture', autonomy=True)
+            self.chat.send('Second wake fixture', autonomy=True)
+            with patch.object(self.chat.model_router, 'reserve_for_turn', side_effect=RuntimeError('no budget')):
+                with self.assertRaisesRegex(RuntimeError, 'no budget'):
+                    self.chat.send('Rejected')
+            self.chat.send('Continue')
+        self.assertEqual(['dig_deep' in group for group in schemas[:2]], [False, False])
+        self.assertIn('rabbit_hole', schemas[-1])
+        self.assertEqual(self.chat.expanded_groups['web'], CHAT_WARM_REQUESTS)
+
+
 if __name__ == '__main__':
     unittest.main()

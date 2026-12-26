@@ -115,6 +115,7 @@ class Chat:
         self.task_tools_enabled = bool(cfg.tools and cfg.tools.get('max_steps', 1) != 1)
         self.tool_mode = bool((cfg.tools and cfg.tools.get('enabled', True)) or (tools and tools.tools) or self.task_tools_enabled)
         self.tool_groups, self.expanded_groups = tuple((cfg.tools or {}).get('tool_groups', ())), {}
+        self._saved_chat_expanded_groups = None
         self.voice_style = VoiceStyle(store, cfg.id, cfg.voice_style, cfg.name, cfg.user_name) if getattr(cfg, 'voice_style', None) else None
         self.profile = self.user_persona = self.experience = self.consolidation = None
         if getattr(cfg, 'profile', None):
@@ -602,18 +603,25 @@ class Chat:
                     chat_delivery.note_context_read_failure(self, label, None)
                     if block:
                         changing += '\n' + block
-        tool_schema = chat_tools.current_request_tool_schemas(self)
-        cap_snap = chat_tools.current_capability_snapshot(self, tool_schema, include_names=False) if (
-            tool_schema or self.tools is not None or (isinstance(context.cfg.tools, dict) and context.cfg.tools.get('enabled', True))) else None
-        prepare_request(self, context, text, dropped=dropped, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
-                        extra_context=extra_context, media=media, message_id=message_id, persist_user=persist_user,
-                        reply_later_batch=reply_later_batch, user_events=user_events, transient_images=transient_images,
-                        system_event=system_event, event_time=event_time, tool_schema=tool_schema, capability_snapshot=cap_snap,
-                        tool_rows=tool_rows, reaction_notice=reaction_notice)
-        self.turn.heart_enabled = context.heart_enabled
-        self.turn.projected_heart = context.projected_heart
-        self.turn.thought_sources = context.thought_sources
-        spend_before, request_id = long_tasks.turn_spend_marker(self), self.model_router.reserve_for_turn(self, context)
+        previous_groups = self.expanded_groups, self._saved_chat_expanded_groups
+        try:
+            if self.tool_mode:
+                chat_tools._tick_expanded_groups(self, autonomy)
+            tool_schema = chat_tools.current_request_tool_schemas(self)
+            cap_snap = chat_tools.current_capability_snapshot(self, tool_schema, include_names=False) if (
+                tool_schema or self.tools is not None or (isinstance(context.cfg.tools, dict) and context.cfg.tools.get('enabled', True))) else None
+            prepare_request(self, context, text, dropped=dropped, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
+                            extra_context=extra_context, media=media, message_id=message_id, persist_user=persist_user,
+                            reply_later_batch=reply_later_batch, user_events=user_events, transient_images=transient_images,
+                            system_event=system_event, event_time=event_time, tool_schema=tool_schema, capability_snapshot=cap_snap,
+                            tool_rows=tool_rows, reaction_notice=reaction_notice)
+            self.turn.heart_enabled = context.heart_enabled
+            self.turn.projected_heart = context.projected_heart
+            self.turn.thought_sources = context.thought_sources
+            spend_before, request_id = long_tasks.turn_spend_marker(self), self.model_router.reserve_for_turn(self, context)
+        except BaseException:
+            self.expanded_groups, self._saved_chat_expanded_groups = previous_groups
+            raise
         self.turn.reply_origin = self.turn.reply_origin or request_id
         processing_batch = turn = None
         try:
