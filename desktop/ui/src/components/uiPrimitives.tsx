@@ -54,7 +54,18 @@ export function useAsyncTask(guardBusy = false) {
       setBusy(running.current > 0);
     }
   };
-  return { busy, error, setError, run };
+  const runLatest = <T,>(ref: { current: number }, read: () => Promise<T>, apply: (data: T) => void) => {
+    const version = ++ref.current;
+    return run(async () => {
+      try {
+        const data = await read();
+        if (version === ref.current) apply(data);
+      } catch (e) {
+        if (version === ref.current) throw e;
+      }
+    });
+  };
+  return { busy, error, setError, run, runLatest };
 }
 
 export function useStoredString(key: string) {
