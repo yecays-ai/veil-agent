@@ -1,16 +1,23 @@
 """Short Windows desktop check-ins, independent of scheduled autonomy."""
-from contextlib import ExitStack
-from datetime import datetime, timedelta
-from decimal import Decimal
 import json
 import random
 import sys
 import time
+from contextlib import ExitStack
+from datetime import datetime, timedelta
+from decimal import Decimal
 
 from veil import prompts
 from veil.autonomy import wake_context
 from veil.core.agent_types import (
-    BudgetExceeded, EmptyReplyError, RequestFailed, TooLong, UserError, identity_text, not_asked, now,
+    BudgetExceeded,
+    EmptyReplyError,
+    RequestFailed,
+    TooLong,
+    UserError,
+    identity_text,
+    not_asked,
+    now,
 )
 
 
@@ -30,7 +37,11 @@ class GlanceController:
         self._budget_day, self._budget_cap, self._budget_checked_at, self._budget_available_cache = datetime.now().astimezone().date().isoformat(), None, 0.0, True
         self._input_clock = clock
         if self.platform_enabled and self._input_clock is None:
-            from veil.windows.desktop_access import IdleClock, _windows_input_clock, register_input_tracker
+            from veil.windows.desktop_access import (
+                IdleClock,
+                _windows_input_clock,
+                register_input_tracker,
+            )
             self._input_clock = IdleClock(*_windows_input_clock())
             register_input_tracker(self._input_clock)
         self._enabled = self._read_enabled()
@@ -166,7 +177,11 @@ class GlanceController:
 
     def run(self):
         started_at = now()
-        from veil.brain.recent_experiences import begin_glance, glance_activity_outcome, record_glance
+        from veil.brain.recent_experiences import (
+            begin_glance,
+            glance_activity_outcome,
+            record_glance,
+        )
         row = {'started_at': started_at, 'finished_at': None, 'decision': '', 'result': '搁置', 'result_reason': '', 'foreground': {}, 'tools': [], 'cost_cny': '0'}
         before, delivery, bg = Decimal(0), ExitStack(), None
         try:
