@@ -32,7 +32,9 @@ class FakeEmbedder:
 
 class BrainRetrievalTests(unittest.TestCase):
     def test_chinese_stopwords_do_not_drop_protected_terms(self):
-        self.assertFalse(brain_retrieval.PROTECTED_TERMS & brain_retrieval.CHINESE_STOPWORDS)
+        protected = "今天 昨天 明天 现在 刚才 以前 上次 那天 那晚 去年 前年 不 没 没有 别 不要 不能 不是 约定 说好 答应 保证 记得 纪念日 我 你 她 他 我们 你们 他们 Mira River"
+        self.assertEqual(brain_retrieval.tokenize(protected + " 啊", stopwords_enabled=True),
+                         protected.lower().split())
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
