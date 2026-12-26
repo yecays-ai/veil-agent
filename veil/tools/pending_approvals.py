@@ -281,11 +281,9 @@ class PendingApprovals:
         if not approved or not (amount := self.take_budget_grant(approved['id'], activity=activity, wake_id=claim_id)):
             yield
             return
-        with budget.granted(amount, claim_id=claim_id) as dispatched:
-            try:
-                yield
-            finally:
-                self.release_unsent_budget_grant(claim_id, activity, dispatched)
+        with budget.granted(amount, claim_id=claim_id,
+                            release_unused=lambda: self.release_unsent_budget_grant(claim_id, activity)):
+            yield
 
     def recover_model_grants(self, budget):
         with self.lock:
@@ -322,9 +320,7 @@ class PendingApprovals:
                 return Decimal(item['amount_cny'])
             return Decimal(0)
 
-    def release_unsent_budget_grant(self, wake_id, activity='autonomy', dispatched=()):
-        if dispatched:
-            return
+    def release_unsent_budget_grant(self, wake_id, activity='autonomy'):
         with self.lock:
             data = approvals.read_items(self.path)
             if item := self._claimed_budget_grant(data, wake_id, activity):

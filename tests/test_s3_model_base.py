@@ -191,6 +191,42 @@ class S3ModelBaseTests(unittest.TestCase):
                 release.set()
                 t.join(2.0)
 
+    def test_token_images_require_a_bound_and_charge_returned_usage_on_both_protocols(self):
+        from veil.chat.tool_dispatch import _invoke_generate_image
+
+        cfg = load_character(self.root, 'test')
+        budget = Budget(self.store)
+        chat = Chat(cfg, self.store, budget, Mock())
+        ep = cfg.models.save({'endpoints': [{'name': 'image', 'base_url': 'https://image.invalid/v1',
+                                             'key': 'fake'}], 'models': []})['endpoints'][0]
+        image = base64.b64encode(TINY_PNG).decode('ascii')
+        for protocol, cap in [('openai', None), ('openai', 4096), ('gemini_native', None)]:
+            model = dict(endpoint=ep['id'], model='image', protocol=protocol, billing='tokens', max_input_tokens=50000,
+                         provider_output_tokens=cap, input_cny_per_million='2', output_cny_per_million='8')
+            view = cfg.models.save({'endpoints': [ep], 'models': [model]})
+            cfg.models.use('image_gen', next(m['id'] for m in view['models'] if not m['builtin']))
+            gemini = protocol == 'gemini_native'
+            payload = ({'candidates': [{'content': {'parts': [{'inlineData': {'data': image}}]}}],
+                        'usageMetadata': {'promptTokenCount': 100, 'candidatesTokenCount': 4000}} if gemini else
+                       {'data': [{'b64_json': image}], 'usage': {'input_tokens': 100, 'output_tokens': 4000}})
+            before = budget.totals()[0]
+            with patch('veil.core.model_client.connection_pool') as pool:
+                pool.return_value.post.return_value = _FakeResponse(200, payload)
+                budget.daily = before + Decimal('0.021')
+                self.assertEqual(_invoke_generate_image(chat, {'prompt': 'boat'}, False)[1], '出错')
+                pool.assert_not_called()
+                budget.daily = Decimal('1')
+                result = _invoke_generate_image(chat, {'prompt': 'boat'}, False)
+                if not gemini and not cap:
+                    self.assertIn('输出上限', result[0])
+                    pool.assert_not_called()
+                    continue
+                self.assertEqual(result[1], '成功')
+                if gemini:
+                    self.assertEqual(pool.return_value.post.call_args.kwargs['json']['generationConfig']['maxOutputTokens'], 4096)
+                self.assertEqual(budget.totals()[0] - before, Decimal('0.0322'))
+        self.assertEqual(Budget(self.store).totals(), (Decimal('0.0644'), Decimal('0.0644'), 0))
+
     def test_optional_image_gen_and_character_face_reference_closure(self):
         cfg = load_character(self.root, 'test')
         budget = Budget(self.store)

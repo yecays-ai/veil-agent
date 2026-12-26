@@ -27,6 +27,11 @@ class ProviderHTTPError(RuntimeError):
         self.status_code, self.message, self.response = status_code, message, response
 
 
+class SubscriptionLimit(ProviderHTTPError):
+    def __init__(self):
+        super().__init__(429, 'ChatGPT 订阅用量已达上限，本次未产生按量费用。')
+
+
 class _ModelMessage(SimpleNamespace):
     def model_dump(self, exclude_none=True):
         out = {'role': 'assistant'}
@@ -258,7 +263,7 @@ def call_model(model, messages, cfg, role, *, stopped=None, **options):
     threading.Thread(target=run, name='veil-model-call', daemon=True).start()
     while not wait([future], timeout=0.25).done:
         if stopped():
-            return None
+            return future
     return future.result()
 
 
@@ -275,6 +280,10 @@ def complete_reserved_request(budget, model, messages, cfg, role, reservation, *
             return None, None, provider_failure(exc)
         budget.settle_upper_bound(reservation, accounting=unknown_accounting)
         raise
+    if isinstance(response, Future):
+        budget.settle_after_stop(response, reservation, cfg, input_bytes=input_bytes, accounting=accounting,
+                                 category=category, previous_usage=previous_usage, unknown_accounting=unknown_accounting)
+        return None, None, None
     if response is None and (stopped is not None or provider_failure is not None):
         budget.settle_upper_bound(reservation, accounting=unknown_accounting)
         return None, None, None
@@ -333,7 +342,7 @@ def _call_plan(client, model, messages, tools, options, *, want_message, detail)
             if event.type in ('response.failed', 'response.incomplete', 'error'):
                 error = getattr(getattr(event, 'response', None), 'error', event)
                 if getattr(error, 'code', None) == 'subscription_sharing_usage_limit_exceeded':
-                    raise ProviderHTTPError(429, 'ChatGPT 订阅用量已达上限。')
+                    raise SubscriptionLimit()
                 raise RuntimeError('ChatGPT 订阅请求未完成。')
         else:
             raise RuntimeError('ChatGPT 订阅请求没有收到完成事件。')
@@ -347,6 +356,12 @@ def _call_plan(client, model, messages, tools, options, *, want_message, detail)
     body = _ModelMessage(content=content, tool_calls=calls) if want_message else (content or '')
     result = (body, prompt, completion, parse_cache_usage(usage, prompt, final))
     return result + ('tool_calls' if calls else 'stop',) if detail else result
+
+
+def connection_not_sent(exc):
+    from httpx import ConnectError, ConnectTimeout
+    from openai import APIConnectionError
+    return isinstance(exc, APIConnectionError) and isinstance(exc.__cause__, (ConnectError, ConnectTimeout))
 
 
 def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=None):
@@ -422,7 +437,7 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
             except PlanError as exc:
                 raise RequestNotSent(str(exc)) from exc
             except APIConnectionError as exc:
-                if isinstance(exc.__cause__, (ConnectError, ConnectTimeout)):
+                if connection_not_sent(exc):
                     raise RequestNotSent('未能建立 ChatGPT 连接，本次未发送。') from exc
                 raise
         if not key:
@@ -473,7 +488,7 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
         try:
             response = client.chat.completions.create(**request)
         except APIConnectionError as exc:
-            if isinstance(exc.__cause__, (ConnectError, ConnectTimeout)):
+            if connection_not_sent(exc):
                 raise RequestNotSent('未能建立模型连接，本次未发送。') from exc
             raise
         usage = response.usage
@@ -498,7 +513,7 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
     from veil.core.model_settings import SettingsError, request_config
 
     try:
-        img_cfg = request_config(cfg, 'image_gen', 4096)
+        img_cfg = request_config(cfg, 'image_gen', 4096, ceiling=True, chat_limit=False)
     except SettingsError as exc:
         raise RequestNotSent(str(exc)) from None
     provider = img_cfg.provider
@@ -509,9 +524,22 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
         raise RequestNotSent('已停止，未发送生图请求。')
     if provider.get('protocol') != 'gemini_native' and reference_image:
         raise RequestNotSent('当前 OpenAI 兼容生图协议不支持传入角色参考图，请改用 Gemini 原生协议或关闭 include_self_reference。')
-    est_tokens = 2048 + (4096 if reference_image else 0)
-    res_id, _ = budget.reserve(replace(img_cfg, max_output_tokens=2048), estimated_input_tokens=est_tokens,
-                               category='image_gen', accounting='image-gen')
+    per_call = provider.get('cny_per_call')
+    if not per_call and provider.get('protocol') != 'gemini_native':
+        # /images/generations cannot enforce a chat output limit.
+        cap = provider.get('provider_output_tokens')
+        if not cap and provider['output_cny_per_million']:
+            raise RequestNotSent('按 token 生图缺少供应商输出上限，无法核对预算。请获取模型上限或选择按次计费的生图模型。')
+        img_cfg = replace(img_cfg, max_output_tokens=cap or 0)
+    res_id, _ = budget.reserve(img_cfg, category='image_gen', accounting='image-gen')
+
+    def settle_image(prompt_tokens, output_tokens, cache):
+        if per_call:
+            budget.settle_estimate((res_id, None), 'image-gen')
+        else:
+            budget.settle_response(res_id, img_cfg, (None, prompt_tokens, output_tokens, cache),
+                                   accounting='image-gen', category='image_gen', accept_unknown_usage=True)
+
     budget.mark_dispatched(res_id)
     client = http_client or connection_pool(MODEL_TIMEOUT_SECONDS)
     try:
@@ -522,6 +550,8 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
                 parts.append({'inlineData': {'mimeType': ref_mime, 'data': base64.b64encode(ref_bytes).decode('ascii')}})
             parts.append({'text': prompt})
             gen_cfg = {'responseModalities': ['IMAGE', 'TEXT']}
+            if not per_call:
+                gen_cfg['maxOutputTokens'] = img_cfg.max_output_tokens
             if aspect_ratio:
                 gen_cfg['imageConfig'] = {'aspectRatio': aspect_ratio}
             resp = client.post(
@@ -548,13 +578,7 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
                         txt = _MD_DATA_IMG_RE.sub('', txt).strip()
                     if txt:
                         note_parts.append(txt)
-            p_tok, c_tok, cache = _parse_gemini_usage(data.get('usageMetadata'))
-            if provider.get('cny_per_call'):
-                budget.settle_estimate((res_id, None), 'image-gen')
-            elif type(p_tok) is int and type(c_tok) is int:
-                budget.settle(res_id, img_cfg, p_tok, c_tok, cache, accounting='image-gen', category='image_gen', tolerate_over_bound=True)
-            else:
-                budget.settle_upper_bound(res_id, accounting='image-gen-usage-unknown')
+            settle_image(*_parse_gemini_usage(data.get('usageMetadata')))
             if not raw_bytes or not suffix:
                 raise UserError('生图接口未返回有效图片数据。')
             meta = inspect_attachment('generated' + suffix, raw_bytes)
@@ -570,22 +594,25 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
         if resp.status_code >= 400:
             budget.settle_upper_bound(res_id, accounting='image-gen-failed')
             raise ProviderHTTPError(resp.status_code, resp.text[:400], response=resp)
-        item = ((resp.json().get('data') or [{}])[0])
+        data = resp.json()
+        usage = data.get('usage')
+        if not isinstance(usage, dict):
+            usage = {}
+        settle_image(usage.get('input_tokens', usage.get('prompt_tokens')),
+                     usage.get('output_tokens', usage.get('completion_tokens')), None)
+        item = (data.get('data') or [{}])[0]
         b64 = item.get('b64_json')
         if not isinstance(b64, str) or not b64:
-            budget.settle_upper_bound(res_id, accounting='image-gen-empty')
             raise UserError('生图接口未返回 base64 图片数据。')
         raw_bytes = base64.b64decode(b64)
         kind = sniff_image(raw_bytes) or 'png'
         meta = inspect_attachment(f'generated.{kind}', raw_bytes)
-        budget.settle_estimate((res_id, None), 'image-gen')
         return raw_bytes, meta['suffix'], meta['mime'], str(item.get('revised_prompt') or '')
     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
         budget.release_not_sent(res_id)
         raise RequestNotSent('未能建立生图接口连接，本次未发送。') from exc
     except BaseException:
-        if not budget._lookup_reservation(res_id)[1]:
-            budget.settle_upper_bound(res_id, accounting='image-gen-interrupted')
+        budget.settle_upper_bound(res_id, accounting='image-gen-interrupted')
         raise
     finally:
         if http_client is None:

@@ -19,6 +19,7 @@ from veil.core.agent_types import (
     not_asked,
     now,
 )
+from veil.core.model_settings import activity_paused
 
 
 class GlanceController:
@@ -103,6 +104,8 @@ class GlanceController:
         return today, self._budget_available_cache
 
     def due(self):
+        if activity_paused(self.chat.cfg, 'glance'):
+            return False
         prev_day = self._budget_day
         today, ok = self._budget_available() if self._desktop_is_open() else (prev_day, False)
         if prev_day != today or not ok:
@@ -176,6 +179,10 @@ class GlanceController:
         return self.hub.stopping or self.hub.stopped or self.hub.autonomy_interrupted.is_set() or not self._desktop_is_open()
 
     def run(self):
+        if activity_paused(self.chat.cfg, 'glance'):
+            if state := self._background_state():
+                state.reset_claim()
+            return
         started_at = now()
         from veil.brain.recent_experiences import (
             begin_glance,

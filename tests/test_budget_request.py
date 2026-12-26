@@ -217,6 +217,27 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
             self.assertEqual(self.chat.send('Second attempt', persist_user=False), 'ok')
             self.assertIsNone(self.chat.pending_approvals.next_budget_grant(activity))
 
+    def test_late_connection_refusal_returns_only_an_unused_grant(self):
+        from concurrent.futures import Future
+
+        approvals = self.chat.pending_approvals
+        approved = self._approved_budget('chat')
+        for previous_dispatch in (False, True):
+            late = Future()
+            with approvals.grant_for_turn(self.budget, 'chat'):
+                if previous_dispatch:
+                    prior, _ = self.budget.reserve(self.cfg)
+                    self.budget.mark_dispatched(prior)
+                    self.budget.settle(prior, self.cfg, 100, 25, 0)
+                current, _ = self.budget.reserve(self.cfg)
+                self.budget.mark_dispatched(current)
+                self.budget.settle_after_stop(late, current, self.cfg, unknown_accounting='request-usage-unknown')
+            self.assertIsNone(approvals.next_budget_grant('chat'))
+            late.set_exception(RequestNotSent('connection refused'))
+            self.assertEqual(self.budget.totals()[2], 0)
+            grant = approvals.next_budget_grant('chat')
+            self.assertEqual(grant and grant['id'], None if previous_dispatch else approved['id'])
+
     def test_budget_shortfall_after_paid_step_does_not_prompt_for_another_grant(self):
         self.budget.clock = Mock(return_value='2026-12-15T23:59:59+08:00')
 

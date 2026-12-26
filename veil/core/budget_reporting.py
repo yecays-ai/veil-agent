@@ -29,29 +29,29 @@ def cache_display(run, stamp):
     return res + (f'；另有 {unknown} 次请求未报告缓存用量、无效或无法核实' if unknown else '') + '。不含无缓存计量的向量与语音请求。'
 
 
-def today_model_costs(run, stamp, *, with_pending=False):
+def today_model_costs(run, stamp, *, by_route=False):
     totals = {}
     for k, row in run.reserves.items():
         if row['period'][:10] != stamp[:10]:
             continue
         settled = run.settles.get(k)
-        if with_pending:
-            if not (model := str(row.get('model') or '')):
-                continue
+        if row.get('accounting') == 'bubble-translation' or (settled is None and not by_route):
+            continue
+        if ((settled or {}).get('accounting') or row.get('accounting')) in NOT_SENT_ACCOUNTINGS:
+            continue
+        model = row.get('model', '?')
+        key = (row.get('provider_key'), model) if by_route else model
+        spent, calls, pending = totals.get(key, (Decimal(0), 0, Decimal(0)))
+        if settled is None:
+            totals[key] = spent, calls, pending + Decimal(row['amount'])
         else:
-            if settled is None or row.get('accounting') == 'bubble-translation':
-                continue
-            if (settled.get('accounting') or row.get('accounting')) in NOT_SENT_ACCOUNTINGS:
-                continue
-            model = row.get('model', '?')
-        amt, cnt = totals.get(model, (Decimal(0), 0))
-        totals[model] = amt + Decimal((settled or row)['amount']), cnt + 1
+            totals[key] = spent + Decimal(settled['amount']), calls + 1, pending
     return totals
 
 
 def model_display(run, stamp):
     totals = today_model_costs(run, stamp)
-    return '今天按模型：' + '；'.join(f'{m} ¥{a:.4f}（{c} 次）' for m, (a, c) in sorted(totals.items())) if totals else ''
+    return '今天按模型：' + '；'.join(f'{m} ¥{a:.4f}（{c} 次）' for m, (a, c, _) in sorted(totals.items())) if totals else ''
 
 
 def breakdown(run, stamp, days=30):

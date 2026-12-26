@@ -66,6 +66,50 @@ daily_budget_cny = "2"
         model = Mock(side_effect=[(first, 100, 30, 0), (final, 100, 20, 0)])
         return Chat(cfg, self.store, self.budget, model, output=self.hub.output), model
 
+    def test_subscription_following_activities_leave_alarm_and_desktop_untouched(self):
+        from veil.autonomy.glance import GlanceController
+        from veil.core.model_settings import (
+            FOLLOW_CHAT,
+            PLAN_PROTOCOL,
+            PLAN_URL,
+            SettingsError,
+        )
+
+        models = self.cfg.models
+        with patch('veil.core.chatgpt_plan.connected', return_value=True):
+            ep = models.save({'endpoints': [{'name': 'plan', 'auth': PLAN_PROTOCOL, 'base_url': PLAN_URL}],
+                              'models': []})['endpoints'][0]
+            view = models.save({'endpoints': [ep], 'models': [{'endpoint': ep['id'], 'model': 'fake-plan'}]})
+            mid = next(m['id'] for m in view['models'] if not m['builtin'])
+            api = models.primary_id()
+            models.use('peter', mid)
+            models.use('glance', FOLLOW_CHAT)
+            self.activity.set(True)
+            self.controller.set_quiet_enabled(False)
+            due = datetime.now().astimezone() - timedelta(seconds=5)
+            self.controller._save_alarms([dict(alarm_id='due', reason='test', at=due.isoformat(), state='pending')])
+            self.assertFalse(self.controller.claim_due())
+            self.assertEqual(self.controller._read_alarms()[0]['state'], 'pending')
+            self.assertEqual(self.controller._eligible_count(), 0)
+            glance = GlanceController(self.chat, self.hub, clock=Mock())
+            glance._next_at = due
+            with patch.object(glance, '_desktop_is_open', return_value=True), patch.object(glance, '_observe') as observe:
+                self.assertFalse(glance.claim_due())
+                self.hub.background_state.claim_wake()  # Previously claimed, then switched to subscription.
+                glance.run()
+                self.assertFalse(self.hub.autonomy_busy)
+                observe.assert_not_called()
+            self.assertFalse((self.store.root / glance.last_path).exists())
+            self.model.assert_not_called()
+            for endpoints in ([ep], []):
+                with self.assertRaisesRegex(SettingsError, '切换聊天模型'):
+                    models.save({'endpoints': endpoints, 'models': []})
+                self.assertEqual(models.primary_id(), mid)
+            models.use('autonomy', api)
+            self.assertTrue(self.controller.claim_due())
+            models.use('peter', api)
+            models.save({'endpoints': [], 'models': []})
+
     def test_wake_restores_approval_only_for_confirmed_not_sent(self):
         from veil.core.agent_types import RequestNotSent
 
@@ -740,7 +784,7 @@ daily_budget_cny = "2"
     def test_glance_restarts_timer_at_budget_day_rollover(self):
         from veil.autonomy.glance import GlanceController
         from datetime import datetime, timedelta, timezone
-        glance = GlanceController.__new__(GlanceController)
+        glance = GlanceController(self.chat, self.hub)
         current = datetime(2026, 1, 2, tzinfo=timezone.utc)
         glance._desktop_is_open = Mock(return_value=True)
         glance._budget_day = '2026-01-01'

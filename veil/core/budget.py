@@ -1,6 +1,7 @@
 """Authorize and account for runtime spending."""
+from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 import hashlib
@@ -9,7 +10,7 @@ from pathlib import Path
 import threading
 import uuid
 
-from veil.core.agent_types import BudgetExceeded, UserError, format_cny, now
+from veil.core.agent_types import BudgetExceeded, RequestFailed, RequestNotSent, UserError, format_cny, now
 from veil.core import budget_reporting
 from veil.core.facts import (
     CacheUsage, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio, estimate_request_tokens,
@@ -144,7 +145,20 @@ class ActivityState:
         chat.activity_settings = chat.budget.activity_settings = self
 
 
-class UsageUnavailable(UserError):
+@dataclass
+class _Grant:
+    day: str
+    amount: Decimal
+    dispatched: set[str]
+    claim_id: str | None
+    release_unused: Callable[[], None] | None
+
+    def finish(self):
+        if self.release_unused and not self.dispatched:
+            self.release_unused()
+
+
+class UsageUnavailable(RequestFailed):
     """Provider usage is invalid, independently of ledger health."""
 
 
@@ -152,7 +166,7 @@ class Budget:
     STALE_GLANCE_SECONDS = 600
 
     def __init__(self, store, daily=Decimal('10'), monthly=Decimal('300'), clock=now,
-                 autonomy_daily=Decimal('2'), glance_daily=Decimal('1'), cfg=None):
+                 autonomy_daily=Decimal('2'), glance_daily=Decimal('1')):
         self.mutex, self.store, self.clock = threading.RLock(), store, clock
         self.model_settings = self.acceptance_limits = None
         self.daily, self.monthly = daily, monthly
@@ -211,19 +225,20 @@ class Budget:
         self._glance_daily = Decimal(str(value))
 
     @contextmanager
-    def granted(self, amount, *, claim_id=None):
+    def granted(self, amount, *, claim_id=None, release_unused=None):
         prev = getattr(self.local, 'grant', None)
-        dispatched = prev[2] if prev else set()
-        self.local.grant = (self.clock()[:10], max(self.current_grant(), Decimal(str(amount))),
-                            dispatched, claim_id or (prev[3] if prev else None))
+        grant = _Grant(self.clock()[:10], max(self.current_grant(), Decimal(str(amount))),
+                       prev.dispatched if prev else set(), claim_id or (prev.claim_id if prev else None), release_unused)
+        self.local.grant = grant
         try:
-            yield dispatched
+            yield grant.dispatched
         finally:
             self.local.grant = prev
+            grant.finish()
 
     def current_grant(self, stamp=None):
         grant = getattr(self.local, 'grant', None)
-        return grant[1] if grant and grant[0] == (stamp or self.clock())[:10] else Decimal(0)
+        return grant.amount if grant and grant.day == (stamp or self.clock())[:10] else Decimal(0)
 
     def daily_limit(self):
         return self._effective_limits()[0]
@@ -257,8 +272,8 @@ class Budget:
         return self._activity('glance', character, daily, None)
 
     def background_activity(self, character):
-        cat, owner, _ = self._activity_context()
-        return self._activity(cat, owner or character, None, None)
+        cat, owner, wake = self._activity_context()
+        return self._activity(cat, owner or character, None, wake)
 
     @contextmanager
     def _activity(self, category, character, daily, wake_id):
@@ -460,8 +475,8 @@ class Budget:
             cap = Decimal(str(category_daily))
             if sum(self._category_from_totals(ledger, character, stamp, module)) + amount > cap:
                 raise BudgetExceeded(f'{module} 已达到 ¥{cap}/日上限，未发送。')
-            if module != category:
-                metadata['module_category'] = module
+        if module != category:
+            metadata['module_category'] = module
         self._enforce_period_budget(ledger, stamp, amount)
         req_id = uuid.uuid4().hex
         event = {'period': stamp, 'amount': str(amount), 'character': character, 'model': model, 'category': category}
@@ -510,9 +525,9 @@ class Budget:
     def mark_dispatched(self, request_id):
         try:
             grant = getattr(self.local, 'grant', None)
-            self._append('dispatch', request_id, **({'grant_claim': grant[3]} if grant and grant[3] else {}))
+            self._append('dispatch', request_id, **({'grant_claim': grant.claim_id} if grant and grant.claim_id else {}))
             if grant:
-                grant[2].add(request_id)
+                grant.dispatched.add(request_id)
         except BaseException:
             self.release_not_sent(request_id)
             raise
@@ -522,8 +537,29 @@ class Budget:
         if not self.settle_estimate((request_id, None), accounting, settled_amount=0):
             return False
         if grant := getattr(self.local, 'grant', None):
-            grant[2].discard(request_id)
+            grant.dispatched.discard(request_id)
         return True
+
+    def settle_after_stop(self, future, request_id, cfg, *, unknown_accounting, **details):
+        # Capture the original claim. The worker must not borrow a later turn's allowance.
+        grant = getattr(self.local, 'grant', None)
+
+        def finish_bill(done):
+            try:
+                response = done.result()
+            except RequestNotSent:
+                if self.release_not_sent(request_id) and grant:
+                    grant.dispatched.discard(request_id)
+                    grant.finish()
+                return
+            except BaseException:
+                response = None
+            if response is None:
+                self.settle_upper_bound(request_id, accounting=unknown_accounting)
+            else:
+                self.settle_response(request_id, cfg, response, accept_unknown_usage=True, **details)
+
+        future.add_done_callback(finish_bill)
 
     @synchronized
     def sent_model_grant_claims(self):
@@ -531,10 +567,6 @@ class Budget:
         run = self._read_cost_totals()
         return {claim for k, claims in run.dispatches.items() for claim in claims
                 if claim and run.settles.get(k, {}).get('accounting') not in NOT_SENT_ACCOUNTINGS}
-
-    @synchronized
-    def settle_interrupted(self, request_id):
-        return self.settle_upper_bound(request_id) if request_id in self._read_cost_totals().dispatches else self.release_not_sent(request_id)
 
     def _recover(self, matches, legacy_charge, accounting):
         if ledger_recovery.is_unverified(self.store.root):
@@ -648,7 +680,8 @@ class Budget:
         if over_bound and not tolerate_over_bound:
             raise UserError('接口用量超过配置边界；已停止并保留预留费用，请核对供应商。')
         amount = self.usage_amount(p, prompt, completion, cached)
-        if self._lookup_reservation(request_id)[1]:
+        reserve, settled = self._lookup_reservation(request_id)
+        if settled:
             return False
         settlement = {'amount': str(amount), 'prompt_tokens': prompt, 'completion_tokens': completion,
                       'cached_tokens': cached, 'cache_reported': cache_reported, 'cache_status': cache_status, **details}
@@ -658,7 +691,8 @@ class Budget:
             settlement['category'] = category
         if accounting:
             settlement['accounting'] = accounting
-        if over_bound:
+        if over_bound or amount > Decimal(reserve['amount']):
+            settlement['reserved_amount'] = reserve['amount']
             settlement['accounting'] = f"{accounting + '+' if accounting else ''}usage-over-bound"
             settlement['bounds'] = {'max_input_tokens': p['max_input_tokens'], 'max_output_tokens': cfg.max_output_tokens}
         if input_bytes is not None:
@@ -722,9 +756,8 @@ class Budget:
         return line
 
     @synchronized
-    def spend_by_model(self):
+    def spend_by_route(self):
         try:
-            totals = budget_reporting.today_model_costs(self._read_cost_totals(), self.clock(), with_pending=True)
-            return {model: amount for model, (amount, _) in totals.items()}
+            return budget_reporting.today_model_costs(self._read_cost_totals(), self.clock(), by_route=True)
         except (OSError, UserError, ValueError, TypeError):
             return {}

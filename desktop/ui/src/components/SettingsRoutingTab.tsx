@@ -41,6 +41,7 @@ type Props = {
 export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, onError }: Props) {
   const { role, options, presetName } = state;
   const plan = view.models.find((m) => m.id === view.use.peter)?.protocol === "chatgpt_plan";
+  const background = view.models.find((m) => m.id === view.use.background);
   const follow = plan ? "暂停，需单独选模型" : "跟随聊天模型";
 
   async function saveJsonOptions(asPreset = false) {
@@ -74,6 +75,12 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
 
   return (
     <div className={`${VEIL_PANEL} space-y-4`} style={VEIL_PANEL_STYLE}>
+      {plan && background && (
+        <p className="text-xs leading-relaxed">
+          订阅只用于聊天。开启日历自动记事时，最近对话和相关日程会交给记忆后台
+          （{background.label || background.model} · {background.endpoint_name}）判断，按后台模型单独计费。
+        </p>
+      )}
       {ROLES.map(([id, label]) => (
         <div key={id} className="flex items-center justify-between gap-3">
           <span className="text-sm">{label}</span>

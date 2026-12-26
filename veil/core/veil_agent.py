@@ -76,7 +76,6 @@ class Chat:
 
         prompts.validate()
         self.cfg, self.store, self.budget, self.model, self.background_model = cfg, store, budget, model, background_model
-        self.budget.cfg = cfg
         self.turn, self.bg, self.model_router = TurnState(), None, ModelRouter(store, cfg.id)
         self.path, self.session_path = f'{cfg.id}/chat.jsonl', store.root / cfg.id / 'chat-session.json'
         self._photo_cache = OrderedDict()
@@ -619,7 +618,7 @@ class Chat:
             self.turn.heart_enabled = context.heart_enabled
             self.turn.projected_heart = context.projected_heart
             self.turn.thought_sources = context.thought_sources
-            spend_before, request_id = long_tasks.turn_spend_marker(self), self.model_router.reserve_for_turn(self, context)
+            request_id = self.model_router.reserve_for_turn(self, context)
         except BaseException:
             self.expanded_groups, self._saved_chat_expanded_groups = previous_groups
             raise
@@ -661,7 +660,7 @@ class Chat:
                     resuming = bool(retry_of_request_id) and self.investigation.resumes(retry_of_request_id)
                     self.investigation.interrupt(reason, request_id, resuming)
             else:
-                long_tasks.record_paused_task(self, exc, request_id=retry_of_request_id or request_id, text=text, spend_before=spend_before)
+                long_tasks.record_paused_task(self, exc, request_id=retry_of_request_id or request_id, text=text)
             if not self.turn.persisted and context.mids:
                 self.fail_incoming(context.mids, reason=str(exc))
             if processing_batch:

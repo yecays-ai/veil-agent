@@ -442,6 +442,15 @@ class G202ModelRoutingTests(unittest.TestCase):
             self.assertGreater(reserves[dispatch['id']], rate * request['max_tokens'] / Decimal(1_000_000))
         self.assertEqual(budget.totals()[2], Decimal(0))
 
+    def test_near_limit_does_not_spend_the_last_cent_based_only_on_a_token_estimate(self):
+        harness = FakeProviderHarness({'fake-primary': lambda _: _fixture_reply('fake-primary', 'Unexpected.')})
+        cfg, _, budget, chat, _ = self._make_chat(harness, daily=Decimal('0.014'), authorized=[])
+        cfg.models.save({'output_limits': {'tools': 1024}})
+        with self.assertRaises(BudgetExceeded):
+            chat.send('offline test')
+        self.assertFalse(harness.calls)
+        self.assertEqual(budget.totals(), (0, 0, 0))
+
     def test_automatic_output_shrinks_to_amount_left_before_dispatch(self):
         self._write_character(CHARACTER_TOML.replace('[providers.primary]\n',
                                                  '[providers.primary]\nmax_output_tokens = 9000\n'))
@@ -562,6 +571,26 @@ class G202ModelRoutingTests(unittest.TestCase):
             self.assertNotIn('first-fixture', json.dumps(request['messages']))
             self.assertTrue(any(m.get('tool_call_id') == 'first' for m in request['messages']))
         self.assertTrue(any(m.get('reasoning') == 'second-fixture' for m in harness.calls[3]['messages']))
+
+    def test_missing_usage_ends_only_the_tool_turn_and_does_not_dispatch_tools(self):
+        def respond(req):
+            if len(harness.calls) == 1:
+                payload = _completion_json(req['model'], tool_calls=[_tool_call('bad', 'bubble_up', {'text': 'discard me'})])
+                del payload['usage']
+                return httpx.Response(200, json=payload)
+            return _fixture_reply(req['model'], 'Next round works.')
+
+        harness = FakeProviderHarness({'fake-primary': respond})
+        _, store, _, chat, _ = self._make_chat(harness)
+        chat.life_records.set_auto_record_enabled(False)
+        incoming, output = iter(['first', '/cost', 'again', '/quit']), []
+        run_chat(chat, input_fn=lambda _: next(incoming), output=output.append, drop=lambda: False, start_notes=False)
+        self.assertEqual(len(harness.calls), 2)
+        self.assertTrue(any('未返回有效用量' in str(item) for item in output))
+        self.assertEqual([r['content'] for r in store.read(chat.path) if r['role'] == 'assistant'], ['Next round works.'])
+        bills = [r for r in store.read('costs.jsonl') if r['type'] == 'settle']
+        self.assertEqual(len(bills), 2)
+        self.assertEqual(bills[0]['accounting'], 'request-usage-unknown')
 
     def test_sent_plain_reply_is_accounted_once_even_without_usage_or_when_interrupted(self):
         self._write_character(CHARACTER_TOML.split('[tools]')[0])
@@ -928,6 +957,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 chat.send('Continue this wake.', autonomy=True)
         previous = chat.paused_tasks.paused_task()
         self.assertIsNotNone(previous)
+        self.assertEqual(Decimal(previous['cost_cny']), budget.wake_cost(chat.cfg.id, wake_id))
         for attempt in range(previous['max_resume_attempts']):
             self._advance(3600)
             task = chat.paused_tasks.claim_due_paused_task(chat)
@@ -935,6 +965,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             resume_claimed(chat, task, lambda *_: None)
             current = chat.paused_tasks.paused_task(previous['id'])
             self.assertEqual(current['resume_attempts'], attempt + 1)
+            self.assertEqual(Decimal(current['cost_cny']), budget.wake_cost(chat.cfg.id, wake_id))
             self.assertEqual(current['request_id'], previous['request_id'])
         self._advance(3600)
         self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
@@ -1342,6 +1373,9 @@ class G202ModelRoutingTests(unittest.TestCase):
                 ids = [c['id'] for c in data['candidates']]
                 assert 'builtin:primary' in ids and 'builtin:backup' in ids
                 assert 'builtin:keyed_unauth' not in ids
+                prices = {c['id']: c['pricing'] for c in data['candidates']}
+                self.assertEqual(Decimal(prices['builtin:primary']['today_spend_cny']), Decimal('0.00036'))
+                self.assertEqual(Decimal(prices['builtin:backup']['today_spend_cny']), 0)
                 return httpx.Response(200, json=_completion_json(
                     'fake-primary', tool_calls=[_tool_call(
                         'm2', 'swap_brain', {'action': 'select', 'model_id': 'builtin:backup', 'reason': 'lower cost'})]))
@@ -1356,6 +1390,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         reply1 = chat.send('Inspect models and pick backup for this turn')
         self.assertEqual(reply1, 'Answered from selected backup.')
+        self.assertIn('default model "fake-primary"', str(harness.calls[-1]['messages']))
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary', 'fake-backup'])
         # Long-term default in models.json is UNCHANGED!
         self.assertEqual(cfg.models.selected('peter'), 'builtin:primary')
@@ -1412,7 +1447,9 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertGreater(normal, 128)
         self.assertTrue(all(128 < cap < normal for cap in (during_child, during_job)))
         self.assertLess(observed[0], Decimal('0.001'))
-        self.assertGreater(min(observed[1:]), Decimal('0.01'))
+        # Each active job keeps at least half the money left after this request's input.
+        for room, cap in zip(observed[1:], (during_child, during_job), strict=True):
+            self.assertGreaterEqual(room, Decimal(cap) * Decimal('0.000008'))
         self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_foreground_deepseek_keeps_explicit_role_and_provider_caps_during_work(self):

@@ -19,6 +19,7 @@ from veil.core.agent_types import (
 from veil.core.facts import (
     activity_view, short_activity_text as _short_context_value, tool_state,
 )
+from veil.core.model_settings import activity_paused
 from veil.paths import atomic_write_bytes
 from veil.tools import approvals
 
@@ -522,7 +523,7 @@ class AutonomyController:
         return self._scheduled_wake(allow_periodic, claim=True)
 
     def _scheduled_wake(self, allow_periodic, *, claim):
-        if not self.activity.enabled():
+        if not self.activity.enabled() or activity_paused(self.chat.cfg, 'autonomy'):
             return False
         current = datetime.now().astimezone()
         alarms = [a for a in self._pending_alarms() if self._local_time(a['at']) <= current]

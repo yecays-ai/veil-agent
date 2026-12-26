@@ -15,6 +15,7 @@ from veil.core.model_routing import (
     RATE_LIMIT_COOLDOWN_BASE_SECONDS, _can_auto_resume, _parse_iso, _redact,
     read_routing_state, save_routing_state,
 )
+from veil.core.model_settings import activity_paused
 from veil.system import ledger_recovery
 from veil.tools.tool_access import SIDE_EFFECT_TOOLS
 from veil.tools.host_turn import current_execution_task
@@ -525,7 +526,6 @@ class PausedTasks:
                     if item not in existing['completed_results']:
                         existing['completed_results'].append(item)
                 compact_results = existing['completed_results']
-                cost_cny = format_cny(Decimal(existing['cost_cny']) + Decimal(cost_cny))
             now_iso = self.router._now().isoformat()
             record = {
                 'id': existing['id'] if same_task else uuid.uuid4().hex,
@@ -660,6 +660,8 @@ class PausedTasks:
             if ledger_recovery.is_unverified(chat.store.root):
                 return None
             role = task.get('role') or ('autonomy' if task.get('autonomy') else 'peter')
+            if activity_paused(chat.cfg, role):
+                return None
             candidates = self.router._candidates_for_role(chat.cfg, role)
             has_real_models = self.router._should_check_key(chat.cfg, chat.model)
             eligible_any = [c for c in candidates if (not has_real_models or c.get('key_set'))]
@@ -749,14 +751,7 @@ class PausedTasks:
         }, ensure_ascii=False, separators=(',', ':'))
 
 
-def turn_spend_marker(chat):
-    try:
-        day, _, pending = chat.budget.totals()
-        return day + pending
-    except UserError:
-        return None
-
-def record_paused_task(chat, exc, *, request_id, text, spend_before=None):
+def record_paused_task(chat, exc, *, request_id, text):
     """Persist an interrupted task when all authorized model candidates are unavailable."""
     tasks = getattr(chat, 'paused_tasks', None)
     if tasks is None or not getattr(exc, 'all_candidates_unavailable', False) or chat.user_stop.is_set():
@@ -768,15 +763,13 @@ def record_paused_task(chat, exc, *, request_id, text, spend_before=None):
     task_id = task['task_id'] if isinstance(task, dict) and task.get('status') == 'active' else ''
     goal = str(text or '')[:500]
     try:
-        day, _, pending = chat.budget.totals()
-        cost = max(Decimal(0), (day + pending) - spend_before) if spend_before is not None else Decimal(0)
+        cost = chat.budget.wake_cost(chat.cfg.id, chat.bg.run_id) if chat.bg and chat.bg.run_id else Decimal(0)
     except UserError:
         cost = Decimal(0)
-    record = tasks.save_paused_task(
+    return tasks.save_paused_task(
         chat, role='autonomy', autonomy=True, request_id=request_id, goal=goal,
         input_text=text, completed_results=list(chat.turn.tool_summaries or ()),
         failure_reason=str(exc), failed_candidates=getattr(exc, 'failed_candidates', ()),
         cost_cny=format_cny(cost), task_id=task_id,
         reply_route=chat.turn.reply_route, reply_origin=chat.turn.reply_origin,
     )
-    return record
