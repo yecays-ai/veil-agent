@@ -527,6 +527,7 @@ output_cny_per_million = "8"
     def test_one_tool_send_places_the_private_note_on_its_last_saved_piece(self):
         from veil.chat.stickers import StickerLibrary, marker
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        cfg.models.save({"builtin_overrides": {"fake": {"max_input_tokens": 12000}}})
         shown = []
         chat = Chat(cfg, self.store, self.budget, self.model, output=shown.append)
         chat.sticker_library = StickerLibrary(self.root / 'stickers')

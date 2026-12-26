@@ -42,7 +42,7 @@ class AutonomyTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.cfg = write_wake_character(self.root, input_tokens=6500, character='user_name = "Lan"', config='''[autonomy]
+        self.cfg = write_wake_character(self.root, input_tokens=12000, character='user_name = "Lan"', config='''[autonomy]
 interval_minutes = 1
 daily_max_runs = 2
 daily_budget_cny = "2"
@@ -1470,6 +1470,7 @@ daily_budget_cny = "2"
         from test_tools import ToolLoopTests
         helper = ToolLoopTests()
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4, 'max_output_tokens': 50})
+        cfg.models.save({"builtin_overrides": {"fake": {"max_input_tokens": 6500}}})
         calls = [helper.tool_call('read_notes', '{"path":"lab/source.md"}', 'read'),
                  helper.tool_call('scribble', '{"operation":"append","path":"lab/progress.md","content":"confirmed"}', 'write')]
         model = Mock(side_effect=[(helper.message(calls), 100, 20, 0), RuntimeError('fixture lost reply')])
