@@ -4,7 +4,7 @@ import re
 import sqlite3
 import time
 
-from veil.brain.storage.brain_events import STAGE_EVIDENCE
+from veil.brain.storage.brain_events import STAGE_EVIDENCE, chat_revisions
 from veil.brain.storage.brain_read import connect_readonly
 from veil.brain.storage.primitives import SOURCE_REF, norm_text as _norm_text
 from veil.core.agent_types import character_can_read_chat, character_chat_text, identity_text, message_id_for, timeline_time, whisper_payload
@@ -187,12 +187,24 @@ class LearnedEvidence:
                         cursor = conn.execute(sql + ' LIMIT ?', (owner, pages * size))
                     yield cursor.fetchmany(size)
 
+            revisions = {}
             if 'event_ledger' in tables and 'events' in tables:
                 owner = 'event_id' if pointer_kind == 'event' else 'memory_id'
-                for rows in read_pages(f"SELECT payload_json FROM {STAGE_EVIDENCE} WHERE {owner}=? ORDER BY ledger_seq DESC,id DESC",
+                revisions = chat_revisions(conn, (r[0] for r in conn.execute(f'SELECT event_id FROM events WHERE {owner}=?', (pointer_id,))))
+                for revision in revisions.values():
+                    for mid in revision['source'].get('message_ids', []):
+                        raw = chat_index.get(mid) if isinstance(mid, str) else None
+                        if raw and timeline_time(raw.get('edited_at')) <= timeline_time(revision.get('at')):
+                            result['origins'].add(mid)
+                            result['infos'][mid] = raw
+                        else:
+                            result['missing_origin'] = True
+                for rows in read_pages(f"SELECT event_id,id,payload_json FROM {STAGE_EVIDENCE} WHERE {owner}=? ORDER BY ledger_seq DESC,id DESC",
                                        pointer_id, EVIDENCE_STAGE_PAGES, EVIDENCE_PAGE_ROWS):
                     result['scanned'] += len(rows)
                     for row in rows:
+                        if row['event_id'] in revisions and row['id'] <= revisions[row['event_id']]['ledger_id']:
+                            continue
                         try:
                             payload = json.loads(row['payload_json'])
                         except (ValueError, TypeError):
@@ -204,7 +216,7 @@ class LearnedEvidence:
                 else:
                     result.update(truncated=True, unavailable=True, reason='evidence_window_truncated')
 
-            if memory_id and 'quotes' in tables:
+            if memory_id and not revisions and 'quotes' in tables:
                 quote_texts, quote_truncated = set(), False
                 for rows in read_pages("SELECT text FROM quotes WHERE memory_id=? AND speaker='user' ORDER BY ord,rowid",
                                        memory_id, EVIDENCE_QUOTE_PAGES):

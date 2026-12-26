@@ -217,6 +217,23 @@ class EventMemoryTests(unittest.TestCase):
         row = self.memory._brain_read(lambda r: r.memory(mid))
         self.assertEqual((row['title'], row['why_remembered']), ('Sunrise', 'New reason'))
 
+    def test_reason_only_panel_edit_wins_even_during_embedding(self):
+        saved = self.native.events.record('Lantern at dawn.', 'Lantern', why='Old reason')
+        mid = saved['memory_id']
+        self.native._search({'query': 'Lantern'})
+        edits = []
+
+        def edit(_):
+            edits.append(self.native.panel_edit(mid, {'why_remembered': 'My own reason.'})[0])
+
+        with patch.object(self.memory, 'embedder', return_value=edit):
+            result = self.native.invoke('hold', {'target_id': mid, 'content': 'Another dawn.', 'why_remembered': 'Stale reason.'})
+        self.assertEqual(edits, [True])
+        self.assertEqual(result[1], '被拒绝', result)
+        self.assertEqual(self.native.invoke('trace_mem', {'bucket_id': mid, 'why_remembered': 'Stale reason.'})[1], '被拒绝')
+        row = self.memory._brain_read(lambda reader: reader.memory(mid))
+        self.assertEqual((row['body'], row['why_remembered']), ('Lantern at dawn.', 'My own reason.'))
+
     def test_keep_existing_story_still_commits_new_timeline_stage(self):
         old = 'I got absorbed in the workshop before texting. She felt forgotten.'
         self.save(old, 'The morning text')

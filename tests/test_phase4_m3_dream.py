@@ -546,6 +546,52 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertIn('of 1', timeline)
         self.assertIn('I thought she wanted advice.', timeline)
 
+    def test_deleted_quote_during_embedding_cannot_reach_story_or_profile(self):
+        now = ['2026-12-03T23:40:00+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
+        path = f'{cfg.id}/chat.jsonl'
+        quote = 'Cotton paper at the west gate.'
+        store.append(path, {'message_id': 'note', 'role': 'user', 'content': quote})
+        saved = native.events.record('We chose a marker.', 'Meeting', source={'kind': 'chat', 'message_ids': ['note']})
+
+        def model(messages, **kwargs):
+            item = json.loads(messages[-1]['content'])['new_experiences'][0]
+            ref = item['source_chat']['ref']
+            return json.dumps({
+                'event_revisions': [dict(memory_ref=item['ref'], story=quote, reason='The marker.')],
+                'cognition_updates': [dict(section='facts', kind='rewrite', text=quote, evidence_refs=[ref], reason='The marker.')],
+            }), 120, 30, 0, 'stop'
+
+        def withdraw(_):
+            store.remove_records(path, [0], preserve_before=0)
+
+        memory.embedder = lambda: withdraw
+        results = self.dream(memory, profile, model, now_fn=budget.clock).run_once(force=True)['results']
+        self.assertEqual(results['event_revisions'][0]['outcome'], 'conflict')
+        self.assertEqual(results['rejected_ungrounded'], 1)
+        self.assertEqual(memory.content_for(saved['memory_id']), 'We chose a marker.')
+        self.assertNotIn(quote, profile.read()['facts']['text'])
+
+    def test_revision_origins_survive_rephrasing_but_cannot_close_a_later_stage(self):
+        now = ['2026-12-03T23:40:00+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
+        for mid, text in [('old', 'All done.'), ('new', 'Next week again.')]:
+            store.append(f'{cfg.id}/chat.jsonl', {'role': 'user', 'message_id': mid, 'content': text})
+        events, dream = native.events, self.dream(memory, profile, now_fn=budget.clock)
+        saved = events.record('Done.', 'Meeting', source={'kind': 'chat', 'message_ids': ['old']})
+        eid, mid = saved['event_id'], saved['memory_id']
+        self.assertEqual(events.revise(eid, 'Back on.', source={'kind': 'chat', 'message_ids': ['new']}), 'revised')
+        self.assertEqual(events.revise(eid, 'Still on.'), 'revised')
+        events.record('Booking needed.', 'Meeting', event_id=eid, source={'kind': 'chat', 'message_ids': ['assistant']})
+        cards = dream._read_db_memories(mid)
+        dream._source_chats(cards)
+        self.assertEqual(cards[0]['chat_refs'], ['chat:new'])
+        self.assertFalse(cards[0]['ending_evidence'])
+        refs = ['event:' + eid, 'memory:' + mid]
+        self.assertEqual(profile._evaluate_sources(refs)['valid_origin_count'], 1)
+        store.remove_records(f'{cfg.id}/chat.jsonl', [1], preserve_before=0)
+        self.assertEqual(profile._evaluate_sources(refs)['valid_origin_count'], 0)
+
     def test_nightly_noop_completes_without_retrying_same_night(self):
         now = ['2026-12-03T23:40:00+08:00']
         store, cfg, budget, memory, profile, native = self.brain(now)

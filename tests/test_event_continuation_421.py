@@ -988,6 +988,22 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(stage['source']['count'], 2)       # u-long is one message, not its chunks
         self.assertEqual(stage['source']['message_ids'], ['u-long', 'a-short'])
 
+    def test_shortened_message_replaces_its_first_chunk_after_restart(self):
+        clock = ['2026-11-20T11:00:00+08:00']
+        self.cfg.provider['max_output_tokens'] = 1024
+        feature = self.make_feature(clock)
+        self.store.append(feature.chat_path, {'message_id': 'city', 'role': 'user', 'content': 'Old port. ' + 'detail ' * 500,
+                                              'time': '2026-11-20T10:00:00+08:00'})
+        self.model.entries = [{'title': 'Trip', 'text': 'Old port.', 'messages': [1]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.assertTrue(feature.pending())
+        self.store.update_record(feature.chat_path, 0, {'content': 'New port.'})
+        self.model.entries = [{'title': 'Trip', 'text': 'New port.', 'messages': [1]}]
+        self.assertEqual(self.make_feature(clock).run_if_due(force=True), 'written')
+        stage, entry = self.assert_saved_digest_stage('New port.')
+        self.assertNotIn('Old port.', self.memory.content_for(entry['memory_id']))
+        self.assertIn('New port.', self.events.timeline(stage['event_id'])[0])
+
     def test_a_closed_experience_cannot_block_the_batch_forever(self):
         clock = ['2026-11-20T09:00:00+08:00']
         feature = self.make_feature(clock)

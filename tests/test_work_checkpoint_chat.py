@@ -33,6 +33,18 @@ class WorkCheckpointChatTests(unittest.TestCase):
         checkpoint.complete('r1')
         self.work_id = checkpoint.capture_work()['id']
 
+    def test_damaged_checkpoint_does_not_cancel_a_saved_edit_or_relationship_review(self):
+        from veil.chat.interactions import edit_message
+
+        self.store.append(self.chat.path, {'role': 'user', 'content': 'Old', 'message_id': 'u1', 'request_id': 'r1'})
+        self.chat.investigation.path.write_text('{"evidence":[]}', encoding='utf8')
+        self.chat.output = Mock()
+        self.chat.profile = Mock(lock=self.store.mutex)
+        self.assertEqual(edit_message(self.chat, 'u1', 'New')['content'], 'New')
+        self.chat.profile.reverify_relationship_evidence.assert_called_once()
+        self.assertIn('检查点', self.chat.output.call_args.args[0])
+        self.assertEqual(self.chat.investigation.path.read_text(encoding='utf8'), '{"evidence":[]}')
+
     def test_the_checkpoint_is_offered_on_the_first_request_and_not_again(self):
         self.chat.send('first')
         context = system_text(self.model.call_args.args[0])

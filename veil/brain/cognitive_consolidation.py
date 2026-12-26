@@ -311,7 +311,8 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         for m in memories:
             quotes = m.pop('chat_quotes', {})
             revision_at = m.pop('revision_at', None)
-            if revision_at:
+            revision_ending = m.pop('revision_ending', False)
+            if revision_ending:
                 # A missing last line cannot promote an earlier quote to closing evidence.
                 m['chat_refs'] = list(reversed(quotes))
                 m['source_chat_id'] = next((r[5:] for r in m['chat_refs']
@@ -323,12 +324,12 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 row, quote = saved.get(ref[5:]), quotes.get(ref)
                 if not row or row['role'] != 'user' or _contains_secret(row['text']):
                     continue
-                if revision_at and timeline_time(row.get('edited_at')) > timeline_time(revision_at):
+                if revision_at and quote is None and timeline_time(row.get('edited_at')) > timeline_time(revision_at):
                     continue
                 if quote is None or chat_quote_matches(quote, row['text'], limit):
                     versions[ref] = _sha(row['text'])
             m['chat_refs'] = [ref for ref in m['chat_refs'] if ref in versions][:6]
-            if revision_at and source in versions:
+            if revision_ending and source in versions:
                 ending = {source: ' '.join(saved[source[5:]]['text'].split())}
             m['ending_evidence'] = {ref: q for ref, q in ending.items()
                                     if ref in versions and ' '.join(q.split()) == ' '.join(saved[ref[5:]]['text'].split())}

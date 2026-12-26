@@ -389,7 +389,7 @@ class EventMemory:
         raw_kinds = source.get('kinds') if isinstance(source.get('kinds'), list) and source.get('kinds') else ([source['kind']] if isinstance(source.get('kind'), str) and source['kind'] else [])
         kinds = [str(it) for it in raw_kinds if isinstance(it, str) and it]
         out = {'kind': '+'.join(dict.fromkeys(kinds)) or 'unknown',
-               **{k: source[k] for k in ('from', 'to') if isinstance(source.get(k), str) and source[k]}}
+               **{k: source[k] for k in ('from', 'to', 'version') if isinstance(source.get(k), str) and source[k]}}
         if type(source.get('count')) is int and source['count'] > 0:
             out['count'] = source['count']
         if isinstance(source.get('message_ids'), list):
@@ -491,10 +491,14 @@ class EventMemory:
         identity_text = ' '.join(text.split())
         stage_id = 's-' + hashlib.sha1(f'{title or ""}|{identity_text}|{key}'.encode('utf-8')).hexdigest()[:16]
         existing, pending_reuse = self._find_recorded_stage(stage_id, source_key)
+        replacing = False
         if existing is not None and existing['state'] == 'committed':
-            return (self._duplicate_stage_receipt(existing, None, title, '')
-                    if resume_batch and source_key and source_key == existing.get('source_key')
-                    else self._duplicate_stage_receipt(existing, event_id, title, interpretation))
+            if not resume_batch or not source_key or source_key != existing.get('source_key'):
+                return self._duplicate_stage_receipt(existing, event_id, title, interpretation)
+            version = (source or {}).get('version')
+            if not version or version == (existing.get('source') or {}).get('version'):
+                return self._duplicate_stage_receipt(existing, None, title, '')
+            replacing, pending_reuse = True, existing
         if pending_reuse is not None:
             stage_id = str(pending_reuse.get('stage_id') or stage_id)
         event, seen_event, updated, confidence = self._record_target(
@@ -511,8 +515,9 @@ class EventMemory:
             **({'interpretation': ' '.join(interpretation.split())[:300]} if interpretation else {}),
         }
         versions = source.get('versions') if isinstance(source, dict) else None
-        pending = dict(stage, source_versions=versions) if versions else stage
-        authority.write_event_rows(lambda db: brain_events.journal_stage(db, pending, event, supersede=bool(pending_reuse is not None and source_key)))
+        if not replacing:
+            pending = dict(stage, source_versions=versions) if versions else stage
+            authority.write_event_rows(lambda db: brain_events.journal_stage(db, pending, event, supersede=bool(pending_reuse is not None and source_key)))
         old_story, memory_id = event.get('story'), event.get('memory_id')
         old_projection = self.memory.content_for(memory_id) if memory_id else None
 
@@ -526,13 +531,24 @@ class EventMemory:
             return pending_reply(conflict=True)
         collected, direct, evidence = self.story.stage_evidence(stage)
         locked = bool(memory_id and (self._is_locked(memory_id) or self._lan_edited(event) or not self._visible(event)))
+        if replacing:
+            if locked or is_finished(seen_event) or existing not in committed:
+                return pending_reply(locked_state=locked, conflict=True)
+            # Keep the committed copy until story, evidence and projection can be replaced together.
+            committed.remove(existing)
+            if not committed:
+                event['title'] = title
+        stages = brain_events.ordered_stages(committed + [stage]) if replacing else committed + [stage]
+        stage['_evidence'] = evidence
         story, story_source, story_pending = ((old_story, event.get('story_source'), True) if locked
-                                              else self.story.compose(committed + [dict(stage, _evidence=evidence)], stage['text'], event))
+                                              else self.story.compose(stages, stage['text'], {} if replacing else event))
+        stage.pop('_evidence')
+        if replacing and story_pending:
+            return pending_reply()
         projection = self.projection(story)
         story_unchanged = not story_pending and story == old_story and projection == old_projection
         if (source_seen := self._normalise_source(self._evidence_source(collected))) and not stage.get('source'):
             stage['source'] = source_seen
-        stages = committed + [stage]
         event.update(**brain_events.stage_summary(stages), **narrative_fields(story, story_source, story_pending, stages),
                      last_saved_at=saved_at.isoformat(), confidence=confidence, revision=int(event.get('revision') or 0) + 1)
         ledger_rows = ([('event-review', {'at': saved_at.isoformat(), 'event_id': event['event_id'],
@@ -546,7 +562,7 @@ class EventMemory:
                 title=event.get('title') or title or 'Event', importance=importance, pinned=pinned,
                 embedder=None if story_unchanged else self._embedder(), old_story=old_story or '',
                 operation_reason='事件故事更新', ledger_rows=ledger_rows, seen_projection=old_projection,
-                seen_event=seen_event, defer_story=locked, allow_locked_stage=True)
+                seen_event=seen_event, defer_story=locked, allow_locked_stage=not replacing, replace_stage=replacing)
         except ProjectionConflict:
             return pending_reply(locked_state=locked, conflict=True)
         except Exception:
@@ -565,7 +581,7 @@ class EventMemory:
         }
 
     @_serialized
-    def apply_dream_revision(self, mem, op):
+    def apply_dream_revision(self, mem, op, *, if_current=None):
         story = normalize_paragraphs(op.get('story', ''))
         if not mem.get('whole') or not story or contains_secret(story):
             return 'needs_full_revision'
@@ -575,14 +591,14 @@ class EventMemory:
             return 'conflict'
         if story == normalize_paragraphs(mem['event_story']):
             return 'unchanged'
-        status = self.revise(mem['event_id'], story, why=op['reason'], seen=mem['body'], seen_story=mem['event_story'])
+        status = self.revise(mem['event_id'], story, why=op['reason'], seen=mem['body'], seen_story=mem['event_story'], if_current=if_current)
         if status == 'write_failed':
             raise RuntimeError('event_revision_write_failed')
         return status
 
     @_serialized
     def revise(self, event_id, text, title='', seen=None, why='整理', *, why_remembered='', merge_sources=None,
-               source=None, seen_story=None, archive_raw=False, source_key=''):
+               source=None, seen_story=None, archive_raw=False, source_key='', if_current=None):
         if self.revision_recorded(source_key):
             return 'revised'
         event = self._event(event_id)
@@ -613,7 +629,7 @@ class EventMemory:
             self.memory.brain_authority.commit_event_bundle(
                 event=updated, projection=self.projection(text) if memory_id else None, title=explicit_title,
                 why_remembered=why_remembered,
-                if_current=chat_source_guard(self.memory, (source or {}).get('versions')),
+                if_current=if_current or chat_source_guard(self.memory, (source or {}).get('versions')),
                 embedder=self._embedder(), old_story=old_story, merge_sources=merge_sources,
                 archive_raw=archive_raw or bool(explicit_title), operation_reason='事件故事修订',
                 seen_projection=old_projection if memory_id else None, seen_event=event,
@@ -688,7 +704,7 @@ class EventMemory:
         return self.recovery.dream_pass(why)
 
     @_serialized
-    def attach_memory(self, memory_id, to_event_id, why='整理：接到旧事件', *, story=None, snapshots=None):
+    def attach_memory(self, memory_id, to_event_id, why='整理：接到旧事件', *, story=None, snapshots=None, if_current=None):
         source, target = self._event(self.event_for_memory(memory_id)), self._event(to_event_id)
         if not target or is_retired(target) or not self._visible(target) or not target.get('memory_id'):
             return 'unknown'
@@ -709,7 +725,7 @@ class EventMemory:
         if validation := validate_attach(source, target, (source_count, len(self.stages(to_event_id))), snapshots, self.projection):
             return validation
         status = self.revise(to_event_id, story, why=why, seen=snapshots[1]['body'],
-                             seen_story=snapshots[1]['event_story'], merge_sources={memory_id: snapshots[0]['body']})
+                             seen_story=snapshots[1]['event_story'], merge_sources={memory_id: snapshots[0]['body']}, if_current=if_current)
         if status == 'write_failed':
             raise RuntimeError('event_merge_write_failed')
         return 'moved' if status == 'revised' else status

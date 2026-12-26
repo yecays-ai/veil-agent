@@ -960,9 +960,32 @@ class RealMemoryTests(test_native_memory.Fixture):
             with self.assertRaises(UserError):
                 feature._save_entry({'title': 'Trip', 'text': 'Old plan.'}, source, 'chat:trip', 0)
         self.store.update_record(feature.chat_path, 0, {'content': 'Revised plan.'})
-        self.assertEqual(feature.events.retry_pending(), 0)
+        embed = Mock()
+        with mock.patch.object(self.memory, 'embedder', return_value=embed):
+            self.assertEqual(feature.events.retry_pending(), 0)
+        embed.embed.assert_not_called()
         self.assertFalse(feature.events.story.read_events('event-stages', stage_scope='runnable'))
         self.assertFalse(feature.events.stages())
+
+    def test_replay_with_edited_input_replaces_one_stage_even_if_its_receipt_was_lost(self):
+        self.cfg.memory['experience'] = {}
+        feature = ExperienceMemory(self.cfg, self.store, Budget(self.store), None,
+                                   'fake/chat.jsonl', self.memory, load_settings({'enabled': True}))
+        self.store.append(feature.path, {'kind': 'checkpoint', 'through_position': 0})
+        self.store.append(feature.chat_path, long_talk(DAY1)[0])
+
+        def save(text):
+            return feature._save_entry({'title': 'Trip', 'text': text}, feature._chat_source(feature.pending()), 'chat:trip#0', 0)
+
+        with mock.patch.object(self.store, 'append', side_effect=OSError('receipt lost')):
+            with self.assertRaises(OSError):
+                save('Old port.')
+        self.store.update_record(feature.chat_path, 0, {'content': 'New port.'})
+        mid = save('New port.')
+        self.assertIsNone(save('Another phrasing.'))
+        self.assertEqual(self.memory.content_for(mid), 'New port.')
+        self.assertEqual([s['text'] for s in feature.events.stages()], ['New port.'])
+        self.assertEqual(len([row for row in feature._events() if row['kind'] == 'entry']), 1)
 
     def test_pending_event_survives_hard_deletion_of_its_related_note_without_a_dangling_link(self):
         self.cfg.memory['experience'] = {}

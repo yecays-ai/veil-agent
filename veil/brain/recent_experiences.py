@@ -436,7 +436,7 @@ class ExperienceRecoveryMixin:
     def _verified_recovery_item(item, visible):
         source_key, ids = item.get('source_key') or '', item.get('message_ids') or []
         if source_key.startswith('chat:') and not item.get('deferred'):
-            ids = [part.split('#', 1)[0] for part in source_key[5:].split('|')]
+            ids = [part.split('#', 1)[0].split('@', 1)[0] for part in source_key[5:].split('|')]
         if not source_key or not ids or any(mid not in visible for mid in ids):
             return None
         ids = list(dict.fromkeys(ids))

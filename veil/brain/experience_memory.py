@@ -9,7 +9,7 @@ from decimal import Decimal
 
 from veil import prompts
 from veil.brain.background_tick import PeriodicBackgroundTick
-from veil.brain.consolidation_state import experience_cap, load_experience_settings as load_settings
+from veil.brain.consolidation_state import _sha, experience_cap, load_experience_settings as load_settings
 from veil.brain.content_safety import contains_secret
 from veil.brain.event_story import preview
 from veil.brain.memory_agent import record_memory, revise_memory
@@ -455,7 +455,8 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             batch = [batch[n - 1] for n in sorted(set(refs))]
         ids = list(dict.fromkeys(r['id'] for r in batch))
         return {'kind': 'chat', 'from': batch[0]['time'].isoformat(), 'to': batch[-1]['time'].isoformat(),
-                'message_ids': ids, 'count': len(ids), 'versions': versions}
+                'message_ids': ids, 'count': len(ids), 'versions': versions,
+                'version': _sha([versions[mid] for mid in ids])[:16]}
 
     def _decisions(self, output, candidates):
         payload = parse_json_object(output)
@@ -502,9 +503,12 @@ class ExperienceMemory(ExperienceRecoveryMixin):
     def _save_entry(self, entry, source, source_key, index):
         rows = self._events()
         # A batch can cross an upgrade after a standalone entry was stored, but before the cursor advanced.
-        if source_key and (prior := next((r for r in rows if r.get('kind') == 'entry' and r.get('source_key') == source_key
-                                         and r.get('entry_index', 0) == index), None)):
+        prior = source_key and next((r for r in rows if r.get('kind') == 'entry' and r.get('source_key') == source_key
+                                     and r.get('entry_index', 0) == index), None)
+        if prior and not (source or {}).get('version'):
             return prior.get('memory_id')
+        if prior and (not prior.get('stage_id') or not self._alive(prior.get('memory_id'))):
+            return None
         saved = record_memory(self.memory, {'content': entry['text'], 'title': entry['title'],
                                           'link_to': entry.get('continues')},
                               events=self.events, via='experience', source=source,
@@ -512,9 +516,9 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         if saved.get('pending'):
             raise UserError('经历整理的事件还在等待恢复，没有推进游标。')
         memory_id, stage_id = saved['memory_id'], saved['stage_id']
-        if not (saved.get('duplicate') and any(r.get('kind') == 'entry' and r.get('stage_id') == stage_id for r in rows)):
+        if not prior:
             self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id, 'stage_id': stage_id, 'source_key': source_key, 'entry_index': index, 'time': self.budget.clock()})
-        return memory_id
+        return None if prior and saved.get('duplicate') else memory_id
 
     def _preserve_rejected_update(self, update, seen, source_key, reason):
         key = source_key or f'rejected:{update["id"]}:{hashlib.sha1(str(update.get("text") or "").encode("utf-8")).hexdigest()[:10]}'
@@ -535,7 +539,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                 event = self.events.event_row_for_memory(memory_id)
                 self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'time': self.budget.clock(),
                                               'source_key': source_key, 'event_id': event['event_id'] if event else None})
-            return 'covered' if recovery else True
+            return 'covered' if recovery or (reported and (source or {}).get('version')) else True
         if not memory_id or not self._alive(memory_id):
             return 'missing' if recovery else False
         if self.sidecar.locked(memory_id):
@@ -547,7 +551,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                 self._preserve_rejected_update(update, seen, source_key, 'event closed')
             return 'closed'
         if reported:
-            return 'covered' if recovery else True
+            return 'covered' if recovery or (source or {}).get('version') else True
         if recovery and (not isinstance(seen, str) or not seen.strip()):
             return 'no-version'
         previous = self.memory.content_for(memory_id)
@@ -621,9 +625,10 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         message_ids = source['message_ids']
         bits = []
         for it in batch:
-            key = it['id'] if it['chunks'] == 1 else f"{it['id']}#{it['chunk']}"
-            if it.get('partial') or it.get('offset'):
-                key += f"@{it.get('offset', 0)}+{len(it['text'])}"
+            # The first fragment keeps its identity even when an edit makes it fit in one piece.
+            key = it['id'] if not it['chunk'] else f"{it['id']}#{it['chunk']}"
+            if it.get('offset'):
+                key += f"@{it['offset']}"
             bits.append(key)
         source_key = 'chat:' + '|'.join(bits)
         self._failure_context = {'source_key': source_key, 'covers': span, 'message_ids': message_ids}
@@ -641,13 +646,20 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                     {**{k: v for k, v in r.items() if k not in ('text', 'messages')}, 'draft': r['text'],
                      'failure_time': self.budget.clock(), 'model': str((self.cfg.provider or {}).get('model') or ''), 'what': 'unfixed_draft'}
                     for r in review], covers=span, message_ids=message_ids, source=source)
+            entry_counts = {}
             for item in sorted(decisions, key=lambda it: it['kind'] != 'update'):
                 evidence = self._chat_source(batch, item['messages'])
                 if item['kind'] == 'entry':
-                    written += self._save_entry(item, evidence, source_key, item['entry_index']) is not None
+                    # A retried batch may return its entries in a different order.
+                    key = 'chat:' + '|'.join(bit for bit, row in zip(bits, batch) if row['id'] in evidence['message_ids'])
+                    index = item['entry_index'] if key == source_key else entry_counts.get(key, 0)
+                    entry_counts[key] = index + 1
+                    written += self._save_entry(item, evidence, key, index) is not None
                     continue
-                mid, seen, update_key = item['id'], item['seen'], f'{source_key}:{item["id"]}'
+                mid, seen, update_key = item['id'], item['seen'], f'{source_key}:{item["id"]}:{evidence["version"]}'
                 result = self._save_update(item, seen, source_key=update_key, source=evidence)
+                if result == 'covered':
+                    continue
                 if result == 'closed':
                     rejected.append({'memory_id': mid, 'reason': 'event closed'})
                 elif result == 'locked':

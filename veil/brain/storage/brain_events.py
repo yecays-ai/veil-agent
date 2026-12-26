@@ -147,6 +147,17 @@ def append_ledger(connection, kind, row, *, source_file='__live__', source_seq=N
          row.get('event_id'), stage_id, row.get('memory_id'), _as_json(payload)))
 
 
+def chat_revisions(connection, event_ids):
+    """A later rephrasing does not undo the last chat-backed revision's evidence boundary."""
+    rows = connection.execute("""
+        SELECT r.event_id,r.id,r.payload_json FROM json_each(?) e JOIN event_ledger r ON r.id=(
+            SELECT id FROM event_ledger WHERE event_id=e.value AND kind='event-revision'
+            AND json_valid(payload_json) AND json_extract(payload_json,'$.state')='done'
+            AND json_extract(payload_json,'$.source.kind')='chat' ORDER BY id DESC LIMIT 1)
+    """, (_as_json(list(event_ids)),))
+    return {eid: dict(json.loads(raw), ledger_id=seq) for eid, seq, raw in rows}
+
+
 def imported_row_count(connection, source_file, sha256):
     row = connection.execute(
         "SELECT row_count FROM event_ledger_imports WHERE source_file=? AND sha256=? AND completed_at!=''",
