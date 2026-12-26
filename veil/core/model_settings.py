@@ -13,6 +13,7 @@ import stat
 import threading
 
 from veil.core.agent_types import RequestNotSent, format_cny
+from veil.core.chatgpt_plan import PLAN_LOGIN, PLAN_PROTOCOL, PLAN_URL
 from veil.core.facts import native_token_limits
 from veil.core.runtime_env import env_file, exclusive_file_lock
 from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
@@ -21,9 +22,6 @@ BUILTIN_PREFIX = 'builtin:'
 ROLES = ('peter', 'autonomy', 'background', 'glance', 'delegate', 'image_gen')
 GLANCE_DEFAULT_MODEL = 'grok-4.6'
 PROTOCOLS = ('openai', 'gemini_native')
-PLAN_PROTOCOL = 'chatgpt_plan'
-PLAN_URL = 'https://api.openai.com/v1'
-PLAN_LOGIN = '请在本机运行 python -m veil.core.chatgpt_plan login 授权 ChatGPT 订阅。'
 INPUT_MODALITIES = ('text', 'image', 'audio', 'pdf', 'video')
 PROTOCOL_FIELDS = ('requires_user_wake', 'story_thinking')
 MODEL_CAPABILITIES = ('provider_output_tokens', 'reasoning_field', 'input_modalities', 'protocol', *PROTOCOL_FIELDS)

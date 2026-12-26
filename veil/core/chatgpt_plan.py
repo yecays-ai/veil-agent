@@ -14,10 +14,12 @@ from uuid import uuid4
 import httpx
 import jwt
 
-from veil.core.model_settings import PLAN_LOGIN, PLAN_URL
 from veil.core.runtime_env import exclusive_file_lock
 from veil.paths import atomic_write_bytes
 
+PLAN_PROTOCOL = 'chatgpt_plan'
+PLAN_URL = 'https://api.openai.com/v1'
+PLAN_LOGIN = '请在本机运行 python -m veil.core.chatgpt_plan login 授权 ChatGPT 订阅。'
 ISSUER = 'https://auth.openai.com'
 PLAN_SCOPE = 'chatgpt.tokens.use.direct'
 SCOPES = 'openid profile email offline_access resource.invoke ' + PLAN_SCOPE
