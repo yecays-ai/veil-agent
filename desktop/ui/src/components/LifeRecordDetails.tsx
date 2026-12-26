@@ -1,5 +1,5 @@
 import type { Row, Life } from "./lifeRecordsModel";
-import { labels, recurring, due, dayDifference, today, stateLabels, surface, input } from "./lifeRecordsModel";
+import { labels, recurring, dayDifference, today, stateLabels, surface, input, followupLabel, todoDone, todoCanToggle, todoToggleBody } from "./lifeRecordsModel";
 import { VEIL_MUTED } from "./uiPrimitives";
 
 export function LifeRecordDetails({
@@ -29,6 +29,21 @@ export function LifeRecordDetails({
 }) {
   const todayKey = today();
   const isRec = recurring(row);
+  const check = dayChecks[row.id];
+  const done = todoDone(row, selected, todayKey, check);
+  const toggleable = todoCanToggle(row, selected, todayKey);
+  const followup = followupLabel(check);
+  const weekly = row.repeat === "weekly";
+  let selectedStatus = stateLabels[row.state] || row.state;
+  if (weekly) {
+    if (selected > todayKey) selectedStatus = "还没到这一天";
+    else if (done) selectedStatus = "已完成";
+    else if (followup) selectedStatus = followup;
+    else if (["active", "completed"].includes(row.state)) {
+      const recorded = check || data?.daily_checks?.started && selected >= data.daily_checks.started;
+      selectedStatus = selected === todayKey || recorded ? "未完成" : "没有记录";
+    }
+  }
   const diff = row.kind === "deadline" && row.state === "active" ? dayDifference(row.date, todayKey) : null;
   const metaNotes = [
     row.auto_recorded ? "自动记录" : "",
@@ -48,7 +63,7 @@ export function LifeRecordDetails({
       <h3 className="mt-1 text-[13px] font-medium">{row.title}</h3>
       <p className="mt-1 text-xs" style={VEIL_MUTED}>
         {row.date}
-        {row.time ? ` · ${row.time}` : ""} · {stateLabels[row.state] || row.state}
+        {row.time ? ` · ${row.time}` : ""} · {selectedStatus}
         {isRec ? ` · ${row.repeat === "daily" ? "每天" : "每周"}` : ""}
         {diff !== null ? ` · ${diff === 0 ? "今天截止" : diff > 0 ? `还剩 ${diff} 天` : `已过 ${-diff} 天`}` : ""}
       </p>
@@ -62,7 +77,7 @@ export function LifeRecordDetails({
         </div>
       ))}
 
-      {isRec && selected !== todayKey && filter === "all" ? (
+      {isRec && selected !== todayKey && filter === "all" && !weekly ? (
         <p className="mt-3 text-xs" style={VEIL_MUTED}>
           {selected > todayKey
             ? "还没到这一天"
@@ -73,8 +88,8 @@ export function LifeRecordDetails({
       ) : (
         row.kind !== "sticky" &&
         (!row.read_only || row.source === "long_task_update") &&
-        !["expired", "completed", "cancelled"].includes(row.state) &&
-        (!isRec || (due(row, todayKey) && selected === todayKey)) &&
+        !(weekly ? done : row.state === "completed") && !["expired", "cancelled"].includes(row.state) &&
+        (!isRec || toggleable) &&
         (row.source === "long_task_update" ? (
           <details className="mt-3 text-xs">
             <summary>标记完成</summary>
@@ -92,15 +107,23 @@ export function LifeRecordDetails({
             </form>
           </details>
         ) : (
-          <button className="mt-3 text-xs cursor-pointer" disabled={busy} onClick={() => void action({ id: row.id, state: "completed" })}>
+          <button className="mt-3 text-xs cursor-pointer" disabled={busy} onClick={() => void action(todoToggleBody(row, selected, false))}>
             标记完成
           </button>
         ))
       )}
 
-      {row.kind === "note" && row.state === "completed" && !row.read_only && (!isRec || (selected === todayKey && due(row, todayKey))) && (
-        <button type="button" className="mt-3 text-xs cursor-pointer" disabled={busy} onClick={() => void action({ id: row.id, state: "active" })}>
+      {weekly && selected < todayKey && done && (
+        <p className="mt-3 text-xs" style={VEIL_MUTED}>已完成 · {check?.at?.slice(11, 16) || ""}</p>
+      )}
+      {row.kind === "note" && done && toggleable && (
+        <button type="button" className="mt-3 text-xs cursor-pointer" disabled={busy} onClick={() => void action(todoToggleBody(row, selected, true))}>
           撤回完成
+        </button>
+      )}
+      {weekly && toggleable && followup && ["cancelled", "snoozed"].includes(check?.followup || "") && (
+        <button type="button" className="mt-3 ml-3 text-xs cursor-pointer" disabled={busy} onClick={() => void action(todoToggleBody(row, selected, true))}>
+          恢复待办
         </button>
       )}
 

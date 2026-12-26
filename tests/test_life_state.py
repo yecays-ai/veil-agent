@@ -58,7 +58,7 @@ class GapTextTests(unittest.TestCase):
     def test_gap_minutes_hours_and_overnight_are_described_in_the_users_day(self):
         for stamp, phrases in (
             ('2026-11-12T08:50:00+08:00', ('about 10 minutes',)),
-            ('2026-11-12T06:00:00+08:00', ('about 3 hours', 'today at 06:00', 'She has not replied since then')),
+            ('2026-11-12T06:00:00+08:00', ('about 3 hours', 'today at 06:00', 'only treat it as waiting for a reply if you actually sent a message expecting one')),
             ('2026-11-11T23:40:00+08:00', ('about 9 hours', 'yesterday at 23:40')),
         ):
             with self.subTest(stamp=stamp):

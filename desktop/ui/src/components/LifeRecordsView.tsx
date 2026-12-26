@@ -20,6 +20,8 @@ import {
   recurring,
   selectLifeRows,
   today,
+  todoCanToggle,
+  todoDone as isTodoDone,
   type Kind,
   type Life,
   type OwnerFilter,
@@ -60,6 +62,7 @@ export function LiveLifeRecordsView({
   const { busy, error, setError, run } = useAsyncTask(true);
   const [sinceDraft, setSinceDraft] = useState("");
   const [selected, setSelected] = useState(today);
+  const [clock, setClock] = useState(0);
   const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [overlay, setOverlay] = useState<LifeOverlay>(null);
   const [mood, setMood] = useState("");
@@ -185,6 +188,17 @@ export function LiveLifeRecordsView({
   const isMobile = mode === "mobile";
   const records = data?.records || [];
   const dayChecks = data?.daily_checks?.days[selected] || {};
+  useEffect(() => {
+    const now = Date.now();
+    const next = Math.min(...Object.values(data?.daily_checks?.days[selected] || {})
+      .filter(check => check.followup === "snoozed")
+      .map(check => Date.parse(check.snoozed_until || ""))
+      .filter(at => at > now));
+    if (Number.isFinite(next)) {
+      const timer = window.setTimeout(() => setClock(next), next - now + 1);
+      return () => window.clearTimeout(timer);
+    }
+  }, [data, selected, clock]);
   const matches = (row: Row) => owner === "all" || actorOf(row.created_by || row.owner, userName, peterName) === owner;
   const writer = (actor?: string) => {
     const role = actorOf(actor, userName, peterName);
@@ -201,8 +215,8 @@ export function LiveLifeRecordsView({
   const filteredNotes = records.filter((r) => r.kind === "sticky" && (matches(r) || (owner === "character" && !!r.replies?.length)));
   const filteredPlans = records.filter((r) => r.kind === "plan" && matches(r));
   const filteredDeadlines = records.filter((r) => r.kind === "deadline" && matches(r));
-  const todoDone = (row: Row) => (recurring(row) && selected !== todayKey ? dayChecks[row.id]?.state === "completed" : row.state === "completed");
-  const todoToggleable = (row: Row) => !busy && !row.read_only && !["expired", "cancelled"].includes(row.state) && (!recurring(row) || (selected === todayKey && due(row, todayKey)));
+  const todoDone = (row: Row) => isTodoDone(row, selected, todayKey, dayChecks[row.id]);
+  const todoToggleable = (row: Row) => !busy && todoCanToggle(row, selected, todayKey);
 
   const daysTogether = together?.days ?? null;
   const milestone = getNextMilestone(daysTogether);

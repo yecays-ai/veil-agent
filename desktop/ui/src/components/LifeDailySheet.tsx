@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { ArrowUp, Check, Plus, Repeat, Trash2 } from "lucide-react";
 import { formatChineseDate, getWeekdayLabel, MONTH_CN, parseDateKey } from "./CalendarMonth";
-import { editAllowed, newCreateId, recurring, type Kind, type Life, type OwnerFilter, type Row } from "./lifeRecordsModel";
+import { editAllowed, followupLabel, newCreateId, recurring, todoToggleBody, type Kind, type Life, type OwnerFilter, type Row } from "./lifeRecordsModel";
 import { VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
 
 const CHIPS: readonly (readonly [Kind, string])[] = [
@@ -214,11 +214,12 @@ export function LifeDailySheet({
           <div className="space-y-1">
             {dayTodos.map((todo) => {
               const done = todoDone(todo);
+              const followup = followupLabel(data?.daily_checks?.days[selected]?.[todo.id]);
               return (
                 <div key={todo.id} className="group flex items-center justify-between gap-2 py-1.5 px-1.5 -mx-1.5 rounded-[12px] hover:bg-black/[0.02]">
                   <button
                     type="button"
-                    onClick={() => void action({ id: todo.id, state: done ? "active" : "completed" })}
+                    onClick={() => void action(todoToggleBody(todo, selected, done))}
                     disabled={!todoToggleable(todo)}
                     aria-label={done ? "撤回完成" : "标记完成"}
                     aria-pressed={done}
@@ -237,6 +238,7 @@ export function LifeDailySheet({
                   </button>
                   <button type="button" onClick={() => onOpenDetail(todo)} className="flex-1 min-w-0 text-left cursor-pointer">
                     <span className={`text-[13px] truncate ${done ? "line-through opacity-50" : ""}`}>{todo.title}</span>
+                    {followup && <span className="ml-2 text-[11px]" style={VEIL_MUTED}>{followup}</span>}
                   </button>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {recurring(todo) && <Repeat className="w-3 h-3 opacity-50" style={{ color: "var(--veil-ink-faint)" }} />}

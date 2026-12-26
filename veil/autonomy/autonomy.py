@@ -586,17 +586,37 @@ class AutonomyController:
         except OSError:
             return 'Recent lab output: temporarily unreadable.'
 
-    def _recall_query(self):
+    def _recall_query(self, wake_reason=None):
         stamp = datetime.now().astimezone()
+        today = stamp.date().isoformat()
         history = [r for r in getattr(self.chat, 'history_events', [])
                    if isinstance(r, dict) and r.get('role') in ('user', 'assistant') and not r.get('recalled') and isinstance(r.get('content'), str)]
-        recent = '\n'.join(f'{r["role"]}: {r["content"].strip()[:65]}' for r in history[-3:]) or '(none)'
+        tail = history[-3:]
+        recent = '\n'.join(f'{r["role"]}: {r["content"].strip()[:65]}' for r in tail) or '(none)'
+        last_user = ''
+        if not any(r.get('role') == 'user' for r in tail):
+            prior_user = next((r for r in reversed(history[:-3]) if r.get('role') == 'user'), None)
+            if prior_user:
+                last_user = f'\nLast user message: {prior_user["content"].strip()[:80]}'
         task = self.chat.long_tasks.read()
         active_task = task.get('title', '')[:80] if task and task.get('status') != 'completed' and not self._task_is_stale(task, stamp) else '(none)'
         prev = activity_view(self.rows[-1]) if self.rows else None
         focus = _short_context_value((prev or {}).get('current_focus'), 80) if prev else ''
         next_step = _short_context_value((prev or {}).get('next_step'), 80) if prev else ''
-        return f'Recent chat:\n{recent}\nActive long task: {active_task}\nPrevious wake focus: {focus or "(none)"}\nPrevious wake next step: {next_step or "(none)"}'[:600]
+        reason_line = f'\nWake reason: {_short_context_value(wake_reason, 100)}' if wake_reason else ''
+        life_line = ''
+        try:
+            life_store = getattr(self.chat, 'life_records', None)
+            if life_store is not None:
+                from veil.life.life_state import due_life_clues
+                clues = due_life_clues(life_store.read(), today, checks=life_store.daily_checks(),
+                                       reference=stamp.isoformat())
+                if clues:
+                    life_line = '\nDue life items: ' + '; '.join(_short_context_value(clue, 80) for clue in clues[:3])
+        except (OSError, ValueError, AttributeError):
+            pass
+        return (f'Recent chat:\n{recent}{last_user}{reason_line}{life_line}\nActive long task: {active_task}'
+                f'\nPrevious wake focus: {focus or "(none)"}\nPrevious wake next step: {next_step or "(none)"}')[:800]
 
     def _threads_text(self):
         return wake_context.threads_text(*wake_context.thread_lines(self.rows)) if self.chat.cfg.autonomy.get('threads', True) and len(self.rows) >= 2 else ''
@@ -687,7 +707,7 @@ class AutonomyController:
                 if self.should_yield():
                     interrupted, answer = True, ''
                 else:
-                    answer = self.chat.send(self._context(wake_reason), autonomy=True, memory_query=self._recall_query())
+                    answer = self.chat.send(self._context(wake_reason), autonomy=True, memory_query=self._recall_query(wake_reason=wake_reason))
                     self._mark_missed_reported()
             turn = bg.turn if bg is not None else None
             record['tools'] = [dict(i) for i in (turn.tool_summaries if turn else ())]

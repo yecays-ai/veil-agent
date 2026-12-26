@@ -8,7 +8,7 @@ from datetime import date as calendar_date, datetime, timedelta
 
 from veil import prompts
 from veil.core.agent_types import identity_fields, identity_text, semantic_role
-from veil.life.life_records import effective, weekly_due
+from veil.life.life_records import current_weekly_check, effective, weekly_occurrence
 
 # Ticket 597: model history and the chat window share this timeline separator.
 TIME_SEPARATOR_MINUTES = 15
@@ -180,7 +180,26 @@ def _is_recent_day(stamp_text, day_str, reference=None):
     return 0 <= (ref_day - local.date()).days <= 1
 
 
-def _state_data_with_meta(task=None, task_history=(), life_rows=(), today='', moods=None, reference=None):
+def _weekly_open(rows, today, checks, reference):
+    days = (checks or {}).get('days', {})
+    for row in rows:
+        if row.get('kind') != 'note' or row.get('repeat') != 'weekly' or row.get('state') != 'active':
+            continue
+        day = weekly_occurrence(row.get('date'), today)
+        if not day:
+            continue
+        entry = current_weekly_check(days.get(day, {}).get(row.get('id'), {}),
+                                     _time(reference) or datetime.now().astimezone())
+        if entry.get('state') == 'completed' or entry.get('followup') == 'cancelled':
+            continue
+        if not entry and (row.get('last_completion_day') == day or
+                          _is_same_local_day(row.get('last_completed_at'), day, reference)):
+            continue
+        yield {**row, 'date': day, '_carryover': day != today, '_followup': entry.get('followup'),
+               '_snoozed_until': entry.get('snoozed_until')}
+
+
+def _state_data_with_meta(task=None, task_history=(), life_rows=(), today='', moods=None, reference=None, checks=None):
     """The current task / plans / life records as one dict, plus mood timestamps and reference."""
     today_stamp = _today_reference(today, reference)
     in_progress, not_in_progress, finished = [], [], []
@@ -235,9 +254,8 @@ def _state_data_with_meta(task=None, task_history=(), life_rows=(), today='', mo
                    if isinstance(slot, dict) and slot.get('emoji')}
     today_mood_times = {person: slot.get('at') for person, slot in mood_slots.items()
                         if isinstance(slot, dict) and slot.get('emoji') and _time(slot.get('at')) is not None}
-    todos = [{**r, 'date': today} if r.get('repeat') == 'weekly' else r
-             for r in rows if r['kind'] == 'note' and r.get('state') == 'active'
-             and (r.get('repeat') != 'weekly' or weekly_due(r.get('date'), today))]
+    todos = [r for r in rows if r['kind'] == 'note' and r.get('state') == 'active' and r.get('repeat') != 'weekly']
+    todos.extend(_weekly_open(rows, today, checks, today_stamp))
     def todo_order(row):
         if row.get('repeat') == 'daily':
             return (2, '')
@@ -246,18 +264,25 @@ def _state_data_with_meta(task=None, task_history=(), life_rows=(), today='', mo
 
     todos.sort(key=todo_order)
     open_todos = [_item(r['title'], 'unchecked', r.get('date'),
-                        **({'repeat': 'daily'} if r.get('repeat') == 'daily' else {}))
+                        **({'repeat': 'daily'} if r.get('repeat') == 'daily' else {}),
+                        **({'carryover': True} if r.get('_carryover') else {}),
+                        **({'followup': r['_followup']} if r.get('_followup') else {}),
+                        **({'snoozed_until': r['_snoozed_until']} if r.get('_snoozed_until') else {}))
                   for r in todos[:MAX_OPEN_TODOS]]
-    completed_today_by_lan = sorted(
-        (_item(r['title'], 'completed', r.get('completed_at') or r.get('date'),
-               completed_at=r.get('completed_at'))
-         for r in rows
-         if r.get('kind') == 'note' and r.get('state') == 'completed'
-         and r.get('updated_by') == 'user'
-         and _is_same_local_day(r.get('completed_at'), today, today_stamp)),
-        key=lambda item: str(item.get('completed_at') or ''),
-        reverse=True,
-    )[:MAX_FINISHED]
+    completed_today_by_lan = [
+        _item(r['title'], 'completed', r.get('completed_at') or r.get('date'), completed_at=r.get('completed_at'))
+        for r in rows if r.get('kind') == 'note' and r.get('state') == 'completed'
+        and r.get('updated_by') == 'user' and _is_same_local_day(r.get('completed_at'), today, today_stamp)]
+    yesterday = _plus_days(today, -1)
+    yesterday_checks = (checks or {}).get('days', {}).get(yesterday, {})
+    for r in rows:
+        entry = yesterday_checks.get(r.get('id'), {})
+        if (r.get('kind') == 'note' and r.get('repeat') == 'weekly'
+                and entry.get('state') == 'completed' and semantic_role(entry.get('by')) == 'user'
+                and _is_same_local_day(entry.get('at'), today, today_stamp)):
+            completed_today_by_lan.append(_item(r['title'], 'completed', yesterday, completed_at=entry['at']))
+    completed_today_by_lan.sort(key=lambda item: str(item.get('completed_at') or ''), reverse=True)
+    completed_today_by_lan = completed_today_by_lan[:MAX_FINISHED]
     in_progress = in_progress[:1 + MAX_PLANS]
     if not (in_progress or not_in_progress or finished or events or todos or today_moods or completed_today_by_lan):
         return None, 0, {}, today_stamp
@@ -274,10 +299,10 @@ def _state_data_with_meta(task=None, task_history=(), life_rows=(), today='', mo
     return data, hidden_events, today_mood_times, today_stamp
 
 
-def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, reference=None, cfg=None):
+def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, reference=None, cfg=None, checks=None):
     """The same stored state as a few compact lines for the request tail (no JSON field names)."""
     data, hidden_events, mood_times, today_stamp = _state_data_with_meta(
-        task, task_history, life_rows, today, moods, reference=reference)
+        task, task_history, life_rows, today, moods, reference=reference, checks=checks)
     if data is None:
         return ''
     lines = []
@@ -320,12 +345,19 @@ def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, 
         lines.append(prompts.fill(prompts.text('life.state.more_events'), {'count': hidden_events}))
     todos = data.get('unchecked_todos') or []
     if todos:
-        titles = ', '.join(
-            item['title'] + (' [daily]' if item.get('repeat') == 'daily'
-                             else ' [today]' if item.get('date') == today
-                             else f" [overdue {item['date']}]" if item.get('date') and item['date'] < today
-                             else f" [upcoming {item['date']}]" if item.get('date') else '')
-            for item in todos[:3])
+        def _todo_tag(item):
+            base = (' [daily]' if item.get('repeat') == 'daily'
+                    else f" [unconfirmed from yesterday {item['date']}]" if item.get('carryover')
+                    else ' [today]' if item.get('date') == today
+                    else f" [overdue {item['date']}]" if item.get('date') and item['date'] < today
+                    else f" [upcoming {item['date']}]" if item.get('date') else '')
+            if item.get('followup') == 'snoozed':
+                until = item.get('snoozed_until') or 'later'
+                return base + f' [snoozed until {until}]'
+            if item.get('followup') == 'reminded':
+                return base + ' [reminded once]'
+            return base
+        titles = ', '.join(item['title'] + _todo_tag(item) for item in todos[:3])
         extra = ', …' if len(todos) > 3 else ''
         lines.append(f"open to-dos ({data.get('unchecked_todo_count', len(todos))}): {titles}{extra}")
     done = data.get('recently_finished_history') or []
@@ -354,3 +386,18 @@ def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, 
     text = prompts.fill(prompts.text('life.state.brief'), {'lines': '\n'.join(lines)})
     text += '\n' + prompts.text('life.state.brief.rules')
     return text
+
+
+def due_life_clues(life_rows, today, *, checks=None, reference=None):
+    """Compact due/carryover life items for autonomous memory recall queries."""
+    rows = [effective(r, today) for r in life_rows if isinstance(r, dict) and isinstance(r.get('title'), str)]
+    clues = [f"{r['title']} ({'unconfirmed from yesterday' if r['_carryover'] else 'today'})"
+             for r in _weekly_open(rows, today, checks, _today_reference(today, reference))
+             if r['_followup'] != 'snoozed']
+    for r in rows:
+        if r.get('kind') == 'note' and r.get('state') == 'active' and r.get('repeat') not in ('daily', 'weekly') and r.get('date') == today:
+            clues.append(f"{r['title']} (today)")
+        elif r.get('kind') == 'event' and r.get('state', 'active') == 'active' and r.get('date') == today:
+            when = f" {r['time']}" if r.get('time') else ''
+            clues.append(f"{r['title']} ({today}{when})")
+    return clues

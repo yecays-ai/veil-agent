@@ -43,6 +43,7 @@ export type RecordDraft = {
   before: number;
 };
 export type PeriodDraft = { previous: string | null; start: string; end: string };
+export type DayCheck = { state: string; at?: string; by?: string; followup?: string; snoozed_until?: string };
 export type Life = {
   records: Row[];
   moods: Record<string, Record<string, { emoji: string; at: string }>>;
@@ -51,7 +52,7 @@ export type Life = {
   folded?: number;
   daily_checks?: {
     started?: string | null;
-    days: Record<string, Record<string, { state: string; at?: string; by?: string }>>;
+    days: Record<string, Record<string, DayCheck>>;
   };
 };
 export type Together = {
@@ -86,6 +87,33 @@ export const newCreateId = () => crypto.randomUUID().replaceAll("-", "");
 export const recurring = (row: Row) => row.repeat === "daily" || row.repeat === "weekly";
 export const due = (row: Row, day: string) =>
   row.date <= day && (row.repeat === "daily" || (row.repeat === "weekly" && dayDifference(day, row.date) % 7 === 0));
+export function todoDone(row: Row, selected: string, current: string, check?: DayCheck) {
+  if (recurring(row) && selected !== current) return check?.state === "completed";
+  if (row.repeat === "weekly" && check) return check.state === "completed";
+  return row.state === "completed";
+}
+
+export function todoCanToggle(row: Row, selected: string, current: string) {
+  return !row.read_only && !["expired", "cancelled"].includes(row.state) &&
+    !(row.repeat === "weekly" && row.state === "paused") &&
+    (!recurring(row) || due(row, selected) &&
+      (selected === current || row.repeat === "weekly" && dayDifference(current, selected) === 1));
+}
+
+export function todoToggleBody(row: Row, selected: string, done: boolean) {
+  return { id: row.id, state: done ? "active" : "completed",
+    ...(row.repeat === "weekly" ? { occurrence_day: selected } : {}) };
+}
+
+export function followupLabel(check?: DayCheck, now = Date.now()) {
+  if (!check || check.state === "completed") return "";
+  if (check.followup === "cancelled") return "已取消本次";
+  if (check.followup === "reminded") return "已提醒";
+  if (check.followup === "snoozed" && check.snoozed_until && Date.parse(check.snoozed_until) > now)
+    return "推迟至 " + new Date(check.snoozed_until).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  return "";
+}
+
 export const editAllowed = (row: Row) =>
   !["expired", "completed"].includes(row.state) && (!row.read_only || row.source === "long_task_update");
 
