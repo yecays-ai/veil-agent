@@ -195,7 +195,8 @@ export default function App() {
       return {
         ...base,
         displayName: memberNames[id],
-        cardTitle: id === 'peter' ? memberNames.peter + ' 的账户余额' : base.cardTitle,
+        cardTitle: memberNames[id] + ' 的账户余额',
+        roleLabel: memberNames[id] + ' 的钱包',
         balance,
         monthlyIncome: inc,
         monthlyExpense: exp,

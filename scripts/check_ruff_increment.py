@@ -168,13 +168,7 @@ def _redact(message: str, repo: Path) -> str:
 
 
 def _base_config(repo: Path, revision: str, fallback: Path):
-    """Prefer the Ruff config committed at BASE for both sides.
-
-    A pull request that weakens ruff.toml would otherwise make the same rule
-    disappear from both the base and head diagnostics. Using the base policy
-    keeps that bypass closed. This PR itself introduces ruff.toml, so a base
-    revision without one falls back to the working-tree config.
-    """
+    """Read the policy at a revision, falling back for repositories without one."""
     result = _git_result(repo, "show", f"{revision}:ruff.toml")
     if result.returncode != 0:
         if fallback.is_file():
@@ -207,24 +201,25 @@ def main(argv: list[str] | None = None) -> int:
         if not all(re.fullmatch(r"[0-9a-f]{40}", ref) for ref in (args.base, args.head)):
             raise ScanError("base and head must be full commit SHAs")
         config, _config_holder = _base_config(repo, args.base, repo / "ruff.toml")
+        head_config, _head_holder = _base_config(repo, args.head, config)
+        # Compare both revisions under each distinct policy: new rules take effect
+        # immediately without charging historical debt or allowing old rules to vanish.
+        configs = [config] if config.read_bytes() == head_config.read_bytes() else [config, head_config]
         changes = _changed_python_files(repo, args.base, args.head)
 
         print(f"Ruff incremental check: {args.base}..{args.head}, {len(changes)} changed Python file(s)")
 
-        new_issues: list[tuple[str, int, str, str]] = []
+        new_issues: set[tuple[str, int, str, str]] = set()
         for _kind, base_path, head_path in changes:
             head_content = _git(repo, "show", f"{args.head}:{head_path}")
-            head_diagnostics = _ruff_diagnostics(config, repo, head_path, head_content)
-            if base_path is None:
-                base_diagnostics: list[tuple[str, str, int, str]] = []
-            else:
-                base_content = _git(repo, "show", f"{args.base}:{base_path}")
-                base_diagnostics = _ruff_diagnostics(config, repo, base_path, base_content)
-            for code, row, message, _normalized in _new_diagnostics(base_diagnostics, head_diagnostics):
-                new_issues.append((_report_path(head_path), row, code, message))
+            base_content = _git(repo, "show", f"{args.base}:{base_path}") if base_path else b""
+            for policy in configs:
+                head_diagnostics = _ruff_diagnostics(policy, repo, head_path, head_content)
+                base_diagnostics = _ruff_diagnostics(policy, repo, base_path, base_content) if base_path else []
+                for code, row, message, _normalized in _new_diagnostics(base_diagnostics, head_diagnostics):
+                    new_issues.add((_report_path(head_path), row, code, message))
 
-        new_issues.sort(key=lambda issue: (issue[0], issue[1], issue[2], issue[3]))
-        for path, row, code, message in new_issues:
+        for path, row, code, message in sorted(new_issues):
             print(f"{path}:{row}: {code} {message}")
 
         if new_issues:

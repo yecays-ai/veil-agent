@@ -208,6 +208,9 @@ class GlanceController:
             row['visual_status'] = 'not_sent' if captured else ('not_applicable' if (metadata or {}).get('application') == 'desktop' else 'unavailable')
             context = '\n'.join((identity_text(prompts.text('autonomy.glance.rules'), self.chat.cfg), str(observed), prompts.text('autonomy.glance.note')))
             send_kwargs = {'autonomy': True, 'extra_context': context, **({'transient_images': [img]} if captured else {})}
+            if self.should_yield():
+                row.update(result='被打断', result_reason='观察结束后已离开或停止，未发送模型请求。')
+                return
             try:
                 with self.chat.budget.glancing(self.chat.cfg.id):
                     answer = self.chat.send(identity_text('Take a brief look at what {user_name} is doing now.', getattr(self.chat, 'cfg', None)), **send_kwargs)

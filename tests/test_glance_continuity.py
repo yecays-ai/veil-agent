@@ -140,6 +140,21 @@ class GlanceContinuityTests(unittest.TestCase):
         self.assertIn('Observation unavailable.', context)
         self.assertEqual(self.model.call_count, 1)
 
+    def test_glance_does_not_send_observation_after_yield(self):
+        cfg = replace(self.cfg, glance={'enabled': True})
+        chat = Chat(cfg, self.store, self.budget, self.model)
+        hub = Hub('Test', ActivityState(self.store.root / 'test/resident-state.json'))
+        glance = GlanceController(chat, hub, clock=object())
+        glance._observe = Mock(return_value=(
+            {'application': 'Chrome', 'title': 'Fictional forum'},
+            SimpleNamespace(image_data_uri='data:image/png;base64,aaaa'), None))
+        glance.should_yield = Mock(return_value=True)
+        glance.run()
+        self.model.assert_not_called()
+        record = self.store.read('test/glance-last.json')[-1]['activity']
+        self.assertEqual((record['result'], record['visual_status'], record['cost_cny']), ('被打断', 'not_sent', '0'))
+        self.assertFalse(hub.autonomy_busy)
+
     def test_glance_model_account_is_saved_but_live_uia_is_not(self):
         cfg = replace(self.cfg, glance={'enabled': True})
         chat = Chat(cfg, self.store, self.budget, self.model)

@@ -1097,6 +1097,7 @@ max_result_bytes = 200
         self.assertEqual(model.call_count, 2)
 
     def test_real_result_over_limit_is_truncated_to_fit(self):
+        self.cfg.provider['max_input_tokens'] = 8000
         self.cfg.tools['max_result_bytes'] = 6000
         self.store.append('test/chat.jsonl', {'role': 'user', 'content': 'old ' + 'x' * 2100})
         self.store.append('test/chat.jsonl', {'role': 'assistant', 'content': 'old answer'})
@@ -1263,6 +1264,7 @@ max_result_bytes = 200
         self.assertEqual(expanded['actual_input_tokens'], round(expanded['actual_input_bytes'] * 0.2))
 
     def test_context_limit_stop_is_an_error_not_a_peter_reply(self):
+        self.cfg.provider['max_input_tokens'] = 8000
         self.cfg.name = 'Mira'
         self.cfg.tools['tool_groups'] = ('social',)
         social_schema = {'type': 'function', 'function': {
@@ -1332,6 +1334,7 @@ max_result_bytes = 200
         tools.invoke.assert_not_called()
 
     def test_tool_result_drops_oldest_history_round_before_reply(self):
+        self.cfg.provider['max_input_tokens'] = 7000
         self.cfg.tools['max_result_bytes'] = 6000
         self.store.append('test/chat.jsonl', {'role': 'user', 'content': 'old ' + 'x' * 2100})
         self.store.append('test/chat.jsonl', {'role': 'assistant', 'content': 'old answer'})
@@ -1342,7 +1345,7 @@ max_result_bytes = 200
         def model(messages, **_kwargs):
             requests.append(json.loads(json.dumps(messages)))
             # Report a prompt size that matches the request, as a real provider would.
-            return responses[len(requests) - 1], min(6000, len(json.dumps(messages, ensure_ascii=False).encode('utf-8')) + 256 * len(messages) + 500), 20, 0
+            return responses[len(requests) - 1], min(7000, len(json.dumps(messages, ensure_ascii=False).encode('utf-8')) + 256 * len(messages) + 500), 20, 0
         tools = stub_tools('read_notes')
         tools.invoke.return_value = ('test data ' * 80, '成功', 'test.txt')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
