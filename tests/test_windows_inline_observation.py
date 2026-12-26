@@ -268,16 +268,19 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
 
     def test_late_action_receipt_releases_desktop_after_timeout(self):
         tools, _, _, _, _ = self._setup_pair()
-        release = threading.Event()
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
         workers = []
 
         def late_action(stopped):
             workers.append(threading.current_thread())
-            release.wait(3)
+            started.set()
+            release.wait(5)
             return 'sent'
 
-        _, state = tools._run(late_action, 'fixture', None, timeout=0.2, side_effect=True,
+        _, state = tools._run(late_action, 'fixture', None, timeout=1, side_effect=True,
                               after_action=lambda result, stopped: result)
+        self.assertTrue(started.wait(2), 'Action worker did not enter before the timeout')
         release.set()
         self.assertEqual(state, '结果未确认')
         workers[0].join(2)
