@@ -100,8 +100,13 @@ def validate_entity(table, data, state, *, importing=False):
         require(item['name'].strip() and item['kind'] in ('bank','wechat','alipay','cash'))
         require(item['id'] != DEFAULT_ACCOUNT['id'] or item['kind'] == 'alipay', 'The default transfer account must be Alipay.')
         old = next((a for a in state['accounts'] if a['id'] == item['id']), None)
-        delta = old['balance_cents'] - old['opening_cents'] if old else 0
-        item['opening_cents'] = cents(data['opening_cents'] if importing else cents(data.get('balance_cents')) - delta)
+        if importing:
+            item['opening_cents'] = cents(data.get('opening_cents'))
+        elif old and 'balance_cents' not in data:
+            item['opening_cents'] = old['opening_cents']
+        else:
+            delta = old['balance_cents'] - old['opening_cents'] if old else 0
+            item['opening_cents'] = cents(cents(data.get('balance_cents')) - delta)
     elif table == 'categories':
         for key in ('label','type','iconId','barColor','tintBg'):
             item[key] = string(data.get(key, ''))
@@ -114,8 +119,13 @@ def validate_entity(table, data, state, *, importing=False):
             item[key] = string(data.get(key, ''))
         require(item['title'].strip() and item['memberId'] in ('lan','peter') and
                 item['type'] in ('expense','income'))
-        require(date.fromisoformat(item['dateKey']).isoformat() == item['dateKey'])
-        require(datetime.strptime(item['timeLabel'], '%H:%M').strftime('%H:%M') == item['timeLabel'])
+        try:
+            day = date.fromisoformat(item['dateKey'])
+            clock = datetime.strptime(item['timeLabel'], '%H:%M')
+        except ValueError:
+            raise ToolRejected('Use a valid dateKey (YYYY-MM-DD) and timeLabel (HH:MM).') from None
+        require(day.isoformat() == item['dateKey'] and clock.strftime('%H:%M') == item['timeLabel'],
+                'Use dateKey YYYY-MM-DD and timeLabel HH:MM.')
         item['amount_cents'] = cents(data.get('amount_cents'), positive=True)
         require(type(data.get('isShared', False)) is bool)
         item['isShared'] = data.get('isShared', False)
@@ -178,9 +188,11 @@ def import_data(data, state):
                and state['accounts'] == [{**DEFAULT_ACCOUNT, 'balance_cents': 0}]
                and state['categories'] == sorted(DEFAULT_CATEGORIES, key=lambda c: c['id']))
     result = {k: [dict(x) for x in state[k]] for k in TABLES}
+    if restore:
+        result['categories'] = [c for c in result['categories'] if c['id'] in TRANSFER_TYPES]
     calibration = None
     for table in TABLES:
-        placeholders = {r['id'] for r in state[table]} if restore else set()
+        placeholders = {r['id'] for r in result[table]} if restore else set()
         for row in data[table]:
             require(isinstance(row, dict) and row.get('id'))
             item = validate_entity(table, row, result, importing=True)
@@ -191,6 +203,11 @@ def import_data(data, state):
                 if table == 'accounts' and 'balance_cents' in row:
                     calibration = cents(row['balance_cents'])
             elif old:
+                # A fresh restore folds excluded chat transfers into Alipay's opening balance.
+                if (not restore and table == 'accounts' and item['id'] == DEFAULT_ACCOUNT['id']
+                        and item['opening_cents'] != old['opening_cents'] and data.get('linkedAllowance')):
+                    calibration = cents(row.get('balance_cents'))
+                    item['opening_cents'] = old['opening_cents']
                 require({k: old[k] for k in item} == item, 'Import conflicts with existing entry.')
             else:
                 if table == 'accounts':
@@ -198,7 +215,12 @@ def import_data(data, state):
                 result[table].append(item)
     if calibration is not None:
         account = next(a for a in result['accounts'] if a['id'] == DEFAULT_ACCOUNT['id'])
-        account['opening_cents'] = cents(calibration - sum(signed_amount(t) for t in result['transactions'] if t.get('accountId') == account['id']))
+        imported = {t['id'] for t in data['transactions']}
+        delta = sum(signed_amount(t) for t in result['transactions']
+                    if t['id'] in imported and t.get('accountId') == account['id'])
+        opening = cents(calibration - delta)
+        require(restore or opening == account['opening_cents'], 'Import conflicts with existing entry.')
+        account['opening_cents'] = opening
     result['prefs'] = merge_prefs(state['prefs'], data.get('prefs', {}))
     return result, restore
 
@@ -231,12 +253,25 @@ def execute(chat, body=None, *, actor='user', record_id=None):
             require(action in ('add_transaction','view'), 'Only the owner may edit bookkeeping settings or history.')
         if action == 'view':
             return state
+        if 'expected' in body and action in ('save_account', 'delete_account', 'edit_transaction', 'delete_transaction'):
+            require(isinstance(data, dict))
+            table = 'accounts' if action.endswith('_account') else 'transactions'
+            ident = body.get('id') if action.startswith('delete_') else data.get('id')
+            current = next((row for row in state[table] if row['id'] == ident), None)
+            expected = body['expected']
+            # A rename preserves the opening balance even when new transactions have arrived.
+            if action == 'save_account' and 'balance_cents' not in data and current and isinstance(expected, dict):
+                expected = {**expected, 'balance_cents': current['balance_cents']}
+            require(current == expected, '这条记录已变更，请重新打开后再操作。')
         if action in ('import_preview','import_commit'):
             merged, restore = import_data(data, state)
             token = hashlib.sha256(dump([state,data]).encode()).hexdigest()
             if action == 'import_preview':
-                return dict(token=token, restore=restore, counts={k: len(merged[k]) - len(state[k]) for k in TABLES})
+                counts = {k: len({r['id'] for r in merged[k]} - {r['id'] for r in state[k]}) for k in TABLES}
+                return dict(token=token, restore=restore, counts=counts)
             require(body.get('token') == token, 'Ledger changed. Preview import again.')
+            if restore:
+                db.execute('DELETE FROM categories')
             # A merge only appends rows. Never write back existing rows or wallet projections.
             for table in TABLES:
                 start = 0 if restore else len(state[table])
@@ -332,8 +367,12 @@ def invoke(chat, args, record_id):
 
     current = period_key(date.today().isoformat())
     month = current if month == 'current' else month
-    if month:
-        require(datetime.strptime(month, '%Y-%m').strftime('%Y-%m') == month)
+    if month is not None:
+        try:
+            first = date.fromisoformat(month + '-01')
+        except (TypeError, ValueError):
+            raise ToolRejected('Use YYYY-MM or current for month.') from None
+        require(first.isoformat()[:7] == month, 'Use YYYY-MM or current for month.')
     rows = [r for r in result['transactions'] if (not member or r['memberId'] == member)
             and (not month or period_key(r['dateKey']) == month)]
     income = sum(r['amount_cents'] for r in rows if r['type'] == 'income')

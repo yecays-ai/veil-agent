@@ -3,7 +3,7 @@ import {Segmented} from './Segmented';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import {
-  currentMonthKey, shiftMonth,
+  currentMonthKey, shiftMonth, periodMatches, totals,
   formatCurrency,
   getCategoryMeta, categoryTotals,
 } from '../ledger/ledger';
@@ -130,27 +130,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     topItems,
     latestDrillMonthKey,
   } = useMemo(() => {
-    const list = transactions.filter((tx) => {
-      if (tx.type !== reportType) return false;
-      if (periodMode === 'month') {
-        return tx.monthKey === activeMonthKey;
-      }
-      return tx.monthKey.startsWith(`${selectedYear}-`);
-    });
-
-    let total = 0;
-    let lan = 0;
-    let peter = 0;
-    let shared = 0;
-
+    const drillKey = periodMode === 'year' ? String(selectedYear) : activeMonthKey;
+    const list = transactions.filter(tx => tx.type === reportType && periodMatches(tx, drillKey));
     const bucketMap = new Map<string, BarBucket>();
 
     for (const tx of list) {
-      total += tx.amount;
-      if (tx.memberId === 'lan') lan += tx.amount;
-      else peter += tx.amount;
-      if (tx.isShared) shared += tx.amount;
-
       const monthly = periodMode === 'month';
       const key = monthly ? tx.dateKey : tx.monthKey;
       const month = Number(tx.monthKey.slice(5,7));
@@ -173,13 +157,12 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
     const top3 = [...list].sort((a, b) => b.amount - a.amount).slice(0, 3);
 
-    const drillKey=periodMode==="year"?String(selectedYear):activeMonthKey;
     return {
-      totalAmount: total,
+      totalAmount: totals(list)[reportType],
       txCount: list.length,
-      lanTotal: lan,
-      peterTotal: peter,
-      sharedTotal: shared,
+      lanTotal: totals(list.filter(tx => tx.memberId === 'lan'))[reportType],
+      peterTotal: totals(list.filter(tx => tx.memberId === 'peter'))[reportType],
+      sharedTotal: totals(list.filter(tx => tx.isShared))[reportType],
       slices: sortedSlices,
       barBuckets: sortedBuckets,
       topItems: top3,

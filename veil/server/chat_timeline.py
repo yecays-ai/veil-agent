@@ -249,6 +249,17 @@ def restore_chat_timeline(hub, chat):
     chat.interaction_updated = lambda payload: publish_interaction_update(hub, chat, payload)
     records = chat_interactions.processing_records(chat)
     interaction_events = chat_interactions.read_interactions(chat, records)
+    # Complete only receipts already committed before an interrupted chat write.
+    settled = {e.get('id') for e in interaction_events
+               if e['kind'] == 'wallet' and e.get('action') in ('reward', 'gift')}
+    for row in chat.history_events:
+        card = row.get('virtual_card') or {}
+        if (card.get('wallet_linked') and card.get('status') == 'pending'
+                and 'transfer-' + row['message_id'] in settled):
+            try:
+                chat_delivery.act_on_virtual_card(chat, card['recipient'], row['message_id'], 'receive')
+            except (UserError, ValueError, OSError):
+                hub.push('notice', '转账已入账，卡片状态未同步。可再次接收原卡片补齐回执。')
     states, cutoff = chat_interactions.project_message_states(chat, interaction_events), getattr(chat, 'history_window', {}).get('cutoff', '')
     activities = [{'role': 'interaction_activity', 'content': i['text'], 'time': i['time'], 'optional_interaction': i.get('optional_interaction', False),
                    **({k: i[k] for k in ('pat_actor', 'pat_body')} if i.get('pat_actor') else {})}

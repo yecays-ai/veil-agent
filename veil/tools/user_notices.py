@@ -91,6 +91,18 @@ class UserNotices:
                 self._job_pending = True
             return item
 
+    def revise_pending(self, notice_id, text):
+        with self.lock:
+            data = read_items(self.path)
+            for item in self._pending_items(data):
+                if item['id'] == notice_id:
+                    if text is None:
+                        data['items'].remove(item)
+                    else:
+                        item['text'] = ' '.join(text.split())[:MAX_TEXT]
+                    write_items(self.path, data)
+                    return
+
     def record_timeline(self, text, kind='timeline', *, event_id=None):
         """Append one already-delivered timeline note for both the chat UI and next model turn."""
         normalized = ' '.join(str(text or '').split())[:MAX_TEXT]
@@ -215,6 +227,9 @@ class UserNotices:
             if not batch or batch[-1].get('timeline'):
                 return None
             if all(item.get('kind') == 'wallet_reward' for item in batch):
+                batch = [item for item in batch if item['state'] == 'pending' and not item.get('wake_attempted')]
+                if not batch:
+                    return None
                 for item in batch:
                     item['wake_attempted'] = True
                     self._publishing.add(item['id'])
@@ -344,6 +359,15 @@ def deliver(chat, payload, output):
         if ids and (entry := chat.user_notices.publish_batch(ids)):
             output(ChatOutput(entry['content']))
             event_time = str(entry.get('time') or '')
+        elif ids and all(item_id.startswith('wallet-') for item_id in ids):
+            from veil.life.wallet import reward_notice
+            active = chat.user_notices._publishing.intersection(ids)
+            if not active:
+                return
+            notice = reward_notice(chat, active)
+            if not notice:
+                chat.user_notices.mark_wake_delivered(ids)
+                return
         elif ids and all(item_id.startswith(('host-', 'sub-')) for item_id in ids):
             return  # A previously published host or subagent receipt cannot trigger another model turn.
         task_id = chat.user_notices.execution_task_for_batch(ids) if ids else ''

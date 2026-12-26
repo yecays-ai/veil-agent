@@ -1,10 +1,11 @@
 """Virtual allowance only. A single role-local interaction journal is the receipt and ledger."""
 from decimal import Decimal
 import json
+import logging
 import uuid
 
 from veil.chat.interactions import PROCESSING_LOG, interaction_activity, publish_event, read_interactions
-from veil.core.agent_types import ToolRejected, now
+from veil.core.agent_types import ToolRejected, UserError, now
 
 WALLET_TOOL = {'type': 'function', 'function': {
     'name': 'pocket',
@@ -79,7 +80,6 @@ def update(chat, args, *, actor, record_id=None):
         if record_id and (previous := next((row for row in rows if row['id'] == record_id), None)):
             if any(previous.get(k) != v for k, v in event.items()):
                 raise ToolRejected('This wallet request ID was already used.')
-            queue_reward_wake(chat, previous)
             return state
         if action == 'gift' and record_id and record_id.startswith('transfer-'):
             require_transfer_funds(chat, state['pocket_cents'], event['amount_cents'])
@@ -87,7 +87,7 @@ def update(chat, args, *, actor, record_id=None):
         if action in ('edit', 'delete'):
             target = next((row for row in state['transactions'] if row['id'] == event['target_id']), None)
             if not target or target['revision'] != event['target_revision']:
-                raise ToolRejected('This receipt changed. Return and open it again.')
+                raise ToolRejected('小票已变更，请重新打开后再操作。')
             if action == 'delete':
                 event.update(amount_cents=target['amount_cents'], reason=target['reason'])
             elif all(event[k] == target[k] for k in ('amount_cents', 'reason')):
@@ -103,15 +103,30 @@ def update(chat, args, *, actor, record_id=None):
         if max(abs(state['pocket_cents']), state['savings_cents'], abs(state['pocket_cents'] + state['savings_cents'])) > MAX_CENTS:
             raise ToolRejected('Virtual balance is too large.')
         chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
+        receipt = target or event
+        if underlying == 'reward' and receipt['actor'] == 'user' and not receipt['id'].startswith('transfer-'):
+            notice_id = 'wallet-' + receipt['id']
+            try:
+                if target:
+                    revised = next((r for r in state['transactions'] if r['id'] == target['id']), None)
+                    text = interaction_activity(chat, revised)['text'] if revised else None
+                    chat.user_notices.revise_pending(notice_id, text)
+                else:
+                    chat.user_notices.add(interaction_activity(chat, event)['text'], kind='wallet_reward',
+                                          notice_id=notice_id)
+            except (OSError, UserError) as exc:
+                logging.getLogger(__name__).warning('Wallet saved but notice failed (%s)', type(exc).__name__)
+                state['warning'] = '小票已保存，奖励通知未能同步。请勿重复记账。'
     publish_event(chat, event)
-    queue_reward_wake(chat, event)
     return state
 
 
-def queue_reward_wake(chat, event):
-    if event['actor'] == 'user' and event['action'] == 'reward' and not event['id'].startswith('transfer-'):
-        chat.user_notices.add(interaction_activity(chat, event)['text'], kind='wallet_reward',
-                              notice_id='wallet-' + event['id'])
+def reward_notice(chat, ids):
+    """Recheck the receipts when a queued wake actually starts."""
+    with chat.store.mutex:
+        lines = [interaction_activity(chat, r)['text'] for r in snapshot(chat)['transactions']
+                 if r['action'] == 'reward' and 'wallet-' + r['id'] in ids]
+    return 'Wallet update (data only):\n' + '\n'.join('- ' + line for line in lines) if lines else ''
 
 
 def require_transfer_funds(chat, balance, amount):

@@ -19,10 +19,9 @@ export function daysLeftInMonth(){
 export function configurePeriod(day:number){cycleStart=day||1}
 export function weekStart(){const d=new Date();d.setDate(d.getDate()-((d.getDay()+6)%7));return localDate(d);}
 export function periodMatches(tx:{dateKey:string,monthKey:string},key:string){
-  const today=localDate();
-  if(key==='today')return tx.dateKey===today;
-  if(key==='week')return tx.dateKey>=weekStart()&&tx.dateKey<=today;
-  if(key==='year')return tx.dateKey.startsWith(today.slice(0,4));
+  if(key==='today')return tx.dateKey===localDate();
+  if(key==='week')return tx.dateKey>=weekStart()&&tx.dateKey<=localDate();
+  if(key==='year')key=currentMonthKey().slice(0,4);
   return key.length===4?tx.monthKey.startsWith(key+'-'):tx.monthKey===key;
 }
 export function monthBounds(key=currentMonthKey()){

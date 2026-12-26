@@ -543,8 +543,6 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
         </BottomSheet>
       )}
 
-      {/* === SLIDE-UP ACCOUNT PICKER SHEET === */}
-
     </div>
   );
 };

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronLeft, Monitor, Settings } from 'lucide-react';
 import { AddRecordPage } from './components/AddRecordPage';
 import { ApiBudgetPage,type BudgetSummary } from './components/ApiBudgetPage';
@@ -14,8 +15,7 @@ import { ReportsPage } from './components/ReportsPage';
 import { SettingsPage } from './components/SettingsPage';
 import { TransactionDetailSheet } from './components/TransactionDetailSheet';
 import { WalletPage } from './components/WalletPage';
-import {newId, currentMonthKey, INITIAL_WALLETS, formatCurrency,
-} from './ledger/ledger';
+import { newId, currentMonthKey, INITIAL_WALLETS, formatCurrency, totals } from './ledger/ledger';
 import {
   AppTab,
   CardBackgroundPreset,
@@ -158,14 +158,35 @@ export default function App() {
     window.addEventListener('focus',onFocus);window.addEventListener('message',onMessage);
     return()=>{window.removeEventListener('focus',onFocus);window.removeEventListener('message',onMessage)};
   },[]);
-  const mutate = async(action:string,data?:any,id?:string,token?:string)=>{
-    const version=++requestVersion.current;
-    try {const raw=await request('/api/bookkeeping',{action,data,id,token});if(version===requestVersion.current)applySnapshot(raw);else void refresh();return true;}catch(e){showToast(String(e));return false;}
+  const mutate = async (action: string, data?: unknown, options?: {id?: string; token?: string; expected?: object | null}) => {
+    const version = ++requestVersion.current;
+    try {
+      const raw = await request('/api/bookkeeping', {action, data, ...options});
+      if (version === requestVersion.current) applySnapshot(raw);
+      else void refresh();
+      return true;
+    } catch (e) {
+      showToast(String(e));
+      if (options?.expected) void refresh();
+      return false;
+    }
   };
-  const walletAction=async(data:any)=>{
-    const key=JSON.stringify(data);
-    const id=pendingWallet.current.get(key)||newId();pendingWallet.current.set(key,id);
-    try{applyWallet(await request('/api/wallet',{...data,id}));pendingWallet.current.delete(key);void refresh();return true;}catch(e){showToast(String(e));return false;}
+  const walletAction = async (data: {action: string; target_id?: string; target_revision?: string; amount_cents?: number; reason?: string}) => {
+    const key = JSON.stringify(data);
+    const id = pendingWallet.current.get(key) || newId();
+    pendingWallet.current.set(key, id);
+    try {
+      const raw = await request('/api/wallet', {...data, id});
+      applyWallet(raw);
+      pendingWallet.current.delete(key);
+      if (raw.warning) showToast(raw.warning);
+      void refresh();
+      return true;
+    } catch (e) {
+      showToast(String(e));
+      if (data.target_id) void refresh();
+      return false;
+    }
   };
   const todayApiCost=Number(apiBudget?.daily.spent_cny??NaN);
   const dailyApiLimit=Number(apiBudget?.daily.limit_cny??NaN);
@@ -173,35 +194,20 @@ export default function App() {
   const wallets = useMemo<Record<MemberId, WalletProfile>>(() => {
     if (!snapshot) return INITIAL_WALLETS;
     const {transactions, accounts, prefs: {walletPrefs}} = snapshot;
-    const totals: Record<MemberId, { income: number; expense: number }> = {
-      lan: { income: 0, expense: 0 },
-      peter: { income: 0, expense: 0 },
-    };
-
-    for (const tx of transactions) {
-      if (tx.monthKey !== month) continue;
-      if (tx.type === 'income') totals[tx.memberId].income += tx.amount;
-      else if (tx.type === 'expense') totals[tx.memberId].expense += tx.amount;
-    }
-
-    // Single source of truth: Home flip-card total balance === Wallet total balance
-    const lanTotalBalance =
-      Math.round(accounts.reduce((sum, acc) => sum + acc.balance, 0) * 100) / 100;
-    const peterTotalBalance = Math.round(peterWalletState.pocketBalance * 100) / 100;
+    const current = transactions.filter(tx => tx.monthKey === month);
+    const lanTotalBalance = accounts.reduce((sum, a) => sum + Math.round(a.balance * 100), 0) / 100;
 
     const buildWallet = (id: MemberId): WalletProfile => {
       const base = INITIAL_WALLETS[id];
       const pref = walletPrefs[id];
-      const inc = Math.round(totals[id].income * 100) / 100;
-      const exp = Math.round(totals[id].expense * 100) / 100;
-      const balance = id === 'lan' ? lanTotalBalance : peterTotalBalance;
+      const {income, expense} = totals(current.filter(tx => tx.memberId === id));
 
       return {
         ...base,
         displayName: memberNames[id],
-        balance,
-        monthlyIncome: inc,
-        monthlyExpense: exp,
+        balance: id === 'lan' ? lanTotalBalance : peterWalletState.pocketBalance,
+        monthlyIncome: income,
+        monthlyExpense: expense,
         monthlyBudget: pref.monthlyBudget,
         background: pref.background,
       };
@@ -242,15 +248,24 @@ export default function App() {
   const handleUpdateBackground=(side:MemberId,bg:CardBackgroundPreset)=>savePrefs({walletPrefs:{[side]:{background:bg.kind==='custom'?bg:{id:bg.id}}}});
   const handleSaveBudget=(side:MemberId,monthlyBudget:number)=>savePrefs({walletPrefs:{[side]:{monthlyBudget_cents:Math.round(monthlyBudget*100)}}});
   const handleAddCategory=(cat:CategoryMeta)=>mutate('save_category',cat);
-  const handleDeleteCategory=(id:string)=>mutate('delete_category',undefined,id);
-  const handlePeterAction=({mode,amount,title}:{mode:PeterSheetActionMode,amount:number,title:string})=>{
-    const action=({spend:'expense',piggy_in:'save',piggy_out:'withdraw'} as Record<string,string>)[mode]||mode;
-    return walletAction({action,amount_cents:Math.round(amount*100),reason:title});
+  const handleDeleteCategory=(id:string)=>mutate('delete_category', undefined, {id});
+  const handlePeterAction = ({mode, amount, title}: {mode: PeterSheetActionMode; amount: number; title: string}) =>
+    walletAction({action: mode, amount_cents: Math.round(amount * 100), reason: title});
+  const handleEditPeterReceipt = (r: PeterReceiptItem) => walletAction({
+    action: 'edit', target_id: r.id, target_revision: r.revision,
+    amount_cents: Math.round(r.amount * 100), reason: r.title,
+  });
+  const handleDeletePeterReceipt = (r: PeterReceiptItem) =>
+    walletAction({action: 'delete', target_id: r.id, target_revision: r.revision});
+  const handleAddAccount = ({id, name, subtitle, kind, accentColor, balance, original}: RealAccount) => {
+    const cents = Math.round(balance * 100);
+    return mutate('save_account', {
+      id, name, subtitle, kind, accentColor,
+      ...(original?.balance_cents === cents ? {} : {balance_cents: cents}),
+    }, {expected: original ?? null});
   };
-  const handleEditPeterReceipt=(r:PeterReceiptItem)=>walletAction({action:'edit',target_id:r.id,target_revision:r.revision,amount_cents:Math.round(r.amount*100),reason:r.title});
-  const handleDeletePeterReceipt=(id:string)=>walletAction({action:'delete',target_id:id,target_revision:peterWalletState.receipts.find(r=>r.id===id)?.revision});
-  const handleAddAccount=(acc:RealAccount)=>mutate('save_account',{id:acc.id,name:acc.name,subtitle:acc.subtitle,kind:acc.kind,accentColor:acc.accentColor,balance_cents:Math.round(acc.balance*100)});
-  const handleDeleteAccount=(id:string)=>mutate('delete_account',undefined,id);
+  const handleDeleteAccount = (account: RealAccount) =>
+    mutate('delete_account', undefined, {id: account.id, expected: account.original});
   const handleExportData=async()=>{
     try{const payload=await request('/api/bookkeeping');delete payload.wallet;payload.linkedAllowance=payload.transactions.filter((t:any)=>t.linkedReceiptId);payload.transactions=payload.transactions.filter((t:any)=>!t.linkedReceiptId);const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='our-ledger-backup.json';a.click();URL.revokeObjectURL(url);}catch(e){showToast(String(e));}
   };
@@ -265,7 +280,7 @@ export default function App() {
         const mode = restore ? '空白账本将按备份恢复设置、默认账户和预置分类。' : '合并时保留当前账本设置与已有记录。';
         const summary = `新增账单 ${counts.transactions} 笔、账户 ${counts.accounts} 个、分类 ${counts.categories} 个。`;
         if (window.confirm(`导入账本备份？\n${summary}\n${mode}\n聊天转账小票由 ${memberNames.peter} 钱包保留，不重复导入。`))
-          await mutate('import_commit', data, undefined, token);
+          await mutate('import_commit', data, {token});
       } catch (e) { showToast(String(e)); }
     };
     input.click();
@@ -276,8 +291,14 @@ export default function App() {
     setActiveCardSide(t.memberId);if(!isWideScreen||forcePhonePreview)setActiveTab('home');
     showToast('已记账 · ¥'+formatCurrency(t.amount));return true;
   };
-  const handleEditTransaction=async(t:TransactionDraft)=>{if(await mutate('edit_transaction',recordData(t)))setSelectedTransaction(null);};
-  const handleDeleteTransaction=async(id:string)=>{if(await mutate('delete_transaction',undefined,id))setSelectedTransaction(null);};
+  const handleEditTransaction = async (t: TransactionDraft) => {
+    if (selectedTransaction && await mutate('edit_transaction', recordData(t), {expected: selectedTransaction.original}))
+      setSelectedTransaction(null);
+  };
+  const handleDeleteTransaction = async (id: string) => {
+    if (selectedTransaction && await mutate('delete_transaction', undefined, {id, expected: selectedTransaction.original}))
+      setSelectedTransaction(null);
+  };
   const openRecords = (monthKey = currentMonthKey(), category: TransactionCategory = 'all', type: RecordsFilterState['type'] = 'all') => {
     setRecordsFilter({monthKey, member: 'all', type, category});
     setActiveTab('records');
@@ -321,14 +342,14 @@ export default function App() {
   const sharedOverlays = (
     <>
       {loadError && <button onClick={refresh} className="absolute z-[70] top-2 left-2 rounded-lg p-2 text-xs bg-[#FAEEEE] text-[#C8645E]">账本未刷新 · 重试</button>}
-      {toastText && (
+      {toastText && createPortal(
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 z-[60] px-3.5 py-2 rounded-full bg-ledger-ink/92 text-ledger-surface-strong text-[12px] font-medium whitespace-nowrap shadow-lg animate-sheet-up"
+          className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-[60] px-3.5 py-2 rounded-full bg-ledger-ink/92 text-ledger-surface-strong text-[12px] font-medium max-w-[90vw] w-max shadow-lg animate-sheet-up"
         >
           {toastText}
-        </div>
+        </div>, document.querySelector('dialog[open]') ?? document.body
       )}
 
       {bgPickerTarget && <BackgroundPickerSheet
