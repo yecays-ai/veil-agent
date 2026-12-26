@@ -256,8 +256,19 @@ export default function App() {
   };
   const handleImportData=()=>{
     const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
-    input.onchange=async()=>{try{const file=input.files?.[0];if(!file)return;const data=JSON.parse(await file.text());const preview=await request('/api/bookkeeping',{action:'import_preview',data});
-    if(window.confirm('导入账本备份？\n新增账单 '+preview.counts.transactions+' 笔、账户 '+preview.counts.accounts+' 个、分类 '+preview.counts.categories+' 个；聊天转账小票由 '+memberNames.peter+' 钱包保留，不在此重复导入。'))await mutate('import_commit',data,undefined,preview.token);}catch(e){showToast(String(e));}};input.click();
+    input.onchange = async () => {
+      try {
+        const file = input.files?.[0];
+        if (!file) return;
+        const data = JSON.parse(await file.text());
+        const {counts, restore, token} = await request('/api/bookkeeping', {action: 'import_preview', data});
+        const mode = restore ? '空白账本将按备份恢复设置、默认账户和预置分类。' : '合并时保留当前账本设置与已有记录。';
+        const summary = `新增账单 ${counts.transactions} 笔、账户 ${counts.accounts} 个、分类 ${counts.categories} 个。`;
+        if (window.confirm(`导入账本备份？\n${summary}\n${mode}\n聊天转账小票由 ${memberNames.peter} 钱包保留，不重复导入。`))
+          await mutate('import_commit', data, undefined, token);
+      } catch (e) { showToast(String(e)); }
+    };
+    input.click();
   };
   const recordData=(t:TransactionDraft)=>({id:t.id,title:t.title,category:t.category,memberId:t.memberId,type:t.type,amount_cents:Math.round(t.amount*100),dateKey:t.dateKey,timeLabel:t.timeLabel,note:t.note,accountId:t.accountId,isShared:t.isShared});
   const handleAddRecord=async(t:TransactionDraft)=>{

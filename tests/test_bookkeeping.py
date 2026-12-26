@@ -63,6 +63,36 @@ class BookkeepingTests(unittest.TestCase):
         self.assertEqual(imported['transactions'][0]['accountName'],'Cash')
         self.assertIsNone(imported['transactions'][0]['accountId'])
 
+    def test_import_preserves_local_settings_even_without_transactions(self):
+        backup = self.api()
+        local = self.api('save_prefs', dict(bookName='Home', monthStartDay=15,
+                                           walletPrefs={'lan': {'monthlyBudget_cents': 30000}}))
+        preview = self.api('import_preview', backup)
+        self.assertFalse(preview['restore'])
+        self.assertFalse(any(preview['counts'].values()))
+        self.assertEqual(self.api('import_commit', backup, token=preview['token']), local)
+        backup['transactions'].append(dict(id='lunch', title='Lunch', category='daily', memberId='lan',
+            type='expense', amount_cents=2300, accountId='alipay', dateKey='2026-12-25', timeLabel='12:00'))
+        preview = self.api('import_preview', backup)
+        merged = self.api('import_commit', backup, token=preview['token'])
+        self.assertEqual(merged['prefs'], local['prefs'])
+        self.assertEqual(merged['accounts'][0]['balance_cents'], -2300)
+
+    def test_import_restores_renamed_default_category_to_fresh_ledger_only(self):
+        daily = next(c for c in self.api()['categories'] if c['id'] == 'daily')
+        self.api('save_category', dict(daily, label='Meals'))
+        self.api('save_prefs', dict(monthStartDay=15))
+        backup = self.api('add_transaction', dict(title='Lunch', category='daily', memberId='lan',
+            type='expense', amount_cents=2300, dateKey='2026-12-25', timeLabel='12:00'))
+        f = self.fixture
+        f.hub.chat = Chat(replace(f.cfg, id='fresh'), f.store, Budget(f.store), f.model)
+        preview = self.api('import_preview', backup)
+        self.assertTrue(preview['restore'])
+        self.assertEqual(preview['counts'], dict(categories=0, accounts=0, transactions=1))
+        self.assertEqual(self.api('import_commit', backup, token=preview['token']), backup)
+        self.api('save_category', dict(daily, label='Local'))
+        self.api('import_preview', backup, status=400)
+
     def test_default_account_and_balance_calibration(self):
         self.api('save_account', dict(id='alipay', name='支付宝', kind='alipay', balance_cents=4100))
         tx = dict(id='ordinary', title='Lunch', category='daily', memberId='lan', type='expense',

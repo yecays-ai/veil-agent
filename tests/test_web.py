@@ -180,6 +180,8 @@ output_cny_per_million = "8"
         self.assertIn('Not delivered: recipient blocked you', str(chat.history))
         rows = [r for r in chat.store.read_incremental(chat.path) if r.get('delivery_rejected')]
         self.assertEqual([r['role'] for r in rows], ['user', 'assistant'])
+        together = self.call('/api/chat/together')[1]
+        self.assertEqual((together['lit_today'], together['streak'], together['activity']), (False, 0, {}))
         self.assertEqual(chat_interactions.execute_message_interact(chat, '{"action":"block","blocked":false}')[1], '成功')
         self.assertTrue(chat_interactions.relationship_state(chat)['user']['blocked'])
         self.model.return_value = ('Direct reply while blocked', 100, 20, 10)
@@ -189,6 +191,7 @@ output_cny_per_million = "8"
                             for r in chat.store.read_incremental(chat.path)))
         self.assertEqual(self.call('/api/message/action', {'action': 'block', 'blocked': False})[0], 200)
         self.assertEqual(chat_delivery.send_message(chat, {'text': 'After unblock'}, 'unblocked-turn')[1], '成功')
+        self.assertTrue(self.call('/api/chat/together')[1]['lit_today'])
         chat.history, chat.rounds = chat.recent()
         self.hub.events.clear()
         restore_chat_timeline(self.hub, chat)
@@ -946,6 +949,8 @@ output_cny_per_million = "8"
         self.assertIsNotNone(reply, [(e['kind'], e['text']) for e in events])
         self.assertEqual((reply['reply_to'], reply['quote_text']), (original['message_id'], 'Fictional original'))
         path = self.hub.media.root / reply['attachments'][0]['filename']
+        matches = self.call('/api/chat/search?kind=files&q=PROOF.html')[1]['items']
+        self.assertEqual([item['id'] for item in matches], [reply['message_id']])
         self.assertTrue(path.is_file())
         reopened = Chat(cfg, self.store, Budget(self.store), model)
         self.assertTrue(any('Sent files: ["proof.html"]' in str(m['content']) for m in reopened.history))

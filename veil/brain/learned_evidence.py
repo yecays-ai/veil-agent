@@ -7,7 +7,7 @@ import time
 from veil.brain.storage.brain_events import STAGE_EVIDENCE
 from veil.brain.storage.brain_read import connect_readonly
 from veil.brain.storage.primitives import SOURCE_REF, norm_text as _norm_text
-from veil.core.agent_types import character_can_read_chat, character_chat_text, identity_text, message_id_for, whisper_payload
+from veil.core.agent_types import character_can_read_chat, character_chat_text, identity_text, message_id_for, timeline_time, whisper_payload
 
 SECTIONS = ('facts', 'growth')
 ALL_SECTIONS = ('facts', 'growth', 'relationship', 'ongoing')
@@ -105,7 +105,7 @@ class LearnedEvidence:
                         text = character_chat_text(row.get('content') if 'content' in row else row.get('text'), mid)
                         if (mid not in seen and not row.get('recalled') and row.get('role') == 'user' and character_can_read_chat(row)
                                 and isinstance(text, str) and text.strip() and '\ufffd' not in text):
-                            seen[mid] = {'role': 'user', 'text': text,
+                            seen[mid] = {'role': 'user', 'text': text, 'edited_at': row.get('edited_at'),
                                          'time': row.get('time') if isinstance(row.get('time'), str) else '', 'seq': seq}
                         else:
                             seen[mid] = None
@@ -233,7 +233,7 @@ class LearnedEvidence:
             if conn is not None:
                 conn.close()
 
-    def _evaluate_sources(self, sources, claim_text='', data=None, *, chat_index=None, budget=None):
+    def _evaluate_sources(self, sources, claim_text='', data=None, *, chat_index=None, budget=None, cited_at=None):
         """Unified strict evidence verification entry point."""
         budget = _EvidenceBudget(self.evidence_budget_ms) if budget is None else budget
         chat_index = self._chat_user_index(budget) if chat_index is None else chat_index
@@ -252,7 +252,10 @@ class LearnedEvidence:
                 kept_refs.append(source)
                 continue
             if kind == 'chat':
-                if (info := chat_index.get(value)) is None:
+                # Edits keep the bubble ID, but a later version cannot support an earlier citation.
+                info = chat_index.get(value)
+                if info is None or (cited_at is not None and info.get('edited_at')
+                                    and timeline_time(info['edited_at']) > timeline_time(cited_at)):
                     dropped.append(source)
                     missing_refs.append(source)
                     continue

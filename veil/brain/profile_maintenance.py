@@ -642,7 +642,9 @@ class ProfileMaintenance:
         return item
 
     def _replacement(self, target, inherited, text, op, work):
-        inherited_sources = sorted({str(ref) for row in inherited for ref in (row.get('sources') or [])})
+        # A replacement may cite the edited message explicitly, but cannot inherit its old version.
+        inherited_sources = sorted({ref for row in inherited for ref in row.get('sources', ())
+                                    if not (ref.startswith('chat:') and ref in row.get('missing_refs', ()))})
         explicit = op.get('sources') if isinstance(op.get('sources'), list) and op.get('sources') else None
         requested = op.get('status') if op.get('status') in ('confirmed', 'uncertain') else None
         notes = []

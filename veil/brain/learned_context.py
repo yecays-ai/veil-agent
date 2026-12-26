@@ -601,7 +601,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             data = self._load()
             block = data.get('relationship') or {}
             items = block.get('items') or []
-            before, changed, stamp = copy.deepcopy(data), False, _now()
+            before, stamp = copy.deepcopy(data), _now()
             budget = _EvidenceBudget(EVIDENCE_QUEUE_BUDGET_MS)
             chat_index = self._chat_user_index(budget) if items else {}
             for item in items:
@@ -610,22 +610,18 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 sources = item.get('sources') or []
                 if not sources and item.get('source') != 'evidence':
                     continue
-                ev = self._evaluate_sources(sources, claim_text=item['text'], data=data, chat_index=chat_index, budget=budget)
-                ev_state, new_stale = ev['evidence_state'], bool(ev['missing_refs'])
-                if item.get('stale_ref', False) != new_stale:
-                    item['stale_ref'], changed = new_stale, True
+                ev = self._evaluate_sources(sources, claim_text=item['text'], data=data, chat_index=chat_index,
+                                            budget=budget, cited_at=item.get('created_at') or '')
+                item['evidence_state'] = ev['evidence_state']
                 if ev['missing_refs']:
-                    if item.get('missing_refs') != ev['missing_refs']:
-                        item['missing_refs'], changed = ev['missing_refs'], True
-                elif 'missing_refs' in item:
+                    item.update(stale_ref=True, missing_refs=ev['missing_refs'])
+                else:
                     item.pop('missing_refs', None)
-                    changed = True
-                if item.get('evidence_state') != ev_state:
-                    item['evidence_state'], changed = ev_state, True
+                    item.pop('stale_ref', None)
                 if (item.get('status') == 'confirmed' and item.get('source') == 'evidence'
-                        and not item.get('locked') and ev_state in ('invalid', 'rebutted', 'none')):
+                        and not item.get('locked') and ev['evidence_state'] in ('invalid', 'rebutted', 'none')):
                     item.update(status='uncertain', source='character', updated_at=stamp)
-                    changed = True
+            changed = data != before
             if changed:
                 block['updated_at'] = stamp
                 self._commit_with_version('reverify_relationship', before, data)

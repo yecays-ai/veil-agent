@@ -45,7 +45,7 @@ class RecallLifecycle:
 
     def _find_recall_candidates(self, query, recent, recall_cfg, *, rotate, widen, wake):
         ret_cfg = getattr(self, 'retrieval_settings', None) or {}
-        normal, pool = [], []
+        normal = []
         judge = self.judge if self.judge is not None and (wake or not rotate and not widen) and query.strip() else None
         prefetched = judge.prefetch(query) if (judge is not None and judge.active()) else None
         prefetched_timeout = (float(judge.settings['timeout_seconds']) + 1.0) if prefetched is not None else None
@@ -106,7 +106,7 @@ class RecallLifecycle:
                 if isinstance(getattr(judge, 'last_choice', None), dict):
                     judge.last_choice['embedding_wait_ms'] = wait_ms
             self.last_recall_debug['judge'] = choice
-        return normal, breath_blocks, pool, prefetched is not None
+        return normal, breath_blocks, prefetched is not None
 
     def search_candidates(self, query, asked, *, prefetched=None, prefetched_timeout=None):
         if getattr(self, 'last_recall_debug', None) is None:
@@ -265,14 +265,25 @@ class RecallLifecycle:
         widen = (rotate or wake) and recall_cfg['rotation_candidates'] > 3
         with self.mutex:
             self.rotation.turn += 1
-        normal, breath_blocks, pool, judged = self._find_recall_candidates(query, recent, recall_cfg, rotate=rotate, widen=widen, wake=wake)
+        normal, breath_blocks, judged = self._find_recall_candidates(query, recent, recall_cfg, rotate=rotate, widen=widen, wake=wake)
         opening_candidates = breath_blocks if include_opening else []
         eligible, metas, vectors, chains, ledger, unjudged_pool = self._recall_snapshot(normal, opening_candidates, recall_cfg, unjudged=not judged)
         if unjudged_pool is not None:
-            pool = normal = unjudged_pool
+            normal = unjudged_pool
         debug = self.last_recall_debug
-        debug['association'].update(mode='judge', candidates=len(pool), picked=[k for k, _ in normal],
-                                reason='judge_selected' if normal else 'judge_selected_none')
+        # Search hits survive a skipped or failed judge. Only its receipt identifies actual picks.
+        choice = debug['judge'] if recall_cfg['association_enabled'] else {}
+        status = choice.get('status', 'disabled')
+        if status == 'failed':
+            mode, reason = 'fallback', 'judge_failed'
+        elif choice.get('outcome') == 'no_candidates':
+            mode, reason = 'skipped', 'no_candidates'
+        elif status in ('chosen', 'empty'):
+            mode, reason = 'judge', 'judge_selected' if status == 'chosen' else 'judge_selected_none'
+        else:
+            mode = reason = status
+        debug['association'].update(mode=mode, reason=reason, candidates=choice.get('candidates', 0),
+                                    picked=choice.get('picked', []))
         blocks_out, dropped = select_blocks(
             [(k, b) for k, b in normal if k in eligible], [(k, b) for k, b in opening_candidates if k in eligible],
             metas, vectors, ledger, recall_cfg, rotation=self.rotation.last,
