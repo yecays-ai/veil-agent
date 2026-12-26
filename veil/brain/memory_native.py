@@ -238,7 +238,8 @@ class NativeMemoryTools:
         if (old := self.memory.content_for(memory_id)) is None:
             return 'The target memory could not be read, so it was not changed.', '被拒绝', summary
         old_str, new_str = args.get('old_str'), args.get('new_str')
-        if not by_lan and isinstance(old_str, str) and old_str and isinstance(new_str, str):
+        patch = isinstance(old_str, str) and bool(old_str) and isinstance(new_str, str)
+        if not by_lan and patch:
             if too_long := self._too_long(old.replace(old_str, new_str, 1).strip()):
                 return f'After that replacement the memory would be {too_long[0]} characters; the most this model can write in one answer is about {too_long[1]}. Nothing was changed.', '被拒绝', summary
         pin = args.get('pinned')
@@ -252,19 +253,8 @@ class NativeMemoryTools:
             if memory_id not in already and len(already) >= PINNED_LIMIT:
                 return f'{PINNED_LIMIT} memories are already pinned. Unpin one first (trace_mem pinned=0 with importance 1-10) before pinning another.', '被拒绝', summary
         if delete:
-            scope = {'op': 'memory_delete', 'memory_id': str(memory_id)}
-            prompt = f"{self.memory.cfg.name} 想删除记忆 #{memory_id}：{summary}\n理由：{str(reason or '未提供')[:WHY_LIMIT]}。同意吗？y/N "
-            try:
-                approvals.authorize_now(approval, kind='action', summary=summary, scope=scope, prompt=prompt, should_stop=should_stop)
-            except approvals.ApprovalDenied:
-                return identity_text('{user_name} did not approve the deletion; the memory remains.', self.memory.cfg), '被拒绝', summary
-            if callable(should_stop) and should_stop():
-                return 'Stopped before deletion; the memory remains.', '被拒绝', summary
-            if self._delete(memory_id):
-                return 'Deletion was not confirmed. Check the memory state before retrying.', '出错', summary
-            return identity_text('{user_name} approved; the memory and its saved old versions were erased.', self.memory.cfg), '成功', f'{summary}（已彻底删除）'
+            return self._approve_delete(memory_id, summary, reason, approval, should_stop)
         replacement = args.get('content')
-        patch = isinstance(old_str, str) and bool(old_str) and isinstance(new_str, str)
         body_edit = (patch and old_str != new_str) or (not patch and isinstance(replacement, str) and bool(replacement.strip()) and replacement.strip() != old.strip())
         if not by_lan and self.events is not None and body_edit and (event_id := self.events.event_for_memory(memory_id)):
             return self._trace_event_story(memory_id, event_id, args, summary, edit_reason, patch, should_stop)
@@ -295,6 +285,19 @@ class NativeMemoryTools:
         if isinstance(result, EditedMemoryBody) and not any(safe_args.get(k) for k in ('merge_into', 'archive', 'restore')):
             bounded = MemoryToolResult(bounded, memory_id, edited=True)
         return bounded, '成功', summary + ('（旧版本已留档）' if version_note else '')
+
+    def _approve_delete(self, memory_id, summary, reason, approval, should_stop):
+        scope = {'op': 'memory_delete', 'memory_id': str(memory_id)}
+        prompt = f"{self.memory.cfg.name} 想删除记忆 #{memory_id}：{summary}\n理由：{str(reason or '未提供')[:WHY_LIMIT]}。同意吗？y/N "
+        try:
+            approvals.authorize_now(approval, kind='action', summary=summary, scope=scope, prompt=prompt, should_stop=should_stop)
+        except approvals.ApprovalDenied:
+            return identity_text('{user_name} did not approve the deletion; the memory remains.', self.memory.cfg), '被拒绝', summary
+        if callable(should_stop) and should_stop():
+            return 'Stopped before deletion; the memory remains.', '被拒绝', summary
+        if self._delete(memory_id):
+            return 'Deletion was not confirmed. Check the memory state before retrying.', '出错', summary
+        return identity_text('{user_name} approved; the memory and its saved old versions were erased.', self.memory.cfg), '成功', f'{summary}（已彻底删除）'
 
     def _trace_event_story(self, memory_id, event_id, args, summary, why, patch, should_stop):
         event = self.events._event(event_id) or {}

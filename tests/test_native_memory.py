@@ -610,6 +610,21 @@ class MemoryToolGuardTests(Fixture):
         self.assertEqual(self.memory.content_for('mem001').strip(), 'old memory body')
         self.assertTrue(native.sidecar.locked('mem001'))
 
+    def test_locked_memory_rejects_early_before_approval_and_embedder(self):
+        self.assertTrue(self.native.panel_lock('mem001', True)[0])
+        approvals_asked, embedder_calls = [], []
+        self.memory.embedder = lambda: (lambda text: embedder_calls.append(text) or [0.1, 0.2])
+        for args in (
+            {'bucket_id': 'mem001', 'content': 'attempted edit'},
+            {'bucket_id': 'mem001', 'delete': True, 'delete_reason': 'cleanup'},
+        ):
+            with self.subTest(args=args):
+                reply, state, _ = self.native.invoke('trace_mem', args, approval=lambda prompt: approvals_asked.append(prompt) or True)
+                self.assertEqual(state, '被拒绝', reply)
+                self.assertIn('locked', reply)
+        self.assertEqual(approvals_asked, [])
+        self.assertEqual(embedder_calls, [])
+
     def test_old_exact_commit_receipt_recovers_the_same_id_but_is_private_to_its_role(self):
         args = {'title': 'Role-only', 'content': 'identical text'}
         key = self.memory.created_id(self.memory.call('hold', args))

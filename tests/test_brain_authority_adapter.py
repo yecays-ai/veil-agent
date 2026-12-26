@@ -162,5 +162,36 @@ class AuthorityTests(unittest.TestCase):
             connection.close()
         self.assertEqual(body, 'protected body')
 
+    def test_trace_rejects_locked_merge_target_and_concurrent_lock_or_edit_during_embedding(self):
+        from veil.brain.storage.brain_authority import ProjectionLocked, Sidecar
+        connection = sqlite3.connect(self.db)
+        try:
+            target = seed_memory(connection, {'body': 'merge target'}, embedder=None)
+            source = seed_memory(connection, {'body': 'merge source'}, embedder=None)
+            raced = seed_memory(connection, {'body': 'before embed'}, embedder=None)
+        finally:
+            connection.close()
+        sidecar = Sidecar(self.store, self.cfg.id)
+        sidecar.set_locked(target['memory_id'], True)
+        with self.assertRaises(ProjectionLocked):
+            self.authority.call('trace_mem', {'bucket_id': source['memory_id'], 'merge_into': target['memory_id']})
+        sidecar.set_locked(target['memory_id'], False)
+
+        def lock_during_embed(_text):
+            sidecar.set_locked(raced['memory_id'], True)
+            return [0.25, 0.75]
+
+        with self.assertRaises(ProjectionLocked):
+            self.authority.call('trace_mem', {'bucket_id': raced['memory_id'], 'content': 'after embed'}, embedder=lock_during_embed)
+        sidecar.set_locked(raced['memory_id'], False)
+
+        def edit_during_embed(_text):
+            self.authority.call('trace_mem', {'bucket_id': raced['memory_id'], 'content': 'concurrent edit', '_panel_edit': True})
+            return [0.25, 0.75]
+
+        with self.assertRaises(brain_writer.WriteConflict):
+            self.authority.call('trace_mem', {'bucket_id': raced['memory_id'], 'content': 'stale embed edit'}, embedder=edit_during_embed)
+
+
 if __name__ == '__main__':
     unittest.main()
