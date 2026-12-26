@@ -596,21 +596,20 @@ def _evidence_lock(chat):
 
 def _refresh_after_change(chat, rows):
     chat.history, chat.rounds = chat.recent()
+    drafts_changed = False
     if event_memory := getattr(getattr(chat, 'memory', None), 'event_memory', None):
         try:
             if events := event_memory():
-                events.retire_chat_drafts({message_id_for(row) for row in rows})
+                drafts_changed = events.retire_chat_drafts({message_id_for(row) for row in rows})
         except (OSError, sqlite3.Error, UserError):
             chat.output('消息已更新，自动整理的经历未能同步。请保留现有数据并检查。')
     users = [r for r in rows if r.get('role') == 'user']
-    if not users:
-        return
-    if checkpoint := getattr(chat, 'investigation', None):
+    if users and (checkpoint := getattr(chat, 'investigation', None)):
         try:
             checkpoint.forget_request_goals({r['request_id'] for r in users if r.get('request_id')})
         except (OSError, UserError):
             chat.output('消息已更新，任务检查点清理失败。请保留现有数据并检查。')
-    if profile := getattr(chat, 'profile', None):
+    if (users or drafts_changed) and (profile := getattr(chat, 'profile', None)):
         try:
             profile.reverify_relationship_evidence()
         except (OSError, UserError):

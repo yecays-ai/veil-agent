@@ -59,7 +59,7 @@ def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='
     if events and via != 'experience-rewrite':
         event_id = events.event_for_memory(memory_id)
     elif events and (event := events.event_row_for_memory(memory_id)) and event.get('status') != 'merged':
-        event_id, title = event['event_id'], memory.title_for(memory_id) or 'Event'
+        event_id = event['event_id']
     if event_id:
         status = events.revise(event_id, text, title, seen=seen, why=reason, why_remembered=why, merge_sources=sources,
                                source=source, source_key=source_key)

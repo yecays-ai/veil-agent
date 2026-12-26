@@ -15,7 +15,7 @@ import sqlite3
 from veil.brain.content_safety import contains_secret
 from veil.brain.storage.brain_events import STAGE_EVIDENCE, chat_revisions, event_columns, read_event, read_ledger
 from veil.brain.storage.primitives import (
-    ACTIVE_BUCKETS, LOOKUP_TYPES, SOURCE_REF, aware_record_time, created_key,
+    ACTIVE_BUCKETS, ACTIVE_MEMORY_SQL, LOOKUP_TYPES, SOURCE_REF, aware_record_time, created_key,
     current_event_sql, json_load as _json, memory_edit_revision, parse_frontmatter,
     public_memory_visible, recall_visible, sha256_hex, table_fingerprints,
 )
@@ -332,14 +332,13 @@ class BrainRead:
         return records, (events, archived)
 
     def panel_entries(self, limit=100, *, active_only=False):
-        extra = (" AND m.bucket IN ('dynamic','permanent') AND m.type!='archived' "
-                 "AND NOT EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')") if active_only else ''
+        visible = ACTIVE_MEMORY_SQL if active_only else 'm.is_tombstone=0 AND m.is_deleted=0'
         rows = self.connection.execute(
             'SELECT m.id, m.title, m.name, m.created, m.importance, m.bucket, m.type, m.is_hidden, m.is_tombstone, m.is_deleted, '
             's.locked, s.merged_into, EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status=\'pending\') AS delete_pending, '
             '(SELECT COUNT(*) FROM versions v WHERE v.memory_id=m.id) AS versions '
-            'FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id WHERE m.is_tombstone=0 AND m.is_deleted=0'
-            + extra + ' ORDER BY m.created DESC LIMIT ?', (limit,)).fetchall()
+            f'FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id WHERE {visible} '
+            'ORDER BY m.created DESC LIMIT ?', (limit,)).fetchall()
         return [{'memory_id': r['id'], 'title': r['title'] or r['name'] or r['id'], 'time': r['created'],
                  'importance': r['importance'], 'bucket': r['bucket'], 'type': r['type'], 'is_hidden': bool(r['is_hidden']),
                  'locked': bool(r['locked']), 'merged_into': r['merged_into'], 'delete_pending': bool(r['delete_pending']),

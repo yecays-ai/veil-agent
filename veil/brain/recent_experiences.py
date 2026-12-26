@@ -41,8 +41,11 @@ def visible_chat(rows, start=0, *, ids=None):
         if not isinstance(content, str) or not content.strip() or stamp is None:
             continue
         text = ' '.join(content.split())
+        version = row['role'] + '\n' + text
+        if row.get('edited_at'):
+            version += '\n' + row['edited_at']
         item = {'position': index, 'id': mid, 'time': stamp, 'role': row['role'], 'text': text,
-                'version': sha256_hex(row['role'] + '\n' + text)}
+                'version': sha256_hex(version)}
         if row.get('autonomy_run_id'):
             origin = row.get('autonomy_origin')
             item['own'] = str(origin) if isinstance(origin, str) and origin else True

@@ -172,6 +172,10 @@ def lexical_tokens(text):
 # ---------- Shared visibility & event lifecycle predicates ----------
 
 ACTIVE_BUCKETS = ('dynamic', 'permanent')
+ACTIVE_MEMORY_SQL = (
+    "m.bucket IN ('dynamic','permanent') AND m.type IS NOT 'archived' AND NOT m.is_deleted AND NOT m.is_tombstone "
+    "AND NOT EXISTS (SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')"
+)
 LOOKUP_TYPES = (*ACTIVE_BUCKETS, 'note', 'feel')
 
 CLOSED_FINISHED = 'finished'

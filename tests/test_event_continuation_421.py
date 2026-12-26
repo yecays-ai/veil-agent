@@ -1010,6 +1010,76 @@ class BackgroundFlowTests(Fixture):
         self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
         self.assertIn('New port.', self.events.timeline(stage['event_id'])[0])
 
+    def test_edit_back_to_the_first_chunk_does_not_block_later_messages(self):
+        from veil.chat.interactions import edit_message
+
+        clock = ['2026-11-20T11:00:00+08:00']
+        self.cfg.provider['max_output_tokens'] = 1024
+        feature = self.make_feature(clock)
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        original = 'OldPort. ' + 'detail ' * 700
+        self.chat_row('2026-11-20T10:00:00+08:00', original, 'city')
+        self.model.entries = [{'title': 'Trip', 'text': 'OldPort boat.', 'messages': [1]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        edit_message(chat, 'city', 'NewPort.')
+        edit_message(chat, 'city', original)
+        self.chat_row('2026-11-20T10:01:00+08:00', 'Cat show.', 'other')
+        self.assertEqual(self.make_feature(clock).run_if_due(force=True), 'written')
+        self.assertEqual(len(self.events.stages()), 1)
+        self.model.entries = []
+        for _ in range(len(feature.pending())):
+            if not feature.pending():
+                break
+            self.assertEqual(feature.run_if_due(force=True), 'skipped')
+        self.assertFalse(feature.pending())
+
+    def test_deleting_the_assistant_half_of_an_entry_rechecks_its_relationship_evidence(self):
+        from test_learned_context import add_note
+
+        from veil.chat.interactions import delete_messages
+
+        self.cfg.profile = {'file': 'learned-context.json', 'learned': True}
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        self.chat_row('2026-11-20T10:00:00+08:00', 'Meet on Friday.', 'day')
+        self.store.append(chat.path, {'role': 'assistant', 'time': '2026-11-20T10:01:00+08:00',
+                                      'message_id': 'reply', 'content': 'At the port.'})
+        self.model.entries = [{'title': 'Trip', 'text': 'Friday at the port.', 'messages': [1, 2]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        stage, = self.events.stages()
+        add_note(chat.profile, 'relationship', 'Meet on Friday.', status='confirmed', sources=['event:' + stage['event_id']])
+        self.assertEqual(chat.profile.relationship_items()[0]['status'], 'confirmed')
+        delete_messages(chat, ['reply'])
+        self.assertEqual(chat.profile.relationship_items()[0]['status'], 'uncertain')
+
+    def test_removing_a_continuation_keeps_the_revision_and_retires_the_original_title(self):
+        from veil.chat.interactions import delete_messages
+
+        clock = ['2026-11-20T11:00:00+08:00']
+        feature = self.make_feature(clock)
+        self.chat_row('2026-11-20T10:00:00+08:00', 'OldPort closed.', 'first')
+        self.model.entries = [{'title': 'OldPort', 'text': 'OldPort closed.'}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        mid, = self.rows()
+        revised = 'NewPort reopened. ' + 'details ' * 65 + 'Friday.'
+        self.chat_row('2026-11-20T10:01:00+08:00', revised, 'change')
+        self.model.entries = []
+        self.model.updates = [{'id': mid, 'messages': [1], 'text': revised}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.model.updates = []
+        self.chat_row('2026-11-20T10:02:00+08:00', 'WestGate.', 'later')
+        self.model.entries = [{'title': 'Trip', 'text': 'WestGate.', 'continues': mid, 'messages': [1]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.assertIn('WestGate', self.memory.content_for(mid))
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        delete_messages(chat, ['later'])
+        self.assertEqual(self.events.event_row_for_memory(mid)['story'], revised)
+        delete_messages(chat, ['first'])
+        self.open_memory(feature.budget)
+        self.assertEqual(self.memory.title_for(mid), 'NewPort reopened.')
+        self.assertEqual(self.events.event_row_for_memory(mid)['story'], revised)
+        self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
+
     def test_editing_one_of_two_citations_retires_the_automatic_revision(self):
         from veil.chat.interactions import edit_message
 

@@ -185,26 +185,17 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         return None
 
     @staticmethod
-    def _split_message(text, limit):
-        text = str(text or '')
-        if len(text) <= limit:
-            return [text]
-        pieces, rest = [], text
+    def _message_chunks(item):
+        limit = max(200, MESSAGE_CHARS)
+        rest, parts = item['text'], []
         while len(rest) > limit:
-            cut = max([rest.rfind('\n', 0, limit + 1), *(rest.rfind(m, 0, limit + 1) + 1 for m in '。！？.!?')])
+            cut = max(rest.rfind(mark, 0, limit + 1) + 1 for mark in '。！？.!?')
             if cut < limit // 3:
                 cut = limit
-            pieces.append(rest[:cut].rstrip() or rest[:cut])
-            rest = rest[cut:].lstrip('\n')
+            parts.append(rest[:cut].rstrip())
+            rest = rest[cut:]
         if rest:
-            pieces.append(rest)
-        return pieces or [text]
-
-    def _message_chunks(self, item):
-        limit = max(200, MESSAGE_CHARS)
-        parts = self._split_message(item['text'], limit)
-        if len(parts) == 1 and len(item['text']) <= limit:
-            return [dict(item, chunk=0, chunks=1)]
+            parts.append(rest)
         return [{**item, 'text': part, 'chunk': i, 'chunks': len(parts)} for i, part in enumerate(parts)]
 
     @staticmethod
@@ -297,8 +288,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                 if used + len(item['text']) > char_limit:
                     if not batch:
                         # Keep the original chunk index; its partial progress is a character offset.
-                        batch.append(dict(item, text=item['text'][:char_limit], partial=True)
-                                     if item.get('id') else dict(item))
+                        batch.append(dict(item, text=item['text'][:char_limit], partial=True))
                     break
                 batch.append(dict(item))
                 used += len(item['text'])
@@ -610,7 +600,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         messages, self._retried = build(candidates), 0
         complete = [it for it in batch if not it.get('partial') and it['chunk'] == it['chunks'] - 1]
         mark = ({'through_message_id': complete[-1]['id'], 'through_position': complete[-1]['position'] + 1,
-                 'through_anchors': [it['id'] for it in complete[-8:] if it.get('id')]} if complete
+                 'through_anchors': [it['id'] for it in complete[-8:]]} if complete
                 else {'through_message_id': None, 'through_position': batch[0]['position'], 'next_message_id': batch[0]['id']})
         mark.update(messages=len(batch), chars=sum(len(it['text']) for it in batch), reason=reason,
                     covers={'from': batch[0]['time'].isoformat(), 'to': last['time'].isoformat()})

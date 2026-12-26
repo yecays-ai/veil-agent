@@ -17,7 +17,7 @@ from weakref import WeakValueDictionary
 from veil.brain.storage import brain_events, brain_writer
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead, memory_story
-from veil.brain.storage.primitives import SCHEMA, record_time, story_edited_after_save, story_projection
+from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SCHEMA, record_time, story_edited_after_save, story_projection
 
 
 class BrainDatabaseProblem(RuntimeError):
@@ -147,9 +147,6 @@ class Sidecar:
 
 _claimed_writes, _claims_guard = WeakValueDictionary(), Lock()
 
-_ACTIVE = ("m.bucket IN ('dynamic','permanent') AND m.type IS NOT 'archived' AND NOT m.is_deleted AND NOT m.is_tombstone "
-           "AND NOT EXISTS (SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')")
-
 
 def _locked_memory(db, ids):
     return bool(ids and db.execute("SELECT 1 FROM sidecar_state WHERE locked=1 AND memory_id IN (SELECT value FROM json_each(?)) LIMIT 1",
@@ -159,7 +156,7 @@ def _locked_memory(db, ids):
 def _active_memories(db, ids):
     return {k: (b, l, e) for k, b, l, e in db.execute(
         f"SELECT m.id,m.body,s.locked,s.lan_edited FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id "
-        f"WHERE {_ACTIVE} AND m.id IN (SELECT value FROM json_each(?))", (json.dumps(list(ids)),))}
+        f"WHERE {ACTIVE_MEMORY_SQL} AND m.id IN (SELECT value FROM json_each(?))", (json.dumps(list(ids)),))}
 
 
 class BrainAuthority:
@@ -256,7 +253,7 @@ class BrainAuthority:
             with self._writer(timeout=0) as db:
                 now = time.monotonic()
                 if now - self._last_pending_retry < 60 or not db.execute(
-                        "SELECT 1 FROM memories WHERE vector_state='pending' AND is_deleted=0 AND is_tombstone=0 LIMIT 1").fetchone():
+                        f"SELECT 1 {brain_writer.PENDING_VECTORS} LIMIT 1").fetchone():
                     return
                 self._last_pending_retry = float('inf')
             try:
@@ -267,7 +264,7 @@ class BrainAuthority:
 
     def _hold(self, db, args, vector, model):
         link, pinned = args.get('link_to'), args.get('pinned') is True
-        if link and not db.execute(f'SELECT 1 FROM memories m WHERE m.id=? AND {_ACTIVE}', (link,)).fetchone():
+        if link and not db.execute(f'SELECT 1 FROM memories m WHERE m.id=? AND {ACTIVE_MEMORY_SQL}', (link,)).fetchone():
             raise LocalWriteNotSent('link target no longer available')
         result = brain_writer.apply_create_memory(db, {
             'body': args['content'], 'title': args.get('title'), 'type': args.get('type'),
@@ -411,12 +408,15 @@ class BrainAuthority:
                 if memory_id:
                     conn.execute('INSERT OR IGNORE INTO event_sources(event_id,ord,memory_id,part) VALUES(?,?,?,?)', (event['event_id'], 0, memory_id, 'projection'))
                     if ((link := stage.get('related_memory_id')) and link != memory_id
-                            and conn.execute(f'SELECT 1 FROM memories m WHERE m.id=? AND {_ACTIVE}', (link,)).fetchone()):
+                            and conn.execute(f'SELECT 1 FROM memories m WHERE m.id=? AND {ACTIVE_MEMORY_SQL}', (link,)).fetchone()):
                         brain_writer._set_link(conn, memory_id, link, present=True)
             if old_story and old_story != event.get('story') and result is None:
                 brain_events.append_ledger(conn, 'event-version', {'event_id': event['event_id'], 'memory_id': memory_id,
                                                                    'old_story': old_story, 'old_content': None, 'at': brain_writer.now()})
             for kind, row in ledger_rows:
+                if kind == 'event-revision':
+                    seq, = conn.execute('SELECT coalesce(max(seq),0) FROM versions WHERE memory_id=?', (memory_id,)).fetchone()
+                    row = {**row, 'version_seq': seq}
                 brain_events.append_ledger(conn, kind, row)
         if embed is not None and (result or {}).get('vector_state') == 'ready':
             self._retry_pending(embed)

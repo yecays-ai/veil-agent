@@ -16,7 +16,7 @@ import uuid
 
 from veil.brain.storage.brain_read import header_value, raw_markdown
 from veil.brain.storage.primitives import (
-    DIGEST_TABLES, digest_matches, memory_edit_revision, sha256_hex as _sha, table_fingerprints,
+    ACTIVE_MEMORY_SQL, DIGEST_TABLES, digest_matches, memory_edit_revision, sha256_hex as _sha, table_fingerprints,
 )
 
 SCHEMA_ADDITIONS = ("ALTER TABLE memories ADD COLUMN vector_state TEXT NOT NULL DEFAULT 'ready'",)
@@ -559,19 +559,27 @@ def apply_merge_into(connection, source_id, target_id, reason=''):
     _journal(connection, 'merge', source_id, {'target': target_id}, 'saved')
 
 
+PENDING_VECTORS = f"FROM memories m WHERE m.vector_state='pending' AND {ACTIVE_MEMORY_SQL}"
+
+
 def retry_pending_vectors(open_db, embedder, *, model='', after=0):
     with open_db() as connection:
         ensure_schema(connection)
-        pending = "vector_state='pending' AND is_deleted=0 AND is_tombstone=0"
-        total = connection.execute(f'SELECT count(*) FROM memories WHERE {pending}').fetchone()[0]
+        total = connection.execute(f'SELECT count(*) {PENDING_VECTORS}').fetchone()[0]
         model, stored_model = str(model or '').strip() or embedding_model_of(embedder), _meta_model(connection)
         if total and stored_model and model and stored_model != model:
             return {'retried': 0, 'saved': 0, 'pending': total, 'cursor': after, 'blocked': 'embedding_model_mismatch',
                     'stored_model': stored_model, 'current_model': model}
-        query = f'SELECT rowid,id,body FROM memories WHERE {pending} AND rowid>? ORDER BY rowid LIMIT 11'
+        query = f'SELECT m.rowid,m.id {PENDING_VECTORS} AND m.rowid>? ORDER BY m.rowid LIMIT 11'
         rows = connection.execute(query, (after,)).fetchall() or (connection.execute(query, (0,)).fetchall() if after else [])
     saved = retried = 0
-    for retried, (after, memory_id, body) in enumerate(rows, 1):
+    for after, memory_id in rows:
+        with open_db() as connection:
+            row = connection.execute(f'SELECT m.body {PENDING_VECTORS} AND m.id=?', (memory_id,)).fetchone()
+        if not row:
+            continue
+        body = row[0]
+        retried += 1
         try:
             values = _valid_vector(embedder(body))
         except Exception as exc:
@@ -582,7 +590,7 @@ def retry_pending_vectors(open_db, embedder, *, model='', after=0):
             continue
         try:
             with open_db() as connection, _write_tx(connection):
-                if not connection.execute(f'SELECT 1 FROM memories WHERE id=? AND body=? AND {pending}',
+                if not connection.execute(f'SELECT 1 {PENDING_VECTORS} AND m.id=? AND m.body=?',
                                           (memory_id, body)).fetchone():
                     continue
                 values, _, _ = _vector_compat(connection, values, 'ready', model)
