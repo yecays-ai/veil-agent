@@ -592,6 +592,25 @@ class Phase4M3DreamTests(unittest.TestCase):
         store.remove_records(f'{cfg.id}/chat.jsonl', [1], preserve_before=0)
         self.assertEqual(profile._evaluate_sources(refs)['valid_origin_count'], 0)
 
+    def test_merge_keeps_current_sources_but_cannot_retroactively_confirm_an_old_claim(self):
+        store, cfg, _, memory, profile, native = self.brain(['2026-12-03T23:40:00+08:00'])
+        events, dream = native.events, self.dream(memory, profile)
+        for mid, text in [('old', 'Old dock.'), ('new', 'New dock.'), ('target', 'Oslo train.')]:
+            store.append(f'{cfg.id}/chat.jsonl', {'role': 'user', 'message_id': mid, 'content': text,
+                                                 'time': '2026-12-03T23:30:00+08:00'})
+        source = events.record('Old dock.', 'Boat', source={'kind': 'chat', 'message_ids': ['old']})
+        mid = source['memory_id']
+        self.assertEqual(events.revise(source['event_id'], 'New dock.', source={'kind': 'chat', 'message_ids': ['new']}), 'revised')
+        target = events.record('Oslo train.', 'Rail', source={'kind': 'chat', 'message_ids': ['target']})
+        self.assertEqual(events.revise(target['event_id'], 'Oslo train to new dock.', merge_sources={mid: memory.content_for(mid)}), 'revised')
+        cards = dream._read_db_memories(target['memory_id'])
+        dream._source_chats(cards)
+        self.assertCountEqual(cards[0]['chat_refs'], ['chat:new', 'chat:target'])
+        self.assertFalse(cards[0]['ending_evidence'])
+        refs = ['memory:' + target['memory_id']]
+        self.assertEqual(profile._evaluate_sources(refs)['valid_origin_count'], 2)
+        self.assertEqual(profile._evaluate_sources(refs, cited_at='2026-12-03T23:00:00+08:00')['valid_origin_count'], 0)
+
     def test_nightly_noop_completes_without_retrying_same_night(self):
         now = ['2026-12-03T23:40:00+08:00']
         store, cfg, budget, memory, profile, native = self.brain(now)

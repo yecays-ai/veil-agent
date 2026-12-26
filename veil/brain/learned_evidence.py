@@ -73,6 +73,14 @@ def chat_quote_matches(quote, original, limit):
     return quote == text or quote == text[:limit]
 
 
+def current_chat_evidence(row, quote, revision_at, limit):
+    if not row or row['role'] != 'user':
+        return False
+    if quote is not None:
+        return chat_quote_matches(quote, row['text'], limit)
+    return not revision_at or timeline_time(row.get('edited_at')) <= timeline_time(revision_at)
+
+
 class LearnedEvidence:
     """Resolve and verify source records without changing the profile."""
 
@@ -194,7 +202,7 @@ class LearnedEvidence:
                 for revision in revisions.values():
                     for mid in revision['source'].get('message_ids', []):
                         raw = chat_index.get(mid) if isinstance(mid, str) else None
-                        if raw and timeline_time(raw.get('edited_at')) <= timeline_time(revision.get('at')):
+                        if current_chat_evidence(raw, None, revision.get('at'), None):
                             result['origins'].add(mid)
                             result['infos'][mid] = raw
                         else:
@@ -283,8 +291,12 @@ class LearnedEvidence:
             elif kind in ('event', 'memory'):
                 resolved = self._resolve_db_evidence(kind, value, chat_index, budget)
                 any_unavailable |= resolved['unavailable']
-                origins = resolved['origins']
-                resolved_infos.update(resolved.get('infos') or {})
+                # A later event update cannot retroactively supply proof for an earlier claim.
+                origins = {mid for mid, raw in resolved['infos'].items() if not cited_at
+                           or max(timeline_time(raw.get('time')), timeline_time(raw.get('edited_at'))) <= timeline_time(cited_at)}
+                resolved_infos.update((mid, resolved['infos'][mid]) for mid in origins)
+                if resolved['origins'] and not origins:
+                    resolved['missing_origin'] = True
                 if not resolved['unavailable'] and (not resolved['exists'] or resolved['missing_origin']):
                     missing_refs.append(source)
             else:

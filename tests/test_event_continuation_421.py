@@ -25,7 +25,7 @@ from veil.brain.event_memory import EventMemory
 from veil.brain.experience_memory import ExperienceMemory, load_settings
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
-from veil.core.veil_agent import Budget, Character, Store
+from veil.core.veil_agent import Budget, Character, Chat, Store
 def entities(text):
     """The fake model compares candidate words, not program-side grouping."""
     import re
@@ -988,21 +988,67 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(stage['source']['count'], 2)       # u-long is one message, not its chunks
         self.assertEqual(stage['source']['message_ids'], ['u-long', 'a-short'])
 
-    def test_shortened_message_replaces_its_first_chunk_after_restart(self):
+    def test_shortened_message_retires_all_processed_chunks_after_restart(self):
+        from veil.chat.interactions import edit_message
+
         clock = ['2026-11-20T11:00:00+08:00']
         self.cfg.provider['max_output_tokens'] = 1024
         feature = self.make_feature(clock)
-        self.store.append(feature.chat_path, {'message_id': 'city', 'role': 'user', 'content': 'Old port. ' + 'detail ' * 500,
-                                              'time': '2026-11-20T10:00:00+08:00'})
-        self.model.entries = [{'title': 'Trip', 'text': 'Old port.', 'messages': [1]}]
-        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.chat_row('2026-11-20T10:00:00+08:00', 'OldPort. ' + 'detail ' * 700, 'city')
+        self.model.merge = True
+        for text in ('OldPort boat.', 'OldPort train.'):
+            self.model.entries = [{'title': 'Trip', 'text': text, 'messages': [1]}]
+            self.assertEqual(feature.run_if_due(force=True), 'written')
         self.assertTrue(feature.pending())
-        self.store.update_record(feature.chat_path, 0, {'content': 'New port.'})
+        self.assertEqual(len(self.events.stages()), 2)
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        edit_message(chat, 'city', 'New port.')
+        self.assertNotIn('OldPort', str(feature.context()))
         self.model.entries = [{'title': 'Trip', 'text': 'New port.', 'messages': [1]}]
         self.assertEqual(self.make_feature(clock).run_if_due(force=True), 'written')
-        stage, entry = self.assert_saved_digest_stage('New port.')
-        self.assertNotIn('Old port.', self.memory.content_for(entry['memory_id']))
+        stage, = self.events.stages()
+        self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
         self.assertIn('New port.', self.events.timeline(stage['event_id'])[0])
+
+    def test_editing_one_of_two_citations_retires_the_automatic_revision(self):
+        from veil.chat.interactions import edit_message
+
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        self.chat_row('2026-11-20T10:00:00+08:00', 'Boat.', 'first')
+        self.model.entries = [{'title': 'Trip', 'text': 'Boat.'}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        mid, = self.rows()
+        self.chat_row('2026-11-20T10:01:00+08:00', 'Friday.', 'day')
+        self.chat_row('2026-11-20T10:02:00+08:00', 'OldPort.', 'port')
+        self.model.entries = []
+        self.model.updates = [{'id': mid, 'messages': [1, 2], 'text': 'Friday at OldPort.'}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.assertIn('OldPort', self.memory.content_for(mid))
+        edit_message(Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory), 'port', 'NewPort.')
+        self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
+
+    def test_reordered_batch_cannot_recreate_a_deleted_entry_after_checkpoint_loss(self):
+        clock = ['2026-11-20T11:00:00+08:00']
+        feature = self.make_feature(clock)
+        self.model.merge = False
+        self.chat_row('2026-11-20T10:00:00+08:00', 'SilverHall concert.', 'first')
+        self.chat_row('2026-11-20T10:03:00+08:00', 'Blue lights.', 'second')
+        self.model.entries = [{'title': 'Concert', 'text': 'Blue lights at SilverHall.', 'messages': [1, 2]},
+                              {'title': 'Lights', 'text': 'Blue lights.', 'messages': [2]}]
+        append = self.store.append
+
+        def interrupt(path, row):
+            if path == feature.path and row.get('kind') == 'checkpoint':
+                raise OSError('interrupted')
+            return append(path, row)
+
+        with patch.object(self.store, 'append', side_effect=interrupt), self.assertRaises(OSError):
+            feature.run_if_due(force=True)
+        mid = next(k for k, row in self.rows().items() if 'SilverHall' in row['content'])
+        self.assertTrue(self.native.panel_delete(mid)[0])
+        self.model.entries.reverse()
+        self.assertEqual(self.make_feature(clock).run_if_due(force=True), 'skipped')
+        self.assertEqual([s['text'] for s in self.events.stages()], ['Blue lights.'])
 
     def test_a_closed_experience_cannot_block_the_batch_forever(self):
         clock = ['2026-11-20T09:00:00+08:00']

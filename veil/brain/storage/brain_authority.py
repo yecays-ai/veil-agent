@@ -357,7 +357,7 @@ class BrainAuthority:
     def commit_event_bundle(self, *, event, stage=None, projection=None, title='', why_remembered='', importance=None, pinned=None,
                             embedder=None, old_story='', operation_reason='事件故事更新', ledger_rows=(),
                             seen_projection=None, defer_story=False, allow_locked_stage=False, abort_on_locked=False,
-                            merge_sources=None, seen_event=..., archive_raw=False, if_current=None, replace_stage=False):
+                            merge_sources=None, seen_event=..., archive_raw=False, if_current=None):
         embed = method if callable(method := getattr(embedder, 'embed', None)) else embedder
         memory_id, result = event.get('memory_id'), None
         needs_vector = projection and projection != seen_projection
@@ -372,11 +372,8 @@ class BrainAuthority:
                 return None
             if seen_event is not ... and next(iter(brain_events.read_rows(conn, 'events', event['event_id'])), None) != seen_event:
                 raise ProjectionConflict('event changed concurrently')
-            if stage is not None:
-                resolved = conn.execute("SELECT state,event_id FROM event_stages WHERE stage_id=? AND state IN ('committed','superseded')",
-                                        (stage['stage_id'],)).fetchone()
-                if resolved != (('committed', event['event_id']) if replace_stage else None):
-                    raise ProjectionConflict('stage changed concurrently')
+            if stage is not None and conn.execute("SELECT 1 FROM event_stages WHERE stage_id=? AND state IN ('committed','superseded')", (stage['stage_id'],)).fetchone():
+                raise ProjectionConflict('stage already resolved')
             target = _active_memories(conn, (memory_id,)).get(memory_id) if memory_id else None
             reviewed = seen_event if isinstance(seen_event, dict) else {}
             locked = bool(memory_id and (defer_story or target is None or target[1] or story_edited_after_save(target[2], reviewed)))
@@ -386,7 +383,7 @@ class BrainAuthority:
                 projection = None
                 ledger_rows = (*ledger_rows, ('event-review', {'at': stage['saved_at'], 'event_id': event['event_id'],
                                                                'reason': 'locked event got a new stage; reviewed story waits for unlock'}))
-            elif locked and (abort_on_locked or replace_stage or projection is not None):
+            elif locked and (abort_on_locked or projection is not None):
                 raise ProjectionLocked('event projection target is locked')
             if target is not None and seen_projection is not None and target[0].strip() != str(seen_projection).strip():
                 raise ProjectionConflict('event projection changed concurrently')

@@ -503,12 +503,14 @@ class ExperienceMemory(ExperienceRecoveryMixin):
     def _save_entry(self, entry, source, source_key, index):
         rows = self._events()
         # A batch can cross an upgrade after a standalone entry was stored, but before the cursor advanced.
-        prior = source_key and next((r for r in rows if r.get('kind') == 'entry' and r.get('source_key') == source_key
+        prior = source_key and next((r for r in reversed(rows) if r.get('kind') == 'entry' and r.get('source_key') == source_key
                                      and r.get('entry_index', 0) == index), None)
         if prior and not (source or {}).get('version'):
             return prior.get('memory_id')
-        if prior and (not prior.get('stage_id') or not self._alive(prior.get('memory_id'))):
-            return None
+        if prior and not self._alive(prior.get('memory_id')):
+            stages = self.events.story.read_events('event-stages', record_stage=(prior['stage_id'], '')) if prior.get('stage_id') else []
+            if not stages or stages[0]['state'] != 'superseded':
+                return None
         saved = record_memory(self.memory, {'content': entry['text'], 'title': entry['title'],
                                           'link_to': entry.get('continues')},
                               events=self.events, via='experience', source=source,
@@ -516,7 +518,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         if saved.get('pending'):
             raise UserError('经历整理的事件还在等待恢复，没有推进游标。')
         memory_id, stage_id = saved['memory_id'], saved['stage_id']
-        if not prior:
+        if not prior or prior.get('stage_id') != stage_id:
             self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id, 'stage_id': stage_id, 'source_key': source_key, 'entry_index': index, 'time': self.budget.clock()})
         return None if prior and saved.get('duplicate') else memory_id
 
@@ -647,14 +649,17 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                      'failure_time': self.budget.clock(), 'model': str((self.cfg.provider or {}).get('model') or ''), 'what': 'unfixed_draft'}
                     for r in review], covers=span, message_ids=message_ids, source=source)
             entry_counts = {}
-            for item in sorted(decisions, key=lambda it: it['kind'] != 'update'):
+            # Rejected drafts still occupy their slot within the same set of cited messages.
+            for item in sorted((*decisions, *review), key=lambda it: it.get('entry_index', -1)):
                 evidence = self._chat_source(batch, item['messages'])
                 if item['kind'] == 'entry':
-                    # A retried batch may return its entries in a different order.
                     key = 'chat:' + '|'.join(bit for bit, row in zip(bits, batch) if row['id'] in evidence['message_ids'])
-                    index = item['entry_index'] if key == source_key else entry_counts.get(key, 0)
+                    index = entry_counts.get(key, 0)
                     entry_counts[key] = index + 1
-                    written += self._save_entry(item, evidence, key, index) is not None
+                    if 'problem' not in item:
+                        written += self._save_entry(item, evidence, key, index) is not None
+                    continue
+                if 'problem' in item:
                     continue
                 mid, seen, update_key = item['id'], item['seen'], f'{source_key}:{item["id"]}:{evidence["version"]}'
                 result = self._save_update(item, seen, source_key=update_key, source=evidence)

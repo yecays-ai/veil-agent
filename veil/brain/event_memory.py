@@ -19,6 +19,7 @@ from veil.brain.content_safety import contains_secret
 from veil.brain.event_story import (
     EventRecovery, EventStory, event_snapshot, facts, narrative_fields, preview, render_stages,
 )
+from veil.brain.learned_evidence import LearnedEvidence, current_chat_evidence
 from veil.brain.recent_experiences import chat_source_guard
 from veil.brain.storage import brain_events, brain_read, brain_writer
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
@@ -338,6 +339,51 @@ class EventMemory:
     def stages(self, event_id=None):
         return brain_events.ordered_stages(self.story.read_events('event-stages', event_id, stage_scope='committed'))
 
+    def retire_chat_drafts(self, message_ids, *, retry_event=None):
+        """An automatic summary cannot be split into independent claims per cited line."""
+        def affected_by_change(row):
+            return (row.get('source_key', '').startswith('chat:')
+                    and not message_ids.isdisjoint((row.get('source') or {}).get('message_ids', ())))
+
+        def retire(db):
+            retired = set()
+            affected = [(retry_event,)] if retry_event else db.execute("""
+                SELECT DISTINCT event_id FROM event_stages s, json_each(s.payload_json,'$.source.message_ids') msg
+                WHERE s.state='committed' AND json_extract(s.payload_json,'$.source_key') LIKE 'chat:%'
+                  AND msg.value IN (SELECT value FROM json_each(?))
+                UNION SELECT event_id FROM event_ledger l, json_each(l.payload_json,'$.source.message_ids') msg
+                WHERE l.kind='event-revision' AND json_extract(l.payload_json,'$.source_key') LIKE 'chat:%'
+                  AND msg.value IN (SELECT value FROM json_each(?))
+            """, (json.dumps(list(message_ids)),) * 2).fetchall()
+            for eid, in affected:
+                event = next(iter(brain_events.read_rows(db, 'events', eid)), None)
+                if not event or not (mid := event.get('memory_id')) or is_retired(event) or _edit_state(db, event, all_panel_edits=True):
+                    continue
+                if event.get('revision_id'):
+                    revision = brain_events.chat_revisions(db, [eid]).get(eid, {})
+                    if (revision.get('revision_id') == event['revision_id'] and event.get('story_source') == 'tidy'
+                            and affected_by_change(revision)):
+                        brain_writer.apply_set_state(db, mid, archived=True, reason='自动修订的原消息已变更')
+                    continue
+                stages = brain_events.read_rows(db, 'event-stages', eid, stage_scope='committed')
+                stale = [s['stage_id'] for s in stages if affected_by_change(s)]
+                if not stale:
+                    continue
+                retired.update(stale)
+                db.executemany("UPDATE event_stages SET state='superseded' WHERE stage_id=?", [(sid,) for sid in stale])
+                remaining = brain_events.ordered_stages(s for s in stages if s['stage_id'] not in retired)
+                if not remaining:
+                    brain_writer.apply_set_state(db, mid, archived=True, reason='自动整理的原消息已变更')
+                else:
+                    story = render_stages(remaining)
+                    brain_writer.apply_update_memory(db, mid, {'body': self.projection(story)}, operation_reason='原消息已变更',
+                                                     archive_body=event.get('story'), event_id=eid, state='pending')
+                    event.update(**brain_events.stage_summary(remaining), **narrative_fields(story, 'composed', False, remaining))
+                    brain_events.upsert_event(db, event, commit=False, ensure=False)
+            return retired
+
+        return self.memory.brain_authority.write_event_rows(retire)
+
     def _group(self, stage, title):
         events, ranked = self.visible_events(), []
         if events:
@@ -488,17 +534,18 @@ class EventMemory:
         if not text:
             raise ValueError('empty stage')
         key = source_key or (occurred or saved_at).strftime('%Y-%m-%d')
+        if resume_batch and (source or {}).get('version'):
+            key += ':' + source['version']
         identity_text = ' '.join(text.split())
         stage_id = 's-' + hashlib.sha1(f'{title or ""}|{identity_text}|{key}'.encode('utf-8')).hexdigest()[:16]
         existing, pending_reuse = self._find_recorded_stage(stage_id, source_key)
-        replacing = False
         if existing is not None and existing['state'] == 'committed':
             if not resume_batch or not source_key or source_key != existing.get('source_key'):
                 return self._duplicate_stage_receipt(existing, event_id, title, interpretation)
             version = (source or {}).get('version')
-            if not version or version == (existing.get('source') or {}).get('version'):
+            if (not version or version == (existing.get('source') or {}).get('version')
+                    or existing['stage_id'] not in self.retire_chat_drafts(set(source['message_ids']), retry_event=existing['event_id'])):
                 return self._duplicate_stage_receipt(existing, None, title, '')
-            replacing, pending_reuse = True, existing
         if pending_reuse is not None:
             stage_id = str(pending_reuse.get('stage_id') or stage_id)
         event, seen_event, updated, confidence = self._record_target(
@@ -515,9 +562,8 @@ class EventMemory:
             **({'interpretation': ' '.join(interpretation.split())[:300]} if interpretation else {}),
         }
         versions = source.get('versions') if isinstance(source, dict) else None
-        if not replacing:
-            pending = dict(stage, source_versions=versions) if versions else stage
-            authority.write_event_rows(lambda db: brain_events.journal_stage(db, pending, event, supersede=bool(pending_reuse is not None and source_key)))
+        pending = dict(stage, source_versions=versions) if versions else stage
+        authority.write_event_rows(lambda db: brain_events.journal_stage(db, pending, event, supersede=bool(pending_reuse is not None and source_key)))
         old_story, memory_id = event.get('story'), event.get('memory_id')
         old_projection = self.memory.content_for(memory_id) if memory_id else None
 
@@ -531,24 +577,13 @@ class EventMemory:
             return pending_reply(conflict=True)
         collected, direct, evidence = self.story.stage_evidence(stage)
         locked = bool(memory_id and (self._is_locked(memory_id) or self._lan_edited(event) or not self._visible(event)))
-        if replacing:
-            if locked or is_finished(seen_event) or existing not in committed:
-                return pending_reply(locked_state=locked, conflict=True)
-            # Keep the committed copy until story, evidence and projection can be replaced together.
-            committed.remove(existing)
-            if not committed:
-                event['title'] = title
-        stages = brain_events.ordered_stages(committed + [stage]) if replacing else committed + [stage]
-        stage['_evidence'] = evidence
         story, story_source, story_pending = ((old_story, event.get('story_source'), True) if locked
-                                              else self.story.compose(stages, stage['text'], {} if replacing else event))
-        stage.pop('_evidence')
-        if replacing and story_pending:
-            return pending_reply()
+                                              else self.story.compose(committed + [dict(stage, _evidence=evidence)], stage['text'], event))
         projection = self.projection(story)
         story_unchanged = not story_pending and story == old_story and projection == old_projection
         if (source_seen := self._normalise_source(self._evidence_source(collected))) and not stage.get('source'):
             stage['source'] = source_seen
+        stages = committed + [stage]
         event.update(**brain_events.stage_summary(stages), **narrative_fields(story, story_source, story_pending, stages),
                      last_saved_at=saved_at.isoformat(), confidence=confidence, revision=int(event.get('revision') or 0) + 1)
         ledger_rows = ([('event-review', {'at': saved_at.isoformat(), 'event_id': event['event_id'],
@@ -562,7 +597,7 @@ class EventMemory:
                 title=event.get('title') or title or 'Event', importance=importance, pinned=pinned,
                 embedder=None if story_unchanged else self._embedder(), old_story=old_story or '',
                 operation_reason='事件故事更新', ledger_rows=ledger_rows, seen_projection=old_projection,
-                seen_event=seen_event, defer_story=locked, allow_locked_stage=not replacing, replace_stage=replacing)
+                seen_event=seen_event, defer_story=locked, allow_locked_stage=True)
         except ProjectionConflict:
             return pending_reply(locked_state=locked, conflict=True)
         except Exception:
@@ -596,6 +631,19 @@ class EventMemory:
             raise RuntimeError('event_revision_write_failed')
         return status
 
+    def _merged_source(self, memory_ids):
+        # Capture each side before its stages change owners, including any later chat revisions.
+        cards = brain_read.read_dream_memories(self._db_path, memory_ids)
+        if not any(m.get('revision_at') for m in cards):
+            return None
+        ids = {ref[5:] for m in cards for ref in m['chat_quotes']}
+        live = LearnedEvidence.chat_index(self.memory.store.root / self.cfg.id / 'chat.jsonl', ids=ids)
+        if live is None:
+            raise ProjectionConflict('cannot verify chat evidence')
+        sources = [ref[5:] for m in cards for ref, quote in m['chat_quotes'].items()
+                   if current_chat_evidence(live.get(ref[5:]), quote, m['revision_at'], self.settings['evidence_chars'])]
+        return {'kind': 'chat', 'message_ids': list(dict.fromkeys(sources))}
+
     @_serialized
     def revise(self, event_id, text, title='', seen=None, why='整理', *, why_remembered='', merge_sources=None,
                source=None, seen_story=None, archive_raw=False, source_key='', if_current=None):
@@ -626,6 +674,8 @@ class EventMemory:
                    'story': text, 'dirty': bool(event.get('story_pending')), 'last_story_at': stamp,
                    'story_source': 'tidy', 'revision_id': revision_id, 'title': (explicit_title or event.get('title') or '')[:100]}
         try:
+            if merge_sources:
+                source = self._merged_source([memory_id, *merge_sources])
             self.memory.brain_authority.commit_event_bundle(
                 event=updated, projection=self.projection(text) if memory_id else None, title=explicit_title,
                 why_remembered=why_remembered,
@@ -635,6 +685,7 @@ class EventMemory:
                 seen_projection=old_projection if memory_id else None, seen_event=event,
                 ledger_rows=(
                     ('event-revision', {'state': 'done', 'event_id': event_id, 'revision_id': revision_id, 'at': stamp,
+                                        **({'merged': True} if merge_sources else {}),
                                         **({'source_key': source_key} if source_key else {}), 'source': self._normalise_source(source)}),
                     ('event-op', {'at': stamp, 'op': 'revise', 'event_id': event_id, 'why': why,
                                   'before': old_story[:500], 'after': text[:500]}),

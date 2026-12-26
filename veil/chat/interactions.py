@@ -3,6 +3,7 @@ from collections import OrderedDict
 from contextlib import nullcontext
 from datetime import datetime, timezone
 import json
+import sqlite3
 
 from veil import prompts
 from veil.core.agent_types import MESSAGE_ID_RE, UserError, character_can_read_chat, character_chat_text, external_chat_source, identity_text, message_id_for, now, user_name
@@ -595,6 +596,12 @@ def _evidence_lock(chat):
 
 def _refresh_after_change(chat, rows):
     chat.history, chat.rounds = chat.recent()
+    if event_memory := getattr(getattr(chat, 'memory', None), 'event_memory', None):
+        try:
+            if events := event_memory():
+                events.retire_chat_drafts({message_id_for(row) for row in rows})
+        except (OSError, sqlite3.Error, UserError):
+            chat.output('消息已更新，自动整理的经历未能同步。请保留现有数据并检查。')
     users = [r for r in rows if r.get('role') == 'user']
     if not users:
         return

@@ -640,7 +640,7 @@ def read_dream_memories(db, memory_id=None, *, select=None):
                 'chat_refs': sorted(quotes)[:6], 'chat_quotes': quotes,
                 'source_chat_id': source_chat,
                 'revision_at': revision.get('at'),
-                'revision_ending': bool(revision and row['story_source'] == 'tidy' and not payload.get('story_pending')
+                'revision_ending': bool(revision and not revision.get('merged') and row['story_source'] == 'tidy' and not payload.get('story_pending')
                                         and revision.get('revision_id') == payload.get('revision_id')),
                 'ending_evidence': {ref: quote} if isinstance(quote, str) and quote.strip() and not contains_secret(quote) else {},
                 'fingerprint': fp,
