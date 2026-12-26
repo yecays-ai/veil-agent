@@ -10,12 +10,19 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_SUFFIXES = {'.py', '.js', '.cjs', '.mjs', '.css', '.html', '.ps1', '.cmd', '.bat', '.vbs'}
+SOURCE_SUFFIXES = {'.py', '.ts', '.tsx', '.js', '.cjs', '.mjs', '.css', '.html', '.ps1', '.cmd', '.bat', '.vbs'}
 DOC_SUFFIXES = {'.md'}
 LARGE = 800
 LIMIT = 15
 REPO_URL = 'https://github.com/yecays-ai/veil-agent'
-GENERATED_PATHS = {'desktop/ui/src/constants/legacyEmoji.js'}
+GENERATED_PATHS = {
+    'desktop/ui/src/constants/legacyEmoji.js',
+    'desktop/emoji-data.js',
+}
+EXCLUDED_PREFIXES = (
+    '.agents/',
+    'desktop/ui/src/components/vendor/',
+)
 ROOT_PRODUCTION = {
     'backup_restore.py', 'data_repair.py', 'setup_fetch.py', 'veil_agent.py', 'veil_brain.py',
     'web_agent.py', 'web_launcher.py',
@@ -43,6 +50,9 @@ MODULE_LABELS = {
     'veil/persona': '角色配置',
     'veil/prompts': '提示词存储',
     'veil/root': 'veil 根文件',
+    'desktop/ui': '双端共享前端',
+    'desktop/phone': '手机端前端壳',
+    'desktop/bookkeeping': '共同账本前端',
     'desktop/chat': '桌面聊天界面',
     'desktop/workspace': '桌面工作台',
     'desktop/mobile': '手机页面',
@@ -80,7 +90,7 @@ def repository_url():
 
 def category_of(path):
     """Return (category, generated) for one tracked path."""
-    if path in GENERATED_PATHS or path.startswith('.agents/'):
+    if path in GENERATED_PATHS or path.startswith(EXCLUDED_PREFIXES):
         return 'excluded', True
     suffix = Path(path).suffix.lower()
     if path.startswith('tests/') or path.startswith('desktop/tests/'):
@@ -115,6 +125,12 @@ def module_of(path):
             return 'veil/root'
         return f'veil/{parts[1]}'
     if path.startswith('desktop/'):
+        if path.startswith('desktop/ui/phone/') or path == 'desktop/ui/phone.html':
+            return 'desktop/phone'
+        if path.startswith('desktop/ui/'):
+            return 'desktop/ui'
+        if path.startswith('desktop/bookkeeping/'):
+            return 'desktop/bookkeeping'
         name = path.split('/')[-1]
         if name.startswith('workspace-'):
             return 'desktop/workspace'
@@ -449,7 +465,7 @@ def build_report(history_weeks=26, compare_base=None):
         'methodology': {
             'line_unit': '按 Git 跟踪文本文件的物理行统计，包含空行与注释，不按字节或 token。',
             'code': '生产代码 + 测试代码 + 维护代码。',
-            'excludes': 'desktop/ui/src/constants/legacyEmoji.js（生成文件）、.agents/、二进制资源、锁文件与配置数据不计入代码体积。',
+            'excludes': 'desktop/ui/src/constants/legacyEmoji.js（生成文件）、desktop/ui/src/components/vendor/（第三方源码）、.agents/、二进制资源、锁文件与配置数据不计入代码体积。',
             'archive': 'docs/tickets/ 与 docs/reports/ 单列为历史文档，绝不并入生产代码。',
             'history': '按 UTC 自然周，从第一父提交重建；没有提交的周不生成。',
             'structure': '2026-11 的仓库目录重构会让模块名前后不一致；跨重构只比较总体积，不把“新模块”误写成新增代码。',
