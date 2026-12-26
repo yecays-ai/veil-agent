@@ -120,12 +120,25 @@ class ModelSettingsTests(unittest.TestCase):
             _, _, provider = cfg.models.chosen('peter')
             self.assertEqual(provider['protocol'], PLAN_PROTOCOL)
             self.assertEqual(provider['input_cny_per_million'], Decimal(0))
+            store = Store(self.root / 'data')
+            budget = Budget(store)
+            reservation, amount = budget.reserve(cfg)
+            self.assertEqual(amount, Decimal(0))
+            budget.mark_dispatched(reservation)
+            budget.settle_response(reservation, cfg, ('reply', 100, cfg.max_output_tokens + 1, 0))
+            receipt = store.read('costs.jsonl')[-1]
+            self.assertNotIn('usage-over-bound', receipt.get('accounting', ''))
+            self.assertEqual(Decimal(receipt['amount']), Decimal(0))
             for role in ('autonomy', 'background', 'glance', 'delegate', 'image_gen'):
                 with self.assertRaises(SettingsError):
                     cfg.models.use(role, mid)
             self.assertEqual(request_config(cfg, 'peter', 50).provider['model'], 'fake-model')
             with patch('veil.core.chatgpt_plan.models', return_value=[('gpt-6.3-astra', 'Astra')]):
                 self.assertEqual(cfg.models.fetch_models(endpoint['id']), [{'id': 'gpt-6.3-astra', 'display_name': 'Astra'}])
+            with patch('veil.core.chatgpt_plan.access_token', return_value='fixture'), \
+                    patch('veil.core.chatgpt_plan.httpx.get', side_effect=httpx.ConnectError('offline')):
+                with self.assertRaisesRegex(SettingsError, '检查网络'):
+                    cfg.models.fetch_models(endpoint['id'])
             self.assertNotIn('VEIL_KEY_', (self.root / '.env').read_text())
             with self.assertRaises(SettingsError):
                 cfg.models.save({'endpoints': [{**endpoint, 'base_url': 'https://relay.invalid/v1'}], 'models': []})
@@ -1087,6 +1100,7 @@ if __name__ == '__main__':
 class ProviderErrorTests(unittest.TestCase):
     def test_failure_says_status_and_logs_redacted_detail(self):
         import tempfile as _tempfile
+
         from veil.core.agent_types import UserError
         tmp = _tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

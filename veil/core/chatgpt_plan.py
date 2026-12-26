@@ -1,22 +1,22 @@
 """ChatGPT subscription sign-in with a Windows DPAPI credential store."""
 import base64
 import hashlib
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
-from pathlib import Path
 import secrets
 import sys
 import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
-import webbrowser
 
 import httpx
 import jwt
 
-from veil.paths import atomic_write_bytes
 from veil.core.model_settings import PLAN_LOGIN, PLAN_URL
 from veil.core.runtime_env import exclusive_file_lock
+from veil.paths import atomic_write_bytes
 
 ISSUER = 'https://auth.openai.com'
 PLAN_SCOPE = 'chatgpt.tokens.use.direct'
@@ -50,7 +50,10 @@ def _save(root, session):
 
 
 def _token(form):
-    response = httpx.post(TOKEN_URL, data={**form, 'resource': PLAN_URL}, timeout=30, follow_redirects=False)
+    try:
+        response = httpx.post(TOKEN_URL, data={**form, 'resource': PLAN_URL}, timeout=30, follow_redirects=False)
+    except httpx.HTTPError:
+        raise PlanError('无法连接 ChatGPT 授权服务，请检查网络。') from None
     if response.status_code != 200:
         raise PlanError(f'ChatGPT OAuth request failed (HTTP {response.status_code})')
     data = response.json()
@@ -157,8 +160,11 @@ def access_token(root):
 
 
 def models(root):
-    response = httpx.get(PLAN_URL + '/models', headers={'Authorization': 'Bearer ' + access_token(root)},
-                         timeout=30, follow_redirects=False)
+    try:
+        response = httpx.get(PLAN_URL + '/models', headers={'Authorization': 'Bearer ' + access_token(root)},
+                             timeout=30, follow_redirects=False)
+    except httpx.HTTPError:
+        raise PlanError('无法拉取 ChatGPT 订阅模型，请检查网络。') from None
     if response.status_code != 200:
         raise PlanError(f'模型列表请求失败 (HTTP {response.status_code})')
     return [(item['slug'], item.get('display_name', item['slug']))
