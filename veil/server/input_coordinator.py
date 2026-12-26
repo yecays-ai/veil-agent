@@ -113,8 +113,8 @@ class InputCoordinator:
     def enqueue(self, item):
         with self.cond:
             source = getattr(item, 'source', None)
-            if source in ('phone', 'desktop'):
-                self.composing_owner = source
+            if source in ('phone', 'desktop', 'voice_wake'):
+                self.composing_owner = 'desktop' if source == 'voice_wake' else source
             self._queue.append(item)
             self.cond.notify_all()
 

@@ -12,7 +12,7 @@ GLANCE_WAKE = object()
 
 
 def external_chat_source(source):
-    return source not in (None, '', 'desktop', 'phone')
+    return source not in (None, '', 'desktop', 'phone', 'voice_wake')
 
 
 def character_can_read_chat(row):

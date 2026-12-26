@@ -200,8 +200,10 @@ def _last_user_source(chat_rows, stamp):
         if not isinstance(row, dict) or row.get('role') != 'user' or row.get('recalled'):
             continue
         source = row.get('source')
-        if source not in ('phone', 'desktop', 'qq'):
+        if source not in ('phone', 'desktop', 'qq', 'voice_wake'):
             return ''
+        if source == 'voice_wake':
+            source = 'desktop voice wake'
         when_text = ''
         ago_text = ''
         raw_time = row.get('time')

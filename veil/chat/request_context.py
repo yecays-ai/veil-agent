@@ -81,9 +81,9 @@ def project_recent_print(chat, history, events, wrap, labels):
 
 
 def with_message_source(content, source):
-    if source not in ('phone', 'desktop', 'qq'):
+    if source not in ('phone', 'desktop', 'qq', 'voice_wake'):
         return content
-    prefix = f'[from {source}]'
+    prefix = '[from desktop voice wake]' if source == 'voice_wake' else f'[from {source}]'
     if isinstance(content, list):
         return [{**content[0], 'text': f"{prefix} {content[0]['text']}"}, *content[1:]]
     return f'{prefix} {content}' if content else prefix

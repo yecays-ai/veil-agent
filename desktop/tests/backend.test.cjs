@@ -328,3 +328,89 @@ test('desktop chat and composing requests carry the same authenticated origin', 
   for (const endpoint of ['/api/send','/api/composing']) await handle({},endpoint,{fixture:true});
   assert.deepEqual(headers.map(h=>h.Origin),[origin,origin]);
 });
+
+test('voice wake gates enrollment, serializes speech, and restores tray status', async () => {
+  const { EventEmitter } = require('node:events');
+  const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+  const start = source.indexOf('let voiceWakeChild =');
+  const end = source.indexOf('function refreshTrayMenu()', start);
+  assert.ok(start >= 0 && end > start);
+  let child, stopped = 0, confirm, upload, failSend = true, sequence = 0;
+  const launches = [], requests = [];
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const context = {
+    path, fs: { access: async () => {}, rm: assert.fail }, process: { env: {} },
+    quitting: false, agentEndpoint: {}, agentRoot: () => 'fixture-root',
+    runtimeDataPath: 'fixture-profile', characterName: () => 'Mira',
+    spawn: (_file, args, options) => {
+      launches.push(args[2]);
+      assert.ok(args.includes('--parent-pipe'));
+      assert.deepEqual(Array.from(options.stdio), ['pipe', 'pipe', 'ignore']);
+      child = new EventEmitter();
+      child.stdin = new EventEmitter();
+      child.stdin.end = () => {};
+      child.stdout = new EventEmitter();
+      child.kill = () => { stopped++; };
+      return child;
+    },
+    createInterface: () => child.stdout, refreshTrayMenu() {},
+    dialog: { showErrorBox: assert.fail, showMessageBox: options =>
+      options.buttons ? new Promise(resolve => { confirm = resolve; }) : Promise.resolve({ response: 0 }) },
+    randomUUID: () => String(++sequence),
+    endpointRequest: async (url, method, body, voiceWake) => {
+      requests.push({ url, method, body, voiceWake });
+      if (url === '/api/voice' && upload) await upload;
+      if (url === '/api/send' && failSend) { failSend = false; throw Error('fixture delivery error'); }
+      return { ok: true, media: { id: 'fixture-media' + sequence } };
+    },
+  };
+  vm.createContext(context);
+  const voice = vm.runInContext(source.slice(start, end) + '\n({startVoiceWake,stopVoiceWake,forgetVoiceWake,status:()=>voiceWakeStatus})', context);
+  const enrollment = voice.startVoiceWake('enroll');
+  await tick();
+  await voice.startVoiceWake('listen');
+  await voice.forgetVoiceWake();
+  assert.equal(launches.length, 0);
+  confirm({ response: 0 });
+  await enrollment;
+  const speech = JSON.stringify({ kind: 'voice', data: 'd2F2', duration: 3 });
+  child.stdout.emit('line', speech);
+  child.stdout.emit('line', JSON.stringify({ kind: 'enrolled' }));
+  child.emit('exit', 0);
+  assert.equal(requests.length, 0);
+  assert.equal(voice.status(), '声纹已录入，点击开启');
+  await voice.startVoiceWake('listen');
+  await voice.startVoiceWake('listen');
+  assert.deepEqual(launches, ['enroll', 'listen']);
+  child.stdout.emit('line', speech);
+  await tick();
+  assert.deepEqual(requests.map(r => r.url), ['/api/composing', '/api/voice', '/api/send', '/api/composing']);
+  assert.equal(voice.status(), '语音发送结果未确认，请先查看聊天记录');
+  let release;
+  upload = new Promise(resolve => { release = resolve; });
+  child.stdout.emit('line', speech);
+  child.stdout.emit('line', speech);
+  await tick();
+  assert.equal(requests.length, 6); // Second upload still in progress; third has not started.
+  release();
+  await tick();
+  assert.deepEqual(requests.slice(4).map(r => r.url), [
+    '/api/composing', '/api/voice', '/api/send', '/api/composing',
+    '/api/composing', '/api/voice', '/api/send', '/api/composing',
+  ]);
+  assert.equal(voice.status(), '监听中 · Hey Mira');
+  for (let i = 0; i < requests.length; i += 4) {
+    assert.equal(requests[i].body.composing, true);
+    assert.equal(requests[i + 1].body.data, 'd2F2');
+    assert.equal(requests[i + 2].body.text, '[voice message]');
+    assert.equal(requests[i + 2].voiceWake, true);
+    assert.equal(requests[i + 3].body.composing, false);
+    assert.equal(requests[i].body.client_id, requests[i + 3].body.client_id);
+  }
+  voice.stopVoiceWake();
+  child.stdout.emit('line', speech);
+  await tick();
+  assert.equal(requests.length, 12);
+  assert.equal(stopped, 1);
+  child.emit('exit', 0);
+});

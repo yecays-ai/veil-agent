@@ -474,7 +474,12 @@ class ApiRoutes:
             return http_response(400, {'error': 'invalid media'})
         media_id = supplied_media['id'] if supplied_media is not None else None
         text = text.strip()
-        result, message = self.hub.submit(text, request_id, media_id, source=self.chat_device())
+        source = self.chat_device()
+        if (source == 'desktop' and self.headers.get('X-Veil-Voice-Wake') == '1'
+                and isinstance(media_id, str)
+                and (self.hub.media.info(media_id) or {}).get('kind') == 'voice'):
+            source = 'voice_wake'
+        result, message = self.hub.submit(text, request_id, media_id, source=source)
         if result == 'blocked':
             return http_response(200, {'ok': True, 'delivery_rejected': 'blocked'})
         if result in ('accepted', 'duplicate'):
