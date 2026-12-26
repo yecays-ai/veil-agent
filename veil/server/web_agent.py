@@ -14,7 +14,8 @@ import threading
 import time
 
 from veil.autonomy import phone_push
-from veil.autonomy.autonomy import AutonomyController, BackgroundRunState, GlanceController
+from veil.autonomy.autonomy import AutonomyController, BackgroundRunState
+from veil.autonomy.glance import GlanceController
 from veil.chat import interactions as chat_interactions, tool_schemas as chat_tools
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles, media_ids as _media_ids
 from veil.chat.delivery import (

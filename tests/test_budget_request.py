@@ -174,7 +174,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         with self.assertRaises(BudgetExceeded):
             self.chat.send('not approved twice')
         self.assertEqual(self.model.call_count, 1)
-        from veil.autonomy.autonomy import GlanceController
+        from veil.autonomy.glance import GlanceController
         glance = GlanceController(self.chat, self.hub)
         self.budget.glance_daily = 0
         self.assertTrue(glance._budget_available()[1])

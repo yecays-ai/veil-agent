@@ -16,7 +16,7 @@ from veil.windows.windows_process import hidden_subprocess_kwargs
 from veil.paths import PROJECT_ROOT as ROOT
 ENDPOINT = ROOT / 'data' / 'web_service.json'
 STARTUP_ERROR = ROOT / 'data' / 'web_service_error.txt'
-FAILED = identity_text('{character_name} 网页服务没有启动。请检查安装状态后重新双击 start-web.bat。', None)
+FAILED = identity_text('{character_name} 网页服务没有启动。请检查安装状态后重新双击 start-desktop.vbs。', None)
 STARTUP_WAIT = 90   # tools and memory start before the chat is ready
 
 
