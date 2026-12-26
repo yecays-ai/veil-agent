@@ -211,6 +211,60 @@ class DesktopComposerContract(unittest.TestCase):
         expect(page.get_by_text('translated edited fictional sentence',exact=True)).to_be_visible()
         self.assertEqual(page.evaluate('translationRequests'), ['original fictional sentence','original fictional sentence','edited fictional sentence'])
 
+    def test_translation_ignores_observer_callback_after_message_removed(self):
+        from playwright.sync_api import expect
+        page = self.open()
+        page.evaluate("""window.heldTranslation = []; const NativeObserver = window.IntersectionObserver;
+            window.IntersectionObserver = class extends NativeObserver {
+                constructor(callback, options) { super(callback, options); this.callback = callback; }
+                observe(target) {
+                    if (target.dataset.translationText) {
+                        heldTranslation.push(() => this.callback([{target, isIntersecting:true}], this));
+                        return;
+                    }
+                    super.observe(target);
+                }
+            };
+            snapshot.events=[{id:1,kind:'assistant',text:'deleted fictional sentence',message_id:'deleted-translation',
+              time:new Date().toISOString(),history:true}];""")
+        page.clock.run_for(1000)
+        page.get_by_title('双语译文', exact=True).click()
+        page.clock.run_for(1000)
+        self.assertTrue(page.evaluate("heldTranslation.length > 0"))
+        page.evaluate("""snapshot.events.push({id:2,kind:'message_removed',message_id:'deleted-translation',
+            text:'',time:new Date().toISOString()})""")
+        page.clock.run_for(1000)
+        expect(page.locator('[data-message-id="deleted-translation"]')).to_have_count(0)
+        page.evaluate("heldTranslation.splice(0).forEach(callback => callback())")
+        self.assertEqual(page.evaluate('window.translationRequests || []'), [])
+
+    def test_read_receipt_observes_replacement_with_same_message_count(self):
+        from playwright.sync_api import expect
+        page = self.open()
+        page.bring_to_front()
+        page.evaluate("""document.hasFocus=()=>true; const NativeObserver=window.IntersectionObserver;
+            window.IntersectionObserver=class extends NativeObserver {
+                constructor(callback,options){super(callback,options);this.callback=callback;}
+                observe(target){
+                    if(target.dataset.readMessage){queueMicrotask(()=>this.callback([{target,isIntersecting:true}],this));return;}
+                    super.observe(target);
+                }
+            };
+            snapshot.events=[
+            {id:1,kind:'assistant',text:'old fictional reply',message_id:'old-read',time:new Date().toISOString(),history:true}
+        ]""")
+        page.clock.run_for(2000)
+        page.clock.run_for(1000)
+        self.assertTrue(page.evaluate("calls.some(c=>c.path==='/api/message/action'&&c.body.action==='read'&&c.body.message_ids.includes('old-read'))"))
+        page.evaluate("""snapshot.events.push(
+            {id:2,kind:'message_removed',message_id:'old-read',text:'',time:new Date().toISOString()},
+            {id:3,kind:'assistant',text:'new fictional reply',message_id:'new-read',time:new Date().toISOString(),history:true})""")
+        page.clock.run_for(2000)
+        page.clock.run_for(1000)
+        expect(page.locator('[data-message-id="old-read"]')).to_have_count(0)
+        expect(page.locator('[data-message-id="new-read"]')).to_be_visible()
+        self.assertTrue(page.evaluate("calls.some(c=>c.path==='/api/message/action'&&c.body.action==='read'&&c.body.message_ids.includes('new-read'))"))
+
     def test_jump_to_older_reply_does_not_follow_new_bottom(self):
         from playwright.sync_api import expect
         page=self.open()

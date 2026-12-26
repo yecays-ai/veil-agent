@@ -1,7 +1,8 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { api } from "../liveChat";
+import type { ChatMessage } from "../types/veil";
 
-export function useReadReceipts(scrollContainerRef: RefObject<HTMLDivElement | null>, messageCount: number) {
+export function useReadReceipts(scrollContainerRef: RefObject<HTMLDivElement | null>, messages: ChatMessage[]) {
   const viewed = useRef(new Set<string>());
 
   useEffect(() => {
@@ -9,6 +10,7 @@ export function useReadReceipts(scrollContainerRef: RefObject<HTMLDivElement | n
     if (!el) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const queued = new Set<string>();
+    let active = true;
     const flush = () => {
       timer = undefined;
       const ids = [...queued].slice(0, 100);
@@ -21,6 +23,7 @@ export function useReadReceipts(scrollContainerRef: RefObject<HTMLDivElement | n
       if (queued.size) timer = setTimeout(flush, 80);
     };
     const observer = new IntersectionObserver((entries) => {
+      if (!active) return;
       for (const { target, isIntersecting } of entries) {
         const id = (target as HTMLElement).dataset.readMessage;
         if (!id || !isIntersecting || document.hidden || !document.hasFocus() || viewed.current.has(id)) continue;
@@ -40,11 +43,12 @@ export function useReadReceipts(scrollContainerRef: RefObject<HTMLDivElement | n
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
+      active = false;
       observer.disconnect();
       clearTimeout(timer);
       queued.forEach((id) => viewed.current.delete(id));
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [messageCount, scrollContainerRef]);
+  }, [messages, scrollContainerRef]);
 }

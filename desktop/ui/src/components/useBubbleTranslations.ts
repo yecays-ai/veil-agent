@@ -37,6 +37,7 @@ export function useBubbleTranslations(
     if (!enabled || !el) return;
     // Requests can outlive a render. Keep one concurrency limit across message updates.
     const queue = pending.current;
+    let active = true;
 
     async function translate(text: string) {
       inFlight.current.add(text);
@@ -64,6 +65,7 @@ export function useBubbleTranslations(
     }
 
     const visible = new IntersectionObserver((entries) => {
+      if (!active) return;
       for (const { target, isIntersecting } of entries) {
         if (!isIntersecting) continue;
         visible.unobserve(target);
@@ -80,6 +82,7 @@ export function useBubbleTranslations(
     }, { root: el });
     el.querySelectorAll("[data-translation-text]").forEach((node) => visible.observe(node));
     return () => {
+      active = false;
       visible.disconnect();
       queue.clear();
     };

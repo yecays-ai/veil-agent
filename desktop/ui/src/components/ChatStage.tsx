@@ -152,7 +152,7 @@ export function ChatStage({
 
   const { scrollContainerRef, onScroll, scrollToBottom, showScrollBottom, highlightedMsgId, handleJumpToMessage } =
     useChatScroll(messages, isPeterTyping, jumpToMessageId, onClearJumpToMessage);
-  useReadReceipts(scrollContainerRef, messages.length);
+  useReadReceipts(scrollContainerRef, messages);
   const translations = useBubbleTranslations(scrollContainerRef, messages, showTranslation);
   const transcripts = useVoiceTranscripts(messages);
   const menuAnchor = useRef<HTMLElement | null>(null);
