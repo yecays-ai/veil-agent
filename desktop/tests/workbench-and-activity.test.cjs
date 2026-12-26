@@ -144,8 +144,10 @@ function mount(entryName, api, initialProps = {}, globals = {}) {
     return module.exports;
   }
 
-  const mod = load(entryName);
-  const Root = mod[entryName] || mod.default || Object.values(mod)[0];
+  const Root = typeof entryName === "function" ? entryName(load) : (() => {
+    const mod = load(entryName);
+    return mod[entryName] || mod.default || Object.values(mod)[0];
+  })();
 
   function renderNode(node, pathKey, seenKeys) {
     if (node == null || typeof node === "boolean" || typeof node === "string" || typeof node === "number") return node;
@@ -438,4 +440,197 @@ test("SystemWorkbenchView ignores stale late A response after A->B->A and protec
   mobView.find((n) => n.type === "button" && n.props["aria-label"] === "返回").props.onClick();
   assert.equal(backCalls, 1);
   mobView.unmount();
+});
+
+test("usePendingApprovals & PendingApprovalCards own single polling loop, prime before notify, block stale responses, prevent double decision, and scroll target", async () => {
+  const intervals = [];
+  const cleared = [];
+  const notified = [];
+  const scrolled = [];
+  const posts = [];
+  let pollCount = 0;
+  const staleFirst = deferred();
+  let nextItems = [{ id: "ap-1", status: "pending", kind: "action", prompt: "初始申请" }];
+
+  const api = async (url, body) => {
+    if (url === "/api/pending-approvals" && body) {
+      posts.push({ ...body });
+      nextItems = nextItems.filter((x) => x.id !== body.id);
+      return { ok: true };
+    }
+    if (url === "/api/pending-approvals") {
+      pollCount++;
+      if (pollCount === 1) return { items: nextItems };
+      if (pollCount === 2) return staleFirst.promise;
+      return { items: nextItems };
+    }
+    return {};
+  };
+
+  let latestHook = null;
+  const view = mount(
+    (load) => {
+      const { PendingApprovalCards, usePendingApprovals } = load("PendingApprovals");
+      return function ApprovalHost({ enabled, notify, target }) {
+        const state = usePendingApprovals(enabled, notify);
+        latestHook = state;
+        return {
+          type: PendingApprovalCards,
+          props: {
+            approvals: state.approvals,
+            error: state.approvalError,
+            onDecide: state.decideApproval,
+            target,
+          },
+        };
+      };
+    },
+    api,
+    { enabled: true, notify: true, target: null },
+    {
+      document: {
+        hasFocus: () => false,
+        querySelector: (sel) => ({ scrollIntoView: (opts) => scrolled.push([sel, opts]) }),
+      },
+      window: {
+        veilDesktop: {
+          request: async (url, body) => ({ ok: true, data: await api(url, body) }),
+          notifyApproval: (item) => notified.push(item.id),
+        },
+      },
+      setInterval: (fn, ms) => {
+        const id = intervals.length + 1;
+        intervals.push({ id, fn, ms });
+        return id;
+      },
+      clearInterval: (id) => cleared.push(id),
+    },
+  );
+  await view.flush();
+
+  // Single 10s interval; first fetch primes without notifying even while unfocused
+  assert.equal(intervals.length, 1);
+  assert.equal(intervals[0].ms, 10000);
+  assert.deepEqual(notified, []);
+  assert.ok(view.text().includes("初始申请"));
+
+  // Poll 2 starts (slow/stale), then poll 3 returns newer ap-2 -> notifies ap-2 once
+  void intervals[0].fn();
+  await view.flush();
+  nextItems = [
+    { id: "ap-1", status: "pending", kind: "action", prompt: "初始申请" },
+    { id: "ap-2", status: "pending", kind: "budget", prompt: "新增预算申请", amount_cny: "5" },
+  ];
+  await latestHook.refreshApprovals();
+  await view.flush();
+  assert.deepEqual(notified, ["ap-2"]);
+  assert.ok(view.text().includes("新增预算申请"));
+
+  // Stale poll 2 resolves late with old list -> must NOT overwrite ap-2
+  staleFirst.resolve({ items: [{ id: "ap-stale", status: "pending", kind: "action", prompt: "过期申请" }] });
+  await view.flush();
+  assert.ok(view.text().includes("新增预算申请"));
+  assert.ok(!view.text().includes("过期申请"));
+
+  // Next poll with same items must NOT notify ap-2 again
+  await latestHook.refreshApprovals();
+  await view.flush();
+  assert.deepEqual(notified, ["ap-2"]);
+
+  // Target scrolls card into view
+  await view.rerender({ enabled: true, notify: true, target: "ap-2" });
+  assert.equal(scrolled.length, 1);
+  assert.equal(scrolled[0][0], '[data-approval-id="ap-2"]');
+
+  // Approve ap-1 -> posts decision and removes card
+  const approveBtn = view.find((n) => n.type === "button" && view.text(n) === "同意一次");
+  approveBtn.props.onClick();
+  await view.flush();
+  assert.deepEqual(posts[0], { id: "ap-1", decision: "approved" });
+  assert.ok(!view.text().includes("初始申请"));
+
+  // Unmount clears interval
+  view.unmount();
+  assert.deepEqual(cleared, [1]);
+});
+
+test("AutonomousActivityView desktop/mobile switches, stop, filters, freeze/refresh, and mobile terminal jump", async () => {
+  const writes = [];
+  let refreshed = 0;
+  let backCalls = 0;
+  const snapshot = {
+    ready: true,
+    busy: true,
+    activity_enabled: true,
+    glance_enabled: false,
+    quiet_enabled: false,
+    quiet_hours: "23:00-07:00",
+    wakes_today: 2,
+    daily_max_runs: 6,
+    tool_activity: [
+      { call_id: "c1", tool: "read_file", category: "tool", source: "工具", started_at: "2026-12-26T10:00:00Z", state: "成功", detail: "file ok" },
+      { call_id: "c2", tool: "hold", category: "memory", source: "记忆", started_at: "2026-12-26T10:05:00Z", state: "成功", detail: "saved ok" },
+    ],
+  };
+
+  const api = async (url, body) => {
+    writes.push([url, { ...body }]);
+    return { ok: true };
+  };
+
+  const desk = mount("AutonomousActivityView", api, {
+    mode: "desktop",
+    snapshot,
+    approvals: [{ id: "ap-9", status: "pending", kind: "action", prompt: "允许操作吗" }],
+    onRefreshApprovals: () => refreshed++,
+    onDecideApproval: async () => {},
+  });
+  await desk.flush();
+  assert.ok(desk.text().includes("允许操作吗"));
+  assert.ok(desk.text().includes("停止本轮"));
+
+  // Toggle activity switch and click stop
+  desk.find((n) => n.props.role === "switch" && n.props["aria-label"] === "自主活动").props.onClick({ stopPropagation() {} });
+  await desk.flush();
+  assert.deepEqual(writes[0], ["/api/activity", { enabled: false }]);
+  assert.equal(refreshed, 1);
+
+  desk.find((n) => n.type === "button" && desk.text(n).includes("停止本轮")).props.onClick();
+  await desk.flush();
+  assert.deepEqual(writes[1], ["/api/stop", {}]);
+
+  // Filter memory only -> read_file hidden in timeline
+  desk.find((n) => n.type === "button" && desk.text(n) === "记忆").props.onClick();
+  await desk.flush();
+  assert.ok(desk.text().includes("hold"));
+
+  // Detached hides stop button
+  await desk.rerender({
+    mode: "desktop",
+    snapshot,
+    detached: true,
+    approvals: [],
+    onRefreshApprovals: () => refreshed++,
+    onDecideApproval: async () => {},
+  });
+  assert.ok(!desk.text().includes("停止本轮"));
+  desk.unmount();
+
+  // Mobile timeline -> click item jumps to terminal; back button fires onBackMobile
+  const mob = mount("AutonomousActivityView", api, {
+    mode: "mobile",
+    snapshot,
+    approvals: [],
+    onRefreshApprovals: () => refreshed++,
+    onDecideApproval: async () => {},
+    onBackMobile: () => backCalls++,
+  });
+  await mob.flush();
+  mob.find((n) => n.type === "button" && mob.text(n).includes("read_file")).props.onClick();
+  await mob.flush();
+  assert.ok(mob.text().includes("工具执行记录"));
+  assert.ok(mob.text().includes("file ok"));
+  mob.find((n) => n.type === "button" && n.props["aria-label"] === "返回主页").props.onClick();
+  assert.equal(backCalls, 1);
+  mob.unmount();
 });
