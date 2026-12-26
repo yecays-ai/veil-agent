@@ -169,8 +169,8 @@ daily_budget_cny = "2"
             request = json.dumps(self.model.call_args.args[0], ensure_ascii=False)
             self.assertIn('Ship orders [today]', request)
             self.assertNotIn('Pack orders', request)
-            with self.assertRaisesRegex(ValueError, 'not scheduled for today'):
-                records.write({'id': pack['id'], 'state': 'completed'}, 'user')
+            records.write({'id': pack['id'], 'state': 'completed'}, 'user')
+            self.assertNotIn('2026-11-14', records.daily_checks()['days'])
 
             clock[0] = '2026-11-20T12:00:00+08:00'
             self.controller.run()

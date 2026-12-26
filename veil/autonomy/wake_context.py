@@ -312,7 +312,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
         from veil.life.life_state import state_brief
         life_text = state_brief(life_rows=controller.chat.life_records.read(), today=stamp.date().isoformat(),
                                 moods=controller.chat.life_records.moods(), reference=stamp.isoformat(),
-                                cfg=controller.chat.cfg, followups=controller.chat.life_records.weekly_followups())
+                                cfg=controller.chat.cfg, checks=controller.chat.life_records.daily_checks())
         life_text = life_text + '\n' if life_text else ''
     except (OSError, ValueError, AttributeError):
         pass

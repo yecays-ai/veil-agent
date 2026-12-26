@@ -13,7 +13,7 @@ from veil.paths import atomic_write_bytes
 LIFE_TOOL = SimpleNamespace(name='life_record', description=(
     'Life: event (time for reminders), note (daily/weekly), plan, deadline (date due, no reminder). '
     'List by kind: deadline shows days left; event supports date range. Mood: empty clears. '
-    'List sticky; reply with id/content, or delete_reply with id/reply_id to withdraw your own reply. Followup: set this week\'s state (reminded/snoozed/completed/cancelled/active) for a weekly note by id and date. Period is read-only, null end unrecorded. Delete only events, notes, plans, and deadlines you wrote.'), inputSchema={
+    'List sticky; reply with id/content, or delete_reply with id/reply_id to withdraw your own reply. Followup: weekly note by id, due today or yesterday (reminded/snoozed/completed/cancelled/active); snoozed_until must include timezone. Period is read-only, null end unrecorded. Delete only events, notes, plans, and deadlines you wrote.'), inputSchema={
         'type':'object','additionalProperties':False,
         'properties':{'action':{'type':'string','enum':['list','create','update','delete','mood','reply','delete_reply','followup']},
             'id':{'type':'string'},'reply_id':{'type':'string'},'kind':{'type':'string','enum':['event','note','plan','sticky','period','deadline']},
@@ -46,6 +46,17 @@ def weekly_due(start, day):
     if not start or not day or day < start:
         return False
     return (calendar_date.fromisoformat(day) - calendar_date.fromisoformat(start)).days % 7 == 0
+
+
+def weekly_occurrence(start, today):
+    """Today's occurrence, or yesterday's one-day carryover."""
+    if weekly_due(start, today):
+        return today
+    if today:
+        yesterday = (calendar_date.fromisoformat(today) - timedelta(days=1)).isoformat()
+        if weekly_due(start, yesterday):
+            return yesterday
+    return None
 
 
 def effective(row, today=None):
@@ -219,18 +230,28 @@ class LifeRecords:
                        and current.hour<6 and (target_day==yesterday or target_day in (None,today)
                            and (self._daily_reminder_contains(yesterday,prior['id'])
                                 or self._daily_hint_contains(yesterday,prior['id']))))
-            if cross_day:
+            weekly_carryover = (prior and prior.get('repeat') == 'weekly'
+                                and prior.get('state') in ('active', 'completed')
+                                and not auto
+                                and body.get('state') in ('completed', 'active')
+                                and set(body) <= {'id', 'state'}
+                                and not weekly_due(prior.get('date'), today)
+                                and weekly_due(prior.get('date'), yesterday))
+            if cross_day or weekly_carryover:
                 stamp=now()
-                if checks['days'].get(yesterday, {}).get(prior['id'], {}).get('state') != 'completed':
-                    self._log_check(prior,'completed',actor,stamp,day=yesterday)
+                state = body['state']
+                checked = checks['days'].get(yesterday, {}).get(prior['id'], {})
+                if checked.get('state', 'unchecked') != _check_state(state) or checked.get('followup'):
+                    self._log_check(prior, state, actor, stamp, day=yesterday)
                 saved={**original,'state':'active','completed_at':None,
                        'revision':original.get('revision',0)+1,
                        'updated_at':stamp,'updated_by':actor,
-                       'last_completed_at':stamp,'last_completion_day':yesterday}
+                       'last_completed_at':stamp if state == 'completed' else None,
+                       'last_completion_day':yesterday if state == 'completed' else None}
                 rows[rows.index(original)]=saved
                 self._save(rows, document)
-                return {**saved,'state':'completed','completion_day':yesterday,
-                        'completed_at':stamp,'today_state':'active'}
+                return {**saved, 'state': state, 'completion_day': yesterday,
+                        'completed_at': stamp if state == 'completed' else None, 'today_state': 'active'}
             kind=body.get('kind',prior.get('kind') if prior else None)
             title=body.get('title',prior.get('title') if prior else None)
             content=body.get('content',prior.get('content','') if prior else '')
@@ -261,8 +282,7 @@ class LifeRecords:
                 or remind_before not in (0,15,30) or remind and (kind!='event' or not time)): raise ValueError('invalid record')
             try: calendar_date.fromisoformat(date)
             except ValueError: raise ValueError('invalid record date') from None
-            yesterday = (calendar_date.fromisoformat(today) - timedelta(days=1)).isoformat()
-            if repeat=='weekly' and state=='completed' and not (weekly_due(date,today) or weekly_due(date,yesterday)):
+            if repeat=='weekly' and state=='completed' and not weekly_due(date,today):
                 raise ValueError('This weekly to-do is not scheduled for today.')
             stamp=now()
             row={'id':key or creation or secrets.token_hex(12),
@@ -297,14 +317,10 @@ class LifeRecords:
             # The log is compared with what it already says for today, not only with the record's previous state:
             # a tick saved while the log could not be written is caught up on the next save, and a note that just
             # became daily gets its first line. Repeating the same save adds nothing.
-            if repeat in ('daily','weekly') and checks['days'].get(stamp[:10], {}).get(row['id'], {}).get('state', 'unchecked') != _check_state(state):
-                self._log_check(row,state,actor,stamp)
-            if repeat == 'weekly':
-                target_day = today if weekly_due(date, today) else (yesterday if weekly_due(date, yesterday) else today)
-                if state in ('completed', 'paused', 'cancelled'):
-                    self._append_weekly_followup(row['id'], target_day, 'completed' if state == 'completed' else 'cancelled', at=stamp)
-                elif prior and prior.get('state') in ('completed', 'paused', 'cancelled') and state == 'active':
-                    self._append_weekly_followup(row['id'], target_day, 'active', at=stamp)
+            checked = checks['days'].get(stamp[:10], {}).get(row['id'], {})
+            if repeat in ('daily', 'weekly') and (checked.get('state', 'unchecked') != _check_state(state)
+                    or 'state' in body and checked.get('followup')):
+                self._log_check(row, state, actor, stamp)
         if (actor=='character' and not auto and prior and prior.get('created_by')=='user' and callable(self.on_lan_record_changed)
                 and any(prior.get(k)!=row.get(k) for k in ('title','content','date','time','state','kind','repeat'))):
             try: self.on_lan_record_changed(prior,row)
@@ -422,46 +438,6 @@ class LifeRecords:
                 handle.flush(); os.fsync(handle.fileno())
             return event
 
-    def _append_weekly_followup(self, record_id, scheduled_day, status, *, snoozed_until=None, at=None):
-        path = self.path.with_name('weekly-followups.jsonl')
-        entry = {'id': record_id, 'day': scheduled_day, 'status': status,
-                 'snoozed_until': snoozed_until, 'at': at or now()}
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open('a', encoding='utf-8') as handle:
-            handle.write(json.dumps(entry, ensure_ascii=False) + '\n')
-            handle.flush(); os.fsync(handle.fileno())
-        return entry
-
-    def record_weekly_followup(self, record_id, scheduled_day, status, *, snoozed_until=None, at=None):
-        if status not in ('reminded', 'snoozed', 'completed', 'cancelled', 'active'):
-            raise ValueError('invalid weekly followup status')
-        with self.store.mutex:
-            return self._append_weekly_followup(record_id, scheduled_day, status, snoozed_until=snoozed_until, at=at)
-
-    def weekly_followups(self):
-        path = self.path.with_name('weekly-followups.jsonl')
-        result = {}
-        if not path.exists():
-            return result
-        for line in path.read_bytes().splitlines():
-            try: row = json.loads(line)
-            except (ValueError, UnicodeError): continue
-            if isinstance(row, dict) and row.get('id') and row.get('day'):
-                result[(row['id'], row['day'])] = row
-        return result
-
-    def weekly_followup_state(self, record_id, scheduled_day):
-        path = self.path.with_name('weekly-followups.jsonl')
-        if not path.exists():
-            return None
-        latest = None
-        for line in path.read_bytes().splitlines():
-            try: row = json.loads(line)
-            except (ValueError, UnicodeError): continue
-            if isinstance(row, dict) and row.get('id') == record_id and row.get('day') == scheduled_day:
-                latest = row
-        return latest
-
     @staticmethod
     def _daily_claims(path, day):
         if not path.exists(): return
@@ -505,7 +481,7 @@ class LifeRecords:
             return before
 
     # --- daily to-do log (ticket 385): one line per tick or untick, so a past day can be shown as it was ---
-    def _log_check(self, row, state, actor, stamp, day=None):
+    def _log_check(self, row, state, actor, stamp, day=None, *, followup=None, snoozed_until=None):
         self.checks_path.parent.mkdir(parents=True,exist_ok=True)
         # A line cut short by an earlier failed write (disk full, say) is closed off first, so this line stays
         # whole and readable; the broken piece is skipped when read.
@@ -516,7 +492,9 @@ class LifeRecords:
         with self.checks_path.open('a',encoding='utf-8') as handle:
             if broken: handle.write('\n')
             handle.write(json.dumps({'day':day or stamp[:10],'id':row['id'],'title':row['title'],
-                                     'state':_check_state(state),'at':stamp,'by':actor},ensure_ascii=False)+'\n')
+                                     'state':_check_state(state),'at':stamp,'by':actor,
+                                     **({'followup': followup} if followup else {}),
+                                     **({'snoozed_until': snoozed_until} if snoozed_until else {})},ensure_ascii=False)+'\n')
             handle.flush(); os.fsync(handle.fileno())
     def _catch_up_last_day(self, original, today, checks):
         """The record as last saved is how that day ended. If that day is already over and its log line was
@@ -556,7 +534,8 @@ class LifeRecords:
             if 'started' in item:
                 started=started or item['started']; continue
             if (record_id is None or item.get('id') == record_id) and item.get('state') in ('unchecked', 'completed') and _ok_date(item.get('day')) and isinstance(item.get('id'),str):
-                days.setdefault(item['day'],{})[item['id']]=identity_fields({k:item.get(k) for k in ('state','at','by','title')})
+                days.setdefault(item['day'],{})[item['id']]=identity_fields({k: item.get(k) for k in ('state', 'at', 'by', 'title')} |
+                    {k: item[k] for k in ('followup', 'snoozed_until') if k in item})
         for row in rows:
             if row.get('kind')!='note' or row.get('repeat') not in ('daily','weekly'): continue
             # history keeps each version with the time it was saved: a saved "completed" was a tick that day
@@ -640,6 +619,40 @@ class LifeRecords:
                     return reply
         raise ValueError('Sticky note not found.')
 
+    def _followup(self, args):
+        with self.store.mutex:
+            key, status = args.get('id'), args.get('followup_status')
+            row = next((r for r in self.read() if r.get('id') == key), None)
+            if not row or row.get('kind') != 'note' or row.get('repeat') != 'weekly' or row.get('state') == 'paused':
+                raise ValueError('followup requires an active weekly note')
+            current = datetime.fromisoformat(now())
+            today = current.date().isoformat()
+            occurrence = weekly_occurrence(row['date'], today)
+            day = args.get('date') or occurrence
+            if not occurrence or day != occurrence:
+                raise ValueError('followup requires a weekly occurrence due today or yesterday')
+            if status in ('completed', 'active'):
+                result = self.write({'id': key, 'state': status}, 'character')
+                return json.dumps(result, ensure_ascii=False), '成功', row['title']
+            if status not in ('reminded', 'snoozed', 'cancelled'):
+                raise ValueError('invalid weekly followup status')
+            checked = self.daily_checks([row])['days'].get(day, {}).get(key, {})
+            if checked.get('state') == 'completed' or effective(row, day).get('state') == 'completed':
+                raise ValueError('This occurrence is completed; reopen it first.')
+            until = None
+            if status == 'snoozed':
+                try:
+                    until = datetime.fromisoformat(args.get('snoozed_until', ''))
+                except (ValueError, TypeError):
+                    raise ValueError('snoozed_until must be a local ISO timestamp') from None
+                if until.tzinfo is None or until <= current or until.astimezone(current.tzinfo).date() > calendar_date.fromisoformat(day) + timedelta(days=1):
+                    raise ValueError('snoozed_until must be in the future, no later than the day after the occurrence')
+                until = until.isoformat()
+            self._log_check(row, 'active', 'character', current.isoformat(), day=day,
+                            followup=status, snoozed_until=until)
+            return json.dumps({'id': key, 'day': day, 'status': status, 'snoozed_until': until},
+                              ensure_ascii=False), '成功', row['title']
+
     def invoke(self,args):
         try:
             if not isinstance(args,dict): raise ValueError('invalid arguments')
@@ -674,6 +687,14 @@ class LifeRecords:
                           and (end is None or r.get('date','')<=end)]
                     rows.sort(key=lambda r:(r.get('date',''),r.get('time') or '99:99'))
                     return json.dumps(rows[:200],ensure_ascii=False),'成功','life records'
+                checks = self.daily_checks()['days'] if any(row.get('repeat') == 'weekly' for row in rows) else {}
+                today = now()[:10]
+                for row in rows:
+                    if row.get('repeat') == 'weekly':
+                        if day := weekly_occurrence(row['date'], today):
+                            entry = checks.get(day, {}).get(row['id'])
+                            if entry:
+                                row['occurrence'] = {'day': day, **entry}
                 rows=fold_completed(rows)[0]
                 return json.dumps(rows[-100:],ensure_ascii=False),'成功','life records'
             if action == 'reply':
@@ -683,23 +704,7 @@ class LifeRecords:
                 self.delete_sticky_reply(args.get('id'), args.get('reply_id'))
                 return 'Withdrawn.', '成功', 'sticky note reply'
             if action == 'followup':
-                rec_id = args.get('id')
-                status = args.get('followup_status')
-                if not isinstance(rec_id, str) or not rec_id.strip():
-                    raise ValueError('followup requires id')
-                target = next((r for r in self.read() if r.get('id') == rec_id), None)
-                if not target or target.get('kind') != 'note' or target.get('repeat') != 'weekly':
-                    raise ValueError('followup only applies to an existing weekly note')
-                today_str = now()[:10]
-                yesterday_str = (calendar_date.fromisoformat(today_str) - timedelta(days=1)).isoformat()
-                day = args.get('date') or (today_str if weekly_due(target.get('date'), today_str) else (yesterday_str if weekly_due(target.get('date'), yesterday_str) else today_str))
-                if not isinstance(day, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
-                    raise ValueError('invalid followup date')
-                snoozed_until = args.get('snoozed_until')
-                if status == 'snoozed' and (not isinstance(snoozed_until, str) or not snoozed_until.strip()):
-                    raise ValueError('snoozed requires snoozed_until')
-                entry = self.record_weekly_followup(rec_id, day, status, snoozed_until=snoozed_until)
-                return json.dumps(entry, ensure_ascii=False), '成功', target.get('title') or 'weekly followup'
+                return self._followup(args)
             if action=='mood':
                 day=args.get('date') or now()[:10]
                 emoji=args.get('emoji','')

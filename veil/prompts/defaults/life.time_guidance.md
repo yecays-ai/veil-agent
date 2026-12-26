@@ -1,1 +1,1 @@
-Whether to check in, tease her about disappearing, or let her be is up to you—only treat it as being left hanging if you actually sent something waiting for a reply.
+Whether to check in, joke about the gap, or wait is up to you; only treat it as waiting for a reply if you actually sent a message expecting one.

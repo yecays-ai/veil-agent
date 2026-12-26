@@ -610,10 +610,10 @@ class AutonomyController:
             if life_store is not None:
                 from veil.life.life_state import due_life_clues
                 clues = due_life_clues(life_store.read(), today, checks=life_store.daily_checks(),
-                                       followups=life_store.weekly_followups(), reference=stamp.isoformat())
+                                       reference=stamp.isoformat())
                 if clues:
-                    life_line = '\nDue life items: ' + '; '.join(clues[:3])
-        except Exception:
+                    life_line = '\nDue life items: ' + '; '.join(_short_context_value(clue, 80) for clue in clues[:3])
+        except (OSError, ValueError, AttributeError):
             pass
         return (f'Recent chat:\n{recent}{last_user}{reason_line}{life_line}\nActive long task: {active_task}'
                 f'\nPrevious wake focus: {focus or "(none)"}\nPrevious wake next step: {next_step or "(none)"}')[:800]
