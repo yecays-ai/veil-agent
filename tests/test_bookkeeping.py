@@ -202,8 +202,10 @@ class BookkeepingTests(unittest.TestCase):
         self.assertEqual(len(self.api()['wallet']['transactions']), 1)
 
     def test_reward_wake_follows_the_receipt_even_after_claim_and_restart(self):
-        from veil.tools.user_notices import deliver
         from unittest.mock import patch
+
+        from veil.tools.user_notices import deliver
+
         f = self.fixture
         reward = dict(action='reward', id='bonus', amount_cents=3500, reason='Old reason')
         self.assertEqual(f.call('/api/wallet', reward)[0], 200)
@@ -236,6 +238,7 @@ class BookkeepingTests(unittest.TestCase):
     def test_restart_completes_only_the_already_settled_transfer(self):
         import re
         from unittest.mock import patch
+
         from veil.chat.delivery import virtual_card_context
         from veil.server.chat_timeline import restore_chat_timeline
 
@@ -260,6 +263,45 @@ class BookkeepingTests(unittest.TestCase):
             self.assertEqual(self.api()['wallet']['pocket_cents'], 500)
             self.assertEqual(self.api()['accounts'][0]['balance_cents'], -500)
             self.assertEqual(sum(r.get('virtual_card_event', {}).get('card_id') == mid for r in chat.history_events), 1)
+
+    def test_settled_card_outside_recent_chat_recovers_once(self):
+        from unittest.mock import patch
+
+        from veil.server.chat_timeline import restore_chat_timeline
+
+        f = self.fixture
+        f.hub.busy = False
+        chat = f.hub.chat
+        f.call('/api/wallet', dict(id='start', action='reward', amount_cents=800))
+
+        def tool(name, **args):
+            call = SimpleNamespace(id=name, function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+            return _execute_tool_call(chat, call, 'request', name, False, offered=tool_schemas(chat, full=True))
+
+        sent = tool('bubble_up', transfer={'amount': 5.05, 'note': 'Window test'})
+        self.assertEqual(sent.state, '成功', sent.result)
+        mid = f.call('/api/chat/search?kind=keepsakes')[1]['items'][0]['id']
+        self.assertIn('message_id=' + mid, sent.result)
+        for i in range(chat.cfg.history_rounds - 1):
+            f.store.append(chat.path, dict(role='user', content=f'Message {i}'))
+        chat.history, chat.rounds = chat.recent()
+        receive = dict(action='card_receive', message_id=mid)
+        with patch.object(f.store, 'update_record', side_effect=OSError('interrupted')):
+            self.assertIn('已入账', f.call('/api/message/action', receive)[1]['message'])
+        f.store.append(chat.path, dict(role='user', content='One more turn'))
+
+        for _ in range(2):
+            chat = f.hub.chat = Chat(chat.cfg, f.store, Budget(f.store), f.model, output=f.hub.output)
+            self.assertNotIn(mid, {r['message_id'] for r in chat.history_events})
+            restore_chat_timeline(f.hub, chat)
+            items = f.call('/api/chat/search?kind=keepsakes')[1]['items']
+            card = next(row for row in items if row['id'] == mid)
+            self.assertEqual(card['virtual_card']['status'], 'received')
+            self.assertEqual(sum(r.get('virtual_card_event', {}).get('card_id') == mid for r in items), 1)
+            state = self.api()
+            self.assertEqual(state['wallet']['pocket_cents'], 295)
+            self.assertEqual(state['accounts'][0]['balance_cents'], 505)
+        self.assertIn('状态：已接收', tool('dig_back', message_id='chat:' + mid).result)
 
     def test_chat_transfer_projects_each_direction_once(self):
         from veil.life.wallet import settle_transfer, update

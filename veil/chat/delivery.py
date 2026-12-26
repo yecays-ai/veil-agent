@@ -671,13 +671,13 @@ def create_virtual_card(chat, sender, kind, fields, client_action_id=None):
     return row, True
 
 
-def act_on_virtual_card(chat, actor, message_id, action):
+def act_on_virtual_card(chat, actor, message_id, action, *, archive=False):
     if not isinstance(message_id, str) or not MESSAGE_ID_RE.fullmatch(message_id):
         raise VirtualCardError('无效的消息。', 'The message id is invalid.')
     if not isinstance(action, str):
         raise VirtualCardError('这个操作无效。', 'This card action is invalid.')
     with chat.store.mutex:
-        index, row = chat_interactions.message_record(chat, message_id)
+        index, row = chat_interactions.message_record(chat, message_id, archive=archive)
         if not isinstance(card := row.get('virtual_card'), dict) or card.get('type') not in ('transfer', 'gift'):
             raise VirtualCardError('找不到这张虚拟卡片。', 'That virtual card was not found.')
         if row.get('delivery_rejected'):
