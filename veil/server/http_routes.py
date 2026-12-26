@@ -1,27 +1,29 @@
-"""Routes and domain request handlers for the local VEIL HTTP server."""
+"""Compose desktop API routes and handle memory, persona and diagnostics."""
 
 import json
 import logging
 import sqlite3
-import time
-from decimal import Decimal
+import threading
 
-from starlette.responses import Response
-
-from veil.brain.memory_native import MERGED_MEMORY_LIMIT_BYTES, TITLE_LIMIT, WHY_LIMIT
-from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, MEDIA_ID_PATTERN
-from veil.core.agent_types import identity_text, user_name, UserError, format_cny
+from veil.brain import brain_health
+from veil.brain import brain_p4_api as brain
+from veil.brain.profile_maintenance import cognition_budget_for
+from veil.brain.recall import recall_reports
+from veil.core.agent_types import UserError, identity_text, user_name
+from veil.persona import persona_versions
 from veil.server import settings_notices
-from veil.core.model_settings import SettingsError
-from veil.system import diagnostics
+from veil.server.http_chat import ChatRoutes
+from veil.server.http_transport import MAX_BODY, http_response
+from veil.server.http_workspace import WorkspaceRoutes
+from veil.system import diagnostics, request_snapshots
+from veil.tools.tool_facts import (
+    unresolved_autonomous_actions,
+    unresolved_foreground_actions,
+)
 
 logger = logging.getLogger(__name__)
+profile_page_write_lock = threading.Lock()
 
-MAX_BODY = 200_000
-# The profile page carries the optional identity reference image as one base64 data URI.
-PETER_PAGE_BODY_LIMIT = MAX_ATTACHMENT_BYTES * 2
-# JSON can escape each control byte as six ASCII bytes. Content limits still apply after parsing.
-MEMORY_EDIT_BODY_LIMIT = 6 * MERGED_MEMORY_LIMIT_BYTES + 12 * (TITLE_LIMIT + WHY_LIMIT) + 1024
 MEMORY_CHANGE_PATHS = ('/api/memory/edit', '/api/memory/delete', '/api/memory/versions',
                        '/api/memory/restore-version', '/api/memory/archive',
                        '/api/memory/unarchive',
@@ -29,29 +31,17 @@ MEMORY_CHANGE_PATHS = ('/api/memory/edit', '/api/memory/delete', '/api/memory/ve
                        '/api/memory/event/move')
 
 
-SECURITY_HEADERS = {
-    'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
-}
-
-
-def http_response(code, body, ctype='application/json; charset=utf-8', extra_headers=None):
-    data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode('utf-8')
-    headers = {'Content-Type': ctype, **SECURITY_HEADERS}
-    if extra_headers:
-        headers.update(extra_headers)
-    return Response(data, status_code=code, headers=headers)
-
-
-class ApiRoutes:
+class ApiRoutes(ChatRoutes, WorkspaceRoutes):
     """Build HTTP responses from the bound application hub."""
+
+    def _get_health(self):
+        return http_response(200, {'name': self.hub.name, 'character_name': self.hub.name,
+                         'user_name': user_name(getattr(self.hub.chat, 'cfg', None)), 'ready': self.hub.ready, 'stopped': self.hub.stopped})
 
     def _get_memory(self, url, query):
         if url.path == '/api/memory/library':
-            from veil.brain.brain_p4_api import library as brain_library
             try:
-                result = brain_library(self.hub, query)
+                result = brain.library(self.hub, query)
                 if query.get('id', [''])[0] and not result['items']:
                     return http_response(404, {'error': '找不到这条记忆。'})
                 else:
@@ -98,310 +88,8 @@ class ApiRoutes:
             except (TypeError, ValueError):
                 return http_response(503, {'error': 'Brain memory could not be read right now.'})
 
-    def _get_events(self, query):
-        self.hub.last_client_seen = time.time()
-        try:
-            after = max(0, int((query.get('after') or ['0'])[0]))
-        except ValueError:
-            after = 0
-        if (view := self.headers.get('X-Veil-Phone-View')) and self.chat_device() == 'phone':
-            from veil.autonomy.phone_push import record_phone_view
-            record_phone_view(self.hub, view, after)
-        compact = query.get('compact') == ['1']
-        if after == 0 and not compact:
-            self.hub.models_reload_pending = True
-        if self.hub.models_reload_pending and not self.hub.chat_occupied:
-            models = getattr(getattr(self.hub.chat, 'cfg', None), 'models', None)
-            env_lock = getattr(models, 'env_lock', None)
-            lock = getattr(models, 'lock', None)
-            if env_lock is None or env_lock.acquire(blocking=False):
-                try:
-                    if lock is None or lock.acquire(blocking=False):
-                        try:
-                            self.hub.refresh_models(reload=True)
-                            self.hub.models_reload_pending = False
-                        except SettingsError:
-                            self.hub.models_reload_pending = False
-                        finally:
-                            if lock is not None:
-                                lock.release()
-                finally:
-                    if env_lock is not None:
-                        env_lock.release()
-        context = (query.get('context') or ['full'])[0]
-        snapshot = self.hub.snapshot(after, compact=compact, context=context)
-        return http_response(200, snapshot)
-
-    def _get_mcp(self, query):
-        if self.hub.chat is None or self.hub.stopping or self.hub.stopped:
-            return http_response(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
-        else:
-            self.hub.chat.mcp_services.schemas(retry=query.get('retry') == ['1'])
-            return http_response(200, self.hub.chat.mcp_services.view())
-
-    def _get_budget_summary(self, url):
-        if url.query:
-            return http_response(400, {'error': '预算总览不接受查询参数。'})
-        budget = getattr(self.hub.chat, 'budget', None)
-        if budget is None:
-            return http_response(503, {'error': '预算账本尚未就绪。'})
-        cfg = self.hub.chat.cfg
-        try:
-            stamp, activity_spend, snapshot = budget.reporting_snapshot(cfg.id, (
-                'autonomy', 'glance', 'delegate', 'experience_memory', 'recall_judge',
-                'calendar_agreements', 'cognitive_consolidation',
-            ))
-        except (UserError, OSError, UnicodeError):
-            return http_response(503, {'error': '暂时无法核对费用账本。'})
-        consolidation_budget = None
-        try:
-            from veil.brain.brain_p4_api import consolidation_status
-            cs = consolidation_status(self.hub, runs_limit=1)
-            if isinstance(cs, dict) and cs.get('available'):
-                cs_cfg = cs.get('settings') or {}
-                cs_b = cs.get('budget') or {}
-                cs_eff = cs.get('effective') or {}
-                cs_tot = cs.get('totals') or {}
-                budget_unavailable = bool(cs_b.get('unavailable'))
-                consolidation_budget = {
-                    'enabled': bool(cs_cfg.get('enabled', False)),
-                    'daily_cap_cny': format_cny(cs_b.get('daily_cap_cny', cs_cfg.get('daily_budget_cny', '1'))),
-                    'spent_cny': None if (v := cs_b.get('spent_cny', '0')) is None else format_cny(v),
-                    'pending_cny': None if (v := cs_b.get('pending_cny', '0')) is None else format_cny(v),
-                    'remaining_cny': None if (v := cs_b.get('remaining_cny', '0')) is None else format_cny(v),
-                    'budget_unavailable': budget_unavailable,
-                    'interval_hours': int(cs_cfg.get('interval_hours', 24)),
-                    'max_runs_per_day': int(cs_cfg.get('max_runs_per_day', 2)),
-                    'timeout_seconds': int(cs_cfg.get('timeout_seconds', 25)),
-                    'runs_today': int(cs_eff.get('runs_today', 0)),
-                    'status_text': str(cs_eff.get('status_text', '')),
-                    'effective_code': str(cs_eff.get('code', '')),
-                    'cognition_written': int(cs_tot.get('cognition_written', 0)),
-                    'cognition_revised': int(cs_tot.get('cognition_revised', 0)),
-                    'settings_revision': int(cs.get('settings_revision', 1)),
-                }
-        except (OSError, UserError, ValueError, TypeError, sqlite3.Error):
-            logger.exception("Cannot read consolidation budget")
-            consolidation_budget = None
-        experience = getattr(self.hub.chat, 'experience', None)
-        experience_budget = experience.status() if experience is not None else None
-        autonomy_limits = self.hub.activity.autonomy_settings(cfg)
-        wake_active = getattr(getattr(self.hub, 'autonomy', None), 'active', False)
-        periods = {period: {f'{key}_cny': format_cny(value) for key, value in totals.items()}
-                   for period, totals in snapshot['periods'].items()}
-        caps = snapshot['category_caps']
-
-        def amounts(spent, reserved):
-            return {'spent_cny': format_cny(spent), 'pending_cny': format_cny(reserved)}
-
-        return http_response(200, {
-            'schema_version': 1, 'day': stamp[:10], 'month': stamp[:7],
-            **periods,
-            'pending_cny': format_cny(snapshot['pending']), 'ledger_unverified': snapshot['ledger_unverified'],
-            'categories': [{'id': key, **amounts(*paid), 'limit_cny': format_cny(caps[key]) if key in caps else None}
-                           for key, paid in snapshot['category_spend'].items()],
-            'model_summary': snapshot['model_summary'],
-            'breakdown': [{**row, **amounts(row['spent_cny'], row['pending_cny'])} for row in snapshot['breakdown']],
-            'autonomy_limits': {
-                'daily_max_runs': autonomy_limits['daily_max_runs'],
-                'wake_active': wake_active,
-                **{k: (format_cny(v.quantize(Decimal('0.000001'))) if isinstance(v, Decimal) else v)
-                   for k, v in self.hub.activity.wake_budget(
-                       cfg, budget, stamp=stamp, totals=activity_spend).items()},
-                'max_tool_steps': cfg.autonomy.get('max_tool_steps', (cfg.tools or {}).get('max_steps', 1)),
-                'glance_max_steps': min((cfg.glance or {}).get('max_steps', 4), 4),
-            },
-            'cognitive_consolidation': consolidation_budget,
-            'experience_memory': experience_budget,
-        })
-
-    def _health_context(self):
-        from veil.brain.brain_health import health_target
-        return health_target(self.hub) or (None, None, None, None)
-
-    def _get_brain_health(self, query, *, export=False):
-        chat, root, role, _db = self._health_context()
-        if chat is None:
-            return http_response(503, {'error': '服务尚未就绪。'})
-        from veil.brain.brain_health import export_report, health_report_payload, load_health_settings, load_latest_report
-        if export:
-            report = load_latest_report(root, role)
-            if report is None:
-                return http_response(404, {'error': '尚未生成健康检查报告，请先执行一次只读检查。'})
-            fmt = 'json' if query.get('format', [''])[0] == 'json' else 'markdown'
-            return http_response(200, {'schema_version': 1, 'format': fmt, 'text': export_report(report, fmt=fmt)})
-        try:
-            report = load_latest_report(root, role, query.get('from', [''])[0], query.get('to', [''])[0])
-        except ValueError:
-            return http_response(400, {'error': '日期范围格式需为 YYYY-MM-DD。'})
-        payload = health_report_payload(report, markdown=query.get('format') == ['markdown'])
-        return http_response(200, {**payload, 'settings': load_health_settings(root, role)})
-
-    def _post_brain_health_scan(self, body):
-        from veil.brain.brain_health import health_report_payload, run_target_health_scan
-        target = self._health_context()
-        if target[0] is None:
-            return http_response(503, {'error': '服务尚未就绪。'})
-        try:
-            report = run_target_health_scan(target, from_date=str(body.get('from') or ''),
-                                            to_date=str(body.get('to') or ''))
-        except RuntimeError as exc:
-            if str(exc) == 'health_scan_in_progress':
-                return http_response(409, {'error': '只读健康检查正在进行中，请稍候。'})
-            return http_response(503, {'error': '健康检查执行失败。'})
-        except ValueError:
-            return http_response(400, {'error': '日期参数无效，应为 YYYY-MM-DD。'})
-        except sqlite3.Error:
-            return http_response(503, {'error': 'Brain 数据库暂时无法读取，健康巡检未完成。'})
-        except OSError:
-            return http_response(500, {'error': '巡检完成但报告未能完整保存，请检查磁盘权限后重试。'})
-        return http_response(200, health_report_payload(report, markdown=body.get('format') == 'markdown'))
-
-    def _post_brain_health_settings(self, body):
-        chat, data_root, role_id, _db = self._health_context()
-        if chat is None:
-            return http_response(503, {'error': '服务尚未就绪。'})
-        from veil.brain.brain_health import save_health_settings
-        try:
-            updated = save_health_settings(data_root, role_id, body)
-        except ValueError as exc:
-            return http_response(400, {'error': str(exc)})
-        except OSError:
-            return http_response(500, {'error': '巡检设置未能保存，请检查磁盘权限后重试。'})
-        return http_response(200, {'schema_version': 1, 'settings': updated})
-
-    def _get_brain(self, url, query):
-        from veil.brain import brain_p4_api as brain
-        from veil.brain.recall import recall_reports
-
-        path = url.path
-        if path in ('/api/brain/health', '/api/brain/health/export'):
-            return self._get_brain_health(query, export=path.endswith('/export'))
-        params = {key: values[0] for key, values in query.items()}
-        date = params.get('date', '')
-        try:
-            if path == '/api/brain/overview':
-                if url.query:
-                    return http_response(400, {'error': 'Brain 总览不接受查询参数。'})
-                result = brain.overview(self.hub)
-            elif path == '/api/brain/day-changes':
-                result = brain.day_changes(self.hub, date)
-            elif path == '/api/brain/growth':
-                result = brain.growth_analysis(self.hub, range_key=params.get('range', '7d'),
-                    from_date=params.get('from_date', ''), to_date=params.get('to_date', ''))
-            elif path == '/api/brain/growth-report':
-                result = brain.generate_growth_report(self.hub,
-                    from_date=params.get('from_date', ''), to_date=params.get('to_date', ''),
-                    include_content=params.get('include_content') not in ('0', 'false', 'False'),
-                    include_health=params.get('include_health') in ('1', 'true', 'True'),
-                    fmt=params.get('format', 'full'))
-            elif path == '/api/brain/recall-turns':
-                try:
-                    page, limit = int(params.get('page', 1)), int(params.get('limit', 20))
-                except ValueError:
-                    return http_response(400, {'error': '分页参数 page 与 limit 必须为整数。'})
-                result = recall_reports.recall_turns(self.hub, page=page, limit=limit, date=date,
-                    purpose=params.get('purpose', ''), model=params.get('model', ''), status=params.get('status', ''))
-            elif path == '/api/brain/recall-report':
-                result = recall_reports.recall_turn_report(self.hub, params.get('request_id', ''))
-            elif path == '/api/brain/consolidation':
-                try:
-                    runs = max(1, min(50, int(params.get('limit', 12))))
-                    page = max(1, int(params.get('experience_page', 1)))
-                    limit = max(1, min(500, int(params.get('experience_limit', 100))))
-                except ValueError:
-                    return http_response(400, {'error': 'limit / experience_page / experience_limit 必须为整数。'})
-                result = brain.consolidation_status(self.hub, runs_limit=runs, experience_page=page, experience_limit=limit)
-            else:
-                return http_response(404, {'error': 'not found'})
-        except sqlite3.Error:
-            return http_response(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
-        except UserError as exc:
-            return http_response(503, {'error': str(exc)})
-        except ValueError as exc:
-            return http_response(400, {'error': str(exc)})
-        return http_response(200, result)
-
-    def _get_health(self):
-        return http_response(200, {'name': self.hub.name, 'character_name': self.hub.name,
-                         'user_name': user_name(getattr(self.hub.chat, 'cfg', None)), 'ready': self.hub.ready, 'stopped': self.hub.stopped})
-
-    def _get_chat_archive(self, url, query):
-        from veil.server import chat_timeline
-        chat = self.hub.chat
-        if chat is None:
-            return http_response(503, {'error': '聊天记录还没准备好。'})
-        elif url.path.endswith('/search'):
-            return http_response(*chat_timeline.archive_search(chat, query, self.hub.media.attachment_info))
-        else:
-            return http_response(*chat_timeline.archive_together(chat))
-
-    def _get_peter_page_versions(self):
-        from veil.brain.brain_p4_api import learned_versions
-        return http_response(200, {'items': learned_versions(self.hub)})
-
-    def _get_config_overview(self, url, query):
-        if url.query:
-            return http_response(400, {'error': '配置总览不接受查询参数。'})
-        cfg = getattr(self.hub.chat, 'cfg', None)
-        if not getattr(cfg, 'id', None):
-            return http_response(503, {'error': '角色配置尚未就绪。'})
-        from veil.core.config_registry import (
-            consolidation_config_overview,
-            model_config_overview, recall_runtime_overview,
-        )
-        models = getattr(cfg, 'models', None)
-        try:
-            settings = models.public() if models is not None else None
-        except SettingsError:
-            settings = None
-        chat_model = None
-        if models is not None:
-            try:
-                selected = models.chosen('peter')
-                if (isinstance(selected, tuple) and len(selected) >= 3
-                        and selected[2] == cfg.provider):
-                    chat_model = selected[0]
-            except SettingsError:
-                pass
-        view = model_config_overview(role_id=cfg.id, settings=settings,
-                                     chat_model=chat_model, background_model=self.hub.background_running)
-        if getattr(cfg, 'memory', None) is not None:
-            recall = recall_runtime_overview(cfg, getattr(self.hub.chat, 'memory', None))
-            view['entries'].extend(recall['entries'])
-        cons = getattr(self.hub.chat, 'consolidation', None)
-        if cons is not None:
-            try:
-                from veil.brain.consolidation_state import load_persisted as load_cons_persisted
-                persisted_cons = load_cons_persisted(getattr(self.hub.chat, 'store', None), cfg.id)
-                runtime_cons = cons.settings()
-                cons_view = consolidation_config_overview(
-                    role_id=cfg.id, persisted=persisted_cons, runtime=runtime_cons,
-                )
-                view['entries'].extend(cons_view.get('entries') or [])
-            except (OSError, UserError, ValueError, sqlite3.Error):
-                logger.exception('Cannot read consolidation settings')
-        return http_response(200, view)
-
-    def _get_pending_approvals(self):
-        try:
-            return http_response(200, self.hub.pending_approvals())
-        except UserError as exc:
-            return http_response(400, {'error': str(exc)})
-
-    def _get_memory_review(self):
-        from veil.server.settings_notices import memory_review_action
-        return http_response(*memory_review_action(self.hub))
-
-
-    def _post_memory_change(self, url, body=None):
-        try:
-            if body is None:
-                limit = MEMORY_EDIT_BODY_LIMIT if url.path == '/api/memory/edit' else 64 * 1024
-                body = self._read_json_body(limit)
-            if not isinstance(body, dict) or not isinstance(body.get('id'), str):
-                raise ValueError
-        except (ValueError, TypeError, UnicodeError):
+    def _post_memory_change(self, url, body):
+        if not isinstance(body.get('id'), str):
             return http_response(400, {'error': '无效请求。'})
         if self.hub.memory_tools is None:
             return http_response(404, {'error': '记忆服务暂不可用。'})
@@ -413,8 +101,7 @@ class ApiRoutes:
                 if not isinstance(expected_sha, str) or not expected_sha:
                     return http_response(400, {'error': '缺少内容校验值，请刷新记忆页后重试。'})
             if url.path == '/api/memory/edit':
-                from veil.brain.brain_p4_api import memory_sha256
-                current_sha = memory_sha256(self.hub, body['id'], full=expected_sha.startswith('v2:'))
+                current_sha = brain.memory_sha256(self.hub, body['id'], full=expected_sha.startswith('v2:'))
                 if not current_sha:
                     return http_response(409, {
                         'error': '这条记忆当前读不到（可能已被删除），这次没有保存。',
@@ -465,121 +152,203 @@ class ApiRoutes:
             ok, message, extra = False, '记忆操作未完成，请刷新核对后重试。', {}
         return http_response(200 if ok else 409, {'ok': True, 'message': message, **extra} if ok else {'error': message})
 
-    def _post_send(self, body):
-        text, request_id = body.get('text'), body.get('request_id')
-        if not isinstance(text, str) or not text.strip():
-            return http_response(400, {'error': 'empty'})
-        if not isinstance(request_id, str) or not request_id or len(request_id) > 100:
-            return http_response(400, {'error': 'request_id'})
-        supplied_media = body.get('media')
-        if supplied_media is not None and (not isinstance(supplied_media, dict) or supplied_media.get('id') is None):
-            return http_response(400, {'error': 'invalid media'})
-        media_id = supplied_media['id'] if supplied_media is not None else None
-        text = text.strip()
-        source = self.chat_device()
-        if (source == 'desktop' and self.headers.get('X-Veil-Voice-Wake') == '1'
-                and isinstance(media_id, str)
-                and (self.hub.media.info(media_id) or {}).get('kind') == 'voice'):
-            source = 'voice_wake'
-        result, message = self.hub.submit(text, request_id, media_id, source=source)
-        if result == 'blocked':
-            return http_response(200, {'ok': True, 'delivery_rejected': 'blocked'})
-        if result in ('accepted', 'duplicate'):
-            if result == 'accepted' and text == '/quit':
-                self.hub.push('notice', '正在保存并退出，稍等几秒，然后可以关掉这个页面。')
-            return http_response(200, {'ok': True, 'duplicate': result == 'duplicate'})
-        if result in ('media', 'media_command'):
-            return http_response(400, {'error': 'invalid media' if result == 'media' else 'media cannot be sent with a command'})
-        storage = result in ('storage', 'media_storage')
-        response = {'error': result, **({'message': message} if storage else {})}
-        if result != 'storage' and isinstance(media_id, str) and (info := self.hub.media.info(media_id)) and info.get('kind') == 'voice':
-            if not storage:
-                info['delivery_error'] = identity_text('{character_name} 正在回复或暂时不可用；录音和识别文字已保留，可以重试发送。', getattr(self.hub.chat, 'cfg', None))
-            response['media'] = info
-        return http_response(500 if storage else 409, response)
+    def _get_memory_review(self):
+        return http_response(*settings_notices.memory_review_action(self.hub))
 
-    def _post_voice_retry(self, body):
-        media_id = body.get('media_id')
-        if not isinstance(media_id, str) or not MEDIA_ID_PATTERN.fullmatch(media_id):
-            return http_response(400, {'error': 'invalid voice'})
-        if (self.hub.media.info(media_id) or {}).get('kind') != 'voice':
-            return http_response(404, {'error': 'invalid voice'})
-        transcript, error = self.hub.retry_voice_transcription(media_id)
-        if not (media := self.hub.media.info(media_id)):
-            return http_response(404, {'error': 'invalid voice'})
-        status_media = {**media, 'transcription_error': error} if error and not media.get('transcription_error') else media
-        self.hub.push('voice_status', '', media=status_media)
-        return http_response(200, {'ok': True, 'media': status_media, 'transcript': transcript, 'transcription_error': error})
+    def _post_memory_review(self, body):
+        return http_response(*settings_notices.memory_review_action(self.hub, body))
 
-    def _post_approve(self, body):
-        answer = body.get('answer')
-        if answer not in ('y', 'n'):
-            return http_response(400, {'error': 'answer'})
-        elif not self.hub.answer(body.get('id'), answer):
-            return http_response(409, {'error': 'no such pending approval'})
-        else:
-            return http_response(200, {'ok': True})
-
-    def _post_stop(self, _body):
-        if self.hub.stop_turn():
-            return http_response(200, {'ok': True})
-        else:
-            return http_response(409, {'error': 'not replying'})
-
-    def _post_composing(self, body):
-        if not isinstance(body.get('composing'), bool):
-            return http_response(400, {'error': 'composing'})
-        raw_client_id = body.get('client_id')
-        client_id = raw_client_id.strip()[:128] if isinstance(raw_client_id, str) and raw_client_id.strip() else None
-        raw_seq = body.get('seq')
-        seq = raw_seq if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) else None
-        cancelled = body['composing'] is False and body.get('cancelled') is True
-        if cancelled or self.hub.input_coordinator.set_composing(
-                body['composing'], client_id=client_id, seq=seq, source=self.chat_device(),
-                activity=body.get('activity') is not False):
-            if cancelled and self.hub.chat is not None:
-                from veil.chat.interactions import record_typing_cancelled
-                try:
-                    with self.hub.cond:
-                        record_typing_cancelled(self.hub.chat)
-                except OSError:
-                    pass
-            return http_response(200, {'ok': True})
-        else:
-            return http_response(409, {'error': 'stopping'})
-
-    def _post_request_reply(self, _body):
-        if self.hub.request_reply():
-            return http_response(202, {'ok': True})
-        else:
-            return http_response(409, {'error': 'stopping'})
-
-    def _post_category_budget(self, body):
-        return http_response(*settings_notices.post_category_budget(self.hub, body))
-
-    def _post_mcp(self, body):
-        from veil.integrations.mcp_services import MCPConfigError, MCPConflict
-        if self.hub.chat is None or self.hub.stopping or self.hub.stopped:
-            return http_response(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
+    def _post_experience_memory(self, body):
+        enabled = body.get('enabled')
+        experience = getattr(self.hub.chat, 'experience', None)
+        if experience is None:
+            return http_response(409, {'error': 'unavailable'})
         else:
             try:
-                if not isinstance(body.get('revision'), int) or isinstance(body.get('revision'), bool):
-                    return http_response(400, {'error': '缺少 MCP 配置版本，请刷新页面。'})
-                services = self.hub.chat.mcp_services
-                before = services.view()
-                saved = services.save(body, expected_revision=body['revision'])
-                settings_notices.mcp_changes(self.hub, before, saved)
-                services.schemas()
-                return http_response(200, services.view())
-            except MCPConflict as exc:
-                return http_response(409, {'error': str(exc)})
-            except MCPConfigError as exc:
+                if 'daily_budget_cny' in body:
+                    experience.set_daily_budget(body['daily_budget_cny'])
+                elif isinstance(enabled, bool):
+                    experience.set_enabled(enabled)
+                else:
+                    return http_response(400, {'error': 'enabled or daily_budget_cny required'})
+                return http_response(200, {'ok': True, 'experience': experience.status()})
+            except ValueError as exc:
                 return http_response(400, {'error': str(exc)})
-            except OSError:
-                return http_response(500, {'error': 'MCP 配置保存失败。'})
+            except (OSError, UserError) as exc:
+                return http_response(500, {'error': str(exc)})
+
+    def _get_brain(self, url, query):
+        path = url.path
+        if path in ('/api/brain/health', '/api/brain/health/export'):
+            return self._get_brain_health(query, export=path.endswith('/export'))
+        params = {key: values[0] for key, values in query.items()}
+        date = params.get('date', '')
+        try:
+            if path == '/api/brain/overview':
+                if url.query:
+                    return http_response(400, {'error': 'Brain 总览不接受查询参数。'})
+                result = brain.overview(self.hub)
+            elif path == '/api/brain/day-changes':
+                result = brain.day_changes(self.hub, date)
+            elif path == '/api/brain/growth':
+                result = brain.growth_analysis(self.hub, range_key=params.get('range', '7d'),
+                    from_date=params.get('from_date', ''), to_date=params.get('to_date', ''))
+            elif path == '/api/brain/growth-report':
+                result = brain.generate_growth_report(self.hub,
+                    from_date=params.get('from_date', ''), to_date=params.get('to_date', ''),
+                    include_content=params.get('include_content') not in ('0', 'false', 'False'),
+                    include_health=params.get('include_health') in ('1', 'true', 'True'),
+                    fmt=params.get('format', 'full'))
+            elif path == '/api/brain/recall-turns':
+                try:
+                    page, limit = int(params.get('page', 1)), int(params.get('limit', 20))
+                except ValueError:
+                    return http_response(400, {'error': '分页参数 page 与 limit 必须为整数。'})
+                result = recall_reports.recall_turns(self.hub, page=page, limit=limit, date=date,
+                    purpose=params.get('purpose', ''), model=params.get('model', ''), status=params.get('status', ''))
+            elif path == '/api/brain/recall-report':
+                result = recall_reports.recall_turn_report(self.hub, params.get('request_id', ''))
+            elif path == '/api/brain/consolidation':
+                try:
+                    runs = max(1, min(50, int(params.get('limit', 12))))
+                    page = max(1, int(params.get('experience_page', 1)))
+                    limit = max(1, min(500, int(params.get('experience_limit', 100))))
+                except ValueError:
+                    return http_response(400, {'error': 'limit / experience_page / experience_limit 必须为整数。'})
+                result = brain.consolidation_status(self.hub, runs_limit=runs, experience_page=page, experience_limit=limit)
+            else:
+                return http_response(404, {'error': 'not found'})
+        except sqlite3.Error:
+            return http_response(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
+        except UserError as exc:
+            return http_response(503, {'error': str(exc)})
+        except ValueError as exc:
+            return http_response(400, {'error': str(exc)})
+        return http_response(200, result)
+
+    def _post_brain(self, url, body):
+        path = url.path
+        if path == '/api/brain/health/scan':
+            return self._post_brain_health_scan(body)
+        elif path == '/api/brain/health/settings':
+            return self._post_brain_health_settings(body)
+        elif path == '/api/brain/layer-toggle':
+            res = brain.toggle_layer(self.hub, str(body.get('layer_id') or ''), bool(body.get('enabled')))
+            code = 200 if res.get('ok') else int(res.get('status_code') or 400)
+            return http_response(code, res)
+        elif path == '/api/brain/consolidation/settings':
+            values = body.get('values') if isinstance(body.get('values'), dict) else body
+            exp_rev = body.get('expected_revision')
+            if exp_rev is not None and (type(exp_rev) is bool or not isinstance(exp_rev, int) or exp_rev < 1):
+                return http_response(400, {'ok': False, 'error': 'expected_revision 必须是正整数。'})
+            if values is body and 'expected_revision' in body:
+                values = {k: v for k, v in body.items() if k != 'expected_revision'}
+            res = brain.set_consolidation_settings(self.hub, values, expected_revision=exp_rev)
+            code = 200 if res.get('ok') else int(res.get('status_code') or 400)
+            return http_response(code, res)
+        elif path == '/api/brain/consolidation/run':
+            raw_force = body.get('force', False)
+            if type(raw_force) is not bool:
+                return http_response(400, {'ok': False, 'error': 'force 必须是布尔值。'})
+            res = brain.run_consolidation(self.hub, force=raw_force)
+            code = 200 if res.get('ok') or res.get('status') in ('skipped', 'budget_exhausted') else int(res.get('status_code') or 500)
+            return http_response(code, res)
+        else:
+            return http_response(404, {'error': 'not found'})
+
+    def _health_context(self):
+        return brain_health.health_target(self.hub) or (None, None, None, None)
+
+    def _get_brain_health(self, query, *, export=False):
+        chat, root, role, _db = self._health_context()
+        if chat is None:
+            return http_response(503, {'error': '服务尚未就绪。'})
+        if export:
+            report = brain_health.load_latest_report(root, role)
+            if report is None:
+                return http_response(404, {'error': '尚未生成健康检查报告，请先执行一次只读检查。'})
+            fmt = 'json' if query.get('format', [''])[0] == 'json' else 'markdown'
+            return http_response(200, {'schema_version': 1, 'format': fmt, 'text': brain_health.export_report(report, fmt=fmt)})
+        try:
+            report = brain_health.load_latest_report(root, role, query.get('from', [''])[0], query.get('to', [''])[0])
+        except ValueError:
+            return http_response(400, {'error': '日期范围格式需为 YYYY-MM-DD。'})
+        payload = brain_health.health_report_payload(report, markdown=query.get('format') == ['markdown'])
+        return http_response(200, {**payload, 'settings': brain_health.load_health_settings(root, role)})
+
+    def _post_brain_health_scan(self, body):
+        target = self._health_context()
+        if target[0] is None:
+            return http_response(503, {'error': '服务尚未就绪。'})
+        try:
+            report = brain_health.run_target_health_scan(target, from_date=str(body.get('from') or ''),
+                                            to_date=str(body.get('to') or ''))
+        except RuntimeError as exc:
+            if str(exc) == 'health_scan_in_progress':
+                return http_response(409, {'error': '只读健康检查正在进行中，请稍候。'})
+            return http_response(503, {'error': '健康检查执行失败。'})
+        except ValueError:
+            return http_response(400, {'error': '日期参数无效，应为 YYYY-MM-DD。'})
+        except sqlite3.Error:
+            return http_response(503, {'error': 'Brain 数据库暂时无法读取，健康巡检未完成。'})
+        except OSError:
+            return http_response(500, {'error': '巡检完成但报告未能完整保存，请检查磁盘权限后重试。'})
+        return http_response(200, brain_health.health_report_payload(report, markdown=body.get('format') == 'markdown'))
+
+    def _post_brain_health_settings(self, body):
+        chat, data_root, role_id, _db = self._health_context()
+        if chat is None:
+            return http_response(503, {'error': '服务尚未就绪。'})
+        try:
+            updated = brain_health.save_health_settings(data_root, role_id, body)
+        except ValueError as exc:
+            return http_response(400, {'error': str(exc)})
+        except OSError:
+            return http_response(500, {'error': '巡检设置未能保存，请检查磁盘权限后重试。'})
+        return http_response(200, {'schema_version': 1, 'settings': updated})
+
+    def _get_peter_page(self, query):
+        try:
+            if query == {'view': ['cognition']}:
+                profile = getattr(self.hub.chat, 'profile', None)
+                learned = profile.status(with_text=True) if profile else None
+                try:
+                    versions = brain.learned_versions(self.hub)
+                except (UserError, OSError, AttributeError, TypeError, ValueError) as exc:
+                    logging.getLogger('veil.server.local_http').warning('Cognition version history unavailable: %s', type(exc).__name__)
+                    versions = []
+                return http_response(200, {
+                    'learned': learned, 'versions': versions,
+                    'consolidation': brain.consolidation_status(self.hub),
+                })
+            data = persona_versions.peter_page(self.hub.chat)
+            if isinstance(data, dict) and isinstance(data.get('learned'), dict):
+                data['learned']['budget'] = cognition_budget_for(data['learned'])
+            return http_response(200, data)
+        except UserError as exc:
+            return http_response(400, {'error': str(exc)})
+        except OSError as exc:
+            return http_response(500, {'error': identity_text(f'读取 {{character_name}} 页失败：{exc}', getattr(self.hub.chat, 'cfg', None))})
+
+    def _get_peter_page_versions(self):
+        return http_response(200, {'items': brain.learned_versions(self.hub)})
+
+    def _post_peter_page(self, body):
+        # The page body is only allowed past the normal JSON bound for the optional identity image.
+        if not (isinstance(body, dict) and body.get('action') == 'save_identity_reference'):
+            if len(json.dumps(body, ensure_ascii=False).encode('utf-8')) > MAX_BODY:
+                return http_response(400, {'error': '保存内容过大；请缩短后再试。'})
+        try:
+            with profile_page_write_lock:
+                data = persona_versions.save_peter_page(self.hub.chat, body)
+            return http_response(200, data)
+        except UserError as exc:
+            text = str(exc)
+            return http_response(409 if ('又改过' in text or '覆盖' in text) else 400, {'error': text})
+        except OSError as exc:
+            return http_response(500, {'error': f'保存失败：{exc}'})
 
     def _get_request_snapshots(self, query):
-        from veil.system import request_snapshots
         chat = self.hub.chat
         if chat is None:
             return http_response(503, {'error': '服务还没准备好。'})
@@ -588,7 +357,6 @@ class ApiRoutes:
         return http_response(200, {'items': request_snapshots.recent(chat.store.root, chat.cfg.id, limit, include_unsent=True)})
 
     def _get_request_snapshot(self, query):
-        from veil.system import request_snapshots
         chat = self.hub.chat
         if chat is None:
             return http_response(503, {'error': '服务还没准备好。'})
@@ -644,7 +412,6 @@ class ApiRoutes:
                 if not all(map(diagnostics.valid_id, ids.values())):
                     return http_response(400, {'error': '参数不对。'})
                 failure = '这一轮的诊断暂时读不到。'
-                from veil.system import request_snapshots
                 chain = diagnostics.trace(root, role, **ids)
                 fields = ('step', 'kind', 'model', 'created_at', 'estimated_tokens', 'request_structure_bytes',
                           'cache_prefix_bytes', 'cache_prefix_sha256', 'tool_schema_sha256', 'module_chars', 'complete')
@@ -678,7 +445,6 @@ class ApiRoutes:
                 else:
                     data = diagnostics.overview(root, role, hub=self.hub, failures_only=failures_only)
                     if not failures_only and getattr(chat, 'user_notices', None):
-                        from veil.tools.tool_facts import unresolved_autonomous_actions, unresolved_foreground_actions
                         data['maintenance'] = chat.user_notices.maintenance_items()
                         data['unverified_actions'] = list(unresolved_autonomous_actions(
                             chat.store, role, bg.run_id if (bg := getattr(chat, 'bg', None)) else None, recent_limit=20))
@@ -691,61 +457,3 @@ class ApiRoutes:
             logger.exception('diagnostics %s failed', action)
             return http_response(503, {'error': failure})
         return http_response(200, data)
-
-    def _post_brain(self, url, body):
-        path = url.path
-        if path == '/api/brain/health/scan':
-            return self._post_brain_health_scan(body)
-        elif path == '/api/brain/health/settings':
-            return self._post_brain_health_settings(body)
-        elif path == '/api/brain/layer-toggle':
-            from veil.brain.brain_p4_api import toggle_layer
-            res = toggle_layer(self.hub, str(body.get('layer_id') or ''), bool(body.get('enabled')))
-            code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-            return http_response(code, res)
-        elif path == '/api/brain/consolidation/settings':
-            from veil.brain.brain_p4_api import set_consolidation_settings
-            values = body.get('values') if isinstance(body.get('values'), dict) else body
-            exp_rev = body.get('expected_revision')
-            if exp_rev is not None and (type(exp_rev) is bool or not isinstance(exp_rev, int) or exp_rev < 1):
-                return http_response(400, {'ok': False, 'error': 'expected_revision 必须是正整数。'})
-            if values is body and 'expected_revision' in body:
-                values = {k: v for k, v in body.items() if k != 'expected_revision'}
-            res = set_consolidation_settings(self.hub, values, expected_revision=exp_rev)
-            code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-            return http_response(code, res)
-        elif path == '/api/brain/consolidation/run':
-            raw_force = body.get('force', False)
-            if type(raw_force) is not bool:
-                return http_response(400, {'ok': False, 'error': 'force 必须是布尔值。'})
-            from veil.brain.brain_p4_api import run_consolidation
-            res = run_consolidation(self.hub, force=raw_force)
-            code = 200 if res.get('ok') or res.get('status') in ('skipped', 'budget_exhausted') else int(res.get('status_code') or 500)
-            return http_response(code, res)
-        else:
-            return http_response(404, {'error': 'not found'})
-
-    def _post_chat_archive(self, body):
-        from veil.server import chat_timeline
-        if self.hub.chat is None:
-            return http_response(503, {'error': '聊天记录还没准备好。'})
-        else:
-            return http_response(*chat_timeline.archive_together(self.hub.chat, body))
-
-    def _post_translate(self, body):
-        from veil.server.chat_translation import translate_bubble
-        return http_response(*translate_bubble(body.get('text'), self.hub.config_root, self.hub.data_root))
-
-    def _post_message_action(self, body):
-        from veil.server.chat_timeline import post_message_action
-        return http_response(*post_message_action(self.hub, body))
-
-    def _post_pending_approvals(self, body):
-        try:
-            return http_response(200, {'ok': True, 'item': self.hub.decide_pending(body)})
-        except UserError as exc:
-            return http_response(409 if '已经' in str(exc) or '不在了' in str(exc) else 400, {'error': str(exc)})
-
-    def _post_memory_review(self, body):
-        from veil.server.settings_notices import memory_review_action
-        return http_response(*memory_review_action(self.hub, body))

@@ -7,7 +7,7 @@ from veil.windows.desktop_icons import DesktopIcon, DisplayMetrics, FakeDesktopI
 from veil.tools.tool_access import READ_ONLY_TOOLS
 from veil.tools.tool_access import tool_policy
 from veil.core.veil_agent import Store
-from veil.server.local_http import _get_desktop_icons_manager
+from veil.server.http_workspace import _get_desktop_icons_manager
 from veil.windows.windows_interaction import WindowsInteractionTools
 
 

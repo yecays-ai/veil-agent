@@ -15,6 +15,7 @@ from veil.paths import PROJECT_ROOT as ROOT
 PROMPT_MODULES = (
     'veil/core/veil_agent.py',
     'veil/core/budget.py',
+    'veil/core/budget_reporting.py',
     'veil/core/model_client.py',
     'veil/core/model_routing.py',
     'veil/tools/pending_approvals.py',
@@ -41,6 +42,7 @@ PROMPT_MODULES = (
     'veil/brain/memory_native.py',
     'veil/brain/recall/recall_budget.py',   # ticket 419: builds one request-shaped message to measure its tokens
     'veil/brain/recall/recall_judge.py',
+    'veil/brain/recall/recall_lifecycle.py',
     'veil/persona/user_persona.py',
     'veil/persona/voice_style.py',
     'veil/windows/windows_observer.py',

@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 
 PINNED_LIMIT = 8
+CONTENT_LIMIT, TITLE_LIMIT, WHY_LIMIT = 1500, 100, 500
+MERGED_MEMORY_LIMIT_BYTES = 48 * 1024
 
 HOLD = SimpleNamespace(name='hold', inputSchema={
     'type': 'object', 'required': ['content'], 'additionalProperties': False,

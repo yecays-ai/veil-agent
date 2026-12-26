@@ -36,7 +36,8 @@ from veil.server.input_coordinator import (
     InputCoordinator as InputCoordinator,
     SubmissionReceipt,
 )
-from veil.server.local_http import Listener, LocalRequestHandler, clear_endpoint, save_endpoint
+from veil.server.http_transport import Listener
+from veil.server.local_http import LocalRequestHandler, clear_endpoint, save_endpoint
 from veil.system.ledger_recovery import Store
 from veil.tools import user_notices
 from veil.tools.tool_activity import visible_tool_timeline

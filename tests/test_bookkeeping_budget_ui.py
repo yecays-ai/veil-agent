@@ -50,6 +50,7 @@ class BookkeepingBudgetUiTest(TestCase):
             browser = pw.chromium.launch(executable_path=os.environ.get("VEIL_CHROMIUM_PATH") or None)
             for width, height in ((430, 932), (1440, 900)):
                 with self.subTest(width=width):
+                    budget_label = f'查看 {fixture.cfg.name} 每日 API 费用与预算详情' if width < 500 else '今日 API'
                     page = browser.new_page(viewport={'width': width, 'height': height},
                                             has_touch=width<500, is_mobile=width<500)
                     page.add_init_script("localStorage.setItem('veil-show-interaction-activity','true')")
@@ -98,7 +99,7 @@ class BookkeepingBudgetUiTest(TestCase):
                         page.goto(home_url)
                     ledger_link.click()
                     fixture.call('/api/bookkeeping',{'action':'delete_transaction','id':state['transactions'][0]['id']})
-                    frame.get_by_role('button', name='查看 Peter 每日 API 费用与预算详情' if width<500 else '今日 API', exact=False).first.click()
+                    frame.get_by_role('button', name=budget_label, exact=False).first.click()
                     overview = frame.get_by_role('region', name='今日与本月 API 消耗')
                     expect(overview).to_contain_text('1.250001')
                     expect(overview).to_contain_text('11.00')
@@ -133,7 +134,7 @@ class BookkeepingBudgetUiTest(TestCase):
                         frame.get_by_role('button',name='返回上一页').click()
                     else:
                         frame.get_by_role('button',name='关闭抽屉').click()
-                    frame.get_by_role('button', name='查看 Peter 每日 API 费用与预算详情' if width<500 else '今日 API', exact=False).first.click()
+                    frame.get_by_role('button', name=budget_label, exact=False).first.click()
                     expect(amount).to_have_value('3')
                     auto.get_by_role('button',name='保存自主活动').click()
                     expect(auto.get_by_role('status')).to_contain_text('已保存')

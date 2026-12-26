@@ -22,6 +22,10 @@ from veil.paths import atomic_write_bytes
 UNVERIFIED_MARKER = 'costs-unverified.json'
 UNVERIFIED_EVIDENCE = 'costs-unverified.jsonl'
 COST_EVENT_TYPES = ('reserve', 'dispatch', 'settle')
+NOT_SENT_ACCOUNTINGS = frozenset({'interrupted-not-sent', 'preflight-cancelled', 'embedding-not-sent', 'request-not-sent'})
+
+LEDGER_UNREADABLE = ('花费账本无法核对，已停止；请保留 data 文件夹，关闭 VEIL 后运行 '
+                     '.venv\\Scripts\\python.exe -m veil.system.data_repair diagnose --file data\\costs.jsonl 查看。')
 
 PROBLEM_TEXT = {
     'invalid-json': '这一行不是有效的 JSON',
