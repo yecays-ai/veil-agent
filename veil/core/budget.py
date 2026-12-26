@@ -287,9 +287,9 @@ class Budget:
             self.local.activity = prev
 
     @synchronized
-    def wake_dispatched(self, character, wake_id):
+    def wake_paid_dispatched(self, character, wake_id):
         run = self._read_cost_totals()
-        return any(k in run.dispatches and r.get('character') == character and r.get('wake_id') == wake_id
+        return any(k in run.dispatches and Decimal(r['amount']) > 0 and r.get('character') == character and r.get('wake_id') == wake_id
                    and run.settles.get(k, {}).get('accounting') not in NOT_SENT_ACCOUNTINGS for k, r in run.reserves.items())
 
     @synchronized
@@ -525,6 +525,8 @@ class Budget:
     def mark_dispatched(self, request_id):
         try:
             grant = getattr(self.local, 'grant', None)
+            if grant and not Decimal(self._lookup_reservation(request_id)[0]['amount']):
+                grant = None
             self._append('dispatch', request_id, **({'grant_claim': grant.claim_id} if grant and grant.claim_id else {}))
             if grant:
                 grant.dispatched.add(request_id)

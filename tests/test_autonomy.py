@@ -123,14 +123,14 @@ daily_budget_cny = "2"
 
         first = self.controller.rows[-1]['started_at']
         self.assertEqual(self.budget.wake_cost('test', first), Decimal(0))
-        self.assertFalse(self.budget.wake_dispatched('test', first))
+        self.assertFalse(self.budget.wake_paid_dispatched('test', first))
         self.assertEqual(approvals.next_budget_grant('autonomy')['id'], grant['id'])
         self.assertTrue(self.activity.enabled())
 
         self.model.side_effect = RuntimeError('Fictional failure after possible transport dispatch.')
         self.controller.run()
         second = self.controller.rows[-1]['started_at']
-        self.assertTrue(self.budget.wake_dispatched('test', second))
+        self.assertTrue(self.budget.wake_paid_dispatched('test', second))
         self.assertGreater(self.budget.wake_cost('test', second), Decimal(0))
         self.assertIsNone(approvals.next_budget_grant('autonomy'))
         self.assertTrue(self.activity.enabled())

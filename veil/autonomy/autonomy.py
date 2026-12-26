@@ -423,7 +423,7 @@ class AutonomyController:
         if any(r.get('started_at') == wake_id for r in self.rows):
             self.active_path.unlink(missing_ok=True)
             return
-        if (pending := getattr(self.chat, 'pending_approvals', None)) is not None and not self.chat.budget.wake_cost(self.chat.cfg.id, wake_id) and not self.chat.budget.wake_dispatched(self.chat.cfg.id, wake_id):
+        if (pending := getattr(self.chat, 'pending_approvals', None)) is not None and not self.chat.budget.wake_cost(self.chat.cfg.id, wake_id) and not self.chat.budget.wake_paid_dispatched(self.chat.cfg.id, wake_id):
             pending.release_unsent_budget_grant(wake_id)
         tools = interrupted_wake_tools(self.chat.store.read_incremental(f'{self.chat.cfg.id}/tools.jsonl'), wake_id)
         self._append({
@@ -749,7 +749,7 @@ class AutonomyController:
                 record['finished_at'] = now()
                 cost = self.chat.budget.wake_cost(self.chat.cfg.id, started_at)
                 record['cost_cny'] = str(cost)
-                if grant and not cost and not self.chat.budget.wake_dispatched(self.chat.cfg.id, started_at):
+                if grant and not cost and not self.chat.budget.wake_paid_dispatched(self.chat.cfg.id, started_at):
                     pending_approvals.release_unsent_budget_grant(started_at)
                 actual = (turn.actual_model or getattr(self.chat.cfg, 'provider', None) or {}) if turn is not None else {}
                 record['model'] = str(actual.get('label') or actual.get('model') or '')

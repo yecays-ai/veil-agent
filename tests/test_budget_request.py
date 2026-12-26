@@ -217,6 +217,27 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
             self.assertEqual(self.chat.send('Second attempt', persist_user=False), 'ok')
             self.assertIsNone(self.chat.pending_approvals.next_budget_grant(activity))
 
+    def test_zero_cost_request_does_not_consume_a_money_grant(self):
+        from dataclasses import replace
+
+        cfg = replace(self.cfg, provider={**self.cfg.provider, 'input_cny_per_million': Decimal(0),
+                                          'output_cny_per_million': Decimal(0), 'cached_input_cny_per_million': Decimal(0)})
+        approvals = self.chat.pending_approvals
+        for activity in ('chat', 'glance'):
+            approved = self._approved_budget(activity)
+            with approvals.grant_for_turn(self.budget, activity):
+                request_id, amount = self.budget.reserve(cfg)
+                self.assertEqual(amount, 0)
+                self.budget.mark_dispatched(request_id)
+                self.budget.settle(request_id, cfg, 100, 20, 0)
+            restored = approvals.next_budget_grant(activity)
+            self.assertEqual(restored and restored['id'], approved['id'])
+        with self.budget.autonomous(cfg.id, wake_id='fixture-free-wake'):
+            request_id, _ = self.budget.reserve(cfg)
+            self.budget.mark_dispatched(request_id)
+            self.budget.settle(request_id, cfg, 100, 20, 0)
+        self.assertFalse(self.budget.wake_paid_dispatched(cfg.id, 'fixture-free-wake'))
+
     def test_late_connection_refusal_returns_only_an_unused_grant(self):
         from concurrent.futures import Future
 
