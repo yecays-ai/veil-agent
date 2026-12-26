@@ -404,6 +404,39 @@ if (require.main === module) {
     assert.ok(f.text(f.tree).includes("配置总览格式不受支持"));
     assert.ok(!f.text(f.tree).includes("Fixture restart setting"));
   });
+  test("switching settings tabs preserves unsaved drafts and avoids duplicate API requests", async () => {
+    const reads = [];
+    const f = fixture(
+      "UnifiedSettingsView",
+      async (route) => {
+        reads.push(route);
+        if (route.startsWith("/api/events")) return { models: base() };
+        throw Error("unexpected request " + route);
+      },
+      { mode: "desktop" },
+    );
+    await f.settle();
+    assert.equal(reads.length, 1);
+
+    await f.act(f.find((n) => n.props["aria-label"] === "添加中转站"));
+    const nameInput = f.find((n) => n.type === "input" && n.props.required && n.props.value === "");
+    await change(f, nameInput, "Unsaved Relay Draft");
+
+    await f.act(f.button("场景分配"));
+    const jsonInput = f.find((n) => n.props["aria-label"] === "请求参数 JSON");
+    await change(f, jsonInput, '{"temperature": 0.42}');
+    const presetInput = f.find((n) => n.props["aria-label"] === "预设名称");
+    await change(f, presetInput, "draft-preset");
+
+    await f.act(f.button("外观与偏好"));
+    await f.act(f.button("场景分配"));
+    assert.equal(f.find((n) => n.props["aria-label"] === "请求参数 JSON").props.value, '{"temperature": 0.42}');
+    assert.equal(f.find((n) => n.props["aria-label"] === "预设名称").props.value, "draft-preset");
+
+    await f.act(f.button("模型与中转站"));
+    assert.ok(f.all().some((n) => n.type === "input" && n.props.value === "Unsaved Relay Draft"));
+    assert.equal(reads.length, 1);
+  });
   // Real model select, profile change and keyboard focus run in react-smoke.cjs;
   // this fixture covers the same model management controls in mobile mode.
 }
