@@ -35,7 +35,15 @@ export type TimelineEvent = {
   media?: ChatMessage["media"];
   attachments?: ChatMessage["attachments"];
   virtual_card?: { type: string; status: string; amount: string; note: string; icon: string; content: string };
-  virtual_card_event?: { type: "transfer" | "gift"; actor: "user" | "character"; action: "receive" | "accept" | "decline" | "return"; amount?: string; note?: string; icon?: string; content?: string };
+  virtual_card_event?: {
+    type: "transfer" | "gift";
+    actor: "user" | "character";
+    action: keyof typeof receiptStatus;
+    amount?: string;
+    note?: string;
+    icon?: string;
+    content?: string;
+  };
 };
 
 export type Snapshot = {
@@ -178,6 +186,9 @@ function whisperCard(text: string) {
 const STICKER_RE = /^\[表情包：([^\[\]\/\n]{1,30})\/([^\[\]\n]{1,40})\]\n?([\s\S]*)$/;
 
 export function previewChatText(text: string): string {
+  // A quote can arrive without its original card in the current page.
+  const marker = /^\[VEIL(?:虚拟(转账|礼物)|(转账|礼物)结果) [a-f0-9]{32}\]/.exec(text);
+  if (marker) return marker[1] ? `[${marker[1]}]` : `[${marker[2]}回执]`;
   const card = whisperCard(text);
   if (card) return card.hint || "悄悄话";
   const sticker = STICKER_RE.exec(text);
@@ -324,6 +335,13 @@ function recalledMessage({ id, timelineId, sender, timestamp, dateKey, sentAt }:
   return { id, timelineId, sender, timestamp, dateKey, sentAt, kind: "text", content: "已撤回这条消息", recalled: true };
 }
 
+const receiptStatus = {
+  receive: "received",
+  accept: "accepted",
+  decline: "declined",
+  return: "returned",
+} as const;
+
 export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]): ChatMessage[] {
   const rows = new Map(previous.map((m) => [m.id, m]));
   for (const e of events) {
@@ -454,23 +472,25 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
         kind: e.media.kind || (e.media.mime?.startsWith("audio/") ? "voice" : e.media.mime?.startsWith("image/") ? "image" : "file"),
       };
     const receipt = e.virtual_card_event;
-    const card = e.virtual_card || (receipt && {
-      ...receipt,
-      status: receipt.action === "receive" ? "received" : receipt.action === "accept" ? "accepted" : "declined",
-    });
-    const direction = (receipt ? receipt.actor === "user" : msg.sender !== "user") ? "from-peter" : "to-peter";
+    const card = receipt ? { ...receipt, status: receiptStatus[receipt.action] } : e.virtual_card;
+    // The receipt is sent by the recipient of the original card.
+    const userReceives = receipt ? receipt.actor === "user" : msg.sender !== "user";
+    const direction = userReceives ? "from-peter" : "to-peter";
     if (card?.type === "transfer") {
       msg.kind = "transfer";
+      const amount = Number(card.amount);
+      msg.content = `[${receipt ? "转账回执" : "转账"}] ¥${amount.toFixed(2)}`;
       msg.transfer = {
-        amount: Number(card.amount),
+        amount,
         note: card.note || "",
         direction,
-        receipt: !!receipt,
+        ...(receipt && { receipt: true }),
         status: card.status as NonNullable<ChatMessage["transfer"]>["status"],
       };
     }
     if (card?.type === "gift") {
       msg.kind = "gift";
+      msg.content = receipt ? "[礼物回执]" : "[礼物]";
       msg.gift = {
         emoji: card.icon || "🎁",
         name: receipt ? "礼物回执" : "礼物",

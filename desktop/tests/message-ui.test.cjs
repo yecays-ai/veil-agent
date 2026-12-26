@@ -58,3 +58,29 @@ test('all whisper preview paths seal quoted and sticker-wrapped text, including 
   assert.equal(decorateChatMessage(rows[2],[],{}).sticker.caption,'paper hint');
   assert.equal(previewChatText(rows[2].content),'[表情包：pack/sticker]\npaper hint');
 });
+
+test('receipts keep the original direction and hide internal text in previews and quotes', () => {
+  const id = 'a'.repeat(32);
+  const raw = `[VEIL转账结果 ${id}] internal receipt`;
+  const [transfer, gift, reply] = projectEvents([], [
+    event(1, 'assistant', {
+      message_id: 'receipt', text: raw,
+      virtual_card_event: {type: 'transfer', actor: 'character', action: 'receive', amount: '1.00'},
+    }),
+    event(2, 'user', {
+      message_id: 'return', text: `[VEIL礼物结果 ${id}] private note`,
+      virtual_card_event: {type: 'gift', actor: 'user', action: 'decline', content: 'private note'},
+    }),
+    event(3, 'assistant', {reply_to: 'return', text: 'ok'}),
+  ]);
+  assert.equal(transfer.transfer.direction, 'to-peter');
+  assert.equal(transfer.transfer.status, 'received');
+  assert.equal(transfer.transfer.receipt, true);
+  assert.equal(transfer.content, '[转账回执] ¥1.00');
+  assert.equal(gift.gift.direction, 'from-peter');
+  assert.equal(gift.gift.declined, true);
+  assert.equal(reply.quote.preview, '[礼物回执]');
+  assert.equal(previewChatText(raw), '[转账回执]');
+  assert.equal(previewChatText(`[VEIL虚拟礼物 ${id}] private note`), '[礼物]');
+  assert.equal(previewChatText(`ordinary text ${id}`), `ordinary text ${id}`);
+});

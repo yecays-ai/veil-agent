@@ -59,14 +59,17 @@ export function ArchiveMedia({ message, fallback, peterName, onOpenOriginal, onR
   return fallback || null;
 }
 
+function transferStatus(transfer: TransferPayload, peterName: string) {
+  if (transfer.status === "pending") return "等待确认收款";
+  if (transfer.status !== "received") return "已退回";
+  return transfer.direction === "to-peter" ? `${peterName} 已收下` : "你已收下";
+}
+
 function TransferCard({ transfer, peterName = "Peter", onClick }: { transfer: TransferPayload; peterName?: string; onClick: () => void }) {
   const isReceived = transfer.status === "received";
-  const isReturned = transfer.status === "declined" || transfer.status === "returned";
-  const statusSubtitle = isReturned
-    ? "已退回"
-    : isReceived
-      ? transfer.direction === "to-peter" ? `${peterName} 已收下` : "你已收下"
-      : transfer.note || (transfer.direction === "to-peter" ? `待 ${peterName} 收款` : "点击收下这笔转账");
+  const pending = transfer.status === "pending";
+  const prompt = transfer.direction === "to-peter" ? `待 ${peterName} 收款` : "点击收下这笔转账";
+  const subtitle = pending ? transfer.note || prompt : transferStatus(transfer, peterName);
 
   return (
     <button
@@ -74,51 +77,47 @@ function TransferCard({ transfer, peterName = "Peter", onClick }: { transfer: Tr
       onClick={onClick}
       className="group/card veil-focus-ring text-left w-[252px] sm:w-[268px] rounded-[20px] overflow-hidden transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.985] cursor-pointer focus-visible:outline-none focus-visible:ring-2"
       style={{
-        background: isReceived
-          ? "linear-gradient(135deg, rgba(208, 165, 110, 0.44) 0%, rgba(181, 138, 88, 0.34) 100%)"
-          : "linear-gradient(135deg, #D59852 0%, #BD7E3B 58%, #A4672C 100%)",
-        border: isReceived ? "1px solid rgba(154, 120, 74, 0.28)" : "1px solid rgba(156, 98, 40, 0.32)",
-        boxShadow: isReceived
-          ? "0 6px 18px -10px rgba(72, 52, 30, 0.14)"
-          : "0 12px 26px -12px rgba(138, 84, 30, 0.42), inset 0 1px 0 rgba(255,255,255,0.28)",
+        background: "linear-gradient(135deg, rgba(208, 165, 110, 0.44), rgba(181, 138, 88, 0.34))",
+        border: "1px solid rgba(154, 120, 74, 0.28)",
+        boxShadow: "0 6px 18px -10px rgba(72, 52, 30, 0.14)",
+        color: "var(--veil-ink)",
       }}
     >
       <div className="relative px-4 pt-3.5 pb-3 flex items-center gap-3.5">
         <div
           className="pointer-events-none absolute -right-5 -top-6 w-24 h-24 rounded-full"
-          style={{ background: `radial-gradient(circle, ${isReceived ? "rgba(255,255,255,0.16)" : "rgba(255,245,225,0.22)"} 0%, transparent 70%)` }}
+          style={{ background: "radial-gradient(circle, rgba(255,255,255,0.16), transparent 70%)" }}
           aria-hidden="true"
         />
         <div
           className="w-10 h-10 rounded-full flex items-center justify-center shrink-0"
           style={{
-            backgroundColor: isReceived ? "rgba(138, 102, 58, 0.16)" : "rgba(255, 250, 240, 0.22)",
-            border: isReceived ? "1px solid rgba(138, 102, 58, 0.24)" : "1px solid rgba(255, 250, 240, 0.36)",
-            color: isReceived ? "var(--veil-ink)" : "#FFFBF3",
+            backgroundColor: "rgba(138, 102, 58, 0.16)",
+            border: "1px solid rgba(138, 102, 58, 0.24)",
           }}
         >
           {isReceived ? <Check className="w-[18px] h-[18px] stroke-[2.2]" /> : <ArrowLeftRight className="w-[17px] h-[17px] stroke-[1.9]" />}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="font-mono-num text-[18px] font-semibold leading-tight tracking-tight" style={{ color: isReceived ? "var(--veil-ink)" : "#FFFDF8" }}>
+          <div className="font-mono-num text-[18px] font-semibold leading-tight tracking-tight">
             ¥{transfer.amount.toFixed(2)}
           </div>
-          <div className="text-[12px] truncate mt-0.5" style={{ color: isReceived ? "var(--veil-ink-secondary)" : "rgba(255, 250, 240, 0.9)" }}>
-            {statusSubtitle}
+          <div className="text-[12px] truncate mt-0.5" style={{ color: "var(--veil-ink-secondary)" }}>
+            {subtitle}
           </div>
         </div>
       </div>
       <div
         className="px-4 py-1.5 flex items-center justify-between text-[11px]"
         style={{
-          backgroundColor: isReceived ? "rgba(255, 252, 246, 0.36)" : "rgba(84, 48, 16, 0.16)",
-          borderTop: isReceived ? "1px solid rgba(138, 102, 58, 0.14)" : "1px solid rgba(255, 255, 255, 0.14)",
-          color: isReceived ? "var(--veil-ink-muted)" : "rgba(255, 248, 236, 0.88)",
+          backgroundColor: "rgba(255, 252, 246, 0.36)",
+          borderTop: "1px solid rgba(138, 102, 58, 0.14)",
+          color: "var(--veil-ink-muted)",
         }}
       >
         <span>{transfer.receipt ? "转账回执" : "VEIL 转账"}</span>
         <span className="flex items-center gap-0.5 opacity-90">
-          <span>{isReturned ? "已退回" : isReceived ? "查看凭证" : "待确认"}</span>
+          <span>{pending ? "待确认" : "查看凭证"}</span>
           <ChevronRight className="w-3 h-3 transition-transform group-hover/card:translate-x-0.5" />
         </span>
       </div>
@@ -180,7 +179,7 @@ export function TransferReceiptModal({
   const canAccept = transfer.direction === "from-peter" && transfer.status === "pending" && !message.deliveryRejected;
   const rows: [string, string, boolean?][] = [
     ["转账附言", transfer.note || "无附言"],
-    ["发起时间", [message.dateKey, message.timestamp].filter(Boolean).join(" "), true],
+    [transfer.receipt ? "回执时间" : "发起时间", [message.dateKey, message.timestamp].filter(Boolean).join(" "), true],
   ];
 
   return (
@@ -189,8 +188,8 @@ export function TransferReceiptModal({
         <div
           className="w-13 h-13 rounded-full flex items-center justify-center mb-3"
           style={{
-            background: transfer.status === "received" ? "var(--veil-accent-soft)" : "linear-gradient(135deg, #D59852, #B47434)",
-            color: transfer.status === "received" ? "var(--veil-accent)" : "#FFFDF8",
+            background: "var(--veil-accent-soft)",
+            color: "var(--veil-accent)",
           }}
         >
           {transfer.status === "received" ? <Check className="w-6 h-6" /> : <ArrowLeftRight className="w-5 h-5" />}
@@ -200,11 +199,7 @@ export function TransferReceiptModal({
         </div>
         <div className="font-mono-num text-[34px] font-semibold tracking-tight mt-1">¥{transfer.amount.toFixed(2)}</div>
         <div className="mt-1.5 text-[12px] font-medium" style={{ color: transfer.status === "received" ? "var(--veil-positive)" : "var(--veil-accent)" }}>
-          {transfer.status === "returned" || transfer.status === "declined"
-            ? "已退回"
-            : transfer.status === "received"
-              ? transfer.direction === "to-peter" ? `${peterName} 已收下并计入账本` : "你已收下这笔转账"
-              : "等待确认收款"}
+          {message.deliveryRejected ? "消息已拒收" : transferStatus(transfer, peterName)}
         </div>
       </div>
 
