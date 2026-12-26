@@ -300,7 +300,7 @@ class WebTools:
         budget, reservation = self.budget, None
         if budget is not None:
             reservation = budget.reserve_amount(
-                getattr(self.cfg, 'id', 'peter'), 'deepseek-search', DEEPSEEK_SEARCH_CNY, 'deepseek-search')
+                self.cfg.id, 'deepseek-search', DEEPSEEK_SEARCH_CNY, 'deepseek-search')
             budget.mark_dispatched(reservation[0])
         try:
             found = deepseek_search(query, key, proxy=proxy, timeout=timeout)

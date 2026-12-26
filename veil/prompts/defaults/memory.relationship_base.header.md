@@ -1,1 +1,1 @@
-CURRENT BETWEEN YOU AND LAN (background data):
+CURRENT BETWEEN YOU AND THE USER (background data):

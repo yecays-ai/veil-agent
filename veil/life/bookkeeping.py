@@ -284,7 +284,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
 
 
 BOOKKEEPING_TOOL = {'type':'function','function':{
-    'name':'ledger','description':'View the shared real ledger, complete filtered totals, account balances and current billing-cycle budgets, or record a real transaction for the owner (lan) or character (peter) when the expense or income actually occurred and its amount is known. Never enter virtual allowance or API usage here; those have their own tools/accounting.',
+    'name':'ledger','description':'View the shared real ledger, complete filtered totals, account balances and current billing-cycle budgets, or record a real transaction for the user (memberId lan) or the current character (memberId peter) when the expense or income actually occurred and its amount is known. Never enter virtual allowance or API usage here; those have their own tools/accounting.',
     'parameters':{'type':'object','properties':{
         'action':{'type':'string','enum':['view','add_transaction']},
         'memberId':{'type':'string','enum':['lan','peter']},

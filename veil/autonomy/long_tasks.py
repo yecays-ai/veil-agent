@@ -334,7 +334,7 @@ class LongTaskStore:
             if task['pending_action'] and status == 'completed' and actor != 'user':
                 return 'The task cannot be marked complete while an operation remains unverified.', '被拒绝', task['title']
             if status == 'completed' and not progress:
-                task['completion_evidence'] = 'Lan 手动标记完成。'
+                task['completion_evidence'] = '用户手动标记完成。'
             if progress:
                 if len(task['progress']) >= MAX_PROGRESS_ITEMS and status == 'completed':
                     task['completion_evidence'] = progress.strip()
