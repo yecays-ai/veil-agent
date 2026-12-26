@@ -29,22 +29,7 @@
 | [../HANDOFF.md](../HANDOFF.md) | 交接停点与下一个窗口第一步 |
 | [ACCEPTANCE.md](ACCEPTANCE.md) | **待 Lan 验收清单**（按模块，可勾选） |
 
-## 工程记录
+## 工程记录与历史归档
 
-| 目录 / 文档 | 内容 |
-| --- | --- |
-| [../maintenance/README.md](../maintenance/README.md) | 仓库维护中心：真实体积、模块变化、体检工具取舍、Pages 与自动更新 |
-| [历史报告](https://github.com/yecays-ai/veil-agent/tree/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs/reports) | 架构、审计、实验与验收报告 |
-| [P6 Brain 架构整合](https://github.com/yecays-ai/veil-agent/blob/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs/reports/p6-4-brain-architecture-integration-20261126.md) | 历史施工路线 |
-| [P6-S4 白话决策表](https://github.com/yecays-ai/veil-agent/blob/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs/reports/p6-s4-decision-table-20261126.md) | 历史取舍 |
-| [P3-4 最终验收](https://github.com/yecays-ai/veil-agent/blob/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs/reports/p3-4-final-acceptance-20261125.md) | 历史维护窗口验收 |
-| [全局配置审计](https://github.com/yecays-ai/veil-agent/tree/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs/reports/config-audit) | 历史 668 项清单与 8 域证据 |
-| [历史工单](https://github.com/yecays-ai/veil-agent/tree/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs/tickets) | 旧工单；`tickets/p2/`、`tickets/p3/` 是 P2/P3 阶段 |
-
-## 归档
-
-| 文档 | 说明 |
-| --- | --- |
-| [ombre-005-compatibility.md](https://github.com/yecays-ai/veil-agent/blob/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs/ombre-005-compatibility.md) | Ombre 时期的历史兼容说明，P3 已卸载 Ombre，仅作归档 |
-| [p3-4-maintenance-runbook.md](https://github.com/yecays-ai/veil-agent/blob/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs/p3-4-maintenance-runbook.md) | 历史：已结案的 P3-4 一次性维护 |
-| [第二阶段总工单](https://github.com/yecays-ai/veil-agent/blob/16e8d8e14028ec67a00514ebab5660f1b3c3d204/veil.md) | 聊天和全场景连续性历史计划，现行状态与验收以上述清单为准 |
+- [仓库维护中心](../maintenance/README.md)：实际体积、模块变动与体检记录。
+- [清理前的完整文档档案](https://github.com/yecays-ai/veil-agent/tree/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs)：旧工单、审计报告、已结案手册；[第二阶段总工单](https://github.com/yecays-ai/veil-agent/blob/16e8d8e14028ec67a00514ebab5660f1b3c3d204/veil.md) 也在同一个固定 Git 版本里。现行任务只看上述状态与验收清单。
