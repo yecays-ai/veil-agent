@@ -142,6 +142,47 @@ class Phase4M3DreamTests(unittest.TestCase):
                     self.assertEqual(memory.budget.category_totals(cfg.id, category='cognitive_consolidation'),
                                      (amount if dispatched else 0, 0))
 
+    def test_dream_recovers_after_multiple_billing_writes_fail(self):
+        cases = ((False, False), (False, True), (True, True))
+        for (sent, dispatch_written), restart in ((case, restart) for case in cases for restart in (False, True)):
+            with self.subTest(sent=sent, dispatch_written=dispatch_written, restart=restart):
+                store, cfg, budget, memory, profile, native = self.brain(['2026-12-04T23:45:00+08:00'])
+                self.hold(native, 'Monday', 'A shared fictional work session.')
+                model = Mock(return_value=('{"cognition_updates":[],"event_moves":[],"event_closures":[]}', 100, 10, 0, 'stop'))
+                cons = self.dream(memory, profile, model, now_fn=budget.clock)
+                append = budget._append
+
+                def fail(kind, *args, **kwargs):
+                    if kind == 'dispatch' and not sent:
+                        if dispatch_written:
+                            append(kind, *args, **kwargs)
+                        raise OSError('dispatch failed')
+                    if kind == 'settle':
+                        raise OSError('settlement failed')
+                    return append(kind, *args, **kwargs)
+
+                with patch.object(budget, '_append', side_effect=fail), self.assertRaises(OSError):
+                    cons.run_once(force=True)
+                self.assertIsInstance(cons._load_state()['in_flight'], dict)
+                pending = Decimal(cons.status()['budget']['pending_cny'])
+                self.assertGreater(pending, 0)
+                if restart:
+                    from veil.core.veil_agent import load_chat_profile
+                    clock = budget.clock
+                    cfg.autonomy = {'daily_budget_cny': Decimal('2')}
+                    with patch('veil.core.veil_agent.load_character', return_value=cfg):
+                        _, budget = load_chat_profile(store.root, store, cfg.id)
+                    budget.clock = clock
+                    memory.budget = budget
+                    cons = self.dream(memory, profile, model, now_fn=budget.clock)
+                else:
+                    cons.tick()
+                self.assertIsNone(cons._load_state()['in_flight'])
+                self.assertEqual(cons._load_state()['runs_today'], int(sent))
+                self.assertEqual(budget.category_totals(cfg.id, category='cognitive_consolidation'),
+                                 (pending if sent else 0, 0))
+                self.assertEqual(model.call_count, int(sent))
+
     def test_unreadable_billing_leaves_interrupted_dream_pending_without_dispatch(self):
         _, _, budget, memory, profile, _ = self.brain(['2026-12-04T23:45:00+08:00'])
         cons = self.dream(memory, profile)

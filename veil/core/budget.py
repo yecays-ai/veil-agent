@@ -166,13 +166,13 @@ class Budget:
     STALE_GLANCE_SECONDS = 600
 
     def __init__(self, store, daily=Decimal('10'), monthly=Decimal('300'), clock=now,
-                 autonomy_daily=Decimal('2'), glance_daily=Decimal('1')):
+                 autonomy_daily=Decimal('2'), glance_daily=Decimal('1'), recovery_matches=lambda _: True):
         self.mutex, self.store, self.clock = threading.RLock(), store, clock
         self.model_settings = self.acceptance_limits = None
         self.daily, self.monthly = daily, monthly
         self.autonomy_daily, self.glance_daily = Decimal(str(autonomy_daily)), Decimal(str(glance_daily))
         self.local, self._running = threading.local(), ledger_recovery.LedgerTotals()
-        self.recover_interrupted()
+        self.recover_interrupted(matches=recovery_matches)
 
     def bind_model_settings(self, models, *, acceptance_limits=None):
         with self.mutex:

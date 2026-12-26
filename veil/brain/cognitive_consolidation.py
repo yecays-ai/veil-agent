@@ -136,11 +136,13 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             state = self._load_state()
             in_flight = state.get('in_flight')
             if not isinstance(in_flight, dict):
-                return False
+                in_flight = {}
             req_id, phase = str(in_flight.get('request_id') or '').strip(), str(in_flight.get('phase') or '').strip()
             has_pending = isinstance(state.get('pending_commit'), dict)
-            if self.budget is not None and (not has_pending or phase == 'dispatched'):
+            if self.budget is not None and (not in_flight or not has_pending or phase == 'dispatched'):
                 try:
+                    if phase == 'not_sent' and req_id:
+                        self.budget.release_not_sent(req_id)
                     self.budget.reconcile_unsettled({COST_CATEGORY}, character=self.cfg.id,
                                                     request_ids={req_id} if req_id else None)
                     if phase == 'dispatched' and req_id and self.budget.confirmed_not_sent(req_id):
@@ -148,6 +150,8 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 except (OSError, UserError) as exc:
                     logging.getLogger(__name__).warning('Dream billing recovery blocked (%s)', type(exc).__name__)
                     return False
+            if not in_flight:
+                return False
             stamp = self._now()
             if phase in ('dispatched', 'applying', 'apply_failed') and not in_flight.get('counted_run'):
                 count_dispatch(state, stamp[:10])
@@ -574,6 +578,18 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
 
         response = self._dispatch_reserved(cfg, messages, reservation, input_bytes=size,
                                            timeout=current['timeout_seconds'], stopped=stopped)
+        if response.get('reason') == 'request_not_sent':
+            try:
+                self.budget.release_not_sent(reservation[0])
+            except (OSError, UserError):
+                # Keep the known unsent outcome until its reservation can be released.
+                with self.mutex:
+                    state = self._load_state()
+                    state['in_flight']['phase'] = 'not_sent'
+                    self._save_state(state)
+                raise
+        elif not response.get('ok') and response.get('dispatched'):
+            self.budget.settle_upper_bound(reservation[0], accounting=f'{COST_CATEGORY}-recovered')
         return prepared, response
 
     def _dispatch_reserved(self, cfg, messages, reservation, *, input_bytes, timeout, stopped):
