@@ -39,10 +39,10 @@ export function snapshotToView(raw: any): LedgerSnapshot {
     };
   });
   const walletPrefs = Object.fromEntries((['lan', 'peter'] as const).map(id => {
-    const pref = raw.prefs.walletPrefs[id];
+    const pref = raw.prefs.walletPrefs?.[id] ?? {};
     const background = CARD_BACKGROUND_PRESETS.find(b => b.id === pref.background?.id)
       ?? pref.background ?? INITIAL_WALLETS[id].background;
-    return [id, {monthlyBudget: pref.monthlyBudget_cents / 100, background}];
+    return [id, {monthlyBudget: (pref.monthlyBudget_cents ?? 0) / 100, background}];
   }));
   return {accounts, transactions, categories: raw.categories, prefs: {...raw.prefs, walletPrefs}};
 }
