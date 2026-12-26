@@ -223,7 +223,7 @@ class DreamApplyMixin:
     def _due_check(self, state, values, *, trigger, force):
         if not values['enabled'] and trigger != 'manual':
             return False, 'disabled'
-        if Decimal(str(values['daily_budget_cny'])) <= 0:
+        if Decimal(str(values['daily_budget_cny'])) <= 0 and not self._free_model():
             return False, 'budget_cap_zero'
         now_stamp = self._now()
         now_dt, today = _parse_dt(now_stamp), now_stamp[:10]

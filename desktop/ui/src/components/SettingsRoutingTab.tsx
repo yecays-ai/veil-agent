@@ -1,3 +1,4 @@
+import { planBillingNotice } from "../modelCatalog";
 import type { SettingsView } from "./SettingsModelsTab";
 import {
   VEIL_BUTTON,
@@ -40,8 +41,11 @@ type Props = {
 
 export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, onError }: Props) {
   const { role, options, presetName } = state;
-  const plan = view.models.find((m) => m.id === view.use.peter)?.protocol === "chatgpt_plan";
-  const follow = plan ? "暂停，需单独选模型" : "跟随聊天模型";
+  const chatSubscription = view.models.find((m) => m.id === view.use.peter)?.billing === "subscription";
+  const selected = view.use[role];
+  const effective = selected === "follow-chat" || (role === "delegate" && !selected) ? view.use.peter : selected;
+  const plan = view.models.find((m) => m.id === effective)?.protocol === "chatgpt_plan";
+  const background = view.models.find((m) => m.id === view.use.background);
 
   async function saveJsonOptions(asPreset = false) {
     try {
@@ -74,6 +78,9 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
 
   return (
     <div className={`${VEIL_PANEL} space-y-4`} style={VEIL_PANEL_STYLE}>
+      {chatSubscription && background && (
+        <p className="text-xs leading-relaxed">{planBillingNotice(background)}</p>
+      )}
       {ROLES.map(([id, label]) => (
         <div key={id} className="flex items-center justify-between gap-3">
           <span className="text-sm">{label}</span>
@@ -85,10 +92,10 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
             onChange={(e) => void selectModel(id, e.target.value, e.currentTarget)}
           >
             {(id === "delegate" || id === "image_gen") && (
-              <option value="">{id === "image_gen" ? "未配置" : follow}</option>
+              <option value="">{id === "image_gen" ? "未配置" : "跟随聊天模型"}</option>
             )}
-            {(id === "autonomy" || id === "glance") && <option value="follow-chat">{follow}</option>}
-            {view.models.filter((m) => id === "peter" || m.protocol !== "chatgpt_plan").map((m) => (
+            {(id === "autonomy" || id === "glance") && <option value="follow-chat">跟随聊天模型</option>}
+            {view.models.filter((m) => id !== "image_gen" || m.protocol !== "chatgpt_plan").map((m) => (
               <option key={m.id} value={m.id}>
                 {m.label || m.model} · {m.endpoint_name}{m.key_set ? "" : m.protocol === "chatgpt_plan" ? "（订阅未授权）" : "（未配置 Key）"}
               </option>
@@ -142,7 +149,7 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
               <option key={id} value={id}>{label}</option>
             ))}
           </select>
-          {plan && role === "peter" && <p className="text-xs">订阅仅支持 reasoning_effort，无法指定输出上限。</p>}
+          {plan && <p className="text-xs">订阅仅支持 reasoning_effort，无法指定输出上限。</p>}
           <textarea
             aria-label="请求参数 JSON"
             rows={6}

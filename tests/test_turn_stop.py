@@ -128,10 +128,16 @@ class TurnStopTests(unittest.TestCase):
                     self.assertEqual(len(blocked_at), 1)
                     self.assertLess(time.monotonic() - blocked_at[0], 5)
                     self.assertEqual(self.assistant_rows()[first:], ['bubble 1'] if one_already_sent else [])
-                    self.assertTrue(self.balanced())
-                    self.assertGreater(self.budget.totals()[0], 0)
+                    self.assertGreater(self.budget.totals()[2], 0)
+                    spent = self.budget.totals()[0]
                 finally:
                     release.set()
+                deadline = time.monotonic() + 3
+                while self.budget.totals()[2] and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(self.balanced())
+                self.assertEqual(str(self.budget.totals()[0] - spent), '0.00036')
+                self.assertEqual(self.assistant_rows()[first:], ['bubble 1'] if one_already_sent else [])
                 chat.model = Mock(return_value=(SimpleNamespace(content='fresh', tool_calls=[]), 100, 5, 0))
                 self.assertEqual(chat.send('again'), 'fresh')
 

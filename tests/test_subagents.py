@@ -108,7 +108,7 @@ class ParallelSubagentTests(unittest.TestCase):
 
     def test_parallel_subagents_chat_midway_stop_one_and_collect_real_project_result(self):
         cfg, store = _make_role(self.root)
-        cfg.provider['provider_output_tokens'] = 16000
+        cfg.models.save({'output_limits': {'tools': 16000}})
         project = self.root / 'win-proj'
         project.mkdir()
         (project / 'calc.py').write_text('def add(a, b):\n    return a - b\n', encoding='utf-8')
@@ -603,6 +603,51 @@ class ParallelSubagentTests(unittest.TestCase):
         self.assertEqual(len(seen), 1)
         self.assertEqual(base64.b64decode(seen[0].partition(',')[2]), image.read_bytes())
 
+    def test_active_subscription_subagent_cannot_send_with_new_paid_key(self):
+        cfg, store = _make_role(self.root)
+        image = self.root / 'sample.txt'
+        image.write_text('fixture', encoding='utf-8')
+        view = cfg.models.save({'endpoints': [{'name': 'quota', 'base_url': 'https://quota.invalid/v1', 'key': 'fixture-old'}], 'models': []})
+        endpoint = view['endpoints'][0]
+        view = cfg.models.save({'endpoints': [endpoint], 'models': [{'endpoint': endpoint['id'], 'model': 'quota',
+                               'billing': 'subscription', 'max_input_tokens': 32768}]})
+        mid = next(m['id'] for m in view['models'] if not m['builtin'])
+        cfg.models.use('delegate', mid)
+        started, changed = threading.Event(), threading.Event()
+        calls = []
+
+        def model(messages, **kwargs):
+            if 'background subagent' in messages[0].get('content', ''):
+                from veil.core.model_settings import read_request_key
+                calls.append(read_request_key(self.root, cfg.models, kwargs['_provider']))
+                started.set()
+                self.assertTrue(changed.wait(10))
+                return _tool_msg([_call('read_notes', {'path': str(image)})]), 40, 10, 0
+            if not any(msg.get('role') == 'tool' for msg in messages):
+                return _tool_msg([_call('minime', {'action': 'start', 'task': 'Read a fixture'})]), 40, 10, 0
+            return _text_msg('Started.'), 40, 10, 0
+
+        model.raw = model
+        budget = Budget(store)
+        chat = Chat(cfg, store, budget, model, **file_tool_options(FilesystemTools(self.root, cfg, store)),
+                    output=lambda *_: None)
+        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
+        chat.send('Start a child.')
+        subs = chat.user_notices.subagents
+        try:
+            self.assertTrue(started.wait(10))
+            cfg.models.save({'endpoints': [{**endpoint, 'key': 'fixture-new'}],
+                             'models': [{'id': mid, 'endpoint': endpoint['id'], 'model': 'quota',
+                                         'billing': 'call', 'cny_per_call': '1', 'max_input_tokens': 32768}],
+                             'limits': {'daily_cny': '0.01', 'monthly_cny': '1'}})
+        finally:
+            changed.set()
+            _wait(lambda: not subs.active)
+        self.assertEqual(calls, ['fixture-old'])
+        self.assertEqual(subs.snapshot()[0]['status'], 'failed')
+        self.assertIn('settings changed', subs.snapshot()[0]['error'])
+        self.assertEqual(budget.category_totals('test', category='delegate'), (Decimal(0), Decimal(0)))
+
     def start_workspace_budget_case(self, subs, cfg, store, budget, files, model):
         started = subs.start('Read a file', deps={
             'model': model, 'step_cfg': cfg, 'budget': budget, 'store': store, 'tools': files,
@@ -630,7 +675,7 @@ class ParallelSubagentTests(unittest.TestCase):
         budget.release_not_sent(parent)
         self.assertEqual(budget.totals()[2], 0)
 
-    def test_stopping_a_dispatched_model_request_leaves_no_pending_budget(self):
+    def test_stopped_child_holds_budget_until_late_usage_settles_once(self):
         cfg, store = _make_role(self.root)
         files, budget = FilesystemTools(self.root, cfg, store), Budget(store)
         started, release = threading.Event(), threading.Event()
@@ -648,11 +693,15 @@ class ParallelSubagentTests(unittest.TestCase):
             subs.stop_one(sub_id)
             _wait(lambda: subs._record(sub_id)['status'] == 'stopped')
             spent, pending = budget.category_totals('test', category='delegate')
-            self.assertGreater(spent, Decimal(0))
-            self.assertEqual(pending, Decimal(0))
+            self.assertEqual(spent, 0)
+            self.assertGreater(pending, 0)
         finally:
             release.set()
             _wait(lambda: not subs.active)
+        _wait(lambda: not budget.totals()[2])
+        self.assertEqual(budget.category_totals('test', category='delegate'), (Decimal('0.00016'), 0))
+        self.assertEqual(subs._record(sub_id)['status'], 'stopped')
+        self.assertEqual(sum(r['type'] == 'settle' for r in store.read('costs.jsonl')), 1)
 
     def test_stop_while_reserving_does_not_start_a_paid_model_call(self):
         from unittest.mock import patch

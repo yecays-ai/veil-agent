@@ -9,9 +9,10 @@ import threading
 import time
 
 from veil.core.agent_types import BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now
+from veil.core.budget import token_calibration_key
 from veil.core.facts import is_deepseek_official, is_openai_official, requires_user_wake_after_system, thinking_enabled
-from veil.core.model_client import complete_reserved_request
-from veil.core.model_settings import BUILTIN_PREFIX, PLAN_LOGIN, PLAN_PROTOCOL, TOKEN_PRICES, SettingsError, output_capacity
+from veil.core.model_client import SubscriptionLimit, complete_reserved_request
+from veil.core.model_settings import BUILTIN_PREFIX, PLAN_LOGIN, PLAN_PROTOCOL, TOKEN_PRICES, SettingsError, billing_route_key, output_capacity
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 
@@ -111,6 +112,8 @@ def classify_provider_error(exc):
 
 
 def request_failed(chat, exc, provider, reason):
+    if isinstance(exc, SubscriptionLimit):
+        return RequestFailed(str(exc))
     status = getattr(exc, 'status_code', None)
     if reason == 'invalid_payload' and is_deepseek_official(provider):
         return RequestFailed('模型接口拒绝了消息格式（HTTP 422）。本次生成未计费，请不要反复重试。')
@@ -170,6 +173,8 @@ def is_image_input_rejection(exc):
 
 
 def _pricing_summary(provider):
+    if provider.get('billing') == 'subscription':
+        return {'billing': 'subscription'}
     if provider.get('cny_per_call'):
         return {'billing': 'call', 'cny_per_call': format_cny(provider['cny_per_call'])}
     return {'billing': 'tokens', **{k: format_cny(provider.get(k, Decimal(0))) for k in TOKEN_PRICES}}
@@ -178,7 +183,7 @@ def _pricing_summary(provider):
 def _run_reserved_call(budget, model, messages, cfg, role, reservation, *, router=None, route_id=None, source='chat', run_id='',
                        request_id='', stopped=None, input_bytes=None, previous_usage=(None, None), accept_unknown_usage=False,
                        accounting=None, unknown_accounting='request-usage-unknown', **options):
-    def failed(exc):
+    def failed(exc, *, late=False):
         kind, allow, retry_after = classify_provider_error(exc)
         if kind != 'invalid_payload' and messages_have_images(messages) and is_image_input_rejection(exc):
             kind, allow, retry_after = 'image_unsupported', True, None
@@ -188,7 +193,7 @@ def _run_reserved_call(budget, model, messages, cfg, role, reservation, *, route
             acct = (unknown_accounting if unknown_accounting != 'request-usage-unknown'
                     else 'image-input-rejected' if kind == 'image_unsupported' else f'failover-{kind}')
             budget.settle_upper_bound(reservation, accounting=acct)
-        if router and route_id:
+        if not late and router and route_id:
             try:
                 router.record_failure(route_id, kind, exc, retry_after=retry_after, cfg=cfg,
                                       request_id=request_id or reservation, source=source, run_id=run_id)
@@ -231,7 +236,7 @@ class ModelRouter:
             try:
                 mid, name, provider = cfg.models.chosen(role)
             except SettingsError as exc:
-                raise UserError(str(exc)) from None
+                raise RequestNotSent(str(exc)) from None
             if mid != cfg.models.primary_id():
                 out, tout = cfg.models.output_for(provider, role)
                 tools_cfg = {**cfg.tools, 'max_output_tokens': tout} if cfg.tools else cfg.tools
@@ -327,7 +332,7 @@ class ModelRouter:
         return bool(usable) and all(self.candidate_health(c['id'], state)['in_cooldown'] for c in usable)
 
     def inspect_state(self, cfg, budget, *, role='peter', actual_model=None, find_paused_task=None):
-        cands, spend = self._candidates_for_role(cfg, role), budget.spend_by_model()
+        cands, spend = self._candidates_for_role(cfg, role), budget.spend_by_route()
         default_item = next((c for c in cands if c['is_default']), cands[0] if cands else None)
         configured, override = _model_info(default_item) if default_item else None, getattr(self.turn, 'override', None)
         actual = actual_model or configured or {'id': '', 'channel': cfg.provider_name, 'model': cfg.provider.get('model', ''), 'label': ''}
@@ -355,8 +360,14 @@ class ModelRouter:
                 'max_input_tokens': int(p.get('max_input_tokens') or 0),
                 'max_output_tokens': p.get('max_output_tokens'),
             }
+            paid, _, pending = spend.get((billing_route_key(p), p['model']), (Decimal(0), 0, Decimal(0)))
+            legacy = spend.get((token_calibration_key(c['name'], p), p['model']))
+            if legacy:
+                paid += legacy[0]
+                pending += legacy[2]
+            pricing = {**_pricing_summary(p), 'today_spend_cny': format_cny(paid), 'pending_cny': format_cny(pending)}
             rows.append({**_model_info(c), 'is_default': c['is_default'], 'authorized': True, 'key_set': c['key_set'],
-                         'capabilities': caps, 'pricing': {**_pricing_summary(p), 'today_spend_cny': format_cny(spend.get(p.get('model', ''), Decimal(0)))},
+                         'capabilities': caps, 'pricing': pricing,
                          'health': self.candidate_health(c['id'], state)})
         return {'role': role, 'configured': configured, 'active': active, 'candidates': rows, 'budget': budget_info,
                 'paused_task': find_paused_task(state) if find_paused_task else None}
@@ -402,11 +413,13 @@ class ModelRouter:
         base_ceiling = ceiling or cfg.max_output_tokens
         ceiling = min(base_ceiling, 512) if (short_receipt or (thinking_wake and tools is None)) else base_ceiling
         bg, notices = getattr(chat, 'bg', None), getattr(chat, 'user_notices', None)
-        wake_room = (bg.run_budget - chat.budget.wake_cost(cfg.id, bg.run_id)
-                     if role == 'autonomy' and tools is not None and bg and bg.run_id and bg.run_budget is not None else None)
+        wake_room = None
+        if role == 'autonomy' and tools is not None and bg and bg.run_id and bg.run_budget is not None:
+            wake_room = bg.run_budget - chat.budget.wake_cost(cfg.id, bg.run_id)
         has_bg = any(m and m.active_context() for m in (getattr(notices, 'subagents', None), getattr(notices, 'host_jobs', None)))
-        tokens = chat.budget.fit_output(cfg, ceiling, messages=model_messages, tools=tools, reserved=reserved or Decimal(0), wake_room=wake_room,
-                                        estimated_input_tokens=input_tokens, context_window=window, output_budget_divisor=2 if role == 'peter' and has_bg else 1)
+        tokens, input_tokens = chat.budget.fit_request(
+            cfg, ceiling, messages=model_messages, tools=tools, reserved=reserved or Decimal(0), remaining_cny=wake_room,
+            context_window=window, estimated_input_tokens=input_tokens, output_budget_divisor=2 if role == 'peter' and has_bg else 1)
         if tokens < 1:
             raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
         opts = cfg.provider.get('_request_options', {})
@@ -414,7 +427,7 @@ class ModelRouter:
         if thinking_wake and not has_effort and (tokens <= 4096 or getattr(self.turn, 'autonomy_no_thinking', False)):
             self.turn.autonomy_no_thinking = True
             cfg = replace(cfg, provider={**cfg.provider, 'thinking': 'prefer_disabled'})
-        return replace(cfg, max_output_tokens=tokens)
+        return replace(cfg, max_output_tokens=tokens), input_tokens
 
     def _prepare_candidate(self, base_cfg, budget, model, candidate, role, messages, tools, *, autonomy=False, budget_preflight=False,
                            select_only=False, switched_tool_route=False, precomputed_tokens=None, ignore_cooldown=False,
@@ -539,7 +552,12 @@ class ModelRouter:
     def wake_tool_route_fits(self, chat, messages, tools, room):
         for c in self._candidates_for_role(chat.cfg, 'autonomy'):
             _, prep = self._prepare_candidate(chat.cfg, chat.budget, chat.model, c, 'autonomy', messages, tools, autonomy=chat.turn.autonomy)
-            if prep and chat.budget.fit_output(prep[0], 1, messages=prep[1], tools=tools, wake_room=room, estimated_input_tokens=prep[3]):
+            if not prep:
+                continue
+            cfg, _, outbound, inputs, _ = prep
+            output, _ = chat.budget.fit_request(cfg, 1, messages=outbound, tools=tools,
+                                                remaining_cny=room, estimated_input_tokens=inputs)
+            if output:
                 return True
         return False
 
@@ -587,10 +605,10 @@ class ModelRouter:
                     if hold and reserved is None:
                         chat.budget.release_not_sent(hold)
                         hold = None
-                    cand_cfg = self._fit_attempt_output(chat, cand_cfg, role, model_msgs, tools, tool_turn=tool_turn,
-                                                        reserved=reserved, input_tokens=tokens, short_receipt=short_receipt)
-                    attempt_res = (chat.budget.ensure_reserve(hold, cand_cfg, estimated_input_tokens=tokens) if hold
-                                   else chat.budget.reserve(cand_cfg, estimated_input_tokens=tokens)[0])
+                    cand_cfg, tokens = self._fit_attempt_output(
+                        chat, cand_cfg, role, model_msgs, tools, tool_turn=tool_turn, reserved=reserved,
+                        input_tokens=tokens, short_receipt=short_receipt)
+                    attempt_res, _ = chat.budget.reserve(cand_cfg, estimated_input_tokens=tokens, hold=hold)
                     hold = None
                 except BudgetExceeded as exc:
                     failed.append((cid, 'budget_insufficient'))

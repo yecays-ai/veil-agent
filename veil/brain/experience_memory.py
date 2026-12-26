@@ -244,7 +244,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                    if isinstance(self._failure_context, dict) else {})
             self.store.append(self.failures_path, {
                 'time': self.budget.clock(), 'stage': stage, 'what': what,
-                'model': str((self.cfg.provider or {}).get('model') or ''), **ctx, **fields})
+                'model': (self._failure_context or {}).get('model', ''), **ctx, **fields})
             rows = self.store.read(self.failures_path)
             if len(rows) > FAILURES_KEPT:
                 self.store.remove_records(self.failures_path, range(len(rows) - FAILURES_KEPT))
@@ -384,8 +384,12 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         return request_config(self.cfg, 'peter', MAX_OUTPUT_TOKENS, chat_limit=False)
 
     def _request(self, messages, stage, thinking=None):
+        model = ''
         try:
             cfg = self._request_cfg()
+            model = cfg.provider['model']
+            if self._failure_context is not None:
+                self._failure_context['model'] = model
             result = self.budget.request_model(
                 cfg, self.model, messages, accounting=COST_ACCOUNTING, category=COST_CATEGORY,
                 context_window=cfg.provider['max_input_tokens'],
@@ -394,7 +398,8 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         except BudgetExceeded:
             raise
         except Exception as exc:
-            self._record_failure(stage, 'request_failed', thinking=thinking or 'as_set', error=type(exc).__name__, detail=str(exc)[:300])
+            self._record_failure(stage, 'request_failed', model=model, thinking=thinking or 'as_set',
+                                 error=type(exc).__name__, detail=str(exc)[:300])
             if isinstance(exc, UserError):
                 raise
             raise RequestFailed('经历整理请求失败；聊天记录不受影响，稍后再试。') from exc
@@ -404,7 +409,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         parts.append({'role': 'user', 'content': prompts.text('memory.experience.format_repair') + '\nRequired top-level JSON key(s): entries, updates.'})
         if raw and not contains_secret(raw):
             parts.insert(-1, {'role': 'user', 'content': 'Previous invalid reply:\n' + raw[:2000]})
-            limit = int(self.cfg.provider.get('max_input_tokens') or 0)
+            limit = self._request_cfg().provider['max_input_tokens']
             if limit and estimate_request_tokens(parts) > limit:
                 parts.pop(-2)
         return parts
@@ -636,7 +641,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             if review:
                 self._save_review(source_key, [
                     {**{k: v for k, v in r.items() if k not in ('text', 'messages')}, 'draft': r['text'],
-                     'failure_time': self.budget.clock(), 'model': str((self.cfg.provider or {}).get('model') or ''), 'what': 'unfixed_draft'}
+                     'failure_time': self.budget.clock(), 'model': self._failure_context.get('model', ''), 'what': 'unfixed_draft'}
                     for r in review], covers=span, message_ids=message_ids, source=source)
             entry_counts = {}
             # Rejected drafts still occupy their slot within the same set of cited messages.

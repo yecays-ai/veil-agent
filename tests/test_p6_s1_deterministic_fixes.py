@@ -253,11 +253,14 @@ class JudgeTimerTests(unittest.TestCase):
                                         'input_cny_per_million': Decimal(0),
                                         'output_cny_per_million': Decimal(0),
                                         'cached_input_cny_per_million': Decimal(0)})
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = Store(Path(tmp.name))
         memory = SimpleNamespace(
             cfg=SimpleNamespace(id='fake', memory={'model': 'fake-embedding'}),
-            budget=SimpleNamespace(clock=time.monotonic),
+            budget=Budget(store),
             _brain_read=lambda read, default=None: default,
-            store=SimpleNamespace(append=lambda *_a, **_k: None))
+            store=store)
         judge = RecallJudge(memory, cfg, model, {'timeout_seconds': timeout, 'ombre_candidates': 8,
                             'vector_candidates': 8, 'enabled': True, 'breaker_failures': 3, 'breaker_seconds': 60})
         self.addCleanup(judge.close)

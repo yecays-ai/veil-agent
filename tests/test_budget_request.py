@@ -96,6 +96,41 @@ class BudgetGrantSpendTests(unittest.TestCase):
             self.budget.reserve(self.cfg, messages=messages)
         self.assertEqual(self.cfg.autonomy['daily_budget_cny'], Decimal('2'))
 
+    def test_tight_activity_and_module_limits_use_the_same_conservative_input_as_reservation(self):
+        messages = [{'role': 'user', 'content': 'x' * 1000}]
+        fit = dict(messages=messages, tools=None)
+        limit = Decimal('0.0019')
+        self.assertEqual(self.budget.fit_request(self.cfg, 50, **fit)[0], 50)
+        self.assertEqual(self.budget.fit_request(self.cfg, 50, remaining_cny=limit, **fit)[0], 0)
+        for activity in (self.budget.autonomous, self.budget.glancing):
+            with activity(self.cfg.id, limit):
+                self.assertEqual(self.budget.fit_request(self.cfg, 50, **fit)[0], 0)
+        self.budget.daily = Decimal('0.003')
+        output, inputs = self.budget.fit_request(self.cfg, 50, **fit)
+        self.assertGreater(output, 0)
+        self.assertGreaterEqual(inputs, 1000)
+        self.assertLessEqual(Decimal(inputs * 2 + output * 8) / 1000000, self.budget.daily)
+
+    def test_concurrent_background_call_cannot_spend_inflight_input_margin(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.budget.daily = Decimal('0.0124')
+        calendar = Mock(return_value=('done', 1200, 30, 0))
+
+        def send(model, size, category):
+            messages = [{'role': 'user', 'content': 'x' * size}]
+            return self.budget.request_model(self.cfg, model, messages, category=category, accounting=category)
+
+        def summarize(*args, **kwargs):
+            # The first request has been sent but has not reported its usage yet.
+            with ThreadPoolExecutor(max_workers=1) as pool, self.assertRaises(BudgetExceeded):
+                pool.submit(send, calendar, 1800, 'calendar_agreements').result(timeout=5)
+            return 'done', 5550, 30, 0
+
+        send(summarize, 8500, 'experience_memory')
+        calendar.assert_not_called()
+        self.assertEqual(Budget(Store(self.store.root)).totals(), (Decimal('0.01134'), Decimal('0.01134'), 0))
+
     def test_output_fit_does_not_mix_expired_and_current_periods(self):
         old, new = '2026-11-30T23:59:59+08:00', '2026-12-01T00:00:00+08:00'
         self.budget.daily = self.budget.monthly = self.budget.autonomy_daily = Decimal(0)
@@ -103,8 +138,8 @@ class BudgetGrantSpendTests(unittest.TestCase):
         messages = [{'role': 'user', 'content': 'hi'}]
         with self.budget.autonomous(self.cfg.id), self.budget.granted(Decimal('1')):
             self.budget.clock = Mock(side_effect=[old, new])
-            self.assertEqual(self.budget.fit_output(self.cfg, 20, messages=messages, tools=None), 20)
-            self.assertEqual(self.budget.fit_output(self.cfg, 20, messages=messages, tools=None), 0)
+            self.assertEqual(self.budget.fit_request(self.cfg, 20, messages=messages, tools=None)[0], 20)
+            self.assertEqual(self.budget.fit_request(self.cfg, 20, messages=messages, tools=None)[0], 0)
 
 
 class AutonomyBudgetRequestTests(unittest.TestCase):
@@ -216,6 +251,44 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
             self.model.side_effect = None
             self.assertEqual(self.chat.send('Second attempt', persist_user=False), 'ok')
             self.assertIsNone(self.chat.pending_approvals.next_budget_grant(activity))
+
+    def test_zero_cost_request_does_not_consume_a_money_grant(self):
+        from dataclasses import replace
+
+        cfg = replace(self.cfg, provider={**self.cfg.provider, 'input_cny_per_million': Decimal(0),
+                                          'output_cny_per_million': Decimal(0), 'cached_input_cny_per_million': Decimal(0)})
+        approvals = self.chat.pending_approvals
+        messages = [{'role': 'user', 'content': 'hello'}]
+        for activity in ('chat', 'glance'):
+            approved = self._approved_budget(activity)
+            with approvals.grant_for_turn(self.budget, activity):
+                self.budget.request_model(cfg, self.model, messages, category=activity, accounting='fixture')
+            self.assertEqual(approvals.next_budget_grant(activity)['id'], approved['id'])
+        with self.chat.background_turn('fixture-free-wake'):
+            self.budget.request_model(cfg, self.model, messages, category='autonomy', accounting='fixture')
+        self.assertFalse(self.budget.wake_paid_dispatched(cfg.id, 'fixture-free-wake'))
+        self.assertEqual(self.budget.totals(), (0, 0, 0))
+
+    def test_late_connection_refusal_returns_only_an_unused_grant(self):
+        from concurrent.futures import Future
+
+        approvals = self.chat.pending_approvals
+        approved = self._approved_budget('chat')
+        for previous_dispatch in (False, True):
+            late = Future()
+            with approvals.grant_for_turn(self.budget, 'chat'):
+                if previous_dispatch:
+                    prior, _ = self.budget.reserve(self.cfg)
+                    self.budget.mark_dispatched(prior)
+                    self.budget.settle(prior, self.cfg, 100, 25, 0)
+                current, _ = self.budget.reserve(self.cfg)
+                self.budget.mark_dispatched(current)
+                self.budget.settle_after_stop(late, current, self.cfg, unknown_accounting='request-usage-unknown')
+            self.assertIsNone(approvals.next_budget_grant('chat'))
+            late.set_exception(RequestNotSent('connection refused'))
+            self.assertEqual(self.budget.totals()[2], 0)
+            grant = approvals.next_budget_grant('chat')
+            self.assertEqual(grant and grant['id'], None if previous_dispatch else approved['id'])
 
     def test_budget_shortfall_after_paid_step_does_not_prompt_for_another_grant(self):
         self.budget.clock = Mock(return_value='2026-12-15T23:59:59+08:00')

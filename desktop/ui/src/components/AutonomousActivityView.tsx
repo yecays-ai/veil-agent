@@ -43,6 +43,7 @@ type ActivityRun = {
   next_step?: string;
   lab_files_changed?: string[];
   cost_cny?: number | string;
+  pending_cny?: number | string;
   foreground?: { application?: string; title?: string };
 };
 
@@ -107,6 +108,7 @@ function runRows(items: ActivityRun[] = [], category: "autonomy" | "glance"): To
       r.next_step,
       r.lab_files_changed?.join("\n"),
       r.cost_cny != null ? `¥${r.cost_cny}` : "",
+      Number(r.pending_cny) > 0 ? `待结 ¥${r.pending_cny}` : "",
     ]
       .filter(Boolean)
       .join("\n"),

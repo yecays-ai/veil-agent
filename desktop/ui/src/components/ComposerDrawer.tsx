@@ -274,6 +274,7 @@ export function ComposerDrawer({
                       <div className="min-w-0">
                         <div className="text-[13px] font-semibold truncate">{m.shortName}</div>
                         <div className="text-[11px] truncate" style={VEIL_MUTED}>{m.variant || m.provider}</div>
+                        {m.billingNotice && <p className="text-[11px] leading-relaxed" style={VEIL_MUTED}>{m.billingNotice}</p>}
                       </div>
                       {selected && <Check className="w-4 h-4 shrink-0" />}
                     </button>
