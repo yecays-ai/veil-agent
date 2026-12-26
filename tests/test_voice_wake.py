@@ -29,6 +29,7 @@ class VoiceWakeTests(unittest.TestCase):
             (RuntimeError("private-path"), None),
         ):
             with self.subTest(error=type(error).__name__), patch("sys.argv", args), \
+                    patch("veil.server.voice_wake.import_module"), \
                     patch("veil.server.voice_wake.LocalVoice", side_effect=error), \
                     patch("veil.server.voice_wake.emit") as emitted:
                 self.assertEqual(main(), 1)
