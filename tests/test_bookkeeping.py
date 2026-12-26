@@ -214,7 +214,6 @@ class BookkeepingTests(unittest.TestCase):
                     amount_cents=80, reason='Corrected')
         self.assertEqual(f.call('/api/wallet', edit)[0], 200)
         chat = f.hub.chat = Chat(f.cfg, f.store, Budget(f.store), f.model, output=f.hub.output)
-        self.assertIn('Corrected', chat.user_notices.claim_wake()[0])
         with patch.object(chat, 'send') as send:
             deliver(chat, queued, f.hub.output)
             deliver(chat, queued, f.hub.output)
@@ -234,6 +233,38 @@ class BookkeepingTests(unittest.TestCase):
             chat.user_notices.record_timeline(str(i))
         self.assertEqual(f.call('/api/wallet', reward)[1]['pocket_cents'], 80)
         self.assertEqual(chat.user_notices.claim_wake(), ('', ()))
+
+    def test_failed_wake_uses_live_receipts_in_next_chat(self):
+        from unittest.mock import patch
+
+        from veil.core.agent_types import RequestFailed
+        from veil.tools.user_notices import deliver
+
+        f = self.fixture
+        for ident in ('bonus', 'withdrawn'):
+            status, state = f.call('/api/wallet', dict(action='reward', id=ident, amount_cents=8500, reason=ident))
+            self.assertEqual(status, 200)
+        f.model.side_effect = RequestFailed('Unavailable')
+        deliver(f.hub.chat, f.hub.input_fn().payload, f.hub.output)
+        with patch('veil.tools.user_notices.write_items', side_effect=OSError('notice file unavailable')):
+            for receipt in state['transactions']:
+                action = 'edit' if receipt['reason'] == 'bonus' else 'delete'
+                status, result = f.call('/api/wallet', dict(action=action, id=action, target_id=receipt['id'],
+                    target_revision=receipt['revision'], amount_cents=600, reason='Corrected'))
+                self.assertEqual(status, 200)
+                self.assertNotIn('warning', result)
+        self.assertEqual(result['pocket_cents'], 600)
+        chat = f.hub.chat = Chat(f.hub.chat.cfg, f.store, Budget(f.store), f.model, output=f.hub.output)
+        f.model.side_effect = None
+        f.model.return_value = (SimpleNamespace(content='Thanks!', tool_calls=[]), 20, 5, 0, 'stop')
+        chat.send('Hello')
+        messages = f.model.call_args.args[0]
+        block = next(m['content'] for m in messages if 'USER ACTION NOTICES' in m['content'])
+        self.assertIn('¥6.00', block)
+        self.assertIn('Corrected', block)
+        self.assertNotIn('¥85.00', block)
+        self.assertNotIn('withdrawn', block)
+        self.assertFalse(chat.user_notices.pending())
 
     def test_restart_completes_only_the_already_settled_transfer(self):
         import re

@@ -122,7 +122,7 @@ const RECEIPT_TYPE_LABEL: Record<PeterReceiptActionType, string> = {
 };
 
 export function receiptLabel(receipt: PeterReceiptItem) {
-  return receipt.id.startsWith('transfer-') ? '转账卡 · 已接收' : RECEIPT_TYPE_LABEL[receipt.actionType];
+  return receipt.isTransfer ? '转账卡 · 已接收' : RECEIPT_TYPE_LABEL[receipt.actionType];
 }
 
 export function PeterActionSheet({mode,currentGoalTitle,currentGoalAmount,pocketBalance,piggyBalance,onClose,onConfirm}:PeterActionSheetProps){

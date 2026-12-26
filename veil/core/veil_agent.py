@@ -593,7 +593,7 @@ class Chat:
                     changing += '\n' + life_note
             except (OSError, ValueError, UnicodeError, UserError, KeyError, TypeError):
                 pass
-            for label, reader in ((identity_text('{user_name}的设置通知', self.cfg), self.user_notices.chat_context),
+            for label, reader in ((identity_text('{user_name}的设置通知', self.cfg), lambda: self.user_notices.chat_context(self)),
                                   *(() if system_event else (('待审批记录', self.pending_approvals.context),))):
                 try:
                     block = reader()

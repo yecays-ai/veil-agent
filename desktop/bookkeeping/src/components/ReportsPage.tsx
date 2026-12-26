@@ -89,6 +89,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
   const pad2 = (n: number) => String(n).padStart(2, '0');
   const activeMonthKey = `${selectedYear}-${pad2(selectedMonth)}`;
+  const drillKey = periodMode === 'year' ? String(selectedYear) : activeMonthKey;
   const periodLabel =
     periodMode === 'month' ? `${selectedYear}年${selectedMonth}月` : `${selectedYear}年`;
 
@@ -128,9 +129,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     slices,
     barBuckets,
     topItems,
-    latestDrillMonthKey,
   } = useMemo(() => {
-    const drillKey = periodMode === 'year' ? String(selectedYear) : activeMonthKey;
     const list = transactions.filter(tx => tx.type === reportType && periodMatches(tx, drillKey));
     const bucketMap = new Map<string, BarBucket>();
 
@@ -166,9 +165,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       slices: sortedSlices,
       barBuckets: sortedBuckets,
       topItems: top3,
-      latestDrillMonthKey: drillKey,
     };
-  }, [categories, transactions, periodMode, activeMonthKey, selectedYear, reportType]);
+  }, [categories, transactions, periodMode, drillKey, selectedYear, reportType]);
 
   const safeSliceIdx = slices.length > 0 ? Math.min(selectedSliceIndex, slices.length - 1) : 0;
   const activeSlice = slices[safeSliceIdx] ?? null;
@@ -321,7 +319,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  onDrillDownCategory(latestDrillMonthKey, activeSlice.category, reportType)
+                  onDrillDownCategory(drillKey, activeSlice.category, reportType)
                 }
                 className="text-[11px] font-medium text-ledger-ink-secondary hover:text-ledger-ink inline-flex items-center gap-0.5"
               >

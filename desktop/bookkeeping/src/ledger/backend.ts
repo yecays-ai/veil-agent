@@ -26,18 +26,27 @@ type LedgerSnapshot = {
   prefs: {bookName: string; homeHeadline: string; monthStartDay: number;
     walletPrefs: Record<MemberId, {monthlyBudget: number; background: CardBackgroundPreset}>};
 };
-export function snapshotToView(raw:any): LedgerSnapshot {
+export function snapshotToView(raw: any): LedgerSnapshot {
   configurePeriod(raw.prefs.monthStartDay);
-  const accounts=raw.accounts.map((a:any)=>({...a,original:a,balance:a.balance_cents/100}));
-  const transactions=raw.transactions.map((t:any)=>{
-    const d=new Date(t.dateKey+'T12:00:00');
-    const day=d.toLocaleDateString('zh-CN',{month:'long',day:'numeric'});
-    return {...t,original:t,amount:t.amount_cents/100,monthKey:periodKey(t.dateKey),dateLabel:day,dateGroupLabel:day+' · '+d.toLocaleDateString('zh-CN',{weekday:'short'}),accountName:t.accountName || accounts.find((a:any)=>a.id===t.accountId)?.name || '未指定账户'};
+  const accounts = raw.accounts.map((a: any) => ({...a, original: a, balance: a.balance_cents / 100}));
+  const transactions = raw.transactions.map((t: any) => {
+    const date = new Date(t.dateKey + 'T12:00:00');
+    const day = date.toLocaleDateString('zh-CN', {month: 'long', day: 'numeric'});
+    return {
+      ...t, original: t, amount: t.amount_cents / 100, monthKey: periodKey(t.dateKey),
+      dateLabel: day, dateGroupLabel: day + ' · ' + date.toLocaleDateString('zh-CN', {weekday: 'short'}),
+      accountName: t.accountName || accounts.find((a: RealAccount) => a.id === t.accountId)?.name || '未指定账户',
+    };
   });
-  const p=raw.prefs;
-  const prefs={...p,walletPrefs:Object.fromEntries((['lan','peter'] as const).map(id=>[id,{monthlyBudget:Number(p.walletPrefs?.[id]?.monthlyBudget_cents||0)/100,background:CARD_BACKGROUND_PRESETS.find(b=>b.id===p.walletPrefs?.[id]?.background?.id)||p.walletPrefs?.[id]?.background||INITIAL_WALLETS[id].background}]))};
-  return {accounts,transactions,categories:raw.categories,prefs};
+  const walletPrefs = Object.fromEntries((['lan', 'peter'] as const).map(id => {
+    const pref = raw.prefs.walletPrefs[id];
+    const background = CARD_BACKGROUND_PRESETS.find(b => b.id === pref.background?.id)
+      ?? pref.background ?? INITIAL_WALLETS[id].background;
+    return [id, {monthlyBudget: pref.monthlyBudget_cents / 100, background}];
+  }));
+  return {accounts, transactions, categories: raw.categories, prefs: {...raw.prefs, walletPrefs}};
 }
+
 export function walletToView(wallet: any): PeterWalletState {
   return {
     pocketBalance: wallet.pocket_cents / 100,
@@ -46,7 +55,7 @@ export function walletToView(wallet: any): PeterWalletState {
     goalAmount: (wallet.goal?.amount_cents ?? 0) / 100,
     goalRemaining: (wallet.goal_remaining_cents ?? 0) / 100,
     receipts: wallet.transactions.slice().reverse().map((r: any) => ({
-      id: r.id, revision: r.revision, actionType: r.action,
+      id: r.id, revision: r.revision, actionType: r.action, isTransfer: !!r.is_transfer,
       title: r.reason, actor: r.actor, amount: r.amount_cents / 100,
       timestamp: new Date(r.at).toLocaleString('zh-CN', {
         hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',

@@ -112,7 +112,6 @@ export interface RecordsFilterState {
   category: 'all' | TransactionCategory;
 }
 
-// Peter's Virtual Pocket Wallet (Independent from Real Ledger)
 export type PeterReceiptActionType =
   | 'reward'
   | 'expense'
@@ -127,6 +126,7 @@ export type PeterReceiptActionType =
 export interface PeterReceiptItem {
   id: string;
   actionType: PeterReceiptActionType;
+  isTransfer: boolean;
   title: string;
   actor: 'user' | 'character';
   amount: number;

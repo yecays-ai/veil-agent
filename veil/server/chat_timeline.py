@@ -10,6 +10,7 @@ from veil.chat.attachment_utils import MEDIA_ID_PATTERN
 from veil.chat.delivery import latest_read_message_id, latest_reply_message_id, unresolved_chat_notice
 from veil.chat.reply_cadence import reconcile_reply_later
 from veil.core.agent_types import ChatOutput, MESSAGE_ID_RE, UserError, identity_text, timeline_time
+from veil.life.wallet import transfer_message_id
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 
 REACTION_REPLY_WINDOW_SECONDS = 300
@@ -250,9 +251,7 @@ def restore_chat_timeline(hub, chat):
     records = chat_interactions.processing_records(chat)
     interaction_events = chat_interactions.read_interactions(chat, records)
     # An interrupted receipt can outlive the recent chat window.
-    settled = {e['id'].removeprefix('transfer-') for e in interaction_events
-               if e['kind'] == 'wallet' and e.get('action') in ('reward', 'gift')
-               and e['id'].startswith('transfer-')}
+    settled = {mid for event in interaction_events if (mid := transfer_message_id(event))}
     rows = chat.store.read_incremental(chat.path) if settled else ()
     for row in rows:
         mid = row.get('message_id')

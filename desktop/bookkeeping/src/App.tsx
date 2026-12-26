@@ -15,7 +15,7 @@ import { ReportsPage } from './components/ReportsPage';
 import { SettingsPage } from './components/SettingsPage';
 import { TransactionDetailSheet } from './components/TransactionDetailSheet';
 import { WalletPage } from './components/WalletPage';
-import { newId, currentMonthKey, INITIAL_WALLETS, formatCurrency, totals } from './ledger/ledger';
+import { newId, currentMonthKey, shiftMonth, INITIAL_WALLETS, formatCurrency, totals } from './ledger/ledger';
 import {
   AppTab,
   CardBackgroundPreset,
@@ -266,8 +266,23 @@ export default function App() {
   };
   const handleDeleteAccount = (account: RealAccount) =>
     mutate('delete_account', undefined, {id: account.id, expected: account.original});
-  const handleExportData=async()=>{
-    try{const payload=await request('/api/bookkeeping');delete payload.wallet;payload.linkedAllowance=payload.transactions.filter((t:any)=>t.linkedReceiptId);payload.transactions=payload.transactions.filter((t:any)=>!t.linkedReceiptId);const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='our-ledger-backup.json';a.click();URL.revokeObjectURL(url);}catch(e){showToast(String(e));}
+  const handleExportData = async () => {
+    try {
+      const {wallet, transactions, ...ledger} = await request('/api/bookkeeping');
+      const backup = {
+        ...ledger,
+        transactions: transactions.filter((tx: TransactionItem) => !tx.linkedReceiptId),
+        linkedAllowance: transactions.filter((tx: TransactionItem) => tx.linkedReceiptId),
+      };
+      const file = new Blob([JSON.stringify(backup, null, 2)], {type: 'application/json'});
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(file);
+      link.download = 'our-ledger-backup.json';
+      link.click();
+      URL.revokeObjectURL(link.href);
+    } catch (e) {
+      showToast(String(e));
+    }
   };
   const handleImportData=()=>{
     const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
@@ -285,7 +300,11 @@ export default function App() {
     };
     input.click();
   };
-  const recordData=(t:TransactionDraft)=>({id:t.id,title:t.title,category:t.category,memberId:t.memberId,type:t.type,amount_cents:Math.round(t.amount*100),dateKey:t.dateKey,timeLabel:t.timeLabel,note:t.note,accountId:t.accountId,isShared:t.isShared});
+  const recordData = (t: TransactionDraft) => ({
+    id: t.id, title: t.title, category: t.category, memberId: t.memberId, type: t.type,
+    amount_cents: Math.round(t.amount * 100), dateKey: t.dateKey, timeLabel: t.timeLabel,
+    note: t.note, accountId: t.accountId, isShared: t.isShared,
+  });
   const handleAddRecord=async(t:TransactionDraft)=>{
     if(!await mutate('add_transaction',recordData(t)))return false;
     setActiveCardSide(t.memberId);if(!isWideScreen||forcePhonePreview)setActiveTab('home');
@@ -451,7 +470,7 @@ export default function App() {
                 <button type="button" aria-label="返回应用首页" onClick={()=>postParent({type:'bookkeepingExit'})} className="-ml-1.5 h-11 px-1.5 flex items-center gap-0.5 text-[13px] font-medium text-ledger-ink-secondary"><ChevronLeft className="w-4.5 h-4.5"/>返回</button>
               ) : (
                 <span className="text-[11.5px] font-medium text-ledger-ink-muted tabular-nums whitespace-nowrap">
-                  {activeTab === 'home' ? (new Date().getMonth()+1)+'月' : ''}
+                  {activeTab === 'home' ? shiftMonth(month).label : ''}
                 </span>
               )}
             </div>

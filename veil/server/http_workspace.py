@@ -248,10 +248,12 @@ class WorkspaceRoutes:
     def _wallet(self, body=None, q=None):
         if self.hub.chat is None:
             return http_response(503, {'error': '服务尚未就绪。'})
-        if q or body is not None and (not isinstance(body, dict) or not isinstance(body.get('id'), str) or not body['id'] or body['id'].startswith('transfer-')):
+        record_id = body.get('id') if isinstance(body, dict) else None
+        if q or body is not None and (not isinstance(record_id, str) or not record_id
+                                      or record_id.startswith(wallet.TRANSFER_PREFIX)):
             return http_response(400, {'error': 'Invalid wallet request.'})
         try:
-            state = wallet.snapshot(self.hub.chat) if body is None else wallet.update(self.hub.chat, body, actor='user', record_id=body['id'])
+            state = wallet.snapshot(self.hub.chat) if body is None else wallet.update(self.hub.chat, body, actor='user', record_id=record_id)
             return http_response(200, state)
         except UserError as exc:
             return http_response(400, {'error': str(exc)})

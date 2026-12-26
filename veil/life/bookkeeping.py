@@ -8,6 +8,7 @@ from datetime import date, datetime
 from uuid import uuid4
 
 from veil.core.agent_types import ToolRejected, UserError
+from veil.life.wallet import snapshot
 
 DEFAULT_CATEGORIES = [
     dict(id=i, label=l, type=t, iconId=icon, barColor=color, tintBg=f'bg-[{bg}]')
@@ -61,7 +62,7 @@ def get_state(db, wallet):
     alipay = accounts[DEFAULT_ACCOUNT['id']]
     # Project settled transfers once from their wallet receipts, before deriving account balances.
     for row in wallet['transactions']:
-        if row['id'].startswith('transfer-') and row['action'] in ('reward','gift'):
+        if row.get('is_transfer'):
             category = 'allowance' if row['action'] == 'reward' else 'allowance_return'
             stamp = datetime.fromisoformat(row['at']).astimezone()
             rows['transactions'].append({
@@ -239,7 +240,6 @@ def execute(chat, body=None, *, actor='user', record_id=None):
                 save(db,'categories', category)
         if not db.execute('SELECT 1 FROM accounts WHERE id=?', (DEFAULT_ACCOUNT['id'],)).fetchone():
             save(db, 'accounts', DEFAULT_ACCOUNT)
-        from veil.life.wallet import snapshot
         wallet = snapshot(chat)
         try:
             state = get_state(db, wallet)

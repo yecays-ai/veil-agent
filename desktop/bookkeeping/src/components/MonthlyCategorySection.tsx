@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { currentMonthKey, formatCurrency, categoryTotals } from '../ledger/ledger';
+import { currentMonthKey, formatCurrency, categoryTotals, totals } from '../ledger/ledger';
 import {
   CategoryMeta,
   TransactionCategory,
@@ -19,10 +19,10 @@ export const MonthlyCategorySection: React.FC<MonthlyCategorySectionProps> = ({
   onDrillDownCategory,
 }) => {
   const month = currentMonthKey();
-  const groups=useMemo(()=> (['expense','income'] as const).map(type=>{
-    const rows=transactions.filter(tx=>tx.monthKey===month&&tx.type===type);
-    return {type,rows:categoryTotals(categories,rows),total:rows.reduce((sum,tx)=>sum+Math.round(tx.amount*100),0)/100,count:rows.length};
-  }),[categories,transactions,month]);
+  const groups = useMemo(() => (['expense', 'income'] as const).map(type => {
+    const rows = transactions.filter(tx => tx.monthKey === month && tx.type === type);
+    return {type, rows: categoryTotals(categories, rows), total: totals(rows)[type], count: rows.length};
+  }), [categories, transactions, month]);
   return (
     <div className="space-y-3.5">
       {groups.map(({type,rows,total,count})=>{

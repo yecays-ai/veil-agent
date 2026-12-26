@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import {EditableHeadline} from './EditableHeadline';
 import {ApiBudgetPage,type BudgetSummary} from './ApiBudgetPage';
-import { formatCurrency, currentMonthKey } from '../ledger/ledger';
+import { formatCurrency, currentMonthKey, shiftMonth } from '../ledger/ledger';
 import {
   MemberId,
   RecordsFilterState,
@@ -189,7 +189,9 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
             <div className="shrink-0 mb-3.5 flex items-center justify-between gap-2">
               <Segmented<"overview"|"records"|"reports"> label="主视图切换" className="inline-flex items-center p-1 rounded-[13px] bg-ledger-surface-muted" buttonClass="px-4 py-1.5 rounded-[10px] text-[12.5px]" value={centerMode}
                  options={[{id:'overview',label:'本月总览'},{id:'records',label:'双人流水'},{id:'reports',label:'收支报表'}]} onChange={setCenterMode}/>
-              <span className="text-[11.5px] text-ledger-ink-muted tabular-nums">{new Date().toLocaleDateString("zh-CN",{year:"numeric",month:"long"})}</span>
+              {centerMode === 'overview' && (
+                <span className="text-[11.5px] text-ledger-ink-muted tabular-nums">{shiftMonth(currentMonthKey()).label}</span>
+              )}
             </div>
 
             {/* Center Scrollable Content */}
