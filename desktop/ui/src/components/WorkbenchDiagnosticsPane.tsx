@@ -97,6 +97,10 @@ export function WorkbenchDiagnosticsPane({
   }, [hours]);
 
   useEffect(() => {
+    if (!active && openReview) onCloseReview?.();
+  }, [active, openReview, onCloseReview]);
+
+  useEffect(() => {
     onStatus({ count: overview ? issues.length : undefined, updatedAt: overview?.generated_at, busy: task.busy });
   }, [issues.length, onStatus, overview, task.busy]);
 
@@ -155,7 +159,7 @@ export function WorkbenchDiagnosticsPane({
 
   return (
     <div hidden={!active} className={active ? "flex-1 flex flex-col min-h-0 overflow-hidden veil-stage-enter" : "hidden"}>
-      {showReviewDialog && <div className="px-5 pt-3"><MemoryReviewDialog autoOpen={openReview} onClose={onCloseReview} /></div>}
+      {active && showReviewDialog && <div className="px-5 pt-3"><MemoryReviewDialog autoOpen={openReview} onClose={onCloseReview} /></div>}
       {task.error && <p role="alert" className="text-sm px-5 py-2" style={{ color: "var(--veil-danger)" }}>{task.error}</p>}
       {task.busy && !overview && <p className="text-sm px-5 py-2">读取中…</p>}
       <div className="overflow-y-auto veil-scroll flex-1">
