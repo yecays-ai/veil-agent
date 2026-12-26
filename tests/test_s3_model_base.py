@@ -225,7 +225,11 @@ class S3ModelBaseTests(unittest.TestCase):
                 if gemini:
                     self.assertEqual(pool.return_value.post.call_args.kwargs['json']['generationConfig']['maxOutputTokens'], 4096)
                 self.assertEqual(budget.totals()[0] - before, Decimal('0.0322'))
-        self.assertEqual(Budget(self.store).totals(), (Decimal('0.0644'), Decimal('0.0644'), 0))
+                broken = json.loads(json.dumps(payload).replace(image, 'bad!'))
+                pool.return_value.post.return_value = _FakeResponse(200, broken)
+                self.assertEqual(_invoke_generate_image(chat, {'prompt': 'boat'}, False)[1], '出错')
+                self.assertEqual(budget.totals()[0] - before, Decimal('0.0644'))
+        self.assertEqual(Budget(self.store).totals(), (Decimal('0.1288'), Decimal('0.1288'), 0))
 
     def test_optional_image_gen_and_character_face_reference_closure(self):
         cfg = load_character(self.root, 'test')

@@ -40,7 +40,7 @@ def today_model_costs(run, stamp, *, by_route=False):
         if ((settled or {}).get('accounting') or row.get('accounting')) in NOT_SENT_ACCOUNTINGS:
             continue
         model = row.get('model', '?')
-        key = (row.get('provider_key'), model) if by_route else model
+        key = (row.get('route_key') or row.get('provider_key'), model) if by_route else model
         spent, calls, pending = totals.get(key, (Decimal(0), 0, Decimal(0)))
         if settled is None:
             totals[key] = spent, calls, pending + Decimal(row['amount'])

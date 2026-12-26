@@ -91,6 +91,20 @@ class CalendarAgreementsTest(unittest.TestCase):
         self.records.undo_auto(receipt['undo_id'])
         self.assertEqual(self.records.read()[0]['state'], 'cancelled')
 
+    def test_calendar_sees_the_same_sealed_batch_as_chat(self):
+        message = '[悄悄话]' + json.dumps({'secret': 'hidden-text', 'hint': 'visible-card'})
+        batch = [{'role': 'user', 'content': 'tomorrow'}, {'role': 'user', 'content': message}]
+        self.history([{'role': 'user', 'content': 'retracted', 'recalled': True}, *batch])
+        agent = self.agent(None)
+        with patch.object(threading.Thread, 'start'):
+            agent.consider('tomorrow\n' + message, 'ok', user_events=batch)
+        user, _, recent = agent.pending.pop()
+        for visible in (user, str(recent)):
+            self.assertIn('tomorrow', visible)
+            self.assertIn('visible-card', visible)
+            self.assertNotIn('hidden-text', visible)
+            self.assertNotIn('retracted', visible)
+
     def test_confirmation_preserves_date_at_end_of_long_history_row(self):
         self.cfg.provider['max_input_tokens'] = 131072
 

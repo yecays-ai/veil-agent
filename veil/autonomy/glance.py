@@ -259,5 +259,5 @@ class GlanceController:
             last = json.loads((self.chat.store.root / self.last_path).read_text(encoding='utf-8')).get('activity')
         except (OSError, ValueError, UnicodeError, AttributeError):
             last = None
-        return {'glance_enabled': enabled, 'glance_next_at': self._next_at.isoformat() if self._next_at else None,
+        return {'glance_enabled': enabled, 'glance_next_at': self._next_at.isoformat() if self._next_at and not activity_paused(self.chat.cfg, 'glance') else None,
                 'glance_activity': [glance_activity_outcome(last, self.chat.cfg, self.chat.store)] if isinstance(last, dict) else []}

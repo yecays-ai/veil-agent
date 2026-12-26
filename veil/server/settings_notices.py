@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from veil.autonomy import phone_push
 from veil.core.agent_types import identity_text, user_name, UserError, format_cny
+from veil.core.model_settings import activity_paused
 
 
 def notify_user_action(hub, text):
@@ -290,6 +291,9 @@ def publish_maintenance(hub):
             return
         if not hub.activity.enabled():
             emit('autonomy', '', '自主活动已关闭。此前的活动结果仍可回查。')
+            return
+        if activity_paused(chat.cfg, 'autonomy'):
+            emit('autonomy', '', '自主活动没有可用模型，已暂停。')
             return
         next_at, _ = controller._next_wake_details()
         last = controller.rows[-1] if controller.rows else {}

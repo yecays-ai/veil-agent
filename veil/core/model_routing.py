@@ -10,9 +10,9 @@ import time
 
 from veil.core.agent_types import BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now
 from veil.core.budget import token_calibration_key
-from veil.core.facts import is_deepseek_official, is_openai_official, request_byte_size, requires_user_wake_after_system, thinking_enabled
+from veil.core.facts import is_deepseek_official, is_openai_official, requires_user_wake_after_system, thinking_enabled
 from veil.core.model_client import SubscriptionLimit, complete_reserved_request
-from veil.core.model_settings import BUILTIN_PREFIX, PLAN_LOGIN, PLAN_PROTOCOL, TOKEN_PRICES, SettingsError, output_capacity
+from veil.core.model_settings import BUILTIN_PREFIX, PLAN_LOGIN, PLAN_PROTOCOL, TOKEN_PRICES, SettingsError, billing_route_key, output_capacity
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 
@@ -183,7 +183,7 @@ def _pricing_summary(provider):
 def _run_reserved_call(budget, model, messages, cfg, role, reservation, *, router=None, route_id=None, source='chat', run_id='',
                        request_id='', stopped=None, input_bytes=None, previous_usage=(None, None), accept_unknown_usage=False,
                        accounting=None, unknown_accounting='request-usage-unknown', **options):
-    def failed(exc):
+    def failed(exc, *, late=False):
         kind, allow, retry_after = classify_provider_error(exc)
         if kind != 'invalid_payload' and messages_have_images(messages) and is_image_input_rejection(exc):
             kind, allow, retry_after = 'image_unsupported', True, None
@@ -193,7 +193,7 @@ def _run_reserved_call(budget, model, messages, cfg, role, reservation, *, route
             acct = (unknown_accounting if unknown_accounting != 'request-usage-unknown'
                     else 'image-input-rejected' if kind == 'image_unsupported' else f'failover-{kind}')
             budget.settle_upper_bound(reservation, accounting=acct)
-        if router and route_id:
+        if not late and router and route_id:
             try:
                 router.record_failure(route_id, kind, exc, retry_after=retry_after, cfg=cfg,
                                       request_id=request_id or reservation, source=source, run_id=run_id)
@@ -360,8 +360,11 @@ class ModelRouter:
                 'max_input_tokens': int(p.get('max_input_tokens') or 0),
                 'max_output_tokens': p.get('max_output_tokens'),
             }
-            key = (token_calibration_key(c['name'], p), p['model'])
-            paid, _, pending = spend.get(key, (Decimal(0), 0, Decimal(0)))
+            paid, _, pending = spend.get((billing_route_key(p), p['model']), (Decimal(0), 0, Decimal(0)))
+            legacy = spend.get((token_calibration_key(c['name'], p), p['model']))
+            if legacy:
+                paid += legacy[0]
+                pending += legacy[2]
             pricing = {**_pricing_summary(p), 'today_spend_cny': format_cny(paid), 'pending_cny': format_cny(pending)}
             rows.append({**_model_info(c), 'is_default': c['is_default'], 'authorized': True, 'key_set': c['key_set'],
                          'capabilities': caps, 'pricing': pricing,
@@ -413,15 +416,9 @@ class ModelRouter:
         wake_room = (bg.run_budget - chat.budget.wake_cost(cfg.id, bg.run_id)
                      if role == 'autonomy' and tools is not None and bg and bg.run_id and bg.run_budget is not None else None)
         has_bg = any(m and m.active_context() for m in (getattr(notices, 'subagents', None), getattr(notices, 'host_jobs', None)))
-        reserved = reserved or Decimal(0)
-        if window is not None:
-            ceiling = max(0, min(ceiling, window - input_tokens))
-        # Near a hard spending cap, budget text by UTF-8 bytes without shrinking the context window.
-        if (not cfg.provider.get('cny_per_call') and cfg.provider['input_cny_per_million']
-                and min(chat.budget.headroom()) + reserved < chat.budget.estimate_reserve_amount(replace(cfg, max_output_tokens=ceiling))):
-            input_tokens = max(input_tokens, min(cfg.provider['max_input_tokens'], request_byte_size(model_messages, tools)))
-        tokens = chat.budget.fit_output(cfg, ceiling, messages=model_messages, tools=tools, reserved=reserved, wake_room=wake_room,
-                                        estimated_input_tokens=input_tokens, output_budget_divisor=2 if role == 'peter' and has_bg else 1)
+        tokens, input_tokens = chat.budget.fit_request(
+            cfg, ceiling, messages=model_messages, tools=tools, reserved=reserved or Decimal(0), wake_room=wake_room,
+            context_window=window, estimated_input_tokens=input_tokens, output_budget_divisor=2 if role == 'peter' and has_bg else 1)
         if tokens < 1:
             raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
         opts = cfg.provider.get('_request_options', {})
@@ -554,7 +551,7 @@ class ModelRouter:
     def wake_tool_route_fits(self, chat, messages, tools, room):
         for c in self._candidates_for_role(chat.cfg, 'autonomy'):
             _, prep = self._prepare_candidate(chat.cfg, chat.budget, chat.model, c, 'autonomy', messages, tools, autonomy=chat.turn.autonomy)
-            if prep and chat.budget.fit_output(prep[0], 1, messages=prep[1], tools=tools, wake_room=room, estimated_input_tokens=prep[3]):
+            if prep and chat.budget.fit_request(prep[0], 1, messages=prep[2], tools=tools, wake_room=room, estimated_input_tokens=prep[3])[0]:
                 return True
         return False
 

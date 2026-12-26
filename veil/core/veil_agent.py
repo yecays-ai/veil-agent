@@ -101,7 +101,7 @@ class Chat:
                                         host_execution_allowed=lambda: getattr(files, 'host_execution_enabled', False) is True)
         if (cfg.tools or {}).get('enabled', True):
             self.mcp_services.start_healing()
-        self.host_turn, self.paused_tasks = HostTurn(cfg.id), PausedTasks(self.model_router, store, cfg.id)
+        self.host_turn, self.paused_tasks = HostTurn(cfg.id), PausedTasks(self.model_router, budget, cfg.id)
         self.long_tasks = LongTaskStore(store, cfg.id, host_jobs=hasattr(self.user_notices, 'host_jobs'))
         self.investigation = InvestigationCheckpoint(store, cfg.id, self.long_tasks)
         self.life_records = LifeRecords(store, cfg.id, cfg)

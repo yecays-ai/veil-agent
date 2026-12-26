@@ -2,6 +2,7 @@
 import base64
 from dataclasses import replace
 from decimal import Decimal, InvalidOperation
+import hashlib
 import json
 import math
 import os
@@ -163,6 +164,11 @@ def _route_key(provider, *, legacy=False):
     if not legacy:
         parts.append(provider.get('protocol', 'openai'))
     return json.dumps(parts, ensure_ascii=False, separators=(',', ':'))
+
+
+def billing_route_key(provider):
+    # Keep editable labels and raw endpoint details out of the ledger identity.
+    return hashlib.sha256(_route_key(provider).encode('utf-8')).hexdigest()
 
 
 def request_options_for(provider, data, role):

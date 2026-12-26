@@ -182,7 +182,7 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                         output('（等回复时打的字没有收到，请重新输入。）')
                     continue
                 chat_delivery.emit_reply_bubbles(chat, output)
-                calendar_agreements.consider(text, str(reply))
+                calendar_agreements.consider(text, str(reply), user_events=user_events)
                 if drop():
                     output('（等回复时打的字没有收到，请重新输入。）')
             if ext_cmd:

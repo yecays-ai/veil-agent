@@ -164,6 +164,7 @@ class AutonomyController:
         self._read_alarms()
         self._read_rhythm()
         self.active, self.claimed_wake_reason, self.missed_shown = False, None, set()
+        self.claimed_alarm_ids = set()
 
     def _validate_rows(self):
         str_fields = ('started_at', 'finished_at', 'decision', 'reason', 'result_reason', 'current_focus', 'next_step')
@@ -389,6 +390,8 @@ class AutonomyController:
         state = self.activity.snapshot()
         if not state['enabled']:
             return None, '自主活动已暂停。'
+        if activity_paused(self.chat.cfg, 'autonomy'):
+            return None, '自主活动未分配可用模型，已暂停，闹钟保留。'
         if self._eligible_count() >= self.daily_max_runs:
             return None, '今日自主活动次数已用完。'
         periodic = self._periodic_next_wake(state)
@@ -531,7 +534,9 @@ class AutonomyController:
             return False
         if alarms:
             if claim:
-                self._transition_alarms({a['alarm_id'] for a in alarms}, 'consumed')
+                ids = {a['alarm_id'] for a in alarms}
+                self._transition_alarms(ids, 'consumed')
+                self.claimed_alarm_ids = ids
                 notes = [a['reason'] for a in alarms]
                 self.claimed_wake_reason = notes[0] if len(notes) == 1 else notes
             return True
@@ -539,17 +544,26 @@ class AutonomyController:
         if next_at is None or current < next_at:
             return False
         if claim:
+            self.claimed_alarm_ids.clear()
             self.claimed_wake_reason = None
         return True
 
+    def _activity_history(self, limit):
+        rows = self.rows[-limit:]
+        if not rows:
+            return []
+        receipts = self.chat.budget.wake_receipts(self.chat.cfg.id, (r['started_at'] for r in rows))
+        return [{**activity_view(r), **receipts.get(r['started_at'], {})} for r in rows]
+
     def status(self):
         next_at, next_reason = self._next_wake_details()
-        last = activity_view(self.rows[-1]) if self.rows else None
+        history = self._activity_history(20)
+        last = history[-1] if history else None
         return {
             'next_wake_at': next_at.isoformat() if next_at else None,
             'next_wake_reason': '当前没有已排定的唤醒时间。' if next_at is None and next_reason is None else next_reason,
             'last_result': (f"{last['result']}：{last['result_reason']}" if last else '')[:180],
-            'last_activity': last, 'activity_history': [activity_view(r) for r in self.rows[-20:]],
+            'last_activity': last, 'activity_history': history,
             'autonomy_busy': self.active, 'wakes_today': self._eligible_count(), 'daily_max_runs': self.daily_max_runs,
             'quiet_hours': self.quiet_text() or None, 'quiet_enabled': self.quiet_enabled(), 'rhythm': self.rhythm_text(),
             'scheduled_wakes': [{'id': a['alarm_id'], 'at': a['at'], 'note': a['reason']} for a in self._pending_alarms()],
@@ -680,6 +694,15 @@ class AutonomyController:
 
     def run(self):
         wake_reason, self.claimed_wake_reason = self.claimed_wake_reason, None
+        ids, self.claimed_alarm_ids = self.claimed_alarm_ids, set()
+        if activity_paused(self.chat.cfg, 'autonomy'):
+            try:
+                if ids:
+                    self._transition_alarms(ids, 'pending')
+            finally:
+                if state := self._background_state():
+                    state.reset_claim()
+            return
         started_at, self.active = now(), True
         record = {'started_at': started_at, 'finished_at': None, 'decision': '', 'reason': '', 'tools': [],
                   'lab_files_changed': [], 'result': '失败', 'result_reason': '', 'current_focus': '', 'next_step': '', 'cost_cny': '0'}
@@ -747,9 +770,8 @@ class AutonomyController:
                 record['lab_files_changed'] = lab_files_changed(record['tools'])
                 finish_result(record, turn.tool_stop_reason if turn is not None else '', budget_exhausted)
                 record['finished_at'] = now()
-                cost = self.chat.budget.wake_cost(self.chat.cfg.id, started_at)
-                record['cost_cny'] = str(cost)
-                if grant and not cost and not self.chat.budget.wake_paid_dispatched(self.chat.cfg.id, started_at):
+                record.update(self.chat.budget.wake_receipts(self.chat.cfg.id, [started_at]).get(started_at, {}))
+                if grant and not self.chat.budget.wake_paid_dispatched(self.chat.cfg.id, started_at):
                     pending_approvals.release_unsent_budget_grant(started_at)
                 actual = (turn.actual_model or getattr(self.chat.cfg, 'provider', None) or {}) if turn is not None else {}
                 record['model'] = str(actual.get('label') or actual.get('model') or '')
@@ -772,9 +794,10 @@ class AutonomyController:
         if not self.rows:
             return task_line + ('还没有自主活动记录。' if not task_line else '')
         lines = []
-        for saved in reversed(self.rows[-10:]):
-            row = activity_view(saved)
+        for row in reversed(self._activity_history(10)):
             lines.append(f"{row['started_at']} | {row['decision'] or '未留下决定'} | {row['result']}：{row['result_reason']} | ¥{row['cost_cny']}")
+            if Decimal(row.get('pending_cny', '0')):
+                lines[-1] += f"（待结 ¥{row['pending_cny']}）"
             if row['lab_files_changed']:
                 lines.append('已留存文件：' + '、'.join(row['lab_files_changed']))
             lines.extend(f"工具：{i['tool']} | {i['path']} | {tool_state(i)}" for i in row['tools'])

@@ -107,7 +107,15 @@ daily_budget_cny = "2"
                 self.assertEqual(models.primary_id(), mid)
             models.use('autonomy', api)
             self.assertTrue(self.controller.claim_due())
+            models.use('autonomy', FOLLOW_CHAT)
+            self.controller.run()
+            self.assertIsNone(self.controller.status()['next_wake_at'])
+            self.assertIsNone(glance.status()['glance_next_at'])
+            self.assertEqual(self.controller._eligible_count(), 0)
+            self.assertEqual(self.controller._read_alarms()[0]['state'], 'pending')
+            self.model.assert_not_called()
             models.use('peter', api)
+            self.assertTrue(self.controller.claim_due())
             models.save({'endpoints': [], 'models': []})
 
     def test_wake_restores_approval_only_for_confirmed_not_sent(self):
@@ -593,6 +601,26 @@ daily_budget_cny = "2"
         self.save_activity_limits(self.chat, {'daily_max_runs': 1})
         self.assertEqual(restarted.wake_budget(self.cfg, self.budget)['next_run_budget_cny'], 0)
         self.assertEqual(restarted.wake_budget(self.cfg, self.budget)['remaining_runs'], 0)
+
+    def test_activity_receipt_tracks_late_charges_without_rewriting_the_wake(self):
+        self.activity.set(True)
+        self.controller.run()
+        original = self.controller.rows[-1]
+        run_id = original['started_at']
+        with self.budget.autonomous(self.cfg.id, wake_id=run_id):
+            request, amount = self.budget.reserve(self.cfg)
+            self.budget.mark_dispatched(request)
+        pending = self.controller.status()['last_activity']
+        self.assertEqual(Decimal(pending['pending_cny']), amount)
+        self.assertEqual(pending['cost_cny'], original['cost_cny'])
+        self.assertIn('待结', self.controller.command())
+        self.budget.settle(request, self.cfg, 100, 1, 0)
+        reopened = AutonomyController(self.chat, self.hub)
+        latest = reopened.status()['activity_history'][-1]
+        self.assertEqual(latest['pending_cny'], '0')
+        self.assertGreater(Decimal(latest['cost_cny']), Decimal(original['cost_cny']))
+        self.assertIn('¥' + latest['cost_cny'], reopened.command())
+        self.assertNotIn('待结', reopened.command())
 
     def test_requests_started_by_wake_are_charged_to_its_single_pool(self):
         self.save_activity_limits(self.chat, {'autonomy': '5', 'daily_max_runs': 12})

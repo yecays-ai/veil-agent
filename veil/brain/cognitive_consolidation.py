@@ -511,7 +511,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         if stopped():
             return dict(result, status='skipped', reason='stopped')
         try:
-            request_cfg = self.budget.fit_background(request_cfg, messages, COST_CATEGORY, cap, input_tokens=input_tokens)
+            request_cfg, input_tokens = self.budget.fit_background(request_cfg, messages, COST_CATEGORY, cap, input_tokens=input_tokens)
             request_id, reserved = self.budget.reserve(request_cfg, estimated_input_tokens=input_tokens, category=COST_CATEGORY,
                                                        accounting=COST_ACCOUNTING, category_daily=cap)
         except BudgetExceeded:

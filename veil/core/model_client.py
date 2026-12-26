@@ -28,6 +28,8 @@ class ProviderHTTPError(RuntimeError):
 
 
 class SubscriptionLimit(ProviderHTTPError):
+    code = 'subscription_sharing_usage_limit_exceeded'
+
     def __init__(self):
         super().__init__(429, 'ChatGPT 订阅用量已达上限，本次未产生按量费用。')
 
@@ -281,7 +283,7 @@ def complete_reserved_request(budget, model, messages, cfg, role, reservation, *
         budget.settle_upper_bound(reservation, accounting=unknown_accounting)
         raise
     if isinstance(response, Future):
-        budget.settle_after_stop(response, reservation, cfg, input_bytes=input_bytes, accounting=accounting,
+        budget.settle_after_stop(response, reservation, cfg, provider_failure=provider_failure, input_bytes=input_bytes, accounting=accounting,
                                  category=category, previous_usage=previous_usage, unknown_accounting=unknown_accounting)
         return None, None, None
     if response is None and (stopped is not None or provider_failure is not None):
@@ -341,7 +343,7 @@ def _call_plan(client, model, messages, tools, options, *, want_message, detail)
                 break
             if event.type in ('response.failed', 'response.incomplete', 'error'):
                 error = getattr(getattr(event, 'response', None), 'error', event)
-                if getattr(error, 'code', None) == 'subscription_sharing_usage_limit_exceeded':
+                if getattr(error, 'code', None) == SubscriptionLimit.code:
                     raise SubscriptionLimit()
                 raise RuntimeError('ChatGPT 订阅请求未完成。')
         else:
@@ -366,7 +368,7 @@ def connection_not_sent(exc):
 
 def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=None):
     from httpx import Client, ConnectError, ConnectTimeout
-    from openai import APIConnectionError, OpenAI
+    from openai import APIConnectionError, OpenAI, RateLimitError
     clients, http_pools, lock = {}, {}, threading.Lock()
 
     def _snapshot(p, role):
@@ -436,6 +438,10 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
                                       want_message=tools is not None or message_output, detail=detail)
             except PlanError as exc:
                 raise RequestNotSent(str(exc)) from exc
+            except RateLimitError as exc:
+                if exc.code == SubscriptionLimit.code:
+                    raise SubscriptionLimit() from exc
+                raise
             except APIConnectionError as exc:
                 if connection_not_sent(exc):
                     raise RequestNotSent('未能建立 ChatGPT 连接，本次未发送。') from exc
@@ -533,6 +539,12 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
         img_cfg = replace(img_cfg, max_output_tokens=cap or 0)
     res_id, _ = budget.reserve(img_cfg, category='image_gen', accounting='image-gen')
 
+    def decode_image(encoded):
+        try:
+            return base64.b64decode(encoded)
+        except (TypeError, ValueError) as exc:
+            raise UserError('生图接口返回的图片编码无效。') from exc
+
     def settle_image(prompt_tokens, output_tokens, cache):
         if per_call:
             budget.settle_estimate((res_id, None), 'image-gen')
@@ -563,12 +575,13 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
                 budget.settle_upper_bound(res_id, accounting='image-gen-failed')
                 raise ProviderHTTPError(resp.status_code, resp.text[:400], response=resp)
             data = resp.json()
+            settle_image(*_parse_gemini_usage(data.get('usageMetadata')))
             raw_bytes, suffix, note_parts = None, None, []
             for part in ((data.get('candidates') or [{}])[0].get('content') or {}).get('parts') or ():
                 if not isinstance(part, dict):
                     continue
                 if isinstance(inl := part.get('inlineData'), dict) and inl.get('data'):
-                    raw_bytes = base64.b64decode(inl['data'])
+                    raw_bytes = decode_image(inl['data'])
                     kind = sniff_image(raw_bytes)
                     suffix = f'.{kind}' if kind else '.png'
                 elif isinstance(txt := part.get('text'), str):
@@ -578,7 +591,6 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
                         txt = _MD_DATA_IMG_RE.sub('', txt).strip()
                     if txt:
                         note_parts.append(txt)
-            settle_image(*_parse_gemini_usage(data.get('usageMetadata')))
             if not raw_bytes or not suffix:
                 raise UserError('生图接口未返回有效图片数据。')
             meta = inspect_attachment('generated' + suffix, raw_bytes)
@@ -604,7 +616,7 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
         b64 = item.get('b64_json')
         if not isinstance(b64, str) or not b64:
             raise UserError('生图接口未返回 base64 图片数据。')
-        raw_bytes = base64.b64decode(b64)
+        raw_bytes = decode_image(b64)
         kind = sniff_image(raw_bytes) or 'png'
         meta = inspect_attachment(f'generated.{kind}', raw_bytes)
         return raw_bytes, meta['suffix'], meta['mime'], str(item.get('revised_prompt') or '')

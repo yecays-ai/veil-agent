@@ -1037,6 +1037,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         reopened_hub._flush_autonomy_messages()
         task = restarted.paused_tasks.paused_task()
         self.assertEqual(task['status'], 'completed', str(restarted.turn.tool_summaries) or task.get('failure_reason'))
+        self.assertEqual(Decimal(task['cost_cny']), restarted.budget.wake_cost('test', task['autonomy_run_id']))
+        self.assertEqual(task['pending_cny'], '0')
         found = [row for row in store.read('test/chat.jsonl') if row.get('content') == 'A real resumed bubble.']
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]['autonomy_run_id'], waiting['autonomy_run_id'])
@@ -1582,6 +1584,20 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(settlements[0]['released_amount'], settlements[0]['reserved_amount'])
         self.assertTrue(any(row['type'] == 'dispatch' and row['id'] == settlements[0]['id']
                             for row in store.read('costs.jsonl')))
+
+        from concurrent.futures import Future
+
+        from veil.core.model_client import ProviderHTTPError
+        from veil.core.model_routing import settle_model_call
+
+        late = Future()
+        reserved, _ = budget.reserve(chat.cfg)
+        budget.mark_dispatched(reserved)
+        with patch('veil.core.model_client.call_model', return_value=late):
+            settle_model_call(budget, chat.model, [], chat.cfg, 'peter', reserved)
+        late.set_exception(ProviderHTTPError(422, bad['error']['message']))
+        self.assertEqual(Budget(Store(store.root)).totals(), (0, 0, 0))
+        self.assertEqual(store.read('costs.jsonl')[-1]['accounting'], 'provider-rejected-payload')
 
     def test_notice_wake_boundary_is_chosen_for_actual_route(self):
         from veil.core.model_routing import ModelRouter

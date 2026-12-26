@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import uuid
 
-from veil.core.agent_types import identity_text, RequestFailed, TooLong, UserError, format_cny, now
+from veil.core.agent_types import identity_text, RequestFailed, TooLong, UserError, now
 from veil.core.model_routing import (
     RATE_LIMIT_COOLDOWN_BASE_SECONDS, _can_auto_resume, _parse_iso, _redact,
     read_routing_state, save_routing_state,
@@ -476,15 +476,27 @@ DEFAULT_MAX_RESUME_ATTEMPTS = 3
 class PausedTasks:
     """Own paused records; persist atomically alongside candidate cooldowns."""
 
-    def __init__(self, router, store, character_id):
-        self.router, self.store = router, store
-        self.path = store.root / character_id / 'model-routing.json'
+    def __init__(self, router, budget, character_id):
+        self.router, self.store = router, budget.store
+        self.budget, self.character_id = budget, character_id
+        self.path = self.store.root / character_id / 'model-routing.json'
         self._claimed_task_id = None
         self.last_terminal_notice = None
 
     def paused_task(self, task_id=None):
         with self.store.mutex:
-            return self.find(read_routing_state(self.path), task_id)
+            state = read_routing_state(self.path)
+        return self.find(state, task_id)
+
+    def _charges(self, run_id):
+        if not run_id:
+            return {}
+        return self.budget.wake_receipts(self.character_id, [run_id]).get(run_id, {})
+
+    def find(self, state, task_id=None):
+        task = self._find(state, task_id)
+        if task:
+            return {**task, **self._charges(task.get('autonomy_run_id'))}
 
     def _record_terminal_notice(self, task, text):
         """Remember one user-visible terminal resume result so the scheduler can deliver it once."""
@@ -506,6 +518,8 @@ class PausedTasks:
     def save_paused_task(self, chat, *, role, autonomy, request_id, goal, input_text,
                          completed_results, failure_reason, failed_candidates=(),
                          cost_cny='0', task_id='', reply_route=None, reply_origin=None):
+        run_id = chat.bg.run_id if autonomy and chat.bg else None
+        charges = self._charges(run_id)
         with self.store.mutex:
             state = read_routing_state(self.path)
             pending = self._records(state)
@@ -533,7 +547,7 @@ class PausedTasks:
                 'updated_at': now_iso,
                 'role': role,
                 'autonomy': bool(autonomy),
-                'autonomy_run_id': (chat.bg.run_id if chat.bg else None) if autonomy else None,
+                'autonomy_run_id': run_id,
                 'autonomy_base_budget': (
                     str(max(Decimal(0), chat.bg.run_budget - chat.budget.current_grant()))
                     if autonomy and chat.bg and chat.bg.run_budget is not None else None
@@ -544,7 +558,7 @@ class PausedTasks:
                 'goal': str(goal or '')[:500],
                 'input_text': str(input_text or '')[:1000],
                 'completed_results': compact_results,
-                'cost_cny': str(cost_cny),
+                'cost_cny': str(cost_cny), **charges,
                 'failure_reason': _redact(failure_reason),
                 'failed_candidates': list(failed_candidates or ())[:10],
                 'resume_after': self._earliest_resume_after(chat, role, state),
@@ -573,7 +587,7 @@ class PausedTasks:
         save_routing_state(self.path, state)
 
     @classmethod
-    def find(cls, state, task_id=None):
+    def _find(cls, state, task_id=None):
         tasks = cls._records(state)
         if task_id:
             return next((task for task in tasks if task['id'] == task_id), None)
@@ -585,7 +599,7 @@ class PausedTasks:
             state = read_routing_state(self.path)
             targets = (self._records(state) if reason == 'new_conversation' else
                        [task for task in self._records(state) if task.get('request_id') == request_id]
-                       if request_id else [self.find(state, task_id)])
+                       if request_id else [self._find(state, task_id)])
             changed = False
             for task in targets:
                 if task and task['status'] in ('waiting', 'resuming'):
@@ -598,17 +612,20 @@ class PausedTasks:
 
     def is_paused_task_cancelled(self, task_id=None):
         with self.store.mutex:
-            task = self.find(read_routing_state(self.path), task_id)
+            task = self._find(read_routing_state(self.path), task_id)
             return not task or task['status'] in ('cancelled', 'completed', 'exhausted')
 
-    def _finish_claim(self, task_id, completed, failure=None):
+    def _finish_claim(self, claimed, completed, failure=None):
+        task_id = claimed['id']
+        charges = self._charges(claimed.get('autonomy_run_id'))
         with self.store.mutex:
             state = read_routing_state(self.path)
-            task = self.find(state, task_id)
+            task = self._find(state, task_id)
             if task_id == self._claimed_task_id:
                 self._claimed_task_id = None
             if not task or task['status'] != 'resuming':
                 return task
+            task.update(charges)
             failures = getattr(failure, 'failed_candidates', ()) if failure is not None else ()
             retry = failure is None or bool(failures and _can_auto_resume(failures))
             task['status'] = ('completed' if completed else 'exhausted'
@@ -683,7 +700,7 @@ class PausedTasks:
             task['updated_at'] = now_dt.isoformat()
             self._save(state)
             self._claimed_task_id = task['id']
-            return dict(task)
+        return {**task, **self._charges(task.get('autonomy_run_id'))}
 
     def resume(self, chat, task, output, runner, publish_receipt):
         task_id = task.get('id')
@@ -700,16 +717,16 @@ class PausedTasks:
         try:
             self._resume_wake(chat, task, text, send, output, runner)
         except (TooLong, RequestFailed, UserError) as exc:
-            terminal = self._finish_claim(task_id, False, exc)
+            terminal = self._finish_claim(task, False, exc)
             if terminal and (terminal['status'] == 'exhausted' or
                              terminal['status'] == 'cancelled' and terminal.get('cancel_reason') != 'user_stop'
                              and not chat.user_stop.is_set()):
                 publish_receipt(chat, task, output, terminal=terminal)
         except BaseException:
-            self._finish_claim(task_id, False)
+            self._finish_claim(task, False)
             raise
         else:
-            self._finish_claim(task_id, True)
+            self._finish_claim(task, True)
 
     @staticmethod
     def _resume_wake(chat, task, text, send, output, runner):
@@ -738,6 +755,7 @@ class PausedTasks:
                 raise UserError('续跑尝试发送消息，但都没有送达。')
 
     def resume_context(self, task):
+        task = {**task, **self._charges(task.get('autonomy_run_id'))}
         completed = task.get('completed_results') or []
         done_text = '; '.join(
             f"{recorded_tool_name(item)} {item['path']} ({item['state']})" for item in completed if isinstance(item, dict)
@@ -746,6 +764,7 @@ class PausedTasks:
             'resume_request_id': task.get('request_id') or '',
             'goal': task.get('goal') or task.get('input_text') or '',
             'spent_cny': task.get('cost_cny') or '0',
+            'pending_cny': task.get('pending_cny') or '0',
             'prior_tools': done_text,
             'previous_failure': task.get('failure_reason') or '',
         }, ensure_ascii=False, separators=(',', ':'))
@@ -762,14 +781,10 @@ def record_paused_task(chat, exc, *, request_id, text):
     task = chat.long_tasks.read()
     task_id = task['task_id'] if isinstance(task, dict) and task.get('status') == 'active' else ''
     goal = str(text or '')[:500]
-    try:
-        cost = chat.budget.wake_cost(chat.cfg.id, chat.bg.run_id) if chat.bg and chat.bg.run_id else Decimal(0)
-    except UserError:
-        cost = Decimal(0)
     return tasks.save_paused_task(
         chat, role='autonomy', autonomy=True, request_id=request_id, goal=goal,
         input_text=text, completed_results=list(chat.turn.tool_summaries or ()),
         failure_reason=str(exc), failed_candidates=getattr(exc, 'failed_candidates', ()),
-        cost_cny=format_cny(cost), task_id=task_id,
+        task_id=task_id,
         reply_route=chat.turn.reply_route, reply_origin=chat.turn.reply_origin,
     )

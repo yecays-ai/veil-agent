@@ -85,6 +85,8 @@ function fixture(name, api, props = {}, globals = {}) {
             ? { jsx, jsxs: jsx, Fragment: "fragment" }
             : id === "../liveChat"
               ? liveChat
+              : id === "../modelCatalog"
+                ? load(id)
               : id === "lucide-react"
                 ? new Proxy({}, { get: (_, id) => String(id) })
                 : id === "react-easy-crop"

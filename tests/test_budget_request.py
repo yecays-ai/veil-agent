@@ -96,6 +96,21 @@ class BudgetGrantSpendTests(unittest.TestCase):
             self.budget.reserve(self.cfg, messages=messages)
         self.assertEqual(self.cfg.autonomy['daily_budget_cny'], Decimal('2'))
 
+    def test_tight_activity_and_module_limits_use_the_same_conservative_input_as_reservation(self):
+        messages = [{'role': 'user', 'content': 'x' * 1000}]
+        fit = dict(messages=messages, tools=None)
+        limit = Decimal('0.0019')
+        self.assertEqual(self.budget.fit_request(self.cfg, 50, **fit)[0], 50)
+        self.assertEqual(self.budget.fit_request(self.cfg, 50, module_room=limit, **fit)[0], 0)
+        for activity in (self.budget.autonomous, self.budget.glancing):
+            with activity(self.cfg.id, limit):
+                self.assertEqual(self.budget.fit_request(self.cfg, 50, **fit)[0], 0)
+        self.budget.daily = Decimal('0.003')
+        output, inputs = self.budget.fit_request(self.cfg, 50, **fit)
+        self.assertGreater(output, 0)
+        self.assertGreaterEqual(inputs, 1000)
+        self.assertLessEqual(Decimal(inputs * 2 + output * 8) / 1000000, self.budget.daily)
+
     def test_output_fit_does_not_mix_expired_and_current_periods(self):
         old, new = '2026-11-30T23:59:59+08:00', '2026-12-01T00:00:00+08:00'
         self.budget.daily = self.budget.monthly = self.budget.autonomy_daily = Decimal(0)
@@ -103,8 +118,8 @@ class BudgetGrantSpendTests(unittest.TestCase):
         messages = [{'role': 'user', 'content': 'hi'}]
         with self.budget.autonomous(self.cfg.id), self.budget.granted(Decimal('1')):
             self.budget.clock = Mock(side_effect=[old, new])
-            self.assertEqual(self.budget.fit_output(self.cfg, 20, messages=messages, tools=None), 20)
-            self.assertEqual(self.budget.fit_output(self.cfg, 20, messages=messages, tools=None), 0)
+            self.assertEqual(self.budget.fit_request(self.cfg, 20, messages=messages, tools=None)[0], 20)
+            self.assertEqual(self.budget.fit_request(self.cfg, 20, messages=messages, tools=None)[0], 0)
 
 
 class AutonomyBudgetRequestTests(unittest.TestCase):

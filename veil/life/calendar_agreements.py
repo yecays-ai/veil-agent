@@ -9,7 +9,7 @@ from veil.core.model_settings import request_config
 from datetime import date, timedelta
 
 from veil import prompts
-from veil.core.agent_types import UserError, identity_text, now
+from veil.core.agent_types import UserError, character_can_read_chat, character_chat_text, identity_text, now
 
 class CalendarAgreements:
     def __init__(self, chat, output):
@@ -19,7 +19,7 @@ class CalendarAgreements:
         self.pending=deque()
         self.worker=None
 
-    def consider(self, user, reply):
+    def consider(self, user, reply, *, user_events=None):
         if not isinstance(user, str) or not isinstance(reply, str):
             return
         try:
@@ -28,8 +28,17 @@ class CalendarAgreements:
             recent = self.chat.store.read_tail(self.chat.path, 6)
         except (OSError, ValueError, UserError):
             return
-        context = [{'role': row['role'], 'content': row.get('content', '')}
-                   for row in recent if row.get('role') in ('user', 'assistant')]
+        def visible(row):
+            return character_can_read_chat(row) and not row.get('recalled')
+
+        context = [{'role': row['role'], 'content': character_chat_text(row.get('content', ''), row.get('message_id'))}
+                   for row in recent if row.get('role') in ('user', 'assistant') and visible(row)]
+        if user_events:
+            user = '\n'.join(character_chat_text(row.get('content', ''), row.get('message_id'))
+                             for row in user_events if visible(row))
+        else:
+            user = character_chat_text(user)
+        reply = character_chat_text(reply)
         with self.lock:
             self.pending.append((user, reply, context))
             if self.worker is not None and self.worker.is_alive():
