@@ -8,6 +8,7 @@ import json
 import math
 import os
 import sys
+import tempfile
 import threading
 import time
 import wave
@@ -19,7 +20,10 @@ RATE = 16000
 KWS_DIR = "sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20"
 SPEAKER_MODEL = "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
 SPEAKER_THRESHOLD = 0.60
-PROFILE_NAME = "voice-wake-profile.json"
+
+
+class VoiceWakeError(ValueError):
+    """A safe, actionable message for the user."""
 
 
 def emit(kind, **fields):
@@ -35,7 +39,7 @@ def keyword_tokens(lexicon, name):
         if word in wanted and word not in found:
             found[word] = phones.strip()
     if not all(found.get(word) for word in words):
-        raise ValueError("The character name is not in the English wake-word lexicon.")
+        raise VoiceWakeError("角色名不在英文唤醒词词典中，请使用受支持的英文名。")
     return " ".join(found[word] for word in words) + " @VEIL_WAKE\n"
 
 
@@ -69,14 +73,15 @@ class LocalVoice:
     def load_keyword(self):
         folder = self.models / KWS_DIR
         prefix = "epoch-13-avg-2-chunk-16-left-64"
-        keyword_file = self.models / "keywords.txt"
-        atomic_write_bytes(keyword_file, keyword_tokens(folder / "en.phone", self.name).encode())
-        self.kws = self.sherpa.KeywordSpotter(
-            tokens=str(folder / "tokens.txt"),
-            encoder=str(folder / f"encoder-{prefix}.int8.onnx"),
-            decoder=str(folder / f"decoder-{prefix}.onnx"),
-            joiner=str(folder / f"joiner-{prefix}.int8.onnx"),
-            keywords_file=str(keyword_file), num_threads=1, provider="cpu")
+        with tempfile.TemporaryDirectory(dir=self.profile.parent) as temporary:
+            keyword_file = Path(temporary) / "keywords.txt"
+            atomic_write_bytes(keyword_file, keyword_tokens(folder / "en.phone", self.name).encode())
+            self.kws = self.sherpa.KeywordSpotter(
+                tokens=str(folder / "tokens.txt"),
+                encoder=str(folder / f"encoder-{prefix}.int8.onnx"),
+                decoder=str(folder / f"decoder-{prefix}.onnx"),
+                joiner=str(folder / f"joiner-{prefix}.int8.onnx"),
+                keywords_file=str(keyword_file), num_threads=1, provider="cpu")
 
     def speaker(self):
         if self.extractor is None:
@@ -114,9 +119,10 @@ class LocalVoice:
     def manager(self, vectors):
         dim = self.speaker().dim
         manager = self.sherpa.SpeakerEmbeddingManager(dim)
-        if not vectors or not all(len(v) == dim and all(math.isfinite(x) for x in v)
+        if not vectors or not all(isinstance(v, list) and len(v) == dim
+                                  and all(isinstance(x, (int, float)) and math.isfinite(x) for x in v)
                                   for v in vectors) or not manager.add("owner", vectors):
-            raise ValueError("Invalid local voice enrollment. Record it again.")
+            raise VoiceWakeError("本机声纹无效，请重新录入。")
         return manager
 
     def segments(self, deadline=None):
@@ -152,19 +158,23 @@ class LocalVoice:
                 }, allow_nan=False).encode())
                 emit("enrolled")
                 return
-        raise ValueError("声纹录入超时，原声纹未修改。")
+        raise VoiceWakeError("声纹录入超时，原声纹未修改。")
 
     def listen(self):
-        saved = json.loads(self.profile.read_text(encoding="utf-8"))
-        if saved.get("model") != SPEAKER_MODEL or len(saved.get("vectors", [])) != 3:
-            raise ValueError("请先录入声纹。")
+        try:
+            saved = json.loads(self.profile.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise VoiceWakeError("无法读取本机声纹，请先录入声纹。") from error
+        vectors = saved.get("vectors") if isinstance(saved, dict) else None
+        if not isinstance(vectors, list) or len(vectors) != 3 or saved.get("model") != SPEAKER_MODEL:
+            raise VoiceWakeError("本机声纹无效，请重新录入。")
         self.load_keyword()
         emit("status", text=f"监听中 · Hey {self.name}")
         for samples in self.segments():
             if not self.keyword(samples):
                 continue
             vector = self.embedding(samples)
-            matches = vector is not None and self.manager(saved["vectors"]).verify("owner", vector, SPEAKER_THRESHOLD)
+            matches = vector is not None and self.manager(vectors).verify("owner", vector, SPEAKER_THRESHOLD)
             self.extractor = None  # Keep the larger speaker model out of the idle listener.
             if matches:
                 emit("voice", data=base64.b64encode(wav_bytes(samples)).decode("ascii"),
@@ -193,6 +203,9 @@ def main():
         else:
             engine.listen()
         return 0
+    except VoiceWakeError as error:
+        emit("error", text=str(error))
+        return 1
     except Exception as error:
         emit("error", text=f"语音唤醒未启动或已停止：{type(error).__name__}。请检查录入、音频设备和模型安装。")
         return 1

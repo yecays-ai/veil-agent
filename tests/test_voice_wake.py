@@ -7,7 +7,9 @@ from unittest.mock import Mock, patch
 from veil.server.voice_wake import (
     SPEAKER_MODEL,
     LocalVoice,
+    VoiceWakeError,
     keyword_tokens,
+    main,
 )
 
 
@@ -19,6 +21,23 @@ class VoiceWakeTests(unittest.TestCase):
             self.assertEqual(keyword_tokens(lexicon, "Mira"), "HH EY1 M IH1 R AH0 @VEIL_WAKE\n")
             with self.assertRaises(ValueError):
                 keyword_tokens(lexicon, "Unknown")
+
+    def test_safe_errors_are_actionable_but_other_errors_are_not_exposed(self):
+        args = ["voice_wake", "listen", "--name", "Mira", "--root", ".", "--profile", "test"]
+        for error, expected in (
+            (VoiceWakeError("请重新录入"), "请重新录入"),
+            (RuntimeError("private-path"), None),
+        ):
+            with self.subTest(error=type(error).__name__), patch("sys.argv", args), \
+                    patch("veil.server.voice_wake.LocalVoice", side_effect=error), \
+                    patch("veil.server.voice_wake.emit") as emitted:
+                self.assertEqual(main(), 1)
+                text = emitted.call_args.kwargs["text"]
+                if expected:
+                    self.assertEqual(text, expected)
+                else:
+                    self.assertIn("RuntimeError", text)
+                    self.assertNotIn("private-path", text)
 
     def test_local_gate_and_single_command(self):
         with tempfile.TemporaryDirectory() as tmp:

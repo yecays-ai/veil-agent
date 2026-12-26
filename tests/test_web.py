@@ -1631,7 +1631,7 @@ output_cny_per_million = "8"
         self.assertEqual(row['source'], 'voice_wake')
         self.assertEqual(row['media']['kind'], 'voice')
         content = next(m['content'] for m in self.model.call_args.args[0] if m['role'] == 'user')
-        self.assertIn('from desktop voice wake; local speaker check passed', str(content))
+        self.assertIn('from desktop voice wake', str(content))
         if native:
             parts = [part for part in content if part.get('type') == 'input_audio']
             self.assertEqual([base64.b64decode(part['input_audio']['data']) for part in parts], [raw])

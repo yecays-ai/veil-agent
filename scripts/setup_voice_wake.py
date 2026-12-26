@@ -1,4 +1,5 @@
 """Install the optional local Windows voice models in a separate environment."""
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -6,7 +7,7 @@ import tempfile
 import venv
 from hashlib import sha256
 from pathlib import Path
-from urllib.request import urlretrieve
+from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = ROOT / ".deps" / "voice-wake"
@@ -36,7 +37,8 @@ def main():
         for tag, name, digest in ASSETS:
             destination = Path(temporary) / name
             print(f"Downloading {name}", flush=True)
-            urlretrieve(f"{RELEASE}{tag}/{name}", destination)
+            with urlopen(f"{RELEASE}{tag}/{name}", timeout=60) as response, destination.open("wb") as target:
+                shutil.copyfileobj(response, target)
             if sha256(destination.read_bytes()).hexdigest() != digest.lower():
                 raise ValueError(f"Checksum mismatch: {name}")
             if name.endswith(".tar.bz2"):
