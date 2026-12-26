@@ -433,5 +433,23 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(['cactus'], refs)
         self.assertEqual('chosen', memory.last_recall_debug['judge']['status'])
 
+    def test_prefetch_logs_index_refresh_failure_without_leaking_query(self):
+        memory = self.memory()
+        broken_index = Mock()
+        broken_index.refresh.side_effect = OSError('secret-db-path-123')
+        memory.judge._index = lambda: broken_index
+        memory.judge._embed = lambda _q: None
+        try:
+            with self.assertLogs('veil.brain.recall.recall_judge', level='WARNING') as captured:
+                future = memory.judge.prefetch('my private diary query')
+            self.assertIsNotNone(future)
+            future.result(timeout=2.0)
+        finally:
+            memory.judge.close()
+        joined = '\n'.join(captured.output)
+        self.assertIn('Recall index refresh failed (OSError)', joined)
+        self.assertNotIn('secret-db-path-123', joined)
+        self.assertNotIn('my private diary query', joined)
+
 if __name__ == '__main__':
     unittest.main()

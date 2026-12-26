@@ -1090,5 +1090,54 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertLessEqual(len(calls), 3)
 
 
+    def test_budget_query_and_recovery_failures_log_without_leaking_or_reporting_zero(self):
+        from veil.core.agent_types import UserError
+
+        now = ['2026-12-03T23:40:00+08:00']
+        _, _, budget, memory, profile, native = self.brain(now)
+        self.hold(native, 'Quiet walk', 'We talked quietly about winter.', why_remembered='Warm memory')
+        dispatched = []
+
+        def fake_model(messages, **kwargs):
+            dispatched.append(messages)
+            return '{}', 10, 5, 0, 'stop'
+
+        cons = self.dream(memory, profile, fake_model, now_fn=lambda: now[0])
+        cons.update_settings({'enabled': True, 'min_new_items': 1, 'daily_budget_cny': 1.0})
+
+        with patch.object(budget, 'category_totals', side_effect=OSError('secret-api-key-999 /private/path')):
+            with self.assertLogs('veil.brain.cognitive_consolidation', level='WARNING') as captured:
+                st = cons.status()
+        self.assertIsNone(st['budget']['spent_cny'])
+        self.assertIsNone(st['budget']['remaining_cny'])
+        self.assertTrue(st['budget'].get('unavailable'))
+        self.assertEqual(st['effective']['code'], 'budget_unavailable')
+        joined = '\n'.join(captured.output)
+        self.assertIn('Dream budget category totals query failed (OSError)', joined)
+        self.assertNotIn('secret-api-key-999', joined)
+        self.assertNotIn('/private/path', joined)
+
+        with patch.object(budget, 'category_totals', side_effect=UserError('ledger unreadable')):
+            res = cons.run_once(trigger='manual', force=True)
+        self.assertFalse(res['ok'])
+        self.assertEqual(res['reason'], 'ledger_unavailable')
+        self.assertEqual(dispatched, [])
+
+        with patch.object(budget, 'reserve', side_effect=UserError('reserve blocked')):
+            res2 = cons.run_once(trigger='manual', force=True)
+        self.assertFalse(res2['ok'])
+        self.assertEqual(res2['reason'], 'ledger_unavailable')
+        self.assertEqual(dispatched, [])
+
+        snap_state = {'budget_exhausted_snapshot': {'day': '2026-12-03', 'cap': '1.0', 'shared_daily': '5'}}
+        with patch.object(budget, 'daily_limit', side_effect=RuntimeError('secret-token-abc')):
+            with self.assertLogs('veil.brain.cognitive_consolidation', level='WARNING') as captured2:
+                recovered = cons._budget_recovered(snap_state, cons.settings(), '2026-12-03')
+        self.assertFalse(recovered)
+        joined2 = '\n'.join(captured2.output)
+        self.assertIn('Dream budget recovery check failed (RuntimeError)', joined2)
+        self.assertNotIn('secret-token-abc', joined2)
+
+
 if __name__ == '__main__':
     unittest.main()
