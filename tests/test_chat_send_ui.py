@@ -190,6 +190,24 @@ class ChatSendUITests(unittest.TestCase):
             expect(dfr.get_by_role('button').filter(has_text='Transfer fixture')).to_contain_text('+¥1.00')
             expect(desktop.locator('html')).to_have_attribute('data-theme', 'midnight')
             expect(dfr.locator('html')).to_have_attribute('data-theme', 'midnight')
+            fr.get_by_text('Reward fixture', exact=True).click()
+            dfr.get_by_text('Reward fixture', exact=True).click()
+            editor = dfr.get_by_role('dialog', name='编辑零花钱小票')
+            editor.get_by_placeholder('0.00').fill('2.40')
+            editor.locator('textarea').fill('Desktop revision')
+            editor.get_by_role('button', name='保存修改').click()
+            expect(editor).to_be_hidden()
+            expect(dfr.get_by_text('Desktop revision', exact=True)).to_be_visible()
+            page.bring_to_front()
+            with page.expect_response(lambda r: '/api/bookkeeping' in r.url and r.request.method == 'GET') as updated:
+                fr.locator('body').evaluate("el => el.ownerDocument.defaultView.dispatchEvent(new Event('focus'))")
+            self.assertEqual(updated.value.json()['wallet']['pocket_cents'], 290)
+            expect(fr.get_by_text('Desktop revision', exact=True)).to_be_attached()
+            stale = fr.get_by_role('dialog', name='编辑零花钱小票')
+            expect(stale.locator('textarea')).to_have_value('Reward fixture')
+            stale.get_by_role('button', name='删除', exact=True).click()
+            expect(stale.get_by_role('status')).to_contain_text('小票已变更')
+            self.assertEqual(request('/api/wallet')['data']['pocket_cents'], 290)
             page.reload()  # A shared-app deep link remains on its current page.
             fr.get_by_role('button',name='流水',exact=True).click()
             expect(fr.get_by_role('button').filter(has_text='Transfer fixture').get_by_text('R', exact=True)).to_be_visible()
@@ -197,6 +215,17 @@ class ChatSendUITests(unittest.TestCase):
             expect(fr.get_by_text('前往 Mira 钱包修改小票',exact=True)).to_be_visible()
             expect(fr.get_by_role('dialog',name='账单详情').get_by_text('支付宝',exact=True)).to_be_visible()
             expect(fr.get_by_role('button',name='删除',exact=True)).to_have_count(0)
+
+            # The first days of January are still in December's billing cycle.
+            self.assertTrue(request('/api/bookkeeping', {'action': 'save_prefs', 'data': {'monthStartDay': 15}})['ok'])
+            desktop.clock.set_fixed_time('2027-01-05T12:00:00+08:00')
+            desktop.reload()
+            expect(dfr.get_by_text('2026年12月', exact=True)).to_be_visible()
+            dfr.get_by_text('收支报表', exact=True).click()
+            expect(dfr.get_by_label('选择报表时间')).to_have_text('2026年12月')
+            expect(dfr.get_by_text('2027年1月', exact=True)).to_have_count(0)
+            dfr.get_by_text('手机预览', exact=True).click()
+            expect(dfr.locator('header')).to_contain_text('2026年12月')
             browser.close()
 
     def test_gift_receipts_on_phone_and_desktop(self):

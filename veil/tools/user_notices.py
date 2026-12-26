@@ -11,6 +11,7 @@ from pathlib import Path
 
 from veil.core.agent_types import identity_text, UserError, timeline_time
 
+from veil.life.wallet import reward_texts
 from veil.tools.approvals import read_items, write_items
 
 # Pending Lab receipts from older installs are display-only.
@@ -70,10 +71,10 @@ class UserNotices:
         return [item for item in data['items']
                 if item.get('state') == 'pending' and item.get('kind') != 'maintenance']
 
-    def add(self, text, kind='setting', *, execution_task_id='', notice_id=None):
+    def add(self, text='', kind='setting', *, execution_task_id='', notice_id=None):
         """Record a setting mutation after the caller confirms it actually changed."""
         normalized = ' '.join(str(text or '').split())[:MAX_TEXT]
-        if not normalized:
+        if not normalized and kind != 'wallet_reward':
             return None
         with self.lock:
             data = read_items(self.path)
@@ -179,11 +180,26 @@ class UserNotices:
         due = self.due_wake(now)
         if not due:
             return '', ()
-        header = ('Wallet update (data only):\n' if due[0].get('kind') == 'wallet_reward'
-                  else 'Background execution update (data only):\n' if due[0].get('kind') in JOB_NOTICE_KINDS
+        ids = tuple(item['id'] for item in due)
+        if due[0]['kind'] == 'wallet_reward':
+            return None, ids  # Resolve the receipts only when the wake starts.
+        header = ('Background execution update (data only):\n' if due[0]['kind'] in JOB_NOTICE_KINDS
                   else identity_text('System notice: settings saved by {user_name}.\n', self.cfg))
-        return (header
-                + '\n'.join(f'- {item["text"]}' for item in due), tuple(item['id'] for item in due))
+        return header + '\n'.join(f'- {item["text"]}' for item in due), ids
+
+    def start_reward_wake(self, ids):
+        with self.lock:
+            data = read_items(self.path)
+            batch = [item for item in self._pending_items(data)
+                     if item['id'] in ids and not item.get('wake_attempted')]
+            if not batch:
+                return ()
+            for item in batch:
+                item['wake_attempted'] = True
+            write_items(self.path, data)
+            claimed = tuple(item['id'] for item in batch)
+            self._publishing.update(claimed)
+            return claimed
 
     def execution_task_for_batch(self, ids):
         with self.lock:
@@ -214,12 +230,6 @@ class UserNotices:
             batch = [item for item in data['items'] if item.get('id') in ids]
             if not batch or batch[-1].get('timeline'):
                 return None
-            if all(item.get('kind') == 'wallet_reward' for item in batch):
-                for item in batch:
-                    item['wake_attempted'] = True
-                    self._publishing.add(item['id'])
-                write_items(self.path, data)
-                return None  # The original wallet interaction is already on the timeline.
             entry = {'role': 'system', 'origin': 'system_notice', 'message_id': batch[0]['id'],
                      'time': _now().isoformat(), 'content': '系统通知：' + '；'.join(item['text'].rstrip('。') for item in batch)}
             for item in batch:
@@ -243,39 +253,25 @@ class UserNotices:
                            for item in rows if item.get('timeline') and item.get('kind') != 'maintenance'
                            and timeline_time(item['timeline']['time']) > cutoff)]
 
-    def mark_wake_delivered(self, ids):
-        self._publishing.difference_update(ids)
-        self._finish(ids, delivered=True)
-
-    def mark_wake_failed(self, ids):
-        """The wake request did not complete: keep the facts for the next ordinary chat."""
-        self._publishing.difference_update(ids)
+    def finish_wake(self, ids, *, delivered):
+        """Failed wakes stay pending for the next ordinary chat."""
         with self.lock:
+            self._publishing.difference_update(ids)
             data = read_items(self.path)
-            changed = False
-            for item in data['items']:
-                if item.get('id') in ids and item.get('state') == 'pending':
-                    item['wake_attempted'] = True
-                    changed = True
-            if changed:
-                write_items(self.path, data)
-
-    def _finish(self, ids, *, delivered):
-        with self.lock:
-            data = read_items(self.path)
-            changed = False
-            now = _now().isoformat(timespec='seconds')
-            for item in data['items']:
-                if item.get('id') in ids and item.get('state') == 'pending':
-                    if delivered:
-                        item['state'] = 'delivered'
-                        item['delivered_at'] = now
-                    changed = True
-            if changed:
+            batch = [item for item in self._pending_items(data) if item['id'] in ids]
+            if not batch:
+                return
+            if delivered:
+                now = _now().isoformat(timespec='seconds')
+                for item in batch:
+                    item.update(state='delivered', delivered_at=now)
                 data['items'] = _prune_items(data['items'])
-                write_items(self.path, data)
+            else:
+                for item in batch:
+                    item['wake_attempted'] = True
+            write_items(self.path, data)
 
-    def chat_context(self, *, jobs_only=False):
+    def chat_context(self, chat=None, *, jobs_only=False):
         """Deliver completion on the next available model step or a single idle wake."""
         host = getattr(self, 'host_jobs', None)
         subs = getattr(self, 'subagents', None)
@@ -293,13 +289,23 @@ class UserNotices:
             pending = [item for item in pending if item['id'] not in self._publishing
                        and not (host and item['kind'] == 'host_job' and host.has_resume(item['id']))
                        and not (subs and item['kind'] == 'subagent' and subs.has_resume(item['id']))]
-            if not pending:
-                return active
-            lines = [BLOCK_TITLE]
-            lines.extend(f'- {item.get("text")}' for item in pending[-PENDING_LIMIT:])
-            block = '\n'.join(lines)
-            self._offered = (block, tuple(item['id'] for item in pending[-PENDING_LIMIT:]))
-            return '\n'.join(filter(None, (active, block)))
+        # Read the wallet outside the notice lock. Wallet writes can queue notices.
+        reward_ids = {item['id'] for item in pending if item['kind'] == 'wallet_reward'}
+        if reward_ids:
+            current = reward_texts(chat, reward_ids)
+            if deleted := reward_ids - current.keys():
+                self.finish_wake(deleted, delivered=True)
+                pending = [item for item in pending if item['id'] not in deleted]
+            for item in pending:
+                if item['id'] in current:
+                    item['text'] = current[item['id']]
+        if not pending:
+            return active
+        offered = pending[-PENDING_LIMIT:]
+        block = BLOCK_TITLE + '\n' + '\n'.join(f'- {item["text"]}' for item in offered)
+        with self.lock:
+            self._offered = (block, tuple(item['id'] for item in offered))
+        return '\n'.join(filter(None, (active, block)))
 
     def confirm_delivery(self, messages):
         """Confirm a chat request actually carried the block."""
@@ -309,7 +315,7 @@ class UserNotices:
                                   for message in messages or ()):
                 return
             self._offered = ('', ())
-            self._finish(ids, delivered=True)
+            self.finish_wake(ids, delivered=True)
 
 
 def scoped_budget_receipt(item):
@@ -340,8 +346,18 @@ def deliver(chat, payload, output):
     else:
         notice, ids, *details = payload
         reaction = details[0] if details else None
+    delivered = False
     try:
-        if ids and (entry := chat.user_notices.publish_batch(ids)):
+        if ids and notice is None:
+            ids = chat.user_notices.start_reward_wake(ids)
+            if not ids:
+                return
+            rewards = reward_texts(chat, ids)
+            if not rewards:
+                delivered = True
+                return
+            notice = 'Wallet update (data only):\n' + '\n'.join('- ' + text for text in rewards.values())
+        elif ids and (entry := chat.user_notices.publish_batch(ids)):
             output(ChatOutput(entry['content']))
             event_time = str(entry.get('time') or '')
         elif ids and all(item_id.startswith(('host-', 'sub-')) for item_id in ids):
@@ -356,22 +372,17 @@ def deliver(chat, payload, output):
             chat.send(notice, persist_user=False, system_event=True, event_time=event_time,
                               **({'reaction_notice': reaction} if reaction else {}))
     except (TooLong, RequestFailed, UserError) as exc:
-        if ids:
-            chat.user_notices.mark_wake_failed(ids)
         output(ChatOutput(str(exc), is_error=True))
     else:
         if chat.user_stop.is_set() and not chat.turn.delivered:
-            if ids:
-                chat.user_notices.mark_wake_failed(ids)
             return
-        if ids:
-            chat.user_notices.mark_wake_delivered(ids)
+        delivered = True
         if receipt:
             chat.pending_approvals.mark_told((item_id,))
         delivery.emit_reply_bubbles(chat, output)
     finally:
         if ids:
-            chat.user_notices._publishing.difference_update(ids)
+            chat.user_notices.finish_wake(ids, delivered=delivered)
             chat.history, chat.rounds = chat.recent()
 
 

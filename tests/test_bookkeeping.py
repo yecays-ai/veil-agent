@@ -25,6 +25,43 @@ class BookkeepingTests(unittest.TestCase):
         self.assertEqual(code, status, result)
         return result
 
+    def test_edits_compare_the_opened_row_and_only_calibrate_an_explicit_balance(self):
+        account = self.api('save_account', dict(id='alipay', name='Pay', kind='alipay', balance_cents=10000))['accounts'][0]
+        tx = dict(id='lunch', title='Lunch', category='daily', type='expense', amount_cents=2300,
+                  memberId='lan', accountId=account['id'], dateKey='2026-12-24', timeLabel='12:00')
+        original = self.api('add_transaction', tx)['transactions'][0]
+        rename = dict(id=account['id'], name='Renamed', kind='alipay')
+        self.api('save_account', dict(rename, balance_cents=8500), expected=account, status=400)
+        self.api('delete_account', id=account['id'], expected=account, status=400)
+        result = self.api('save_account', rename, expected=account)
+        self.assertEqual(result['accounts'][0]['balance_cents'], 7700)
+        newer = self.api('edit_transaction', dict(tx, note='other device'), expected=original)
+        self.api('edit_transaction', dict(tx, amount_cents=1200), expected=original, status=400)
+        self.api('delete_transaction', id=tx['id'], expected=original, status=400)
+        self.assertEqual(self.api(), newer)
+
+    def test_export_restores_category_deletion_and_reimports_without_recalibrating(self):
+        self.api('delete_category', id='transport')
+        self.api('save_account', dict(id='alipay',name='Pay',kind='alipay',balance_cents=10000))
+        f = self.fixture
+        from veil.life.wallet import settle_transfer
+        settle_transfer(f.hub.chat, {'recipient':'character', 'amount':'5', 'note':'Tip'}, 'tip', 'receive')
+        backup = self.api('add_transaction', dict(id='lunch', title='Lunch', category='daily', memberId='lan',
+            type='expense', amount_cents=1000, dateKey='2026-12-24', timeLabel='12:00'))
+        del backup['wallet']
+        backup['linkedAllowance'] = [t for t in backup['transactions'] if t.get('linkedReceiptId')]
+        backup['transactions'] = [t for t in backup['transactions'] if not t.get('linkedReceiptId')]
+        f.hub.chat = Chat(replace(f.cfg, id='fresh'), f.store, Budget(f.store), f.model)
+        for first in (True, False):
+            preview = self.api('import_preview', backup)
+            self.assertIs(preview['restore'], first)
+            self.assertEqual(preview['counts'], dict(transactions=int(first), categories=0, accounts=0))
+            restored = self.api('import_commit', backup, token=preview['token'])
+            self.assertEqual(restored['accounts'][0]['balance_cents'], 8500)
+            self.assertEqual(restored['categories'], backup['categories'])
+            self.assertEqual(restored['transactions'], backup['transactions'])
+            self.assertFalse(restored['wallet']['transactions'])
+
     def test_shared_ledger(self):
         initial = self.api()
         self.assertFalse(initial['transactions'])
@@ -156,13 +193,146 @@ class BookkeepingTests(unittest.TestCase):
         self.assertEqual(state['accounts'][0]['balance_cents'], -100)
         self.assertEqual(self.api()['transactions'][0]['id'], 'saved')
         reward = dict(action='reward', id='retry-reward', amount_cents=100, reason='Surprise')
-        from veil.life.wallet import update
-        with patch.object(chat.user_notices, 'add', side_effect=OSError('notice unavailable')):
-            with self.assertRaises(OSError):
-                update(chat, reward, actor='user', record_id=reward['id'])
-        self.assertEqual(self.fixture.call('/api/wallet',reward)[1]['pocket_cents'],100)
-        self.assertEqual(self.fixture.call('/api/wallet',reward)[1]['pocket_cents'],100)
-        self.assertEqual(len(chat.user_notices.claim_wake()[1]),1)
+        with patch.object(chat.user_notices, 'add', side_effect=OSError('notice unavailable')), \
+                self.assertLogs('veil.life.wallet', 'WARNING'):
+            status, result = self.fixture.call('/api/wallet', reward)
+        self.assertEqual((status, result['pocket_cents']), (200, 100))
+        self.assertIn('已保存', result['warning'])
+        self.assertEqual(self.fixture.call('/api/wallet', reward)[1]['pocket_cents'], 100)
+        self.assertEqual(len(self.api()['wallet']['transactions']), 1)
+
+    def test_reward_wake_follows_the_receipt_even_after_claim_and_restart(self):
+        from unittest.mock import patch
+
+        from veil.tools.user_notices import deliver
+
+        f = self.fixture
+        reward = dict(action='reward', id='bonus', amount_cents=3500, reason='Old reason')
+        self.assertEqual(f.call('/api/wallet', reward)[0], 200)
+        queued = f.hub.chat.user_notices.claim_wake()
+        edit = dict(action='edit', id='fix', target_id='bonus', target_revision='bonus',
+                    amount_cents=80, reason='Corrected')
+        self.assertEqual(f.call('/api/wallet', edit)[0], 200)
+        chat = f.hub.chat = Chat(f.cfg, f.store, Budget(f.store), f.model, output=f.hub.output)
+        with patch.object(chat, 'send') as send:
+            deliver(chat, queued, f.hub.output)
+            deliver(chat, queued, f.hub.output)
+            send.assert_called_once()
+            text = send.call_args.args[0]
+            self.assertIn('¥0.80', text)
+            self.assertNotIn('Old reason', text)
+        another = dict(reward, id='second')
+        self.assertEqual(f.call('/api/wallet', another)[0], 200)
+        queued = chat.user_notices.claim_wake()
+        delete = dict(action='delete', id='remove', target_id='second', target_revision='second')
+        self.assertEqual(f.call('/api/wallet', delete)[0], 200)
+        deliver(chat, queued, f.hub.output)
+        f.model.assert_not_called()
+        self.assertEqual(chat.user_notices.claim_wake(), ('', ()))
+        for i in range(20):
+            chat.user_notices.record_timeline(str(i))
+        self.assertEqual(f.call('/api/wallet', reward)[1]['pocket_cents'], 80)
+        self.assertEqual(chat.user_notices.claim_wake(), ('', ()))
+
+    def test_failed_wake_uses_live_receipts_in_next_chat(self):
+        from unittest.mock import patch
+
+        from veil.core.agent_types import RequestFailed
+        from veil.tools.user_notices import deliver
+
+        f = self.fixture
+        for ident in ('bonus', 'withdrawn'):
+            status, state = f.call('/api/wallet', dict(action='reward', id=ident, amount_cents=8500, reason=ident))
+            self.assertEqual(status, 200)
+        f.model.side_effect = RequestFailed('Unavailable')
+        deliver(f.hub.chat, f.hub.input_fn().payload, f.hub.output)
+        with patch('veil.tools.user_notices.write_items', side_effect=OSError('notice file unavailable')):
+            for receipt in state['transactions']:
+                action = 'edit' if receipt['reason'] == 'bonus' else 'delete'
+                status, result = f.call('/api/wallet', dict(action=action, id=action, target_id=receipt['id'],
+                    target_revision=receipt['revision'], amount_cents=600, reason='Corrected'))
+                self.assertEqual(status, 200)
+                self.assertNotIn('warning', result)
+        self.assertEqual(result['pocket_cents'], 600)
+        chat = f.hub.chat = Chat(f.hub.chat.cfg, f.store, Budget(f.store), f.model, output=f.hub.output)
+        f.model.side_effect = None
+        f.model.return_value = (SimpleNamespace(content='Thanks!', tool_calls=[]), 20, 5, 0, 'stop')
+        chat.send('Hello')
+        messages = f.model.call_args.args[0]
+        block = next(m['content'] for m in messages if 'USER ACTION NOTICES' in m['content'])
+        self.assertIn('¥6.00', block)
+        self.assertIn('Corrected', block)
+        self.assertNotIn('¥85.00', block)
+        self.assertNotIn('withdrawn', block)
+        self.assertFalse(chat.user_notices.pending())
+
+    def test_restart_completes_only_the_already_settled_transfer(self):
+        import re
+        from unittest.mock import patch
+
+        from veil.chat.delivery import virtual_card_context
+        from veil.server.chat_timeline import restore_chat_timeline
+
+        f = self.fixture
+        f.hub.busy = False
+        chat = f.hub.chat
+        for amount in ('5.00', '8.00'):
+            card = dict(amount=amount, note='tip', client_id='transfer' + amount[0])
+            self.assertEqual(f.call('/api/message/action', dict(action='create_transfer', card=card))[0], 200)
+        context = virtual_card_context(chat)
+        mid = re.search(r'message_id=(\w+) transfer ¥5\.00', context).group(1)
+        args = json.dumps(dict(message_id=mid, action='receive'))
+        call = SimpleNamespace(id='receive', function=SimpleNamespace(name='card_action', arguments=args))
+        with patch.object(f.store, 'update_record', side_effect=OSError('interrupted')):
+            receipt = _execute_tool_call(chat, call, 'request', 'receive', False, offered=tool_schemas(chat, full=True))
+        self.assertIn('已入账', receipt.result)
+        for _ in range(2):
+            chat = f.hub.chat = Chat(f.cfg, f.store, Budget(f.store), f.model, output=f.hub.output)
+            restore_chat_timeline(f.hub, chat)
+            self.assertNotIn(mid, virtual_card_context(chat))
+            self.assertIn('¥8.00', virtual_card_context(chat))
+            self.assertEqual(self.api()['wallet']['pocket_cents'], 500)
+            self.assertEqual(self.api()['accounts'][0]['balance_cents'], -500)
+            self.assertEqual(sum(r.get('virtual_card_event', {}).get('card_id') == mid for r in chat.history_events), 1)
+
+    def test_settled_card_outside_recent_chat_recovers_once(self):
+        from unittest.mock import patch
+
+        from veil.server.chat_timeline import restore_chat_timeline
+
+        f = self.fixture
+        f.hub.busy = False
+        chat = f.hub.chat
+        f.call('/api/wallet', dict(id='start', action='reward', amount_cents=800))
+
+        def tool(name, **args):
+            call = SimpleNamespace(id=name, function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+            return _execute_tool_call(chat, call, 'request', name, False, offered=tool_schemas(chat, full=True))
+
+        sent = tool('bubble_up', transfer={'amount': 5.05, 'note': 'Window test'})
+        self.assertEqual(sent.state, '成功', sent.result)
+        mid = f.call('/api/chat/search?kind=keepsakes')[1]['items'][0]['id']
+        self.assertIn('message_id=' + mid, sent.result)
+        for i in range(chat.cfg.history_rounds - 1):
+            f.store.append(chat.path, dict(role='user', content=f'Message {i}'))
+        chat.history, chat.rounds = chat.recent()
+        receive = dict(action='card_receive', message_id=mid)
+        with patch.object(f.store, 'update_record', side_effect=OSError('interrupted')):
+            self.assertIn('已入账', f.call('/api/message/action', receive)[1]['message'])
+        f.store.append(chat.path, dict(role='user', content='One more turn'))
+
+        for _ in range(2):
+            chat = f.hub.chat = Chat(chat.cfg, f.store, Budget(f.store), f.model, output=f.hub.output)
+            self.assertNotIn(mid, {r['message_id'] for r in chat.history_events})
+            restore_chat_timeline(f.hub, chat)
+            items = f.call('/api/chat/search?kind=keepsakes')[1]['items']
+            card = next(row for row in items if row['id'] == mid)
+            self.assertEqual(card['virtual_card']['status'], 'received')
+            self.assertEqual(sum(r.get('virtual_card_event', {}).get('card_id') == mid for r in items), 1)
+            state = self.api()
+            self.assertEqual(state['wallet']['pocket_cents'], 295)
+            self.assertEqual(state['accounts'][0]['balance_cents'], 505)
+        self.assertIn('状态：已接收', tool('dig_back', message_id='chat:' + mid).result)
 
     def test_chat_transfer_projects_each_direction_once(self):
         from veil.life.wallet import settle_transfer, update
@@ -239,6 +409,9 @@ class BookkeepingTests(unittest.TestCase):
         def tool(args, call_id, autonomy=False):
             call = SimpleNamespace(id=call_id,function=SimpleNamespace(name='ledger',arguments=json.dumps(args)))
             return _execute_tool_call(chat,call,'request',call_id,autonomy,offered=tool_schemas(chat,full=True))
+        self.assertIn('YYYY-MM', tool(dict(action='view', month='2026-13'), 'month').result)
+        invalid = dict(action='add_transaction', data=dict(tx, dateKey='2026-02-30'))
+        self.assertIn('dateKey', tool(invalid, 'invalid').result)
         tool({'action':'add_transaction','data':tx},'abc')
         tool({'action':'add_transaction','data':tx},'abc')
         self.assertEqual(len(self.api()['transactions']),1)

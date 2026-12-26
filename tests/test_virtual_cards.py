@@ -131,7 +131,7 @@ output_cny_per_million = "8"
         self.assertEqual(self.rows()[0]['virtual_card']['status'], 'pending')
 
         with patch('veil.system.ledger_recovery.os.replace', side_effect=OSError('commit interrupted')):
-            with self.assertRaises(OSError):
+            with self.assertRaisesRegex(UserError, '已入账'):
                 chat_delivery.act_on_virtual_card(self.chat, 'assistant', row['message_id'], 'receive')
         self.assertEqual(len(self.rows()), 1)
         self.assertEqual(self.rows()[0]['virtual_card']['status'], 'pending')

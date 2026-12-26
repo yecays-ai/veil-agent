@@ -10,6 +10,7 @@ from veil.chat.attachment_utils import MEDIA_ID_PATTERN
 from veil.chat.delivery import latest_read_message_id, latest_reply_message_id, unresolved_chat_notice
 from veil.chat.reply_cadence import reconcile_reply_later
 from veil.core.agent_types import ChatOutput, MESSAGE_ID_RE, UserError, identity_text, timeline_time
+from veil.life.wallet import transfer_message_id
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 
 REACTION_REPLY_WINDOW_SECONDS = 300
@@ -249,6 +250,19 @@ def restore_chat_timeline(hub, chat):
     chat.interaction_updated = lambda payload: publish_interaction_update(hub, chat, payload)
     records = chat_interactions.processing_records(chat)
     interaction_events = chat_interactions.read_interactions(chat, records)
+    # An interrupted receipt can outlive the recent chat window.
+    settled = {mid for event in interaction_events if (mid := transfer_message_id(event))}
+    rows = chat.store.read_incremental(chat.path) if settled else ()
+    for row in rows:
+        mid = row.get('message_id')
+        if mid not in settled or row.get('deleted'):
+            continue
+        card = row.get('virtual_card') or {}
+        if card.get('wallet_linked') and card.get('status') == 'pending':
+            try:
+                chat_delivery.act_on_virtual_card(chat, card['recipient'], mid, 'receive', archive=True)
+            except (UserError, ValueError, OSError):
+                hub.push('notice', '转账已入账，卡片回执未能保存。请检查存储后重启重试。')
     states, cutoff = chat_interactions.project_message_states(chat, interaction_events), getattr(chat, 'history_window', {}).get('cutoff', '')
     activities = [{'role': 'interaction_activity', 'content': i['text'], 'time': i['time'], 'optional_interaction': i.get('optional_interaction', False),
                    **({k: i[k] for k in ('pat_actor', 'pat_body')} if i.get('pat_actor') else {})}

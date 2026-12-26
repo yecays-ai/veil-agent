@@ -671,13 +671,13 @@ def create_virtual_card(chat, sender, kind, fields, client_action_id=None):
     return row, True
 
 
-def act_on_virtual_card(chat, actor, message_id, action):
+def act_on_virtual_card(chat, actor, message_id, action, *, archive=False):
     if not isinstance(message_id, str) or not MESSAGE_ID_RE.fullmatch(message_id):
         raise VirtualCardError('无效的消息。', 'The message id is invalid.')
     if not isinstance(action, str):
         raise VirtualCardError('这个操作无效。', 'This card action is invalid.')
     with chat.store.mutex:
-        index, row = chat_interactions.message_record(chat, message_id)
+        index, row = chat_interactions.message_record(chat, message_id, archive=archive)
         if not isinstance(card := row.get('virtual_card'), dict) or card.get('type') not in ('transfer', 'gift'):
             raise VirtualCardError('找不到这张虚拟卡片。', 'That virtual card was not found.')
         if row.get('delivery_rejected'):
@@ -694,7 +694,12 @@ def act_on_virtual_card(chat, actor, message_id, action):
         event = {'role': 'assistant' if is_char else 'user', 'message_id': uuid.uuid4().hex, 'time': now(),
                  'content': event_text(updated, message_id, action, actor, user_name(chat.cfg), chat.cfg.name),
                  'origin': 'reply' if is_char else 'card', 'virtual_card_event': event_payload(updated, message_id, action, actor)}
-        chat.store.update_record(chat.path, index, {'virtual_card': updated, 'content': content}, append=event)
+        try:
+            chat.store.update_record(chat.path, index, {'virtual_card': updated, 'content': content}, append=event)
+        except (OSError, UserError) as exc:
+            if card.get('wallet_linked') and action == 'receive':
+                raise UserError('转账已入账，卡片状态未同步。可再次接收原卡片补齐回执，不会重复入账。') from exc
+            raise
     _refresh_history(chat)
     return updated, event, content
 
@@ -709,8 +714,10 @@ def card_action(chat, arguments):
     try:
         with saving():
             updated, event, content = act_on_virtual_card(chat, 'assistant', args['message_id'], args['action'])
-    except (VirtualCardError, UserError) as exc:
-        return f'{getattr(exc, "en", exc)} Nothing was changed.', '被拒绝', 'card_action'
+    except VirtualCardError as exc:
+        return f'{exc.en} Nothing was changed.', '被拒绝', 'card_action'
+    except UserError as exc:
+        return str(exc), '被拒绝', 'card_action'
     if callable(cb := getattr(chat, 'virtual_card_changed', None)):
         cb(args['message_id'], updated, content)
     ((chat.bg.on_message if chat.turn.autonomy and chat.bg else None) or chat.output)(SavedBubble(chat.cfg.name, event))
@@ -949,7 +956,7 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
     if voice_failure:
         return f'Voice generation failed: {voice_failure} The message was sent as text instead.', '成功', 'bubble_up（语音失败，已发文字）'
     result = (identity_text(
-        f'Sent a virtual {card["type"]} to {{user_name}}. message_id={mid}. '
+        f'Sent a virtual {card["type"]} to {{user_name}}. '
         'It is an in-chat gesture, not real money or property.', chat.cfg)
               if card is not None else 'Sent as a voice message.' if media else 'Sent.')
     if args.get('done') is True and (not autonomy or (bg and bg.is_glance)):

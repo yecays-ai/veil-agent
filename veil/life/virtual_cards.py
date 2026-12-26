@@ -37,7 +37,6 @@ GIFT_STATUS = {
     'accepted': '已收下',
     'declined': '已退回',
 }
-TRANSFER_ACTIONS = frozenset({'receive', 'decline'})
 GIFT_ACTIONS = frozenset({'accept', 'decline'})
 
 

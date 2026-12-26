@@ -7,10 +7,10 @@ import { useMemberNames } from '../ledger/memberNames';
 
 export type PeterSheetActionMode =
   | 'reward'
-  | 'spend'
+  | 'expense'
   | 'fine'
-  | 'piggy_in'
-  | 'piggy_out'
+  | 'save'
+  | 'withdraw'
   | 'goal';
 
 interface PeterActionSheetProps {
@@ -50,7 +50,7 @@ const modeMeta = (names: Record<MemberId, string>): Record<
     buttonLabel: '确认发奖励',
     accentClass: 'bg-[#4E8A74] hover:bg-[#427864]',
   },
-  spend: {
+  expense: {
     heading: '记一笔 '+names.peter+' 支出',
     subtitle: '从口袋零花钱扣除，余额不足时记为欠款',
     amountLabel: '支出金额',
@@ -70,7 +70,7 @@ const modeMeta = (names: Record<MemberId, string>): Record<
     buttonLabel: '确认罚款',
     accentClass: 'bg-[#C8645E] hover:bg-[#B45650]',
   },
-  piggy_in: {
+  save: {
     heading: '往储蓄罐存一点',
     subtitle: '从口袋零花钱转入储蓄罐',
     amountLabel: '存入金额',
@@ -80,7 +80,7 @@ const modeMeta = (names: Record<MemberId, string>): Record<
     buttonLabel: '存进储蓄罐',
     accentClass: 'bg-[#537391] hover:bg-[#46637E]',
   },
-  piggy_out: {
+  withdraw: {
     heading: '从储蓄罐取一点',
     subtitle: '从储蓄罐取出回到口袋零花钱',
     amountLabel: '取出金额',
@@ -106,19 +106,24 @@ interface PeterReceiptEditSheetProps {
   receipt: PeterReceiptItem | null;
   onClose: () => void;
   onSave: (updated: PeterReceiptItem) => Promise<boolean>;
-  onDelete: (id: string) => Promise<boolean>;
+  onDelete: (receipt: PeterReceiptItem) => Promise<boolean>;
 }
 
-export const RECEIPT_TYPE_LABEL: Record<PeterReceiptActionType, string> = {
+const RECEIPT_TYPE_LABEL: Record<PeterReceiptActionType, string> = {
   reward: '奖励',
-  spend: '支出',
+  expense: '支出',
   fine: '罚款',
-  debt: '欠款',
+  gift: '赠送',
+  owe: '欠款',
+  owed: '应收',
   goal: '储蓄目标',
-  piggy_in: '存入储蓄罐',
-  piggy_out: '取出储蓄罐',
-  chat_transfer: '转账卡 · 已接收',
+  save: '存入储蓄罐',
+  withdraw: '取出储蓄罐',
 };
+
+export function receiptLabel(receipt: PeterReceiptItem) {
+  return receipt.isTransfer ? '转账卡 · 已接收' : RECEIPT_TYPE_LABEL[receipt.actionType];
+}
 
 export function PeterActionSheet({mode,currentGoalTitle,currentGoalAmount,pocketBalance,piggyBalance,onClose,onConfirm}:PeterActionSheetProps){
  const names = useMemberNames();
@@ -127,15 +132,15 @@ export function PeterActionSheet({mode,currentGoalTitle,currentGoalAmount,pocket
  return <ReceiptForm key={mode} heading={meta.heading} subtitle={meta.subtitle} amountLabel={meta.amountLabel} placeholder={meta.placeholder}
    defaultTitle={meta.defaultTitle} initialTitle={mode==='goal'?currentGoalTitle:''} initialAmount={mode==='goal'?currentGoalAmount:0}
    presets={meta.presets} accentClass={meta.accentClass} buttonLabel={meta.buttonLabel}
-   available={mode==='piggy_out'?piggyBalance:undefined} balanceHint={mode==='piggy_out'?'储蓄罐当前 ¥'+formatCurrency(piggyBalance):mode==='piggy_in'?'口袋当前 ¥'+formatCurrency(pocketBalance):undefined}
+   available={mode==='withdraw'?piggyBalance:undefined} balanceHint={mode==='withdraw'?'储蓄罐当前 ¥'+formatCurrency(piggyBalance):mode==='save'?'口袋当前 ¥'+formatCurrency(pocketBalance):undefined}
    onClose={onClose} onSubmit={(amount,title)=>onConfirm({mode,amount,title})}/>;
 }
 export function PeterReceiptEditSheet({receipt,onClose,onSave,onDelete}:PeterReceiptEditSheetProps){
  const names = useMemberNames();
  if(!receipt)return null;
- return <ReceiptForm key={receipt.id} heading="编辑小票记录" subtitle={names[receipt.actor === 'user' ? 'lan' : 'peter']+' · '+RECEIPT_TYPE_LABEL[receipt.actionType]+' · '+receipt.timestamp}
+ return <ReceiptForm key={receipt.id} heading="编辑小票记录" subtitle={names[receipt.actor === 'user' ? 'lan' : 'peter']+' · '+receiptLabel(receipt)+' · '+receipt.timestamp}
    amountLabel="金额" initialTitle={receipt.title} initialAmount={receipt.amount} buttonLabel="保存修改" accentClass="bg-ledger-ink hover:bg-ledger-ink-secondary"
-   requireTitle={receipt.actionType==='goal'} onClose={onClose} onSubmit={(amount,title)=>onSave({...receipt,amount,title})} onDelete={()=>onDelete(receipt.id)}/>;
+   requireTitle={receipt.actionType==='goal'} onClose={onClose} onSubmit={(amount,title)=>onSave({...receipt,amount,title})} onDelete={()=>onDelete(receipt)}/>;
 }
 interface ReceiptFormProps{
  heading:string;

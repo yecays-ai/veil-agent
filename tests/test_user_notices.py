@@ -88,12 +88,13 @@ class NoticeFixture(unittest.TestCase):
 class UserNoticeTests(NoticeFixture):
     def test_reward_unexpected_failure_releases_wake_claim(self):
         notices = self.chat.user_notices
-        item = notices.add('Surprise allowance', kind='wallet_reward')
+        from veil.life.wallet import update
+        update(self.chat, dict(action='reward', amount_cents=100, reason='Surprise allowance'), actor='user')
         with patch.object(self.chat, 'send', side_effect=RuntimeError('unexpected')):
             with self.assertRaises(RuntimeError):
                 user_notices.deliver(self.chat, notices.claim_wake(), Mock())
         self.assertFalse(notices._publishing)
-        self.assertIn('Surprise allowance', notices.chat_context())
+        self.assertIn('Surprise allowance', notices.chat_context(self.chat))
         self.assertEqual(notices.claim_wake(), ('', ()))
 
     def test_background_notices_from_distinct_tasks_are_not_merged(self):
@@ -102,7 +103,7 @@ class UserNoticeTests(NoticeFixture):
         second = notices.add('second completed', kind='host_job', execution_task_id='second')
         self.assertEqual(notices.claim_wake()[1], (first['id'],))
         self.assertEqual(notices.execution_task_for_batch((first['id'],)), 'first')
-        notices.mark_wake_delivered((first['id'],))
+        notices.finish_wake((first['id'],), delivered=True)
         self.assertEqual(notices.claim_wake()[1], (second['id'],))
         self.assertEqual(notices.execution_task_for_batch((first['id'], second['id'])), '')
 
@@ -562,7 +563,7 @@ class UserNoticeTests(NoticeFixture):
         self.assertIn('Second job finished', visible['content'])
         self.assertEqual(notices.chat_context(jobs_only=True), '')
         self.assertEqual(notices.chat_context(), '')
-        notices.mark_wake_failed(ids)
+        notices.finish_wake(ids, delivered=False)
         self.assertIn('First job finished', notices.chat_context())
 
     def test_pending_system_notice_does_not_duplicate_regenerated_user_message(self):
@@ -638,7 +639,7 @@ class UserNoticesUnitTests(unittest.TestCase):
         text, ids = self.notices.claim_wake(start + timedelta(seconds=32))
         self.assertEqual(len(ids), 3)
         self.assertNotIn('next batch', text)
-        self.notices.mark_wake_delivered(ids)
+        self.notices.finish_wake(ids, delivered=True)
         self.assertEqual(self.notices.claim_wake(start + timedelta(seconds=60)), ('', ()))
         self.assertIn('next batch', self.notices.claim_wake(start + timedelta(seconds=61))[0])
 

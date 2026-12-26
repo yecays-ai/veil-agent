@@ -58,6 +58,7 @@ export interface CategoryMeta {
 }
 
 export interface RealAccount {
+  original?: {balance_cents: number};
   id: string;
   name: string;
   subtitle: string;
@@ -67,6 +68,7 @@ export interface RealAccount {
 }
 
 export interface TransactionItem {
+  original: object;
   id: string;
   title: string;
   category: TransactionCategory;
@@ -85,7 +87,7 @@ export interface TransactionItem {
   linkedReceiptId?: string;
 }
 
-export type TransactionDraft = Omit<TransactionItem, 'monthKey' | 'dateGroupLabel' | 'dateLabel' | 'accountName'>;
+export type TransactionDraft = Omit<TransactionItem, 'original' | 'monthKey' | 'dateGroupLabel' | 'dateLabel' | 'accountName'>;
 
 export interface ChartPoint {
   id: string;
@@ -110,25 +112,26 @@ export interface RecordsFilterState {
   category: 'all' | TransactionCategory;
 }
 
-// Peter's Virtual Pocket Wallet (Independent from Real Ledger)
 export type PeterReceiptActionType =
   | 'reward'
-  | 'spend'
+  | 'expense'
+  | 'gift'
   | 'fine'
-  | 'debt'
+  | 'owe'
+  | 'owed'
   | 'goal'
-  | 'piggy_in'
-  | 'piggy_out'
-  | 'chat_transfer';
+  | 'save'
+  | 'withdraw';
 
 export interface PeterReceiptItem {
   id: string;
   actionType: PeterReceiptActionType;
+  isTransfer: boolean;
   title: string;
   actor: 'user' | 'character';
   amount: number;
   timestamp: string;
-  revision?: string;
+  revision: string;
 }
 
 export interface PeterWalletState {
