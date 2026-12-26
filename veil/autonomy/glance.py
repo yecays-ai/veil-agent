@@ -190,10 +190,10 @@ class GlanceController:
             record_glance,
         )
         row = {'started_at': started_at, 'finished_at': None, 'decision': '', 'result': '搁置', 'result_reason': '', 'foreground': {}, 'tools': [], 'cost_cny': '0'}
-        before, delivery, bg = Decimal(0), ExitStack(), None
+        run_id, delivery, bg = 'glance:' + started_at, ExitStack(), None
         try:
             bg = delivery.enter_context(self.chat.background_turn(
-                'glance:' + started_at,
+                run_id,
                 background_state=self._background_state(),
                 message_lock=getattr(self.hub, 'cond', None),
                 composing_active=getattr(self.hub, 'is_user_composing', None),
@@ -202,7 +202,6 @@ class GlanceController:
                 glance_steps=self.max_steps,
             ))
             begin_glance(self.chat.store, self.chat.cfg, started_at)
-            before = sum(self.chat.budget.category_totals(self.chat.cfg.id, category='glance'))
             metadata, observed, error = self._observe()
             if metadata:
                 row['foreground'] = {k: metadata.get(k) for k in ('application', 'title', 'state')}
@@ -219,7 +218,7 @@ class GlanceController:
                 row.update(result='被打断', result_reason='观察结束后已离开或停止，未发送模型请求。')
                 return
             try:
-                with self.chat.budget.glancing(self.chat.cfg.id):
+                with self.chat.budget.glancing(self.chat.cfg.id, wake_id=run_id):
                     answer = self.chat.send(identity_text('Take a brief look at what {user_name} is doing now.', getattr(self.chat, 'cfg', None)), **send_kwargs)
             finally:
                 img = None
@@ -241,7 +240,7 @@ class GlanceController:
             try:
                 row['finished_at'] = now()
                 row['tools'] = list(bg.turn.tool_summaries) if bg and bg.turn else []
-                row['cost_cny'] = str(max(sum(self.chat.budget.category_totals(self.chat.cfg.id, category='glance')) - before, Decimal(0)))
+                row.update(self.chat.budget.wake_receipts(self.chat.cfg.id, [run_id]).get(run_id, {}))
                 self.invalidate_budget_cache()
                 self.chat.store.replace(self.last_path, {'activity': {**row, 'result': glance_activity_outcome(row, self.chat.cfg)['result']}})
                 record_glance(self.chat.store, self.chat.cfg, row)
@@ -259,5 +258,9 @@ class GlanceController:
             last = json.loads((self.chat.store.root / self.last_path).read_text(encoding='utf-8')).get('activity')
         except (OSError, ValueError, UnicodeError, AttributeError):
             last = None
-        return {'glance_enabled': enabled, 'glance_next_at': self._next_at.isoformat() if self._next_at and not activity_paused(self.chat.cfg, 'glance') else None,
+        if isinstance(last, dict) and last.get('started_at'):
+            run_id = 'glance:' + last['started_at']
+            last.update(self.chat.budget.wake_receipts(self.chat.cfg.id, [run_id]).get(run_id, {}))
+        next_at = self._next_at if not activity_paused(self.chat.cfg, 'glance') else None
+        return {'glance_enabled': enabled, 'glance_next_at': next_at.isoformat() if next_at else None,
                 'glance_activity': [glance_activity_outcome(last, self.chat.cfg, self.chat.store)] if isinstance(last, dict) else []}

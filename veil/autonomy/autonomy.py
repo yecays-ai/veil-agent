@@ -548,16 +548,9 @@ class AutonomyController:
             self.claimed_wake_reason = None
         return True
 
-    def _activity_history(self, limit):
-        rows = self.rows[-limit:]
-        if not rows:
-            return []
-        receipts = self.chat.budget.wake_receipts(self.chat.cfg.id, (r['started_at'] for r in rows))
-        return [{**activity_view(r), **receipts.get(r['started_at'], {})} for r in rows]
-
     def status(self):
         next_at, next_reason = self._next_wake_details()
-        history = self._activity_history(20)
+        history = _activity_history(self.chat, self.rows[-20:])
         last = history[-1] if history else None
         return {
             'next_wake_at': next_at.isoformat() if next_at else None,
@@ -786,21 +779,31 @@ class AutonomyController:
         self.chat.store.append(self.path, record)
         self.rows.append(record)
 
-    def command(self):
-        task = self.chat.long_tasks.summary()
-        task_line = '' if task is None else (
-            f"长期任务：{task['title']}（{task['status']}）\n最近进度/结果：{task['progress']}\n"
-            f"下一步：{task['next_step']}\n等待确认：{task['waiting_for'] or '无'}\n")
-        if not self.rows:
-            return task_line + ('还没有自主活动记录。' if not task_line else '')
-        lines = []
-        for row in reversed(self._activity_history(10)):
-            lines.append(f"{row['started_at']} | {row['decision'] or '未留下决定'} | {row['result']}：{row['result_reason']} | ¥{row['cost_cny']}")
-            if Decimal(row.get('pending_cny', '0')):
-                lines[-1] += f"（待结 ¥{row['pending_cny']}）"
-            if row['lab_files_changed']:
-                lines.append('已留存文件：' + '、'.join(row['lab_files_changed']))
-            lines.extend(f"工具：{i['tool']} | {i['path']} | {tool_state(i)}" for i in row['tools'])
-            if row['next_step']:
-                lines.append('下一步：' + row['next_step'])
-        return task_line + '\n'.join(lines)
+
+def _activity_history(chat, rows):
+    if not rows:
+        return []
+    receipts = chat.budget.wake_receipts(chat.cfg.id, (r.get('started_at') for r in rows))
+    return [{**activity_view(r), **receipts.get(r.get('started_at'), {})} for r in rows]
+
+
+def activity_command(chat, controller=None):
+    rows = controller.rows if controller else chat.store.read_incremental(f'{chat.cfg.id}/autonomy.jsonl')
+    task = chat.long_tasks.summary()
+    task_line = '' if task is None else (
+        f"长期任务：{task['title']}（{task['status']}）\n最近进度/结果：{task['progress']}\n"
+        f"下一步：{task['next_step']}\n等待确认：{task['waiting_for'] or '无'}\n")
+    if not rows:
+        return task_line + ('还没有自主活动记录。' if not task_line else '')
+    lines = []
+    for row in reversed(_activity_history(chat, rows[-10:])):
+        lines.append(f"{row.get('started_at')} | {row.get('decision') or '未留下决定'} | "
+                     f"{row.get('result')}：{row.get('result_reason')} | ¥{row.get('cost_cny')}")
+        if Decimal(row.get('pending_cny', '0')):
+            lines[-1] += f"（待结 ¥{row['pending_cny']}）"
+        if row['lab_files_changed']:
+            lines.append('已留存文件：' + '、'.join(row['lab_files_changed']))
+        lines.extend(f"工具：{i['tool']} | {i['path']} | {tool_state(i)}" for i in row['tools'])
+        if row.get('next_step'):
+            lines.append('下一步：' + row['next_step'])
+    return task_line + '\n'.join(lines)

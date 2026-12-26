@@ -111,6 +111,33 @@ class BudgetGrantSpendTests(unittest.TestCase):
         self.assertGreaterEqual(inputs, 1000)
         self.assertLessEqual(Decimal(inputs * 2 + output * 8) / 1000000, self.budget.daily)
 
+    def test_concurrent_background_call_cannot_spend_inflight_input_margin(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        started, release = Event(), Event()
+        self.budget.daily = Decimal('0.0124')
+
+        def hold(*args, **kwargs):
+            started.set()
+            self.assertTrue(release.wait(5))
+            return 'done', 5550, 30, 0
+
+        def send(model, size, category):
+            messages = [{'role': 'user', 'content': 'a3X9' * (size // 4)}]
+            return self.budget.request_model(self.cfg, model, messages, category=category, accounting=category)
+
+        with ThreadPoolExecutor() as pool:
+            first = pool.submit(send, hold, 8500, 'experience_memory')
+            try:
+                self.assertTrue(started.wait(5))
+                with self.assertRaises(BudgetExceeded):
+                    send(Mock(return_value=('done', 1200, 30, 0)), 1800, 'calendar_agreements')
+            finally:
+                release.set()
+            first.result()
+        self.assertEqual(Budget(Store(self.store.root)).totals(), (Decimal('0.01134'), Decimal('0.01134'), 0))
+
     def test_output_fit_does_not_mix_expired_and_current_periods(self):
         old, new = '2026-11-30T23:59:59+08:00', '2026-12-01T00:00:00+08:00'
         self.budget.daily = self.budget.monthly = self.budget.autonomy_daily = Decimal(0)

@@ -168,6 +168,15 @@ class GlanceContinuityTests(unittest.TestCase):
         glance._desktop_is_open = lambda: True
         self.model.return_value = ('I saw a fictional forum discussing AI companions.', 100, 20, 0)
         glance.run()
+        last = glance.status()['glance_activity'][0]
+        with self.budget.glancing(self.cfg.id, wake_id='glance:' + last['started_at']):
+            request, amount = self.budget.reserve(self.cfg)
+            self.budget.mark_dispatched(request)
+        self.assertEqual(glance.status()['glance_activity'][0]['pending_cny'], str(amount))
+        self.budget.settle(request, self.cfg, 100, 20, 0)
+        latest = GlanceController(chat, hub, clock=object()).status()['glance_activity'][0]
+        self.assertEqual(latest['pending_cny'], '0')
+        self.assertEqual(latest['cost_cny'], str(self.budget.category_totals('test', category='glance')[0]))
         self.assertIn('PRIVATE RAW WINDOW CONTENT', self.model_context())
         self.assertIn('private continuity note', self.model_context())
         self.chat.send('What was I reading?')

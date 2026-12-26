@@ -783,6 +783,31 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self.assertEqual([row for row in store.read(chat.path) if row['role'] == 'assistant'], [original])
                 self.assertTrue(any(getattr(item, 'is_error', False) and '旧回复已保留' in item for item in output))
 
+    def test_same_name_backup_cannot_reuse_another_protocols_price(self):
+        from veil.core.model_client import ProviderHTTPError
+
+        cfg, store, budget, chat, _ = self._make_chat(FakeProviderHarness({}), authorized=[])
+        ep = cfg.models.save({'endpoints': [{'name': 'shared', 'base_url': 'https://shared.invalid/v1',
+                                             'key': 'fake'}], 'models': []})['endpoints'][0]
+        common = dict(endpoint=ep['id'], model='same', billing='call', max_input_tokens=50000)
+        view = cfg.models.save({'endpoints': [ep], 'models': [
+            dict(common, protocol='openai', cny_per_call='0.50'),
+            dict(common, protocol='gemini_native', cny_per_call='0.20')]})
+        ids = {m['protocol']: m['id'] for m in view['models'] if not m['builtin']}
+        cfg.models.use('peter', ids['openai'])
+        cfg.models.save({'authorized_models': [ids['gemini_native']]})
+        chat.model_router.record_failure(ids['openai'], 'rate_limit', ProviderHTTPError(429, 'limit'), retry_after=60)
+        with patch('veil.core.model_client.connection_pool') as pool, budget.autonomous(cfg.id, wake_id='test-wake'):
+            pool.return_value.post.return_value = httpx.Response(200, json={
+                'candidates': [{'content': {'parts': [{'text': 'done'}]}, 'finishReason': 'STOP'}]})
+            with self.assertRaisesRegex(RequestFailed, '用量'):
+                chat.send('continue', autonomy=True)
+        self.assertEqual(pool.return_value.post.call_count, 1)
+        rows = chat.model_router.inspect_state(cfg, budget)['candidates']
+        costs = {r['id']: Decimal(r['pricing']['today_spend_cny']) for r in rows}
+        self.assertEqual((costs[ids['openai']], costs[ids['gemini_native']]), (0, Decimal('0.20')))
+        self.assertEqual(len([r for r in store.read('costs.jsonl') if r['type'] == 'dispatch']), 1)
+
     def test_2_failover_to_backup_persists_cooldown_across_restart_without_probing(self):
         def primary_handler(request):
             return httpx.Response(503, json={'error': {'message': 'temporarily unavailable'}})

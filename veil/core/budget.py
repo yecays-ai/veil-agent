@@ -268,8 +268,8 @@ class Budget:
         cat, role, wake_id = self._activity_context()
         return cat == 'autonomy' and role == character and bool(wake_id)
 
-    def glancing(self, character, daily=None):
-        return self._activity('glance', character, daily, None)
+    def glancing(self, character, daily=None, *, wake_id=None):
+        return self._activity('glance', character, daily, wake_id)
 
     def background_activity(self, character):
         cat, owner, wake = self._activity_context()
@@ -406,6 +406,12 @@ class Budget:
         return estimate_request_tokens(messages, tools=tools, calibration=conservative_token_ratio(self.input_token_ratio(cfg)),
                                        image_tokens=image_tokens_for_provider(cfg.provider))
 
+    @staticmethod
+    def _reserve_input(provider, messages, tools):
+        # Reserve the input margin before another request can spend it. Context fitting stays calibrated.
+        upper = estimate_request_tokens(messages, tools, calibration=1, image_tokens=image_tokens_for_provider(provider))
+        return min(int(provider['max_input_tokens']), upper)
+
     @synchronized
     def estimate_reserve_amount(self, cfg, *, estimated_input_tokens=None, messages=None, tools=None):
         p = cfg.provider
@@ -413,7 +419,7 @@ class Budget:
             return p['cny_per_call']
         max_in = int(p['max_input_tokens'])
         est_in = (min(max_in, max(0, int(estimated_input_tokens))) if estimated_input_tokens is not None
-                  else min(max_in, self.input_tokens(cfg, messages, tools)) if messages is not None else max_in)
+                  else self._reserve_input(p, messages, tools) if messages is not None else max_in)
         return (est_in * p['input_cny_per_million'] + cfg.max_output_tokens * p['output_cny_per_million']) / MILLION
 
     @synchronized
@@ -433,19 +439,16 @@ class Budget:
             return 0, in_tok
         if context_window is not None:
             ceiling = max(0, min(ceiling, context_window - in_tok))
-        # Use a conservative text count near a hard cap, without shrinking the model's context window.
-        if (not p.get('cny_per_call') and p['input_cny_per_million']
-                and room < self.estimate_reserve_amount(replace(cfg, max_output_tokens=ceiling))):
-            upper = estimate_request_tokens(messages, tools, calibration=1, image_tokens=image_tokens_for_provider(p))
-            in_tok = max(in_tok, min(p['max_input_tokens'], upper))
+        if not p.get('cny_per_call') and p['input_cny_per_million']:
+            in_tok = max(in_tok, self._reserve_input(p, messages, tools))
         if wake_room is not None:
             room = min(room, wake_room)
-        in_cost = self.estimate_reserve_amount(replace(cfg, max_output_tokens=0), estimated_input_tokens=in_tok)
-        if room < in_cost:
+        room -= self.estimate_reserve_amount(replace(cfg, max_output_tokens=0), estimated_input_tokens=in_tok)
+        if room < 0:
             return 0, in_tok
         price = p['output_cny_per_million']
         if price and not p.get('cny_per_call'):
-            ceiling = min(ceiling, int((room - in_cost) * MILLION / (price * output_budget_divisor)))
+            ceiling = min(ceiling, int(room * MILLION / (price * output_budget_divisor)))
         return ceiling, in_tok
 
     def _lookup_reservation(self, request_id):
@@ -460,7 +463,7 @@ class Budget:
             ledger = self._read_cost_totals()
             row = ledger.reserves.get(request_id)
             if row and request_id not in ledger.settles:
-                if row.get('model') == cfg.provider['model'] and row.get('provider_key') == token_calibration_key(getattr(cfg, 'provider_name', ''), cfg.provider):
+                if row.get('route_key') == billing_route_key(cfg.provider):
                     return Decimal(row['amount'])
 
     @synchronized
@@ -514,8 +517,8 @@ class Budget:
         event = {'period': stamp, 'amount': str(amount), 'character': character, 'model': model, 'category': category}
         if accounting or wake_field:
             event['accounting'] = accounting
-        if (wake_id := wake if category == 'autonomy' else None) or wake_field:
-            event['wake_id'] = wake_id
+        if wake or wake_field:
+            event['wake_id'] = wake
         self._append('reserve', req_id, **{**event, **metadata})
         return req_id, amount
 

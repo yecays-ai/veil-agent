@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 from tests.file_tool_fixture import file_tool_options
 from tests.test_wake_control import write_wake_character
 
-from veil.autonomy.autonomy import AutonomyController
+from veil.autonomy.autonomy import AutonomyController, activity_command
 from veil.core.veil_agent import ActivityState, Budget, BudgetExceeded, Chat, RequestFailed, Store, UserError
 from veil.server.web_agent import Hub
 from veil.tools.tool_access import ToolBinding, ToolDirectory
@@ -613,14 +613,15 @@ daily_budget_cny = "2"
         pending = self.controller.status()['last_activity']
         self.assertEqual(Decimal(pending['pending_cny']), amount)
         self.assertEqual(pending['cost_cny'], original['cost_cny'])
-        self.assertIn('待结', self.controller.command())
+        self.assertIn('待结', activity_command(self.chat, self.controller))
         self.budget.settle(request, self.cfg, 100, 1, 0)
         reopened = AutonomyController(self.chat, self.hub)
         latest = reopened.status()['activity_history'][-1]
         self.assertEqual(latest['pending_cny'], '0')
         self.assertGreater(Decimal(latest['cost_cny']), Decimal(original['cost_cny']))
-        self.assertIn('¥' + latest['cost_cny'], reopened.command())
-        self.assertNotIn('待结', reopened.command())
+        self.assertIn('¥' + latest['cost_cny'], activity_command(self.chat, reopened))
+        self.assertNotIn('待结', activity_command(self.chat, reopened))
+        self.assertEqual(activity_command(self.chat), activity_command(self.chat, reopened))
 
     def test_requests_started_by_wake_are_charged_to_its_single_pool(self):
         self.save_activity_limits(self.chat, {'autonomy': '5', 'daily_max_runs': 12})
@@ -778,7 +779,7 @@ daily_budget_cny = "2"
         self.assertIn('暂不行动', rows[0]['decision'])
         self.assertEqual(self.store.read('test/chat.jsonl'), [])
         self.assertEqual(self.budget.category_totals('test')[0], Decimal('0.000420'))
-        self.assertEqual(self.controller.command().split(' | ')[2], '搁置：按 Test 本次决定结束。')
+        self.assertEqual(activity_command(self.chat, self.controller).split(' | ')[2], '搁置：按 Test 本次决定结束。')
 
     def test_recent_autonomy_experience_survives_failed_chat_followup_and_restart(self):
         from veil.core.facts import activity_history
@@ -878,7 +879,7 @@ daily_budget_cny = "2"
         self.assertIn(task_id, context)
         self.assertIn('Part one is saved in lab/part-one.md.', context)
         self.assertIn('Write part two.', context)
-        shown = restarted.command()
+        shown = activity_command(self.chat, restarted)
         self.assertIn('长期任务：Three-part study（active）', shown)
         self.assertIn('下一步：Write part two.', shown)
 
@@ -1387,7 +1388,7 @@ daily_budget_cny = "2"
         self.assertIn('长度上限', row['result_reason'])
         self.assertEqual(row['lab_files_changed'], ['lab/progress.md'])
         self.assertEqual(tools.invoke.call_count, 1)
-        self.assertIn('lab/progress.md', controller.command())
+        self.assertIn('lab/progress.md', activity_command(self.chat, controller))
 
     def test_legacy_false_success_is_corrected_for_display_without_rewriting_file(self):
         self.controller.run()
