@@ -36,7 +36,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     {id:'inst-a',title:'指令A',kind:'prompt',text:'原文A',editable:true,overridden:false},
     {id:'inst-b',title:'指令B',kind:'prompt',text:'原文B',editable:true,overridden:true},
   ]}]};
-  let delayNextInstruction=false,pendingApprovals=[];
+  let delayNextInstruction=false,pendingApprovals=[],activityEnabled=false;
   let consolidation={enabled:false,daily_cap_cny:1,interval_hours:8,max_runs_per_day:2,settings_revision:3,spent_cny:0,pending_cny:0,remaining_cny:1,status_text:'Fixture off'};
   const cap={spent_cny:0,limit_cny:10,remaining_cny:10};
   shell.openExternal=async url=>{external.push(url)}; // Record calls; never launch a real browser.
@@ -59,7 +59,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     res.setHeader('Content-Type','application/json');
     if(req.headers['x-token']!==token){res.statusCode=403;return res.end('{}');}
     let data={ok:true};
-    if (u.pathname==='/api/events') data={events:events.filter(e=>e.id>Number(u.searchParams.get('after'))),ready:true,busy,tool_activity:[{call_id:"fixture-tool",tool:"fixture-tool",detail:"Fictional tool result",state:"\u6210\u529f",category:"tool"}],started_at:1,name:'Ghost',character_name:'Ghost',user_name:'Mira',activity_enabled:false,glance_enabled:false,models:modelView,...(!u.searchParams.has('context')&&!u.searchParams.has('compact')?{live_context:liveContext()}: {})};
+    if (u.pathname==='/api/events') data={events:events.filter(e=>e.id>Number(u.searchParams.get('after'))),ready:true,busy,tool_activity:[{call_id:"fixture-tool",tool:"fixture-tool",detail:"Fictional tool result",state:"\u6210\u529f",category:"tool"}],started_at:1,name:'Ghost',character_name:'Ghost',user_name:'Mira',activity_enabled:activityEnabled,glance_enabled:false,models:modelView,...(!u.searchParams.has('context')&&!u.searchParams.has('compact')?{live_context:liveContext()}: {})};
     else if(u.pathname==='/api/send'){
       let raw='';for await(const chunk of req)raw+=chunk;
       const body=JSON.parse(raw); assert.equal(req.headers.origin,'http://127.0.0.1:'+server.address().port);
@@ -90,7 +90,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
       if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);approvalWrites.push(body);pendingApprovals=pendingApprovals.filter(x=>x.id!==body.id);}
       data={items:pendingApprovals};
     }
-    else if(u.pathname==='/api/activity') {let raw='';for await(const chunk of req)raw+=chunk;activityWrites.push(JSON.parse(raw));data={ok:true};}
+    else if(u.pathname==='/api/activity') {let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);activityWrites.push(body);activityEnabled=body.enabled;data={ok:true};}
     else if(u.pathname==='/api/stickers') data={packs:[]};
     else if(u.pathname==='/api/peter-page') {
       if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw); const group=body.action.includes('ongoing')?'ongoing':'relationship';const block=cognition.learned[group];assert.equal(body.expected_updated_at,block.updated_at);
@@ -271,8 +271,10 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   // Trigger a slow stale instructions refresh, switch away before it returns, verify stale response never overwrites
   delayNextInstruction=true;
   await run('document.querySelector("button[aria-label=刷新]").click()');
+  await wait(()=>!delayNextInstruction,'slow instruction request did not start');
   await run('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("请求快照")).click()');
   await new Promise(r=>setTimeout(r,340));
+  assert.equal(await run('document.body.textContent.includes("过期指令")'),false,'hidden instruction pane accepted stale response before refresh');
   await run('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("指令集")).click()');
   await wait(()=>run('document.body.textContent.includes("指令A") && !document.body.textContent.includes("过期指令")'),'stale instruction response overwrote fresh list');
   assert.equal(await run('document.querySelector("textarea")?.value'),'未保存草稿A','instruction draft lost after stale refresh guard');
@@ -366,6 +368,18 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   pendingApprovals=[{id:'ap-smoke',status:'pending',kind:'action',prompt:'允许执行测试动作'}];
   await run('document.querySelector("button[aria-label=刷新申请列表]").click()');
   await wait(()=>run('document.body.textContent.includes("允许执行测试动作")'),'pending approval card not rendered in activity');
+  const approvalColor=()=>run('getComputedStyle(document.querySelector("[data-approval-id=ap-smoke]")).backgroundColor');
+  const previousApprovalColor=await approvalColor();
+  await run('document.querySelector("button[aria-label=统一配置]").click()');
+  await wait(()=>run('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="外观与偏好")'),'appearance tab missing');
+  await run('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="外观与偏好").click()');
+  const surfaceSlider='[...document.querySelectorAll("label")].find(e=>e.textContent.includes("整体界面不透明度"))?.querySelector("input[type=range]")';
+  await wait(()=>run(`!!(${surfaceSlider})`),'surface opacity slider missing');
+  await run(`(()=>{const e=${surfaceSlider};Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"55");e.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+  await wait(()=>run('JSON.parse(localStorage.getItem("veil.desktop.appearance")||"{}").surfaceOpacity===0.55'),'surface opacity setting did not update');
+  await run('document.querySelector("button[aria-label=自主活动]").click()');
+  await wait(()=>run('!!document.querySelector("[data-approval-id=ap-smoke]")'),'approval card missing after opacity change');
+  assert.notEqual(await approvalColor(),previousApprovalColor,'approval card ignored desktop surface opacity');
   await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="同意一次").click()');
   await wait(()=>approvalWrites.length===1,'approval decision not posted');
   assert.deepEqual(approvalWrites,[{id:'ap-smoke',decision:'approved'}]);
@@ -373,6 +387,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   await run('document.querySelector("button[role=switch][aria-label=自主活动]").click()');
   await wait(()=>activityWrites.length===1,'activity toggle not posted');
   assert.deepEqual(activityWrites,[{enabled:true}]);
+  await wait(()=>run('document.querySelector("button[role=switch][aria-label=自主活动]")?.getAttribute("aria-checked")==="true"'),'activity switch did not reflect enabled state from server');
   await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="暂停").click()');
   await wait(()=>run('[...document.querySelectorAll("button")].some(b=>b.textContent==="继续")'),'terminal freeze toggle failed');
   await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="继续").click()');

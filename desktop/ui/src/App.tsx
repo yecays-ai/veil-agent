@@ -1,6 +1,6 @@
 import { installMobileTransport, type MobilePushState } from "./mobileTransport";
 import { phoneUrl } from "../phone/lib/phone-url";
-import { useEffect, useMemo, useRef, useState, lazy, Suspense, startTransition } from "react";
+import { useEffect, useMemo, useRef, useState, lazy, Suspense, startTransition, type CSSProperties } from "react";
 import { NativeWindowControls } from "./components/NativeWindowControls";
 import type { ChatMessage, NavId, ReasoningEffort, ThemeId } from "./types/veil";
 import { LeftNavigationRail } from "./components/LeftNavigationRail";
@@ -564,12 +564,13 @@ export default function App() {
       <div
         className="relative w-full h-full flex overflow-hidden isolate transition-all duration-300"
         style={{
+          "--veil-approval-surface": `rgb(from var(--veil-surface-strong) r g b / ${appearance.surfaceOpacity})`,
           backgroundColor: `color-mix(in srgb, var(--veil-shell-solid) ${Math.round(appearance.surfaceOpacity * 100)}%, transparent)`,
           border: "1px solid var(--veil-border)",
           boxShadow: "var(--veil-glass-rim), var(--veil-shadow-shell)",
           backdropFilter: "blur(28px) saturate(150%)",
           WebkitBackdropFilter: "blur(28px) saturate(150%)",
-        }}
+        } as CSSProperties}
       >
         <div className="absolute top-2.5 right-3.5 z-40 flex items-center gap-1" aria-label="窗口控制">
           <NativeWindowControls detachedView={detachedView} mayNavigate={mayNavigate} />

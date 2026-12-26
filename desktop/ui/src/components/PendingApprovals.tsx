@@ -41,7 +41,7 @@ export function PendingApprovalCards({
         <p className="text-xs" style={{ color: "var(--veil-danger)" }}>{decisionTask.error || error}</p>
       )}
       {approvals.map((approval) => (
-        <article key={approval.id} data-approval-id={approval.id} className="p-3 rounded-2xl" style={VEIL_PANEL_STYLE}>
+        <article key={approval.id} data-approval-id={approval.id} className="p-3 rounded-2xl" style={{ ...VEIL_PANEL_STYLE, backgroundColor: "var(--veil-approval-surface, var(--veil-surface-strong))" }}>
           <div className="text-xs" style={VEIL_MUTED}>
             {approval.kind === "budget"
               ? `预算申请 ¥${approval.amount_cny || ""}`
