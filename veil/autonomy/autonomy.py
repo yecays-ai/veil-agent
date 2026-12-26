@@ -6,7 +6,6 @@ import json
 import os
 import random
 import threading
-import time
 import uuid
 
 from veil import prompts
@@ -294,11 +293,9 @@ class AutonomyController:
             return {'mode': 'normal'}
         try:
             mode = data['mode']
-            if mode == 'normal':
-                return {'mode': mode, 'since': datetime.fromisoformat(data['since']).astimezone()}
             until = datetime.fromisoformat(data['until']).astimezone()
             set_at = datetime.fromisoformat(data['set_at']).astimezone()
-            if mode not in RHYTHM_MODES or not isinstance(data.get('reason'), str):
+            if mode not in RHYTHM_MODES or mode == 'normal' or not isinstance(data.get('reason'), str):
                 raise ValueError(mode)
             if mode == 'custom' and (type(data['interval_minutes']) is not int or not MIN_CUSTOM_INTERVAL <= data['interval_minutes'] <= MAX_CUSTOM_INTERVAL):
                 raise ValueError(data['interval_minutes'])
@@ -313,11 +310,14 @@ class AutonomyController:
             return 'mode must be one of: ' + ', '.join(RHYTHM_MODES) + '.', '被拒绝', 'adjust_my_clock'
         mode, current = args['mode'], datetime.now().astimezone()
         if mode == 'normal':
-            if self._read_rhythm()['mode'] == 'normal':
+            rhythm = self._read_rhythm()
+            if rhythm['mode'] == 'normal':
                 return 'Your natural wake rhythm is already normal.', '成功', 'rhythm normal'
+            # End the actual active setting, keeping the existing on-disk format readable by older builds.
+            record = {k: v for k, v in rhythm.items() if k not in ('since', 'until', 'set_at')}
+            record.update(until=current.isoformat(), set_at=rhythm['set_at'].isoformat())
             try:
-                self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-rhythm.json',
-                                        {'mode': 'normal', 'since': current.isoformat()})
+                self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-rhythm.json', record)
             except OSError:
                 return 'The rhythm could not be changed safely; the previous setting stays.', '出错', 'adjust_my_clock'
             return 'Your natural wake rhythm is back to normal now.', '成功', 'rhythm normal'

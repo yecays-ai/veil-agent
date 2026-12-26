@@ -98,9 +98,10 @@ class WakeControlTests(unittest.TestCase):
         self.assertEqual(state, '成功')
         self.assertTrue(self.controller.rhythm_text().startswith('normal'))
         saved = json.loads(self.controller.rhythm_path.read_text(encoding='utf-8'))
-        self.assertEqual(saved['mode'], 'normal')
+        self.assertEqual(saved['mode'], 'custom')
+        self.assertEqual(saved['interval_minutes'], 45)
         restored = AutonomyController(self.chat, self.controller.hub)._read_rhythm()
-        self.assertEqual(restored, {'mode': 'normal', 'since': datetime.fromisoformat(saved['since']).astimezone()})
+        self.assertEqual(restored, {'mode': 'normal', 'since': datetime.fromisoformat(saved['until']).astimezone()})
 
     def test_silent_stops_natural_wakes_but_his_alarm_still_rings(self):
         _, state, _ = self.controller.adjust_my_clock(
