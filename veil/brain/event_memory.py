@@ -625,7 +625,7 @@ class EventMemory:
         if live is None:
             raise ProjectionConflict('cannot verify chat evidence')
         sources = [ref[5:] for m in cards for ref, quote in m['chat_quotes'].items()
-                   if current_chat_evidence(live.get(ref[5:]), quote, m['revision_at'], self.settings['evidence_chars'])]
+                   if current_chat_evidence(live.get(ref[5:]), quote, m['revision_at'] or m['created'], self.settings['evidence_chars'])]
         return {'kind': 'chat', 'message_ids': list(dict.fromkeys(sources))}
 
     @_serialized

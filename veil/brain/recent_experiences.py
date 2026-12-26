@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from veil import prompts
 from veil.brain.content_safety import contains_secret, safe_tool_activity_detail
+from veil.brain.learned_evidence import chat_unchanged_since
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.primitives import (
     FAILURE_LEDGER, REVIEW_ARCHIVE_PREFIX, REVIEW_LEDGER, aware_record_time, legacy_failure_ref, sha256_hex,
@@ -45,21 +46,40 @@ def visible_chat(rows, start=0, *, ids=None):
         if row.get('edited_at'):
             version += '\n' + row['edited_at']
         item = {'position': index, 'id': mid, 'time': stamp, 'role': row['role'], 'text': text,
-                'version': sha256_hex(version)}
+                'version': sha256_hex(version), 'edited_at': row.get('edited_at')}
         if row.get('autonomy_run_id'):
             origin = row.get('autonomy_origin')
             item['own'] = str(origin) if isinstance(origin, str) and origin else True
         yield item
 
 
-def chat_source_guard(memory, versions):
-    """Recheck the selected messages after story generation or embedding, just before writing."""
-    if not versions:
+def _verified_versions(visible, ids, versions, saved_at):
+    if versions:
+        if not set(ids).issubset(versions):
+            return None
+        if any(visible.get(mid, {}).get('version') != v for mid, v in versions.items()):
+            return None
+        return versions
+    if any(not chat_unchanged_since(visible.get(mid), saved_at) for mid in ids):
+        return None
+    return {mid: visible[mid]['version'] for mid in ids}
+
+
+def chat_source_guard(memory, versions, *, message_ids=(), saved_at=None):
+    """Pin a legacy draft's verified inputs on first read, then compare at commit."""
+    ids = versions or set(message_ids or ())
+    if not ids:
         return None
 
     def current():
+        nonlocal versions
         rows = memory.store.read_incremental(f'{memory.cfg.id}/chat.jsonl')
-        return {r['id']: r['version'] for r in visible_chat(rows, ids=versions)} == versions
+        live = {r['id']: r for r in visible_chat(rows, ids=ids)}
+        verified = _verified_versions(live, ids, versions, saved_at)
+        if not verified:
+            return False
+        versions = verified
+        return True
 
     return current
 
@@ -435,23 +455,24 @@ class ExperienceRecoveryMixin:
         }.get(res, ('archived', 'target changed or update not saved'))
         return status, reason, ''
 
-    @staticmethod
-    def _verified_recovery_item(item, visible):
+    def _verified_recovery_item(self, item, visible):
         source_key, ids = item.get('source_key') or '', item.get('message_ids') or []
         if source_key.startswith('chat:') and not item.get('deferred'):
             ids = [part.split('#', 1)[0].split('@', 1)[0] for part in source_key[5:].split('|')]
-        if not source_key or not ids or any(mid not in visible for mid in ids):
+        if not source_key or not ids:
             return None
         ids = list(dict.fromkeys(ids))
-        start, end = visible[ids[0]]['time'], visible[ids[-1]]['time']
         source = item['source'] if isinstance(item.get('source'), dict) else {}
-        versions = source.get('versions', {})
-        if item.get('deferred') and not item.get('legacy') and not versions:
+        saved_at = item['time']
+        if item['ref'].startswith('legacy:') and not item.get('failure_time'):
+            # Old imports sometimes stamped the review with the import time.
+            saved_at = next((r.get('time') for r in self.failures() if legacy_failure_ref(r) == item['ref']), None)
+        versions = _verified_versions(visible, ids, source.get('versions'), saved_at)
+        if not versions:
             return None
-        if any(visible.get(mid, {}).get('version') != version for mid, version in versions.items()):
-            return None
+        start, end = visible[ids[0]]['time'], visible[ids[-1]]['time']
         return {**item, 'message_ids': ids, 'covers': [start.isoformat(timespec='minutes'), end.isoformat(timespec='minutes')],
-                'source': {**source, 'kind': 'chat',
+                'source': {**source, 'kind': 'chat', 'versions': versions,
                            'from': start.isoformat(), 'to': end.isoformat(), 'message_ids': ids, 'count': len(ids)}}
 
     def _recover_pending(self, force=False, rows=None):

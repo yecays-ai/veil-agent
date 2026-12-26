@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 from unittest import mock
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -950,16 +951,29 @@ class RealMemoryTests(test_native_memory.Fixture):
             self.assertNotIn('related_memory_id', json.loads(reply.body)['stages'][0])
 
     def test_pending_event_is_retired_if_the_message_changed_before_recovery(self):
+        self.check_pending_event_edit(legacy=False)
+
+    def test_legacy_pending_event_uses_its_saved_time_before_embedding(self):
+        self.check_pending_event_edit(legacy=True)
+
+    def check_pending_event_edit(self, *, legacy):
         self.cfg.memory['experience'] = {}
         feature = ExperienceMemory(self.cfg, self.store, Budget(self.store), Mock(),
                                    'fake/chat.jsonl', self.memory, load_settings({'enabled': True}))
         self.store.append(feature.path, {'kind': 'checkpoint', 'through_position': 0})
         self.store.append(feature.chat_path, long_talk(DAY1)[0])
         source = feature._chat_source(feature.pending())
+        if legacy:
+            source.pop('versions')
+            source.pop('version')
         with mock.patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError):
             with self.assertRaises(UserError):
                 feature._save_entry({'title': 'Trip', 'text': 'Old plan.'}, source, 'chat:trip', 0)
-        self.store.update_record(feature.chat_path, 0, {'content': 'Revised plan.'})
+        changes = {'content': 'Revised plan.'}
+        if legacy:
+            saved = datetime.fromisoformat(feature.events.pending_stages()[0]['saved_at'])
+            changes['edited_at'] = (saved + timedelta(seconds=1)).isoformat()
+        self.store.update_record(feature.chat_path, 0, changes)
         embed = Mock()
         with mock.patch.object(self.memory, 'embedder', return_value=embed):
             self.assertEqual(feature.events.retry_pending(), 0)

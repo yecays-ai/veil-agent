@@ -19,7 +19,7 @@ class A05RecoveryTests(Fixture):
         self.store.append(self.feature.path, dict(kind='recovery-state', source_key=source, ref=ref, status=status, **fields))
 
     def test_missing_message_ids_are_recovered_from_verified_chat_source(self):
-        self.add([row(DAY1, '10:00', 'user', 'We finished the small garden plan.', 'u0')])
+        self.add([row(DAY1, '10:00', 'user', 'We finished the small garden plan.', 'u0', edited_at=f'{DAY1}T10:45:00+08:00')])
         self.review('chat:12-u0', dict(ref='d0', kind='entry', title='Garden plan',
                                       draft='We finished the small garden plan.'),
                     message_ids=[], time=f'{DAY1}T11:00:00+08:00')
@@ -39,6 +39,19 @@ class A05RecoveryTests(Fixture):
             self.recovery_state(source, ref, status)
         self.assertEqual(self.feature.run_if_due(), 'not_due')
         self.assertEqual(self.feature.recovery_summary()['archived'], 3)
+        self.assertFalse(self.ombre.items)
+
+    def test_legacy_draft_uses_original_failure_time_even_if_imported_after_edit(self):
+        from veil.brain.storage.primitives import legacy_failure_ref
+
+        self.add([row(DAY1, '10:00', 'user', 'New place.', 'u0', edited_at=f'{DAY1}T11:00:00+08:00')])
+        draft = dict(kind='entry', title='Trip', draft='Old place.')
+        failure = dict(draft, source_key='chat:12-u0', time=f'{DAY1}T10:30:00+08:00')
+        self.store.append(self.feature.failures_path, failure)
+        for item in (dict(draft, failure_time=failure['time']), dict(draft, ref=legacy_failure_ref(failure))):
+            self.review('chat:12-u0', item, message_ids=['12-u0'], legacy=True, time=f'{DAY1}T12:00:00+08:00')
+        self.assertEqual(self.feature._recover_pending(force=True)['written'], 0)
+        self.assertEqual(self.feature.recovery_summary()['archived'], 2)
         self.assertFalse(self.ombre.items)
 
     def test_locked_drafts_do_not_starve_later_visible_legacy_source(self):

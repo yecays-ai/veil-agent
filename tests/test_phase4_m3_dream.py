@@ -1146,6 +1146,29 @@ class Phase4M3DreamTests(unittest.TestCase):
                          '\n\n'.join((compact_old, filler_tail, new_note)))
 
 
+    def test_id_only_chat_source_is_checked_against_creation_at_selection_and_apply(self):
+        from veil.brain.storage import brain_writer
+
+        store, cfg, _, memory, profile, _ = self.brain(['2026-12-04T23:45:00+08:00'])
+        dream, path = self.dream(memory, profile), f'{cfg.id}/chat.jsonl'
+        store.append(path, dict(role='user', message_id='dock', content='Old dock.', edited_at='2026-12-04T09:00:00Z'))
+
+        def seed(db):
+            brain_writer.apply_create_memory(db, {'id': 'trip', 'title': 'Trip', 'body': 'A boat.',
+                                                 'created': '2026-12-04T18:00:00+08:00'})
+            db.execute("INSERT INTO sources(memory_id,ord,kind,ref) VALUES('trip',0,'chat','dock')")
+
+        memory.brain_authority.write_event_rows(seed)
+        cards = dream._read_db_memories('trip')
+        dream._source_chats(cards)
+        self.assertEqual(cards[0]['chat_refs'], ['chat:dock'])
+        store.update_record(path, 0, {'edited_at': '2026-12-04T11:00:00Z'})
+        self.assertFalse(dream._evidence_current({'trip': cards[0]}, ['chat:dock']))
+        store.update_record(path, 0, {'content': 'New dock.'})
+        cards = dream._read_db_memories('trip')
+        dream._source_chats(cards)
+        self.assertFalse(cards[0]['chat_refs'])
+
     def test_read_dream_memories_list_ids_does_not_lose_evidence_over_2000_sources(self):
         from veil.brain.storage import brain_writer
         from veil.brain.storage.brain_read import read_dream_memories

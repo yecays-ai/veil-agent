@@ -73,12 +73,20 @@ def chat_quote_matches(quote, original, limit):
     return quote == text or quote == text[:limit]
 
 
-def current_chat_evidence(row, quote, revision_at, limit):
+def chat_unchanged_since(row, saved_at):
+    """An ID alone cannot identify the original text after a later edit."""
+    if not row:
+        return False
+    edited = row.get('edited_at')
+    return not edited or float('-inf') < timeline_time(edited) <= timeline_time(saved_at)
+
+
+def current_chat_evidence(row, quote, saved_at, limit):
     if not row or row['role'] != 'user':
         return False
     if quote is not None:
         return chat_quote_matches(quote, row['text'], limit)
-    return not revision_at or timeline_time(row.get('edited_at')) <= timeline_time(revision_at)
+    return chat_unchanged_since(row, saved_at)
 
 
 class LearnedEvidence:
@@ -256,8 +264,7 @@ class LearnedEvidence:
             if kind == 'chat':
                 # Edits keep the bubble ID, but a later version cannot support an earlier citation.
                 info = chat_index.get(value)
-                if info is None or (cited_at is not None and info.get('edited_at')
-                                    and timeline_time(info['edited_at']) > timeline_time(cited_at)):
+                if info is None or (cited_at is not None and not chat_unchanged_since(info, cited_at)):
                     dropped.append(source)
                     missing_refs.append(source)
                     continue

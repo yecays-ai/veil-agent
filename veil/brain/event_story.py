@@ -506,6 +506,7 @@ class EventRecovery:
                 continue
             clean = {k: v for k, v in stage.items() if k != 'event_row'}
             versions = clean.pop('source_versions', None)
+            source = clean.get('source') or {}
             current, stages = event_snapshot(authority.db_path, clean.get('event_id'))
             seen_event = current
             if current:
@@ -529,7 +530,8 @@ class EventRecovery:
             try:
                 saved = authority.commit_event_bundle(
                     event=event, stage={**clean, 'state': 'committed'},
-                    if_current=chat_source_guard(self.memory, versions),
+                    if_current=chat_source_guard(self.memory, versions, message_ids=source.get('message_ids'),
+                                                 saved_at=clean.get('saved_at')),
                     projection=self.story.projection(event['story']) if need_proj else None,
                     title=(event.get('title') or 'Event') if need_proj else '',
                     importance=event.get('importance'), pinned=event.get('pinned'),

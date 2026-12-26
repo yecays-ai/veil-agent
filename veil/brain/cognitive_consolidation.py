@@ -310,7 +310,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         sources = {}
         for m in memories:
             quotes = m.pop('chat_quotes', {})
-            revision_at = m.pop('revision_at', None)
+            saved_at = m.pop('revision_at', None) or m.get('created')
             revision_ending = m.pop('revision_ending', False)
             if revision_ending:
                 # A missing last line cannot promote an earlier quote to closing evidence.
@@ -322,7 +322,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             ending = m.get('ending_evidence', {})
             for ref in set(m['chat_refs']) | set(ending) | {source}:
                 row, quote = saved.get(ref[5:]), quotes.get(ref)
-                if current_chat_evidence(row, quote, revision_at, limit) and not _contains_secret(row['text']):
+                if current_chat_evidence(row, quote, saved_at, limit) and not _contains_secret(row['text']):
                     versions[ref] = _sha(row['text'])
             m['chat_refs'] = [ref for ref in m['chat_refs'] if ref in versions][:6]
             if revision_ending and source in versions:
