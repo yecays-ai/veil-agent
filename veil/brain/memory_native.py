@@ -14,8 +14,8 @@ from veil.brain.event_story import is_retired
 from veil.brain.memory_agent import record_memory, revise_memory
 from veil.brain.memory_lookup import MemoryLookup, bound_memory_result, date_bound
 from veil.brain.memory_tool_protocol import (
-    HOLD, MEMORY_CATALOG, MEMORY_HISTORY, MEMORY_READ, MEMORY_TIMELINE,
-    NATIVE_TOOLS, PINNED_LIMIT, SEARCH, TRACE, MemoryToolResult,
+    CONTENT_LIMIT, HOLD, MEMORY_CATALOG, MEMORY_HISTORY, MEMORY_READ, MEMORY_TIMELINE,
+    MERGED_MEMORY_LIMIT_BYTES, NATIVE_TOOLS, PINNED_LIMIT, SEARCH, TITLE_LIMIT, TRACE, WHY_LIMIT, MemoryToolResult,
 )
 from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS
 from veil.brain.storage.brain_authority import (
@@ -28,8 +28,6 @@ from veil.brain.storage.primitives import parse_frontmatter
 from veil.core.agent_types import UserError, identity_text
 from veil.tools import approvals
 
-CONTENT_LIMIT, TITLE_LIMIT, WHY_LIMIT = 1500, 100, 500
-MERGED_MEMORY_LIMIT_BYTES = 48 * 1024
 DESCRIPTION = ('Memory tools are separate from file access. Use hold to save lasting experience and '
                'recall to find a known memory; use trace_mem for edits and the catalog/timeline tools '
                'for library status. Archived or deleted memories are withheld by the program. ')

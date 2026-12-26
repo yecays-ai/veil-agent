@@ -21,7 +21,7 @@ from veil.core.agent_types import UserError, identity_text
 from veil.core.model_settings import SettingsError
 from veil.server import chat_timeline
 from veil.server.chat_translation import translate_bubble
-from veil.server.http_contract import (
+from veil.server.http_transport import (
     MAX_GENERATED_VOICE_BYTES,
     MAX_MEDIA_BYTES,
     SECURITY_HEADERS,

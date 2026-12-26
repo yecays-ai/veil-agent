@@ -15,8 +15,9 @@ import anyio
 
 from veil.core.model_settings import ROLES, basic_request_update
 from veil.chat.attachment_utils import MAX_VIDEO_UPLOAD_BYTES
-from veil.server.http_routes import MEMORY_EDIT_BODY_LIMIT, PETER_PAGE_BODY_LIMIT, http_response
-from veil.server.local_http import HTTPTransport, Listener, query_dict
+from veil.server.http_transport import (
+    MEMORY_EDIT_BODY_LIMIT, PETER_PAGE_BODY_LIMIT, HTTPTransport, Listener, http_response, query_dict,
+)
 from starlette.requests import Request
 from starlette.responses import Response
 from veil.server.chat_translation import MAX_BUBBLE_CHARS

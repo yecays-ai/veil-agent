@@ -75,9 +75,6 @@ def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='
 
 
 class Memory(RecallLifecycle):
-    budgets_recall = True
-    SURFACED_LIMIT = 40
-
     def __init__(self, cfg, store, budget, model, *, runtime_monitor=None):
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
         try:
@@ -368,9 +365,7 @@ class Memory(RecallLifecycle):
             self.native_hidden.add(memory_id)
             erase_experience_drafts(self.store, self.cfg.id, memory_id)
             brain_writer.hard_delete(conn, memory_id, 'erase after confirmed delete')
-        with self.mutex:
-            self.rotation.forget(memory_id)
-        self._save_rotation()
+        self.release_recall((memory_id,))
         return True
 
     def _retire_legacy_shadow(self):

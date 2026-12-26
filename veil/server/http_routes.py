@@ -13,17 +13,7 @@ from veil.core.agent_types import UserError, identity_text, user_name
 from veil.persona import persona_versions
 from veil.server import settings_notices
 from veil.server.http_chat import ChatRoutes
-from veil.server.http_contract import (
-    MAX_BODY,
-    MEMORY_EDIT_BODY_LIMIT,
-    http_response,
-)
-from veil.server.http_contract import (
-    PETER_PAGE_BODY_LIMIT as PETER_PAGE_BODY_LIMIT,
-)
-from veil.server.http_contract import (
-    SECURITY_HEADERS as SECURITY_HEADERS,
-)
+from veil.server.http_transport import MAX_BODY, http_response
 from veil.server.http_workspace import WorkspaceRoutes
 from veil.system import diagnostics, request_snapshots
 from veil.tools.tool_facts import (
@@ -98,14 +88,8 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
             except (TypeError, ValueError):
                 return http_response(503, {'error': 'Brain memory could not be read right now.'})
 
-    def _post_memory_change(self, url, body=None):
-        try:
-            if body is None:
-                limit = MEMORY_EDIT_BODY_LIMIT if url.path == '/api/memory/edit' else 64 * 1024
-                body = self._read_json_body(limit)
-            if not isinstance(body, dict) or not isinstance(body.get('id'), str):
-                raise ValueError
-        except (ValueError, TypeError, UnicodeError):
+    def _post_memory_change(self, url, body):
+        if not isinstance(body.get('id'), str):
             return http_response(400, {'error': '无效请求。'})
         if self.hub.memory_tools is None:
             return http_response(404, {'error': '记忆服务暂不可用。'})

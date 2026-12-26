@@ -27,6 +27,9 @@ RECALL_DIAGNOSTICS_KEEP = 200
 class RecallLifecycle:
     """Share Memory's mutex, visibility checks and Brain reader throughout the turn."""
 
+    budgets_recall = True
+    SURFACED_LIMIT = 40
+
     def _init_recall(self, cfg, store):
         self._delivery, self.last_context_sources, self.surfaced_ids = None, {}, {}
         self.recall_settings = recall_settings(cfg.memory)

@@ -10,7 +10,7 @@ import threading
 import uuid
 
 from veil.core.agent_types import BudgetExceeded, UserError, format_cny, now
-from veil.core.budget_reporting import BudgetReporting
+from veil.core import budget_reporting
 from veil.core.facts import (
     CacheUsage, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio, estimate_request_tokens,
     image_tokens_for_provider, native_token_limits, usage_status_for,
@@ -147,10 +147,8 @@ class UsageUnavailable(UserError):
     """Provider usage is invalid, independently of ledger health."""
 
 
-class Budget(BudgetReporting):
+class Budget:
     STALE_GLANCE_SECONDS = 600
-    _LEDGER_UNREADABLE = ('花费账本无法核对，已停止；请保留 data 文件夹，关闭 VEIL 后运行 '
-                          '.venv\\Scripts\\python.exe -m veil.system.data_repair diagnose --file data\\costs.jsonl 查看。')
 
     def __init__(self, store, daily=Decimal('10'), monthly=Decimal('300'), clock=now,
                  autonomy_daily=Decimal('2'), glance_daily=Decimal('1'), cfg=None):
@@ -302,11 +300,11 @@ class Budget(BudgetReporting):
             self._running.update(state)
             return self._running
         except (KeyError, ValueError, TypeError, ArithmeticError) as exc:
-            raise UserError(self._LEDGER_UNREADABLE) from exc
+            raise UserError(ledger_recovery.LEDGER_UNREADABLE) from exc
 
     def _category_from_totals(self, run, character, stamp, category):
         if category in run.bad_ids.values():
-            raise UserError(self._LEDGER_UNREADABLE)
+            raise UserError(ledger_recovery.LEDGER_UNREADABLE)
         date = stamp[:10]
         day = sum((v for (c, w, d), v in run.cat_day.items() if c == category and d == date and (character is None or w == character)), Decimal(0))
         pending = sum((v for (c, w), v in run.cat_pending.items() if c == category and (character is None or w == character)), Decimal(0))
@@ -667,3 +665,64 @@ class Budget(BudgetReporting):
             settlement['usage_status'] = usage_status
         self._append('settle', request_id, **settlement)
         return True
+
+    @synchronized
+    def cost_lines(self, character=None, *, stamp=None):
+        stamp, run = stamp or self.clock(), self._read_cost_totals()
+        return (self._display(run, stamp, character), budget_reporting.cache_display(run, stamp),
+                budget_reporting.model_display(run, stamp))
+
+    @synchronized
+    def reporting_snapshot(self, character, categories):
+        stamp, run = self.clock(), self._read_cost_totals()
+        day, month, pending = self._period_totals(run, stamp)
+        base = self._base_limits()
+        limits = self._effective_limits(stamp, base=base)
+        periods = {p: {'spent': u, 'limit': l, 'base_limit': n, 'remaining': l - u - pending}
+                   for p, u, l, n in zip(('daily', 'monthly'), (day, month), limits, base)}
+        return stamp, self._category_from_totals(run, character, stamp, 'autonomy'), {
+            'periods': periods, 'pending': pending,
+            'category_caps': {'autonomy': self.autonomy_daily, 'glance': self.glance_daily},
+            'category_spend': {k: self._category_from_totals(run, None, stamp, k) for k in categories},
+            'ledger_unverified': ledger_recovery.is_unverified(self.store.root),
+            'model_summary': budget_reporting.model_display(run, stamp),
+            'breakdown': budget_reporting.breakdown(run, stamp),
+        }
+
+    def _display(self, run, stamp, character):
+        dcap, mcap = self._effective_limits(stamp)
+        day, month, pending = self._period_totals(run, stamp)
+        chat, _ = self._category_from_totals(run, None, stamp, 'chat')
+        act = {k: self._category_from_totals(run, character, stamp, k)[0] for k in ('autonomy', 'glance', 'delegate', 'short_term_notes')}
+        extras = (('历史短期便签费用', act['short_term_notes']),
+                  *((lbl, self._category_from_totals(run, None, stamp, k)[0]) for k, lbl in (
+                      ('image_gen', '生图'), ('experience_memory', '经历整理'), ('recall_judge', '想起判官'),
+                      ('calendar_agreements', '日历约定判断'), ('cognitive_consolidation', '认知巩固'))))
+        warn = ('【费用账本有待核实的记录，已暂停所有付费请求；见 python -m veil.system.data_repair ledger-status】'
+                if ledger_recovery.is_unverified(self.store.root) else '')
+        return (f'{warn}今天 ¥{day:.6f} / {dcap}；本月 ¥{month:.6f} / {mcap}；待核对预留 ¥{pending:.6f}；'
+                f'其中聊天 ¥{chat:.6f}，自主 ¥{act["autonomy"]:.6f} / {self.autonomy_daily}/日（自主是上限，不是消费目标），'
+                f'瞄一眼 ¥{act["glance"]:.6f} / {self.glance_daily}/日，委派任务 ¥{act["delegate"]:.6f}'
+                + ''.join(f'，{lbl} ¥{amt:.6f}' for lbl, amt in extras if amt))
+
+    @synchronized
+    def context_line(self, stamp=None, character=None):
+        stamp, run = stamp or self.clock(), self._read_cost_totals()
+        day, _, pending = self._period_totals(run, stamp)
+        autonomy, _ = self._category_from_totals(run, character, stamp, 'autonomy')
+        line = (f'Spent today before this reply: CNY {day:.3f} of {self._effective_limits(stamp)[0]}; '
+                f'autonomous activity {autonomy:.3f} of its {self.autonomy_daily}/day cap (a cap, not a target). '
+                'If asked about spending, quote this; /cost includes this reply.')
+        if pending:
+            line += f' Pending confirmation: CNY {pending:.3f}.'
+        if ledger_recovery.is_unverified(self.store.root):
+            line += ' The cost ledger has unverified records, so paid requests are paused.'
+        return line
+
+    @synchronized
+    def spend_by_model(self):
+        try:
+            totals = budget_reporting.today_model_costs(self._read_cost_totals(), self.clock(), with_pending=True)
+            return {model: amount for model, (amount, _) in totals.items()}
+        except (OSError, UserError, ValueError, TypeError):
+            return {}

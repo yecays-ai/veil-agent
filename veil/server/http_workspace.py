@@ -17,7 +17,7 @@ from veil.core.model_settings import SettingsConflict, SettingsError
 from veil.life import bookkeeping, life_records, wallet
 from veil.prompts import instructions
 from veil.server import settings_notices
-from veil.server.http_contract import http_response
+from veil.server.http_transport import http_response
 from veil.system.ledger_recovery import Store
 
 logger = logging.getLogger('veil.server.http_routes')

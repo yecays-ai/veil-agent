@@ -6,7 +6,7 @@ from io import BytesIO
 
 from starlette.responses import FileResponse
 
-from veil.server.http_routes import SECURITY_HEADERS, http_response
+from veil.server.http_transport import SECURITY_HEADERS, http_response
 from veil.paths import PROJECT_ROOT as ROOT, atomic_write_bytes
 
 

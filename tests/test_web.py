@@ -3259,7 +3259,7 @@ output_cny_per_million = "8"
         from http.client import HTTPConnection
         from types import SimpleNamespace
         from unittest.mock import patch
-        from veil.server import local_http
+        from veil.server import http_transport, local_http
 
         # Unauthenticated GET to unknown path returns 404 (not 403).
         conn = HTTPConnection('127.0.0.1', self.port, timeout=5)
@@ -3279,7 +3279,7 @@ output_cny_per_million = "8"
             conn.close()
 
         # Listener survives early shutdown() before serve_forever runs.
-        early = local_http.Listener(('127.0.0.1', 0), local_http.LocalRequestHandler)
+        early = http_transport.Listener(('127.0.0.1', 0), local_http.LocalRequestHandler)
         try:
             self.assertEqual(bool(early.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR)),
                              os.name != 'nt')
@@ -3292,8 +3292,8 @@ output_cny_per_million = "8"
             early.server_close()
 
         # Slow HTTP headers (Slowloris) are closed by _TimedH11Protocol timeout.
-        with patch.object(local_http, 'REQUEST_TIMEOUT', 0.25):
-            slow = local_http.Listener(('127.0.0.1', 0), local_http.LocalRequestHandler)
+        with patch.object(http_transport, 'REQUEST_TIMEOUT', 0.25):
+            slow = http_transport.Listener(('127.0.0.1', 0), local_http.LocalRequestHandler)
             slow.token = 'tok'
             slow.gateway_token = None
             slow.hub = self.hub
@@ -3316,7 +3316,7 @@ output_cny_per_million = "8"
 
         async def check_tls_timeout():
             cfg = SimpleNamespace(ssl=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER))
-            srv = local_http._Server.__new__(local_http._Server)
+            srv = http_transport._Server.__new__(http_transport._Server)
             srv.config = cfg
             loop = asyncio.get_running_loop()
             orig = loop.create_server
@@ -3325,13 +3325,13 @@ output_cny_per_million = "8"
                 captured.update(kw)
                 return None
 
-            with patch.object(local_http.uvicorn.Server, 'startup',
+            with patch.object(http_transport.uvicorn.Server, 'startup',
                               new=lambda _self, _s=None: loop.create_server(None, ssl=cfg.ssl)):
                 with patch.object(loop, 'create_server', side_effect=fake_create):
                     await srv.startup()
 
         asyncio.run(check_tls_timeout())
-        self.assertEqual(captured.get('ssl_handshake_timeout'), local_http.REQUEST_TIMEOUT)
+        self.assertEqual(captured.get('ssl_handshake_timeout'), http_transport.REQUEST_TIMEOUT)
 
 
 class StartupErrorTests(unittest.TestCase):
