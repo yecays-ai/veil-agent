@@ -66,7 +66,7 @@ daily_budget_cny = "2"
         model = Mock(side_effect=[(first, 100, 30, 0), (final, 100, 20, 0)])
         return Chat(cfg, self.store, self.budget, model, output=self.hub.output), model
 
-    def test_subscription_following_activities_leave_alarm_and_desktop_untouched(self):
+    def test_subscription_following_activities_claim_due_and_unavailable_preserves_alarms(self):
         from veil.autonomy.glance import GlanceController
         from veil.core.model_settings import (
             FOLLOW_CHAT,
@@ -88,32 +88,28 @@ daily_budget_cny = "2"
             self.controller.set_quiet_enabled(False)
             due = datetime.now().astimezone() - timedelta(seconds=5)
             self.controller._save_alarms([dict(alarm_id='due', reason='test', at=due.isoformat(), state='pending')])
-            self.assertFalse(self.controller.claim_due())
-            self.assertEqual(self.controller._read_alarms()[0]['state'], 'pending')
+            self.assertTrue(self.controller.claim_due())
             self.assertEqual(self.controller._eligible_count(), 0)
             glance = GlanceController(self.chat, self.hub, clock=Mock())
             glance._next_at = due
-            with patch.object(glance, '_desktop_is_open', return_value=True), patch.object(glance, '_observe') as observe:
-                self.assertFalse(glance.claim_due())
-                self.hub.background_state.claim_wake()  # Previously claimed, then switched to subscription.
-                glance.run()
-                self.assertFalse(self.hub.autonomy_busy)
-                observe.assert_not_called()
+            with patch.object(models, 'primary_id', return_value=None):
+                self.controller.run()  # Claimed before the route became unavailable.
+                self.assertEqual(self.controller._read_alarms()[0]['state'], 'pending')
+                self.assertEqual(self.controller._eligible_count(), 0)
+                with patch.object(glance, '_desktop_is_open', return_value=True), patch.object(glance, '_observe') as observe:
+                    self.assertFalse(glance.claim_due())
+                    self.hub.background_state.claim_wake()
+                    glance.run()
+                    self.assertFalse(self.hub.autonomy_busy)
+                    observe.assert_not_called()
+                self.assertIsNone(self.controller.status()['next_wake_at'])
+                self.assertIsNone(glance.status()['glance_next_at'])
             self.assertFalse((self.store.root / glance.last_path).exists())
             self.model.assert_not_called()
             for endpoints in ([ep], []):
                 with self.assertRaisesRegex(SettingsError, '切换聊天模型'):
                     models.save({'endpoints': endpoints, 'models': []})
                 self.assertEqual(models.primary_id(), mid)
-            models.use('autonomy', api)
-            self.assertTrue(self.controller.claim_due())
-            models.use('autonomy', FOLLOW_CHAT)
-            self.controller.run()
-            self.assertIsNone(self.controller.status()['next_wake_at'])
-            self.assertIsNone(glance.status()['glance_next_at'])
-            self.assertEqual(self.controller._eligible_count(), 0)
-            self.assertEqual(self.controller._read_alarms()[0]['state'], 'pending')
-            self.model.assert_not_called()
             models.use('peter', api)
             self.assertTrue(self.controller.claim_due())
             models.save({'endpoints': [], 'models': []})
@@ -726,6 +722,27 @@ daily_budget_cny = "2"
             {'run_budget_cny': Decimal('0.25'), 'max_tool_steps': 60}, completion=1)
         self.assertEqual(tools.invoke.call_count, 60)
         self.assertIn('60', controller.rows[-1]['result_reason'])
+
+    def test_subscription_wake_keeps_tools_at_zero_money_budget(self):
+        from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL
+
+        models = self.cfg.models
+        view = models.save({'endpoints': [{'name': 'Subscription', 'auth': PLAN_PROTOCOL, 'base_url': PLAN_URL}], 'models': []})
+        endpoint = view['endpoints'][0]
+        view = models.save({'endpoints': [endpoint], 'models': [{'endpoint': endpoint['id'],
+                            'model': 'gpt-6.3-astra', 'billing': 'subscription', 'max_input_tokens': 100000}]})
+        mid = next(m['id'] for m in view['models'] if not m['builtin'])
+        models.use('autonomy', mid)
+        models.save({'limits': {'daily_cny': '1', 'monthly_cny': '1'}})
+        paid_cfg = replace(self.cfg, provider={**self.cfg.provider, 'cny_per_call': Decimal(1)})
+        paid_hold, _ = self.budget.reserve(paid_cfg)
+        self.budget.mark_dispatched(paid_hold)
+        self.budget.settle(paid_hold, paid_cfg, 1, 1, 0)
+        controller, tools, model = self.wake_with_endless_reads({'max_tool_steps': 3}, completion=1,
+                                                               limits={'autonomy': '0'})
+        self.assertEqual(tools.invoke.call_count, 3)
+        self.assertEqual(Decimal(controller.rows[-1]['cost_cny']), Decimal(0))
+        self.assertIn('3', controller.rows[-1]['result_reason'])
 
     def test_without_a_run_budget_the_configured_step_limit_still_applies(self):
         controller, tools, model = self.wake_with_endless_reads({}, completion=1, batch=2)

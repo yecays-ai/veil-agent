@@ -282,7 +282,7 @@ if (require.main === module) {
     const { f } = await setup("desktop", (_, __, view) => ({
       ...view,
       use: { ...view.use, peter: "b", background: "a" },
-      models: view.models.map((m) => m.id === "b" ? { ...m, protocol: "chatgpt_plan" } : m),
+      models: view.models.map((m) => m.id === "b" ? { ...m, protocol: "chatgpt_plan", billing: "subscription" } : m),
     }));
     await f.act(f.button("场景分配"));
     await change(f, f.find((n) => n.type === "select" && n.props.value === "a"), "b");

@@ -2,11 +2,12 @@
 
 ## 正式运行
 
-- **2026-12-26 16:23 部署**：正式运行版本为 `f06a120a`（含 [#714](https://github.com/yecays-ai/veil-agent/pull/714)–[#718](https://github.com/yecays-ai/veil-agent/pull/718)）；16:23 核验双端 ready，桌面与后端均运行在 High 权限，工作区干净；礼物、转账、删除提示与日历仍待真实体验。
+- **2026-12-26 22:59 部署**：正式运行版本为 `ea57b1b6`（含 [#719](https://github.com/yecays-ai/veil-agent/pull/719)–[#723](https://github.com/yecays-ai/veil-agent/pull/723)）；冷备成功，桌面及手机 HTTPS ready，订阅授权和模型列表正常。#724、#725 已合并、未部署；礼物、转账、删除提示与日历仍按验收清单观察。
 - **用户签收**：12-26 Lan 实际查看新版电脑与手机界面并提供真实截图，确认新版视觉方向；07:27 Lan 确认新版聊天正常、悄悄话需 Peter 主动打开才能查看正文、账本正常；桌面语音唤醒已真机成功执行放歌（其余语音唤醒体验边界单列于验收清单）。此前实体打印、QQ 基本私聊与说说、原生听音和重听通知、网易云播放、VPN 连接、淘宝到扫码待付款订单、跨日心境延续均有真实反馈；完整验收边界见 [验收清单](docs/ACCEPTANCE.md)。
 
 ## 当前进度
 
+- **模型与用量**：#723 已接入 ChatGPT 订阅聊天，23:06 Lan 真机确认可用；本单将订阅额度扩展至文本模型场景，计费方式与协议分离，零元模型不受人民币预算限制；付费调用、权限与手动停止边界不变。扩展尚待合并部署与真实体验签收。
 - **双端前端（[#702](https://github.com/yecays-ai/veil-agent/pull/702)、[#706](https://github.com/yecays-ai/veil-agent/pull/706)、[#710](https://github.com/yecays-ai/veil-agent/pull/710)、[#712](https://github.com/yecays-ai/veil-agent/pull/712)，已部署）**：桌面与手机共享聊天及业务底座；手机桌面、Dock、壁纸、小组件和安全区独立，账本通过原 API 接入。旧聊天 HTML、重复 CSS 和被替代的前端路径退役。工具/已读回执、引用、重生成、批量删除、双向拍一拍、备注、签名、拉黑、收藏、悄悄话、语音及通知均接入；新版聊天和悄悄话已由 Lan 签收，其余细分边界周五整理，不以自动测试代替体验。
 - **记忆与自主活动（[#704](https://github.com/yecays-ai/veil-agent/pull/704)、[#707](https://github.com/yecays-ai/veil-agent/pull/707)、[#708](https://github.com/yecays-ai/veil-agent/pull/708)、[#714](https://github.com/yecays-ai/veil-agent/pull/714)、[#718](https://github.com/yecays-ai/veil-agent/pull/718)，已部署）**：恢复自然联想，自动经历整理不再受普通聊天输出上限约束，截断可缩批恢复；保留自然段及同一事件连续性，诊断区分 embedding 等待与请求未发送原因。#714 完成角色解耦、账本依赖对齐、自主活动拆分与历史工单清理；#718 增强自主唤醒召回线索、补齐周待办跨日跟进闭环并优化沉默提示。2027-01-01 周五随正常使用复查正文、证据、召回、积压及 Dream，不额外消耗付费额度。
 - **工具（[#701](https://github.com/yecays-ai/veil-agent/pull/701)、[#703](https://github.com/yecays-ai/veil-agent/pull/703)、[#709](https://github.com/yecays-ai/veil-agent/pull/709)、[#717](https://github.com/yecays-ai/veil-agent/pull/717)，已部署）**：普通组直接展开，大目录按定义预算选择；MCP 生命周期、Hub 相册清理与语音并发归一；Peter 自选内置真实工具名，取消运行时别名层；#717 优化通用桌面工具执行效率与观察边界。旧记录读取与副作用防重放兼容保留，权限与分组不变。

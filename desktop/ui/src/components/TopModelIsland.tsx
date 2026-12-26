@@ -72,7 +72,7 @@ export function TopModelIsland({
                   className="max-w-full truncate text-[11px] mt-0.5 leading-none whitespace-nowrap"
                   style={{ color: active ? "var(--veil-ink-secondary)" : "var(--veil-ink-faint)" }}
                 >
-                  {model.billingNotice ? "日历自动记事另计费" : model.variant === model.shortName ? model.provider : model.variant}
+                  {model.billingNotice ? "订阅额度" : model.variant === model.shortName ? model.provider : model.variant}
                 </span>
               </button>
             );

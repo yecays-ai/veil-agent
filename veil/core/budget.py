@@ -354,7 +354,7 @@ class Budget:
         return (self.glance_daily if category == 'glance' else self.autonomy_daily) + self.current_grant(stamp)
 
     def _enforce_category_budget(self, category, character, amount, *, stamp, ledger):
-        if category not in ('autonomy', 'glance'):
+        if not amount or category not in ('autonomy', 'glance'):
             return ledger
         cap = self._activity_cap(category, stamp)
         used, pending = self._category_from_totals(ledger, character, stamp, category)
@@ -366,6 +366,8 @@ class Budget:
         return ledger
 
     def _enforce_period_budget(self, ledger, stamp, amount):
+        if not amount:
+            return
         day, month, pending = self._period_totals(ledger, stamp)
         dcap, mcap = self._effective_limits(stamp)
         for label, used, cap in (('日', day, dcap), ('月', month, mcap)):
@@ -443,6 +445,8 @@ class Budget:
             return 0, estimated_input_tokens
         if context_window is not None:
             ceiling = max(0, min(ceiling, context_window - estimated_input_tokens))
+        if not any(provider.get(key) for key in ('cny_per_call', 'input_cny_per_million', 'output_cny_per_million')):
+            return ceiling, estimated_input_tokens
 
         if fee := provider.get('cny_per_call'):
             return (ceiling if room >= fee else 0), estimated_input_tokens
@@ -506,7 +510,7 @@ class Budget:
             category_daily = category_daily()
         if category_daily is not None:
             cap = Decimal(str(category_daily))
-            if sum(self._category_from_totals(ledger, character, stamp, module)) + amount > cap:
+            if amount and sum(self._category_from_totals(ledger, character, stamp, module)) + amount > cap:
                 raise BudgetExceeded(f'{module} 已达到 ¥{cap}/日上限，未发送。')
         if module != category:
             metadata['module_category'] = module

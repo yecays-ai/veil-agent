@@ -285,7 +285,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
                 )}
                 {draftField("名称", endpointForm, setEndpointForm, "name", { required: true })}
                 {endpointForm.auth === "chatgpt_plan" ? (
-                  <p className="text-xs" style={VEIL_MUTED}>仅用于聊天。请在 VEIL 目录运行 <code>python -m veil.core.chatgpt_plan login</code> 授权。</p>
+                  <p className="text-xs" style={VEIL_MUTED}>使用订阅额度，支持文本模型场景。请在 VEIL 目录运行 <code>python -m veil.core.chatgpt_plan login</code> 授权。</p>
                 ) : (
                   <>
                     {draftField("API 地址", endpointForm, setEndpointForm, "base_url", { required: true, type: "url" })}
@@ -318,14 +318,15 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
                 {draftField("模型 ID", modelForm, setModelForm, "model", { required: true })}
                 {draftField("显示名", modelForm, setModelForm, "label")}
                 {maxInputField(modelForm, setModelForm, true)}
-                {modelForm.billing === "subscription" ? (
+                {modelForm.protocol === "chatgpt_plan" ? (
                   <p className="text-xs">使用 ChatGPT 订阅额度。可调整推理强度，无法指定输出上限。</p>
                 ) : (
                   <>
-                    {selectField("计费", modelForm, setModelForm, "billing", [["tokens", "按 token"], ["call", "按次"]])}
+                    {selectField("计费", modelForm, setModelForm, "billing", [["tokens", "按 token"], ["call", "按次"], ["subscription", "订阅额度（零元/次）"]])}
                     {modelForm.billing === "call"
                       ? draftField("每次价格（元）", modelForm, setModelForm, "cny_per_call", { type: "number", min: "0", step: "any", required: true })
-                      : tokenPriceFields(modelForm, setModelForm, false)}
+                      : modelForm.billing === "tokens" ? tokenPriceFields(modelForm, setModelForm, false)
+                        : <p className="text-xs">仅用于已确认按额度、而不按请求扣费的线路。不会自动切换至付费模型。</p>}
                     <ProtocolOptions value={modelForm} onChange={setModelForm} />
                   </>
                 )}

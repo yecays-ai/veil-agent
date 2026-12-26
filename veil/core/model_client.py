@@ -332,8 +332,10 @@ def _plan_input(messages, tools):
     return items
 
 
-def _call_plan(client, model, messages, tools, options, *, want_message, detail):
+def _call_plan(client, model, messages, tools, options, *, want_message, detail, json_output=False):
     req = {'model': model, 'input': _plan_input(messages, tools), 'store': False, 'stream': True}
+    if json_output:
+        req['text'] = {'format': {'type': 'json_object'}}
     if effort := options.get('reasoning_effort'):
         req['reasoning'] = {'effort': effort}
     with client.responses.create(**req) as stream:
@@ -428,14 +430,14 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
         if p.get('protocol') == PLAN_PROTOCOL:
             from veil.core.chatgpt_plan import PlanError, access_token
 
-            if role != 'peter' or json_output or p['base_url'].rstrip('/') != PLAN_URL:
-                raise RequestNotSent('ChatGPT 订阅仅支持官方地址的普通聊天。')
+            if p['base_url'].rstrip('/') != PLAN_URL or role == 'image_gen':
+                raise RequestNotSent('ChatGPT 订阅仅支持官方地址的文本模型请求。')
             duration = min(timeout, request_timeout) if request_timeout is not None else timeout
             try:
                 with OpenAI(api_key=access_token(root), base_url=PLAN_URL, max_retries=0, timeout=duration,
                             http_client=Client(timeout=duration, follow_redirects=False)) as client:
                     return _call_plan(client, p['model'], messages, tools, options,
-                                      want_message=tools is not None or message_output, detail=detail)
+                                      want_message=tools is not None or message_output, detail=detail, json_output=json_output)
             except PlanError as exc:
                 raise RequestNotSent(str(exc)) from exc
             except RateLimitError as exc:

@@ -454,7 +454,7 @@ class ToolTurn:
             room = self.run_cap - self.budget.wake_cost(self.cfg.id, self.run_id)
             minimum = self.budget.estimate_reserve_amount(replace(self.active_cfg, max_output_tokens=1),
                                                           messages=self.messages, tools=self.offered)
-            if not (room > 0 and (room >= minimum or self._wake_tool_route_fits(self.messages, self.offered, room))):
+            if not (minimum == 0 or room >= minimum or self._wake_tool_route_fits(self.messages, self.offered, room)):
                 self.turn.autonomy_cost_limited, self.offered = True, None
                 self._refresh_capabilities(self.messages, None)
                 estimated = self.context.request_size(None)

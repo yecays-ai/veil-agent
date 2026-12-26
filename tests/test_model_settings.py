@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 from veil.core.model_settings import FOLLOW_CHAT, ModelSettings, SettingsError
 from veil.core.veil_agent import Budget, Chat, Store, background_cfg, load_character, make_model
-from veil.core.agent_types import UserError
+from veil.core.agent_types import BudgetExceeded, UserError
 
 TOML = '''name = "Test"
 provider = "fake"
@@ -90,7 +90,7 @@ class ModelSettingsTests(unittest.TestCase):
         (self.root / 'characters' / 'test' / 'character.toml').write_text(TOML, encoding='utf-8')
         (self.root / '.env').write_text('FAKE_KEY=fake\n', encoding='utf-8')
 
-    def test_chatgpt_subscription_is_chat_only_and_keeps_credentials_out_of_catalog(self):
+    def test_chatgpt_subscription_routes_text_roles_and_keeps_credentials_out_of_catalog(self):
         from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL, request_config
 
         cfg = load_character(self.root, 'test')
@@ -112,11 +112,14 @@ class ModelSettingsTests(unittest.TestCase):
             self.assertEqual(cfg.models.public()['request_options']['peter'], {'reasoning_effort': 'high'})
             self.assertEqual([c['id'] for c in cfg.models.authorized_candidates()], [mid])
             for role in ('autonomy', 'glance', 'delegate'):
-                self.assertFalse(cfg.models.authorized_candidates(role))
-                with self.assertRaisesRegex(SettingsError, '单独选择'):
-                    cfg.models.chosen(role)
-                cfg.models.use(role, 'builtin:fake')
-                self.assertEqual(cfg.models.primary_id(role), 'builtin:fake')
+                self.assertEqual([c['id'] for c in cfg.models.authorized_candidates(role)], [mid])
+                self.assertEqual(cfg.models.primary_id(role), mid)
+            paid_cfg = request_config(cfg, 'background', 50)
+            self.assertEqual(request_config(cfg, 'peter', 50).provider['model'], paid_cfg.provider['model'])
+            for role in ('autonomy', 'background', 'glance', 'delegate'):
+                cfg.models.use(role, mid)
+                self.assertEqual(request_config(cfg, role, 50).provider['protocol'], PLAN_PROTOCOL)
+                self.assertEqual([c['id'] for c in cfg.models.authorized_candidates(role)], [mid])
             _, _, provider = cfg.models.chosen('peter')
             self.assertEqual(provider['protocol'], PLAN_PROTOCOL)
             self.assertEqual(provider['input_cny_per_million'], Decimal(0))
@@ -129,10 +132,20 @@ class ModelSettingsTests(unittest.TestCase):
             receipt = store.read('costs.jsonl')[-1]
             self.assertNotIn('usage-over-bound', receipt.get('accounting', ''))
             self.assertEqual(Decimal(receipt['amount']), Decimal(0))
-            for role in ('autonomy', 'background', 'glance', 'delegate', 'image_gen'):
-                with self.assertRaises(SettingsError):
-                    cfg.models.use(role, mid)
-            self.assertEqual(request_config(cfg, 'peter', 50).provider['model'], 'fake-model')
+            paid_hold, _ = budget.reserve(paid_cfg)
+            budget.daily = budget.monthly = Decimal(0)
+            with budget.autonomous(cfg.id):
+                self.assertEqual(budget.fit_request(cfg, 50, messages=[{'role': 'user', 'content': 'fixture'}],
+                                                  tools=None, remaining_cny=Decimal(-1))[0], 50)
+                free_hold, amount = budget.reserve(cfg, category_daily=Decimal(0))
+                self.assertEqual(amount, Decimal(0))
+                budget.release_not_sent(free_hold)
+                with self.assertRaises(BudgetExceeded):
+                    budget.reserve(paid_cfg)
+            budget.release_not_sent(paid_hold)
+            with self.assertRaises(SettingsError):
+                cfg.models.use('image_gen', mid)
+            self.assertEqual(request_config(cfg, 'peter', 50).provider['model'], 'gpt-6.3-astra')
             with patch('veil.core.chatgpt_plan.models', return_value=[('gpt-6.3-astra', 'Astra')]):
                 self.assertEqual(cfg.models.fetch_models(endpoint['id']), [{'id': 'gpt-6.3-astra', 'display_name': 'Astra'}])
             with patch('veil.core.chatgpt_plan.access_token', return_value='fixture'), \
@@ -160,6 +173,43 @@ class ModelSettingsTests(unittest.TestCase):
         cfg.models.use('peter', 'builtin:fake')
         self.assertEqual(cfg.models.public()['request_options']['peter']['max_tokens'], 73)
 
+    def test_other_quota_endpoint_uses_same_billing_boundary(self):
+        cfg = load_character(self.root, 'test')
+        view = cfg.models.save(RELAY)
+        endpoint = view['endpoints'][0]
+        view = cfg.models.save({'endpoints': [endpoint], 'models': [{'endpoint': endpoint['id'],
+                            'model': 'quota-model', 'billing': 'subscription', 'max_input_tokens': 6000}]})
+        mid = next(m['id'] for m in view['models'] if not m['builtin'])
+        cfg.models.save({'authorized_models': ['builtin:fake']})
+        cfg.models.use('autonomy', mid)
+        cfg.models.use('glance', mid)
+        _, _, p = cfg.models.chosen('autonomy')
+        self.assertEqual((p['protocol'], p['billing'], p['input_cny_per_million'], p['output_cny_per_million']),
+                         ('openai', 'subscription', Decimal(0), Decimal(0)))
+        self.assertEqual([c['id'] for c in cfg.models.authorized_candidates('autonomy')], [mid])
+
+        from veil.autonomy.glance import GlanceController
+        glance = GlanceController.__new__(GlanceController)
+        store = Store(self.root / 'data')
+        glance.chat = Chat(cfg, store, Budget(store, glance_daily=Decimal(0)), Mock())
+        glance._budget_day = ''
+        self.assertTrue(glance._budget_available()[1])
+
+    def test_removing_active_quota_model_requires_explicit_route_change(self):
+        cfg = load_character(self.root, 'test')
+        for role in ('peter', 'background', 'autonomy', 'glance', 'delegate'):
+            view = cfg.models.save(RELAY)
+            endpoint = view['endpoints'][0]
+            view = cfg.models.save({'endpoints': [endpoint], 'models': [{'endpoint': endpoint['id'],
+                                   'model': 'quota-model', 'billing': 'subscription', 'max_input_tokens': 6000}]})
+            mid = next(m['id'] for m in view['models'] if not m['builtin'])
+            cfg.models.use(role, mid)
+            with self.assertRaisesRegex(SettingsError, '再删除当前订阅'):
+                cfg.models.save({'endpoints': [], 'models': []})
+            self.assertEqual(load_character(self.root, 'test').models.primary_id(role), mid)
+            cfg.models.use(role, 'builtin:fake')
+            cfg.models.save({'endpoints': [], 'models': []})
+
     def test_chatgpt_subscription_translates_function_calls_and_completion(self):
         from types import SimpleNamespace
         from veil.core.model_client import _call_plan
@@ -185,6 +235,8 @@ class ModelSettingsTests(unittest.TestCase):
         self.assertEqual(payload['input'][0]['type'], 'additional_tools')
         self.assertEqual(payload['input'][1]['role'], 'developer')
         self.assertEqual(payload['input'][-1], {'type': 'function_call_output', 'call_id': 'call_old', 'output': 'fixture result'})
+        _call_plan(client, 'gpt-6.3-astra', messages, None, {}, want_message=False, detail=False, json_output=True)
+        self.assertEqual(client.responses.create.call_args.kwargs['text'], {'format': {'type': 'json_object'}})
 
     def add_relay(self, per_call=True):
         cfg = load_character(self.root, 'test')
@@ -252,22 +304,23 @@ class ModelSettingsTests(unittest.TestCase):
             self.assertIn('minime', names)
             runner = Mock()
             runner.control.side_effect = lambda args, *, start_fn, **_: start_fn(args)
-            runner.start.side_effect = lambda *_a, deps, **_kw: (deps['step_cfg'].provider['model'], deps['purpose'])
+            runner.start.side_effect = lambda *_a, deps, **_kw: (
+                deps['step_cfg'].provider['model'], deps['step_cfg'].provider['_request_options'].get('reasoning_effort'),
+                deps['step_cfg'].provider['_settings_revision'])
             def pick():
                 return chat_dispatch._invoke_subagent_tool(chat, {'task': 'Fictional routing check'}, False)
             with patch.object(chat.user_notices, 'subagents', runner):
-                self.assertEqual(pick(), ('fake-model', 'peter'))
-                main_model = chat_cfg.models.chosen('peter')[0]
-                chat_cfg.models.use('delegate', model_id)
-                self.assertEqual(pick(), ('[k]fake-sonnet', 'delegate'))
-                self.assertEqual(chat_cfg.models.chosen('peter')[0], main_model)
-                chat_cfg.models.use('delegate', '')
-                self.assertEqual(pick(), ('fake-model', 'peter'))
-                with patch.dict(chat_cfg.provider, protocol='chatgpt_plan'):
-                    with self.assertRaisesRegex(UserError, '单独选择'):
-                        pick()
-                    chat_cfg.models.use('delegate', model_id)
-                    self.assertEqual(pick(), ('[k]fake-sonnet', 'delegate'))
+                models = chat_cfg.models
+                models.save({'request_options': {'peter': {'reasoning_effort': 'high'}, 'delegate': {'reasoning_effort': 'low'}}})
+                self.assertEqual(pick(), ('fake-model', 'low', models.revision))
+                main_model = models.chosen('peter')[0]
+                models.use('delegate', main_model)
+                self.assertEqual(pick(), ('fake-model', 'low', models.revision))
+                models.use('delegate', model_id)
+                self.assertEqual(pick()[0], '[k]fake-sonnet')
+                self.assertEqual(models.chosen('peter')[0], main_model)
+                models.use('delegate', '')
+                self.assertEqual(pick(), ('fake-model', 'low', models.revision))
         finally:
             chat.host_turn.owner_host_turn = False
 

@@ -65,6 +65,7 @@ export type Snapshot = {
       label?: string;
       builtin?: boolean;
       protocol?: string;
+      billing?: "call" | "tokens" | "subscription";
       endpoint?: string;
       endpoint_name?: string;
       key_set?: boolean;

@@ -173,7 +173,7 @@ def is_image_input_rejection(exc):
 
 
 def _pricing_summary(provider):
-    if provider.get('protocol') == PLAN_PROTOCOL:
+    if provider.get('billing') == 'subscription':
         return {'billing': 'subscription'}
     if provider.get('cny_per_call'):
         return {'billing': 'call', 'cny_per_call': format_cny(provider['cny_per_call'])}

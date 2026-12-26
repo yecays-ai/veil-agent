@@ -19,6 +19,7 @@ from veil.chat.request_context import copy_reasoning, first_exchange_end, model_
 from veil.core.agent_types import RequestNotSent, SubagentResult, UserError, identity_names, now
 from veil.core.facts import request_byte_size, stable_hash
 from veil.core.model_routing import settle_model_call
+from veil.core.model_settings import request_options_for
 from veil.paths import atomic_write_bytes
 from veil.tools.host_execution import truncate_utf8_middle
 from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path
@@ -267,6 +268,16 @@ class Subagents(JobRecords):
             step_tools = offered if step < max_steps - 1 else None
             if router and router.candidate_health(route)['in_cooldown']:
                 return 'failed', '', 'Selected model is cooling down.'
+            models = getattr(step_cfg, 'models', None)
+            if models is not None and route and step_cfg.provider.get('_settings_revision') != models.revision:
+                with models.lock:
+                    provider = models._provider(models.data, route)
+                    if provider is None or models.blocked:
+                        return 'failed', '', 'Selected model is no longer available.'
+                    provider.update(_settings_revision=models.revision, _request_options=request_options_for(provider, models.data, 'delegate'))
+                    if provider != {**step_cfg.provider, '_settings_revision': models.revision}:
+                        return 'failed', '', 'Selected model settings changed; start a new subagent.'
+                    step_cfg = replace(step_cfg, provider=provider)
             size = _trim_messages_to_fit(messages, step_tools, step_cfg, budget)
             try:
                 tokens, size = budget.fit_request(
@@ -285,7 +296,7 @@ class Subagents(JobRecords):
                         return 'stopped', '', 'Stopped.'
                     budget.mark_dispatched(reservation)
                 response, _ = settle_model_call(
-                    budget, deps['model'], messages, request_cfg, deps.get('purpose', 'delegate'), reservation,
+                    budget, deps['model'], messages, request_cfg, 'delegate', reservation,
                     router=router, route_id=route, source='delegate', stopped=stopped,
                     input_bytes=request_byte_size(messages, step_tools), accounting='subagent',
                     unknown_accounting='subagent-usage-unknown', request_timeout=MODEL_REQUEST_TIMEOUT,
