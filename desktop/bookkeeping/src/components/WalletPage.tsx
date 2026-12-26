@@ -1,3 +1,4 @@
+import { useMemberNames } from '../ledger/memberNames';
 import {Segmented} from './Segmented';
 import {BottomSheet,sheetPanelClass} from './BottomSheet';
 import React, { useState } from 'react';
@@ -65,6 +66,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
   embedded = false,
 }) => {
   const [peterActionMode, setPeterActionMode] = useState<PeterSheetActionMode | null>(null);
+  const names = useMemberNames();
   const [editingReceipt, setEditingReceipt] = useState<PeterReceiptItem | null>(null);
   const [editingAccount, setEditingAccount] = useState<RealAccount | null>(null);
   const [accountBalanceText, setAccountBalanceText] = useState('');
@@ -107,7 +109,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
       {/* Top Dual Member Switcher (hidden when embedded separately on desktop) */}
       {!embedded && (
         <Segmented label="钱包成员" className="grid grid-cols-2 gap-1 p-1 rounded-[14px] bg-ledger-surface-muted" buttonClass="h-9 rounded-[11px] text-[12.5px] inline-flex items-center justify-center gap-1.5" value={activeMember}
-          options={[{id:'peter',label:<><MinimalSpiderMark className="w-3.5 h-3.5 text-[#537391]"/>Peter 的小钱包</>},{id:'lan',label:<><SilkHeartMark className="w-3.5 h-3.5 text-[#C8645E]"/>Lan 的账户</>}]} onChange={onChangeMember}/>
+          options={[{id:'peter',label:<><MinimalSpiderMark className="w-3.5 h-3.5 text-[#537391]"/>{names.peter} 的小钱包</>},{id:'lan',label:<><SilkHeartMark className="w-3.5 h-3.5 text-[#C8645E]"/>{names.lan} 的账户</>}]} onChange={onChangeMember}/>
 
       )}
 
@@ -116,11 +118,11 @@ export const WalletPage: React.FC<WalletPageProps> = ({
         <div className="space-y-4">
           {/* 1. Peter Pocket Card (Linen Parchment) */}
           <section
-            aria-label="Peter 的口袋零花钱"
+            aria-label={names.peter + " 的口袋零花钱"}
             className="rounded-[24px] bookkeeping-linen border border-[#E0D5C5] px-5 pt-4 pb-3.5 shadow-[0_10px_28px_-16px_rgba(61,51,42,0.16)]"
           >
             <div className="flex items-center justify-between">
-              <span className="text-[15px] font-semibold text-ledger-ink">Peter 的小钱包</span>
+              <span className="text-[15px] font-semibold text-ledger-ink">{names.peter} 的小钱包</span>
               <MinimalSpiderMark className="w-6 h-6 text-ledger-ink" />
             </div>
 
@@ -193,7 +195,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                   )}
                 </>
               ) : (
-                <span className="text-ledger-ink-muted">还没有设储蓄目标，给 Peter 定一个小愿望吧</span>
+                <span className="text-ledger-ink-muted">还没有设储蓄目标，给 {names.peter} 定一个小愿望吧</span>
               )}
             </div>
 
@@ -256,10 +258,10 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                 {peterWalletState.receipts.map((item) => {
                   const isPlus =
                     item.actionType === 'reward' ||
-                    (item.actionType === 'chat_transfer' && item.actor === 'Lan') ||
+                    (item.actionType === 'chat_transfer' && item.actor === 'user') ||
                     item.actionType === 'piggy_out';
                   const isMinus =
-                    (item.actionType === 'chat_transfer' && item.actor === 'Peter') || item.actionType === 'spend' ||
+                    (item.actionType === 'chat_transfer' && item.actor === 'character') || item.actionType === 'spend' ||
                     item.actionType === 'fine' ||
                     item.actionType === 'debt' ||
                     item.actionType === 'piggy_in';
@@ -276,7 +278,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                           {item.title}
                         </div>
                         <div className="mt-1.5 text-[10.5px] text-ledger-ink-muted tabular-nums">
-                          {item.actor} · {RECEIPT_TYPE_LABEL[item.actionType]} · {item.timestamp}
+                          {names[item.actor === 'user' ? 'lan' : 'peter']} · {RECEIPT_TYPE_LABEL[item.actionType]} · {item.timestamp}
                         </div>
                       </div>
 
@@ -303,11 +305,11 @@ export const WalletPage: React.FC<WalletPageProps> = ({
         <div className="space-y-4">
           {/* Matched Warm Linen Summary Card */}
           <section
-            aria-label="Lan 的小钱包"
+            aria-label={names.lan + " 的小钱包"}
             className="rounded-[24px] bookkeeping-linen border border-[#E0D5C5] px-5 pt-4 pb-4 shadow-[0_10px_28px_-16px_rgba(61,51,42,0.16)]"
           >
             <div className="flex items-center justify-between">
-              <span className="text-[15px] font-semibold text-ledger-ink">Lan 的小钱包</span>
+              <span className="text-[15px] font-semibold text-ledger-ink">{names.lan} 的小钱包</span>
               <SilkHeartMark className="w-5 h-5 text-[#C8645E]" />
             </div>
 
@@ -395,7 +397,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                 </div>
                 <div className="min-w-0">
                   <div className="text-[13.5px] font-medium text-ledger-ink">
-                    Peter API 费用与预算
+                    {names.peter} API 费用与预算
                   </div>
                   <div className="text-[11px] text-ledger-ink-muted tabular-nums">
                     今日已用 ¥{formatCurrency(todayApiCost)} / 上限 ¥{formatCurrency(dailyApiLimit)}

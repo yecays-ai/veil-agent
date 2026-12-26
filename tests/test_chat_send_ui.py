@@ -58,10 +58,13 @@ class ChatSendUITests(unittest.TestCase):
     def test_phone_gateway_receipt_and_retry(self):
         self.check_delivery(mobile=True)
 
-    def paired_chat(self):
+    def paired_chat(self, **identity):
         fixture = web.WebTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
+        if identity:
+            from dataclasses import replace
+            fixture.cfg = replace(fixture.cfg, **identity)
         fixture.hub.chat = web.Chat(fixture.cfg, fixture.store, web.Budget(fixture.store),
                                     fixture.model, output=fixture.hub.output)
         fixture.hub.ready = True
@@ -82,7 +85,7 @@ class ChatSendUITests(unittest.TestCase):
         from playwright.sync_api import expect, sync_playwright
         from veil.chat.delivery import create_virtual_card, act_on_virtual_card
 
-        fixture, token, request = self.paired_chat()
+        fixture, token, request = self.paired_chat(name="Mira", user_name="River")
 
         def account_balance():
             return next(a['balance_cents'] for a in request('/api/bookkeeping')['data']['accounts']
@@ -98,6 +101,8 @@ class ChatSendUITests(unittest.TestCase):
             page.locator('[data-app-id="bookkeeping"]').first.click()
             fr=page.frame_locator('iframe[title="我们的账本"]')
             expect(fr.get_by_text('我们的账本',exact=True)).to_be_visible()
+            expect(fr.get_by_role('button',name='切换到 River')).to_be_visible()
+            expect(fr.get_by_role('button',name='切换到 Mira')).to_be_visible()
             bounds=page.locator('iframe[title="我们的账本"]').bounding_box()
             self.assertAlmostEqual(bounds['width'],430,delta=2)
             self.assertLessEqual(bounds['y']+bounds['height'],934)
@@ -134,8 +139,9 @@ class ChatSendUITests(unittest.TestCase):
             expect(fr.get_by_text('Corrected lunch',exact=True)).to_have_count(0)
             self.assertEqual(account_balance(),10050)
             fr.get_by_role('button',name='钱包',exact=True).click()
-            fr.get_by_text('Peter 的小钱包',exact=True).first.click()
+            fr.get_by_text('Mira 的小钱包',exact=True).first.click()
             fr.get_by_role('button',name='+ 奖励',exact=True).click()
+            expect(fr.get_by_text('给 Mira 发奖励',exact=True)).to_be_visible()
             fr.get_by_placeholder('0.00',exact=True).fill('1.01')
             fr.get_by_placeholder('比如：乖乖提醒喝水、哄睡满分...').fill('Reward fixture')
             fr.get_by_role('button',name='确认发奖励').click()
@@ -154,6 +160,10 @@ class ChatSendUITests(unittest.TestCase):
             self.assertEqual([(t['memberId'],t['amount_cents'],t['linkedReceiptId']) for t in rows],
                              [('lan',100,'transfer-' + card_id)])
 
+            returned, _ = create_virtual_card(fixture.hub.chat,'assistant','transfer',{'amount':'0.50','note':'Return fixture'})
+            result, _, _ = act_on_virtual_card(fixture.hub.chat,'user',returned['message_id'],'receive')
+            self.assertEqual(result['status'],'received')
+
             desktop=browser.new_page(viewport={'width':1440,'height':900})
             desktop.expose_function('fixtureRequest',request)
             desktop.add_init_script("""window.veilDesktop=new Proxy({request:window.fixtureRequest,
@@ -162,12 +172,18 @@ class ChatSendUITests(unittest.TestCase):
             open_renderer(desktop, '?view=bookkeeping&detached=1')
             dfr=desktop.frame_locator('iframe[title="我们的账本"]')
             expect(dfr.get_by_text('Reward fixture',exact=True)).to_be_visible()
+            expect(dfr.get_by_role('button',name='切换到 River')).to_be_visible()
+            expect(dfr.get_by_role('button',name='切换到 Mira')).to_be_visible()
+            expect(dfr.get_by_role('button').filter(has_text='Return fixture')).to_contain_text('Mira')
+            expect(dfr.get_by_role('button').filter(has_text='Return fixture')).to_contain_text('−¥0.50')
+            expect(dfr.get_by_role('button').filter(has_text='Transfer fixture')).to_contain_text('River')
+            expect(dfr.get_by_role('button').filter(has_text='Transfer fixture')).to_contain_text('+¥1.00')
             expect(desktop.locator('html')).to_have_attribute('data-theme', 'midnight')
             expect(dfr.locator('html')).to_have_attribute('data-theme', 'midnight')
             page.reload()  # A shared-app deep link remains on its current page.
             fr.get_by_role('button',name='流水',exact=True).click()
             fr.get_by_text('Transfer fixture',exact=True).click()
-            expect(fr.get_by_text('前往 Peter 钱包修改小票',exact=True)).to_be_visible()
+            expect(fr.get_by_text('前往 Mira 钱包修改小票',exact=True)).to_be_visible()
             expect(fr.get_by_role('dialog',name='账单详情').get_by_text('支付宝',exact=True)).to_be_visible()
             expect(fr.get_by_role('button',name='删除',exact=True)).to_have_count(0)
             browser.close()

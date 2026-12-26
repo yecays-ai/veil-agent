@@ -32,6 +32,7 @@ import {
 } from './types/ledger';
 
 import { snapshotToView, walletToView, request, fromParent, postParent } from './ledger/backend';
+import { MemberNamesContext, defaultMemberNames } from './ledger/memberNames';
 export default function App() {
   const phoneShell=new URLSearchParams(location.search).get('phone')==='1';
   const [isWideScreen, setIsWideScreen] = useState<boolean>(() =>
@@ -43,6 +44,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>(()=>initialView==='wallet'?'wallet':initialView==='api_budget'?'api_budget':'home');
   const [budgetReturn,setBudgetReturn]=useState<AppTab>('home');
   const [returnTab, setReturnTab] = useState<AppTab>('home');
+  const [memberNames, setMemberNames] = useState(defaultMemberNames);
   const [snapshot, setSnapshot] = useState<ReturnType<typeof snapshotToView> | null>(null);
   const [peterWalletState, setPeterWalletState] = useState<PeterWalletState>(
     {pocketBalance:0,piggyBalance:0,goalTitle:"",goalAmount:0,goalRemaining:0,receipts:[]}
@@ -135,6 +137,10 @@ export default function App() {
         }
         if(shouldRefresh!==false)void refresh();
       }else if(type==='bookkeepingTheme'){
+        const names = event.data.memberNames;
+        if (typeof names?.lan === 'string' && typeof names?.peter === 'string') {
+          setMemberNames(current => current.lan === names.lan && current.peter === names.peter ? current : names);
+        }
         if(typeof event.data?.theme==='string') document.documentElement.dataset.theme=event.data.theme;
         if(typeof event.data?.safeTop==='number'&&Number.isFinite(event.data.safeTop)) style.setProperty('--bk-safe-top',`${Math.max(0,event.data.safeTop)}px`);
         if(typeof event.data?.safeBottom==='number'&&Number.isFinite(event.data.safeBottom)) style.setProperty('--bk-safe-bottom',`${Math.max(0,event.data.safeBottom)}px`);
@@ -188,6 +194,8 @@ export default function App() {
 
       return {
         ...base,
+        displayName: memberNames[id],
+        cardTitle: id === 'peter' ? memberNames.peter + ' 的账户余额' : base.cardTitle,
         balance,
         monthlyIncome: inc,
         monthlyExpense: exp,
@@ -200,7 +208,7 @@ export default function App() {
       lan: buildWallet('lan'),
       peter: buildWallet('peter'),
     };
-  }, [snapshot, peterWalletState.pocketBalance, month]);
+  }, [snapshot, peterWalletState.pocketBalance, month, memberNames]);
 
   if (!snapshot) return <div className="p-5 text-sm">{loadError?<><p>{loadError}</p><button onClick={refresh}>重试</button></>:"正在加载账本…"}</div>;
   const {accounts, transactions, categories, prefs: {bookName, homeHeadline, monthStartDay}} = snapshot;
@@ -246,7 +254,7 @@ export default function App() {
   const handleImportData=()=>{
     const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
     input.onchange=async()=>{try{const file=input.files?.[0];if(!file)return;const data=JSON.parse(await file.text());const preview=await request('/api/bookkeeping',{action:'import_preview',data});
-    if(window.confirm('导入账本备份？\n新增账单 '+preview.counts.transactions+' 笔、账户 '+preview.counts.accounts+' 个、分类 '+preview.counts.categories+' 个；聊天转账小票由 Peter 钱包保留，不在此重复导入。'))await mutate('import_commit',data,undefined,preview.token);}catch(e){showToast(String(e));}};input.click();
+    if(window.confirm('导入账本备份？\n新增账单 '+preview.counts.transactions+' 笔、账户 '+preview.counts.accounts+' 个、分类 '+preview.counts.categories+' 个；聊天转账小票由 '+memberNames.peter+' 钱包保留，不在此重复导入。'))await mutate('import_commit',data,undefined,preview.token);}catch(e){showToast(String(e));}};input.click();
   };
   const recordData=(t:TransactionDraft)=>({id:t.id,title:t.title,category:t.category,memberId:t.memberId,type:t.type,amount_cents:Math.round(t.amount*100),dateKey:t.dateKey,timeLabel:t.timeLabel,note:t.note,accountId:t.accountId,isShared:t.isShared});
   const handleAddRecord=async(t:TransactionDraft)=>{
@@ -347,7 +355,7 @@ export default function App() {
   // === DESKTOP SINGLE-PAGE PANORAMIC VIEW (>= 1024px) ===
   if (showDesktopView) {
     return (
-      <div className="relative h-dvh w-full overflow-hidden">
+      <MemberNamesContext.Provider value={memberNames}><div className="relative h-dvh w-full overflow-hidden">
         <DesktopWorkspace
           settings={settingsProps}
           wallet={walletProps}
@@ -366,13 +374,13 @@ export default function App() {
           onSwitchToPhonePreview={() => setForcePhonePreview(true)}
         />
         {sharedOverlays}
-      </div>
+      </div></MemberNamesContext.Provider>
     );
   }
 
   // === MOBILE / iPHONE 14 PRO MAX SHELL (430×932) ===
   return (
-    <div className="relative h-dvh w-full overflow-hidden bookkeeping-page bookkeeping-preview sm:flex sm:items-center sm:justify-center sm:p-4">
+    <MemberNamesContext.Provider value={memberNames}><div className="relative h-dvh w-full overflow-hidden bookkeeping-page bookkeeping-preview sm:flex sm:items-center sm:justify-center sm:p-4">
       {/* Return to Desktop Panoramic Mode button when previewing phone on a wide screen */}
       {isWideScreen && forcePhonePreview && (
         <button
@@ -521,6 +529,6 @@ export default function App() {
 
         {sharedOverlays}
       </div>
-    </div>
+    </div></MemberNamesContext.Provider>
   );
 }

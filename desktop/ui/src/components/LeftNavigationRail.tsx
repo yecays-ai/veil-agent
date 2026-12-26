@@ -84,7 +84,7 @@ export function LeftNavigationRail({
   daysTogether,
   streakDays,
   streakLitToday,
-  peterName = "Peter",
+  peterName = "角色",
   peterAvatarUrl = null,
 }: LeftNavigationRailProps) {
   const [hovered, setHovered] = useState(false);

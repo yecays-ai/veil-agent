@@ -107,7 +107,7 @@ export const CARD_BACKGROUND_PRESETS: CardBackgroundPreset[] = [
 export const INITIAL_WALLETS: Record<MemberId, WalletProfile> = {
   lan: {
     id: 'lan',
-    displayName: 'Lan',
+    displayName: '用户',
     cardTitle: '我的账户余额',
     roleLabel: '我的钱包',
     balance: 0,
@@ -118,8 +118,8 @@ export const INITIAL_WALLETS: Record<MemberId, WalletProfile> = {
   },
   peter: {
     id: 'peter',
-    displayName: 'Peter',
-    cardTitle: 'Peter 的账户余额',
+    displayName: '角色',
+    cardTitle: '角色 的账户余额',
     roleLabel: '他的钱包',
     balance: 0,
     monthlyIncome: 0,

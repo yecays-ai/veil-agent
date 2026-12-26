@@ -2,7 +2,8 @@ import {BottomSheet,sheetPanelClass,SheetClose} from './BottomSheet';
 import React, { useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { formatCurrency } from '../ledger/ledger';
-import { PeterReceiptActionType, PeterReceiptItem } from '../types/ledger';
+import { MemberId, PeterReceiptActionType, PeterReceiptItem } from '../types/ledger';
+import { useMemberNames } from '../ledger/memberNames';
 
 export type PeterSheetActionMode =
   | 'reward'
@@ -26,7 +27,7 @@ interface PeterActionSheetProps {
   }) => Promise<boolean>;
 }
 
-const MODE_META: Record<
+const modeMeta = (names: Record<MemberId, string>): Record<
   PeterSheetActionMode,
   {
     heading: string;
@@ -38,19 +39,19 @@ const MODE_META: Record<
     buttonLabel: string;
     accentClass: string;
   }
-> = {
+> => ({
   reward: {
-    heading: '给 Peter 发奖励',
-    subtitle: '将计入 Peter 口袋零花钱与小票，不直接付款',
+    heading: '给 '+names.peter+' 发奖励',
+    subtitle: '将计入 '+names.peter+' 口袋零花钱与小票，不直接付款',
     amountLabel: '奖励金额',
     placeholder: '比如：乖乖提醒喝水、哄睡满分...',
-    defaultTitle: 'Lan 的小奖励',
+    defaultTitle: names.lan+' 的小奖励',
     presets: [1, 2, 5, 10],
     buttonLabel: '确认发奖励',
     accentClass: 'bg-[#4E8A74] hover:bg-[#427864]',
   },
   spend: {
-    heading: '记一笔 Peter 支出',
+    heading: '记一笔 '+names.peter+' 支出',
     subtitle: '从口袋零花钱扣除，余额不足时记为欠款',
     amountLabel: '支出金额',
     placeholder: '比如：买贴纸、热可可...',
@@ -93,13 +94,13 @@ const MODE_META: Record<
     heading: '设置储蓄目标',
     subtitle: '设定目标名称和金额，欠款会自动计入还差额度',
     amountLabel: '目标金额',
-    placeholder: '写下 Peter 想攒钱买什么...',
+    placeholder: '写下 '+names.peter+' 想攒钱买什么...',
     defaultTitle: '新储蓄目标',
     presets: [2.79, 10, 25, 50],
     buttonLabel: '保存目标',
     accentClass: 'bg-ledger-ink hover:bg-ledger-ink-secondary',
   },
-};
+});
 
 interface PeterReceiptEditSheetProps {
   receipt: PeterReceiptItem | null;
@@ -120,8 +121,9 @@ export const RECEIPT_TYPE_LABEL: Record<PeterReceiptActionType, string> = {
 };
 
 export function PeterActionSheet({mode,currentGoalTitle,currentGoalAmount,pocketBalance,piggyBalance,onClose,onConfirm}:PeterActionSheetProps){
+ const names = useMemberNames();
  if(!mode)return null;
- const meta=MODE_META[mode];
+ const meta=modeMeta(names)[mode];
  return <ReceiptForm key={mode} heading={meta.heading} subtitle={meta.subtitle} amountLabel={meta.amountLabel} placeholder={meta.placeholder}
    defaultTitle={meta.defaultTitle} initialTitle={mode==='goal'?currentGoalTitle:''} initialAmount={mode==='goal'?currentGoalAmount:0}
    presets={meta.presets} accentClass={meta.accentClass} buttonLabel={meta.buttonLabel}
@@ -129,8 +131,9 @@ export function PeterActionSheet({mode,currentGoalTitle,currentGoalAmount,pocket
    onClose={onClose} onSubmit={(amount,title)=>onConfirm({mode,amount,title})}/>;
 }
 export function PeterReceiptEditSheet({receipt,onClose,onSave,onDelete}:PeterReceiptEditSheetProps){
+ const names = useMemberNames();
  if(!receipt)return null;
- return <ReceiptForm key={receipt.id} heading="编辑小票记录" subtitle={receipt.actor+' · '+RECEIPT_TYPE_LABEL[receipt.actionType]+' · '+receipt.timestamp}
+ return <ReceiptForm key={receipt.id} heading="编辑小票记录" subtitle={names[receipt.actor === 'user' ? 'lan' : 'peter']+' · '+RECEIPT_TYPE_LABEL[receipt.actionType]+' · '+receipt.timestamp}
    amountLabel="金额" initialTitle={receipt.title} initialAmount={receipt.amount} buttonLabel="保存修改" accentClass="bg-ledger-ink hover:bg-ledger-ink-secondary"
    requireTitle={receipt.actionType==='goal'} onClose={onClose} onSubmit={(amount,title)=>onSave({...receipt,amount,title})} onDelete={()=>onDelete(receipt.id)}/>;
 }

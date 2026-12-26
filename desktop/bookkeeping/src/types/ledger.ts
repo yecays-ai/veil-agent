@@ -73,7 +73,6 @@ export interface TransactionItem {
   title: string;
   category: TransactionCategory;
   memberId: MemberId;
-  memberName: string;
   type: TransactionType;
   amount: number;
   monthKey: string;
@@ -88,7 +87,7 @@ export interface TransactionItem {
   linkedReceiptId?: string;
 }
 
-export type TransactionDraft = Omit<TransactionItem, 'memberName' | 'monthKey' | 'dateGroupLabel' | 'dateLabel' | 'accountName'>;
+export type TransactionDraft = Omit<TransactionItem, 'monthKey' | 'dateGroupLabel' | 'dateLabel' | 'accountName'>;
 
 export interface ChartPoint {
   id: string;
@@ -128,7 +127,7 @@ export interface PeterReceiptItem {
   id: string;
   actionType: PeterReceiptActionType;
   title: string;
-  actor: 'Lan' | 'Peter';
+  actor: 'user' | 'character';
   amount: number;
   timestamp: string;
   revision?: string;

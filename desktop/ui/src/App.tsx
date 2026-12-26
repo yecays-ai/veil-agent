@@ -388,6 +388,8 @@ export default function App() {
     ledger: (
       <BookkeepingView
         theme={theme}
+        userName={userName}
+        characterName={characterName}
         phoneShell={mobile && !detached}
         view={navTarget.ledger}
         onExit={() => (phone ? home() : detached ? void window.veilDesktop.windowControl?.("close") : nav("chat"))}

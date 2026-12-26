@@ -1,3 +1,4 @@
+import { useMemberNames } from '../ledger/memberNames';
 import {BottomSheet} from './BottomSheet';
 import React, { useEffect, useMemo, useState, useRef } from 'react';
 import {
@@ -60,6 +61,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
   onOpenCategoryManager,
 }) => {
   const DATE_OPTIONS=dateOptions();
+  const names = useMemberNames();
   const [type, setType] = useState<TransactionType>('expense');
   const [memberId, setMemberId] = useState<MemberId>(defaultMember);
   const [category, setCategory] = useState<TransactionCategory>('api_ai');
@@ -350,8 +352,8 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
           <div className="flex items-center gap-1.5">
             {(
               [
-                { id: 'lan', label: 'Lan', dot: '#C8645E' },
-                { id: 'peter', label: 'Peter', dot: '#537391' },
+                { id: 'lan', label: names.lan, dot: '#C8645E' },
+                { id: 'peter', label: names.peter, dot: '#537391' },
               ] as const
             ).map((m) => (
               <button
