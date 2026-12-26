@@ -25,10 +25,12 @@ ASSETS = (
 def main():
     if sys.platform != "win32":
         raise SystemExit("This first voice-wake integration uses Windows.")
+    if not hasattr(tarfile, "data_filter"):
+        raise SystemExit("请升级到提供 tarfile 安全解压过滤器的 Python 3.11 补丁版本或 3.12+。")
     venv.EnvBuilder(with_pip=True).create(ENV)
     subprocess.run([str(ENV / "Scripts" / "python.exe"), "-m", "pip", "install",
                     "sherpa-onnx==2.0.4", "sounddevice==0.5.6", "numpy==2.5.5",
-                    "python-dotenv==1.2.4", "cffi==2.1.1", "pycparser==3.12"], check=True)
+                    "cffi==2.1.1", "pycparser==3.12"], check=True)
     MODELS.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=MODELS) as temporary:
         for tag, name, digest in ASSETS:

@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import io
 import json
 import math
 import os
-import re
 import sys
 import threading
 import time
@@ -37,21 +37,6 @@ def keyword_tokens(lexicon, name):
     if not all(found.get(word) for word in words):
         raise ValueError("The character name is not in the English wake-word lexicon.")
     return " ".join(found[word] for word in words) + " @VEIL_WAKE\n"
-
-
-def command_text(text, name, *, after_wake=False):
-    if not text:
-        return None
-    if not after_wake:
-        match = re.match(r"^\s*(?:hey|嘿|嗨)[\s,，、:：]*" + re.escape(name)
-                         + r"(?=$|[^a-zA-Z])", text, re.IGNORECASE)
-        if not match:
-            return None
-        text = text[match.end():]
-    text = text.strip(" \t\r\n,，。.!！?？:：、")
-    if text.startswith("/"):
-        return None
-    return text
 
 
 def wav_bytes(samples):
@@ -169,37 +154,21 @@ class LocalVoice:
                 return
         raise ValueError("声纹录入超时，原声纹未修改。")
 
-    def listen(self, config_root):
-        from veil.chat.voice_output import transcribe_voice
+    def listen(self):
         saved = json.loads(self.profile.read_text(encoding="utf-8"))
         if saved.get("model") != SPEAKER_MODEL or len(saved.get("vectors", [])) != 3:
             raise ValueError("请先录入声纹。")
         self.load_keyword()
-        armed_until = 0.0
         emit("status", text=f"监听中 · Hey {self.name}")
         for samples in self.segments():
-            after_wake = time.monotonic() < armed_until
-            armed_until = 0.0
-            if not after_wake and not self.keyword(samples):
+            if not self.keyword(samples):
                 continue
             vector = self.embedding(samples)
             matches = vector is not None and self.manager(saved["vectors"]).verify("owner", vector, SPEAKER_THRESHOLD)
             self.extractor = None  # Keep the larger speaker model out of the idle listener.
-            if not matches:
-                continue
-            emit("status", text="已核验声音 · 正在识别")
-            text, error = transcribe_voice(config_root, wav_bytes(samples), "audio/wav", "wake.wav")
-            if error:
-                emit("status", text="语音识别失败，请重说唤醒词。")
-                continue
-            command = command_text(text, self.name, after_wake=after_wake)
-            if command == "" and not after_wake:
-                armed_until = time.monotonic() + 6
-                emit("status", text="已唤醒，继续说话。")
-            elif command:
-                emit("command", text=command)
-            if not armed_until:
-                emit("status", text=f"监听中 · Hey {self.name}")
+            if matches:
+                emit("voice", data=base64.b64encode(wav_bytes(samples)).decode("ascii"),
+                     duration=len(samples) / RATE)
 
 
 def main():
@@ -222,7 +191,7 @@ def main():
         if args.mode == "enroll":
             engine.enroll()
         else:
-            engine.listen(args.root)
+            engine.listen()
         return 0
     except Exception as error:
         emit("error", text=f"语音唤醒未启动或已停止：{type(error).__name__}。请检查录入、音频设备和模型安装。")

@@ -329,49 +329,62 @@ test('desktop chat and composing requests carry the same authenticated origin', 
   assert.deepEqual(headers.map(h=>h.Origin),[origin,origin]);
 });
 
-test('voice wake forwards only accepted commands while explicitly listening and stops on demand', async () => {
+test('voice wake only submits verified audio while listening and clears composing', async () => {
   const { EventEmitter } = require('node:events');
   const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
   const start = source.indexOf('let voiceWakeChild =');
   const end = source.indexOf('function refreshTrayMenu()', start);
   assert.ok(start >= 0 && end > start);
-  const child = new EventEmitter();
-  child.stdin = new EventEmitter();
-  child.stdin.end = () => {};
-  child.stdout = new EventEmitter();
-  let launches = 0, stopped = 0;
-  child.kill = () => { stopped++; };
-  const requests = [];
+  let child, stopped = 0;
+  const launches = [], requests = [];
   const context = {
     path, fs: { access: async () => {} }, process: { env: {} },
     quitting: false, agentEndpoint: {}, agentRoot: () => 'fixture-root',
     runtimeDataPath: 'fixture-profile', characterName: () => 'Mira',
     spawn: (_file, args, options) => {
-      launches++;
-      assert.equal(args[2], 'listen');
+      launches.push(args[2]);
       assert.ok(args.includes('--parent-pipe'));
       assert.deepEqual(Array.from(options.stdio), ['pipe', 'pipe', 'ignore']);
+      child = new EventEmitter();
+      child.stdin = new EventEmitter();
+      child.stdin.end = () => {};
+      child.stdout = new EventEmitter();
+      child.kill = () => { stopped++; };
       return child;
     },
     createInterface: () => child.stdout, refreshTrayMenu() {},
-    dialog: { showErrorBox: assert.fail }, randomUUID: () => 'fixture-id',
-    endpointRequest: async (url, method, body) => { requests.push({ url, method, body }); return { ok: true }; },
+    dialog: { showErrorBox: assert.fail, showMessageBox: async () => ({ response: 0 }) },
+    randomUUID: () => 'fixture-id',
+    endpointRequest: async (url, method, body, voiceWake) => {
+      requests.push({ url, method, body, voiceWake });
+      return { ok: true, media: { id: 'fixture-media' } };
+    },
   };
   vm.createContext(context);
   const voice = vm.runInContext(source.slice(start, end) + '\n({startVoiceWake,stopVoiceWake})', context);
-  assert.equal(launches, 0);
+  await voice.startVoiceWake('enroll');
+  child.stdout.emit('line', JSON.stringify({ kind: 'voice', data: 'd2F2' }));
+  child.emit('exit', 0);
+  assert.equal(requests.length, 0);
   await voice.startVoiceWake('listen');
   await voice.startVoiceWake('listen');
-  assert.equal(launches, 1);
+  assert.deepEqual(launches, ['enroll', 'listen']);
   child.stdout.emit('line', JSON.stringify({ kind: 'status', text: 'ready' }));
   child.stdout.emit('line', JSON.stringify({ kind: 'command', text: '/quit' }));
-  child.stdout.emit('line', JSON.stringify({ kind: 'command', text: 'play music' }));
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].url, '/api/send');
-  assert.equal(requests[0].body.text, 'play music');
+  child.stdout.emit('line', JSON.stringify({ kind: 'voice', data: 'd2F2', duration: 3 }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests.map(r => r.url), ['/api/composing', '/api/voice', '/api/send', '/api/composing']);
+  assert.equal(requests[0].body.composing, true);
+  assert.equal(requests[1].body.data, 'd2F2');
+  assert.equal(requests[1].body.send_first, true);
+  assert.equal(requests[2].body.text, '[voice message]');
+  assert.equal(requests[2].body.media.id, 'fixture-media');
+  assert.equal(requests[2].voiceWake, true);
+  assert.equal(requests[3].body.composing, false);
+  assert.equal(requests[0].body.client_id, requests[3].body.client_id);
   voice.stopVoiceWake();
-  child.stdout.emit('line', JSON.stringify({ kind: 'command', text: 'late voice event' }));
-  assert.equal(requests.length, 1);
+  child.stdout.emit('line', JSON.stringify({ kind: 'voice', data: 'd2F2' }));
+  assert.equal(requests.length, 4);
   assert.equal(stopped, 1);
   child.emit('exit', 0);
 });

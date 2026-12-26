@@ -93,7 +93,7 @@ output_cny_per_million = "8"
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def call(self, path, body=None, token=TOKEN, host=None, origin=None, gateway=None):
+    def call(self, path, body=None, token=TOKEN, host=None, origin=None, gateway=None, voice_wake=False):
         if path == '/api/send' and isinstance(body, dict):
             self.request_number += 1
             body.setdefault('request_id', f'test-request-{self.request_number}')
@@ -106,6 +106,8 @@ output_cny_per_million = "8"
             headers['Origin'] = origin
         if gateway:
             headers['X-Veil-Gateway'] = gateway
+        if voice_wake:
+            headers['X-Veil-Voice-Wake'] = '1'
         req = urllib.request.Request(f'http://127.0.0.1:{self.port}{path}', headers=headers,
                                      data=body if body is None or isinstance(body, bytes) else json.dumps(body).encode())
         try:
@@ -1593,6 +1595,56 @@ output_cny_per_million = "8"
         saved, = [r for r in self.store.read('test/chat.jsonl') if r['role'] == 'user']
         self.assertEqual(saved['media']['mime'], 'audio/wav')
 
+    def _voice_wake_source_roundtrip(self, native):
+        import wave
+        buffer = BytesIO()
+        with wave.open(buffer, 'wb') as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(16000)
+            audio.writeframes(b'\x00\x00' * 160)
+        raw = buffer.getvalue()
+        modalities = ['text', 'audio'] if native else ['text']
+        self.cfg = replace(self.cfg, provider={**self.cfg.provider, 'input_modalities': modalities})
+
+        def scenario(result):
+            self.assertTrue(self.wait(lambda: self.hub.ready and not self.hub.busy))
+            origin = f'http://127.0.0.1:{self.port}'
+            self.assertEqual(self.call('/api/composing', {'composing': True, 'client_id': 'voice-wake'}, origin=origin)[0], 200)
+            status, uploaded = self.call('/api/voice', {
+                'mime': 'audio/wav', 'data': base64.b64encode(raw).decode(), 'send_first': True})
+            self.assertEqual(status, 202)
+            mid = uploaded['media']['id']
+            status, _ = self.call('/api/send', {'text': '[voice message]', 'request_id': 'voice-send-' + mid,
+                                                'media': {'id': mid}}, voice_wake=True)
+            self.assertEqual(status, 200)
+            self.assertTrue(self.hub.input_coordinator.is_composing(include_queued=False))
+            self.model.assert_not_called()
+            self.assertEqual(self.call('/api/composing', {'composing': False, 'client_id': 'voice-wake'}, origin=origin)[0], 200)
+            self.assertTrue(self.wait(lambda: any(e['kind'] == 'assistant' for e in self.hub.snapshot(0)['events'])))
+            self.assertTrue(self.wait(lambda: self.hub.media.info(mid).get('transcript') == 'fixture command'))
+
+        with _mock_transcription(return_value=BytesIO(b'{"text":"fixture command"}')) as request:
+            self.run_loop(scenario)
+            request.assert_called_once()
+        row, = [r for r in self.store.read('test/chat.jsonl') if r['role'] == 'user']
+        self.assertEqual(row['source'], 'voice_wake')
+        self.assertEqual(row['media']['kind'], 'voice')
+        content = next(m['content'] for m in self.model.call_args.args[0] if m['role'] == 'user')
+        self.assertIn('from desktop voice wake; local speaker check passed', str(content))
+        if native:
+            parts = [part for part in content if part.get('type') == 'input_audio']
+            self.assertEqual([base64.b64decode(part['input_audio']['data']) for part in parts], [raw])
+        else:
+            self.assertIn('fixture command', str(content))
+            self.assertNotIn('input_audio', str(content))
+
+    def test_voice_wake_source_preserves_native_audio(self):
+        self._voice_wake_source_roundtrip(True)
+
+    def test_voice_wake_source_preserves_text_transcript(self):
+        self._voice_wake_source_roundtrip(False)
+
     def test_voice_upload_keeps_the_existing_synchronous_web_response_by_default(self):
         raw = b'\x1a\x45\xdf\xa3fictional webm audio'
         with _mock_transcription(return_value=BytesIO(b'{"text":"web transcript"}')):
@@ -3072,7 +3124,7 @@ output_cny_per_million = "8"
         self.hub.chat = chat
         self.assertEqual(self.call('/api/send', {'text': 'from the computer',
                                                  'request_id': 'desktop-1'},
-                                   origin=f'http://127.0.0.1:{self.port}')[0], 200)
+                                   origin=f'http://127.0.0.1:{self.port}', voice_wake=True)[0], 200)
         phone_token = 'phone-' * 5
         with tempfile.TemporaryDirectory() as folder:
             phone_port = self._phone_gateway(folder, phone_token)

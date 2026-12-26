@@ -223,12 +223,13 @@ async function reconnectChat(event) {
   await showChat();
   return !!chat && !chat.isDestroyed();
 }
-async function endpointRequest(pathname, method = 'GET', body) {
+async function endpointRequest(pathname, method = 'GET', body, voiceWake = false) {
   if (!agentEndpoint) throw new Error('Agent 尚未连接。');
   const token = new URL(agentEndpoint.url).searchParams.get('t');
   const response = await fetch(`${agentEndpoint.origin}${pathname}`, { method, headers: {
-    'X-Token': token, ...(body ? { 'Content-Type': 'application/json' } : {})
-  }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(5000) });
+    'X-Token': token, ...(body ? { 'Content-Type': 'application/json' } : {}),
+    ...(voiceWake ? { 'Origin': agentEndpoint.origin, 'X-Veil-Voice-Wake': '1' } : {})
+  }, body: body ? JSON.stringify(body) : undefined, redirect: 'error', signal: AbortSignal.timeout(5000) });
   const data = await response.json().catch(() => ({})); if (!response.ok) { const error = new Error(data.error || '请求失败'); error.status = response.status; throw error; } return data;
 }
 function screenPopWindow(bounds, type, name) {
@@ -901,14 +902,25 @@ async function startVoiceWake(mode) {
       void dialog.showMessageBox({ type: 'info', title: '语音唤醒', message: voiceWakeStatus });
     }
     if (event.kind === 'error') dialog.showErrorBox('语音唤醒', String(event.text));
-    if (event.kind === 'command' && mode === 'listen' && typeof event.text === 'string'
-        && event.text.trim() && !event.text.trimStart().startsWith('/')) {
+    if (event.kind === 'voice' && mode === 'listen' && typeof event.data === 'string' && event.data) {
+      const clientId = 'voice-wake-' + randomUUID();
       try {
-        const result = await endpointRequest('/api/send', 'POST', {
-          text: event.text, request_id: 'voice-wake-' + randomUUID(),
+        await endpointRequest('/api/composing', 'POST', { composing: true, client_id: clientId }, true);
+        if (voiceWakeChild !== child || voiceWakeStopping || quitting) return;
+        const uploaded = await endpointRequest('/api/voice', 'POST', {
+          mime: 'audio/wav', data: event.data, name: 'voice-wake.wav',
+          duration: event.duration, send_first: true,
         });
+        if (voiceWakeChild !== child || voiceWakeStopping || quitting) return;
+        const result = await endpointRequest('/api/send', 'POST', {
+          text: '[voice message]', request_id: 'voice-send-' + uploaded.media.id,
+          media: { id: uploaded.media.id },
+        }, true);
         if (result.delivery_rejected) throw new Error('消息被拒收');
-      } catch { voiceWakeStatus = '语音消息未送达，请重说'; }
+      } catch { voiceWakeStatus = '语音发送结果未确认，请先查看聊天记录'; }
+      finally {
+        await endpointRequest('/api/composing', 'POST', { composing: false, client_id: clientId }, true).catch(() => {});
+      }
     }
     refreshTrayMenu();
   });
