@@ -12,7 +12,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from tests.test_wake_control import write_wake_character
-from veil.autonomy.autonomy import AutonomyController, GlanceController
+from veil.autonomy.autonomy import AutonomyController
+from veil.autonomy.glance import GlanceController
 from veil.autonomy.long_tasks import PausedTasks
 from veil.chat import delivery as chat_delivery
 from veil.chat.delivery import TurnState

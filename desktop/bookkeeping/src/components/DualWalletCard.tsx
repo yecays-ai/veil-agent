@@ -123,7 +123,7 @@ const SingleCardFace: React.FC<SingleCardFaceProps> = ({
         {/* Middle Row: Warm Editorial Serif Balance + Income/Expense */}
         <div className="mt-0.5">
           <div className="flex items-center gap-1.5 text-[11.5px] text-[#FFF8F0]/78 tracking-[0.01em]">
-            <span>{wallet.cardTitle}</span>
+            <span>{wallet.displayName} 的账户余额</span>
             {wallet.id === 'peter' ? (
               <MinimalSpiderMark className="w-3 h-3 text-[#F5A8A3]" />
             ) : (
@@ -147,7 +147,7 @@ const SingleCardFace: React.FC<SingleCardFaceProps> = ({
             <button
               type="button"
               onClick={onOpenWalletDetail}
-              aria-label={wallet.id === 'peter' ? '进入 Peter 的小钱包' : '进入 Lan 账户详情'}
+              aria-label={wallet.id === 'peter' ? '进入 ' + wallet.displayName + ' 的小钱包' : '进入 ' + wallet.displayName + ' 账户详情'}
               className="shrink-0 inline-flex items-center gap-0.5 h-7 pl-2.5 pr-1.5 rounded-full bg-[#FFFDF9]/14 backdrop-blur-md border border-[#FFFDF9]/20 text-[11px] font-medium text-[#FFFDF9]/92 hover:bg-[#FFFDF9]/24 active:scale-95 transition-all whitespace-nowrap"
             >
               <span>{wallet.id === 'peter' ? '小钱包' : '钱包详情'}</span>
@@ -275,7 +275,7 @@ export const DualWalletCard: React.FC<DualWalletCardProps> = ({
         <button
           type="button"
           onClick={() => onSelectSide('lan')}
-          aria-label="切换到 Lan"
+          aria-label={"切换到 " + lanWallet.displayName}
           className="py-1 px-2 flex items-center gap-1.5 text-[11.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8645E]/30 rounded-md"
         >
           <span
@@ -288,7 +288,7 @@ export const DualWalletCard: React.FC<DualWalletCardProps> = ({
               activeSide === 'lan' ? 'text-[#332B25] font-medium' : 'text-[#9B9085]'
             }`}
           >
-            Lan
+            {lanWallet.displayName}
           </span>
         </button>
 
@@ -299,7 +299,7 @@ export const DualWalletCard: React.FC<DualWalletCardProps> = ({
         <button
           type="button"
           onClick={() => onSelectSide('peter')}
-          aria-label="切换到 Peter"
+          aria-label={"切换到 " + peterWallet.displayName}
           className="py-1 px-2 flex items-center gap-1.5 text-[11.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#537391]/30 rounded-md"
         >
           <span
@@ -312,7 +312,7 @@ export const DualWalletCard: React.FC<DualWalletCardProps> = ({
               activeSide === 'peter' ? 'text-[#332B25] font-medium' : 'text-[#9B9085]'
             }`}
           >
-            Peter
+            {peterWallet.displayName}
           </span>
         </button>
       </div>

@@ -332,6 +332,7 @@ class InteractionAwarenessTests(unittest.TestCase):
             return SimpleNamespace(content='', tool_calls=[], model_dump=lambda **_: {'role': 'assistant', 'content': ''}), 25, 2, 0, 'stop'
 
         chat, calls = _make_chat(self.root, model_reply=fake_turn)
+        chat.cfg.models.save({"builtin_overrides": {"fake": {"max_input_tokens": 12000}}})
         chat.interaction_updated = events_seen.append
         # Send one user message (persisted in chat log); character reacts with ❤️ and sends no text.
         chat.store.append(chat.path, {

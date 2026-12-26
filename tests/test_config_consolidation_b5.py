@@ -12,7 +12,8 @@ from unittest.mock import patch
 import httpx
 from openai import OpenAI
 
-from veil.autonomy.autonomy import AutonomyController, GlanceController
+from veil.autonomy.autonomy import AutonomyController
+from veil.autonomy.glance import GlanceController
 from veil.brain.brain_p4_api import consolidation_status, set_consolidation_settings
 from veil.brain.cognitive_consolidation import CognitiveConsolidator, load_persisted
 from veil.core.agent_types import BudgetExceeded, UserError, format_cny

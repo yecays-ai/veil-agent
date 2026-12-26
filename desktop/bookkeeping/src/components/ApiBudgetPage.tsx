@@ -1,3 +1,4 @@
+import { useMemberNames } from '../ledger/memberNames';
 import {useState, type FormEvent} from 'react';
 import {ChevronDown,ChevronUp,Minus,Plus,SlidersHorizontal,X} from 'lucide-react';
 import {WarmCategoryIcon} from './HandDrawnIcons';
@@ -51,6 +52,7 @@ function Filter({label,values,value,onChange,color,display=(s:string)=>s}:{label
  return <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar" aria-label={label}>{['',...values].map(v=><button key={v} type="button" aria-pressed={v===value} onClick={()=>onChange(v)} className={optionClass+' '+(v===value?color+(color==='bg-ledger-ink'?' text-ledger-surface-strong':' text-[#FFFDF9]'):'bg-ledger-surface-strong border border-ledger-border text-ledger-ink-secondary')}>{v?display(v):label}</button>)}</div>
 }
 export function ApiBudgetPage({data,onRefresh}:{data:BudgetSummary|null;onRefresh:()=>Promise<unknown>}){
+  const names = useMemberNames();
  const [modulesOpen,setModulesOpen]=useState(false),[limitSheetOpen,setLimitSheetOpen]=useState(false);
  const [draftDaily,setDraftDaily]=useState(''),[draftMonthly,setDraftMonthly]=useState(''),[note,setNote]=useState(''),[saving,setSaving]=useState(false);
  const [date,setDate]=useState(''),[model,setModel]=useState(''),[route,setRoute]=useState(''),[module,setModule]=useState('');
@@ -147,7 +149,7 @@ export function ApiBudgetPage({data,onRefresh}:{data:BudgetSummary|null;onRefres
         </div>
 
         <p className="text-[10.5px] leading-relaxed text-ledger-ink-muted pt-0.5">
-          仅作实际用量统计，不重复计入账本流水或扣除 Peter 零花钱。 {data.ledger_unverified && <strong className="text-[#C8645E]">账本有待核实记录，付费请求已暂停。</strong>}
+          仅作实际用量统计，不重复计入账本流水或扣除 {names.peter} 零花钱。 {data.ledger_unverified && <strong className="text-[#C8645E]">账本有待核实记录，付费请求已暂停。</strong>}
         </p>
       </section>
 

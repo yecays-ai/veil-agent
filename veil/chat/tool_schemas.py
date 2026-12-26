@@ -243,7 +243,7 @@ def tool_schemas(chat, inventory=False, full=False):
         *([PROFILE_MANIFEST, PROFILE_EDIT, ONGOING_TOOL] if chat.profile and has_any else []),
         *([THOUGHT_TOOL] if has_any else []),
         *([{'type': 'function', 'function': {'name': LIFE_TOOL.name, 'description': LIFE_TOOL.description, 'parameters': LIFE_TOOL.inputSchema}}]
-          if chat.cfg.id == 'peter' and chat.task_tools_enabled and tools_on else []),
+          if chat.task_tools_enabled and tools_on else []),
         *([WALLET_TOOL, BOOKKEEPING_TOOL] if chat.task_tools_enabled and tools_on else []),
         *connection_schemas(chat, configurable and host_on),
         *([{'type': 'function', 'function': dict(SUBAGENT_TOOL['function'])}]

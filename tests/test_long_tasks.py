@@ -49,7 +49,7 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(state, '被拒绝', result)
         status, response = edit_desktop_record(chat, {'id': 'long-task:' + task_id, 'state': 'completed'})
         self.assertEqual(status, 200, response)
-        self.assertEqual(self.tasks.read()['completion_evidence'], 'Lan 手动标记完成。')
+        self.assertEqual(self.tasks.read()['completion_evidence'], '用户手动标记完成。')
 
     def test_create_updates_and_refuses_to_replace_unfinished_task(self):
         task_id = self.create()

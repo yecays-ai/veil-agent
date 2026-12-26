@@ -65,6 +65,7 @@ VEIL 所做的，是为他提供连续的记忆、生活环境，以及将想法
 - [对话核心](veil/core/veil_agent.py) · [工具轮](veil/chat/tool_turn.py) · [请求上下文](veil/chat/request_context.py)
 - [记忆](veil/brain/) · [自主活动](veil/autonomy/) · [工具](veil/tools/)
 - [桌面入口](desktop/main.cjs) · [本机服务](veil/server/web_agent.py) · [前端](desktop/ui/)
+- Windows 当前入口：[初始化后端](setup.bat)、[构建桌面](setup-desktop.bat)、[桌面启动](start-desktop.vbs)、[更新](update-main.cmd)；根目录的旧 Python 命令和批处理别名只是兼容已保存的命令与快捷方式，实际实现归 veil/ 和 desktop/。
 
 ## 特别感谢
 

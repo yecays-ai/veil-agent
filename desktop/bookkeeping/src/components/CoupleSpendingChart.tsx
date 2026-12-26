@@ -1,3 +1,4 @@
+import { useMemberNames } from '../ledger/memberNames';
 import {Segmented} from './Segmented';
 import React, { useMemo, useState } from 'react';
 import { currentMonthKey, localDate, monthBounds, formatCurrency } from '../ledger/ledger';
@@ -18,6 +19,7 @@ export const CoupleSpendingChart: React.FC<CoupleSpendingChartProps> = ({
   transactions,
 }) => {
   const [range, setRange] = useState<ChartRange>('7d');
+  const names = useMemberNames();
   const [selectedIndex, setSelectedIndex] = useState<number>(6);
 
   const series = useMemo<ChartPoint[]>(() => {
@@ -86,11 +88,11 @@ export const CoupleSpendingChart: React.FC<CoupleSpendingChartProps> = ({
         <div className="flex items-center gap-3 text-[11px] tabular-nums shrink-0 pb-0.5">
           <span className="inline-flex items-center gap-1.5 text-[#665C54]">
             <span className="w-[6px] h-[6px] rounded-full bg-[#C8645E]" />
-            <span>Lan ¥{formatCurrency(selectedPoint.lanAmount)}</span>
+            <span>{names.lan} ¥{formatCurrency(selectedPoint.lanAmount)}</span>
           </span>
           <span className="inline-flex items-center gap-1.5 text-[#665C54]">
             <span className="w-[6px] h-[6px] rounded-full bg-[#537391]" />
-            <span>Peter ¥{formatCurrency(selectedPoint.peterAmount)}</span>
+            <span>{names.peter} ¥{formatCurrency(selectedPoint.peterAmount)}</span>
           </span>
         </div>
       </div>

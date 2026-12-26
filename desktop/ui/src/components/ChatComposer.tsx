@@ -65,7 +65,7 @@ export function ChatComposer({
   disabled,
   isBusy = false,
   compactMobile = false,
-  peterName = "Peter",
+  peterName = "角色",
   modelPicker,
   onOpenChatSettings,
   ...drawerActions

@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, create_autospec
 
-from veil.autonomy.autonomy import GlanceController
+from veil.autonomy.glance import GlanceController
 from veil.core.veil_agent import ActivityState, Budget, Store
 from veil.windows.desktop_access import desktop_item_names
 from veil.windows.windows_observer import WindowsObservationTools
@@ -14,7 +14,7 @@ from veil.windows.windows_observer import WindowsObservationTools
 def controller(results, root):
     windows = create_autospec(WindowsObservationTools, instance=True)
     windows.invoke.side_effect = results
-    chat = SimpleNamespace(cfg=SimpleNamespace(id='peter', glance={'enabled': True}),
+    chat = SimpleNamespace(cfg=SimpleNamespace(id='peter', user_name='Morgan', glance={'enabled': True}),
                            store=SimpleNamespace(root=Path(root)), budget=Budget(Store(Path(root))),
                            windows=windows)
     hub = SimpleNamespace(activity=ActivityState(Path(root) / 'resident-state.json'))
@@ -41,6 +41,7 @@ class GlanceObservationTests(unittest.TestCase):
                 if application == 'desktop':
                     paths.assert_called_once()
                     self.assertIn('Bare desktop', observed)
+                    self.assertIn("Morgan's desktop", observed)
                 else:
                     paths.assert_not_called()
                     self.assertNotIn('from-peter.md', observed)

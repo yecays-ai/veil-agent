@@ -81,7 +81,7 @@ export const HomePage: React.FC<HomePageProps> = ({
       <button
         type="button"
         onClick={onOpenApiBudget}
-        aria-label="查看 Peter 每日 API 费用与预算详情"
+        aria-label={"查看 " + peterWallet.displayName + " 每日 API 费用与预算详情"}
         className="w-full warm-card rounded-[18px] px-3.5 py-2.5 text-left hover:bg-ledger-shell-solid active:scale-[0.995] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#95779E]/30"
       >
         <div className="flex items-center justify-between gap-2">

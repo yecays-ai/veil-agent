@@ -31,12 +31,6 @@ CHINESE_STOPWORDS = frozenset("""
 吗 呢 啊 吧 呀 哦 嗯 哈 嘛 啦 就 都 也 还 又 很 太 更 最 有 会 能 可以 要 想 觉得 知道
 已经 一直 还是 但是 因为 所以 如果 然后 而且 只是 就是 真的 有点 一些 事情 时候 感觉 自己 一样
 """.split())
-PROTECTED_TERMS = frozenset("""
-今天 昨天 明天 现在 刚才 以前 上次 那天 那晚 去年 前年
-不 没 没有 别 不要 不能 不是
-约定 说好 答应 保证 记得 纪念日
-我 你 她 他 我们 你们 他们 peter lan
-""".split())
 
 
 def created_date(value):

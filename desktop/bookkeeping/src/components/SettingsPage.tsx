@@ -194,7 +194,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <div className="px-1.5 mb-1.5 text-[11px] font-medium text-ledger-ink-muted">数据</div>
         <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-ledger-surface-muted">
           {[
-            {icon:Download,label:'导出账本备份',action:onExportData,detail:'零钱小票由 Peter 钱包保存'},
+            {icon:Download,label:'导出账本备份',action:onExportData,detail:'零钱小票由 '+peterWallet.displayName+' 钱包保存'},
             {icon:Upload,label:'导入账本备份',action:onImportData}
           ].map(({icon:Icon,label,action,detail})=>(
             <button key={label} type="button" onClick={action} className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between text-left hover:bg-ledger-shell-solid active:bg-ledger-surface-muted transition-colors">
@@ -206,7 +206,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       </section>
 
       <div className="pt-2 text-center text-[11px] text-ledger-ink-faint">
-        {bookName} · Lan &amp; Peter
+        {bookName} · {lanWallet.displayName} &amp; {peterWallet.displayName}
       </div>
     </div>
   );

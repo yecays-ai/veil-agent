@@ -358,7 +358,7 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
         for request in self.model.requests:
             blocks = [message['content'] for message in request['messages']
                       if message.get('role') == 'system'
-                      and message['content'].startswith('CURRENT BETWEEN YOU AND LAN')]
+                      and message['content'].startswith('CURRENT BETWEEN YOU AND THE USER')]
             self.assertEqual(len(blocks), 1)
             for note in notes:
                 self.assertIn(note, blocks[0])
@@ -387,7 +387,7 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
         self.assertEqual(len(self.model.requests), 2)
         for req in self.model.requests:
             joined = '\n'.join(m['content'] for m in req['messages'] if m.get('role') == 'system')
-            self.assertIn('CURRENT BETWEEN YOU AND LAN', joined)
+            self.assertIn('CURRENT BETWEEN YOU AND THE USER', joined)
             self.assertIn(long_rule, joined)
             self.assertIn('就先顺着情绪陪她说话，不要再继续追问技术细节。', joined)
 

@@ -65,7 +65,7 @@ function transferStatus(transfer: TransferPayload, peterName: string) {
   return transfer.direction === "to-peter" ? `${peterName} 已收下` : "你已收下";
 }
 
-function TransferCard({ transfer, peterName = "Peter", onClick }: { transfer: TransferPayload; peterName?: string; onClick: () => void }) {
+function TransferCard({ transfer, peterName = "角色", onClick }: { transfer: TransferPayload; peterName?: string; onClick: () => void }) {
   const isReceived = transfer.status === "received";
   const pending = transfer.status === "pending";
   const prompt = transfer.direction === "to-peter" ? `待 ${peterName} 收款` : "点击收下这笔转账";
@@ -166,7 +166,7 @@ export function TransferReceiptModal({
   onClose,
   onAcceptTransfer,
   onDeclineCard,
-  peterName = "Peter",
+  peterName = "角色",
 }: {
   message: ChatMessage;
   onClose: () => void;
@@ -248,7 +248,7 @@ function giftStatus(gift: GiftPayload, peterName: string) {
   return recipient + giftAction[gift.status];
 }
 
-function GiftCard({ gift, peterName = "Peter", onClick }: { gift: GiftPayload; peterName?: string; onClick: () => void }) {
+function GiftCard({ gift, peterName = "角色", onClick }: { gift: GiftPayload; peterName?: string; onClick: () => void }) {
   const settled = gift.status !== "pending";
   const accepted = gift.status === "accepted";
   return (
@@ -300,7 +300,7 @@ export function GiftRevealModal({
   onClose,
   onOpenGift,
   onDeclineCard,
-  peterName = "Peter",
+  peterName = "角色",
 }: {
   message: ChatMessage;
   onClose: () => void;

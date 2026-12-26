@@ -1,3 +1,4 @@
+import { useMemberNames } from '../ledger/memberNames';
 import {Segmented} from './Segmented';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, ChevronLeft, ChevronRight, X } from 'lucide-react';
@@ -78,6 +79,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   onSelectTransaction,
 }) => {
   const [period,setPeriod] = useState(currentPeriod);
+  const names = useMemberNames();
   const {mode:periodMode,year:selectedYear,month:selectedMonth} = period;
   const [reportType, setReportType] = useState<'expense' | 'income'>('expense');
   const [selectedSliceIndex, setSelectedSliceIndex] = useState<number>(0);
@@ -291,7 +293,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           <div className="mt-2 flex items-center justify-between text-[11.5px] tabular-nums">
             <div className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-[#C8645E]" />
-              <span className="text-ledger-ink font-medium">Lan</span>
+              <span className="text-ledger-ink font-medium">{names.lan}</span>
               <span className="text-ledger-ink-muted">{lanPct}%</span>
               <span className="text-ledger-ink-secondary">¥{formatCurrency(lanTotal)}</span>
             </div>
@@ -299,7 +301,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             <div className="flex items-center gap-1.5">
               <span className="text-ledger-ink-secondary">¥{formatCurrency(peterTotal)}</span>
               <span className="text-ledger-ink-muted">{peterPct}%</span>
-              <span className="text-ledger-ink font-medium">Peter</span>
+              <span className="text-ledger-ink font-medium">{names.peter}</span>
               <span className="w-2 h-2 rounded-full bg-[#537391]" />
             </div>
           </div>
@@ -428,7 +430,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                         </span>
                       </div>
                       <div className="text-[10.5px] text-ledger-ink-muted tabular-nums">
-                        Lan ¥{formatCurrency(slice.lanAmount)} · Peter ¥
+                        {names.lan} ¥{formatCurrency(slice.lanAmount)} · {names.peter} ¥
                         {formatCurrency(slice.peterAmount)}
                       </div>
                     </div>
@@ -466,11 +468,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             <div className="flex items-center gap-3 text-[11px] tabular-nums text-ledger-ink-secondary pb-0.5">
               <span className="inline-flex items-center gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#C8645E]" />
-                Lan ¥{formatCurrency(activeBar.lan)}
+                {names.lan} ¥{formatCurrency(activeBar.lan)}
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#537391]" />
-                Peter ¥{formatCurrency(activeBar.peter)}
+                {names.peter} ¥{formatCurrency(activeBar.peter)}
               </span>
             </div>
           </div>
@@ -539,7 +541,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           <div className="divide-y divide-ledger-surface-muted">
             {topItems.map((tx, idx) => {
               const meta = getCategoryMeta(categories, tx.category);
-              const isPeter = tx.memberId === 'peter';
               return (
                 <button
                   key={tx.id}
@@ -561,7 +562,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                         {tx.title}
                       </div>
                       <div className="text-[10.5px] text-ledger-ink-muted">
-                        {isPeter ? 'Peter' : 'Lan'} · {tx.dateLabel}
+                        {names[tx.memberId]} · {tx.dateLabel}
                       </div>
                     </div>
                   </div>

@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import test_chat
 from tests.test_free_reply import _model_script, _tool_message, _text_message
-from veil.autonomy.autonomy import GlanceController
+from veil.autonomy.glance import GlanceController
 from veil.brain.recent_experiences import (
     begin_glance,
     recent_experience_context,

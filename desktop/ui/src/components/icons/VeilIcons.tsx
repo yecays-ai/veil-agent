@@ -38,7 +38,7 @@ export const VeilLogoMark = decorativeIcon(() => (
 ), 'w-6 h-6', '0 0 28 28');
 
 /* Soft stylized Peter companion avatar */
-export function PeterAvatar({ className = 'w-9 h-9', src, name = 'Peter' }: IconProps & {
+export function PeterAvatar({ className = 'w-9 h-9', src, name = '角色' }: IconProps & {
   src?: string | null; name?: string;
 }) {
   if (src) return <img src={src} alt={name} className={className + ' object-cover'} />;

@@ -890,6 +890,7 @@ output_cny_per_million = "8"
         # This tests quote/file and regeneration semantics, not a deliberately tight model budget.
         cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 12000},
                       tools={'enabled': True, 'max_steps': 8})
+        cfg.models.save({"builtin_overrides": {"fake": {"max_input_tokens": 12000}}})
         requests = []
 
         def model(messages, **kwargs):
@@ -997,6 +998,7 @@ output_cny_per_million = "8"
         from tests.test_free_reply import _text_message, _tool_message
 
         cfg = replace(self.cfg, tools={'enabled': True,'max_steps': 8})
+        cfg.models.save({"builtin_overrides": {"fake": {"max_input_tokens": 12000}}})
 
         def model(messages, **kwargs):
             results = [str(m['content']) for m in messages if m['role']=='tool']
@@ -2779,6 +2781,7 @@ output_cny_per_million = "8"
         calls = [fixture.tool_call('bubble_up', json.dumps({'text': text}), str(i))
                  for i, text in enumerate(texts)]
         self.cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 3})
+        self.cfg.models.save({"builtin_overrides": {"fake": {"max_input_tokens": 12000}}})
         self.model.side_effect = [(fixture.message(calls), 100, 30, 0), (fixture.message(content=''), 120, 5, 0)]
 
         def scenario(result):

@@ -94,10 +94,9 @@ class Chat:
         self.memory, self.tools, self.approval, self.output, self.voice = memory, tools, approval, output, voice
         from veil.integrations.mcp_local import default_services
         initial_services, managed_env = default_services(cfg)
-        if cfg.id == 'peter':
-            from veil.life.nowhere_integration import service_config, service_environment
-            initial_services.append(service_config())
-            managed_env['nowhere'] = service_environment(store.root / cfg.id / 'nowhere')
+        from veil.life.nowhere_integration import service_config, service_environment
+        initial_services.append(service_config())
+        managed_env['nowhere'] = service_environment(store.root / cfg.id / 'nowhere')
         self.mcp_services = MCPServices(store.root / cfg.id / 'mcp-services.json',
                                         initial_services=initial_services, managed_env=managed_env, cfg=cfg,
                                         host_execution_allowed=lambda: getattr(files, 'host_execution_enabled', False) is True)

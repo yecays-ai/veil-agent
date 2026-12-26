@@ -197,6 +197,26 @@ output_cny_per_million = "8"
         self.model = Mock(return_value=('A fictional reply', 100, 20, 10))
         self.chat = Chat(self.cfg, self.store, self.budget, self.model)
 
+    def test_other_character_can_use_role_local_life_and_opt_in_nowhere(self):
+        cfg = replace(self.cfg, id='mira', name='Mira', user_name='Morgan',
+                      tools={'enabled': True, 'max_steps': 3})
+        chat = Chat(cfg, self.store, Budget(self.store), self.model)
+        self.addCleanup(chat.mcp_services.close)
+        service = next(row for row in chat.mcp_services.config['services'] if row.get('managed') == 'nowhere')
+        self.assertFalse(service['enabled'])
+        self.assertFalse(service['direct_grant'])
+        self.assertEqual(Path(chat.mcp_services.managed_env['nowhere']['NOWHERE_HOME']),
+                         (self.store.root / 'mira' / 'nowhere').resolve())
+        self.assertNotEqual(chat.mcp_services.path, self.chat.mcp_services.path)
+        offered = chat_tools.tool_schemas(chat)
+        self.assertIn('life_record', {schema['function']['name'] for schema in offered})
+        call = SimpleNamespace(function=SimpleNamespace(name='life_record', arguments=json.dumps({
+            'action': 'create', 'kind': 'note', 'title': 'Mira only'})))
+        result = chat_dispatch._execute_tool_call(chat, call, 'request', 'life', False, offered=offered)
+        self.assertEqual(result.state, '成功', result.result)
+        self.assertEqual([row['title'] for row in chat.life_records.read()], ['Mira only'])
+        self.assertEqual(self.chat.life_records.read(), [])
+
     def test_sealed_whisper_is_only_revealed_by_exact_chat_id(self):
         from veil.chat.chat_search import query_chat_history
         from veil.core.facts import wrap_untrusted_tool_data
@@ -507,6 +527,7 @@ output_cny_per_million = "8"
     def test_one_tool_send_places_the_private_note_on_its_last_saved_piece(self):
         from veil.chat.stickers import StickerLibrary, marker
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        cfg.models.save({"builtin_overrides": {"fake": {"max_input_tokens": 12000}}})
         shown = []
         chat = Chat(cfg, self.store, self.budget, self.model, output=shown.append)
         chat.sticker_library = StickerLibrary(self.root / 'stickers')

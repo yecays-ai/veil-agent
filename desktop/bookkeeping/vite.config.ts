@@ -4,7 +4,7 @@ import {defineConfig} from 'vite';
 import {readFileSync,writeFileSync} from 'node:fs';
 export default defineConfig({
   base:'./',
-  build:{cssCodeSplit:false,modulePreload:false,rollupOptions:{output:{format:'iife',inlineDynamicImports:true}}},
+  build:{cssCodeSplit:false,modulePreload:false,rolldownOptions:{output:{format:'iife',codeSplitting:false}}},
   plugins:[react(),tailwindcss(),{
     name:'classic-file-bundle',closeBundle(){
       const file='dist/index.html';

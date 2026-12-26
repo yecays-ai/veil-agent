@@ -231,7 +231,7 @@ function AccordionCard({
 export function MessageInspectorModal({
   message,
   kind,
-  peterName = "Peter",
+  peterName = "角色",
   peterAvatarUrl = null,
   onClose,
   onSaveEdit,

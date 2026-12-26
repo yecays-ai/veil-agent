@@ -1,3 +1,4 @@
+import { useMemberNames } from '../ledger/memberNames';
 import {Segmented} from './Segmented';
 import React, { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
@@ -29,6 +30,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
   onSelectTransaction,
 }) => {
   const [searchOpen, setSearchOpen] = useState(false);
+  const names = useMemberNames();
   const [query, setQuery] = useState('');
 
   const currentMonth=shiftMonth(filter.monthKey.length===7?filter.monthKey:currentMonthKey());
@@ -142,7 +144,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
 
         {/* Row 2: Member Filter + Type Filter + Search Toggle */}
         <div className="mt-3 pt-2.5 border-t border-ledger-surface-muted flex items-center justify-between gap-2">
-          <Segmented label="按成员筛选" value={filter.member} options={[{id:'all',label:'两人'},{id:'lan',label:'Lan'},{id:'peter',label:'Peter'}]} onChange={(member)=>onChangeFilter({...filter,member})}/>
+          <Segmented label="按成员筛选" value={filter.member} options={[{id:'all',label:'两人'},{id:'lan',label:names.lan},{id:'peter',label:names.peter}]} onChange={(member)=>onChangeFilter({...filter,member})}/>
           <div className="flex items-center gap-1.5">
             <Segmented label="按收支筛选" buttonClass="px-2 py-1 text-[11px] rounded-[8px]" value={filter.type}
               options={[{id:'all',label:'全部'},{id:'expense',label:'支出'},{id:'income',label:'收入'}]}
@@ -306,7 +308,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
                               isPeter ? 'bg-[#537391]' : 'bg-[#C8645E]'
                             }`}
                           >
-                            {isPeter ? 'P' : 'L'}
+                            {Array.from(names[tx.memberId].trim())[0]?.toUpperCase() || '?'}
                           </span>
                         </div>
 
@@ -315,7 +317,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
                             {tx.title}
                           </div>
                           <div className="mt-0.5 flex items-center gap-1 text-[10.5px] text-ledger-ink-muted truncate">
-                            <span>{tx.memberName}</span>
+                            <span>{names[tx.memberId]}</span>
                             <span aria-hidden="true">·</span>
                             <span>{meta.label}</span>
                             {tx.accountName && (

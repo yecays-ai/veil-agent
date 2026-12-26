@@ -223,6 +223,7 @@ class BookkeepingTests(unittest.TestCase):
     def test_tool_rejection_does_not_end_chat_service(self):
         f = self.fixture
         f.cfg = replace(f.cfg, tools={"enabled":True,"max_steps":5})
+        f.cfg.models.save({"builtin_overrides": {"fake": {"max_input_tokens": 12000}}})
         tx = dict(title='Lunch',category='side_income',memberId='lan',type='expense',
                   amount_cents=250,dateKey='2026-12-24',timeLabel='05:30',note='')
         def calls(*items):

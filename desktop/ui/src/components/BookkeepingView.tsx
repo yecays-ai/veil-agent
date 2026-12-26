@@ -33,12 +33,16 @@ function bookkeepingRequest(path: unknown, body: unknown) {
 
 export function BookkeepingView({
   theme,
+  userName,
+  characterName,
   view = "home",
   member = "lan",
   onExit,
   phoneShell = false,
 }: {
   theme: ThemeId;
+  userName: string;
+  characterName: string;
   view?: "home" | "wallet" | "api_budget";
   member?: "lan" | "peter";
   onExit?: () => void;
@@ -47,6 +51,8 @@ export function BookkeepingView({
   const frame = useRef<HTMLIFrameElement>(null);
   const themeRef = useRef(theme);
   themeRef.current = theme;
+  const namesRef = useRef({ lan: userName, peter: characterName });
+  namesRef.current = { lan: userName, peter: characterName };
   const phoneShellRef = useRef(phoneShell);
   phoneShellRef.current = phoneShell;
   const exitRef = useRef(onExit);
@@ -71,7 +77,7 @@ export function BookkeepingView({
     const style = getComputedStyle(document.documentElement);
     const palette = Object.fromEntries(paletteKeys.map((key) => [key, style.getPropertyValue("--veil-" + key).trim()]));
     const { safeTop, safeBottom } = readSafeInsets();
-    target.postMessage({ type: "bookkeepingTheme", theme: themeRef.current, palette, safeTop, safeBottom }, TARGET_ORIGIN);
+    target.postMessage({ type: "bookkeepingTheme", theme: themeRef.current, memberNames: namesRef.current, palette, safeTop, safeBottom }, TARGET_ORIGIN);
     target.postMessage({ type: "bookkeepingRefresh", alpha: 0.78, refresh: false }, TARGET_ORIGIN);
   };
 
@@ -112,7 +118,7 @@ export function BookkeepingView({
       cancelAnimationFrame(id);
       sub.abort();
     };
-  }, [theme, phoneShell]);
+  }, [theme, phoneShell, userName, characterName]);
 
   const params = new URLSearchParams({ view, member, ...(phoneShell ? { phone: "1" } : {}) });
   return (

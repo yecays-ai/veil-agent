@@ -42,7 +42,7 @@ class AutonomyTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.cfg = write_wake_character(self.root, input_tokens=6500, character='user_name = "Lan"', config='''[autonomy]
+        self.cfg = write_wake_character(self.root, input_tokens=12000, character='user_name = "Lan"', config='''[autonomy]
 interval_minutes = 1
 daily_max_runs = 2
 daily_budget_cny = "2"
@@ -738,7 +738,7 @@ daily_budget_cny = "2"
         self.assertEqual(path.read_bytes(), activity_bytes)
 
     def test_glance_restarts_timer_at_budget_day_rollover(self):
-        from veil.autonomy.autonomy import GlanceController
+        from veil.autonomy.glance import GlanceController
         from datetime import datetime, timedelta, timezone
         glance = GlanceController.__new__(GlanceController)
         current = datetime(2026, 1, 2, tzinfo=timezone.utc)
@@ -754,7 +754,7 @@ daily_budget_cny = "2"
             return glance._budget_day, True
 
         glance._budget_available = refreshed_budget
-        with patch('veil.autonomy.autonomy.datetime') as clock:
+        with patch('veil.autonomy.glance.datetime') as clock:
             clock.now.return_value = current
             self.assertFalse(glance.due())
         self.assertEqual(glance._next_at, current + timedelta(minutes=15))
@@ -1122,7 +1122,7 @@ daily_budget_cny = "2"
 
     def _check_queued_after_glance(self, outcome, *, ordinary_wake=False):
         from test_tools import ToolLoopTests
-        from veil.autonomy.autonomy import GlanceController
+        from veil.autonomy.glance import GlanceController
         from veil.core.agent_types import RequestNotSent
 
         helper = ToolLoopTests()
@@ -1470,6 +1470,7 @@ daily_budget_cny = "2"
         from test_tools import ToolLoopTests
         helper = ToolLoopTests()
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4, 'max_output_tokens': 50})
+        cfg.models.save({"builtin_overrides": {"fake": {"max_input_tokens": 6500}}})
         calls = [helper.tool_call('read_notes', '{"path":"lab/source.md"}', 'read'),
                  helper.tool_call('scribble', '{"operation":"append","path":"lab/progress.md","content":"confirmed"}', 'write')]
         model = Mock(side_effect=[(helper.message(calls), 100, 20, 0), RuntimeError('fixture lost reply')])

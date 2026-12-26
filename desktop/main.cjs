@@ -135,7 +135,7 @@ async function mergeDetachedWindow(view) {
   return true;
 }
 async function selectRoot() {
-  const choice = await dialog.showOpenDialog({ title: '选择已有的 VEIL Agent 文件夹（里面有 start-web.bat）', properties: ['openDirectory'] });
+  const choice = await dialog.showOpenDialog({ title: '选择已有的 VEIL Agent 文件夹（包含 veil/ 和 .venv）', properties: ['openDirectory'] });
   if (choice.canceled) return null;
   if (!await validRoot(choice.filePaths[0])) throw new Error('此文件夹尚未安装 Agent。请先在原 Agent 文件夹运行 setup.bat。');
   settings.root = choice.filePaths[0]; await save().catch(() => {}); return settings.root;

@@ -91,7 +91,7 @@ def text_entries(section, block):
     for index, text in enumerate(paragraphs, 1):
         author = 'character' if not lan[text] else 'user' if lan[text] >= totals[text] else 'unknown'
         reason = ('identical paragraphs have mixed authorship; needs approval' if author == 'unknown'
-                  else 'written by Lan; needs her approval' if lan[text] else '')
+                  else 'written by the user; needs their approval' if lan[text] else '')
         rows.append(_entry(f'{section}:{index}:{_sha(text)}', text, author, status='current',
                            requires_approval=bool(lan[text]), reason=reason))
     return rows
@@ -103,7 +103,7 @@ def relationship_entries(items):
         if not isinstance(item, dict) or item.get('status') == 'outdated':
             continue
         source, locked = str(item.get('source') or 'character'), bool(item.get('locked'))
-        reason = 'locked by Lan' if locked else ('written by Lan; needs her approval' if source == 'user' else '')
+        reason = 'locked by the user' if locked else ('written by the user; needs their approval' if source == 'user' else '')
         rows.append(_entry(str(item.get('id') or ''), str(item.get('text') or ''),
                            str(item.get('authored_by') or ('user' if source == 'user' else 'character')),
                            status=str(item.get('status') or ''), sources=item.get('sources') or (),
@@ -121,7 +121,7 @@ def ongoing_entries(items):
         rows.append(_entry(str(item.get('id') or ''), str(item.get('text') or ''),
                            'user' if item.get('lan_text') else 'character',
                            status=str(item.get('status') or ''), sources=item.get('sources') or (),
-                           requires_approval=lan, reason='written by Lan; needs her approval' if lan else ''))
+                           requires_approval=lan, reason='written by the user; needs their approval' if lan else ''))
     return rows
 
 
@@ -142,7 +142,7 @@ def format_ongoing_history(items, status, offset=0):
     for item in rows[offset:]:
         when = item.get('completed_at', '')
         stamp = f" (completed {when[:16].replace('T', ' ')})" if item['status'] == 'completed' and isinstance(when, str) and when else ''
-        marks = [t for t, f in (('written by Lan', item.get('lan_text')), ('completed by Lan', item.get('lan_completed'))) if f]
+        marks = [t for t, f in (('written by the user', item.get('lan_text')), ('completed by the user', item.get('lan_completed'))) if f]
         line = f"- {item['id']}{stamp}: {item['text'].strip()}" + (f" [{'; '.join(marks)}]" if marks else '')
         size = _bytes(line) + 1
         if lines and used + size > 3000:
