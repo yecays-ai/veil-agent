@@ -883,7 +883,7 @@ async function sendWakeVoice(child, event, listeningText) {
       text: '[voice message]', request_id: 'voice-send-' + uploaded.media.id,
       media: { id: uploaded.media.id },
     }, true);
-    if (voiceWakeActive(child)) voiceWakeStatus = result.delivery_rejected ? '语音消息被拒收' : listeningText;
+    if (voiceWakeActive(child)) voiceWakeStatus = result.delivery_rejected ? '语音消息被拒收' : listeningText + '（上次已发送）';
   } catch {
     if (voiceWakeActive(child)) voiceWakeStatus = '语音发送结果未确认，请先查看聊天记录';
   } finally {
@@ -937,6 +937,7 @@ async function startVoiceWake(mode) {
       }
       if (event.kind === 'error') dialog.showErrorBox('语音唤醒', String(event.text));
       if (event.kind === 'voice' && mode === 'listen' && typeof event.data === 'string' && event.data) {
+        voiceWakeStatus = '已唤醒，正在发送语音';
         sendTail = sendTail.then(() => sendWakeVoice(child, event, listeningText));
       }
       refreshTrayMenu();
