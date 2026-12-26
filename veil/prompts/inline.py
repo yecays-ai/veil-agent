@@ -44,6 +44,7 @@ PROMPT_MODULES = (
     'veil/persona/user_persona.py',
     'veil/persona/voice_style.py',
     'veil/windows/windows_observer.py',
+    'veil/windows/windows_desktop.py',
 )
 
 MIN_CHARS = 100

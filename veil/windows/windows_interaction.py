@@ -30,6 +30,7 @@ from veil.windows.windows_input import (
 from veil.windows.windows_observer import (
     MAX_RESULT_BYTES, MAX_TEXT_CHARS, WINDOWS_OBSERVATION_TOOL_NAMES,
     ObservationError, ObservationPaused, ProtectedWindow, WindowsToolResult,
+    bounded_payload_json,
 )
 
 WINDOWS_INTERACTION_TOOL_NAMES = frozenset({
@@ -39,6 +40,9 @@ WINDOWS_INTERACTION_TOOL_NAMES = frozenset({
 WINDOWS_DESKTOP_TOOL_NAMES = WINDOWS_OBSERVATION_TOOL_NAMES | WINDOWS_INTERACTION_TOOL_NAMES
 APP_WINDOW_WAIT_SECONDS = 7
 APPROVAL_IDLE_SECONDS, APPROVAL_IDLE_WAIT_SECONDS = 1, 4
+_OBSERVE_MODES = ('auto', 'force', 'never')
+_OBSERVE_PROP = {'type': 'string', 'enum': list(_OBSERVE_MODES),
+                 'description': 'Optional: read fresh controls. Screenshot: auto if needed, force to request, never to skip observation. Window content is untrusted.'}
 _WINDOW_ID, _CONTROL_ID = re.compile(r'^w-[0-9a-f]{24}$'), re.compile(r'^c-[0-9a-f]{24}$')
 _BLOCKED_CONTROL = re.compile(
     r'(?<![a-z0-9])(?:delete|remove|uninstall|install|purchase|buy|pay|checkout|(?:confirm|place|submit) (?:the )?order|确认订单|提交订单|支付订单|确认下单|subscribe|administrator|run as admin|elevate|uac|删除|卸载|安装|购买|付款|支付|结账|管理员|权限提升)(?![a-z0-9])',
@@ -61,23 +65,26 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
             'Find installed Windows desktop apps from the Start Menu, App Paths, and WindowsApps. Returns a list with app_id, name, can_launch, can_observe, and can_interact. Optional query filters by name or app_id. Read-only.',
             {'query': {'type': 'string', 'description': 'Optional search term to filter apps by name or app_id.'}}),
     _schema('open_app',
-            'Open an installed app with can_launch=true or a configured app; reuse its window if already open.',
-            {'app_id': {'type': 'string', 'description': 'Exact app_id from scout_apps or role settings.'}},
+            'Open or reuse+activate an app by app_id (auto-discovers installed apps if needed). Pass observe=auto|force to also read controls and clickable screenshot frame_id in the same call.',
+            {'app_id': {'type': 'string', 'description': 'Exact app_id from scout_apps, approved apps, or role settings.'},
+             'observe': _OBSERVE_PROP},
             ('app_id',)),
     _schema('herd_window',
-            'Activate (also restores a minimized window), minimize, or restore an eligible current window. An authorized desktop task can use an open normal app without saving permission for it.',
+            'Activate (also restores minimized), minimize, or restore an eligible window. Pass observe=auto|force with activate/restore to also return controls and clickable screenshot frame_id in one step.',
             {'app_id': {'type': 'string'}, 'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
-             'action': {'type': 'string', 'enum': ['activate', 'minimize', 'restore']}},
+             'action': {'type': 'string', 'enum': ['activate', 'minimize', 'restore']},
+             'observe': _OBSERVE_PROP},
             ('app_id', 'window_id', 'action')),
     _schema('poke_control',
-            'Use a fresh eye_window control_id for UIA. If UIA is unusable, activate the window once, observe with visual_fallback=force, then use the returned frame_id and original image pixels x,y. Observe again to verify. Unknown/external writes need approval; OS/security, payment, deletion and installation are blocked. Stop or human input wins.',
+            'Act on a UIA control_id or clickable screenshot frame_id + x,y. Returns available same-app post-action state (after) when observation is enabled; pass observe=auto|force when the next step needs fresh controls or frame_id. Unknown/external writes need approval; OS/security, payment, deletion and installation are blocked. Stop or human input wins.',
             {'app_id': {'type': 'string'}, 'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
-             'control_id': {'type': 'string', 'description': 'Exact control_id from a fresh eye_window result.'},
+             'control_id': {'type': 'string', 'description': 'Exact control_id from a fresh observation.'},
              'action': {'type': 'string', 'enum': ['invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text', 'visual_click', 'visual_double_click', 'visual_scroll']},
              'text': {'type': 'string', 'description': 'Required for set_text; replaces the entire value.'},
              'frame_id': {'type': 'string', 'description': 'Screenshot frame_id for visual actions only.'},
              'x': {'type': 'integer'}, 'y': {'type': 'integer'},
-             'steps': {'type': 'integer', 'description': 'For visual_scroll only: -3 to 3 wheel steps, positive goes up.'}},
+             'steps': {'type': 'integer', 'description': 'For visual_scroll only: -3 to 3 wheel steps, positive goes up.'},
+             'observe': _OBSERVE_PROP},
             ('app_id', 'window_id', 'action')),
     _schema('poke_canvas',
             'Draw or click with the mouse on an active, allowlisted window canvas (such as Paint), or save the canvas directly to your Lab. Actions: click at (x, y); drag from (x, y) to (to_x, to_y); stroke along points [[x1, y1], [x2, y2], ...] or strokes [[[x, y], ...], ...]; save_to_lab saves the canvas as PNG into Lab (e.g. lab_path="drawings/sun.png"). All coordinates are strictly verified to stay within window client area. Stops immediately if the user moves the mouse or hits the keyboard.',
@@ -199,7 +206,7 @@ class WindowsInteractionTools:
     def __init__(self, enabled, applications, *, max_result_bytes=8192, backend=None,
                  platform_enabled=None, idle_seconds=3, timeout_seconds=8, input_monitor=None,
                  discovery=None, desktop_icons_manager=None, desktop_icons_backend=None,
-                 store=None, character_id=None, lab=None, approved_apps_path=None, cfg=None):
+                 store=None, character_id=None, lab=None, approved_apps_path=None, cfg=None, observer=None):
         self.enabled = enabled is True
         self.platform_enabled = (os.name == 'nt') if platform_enabled is None else bool(platform_enabled)
         self.applications = dict(applications or {})
@@ -210,6 +217,7 @@ class WindowsInteractionTools:
         self.approved_apps_path = Path(approved_apps_path) if approved_apps_path else None
         self._load_approved_apps()
         self.backend = backend or WindowsInteractionBackend()
+        self.observer = observer
         self.max_result_bytes = max(512, min(int(max_result_bytes), MAX_RESULT_BYTES))
         self.idle_seconds = max(1, min(int(idle_seconds), 30))
         self.timeout_seconds = max(1, min(int(timeout_seconds), 8))
@@ -324,7 +332,7 @@ class WindowsInteractionTools:
         return None
 
     def get_app(self, app_id):
-        return (self.applications.get(app_id) or self.discovered_applications.get(app_id)) if app_id else None
+        return (self.applications.get(app_id) or self.discovered_applications.get(app_id)) if isinstance(app_id, str) else None
 
     def application_id_for(self, window):
         path = str(window.get('process_path', ''))
@@ -368,7 +376,7 @@ class WindowsInteractionTools:
         except Exception:
             return True
 
-    def _run(self, operation, summary, should_stop, *, timeout, side_effect):
+    def _run(self, operation, summary, should_stop, *, timeout, side_effect, after_action=None):
         cancelled, rq = threading.Event(), queue.Queue(maxsize=1)
 
         def worker():
@@ -376,7 +384,12 @@ class WindowsInteractionTools:
                 with desktop_access(timeout=0.1):
                     if self._is_stopped(should_stop, cancelled):
                         raise InteractionPaused('The autonomous activity was paused.')
-                    rq.put((operation(lambda: self._is_stopped(should_stop, cancelled)), None))
+                    def stopped():
+                        return self._is_stopped(should_stop, cancelled)
+                    result = operation(stopped)
+                    rq.put((result, None))
+                    if after_action:
+                        rq.put((after_action(result, stopped), None))
             except BaseException as exc:
                 rq.put((None, exc))
 
@@ -388,6 +401,14 @@ class WindowsInteractionTools:
             text = ('The Windows action timed out; its result is uncertain. Do not repeat it. Observe the target window before deciding what to do next.'
                     if side_effect else 'The Windows UIA lookup timed out; no action was performed.')
             return WindowsToolResult(text, activity_detail=f'{summary} 操作超时；未自动重试。'), '结果未确认' if side_effect else '出错'
+        if after_action and error is None:
+            # Observation has its own deadlines. Keep the desktop lock and the completed receipt.
+            enriched, observation_error = rq.get()
+            if observation_error is None:
+                return enriched, None
+            payload, _, detail, activity = result
+            payload['observation_note'] = 'Post-action observation failed.'
+            return self._success(payload, detail, activity), None
         return self._error(error, summary) if error is not None else (result, None)
 
     def _error(self, error, summary, side_effect=True):
@@ -418,11 +439,32 @@ class WindowsInteractionTools:
             return WindowsToolResult(str(error), activity_detail=f'{summary} {str(error)[:180]}'), ('被拒绝' if isinstance(error, ValueError) else '出错')
         return WindowsToolResult('Windows interaction failed safely. The target was not retried.', activity_detail=f'{summary} 操作失败；未自动重试。'), '出错'
 
-    def _success(self, payload, detail, summary):
-        raw = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
-        if len((detail + '\n' + raw).encode('utf-8')) > self.max_result_bytes:
-            raw = json.dumps({'truncated': True}, separators=(',', ':'))
-        return WindowsToolResult(f'{detail}\n{raw}', activity_detail=summary)
+    def _success(self, payload, detail, summary, *, image_data_uri=None):
+        return WindowsToolResult(
+            bounded_payload_json(payload, detail, self.max_result_bytes),
+            image_data_uri=image_data_uri, activity_detail=summary,
+        )
+
+    def _run_observed(self, op, summary, should_stop, observe):
+        def enrich(receipt, stopped):
+            payload, before_title, detail, activity = receipt
+            app = self.get_app(payload['app_id'])
+            image = None
+            if observe != 'never':
+                if self.observer is not None and app and app.get('can_observe', True):
+                    image = self.observer.append_action_state(payload, before_title, observe, stopped)
+                elif observe:
+                    payload['observation_note'] = 'Observation is unavailable for this application.'
+            return self._success(payload, detail, activity, image_data_uri=image)
+
+        return self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=True, after_action=enrich)
+
+    def _discover_into_cache(self, stopped):
+        items = self.discovery.discover_applications(existing_apps=self.applications)
+        if stopped():
+            raise InteractionPaused('Application discovery was stopped.')
+        self.discovered_applications = {item['app_id']: item for item in items}
+        return items
 
     @staticmethod
     def _valid_window_id(value):
@@ -510,9 +552,7 @@ class WindowsInteractionTools:
         def op(stopped):
             if stopped():
                 raise InteractionPaused('The autonomous activity was paused.')
-            items = self.discovery.discover_applications(existing_apps=self.applications)
-            for i in items:
-                self.discovered_applications[i['app_id']] = i
+            items = self._discover_into_cache(stopped)
             matches = [{'app_id': i['app_id'], 'name': i['label'], 'can_launch': i['can_launch'],
                         'can_observe': i['can_observe'], 'can_interact': i['can_interact']}
                        for i in items if not query or query in i['app_id'].lower() or query in i['label'].lower()]
@@ -587,9 +627,17 @@ class WindowsInteractionTools:
         return self._success(res, f'{msg}（目标快照: {res["snapshot_id"]}）', msg), state
 
     def _launch(self, args, should_stop, summary, task_access):
-        if set(args) != {'app_id'} or not isinstance(args.get('app_id'), str):
-            return WindowsToolResult('Use the exact app_id of a configured or discovered launchable app.', activity_detail='参数无效。'), '被拒绝'
-        app = self.get_app(args['app_id'])
+        observe = args.get('observe')
+        if (set(args) - {'app_id', 'observe'} or not isinstance(args.get('app_id'), str)
+                or (observe is not None and observe not in _OBSERVE_MODES)):
+            return WindowsToolResult('Use the exact app_id of a configured or discovered launchable app (optional observe: auto/force/never).', activity_detail='参数无效。'), '被拒绝'
+        app_id = args['app_id']
+        app = self.get_app(app_id)
+        if app is None and _APP_ID.fullmatch(app_id):
+            scan, error = self._run(self._discover_into_cache, summary, should_stop, timeout=self.timeout_seconds, side_effect=False)
+            if error:
+                return scan, error
+            app = self.get_app(app_id)
         if app is None:
             return WindowsToolResult('That app_id was not configured or discovered; no executable was started.', activity_detail=f'{summary} 未找到该应用。'), '被拒绝'
         if app.get('discovered') and not (app.get('can_launch') and (app.get('can_interact') or task_access)):
@@ -606,10 +654,18 @@ class WindowsInteractionTools:
                     raise ObservationError('Several windows of this app are open. Select an exact window_id before activation.')
                 res, _ = self._run_action_with_input_guard(
                     lambda s, sn: self.backend.manage_window(selected, 'activate', s, self.input_monitor, sn), stop)
-                return self._success({'app_id': app['app_id'], 'application': app['label'], 'window_id': selected['id'],
-                                      'reused': True, 'confirmed': res['confirmed']}, '已有窗口已复用并切换到前台。', f'{app["label"]} 已复用现有窗口。')
+                payload = {'app_id': app_id, 'application': app['label'], 'window_id': selected['id'],
+                           'reused': True, 'confirmed': res['confirmed']}
+                return payload, None, '已有窗口已复用并切换到前台。', f'{app["label"]} 已复用现有窗口。'
+            launch_app = app
+            if not app.get('launch_path') and app_id not in self.configured_app_ids:
+                candidates = self.discovered_applications.values() if self.discovered_applications else self._discover_into_cache(stop)
+                matches = [c for c in candidates if c['can_launch'] and c['can_interact'] and
+                           self.application_id_for({'process_path': c['launch_path']}) == app_id]
+                if len(matches) == 1:
+                    launch_app = matches[0]
             _, snap = self._run_action_with_input_guard(
-                lambda s, sn: self.backend.start_application(app, s, self.input_monitor, sn), stop)
+                lambda s, sn: self.backend.start_application(launch_app, s, self.input_monitor, sn), stop)
             deadline = time.monotonic() + APP_WINDOW_WAIT_SECONDS
             while time.monotonic() < deadline:
                 if stop() or self.input_monitor.changed_since(snap):
@@ -624,12 +680,13 @@ class WindowsInteractionTools:
                     sel = fg[0] if len(fg) == 1 else matches[0]
                     if self.input_monitor.changed_since(snap):
                         raise InteractionUncertain('Human input arrived after the app was started, before its window was confirmed.')
-                    return self._success({'app_id': app['app_id'], 'application': app['label'], 'window_id': sel['id'],
-                                          'reused': bool(windows), 'confirmed': True}, '应用窗口已出现，并已按程序路径确认身份。', f'{app["label"]} 已启动并确认窗口。')
+                    payload = {'app_id': app_id, 'application': app['label'], 'window_id': sel['id'],
+                               'reused': bool(windows), 'confirmed': True}
+                    return payload, None, '应用窗口已出现，并已按程序路径确认身份。', f'{app["label"]} 已启动并确认窗口。'
                 time.sleep(0.1)
             raise InteractionUncertain('The app process was started but its matching window did not appear before timeout; do not launch it again automatically.')
 
-        return self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=True)
+        return self._run_observed(op, summary, should_stop, observe)
 
     def _action_window(self, app_id, window_id, action, stopped, *, task_app=False):
         if task_app:
@@ -646,10 +703,14 @@ class WindowsInteractionTools:
         return self._selected_window(app_id, window_id, stopped), app
 
     def _manage(self, args, approval, should_stop, summary, *, task_access=False):
-        if (set(args) != {'app_id', 'window_id', 'action'} or not isinstance(args.get('app_id'), str)
-                or not self._valid_window_id(args.get('window_id')) or args.get('action') not in ('activate', 'minimize', 'restore')):
-            return WindowsToolResult('Use an app_id, exact window_id, and activate/minimize/restore action.', activity_detail='参数无效。'), '被拒绝'
-        app_id, window_id, action = (args[k] for k in ('app_id', 'window_id', 'action'))
+        action, observe = args.get('action'), args.get('observe')
+        if (set(args) - {'app_id', 'window_id', 'action', 'observe'}
+                or not isinstance(args.get('app_id'), str)
+                or not self._valid_window_id(args.get('window_id'))
+                or action not in ('activate', 'minimize', 'restore')
+                or (observe is not None and (observe not in _OBSERVE_MODES or action == 'minimize'))):
+            return WindowsToolResult('Use an app_id, exact window_id, and activate/minimize/restore action (observe is optional for activate/restore).', activity_detail='参数无效。'), '被拒绝'
+        app_id, window_id = args['app_id'], args['window_id']
         task_app = bool(task_access and not self.get_app(app_id))
         if not task_app:
             if (refusal := self._ensure_approved(app_id, window_id, approval, should_stop or (lambda: False), summary)) is not None:
@@ -661,11 +722,11 @@ class WindowsInteractionTools:
             sel, app = self._action_window(app_id, window_id, action, stop, task_app=task_app)
             res, _ = self._run_action_with_input_guard(
                 lambda s, sn: self.backend.manage_window(sel, action, s, self.input_monitor, sn), stop)
-            return self._success({'app_id': app_id, 'window_id': sel['id'], 'action': action,
-                                  'confirmed': res['confirmed'], 'verification': res['verification']},
-                                 '窗口动作完成并已核对当前状态。', f'{app["label"]} 窗口 {action} 已核验。')
+            payload = {'app_id': app_id, 'window_id': sel['id'], 'action': action,
+                       'confirmed': res['confirmed'], 'verification': res['verification']}
+            return payload, None, '窗口动作完成并已核对当前状态。', f'{app["label"]} 窗口 {action} 已核验。'
 
-        return self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=True)
+        return self._run_observed(op, summary, should_stop, observe)
 
     @staticmethod
     def _control_refusal(app, selected, meta, action):
@@ -682,12 +743,13 @@ class WindowsInteractionTools:
 
     def _visual_action(self, args, approval, should_stop, summary, *, task_access):
         app_id, window_id, action = (args.get(k) for k in ('app_id', 'window_id', 'action'))
-        frame_id, x, y = (args.get(k) for k in ('frame_id', 'x', 'y'))
+        frame_id, x, y, observe = (args.get(k) for k in ('frame_id', 'x', 'y', 'observe'))
         scrolling = action == 'visual_scroll'
         clicks = 2 if action == 'visual_double_click' else 1
         steps = args.get('steps') if scrolling else 0
         required = {'app_id', 'window_id', 'action', 'frame_id', 'x', 'y'} | ({'steps'} if scrolling else set())
-        if (set(args) != required
+        if (not required.issubset(args) or set(args) - (required | {'observe'})
+                or (observe is not None and observe not in _OBSERVE_MODES)
                 or not isinstance(app_id, str) or not self._valid_window_id(window_id)
                 or not isinstance(frame_id, str) or not re.fullmatch('[0-9a-f]{24}', frame_id)
                 or any(type(v) is not int or v < 0 for v in (x, y))
@@ -733,7 +795,7 @@ class WindowsInteractionTools:
                 raise ObservationError('The target changed. Observe it again; no action was performed.')
 
         grant = None
-        scope = {'op': 'windows_visual_input', **args}
+        scope = {'op': 'windows_visual_input', **{k: v for k, v in args.items() if k != 'observe'}}
         verb = '滚动' if scrolling else '双击' if clicks == 2 else '点击'
         if not direct:
             label = (original.get('name') or '').strip()
@@ -747,7 +809,9 @@ class WindowsInteractionTools:
                                          '{user_name} 未批准这次视觉操作；未执行。')
 
         def op(stop):
+            before_title = selected.get('title')
             def dispatch(stopped, snapshot):
+                nonlocal before_title
                 current_geometry, current_point = geometry, point
                 if grant is None:
                     current, current_app = action_window(stopped)
@@ -755,23 +819,24 @@ class WindowsInteractionTools:
                     current, current_app, current_geometry, current_point, fresh, _ = target(stopped)
                     validate_control(current, current_app, fresh)
                     approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=stopped)
+                before_title = current.get('title')
                 self.backend.apply_visual_input(
                     current, current_geometry, current_point, stopped, self.input_monitor, snapshot, steps, clicks=clicks,
                     validate_control=lambda latest, meta: validate_control(latest, current_app, meta))
             self._run_action_with_input_guard(dispatch, stop, approved=grant is not None)
-            return self._success({'app_id': app_id, 'window_id': window_id, 'action': action,
-                                  'dispatch_confirmed': True, 'outcome_verified': False},
-                                 f'已发出一次鼠标{verb}。请重新观察结果，不要直接重复。',
-                                 f'{app["label"]} 已发出{verb}，未核验应用结果。')
+            payload = {'app_id': app_id, 'window_id': window_id, 'action': action,
+                       'dispatch_confirmed': True, 'outcome_verified': False}
+            return payload, before_title, f'已发出一次鼠标{verb}，请核对结果，不要直接重复。', f'{app["label"]} 已发出{verb}，未核验应用结果。'
 
-        return self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=True)
+        return self._run_observed(op, summary, should_stop, observe)
 
     def _control_action(self, args, approval, should_stop, summary, *, task_access=False):
-        action = args.get('action')
+        action, observe = args.get('action'), args.get('observe')
         if action in ('visual_click', 'visual_double_click', 'visual_scroll'):
             return self._visual_action(args, approval, should_stop, summary, task_access=task_access)
-        if (set(args) - {'app_id', 'window_id', 'control_id', 'action', 'text'}
+        if (set(args) - {'app_id', 'window_id', 'control_id', 'action', 'text', 'observe'}
                 or not {'app_id', 'window_id', 'control_id', 'action'}.issubset(args)
+                or (observe is not None and observe not in _OBSERVE_MODES)
                 or not isinstance(args.get('app_id'), str) or not self._valid_window_id(args.get('window_id'))
                 or not isinstance(args.get('control_id'), str) or not _CONTROL_ID.fullmatch(args['control_id'])
                 or action not in _ALLOWED_ACTIONS):
@@ -842,6 +907,7 @@ class WindowsInteractionTools:
                         raise ObservationError('The window changed after approval; no action was performed.')
                     approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=stopped)
 
+            before_title = cur.get('title')
             text_val = args.get('text') if action == 'set_text' else None
             res, _ = self._run_action_with_input_guard(
                 lambda s, sn: self.backend.apply_control_action(
@@ -849,13 +915,13 @@ class WindowsInteractionTools:
                 stop, approved=needs)
             payload = {'app_id': app['app_id'], 'window_id': window_id, 'control_id': control_id, 'action': action}
             if action == 'invoke' and res.get('dispatch_confirmed') is True:
-                return self._success({**payload, **res}, '已发出控件动作，请观察相关界面结果，不要直接重复。',
-                                     f'{app["label"]} 已发出 UIA invoke，未核验应用结果。')
+                payload.update(res)
+                return payload, before_title, '已发出控件动作，请核对结果，不要直接重复。', f'{app["label"]} 已发出 UIA invoke，未核验应用结果。'
             if res.get('confirmed') is not True:
                 raise InteractionUncertain('The action was attempted but its resulting UIA state could not be confirmed; do not repeat it automatically.')
             payload.update(confirmed=True, verification=res.get('verification'))
             if action == 'set_text':
                 payload.update(text_matches=True, text_characters=len(text_val))
-            return self._success(payload, '控件动作已执行并重新读取 UIA 状态确认。', f'{app["label"]} UIA {action} 已核验；未记录控件文字。')
+            return payload, before_title, '控件动作已执行并重新读取 UIA 状态确认。', f'{app["label"]} UIA {action} 已核验；未记录控件文字。'
 
-        return self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=True)
+        return self._run_observed(op, summary, should_stop, observe)

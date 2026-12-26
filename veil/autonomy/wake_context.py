@@ -188,7 +188,7 @@ def _desktop_lock_label(controller, glance):
 
 def desktop_unlocked():
     try:
-        from veil.windows.windows_observer import WindowsDesktopBackend
+        from veil.windows.windows_desktop import WindowsDesktopBackend
         WindowsDesktopBackend._check_default_desktop()
         return True
     except Exception:

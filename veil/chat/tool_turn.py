@@ -134,8 +134,6 @@ class TurnRunSpec:
 def start_tool_turn(chat, context, request_id, processing_batch, checkpoint_goal, retry_of_request_id, kind):
     """Build an isolated ToolTurn with narrow collaborators; ToolTurn never retains Chat."""
     autonomy = chat.turn.autonomy
-    if chat.tool_mode:
-        chat_tools._tick_expanded_groups(chat, autonomy)
     snapshots = TurnSnapshots(
         context, request_id, kind,
         write_step=partial(record_turn_step, chat),

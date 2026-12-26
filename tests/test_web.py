@@ -3050,7 +3050,7 @@ output_cny_per_million = "8"
 
     def test_screen_pop_keeps_probe_failure_distinct_from_locked(self):
         from veil.windows.screen_pop import screen_state
-        from veil.windows.windows_observer import InputDesktopLocked, WindowsDesktopBackend
+        from veil.windows.windows_desktop import InputDesktopLocked, WindowsDesktopBackend
 
         for error, reason in [(RuntimeError('probe failed'), 'probe_failed'),
                               (InputDesktopLocked('secure desktop'), 'locked')]:

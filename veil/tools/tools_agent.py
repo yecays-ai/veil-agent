@@ -237,7 +237,7 @@ def open_tool_services(stack, files, native, web_factory, jobs, *, budget=None):
     interaction = WindowsInteractionTools(
         interaction_settings.get('enabled', False), applications, max_result_bytes=max_bytes,
         backend=backend, platform_enabled=os.name == 'nt', idle_seconds=interaction_settings.get('idle_seconds', 3),
-        store=store, character_id=cfg.id, cfg=cfg, lab=files.lab,
+        store=store, character_id=cfg.id, cfg=cfg, lab=files.lab, observer=windows,
         approved_apps_path=store.root / cfg.id / 'windows-approved-apps.json')
     if files.lab:
         interaction.lab_max_write_bytes = files.lab_max_write_bytes
@@ -279,7 +279,7 @@ def open_tool_services(stack, files, native, web_factory, jobs, *, budget=None):
     names = sorted(s.name for s in directory.tools if s.name not in NATIVE_TOOLS)
     if cfg.tools is not None:
         files._record_capabilities(names)
-    directory.description = describe_tools(cfg, names, lab=files.lab, host_ready=getattr(files, "host_ready", False), applications=applications) + (native.description if native else '')
+    directory.description = describe_tools(cfg, names, lab=files.lab, host_ready=getattr(files, "host_ready", False), applications=interaction.applications) + (native.description if native else '')
     directory.startup_notice = ' '.join((*notices, *([files.startup_notice] if files.startup_notice else []))) or None
     return directory, windows, interaction, screen
 

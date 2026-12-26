@@ -20,14 +20,10 @@ from veil.tools.tool_access import tool_policy
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.core.agent_types import RequestFailed
 from veil.windows.windows_discovery import SENSITIVE_LABEL
-from veil.windows.windows_observer import (
-    ObservationError,
-    ObservationPaused,
-    capture_looks_blank,
-    WindowsDesktopBackend,
-    WindowsObservationTools,
-    observation_image_message, WindowsToolResult,
+from veil.windows.windows_desktop import (
+    ObservationError, ObservationPaused, WindowsDesktopBackend, WindowsToolResult, capture_looks_blank,
 )
+from veil.windows.windows_observer import WindowsObservationTools, observation_image_message
 
 
 PNG_DATA_URI = 'data:image/png;base64,' + base64.b64encode(
@@ -246,6 +242,25 @@ class WindowsObserverTests(unittest.TestCase):
         self.assertEqual(WindowsObservationTools(False, platform_enabled=True).tools, [])
 
 
+    def test_credential_group_hides_descendant_text_and_values(self):
+        backend = WindowsDesktopBackend()
+        selected = {'id': 'fixture', 'handle': 1}
+        backend.list_windows = Mock(return_value=[selected])
+        backend._check_default_desktop = Mock()
+        auto = Mock()
+        auto.UIAutomationInitializerInThread.return_value = nullcontext()
+        backend._uia = Mock(return_value=auto)
+        root = auto.ControlFromHandle.return_value
+        root.configure_mock(ControlTypeName='GroupControl', Name='Password', IsOffscreen=False)
+        child = Mock(ControlTypeName='TextControl', Name='private fixture', IsOffscreen=False)
+        child.GetValuePattern.return_value.Value = 'private fixture'
+        child.GetChildren.return_value = []
+        root.GetChildren.return_value = [child]
+        controls = backend.read_controls(selected, lambda: False)
+        self.assertEqual(controls[-1]['type'], 'TextControl')
+        self.assertTrue(controls[-1]['sensitive_input'])
+        self.assertNotIn('private fixture', str(controls))
+
     def test_sensitive_filter_matches_whole_words_only(self):
         for ordinary in ('Shopping list - Notepad', 'Pinned', 'Pin tab', 'Typing...', 'Happiness',
                          'Hotpot', 'footprint', 'Mapping', 'Spinner', 'Stopping'):
@@ -445,6 +460,25 @@ class WindowsObserverTests(unittest.TestCase):
             self.assertEqual(state, '成功')
             self.assertEqual(observation_image_message(result)['content'][1]['image_url']['url'], PNG_DATA_URI)
             backend._capture_window_png.assert_called_once_with(42)
+
+
+    def test_compact_controls_omit_default_flags_while_preserving_meaningful_fields(self):
+        controls = [
+            control('Logo', 'ImageControl', automation_id='', parent_type=None, patterns=[]),
+            control('Play', 'ButtonControl', automation_id='play_btn', parent_type='GroupControl',
+                    enabled=False, focused=True, read_only=False, patterns=['invoke']),
+        ]
+        result, state, _ = self.make_tools(FakeBackend(controls=controls)).invoke(
+            'eye_window', {'window_id': 'w-' + '1' * 24, 'visual_fallback': 'never'})
+        self.assertEqual(state, '成功')
+        rows = payload(result)['controls']
+        self.assertEqual(rows[0], {'type': 'ImageControl', 'name': 'Logo', 'value': ''})
+        self.assertEqual(rows[1]['automation_id'], 'play_btn')
+        self.assertFalse(rows[1]['enabled'])
+        self.assertTrue(rows[1]['focused'])
+        self.assertEqual(rows[1]['patterns'], ['invoke'])
+        self.assertNotIn('offscreen', rows[1])
+        self.assertNotIn('read_only', rows[1])
 
 
 class ExistingToolLoopImageTests(unittest.TestCase):

@@ -15,7 +15,7 @@ from veil.windows.desktop_access import (
     tick_delta as _tick_delta, tick_is_after as _tick_is_after,
 )
 from veil.windows.windows_discovery import safe_window_capture, sensitive_control_label
-from veil.windows.windows_observer import (
+from veil.windows.windows_desktop import (
     MAX_SCAN_CONTROLS, MAX_TREE_DEPTH, ObservationError, ObservationPaused, ProtectedWindow,
     WindowsDesktopBackend, WindowsToolResult, _control_identity, _control_patterns, _safe_attr, _text,
 )
