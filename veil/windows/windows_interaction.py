@@ -377,7 +377,7 @@ class WindowsInteractionTools:
             return True
 
     def _run(self, operation, summary, should_stop, *, timeout, side_effect, after_action=None):
-        cancelled, rq = threading.Event(), queue.Queue(maxsize=1)
+        cancelled, rq = threading.Event(), queue.SimpleQueue()
 
         def worker():
             try:

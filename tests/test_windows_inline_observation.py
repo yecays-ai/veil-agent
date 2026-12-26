@@ -266,6 +266,24 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
         read_mock.assert_not_called()
         capture_mock.assert_not_called()
 
+    def test_late_action_receipt_releases_desktop_after_timeout(self):
+        tools, _, _, _, _ = self._setup_pair()
+        release = threading.Event()
+        workers = []
+
+        def late_action(stopped):
+            workers.append(threading.current_thread())
+            release.wait(3)
+            return 'sent'
+
+        _, state = tools._run(late_action, 'fixture', None, timeout=0.2, side_effect=True,
+                              after_action=lambda result, stopped: result)
+        release.set()
+        self.assertEqual(state, '结果未确认')
+        workers[0].join(2)
+        self.assertFalse(workers[0].is_alive())
+        self.assertEqual(tools.invoke('open_app', {'app_id': 'notepad'})[1], '成功')
+
     def test_action_keeps_desktop_until_observed_and_skips_read_for_never(self):
         from veil.windows.desktop_access import DesktopBusy, desktop_access
         tools, observer, _, _, _ = self._setup_pair()
