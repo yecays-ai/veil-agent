@@ -69,6 +69,7 @@ class Hub:
         self.last_client_seen = self.models_view = self.background_running = self.deferred_outputs = None
         self.events, self.last_event_id = [], 0
         self.busy, self.stopping, self.stopped, self.ready, self.models_reload_pending = True, False, False, False, False
+        self.message_action_busy = False
         self.input_coordinator = InputCoordinator(
             is_stopping=lambda: self.stopping or self.stopped,
             is_user_stop=self._interrupt_input_wait,
@@ -632,6 +633,7 @@ class Hub:
         jobs, agents = getattr(notices, 'host_jobs', None), getattr(notices, 'subagents', None)
         with self.cond:
             data = {'events': self.events_after(after), 'busy': self.busy and not self.autonomy_busy,
+                    'message_action_busy': self.message_action_busy,
                     'transcribing_voice': self.input_coordinator.transcribing_voice, 'stopping': self.stopping and not self.stopped,
                     'stopped': self.stopped, 'started_at': self.started_at, 'pending': self.pending, 'ready': self.ready,
                     'active_background_jobs': jobs.active_count() if jobs else 0, 'active_subagents': agents.active_count() if agents else 0}

@@ -317,6 +317,7 @@ def message_action(hub, action, message_id=None, *, message_ids=None, content=No
         if hub.busy or hub.input_coordinator.submission_pending or hub.autonomy_busy:
             return identity_text('{character_name} 正在处理消息，请稍后再试。', getattr(hub.chat, 'cfg', None))
         hub.busy = True
+        hub.message_action_busy = action != 'regenerate'
     queued = False
     try:
         if is_card:
@@ -369,7 +370,7 @@ def message_action(hub, action, message_id=None, *, message_ids=None, content=No
     finally:
         if not queued:
             with hub.cond:
-                hub.busy = False
+                hub.busy = hub.message_action_busy = False
                 hub.cond.notify_all()
 
 

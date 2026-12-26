@@ -284,7 +284,7 @@ export function ChatWorkspace({
   const newConversationDisabled = !snapshot?.ready || snapshot.stopped || !!(snapshot.busy || queuedReplies || sending);
   const latestUser = messages.filter((m) => m.sender === "user").at(-1);
   const typing =
-    !!(snapshot?.busy || queuedReplies) &&
+    !!((snapshot?.busy && !snapshot.message_action_busy) || queuedReplies) &&
     !snapshot?.stopped &&
     !snapshot?.transcribing_voice &&
     !sending &&

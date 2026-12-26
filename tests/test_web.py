@@ -1019,6 +1019,48 @@ output_cny_per_million = "8"
         self.assertEqual({e['message_id'] for e in self.hub.events if e['kind']=='message_recalled'},
                          {row['message_id'] for row in withdrawn})
 
+    def test_delete_lock_is_distinct_from_reply_busy(self):
+        self.store.append('test/chat.jsonl', {
+            'role': 'assistant', 'content': 'Fictional reply to delete',
+            'time': datetime.now(timezone.utc).isoformat(), 'message_id': 'delete-target',
+        })
+        self._attach_chat(Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output))
+        self.hub.busy = False
+        entered, release = threading.Event(), threading.Event()
+        delete = chat_interactions.delete_messages
+        result = []
+
+        def slow_delete(chat, ids):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError
+            return delete(chat, ids)
+
+        with patch.object(chat_interactions, 'delete_messages', side_effect=slow_delete):
+            worker = threading.Thread(target=lambda: result.append(self.call(
+                '/api/message/action', {'action': 'delete', 'message_id': 'delete-target'})[0]))
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                _, state = self.call('/api/events?after=0&compact=1')
+                self.assertTrue(state['busy'])
+                self.assertTrue(state['message_action_busy'])
+                self.assertTrue(self.hub.input_coordinator.is_empty())
+            finally:
+                release.set()
+                worker.join(5)
+        self.assertEqual(result, [200])
+        _, state = self.call('/api/events?after=0&compact=1')
+        self.assertFalse(state['message_action_busy'])
+        self.assertFalse(state['busy'])
+        self.assertTrue(any(e['kind'] == 'message_removed' and e.get('message_id') == 'delete-target'
+                            for e in state['events']))
+        self.model.assert_not_called()
+        self.assertEqual(self.call('/api/send', {'text': 'A new fictional request'})[0], 200)
+        _, state = self.call('/api/events?after=0&compact=1')
+        self.assertTrue(state['busy'])
+        self.assertFalse(state['message_action_busy'])
+
     def test_delete_and_recall_chat_actions_clean_attachment_snapshots(self):
         raw = b'Fictional attachment data.'
         files = {}

@@ -32,6 +32,14 @@ class DesktopComposerContract(unittest.TestCase):
             window.veilDesktop=new Proxy({request:async(path,body)=>{
                 calls.push({path,body});
                 if(path==='/api/stop'&&window.delayStop)return new Promise(resolve=>window.releaseStop=()=>resolve({ok:true,data:{}}));
+                if(path==='/api/message/action'&&body?.action==='delete'&&window.delayDelete){
+                    snapshot.busy=snapshot.message_action_busy=true;
+                    return new Promise(resolve=>window.releaseDelete=()=>{
+                        snapshot.events.push({id:3,kind:'message_removed',message_id:body.message_id,text:'',time:new Date().toISOString()});
+                        snapshot.busy=snapshot.message_action_busy=false;
+                        resolve({ok:true,data:{}});
+                    });
+                }
                 if(path.startsWith('/api/events'))return {ok:true,data:{...snapshot,events:snapshot.events.filter(e=>e.id>Number(new URL(path,location.href).searchParams.get("after")))}};
                 if(path.startsWith('/api/chat/search'))return {ok:true,data:{items:window.searchItems||[],more:false}};
                 if(path==='/api/chat/translate'){window.translationRequests ||= [];translationRequests.push(body.text);return window.failTranslation?{ok:false,data:{error:"fixture failed translation"}}:{ok:true,data:{translation:"translated "+body.text}};}
@@ -55,6 +63,37 @@ class DesktopComposerContract(unittest.TestCase):
         page.evaluate('window.calls=[]')
         box.fill('Further input')
         page.wait_for_function("calls.some(c=>c.path==='/api/composing'&&c.body.composing&&c.body.activity)")
+
+    def test_delete_does_not_flash_reply_dots(self):
+        from playwright.sync_api import expect
+        page = self.open()
+        for width, height in ((1280, 800), (430, 932)):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": height})
+                page.reload()
+                page.evaluate("""snapshot.events=[
+                    {id:1,kind:'assistant',text:'old reply',message_id:'delete-target',time:new Date().toISOString(),history:true},
+                    {id:2,kind:'assistant',text:'keep reply',message_id:'keep-target',time:new Date().toISOString(),history:true}
+                ]; window.delayDelete=true;""")
+                page.clock.run_for(1000)
+                target = page.locator('[data-message-id="delete-target"]')
+                target.locator('[data-message-bubble]').click(button='right')
+                page.get_by_role('menu').get_by_text('删除', exact=True).click()
+                page.get_by_role('alertdialog').get_by_text('删除', exact=True).click()
+                page.wait_for_function("() => !!window.releaseDelete")
+                page.clock.run_for(2200)
+                expect(page.locator('.typing-indicator i')).to_have_count(0)
+                page.evaluate('() => releaseDelete()')
+                page.clock.run_for(1000)
+                expect(target).to_have_count(0)
+                expect(page.locator('[data-message-id="keep-target"]')).to_be_visible()
+                expect(page.locator('.typing-indicator i')).to_have_count(0)
+                page.evaluate("snapshot.busy=true")
+                page.clock.run_for(1000)
+                expect(page.locator('.typing-indicator i')).to_have_count(3)
+                page.evaluate("snapshot.busy=false")
+                page.clock.run_for(1000)
+                expect(page.locator('.typing-indicator i')).to_have_count(0)
 
     def test_busy_allows_voice_and_user_event_flushes_reveal_queue(self):
         from playwright.sync_api import expect
