@@ -114,6 +114,11 @@ class LearnedContextChatTests(unittest.TestCase):
         item, = chat.profile.relationship_items()
         self.assertEqual((item['status'], item['missing_refs']), ('confirmed', ['chat:first']))
 
+        # A temporarily unreadable evidence index cannot undo an already-observed edit.
+        with patch.object(chat.profile, '_chat_user_index', return_value=None):
+            chat.profile.reverify_relationship_evidence()
+        self.assertEqual(chat.profile.relationship_items()[0]['missing_refs'], ['chat:first'])
+
         # Rewording the note must not give its old citation a fresh start.
         revised = '周末消息简短些'
         result, state, _ = replace_note(chat.profile, 'relationship', agreement, revised, status='confirmed')

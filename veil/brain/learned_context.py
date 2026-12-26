@@ -612,14 +612,18 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     continue
                 ev = self._evaluate_sources(sources, claim_text=item['text'], data=data, chat_index=chat_index,
                                             budget=budget, cited_at=item.get('created_at') or '')
-                item['evidence_state'] = ev['evidence_state']
-                if ev['missing_refs']:
-                    item.update(stale_ref=True, missing_refs=ev['missing_refs'])
+                missing_refs = ev['missing_refs']
+                if ev['source_unavailable']:
+                    missing_refs = sorted(set(missing_refs).union(item.get('missing_refs') or []))
+                ev_state = ev['evidence_state']
+                item['evidence_state'] = 'partial_stale' if missing_refs and ev_state == 'valid' else ev_state
+                if missing_refs:
+                    item.update(stale_ref=True, missing_refs=missing_refs)
                 else:
                     item.pop('missing_refs', None)
                     item.pop('stale_ref', None)
                 if (item.get('status') == 'confirmed' and item.get('source') == 'evidence'
-                        and not item.get('locked') and ev['evidence_state'] in ('invalid', 'rebutted', 'none')):
+                        and not item.get('locked') and ev_state in ('invalid', 'rebutted', 'none')):
                     item.update(status='uncertain', source='character', updated_at=stamp)
             changed = data != before
             if changed:
