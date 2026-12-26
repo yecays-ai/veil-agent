@@ -675,7 +675,7 @@ class ParallelSubagentTests(unittest.TestCase):
         budget.release_not_sent(parent)
         self.assertEqual(budget.totals()[2], 0)
 
-    def test_stopping_a_dispatched_model_request_leaves_no_pending_budget(self):
+    def test_stopped_child_holds_budget_until_late_usage_settles_once(self):
         cfg, store = _make_role(self.root)
         files, budget = FilesystemTools(self.root, cfg, store), Budget(store)
         started, release = threading.Event(), threading.Event()
@@ -693,11 +693,15 @@ class ParallelSubagentTests(unittest.TestCase):
             subs.stop_one(sub_id)
             _wait(lambda: subs._record(sub_id)['status'] == 'stopped')
             spent, pending = budget.category_totals('test', category='delegate')
-            self.assertGreater(spent, Decimal(0))
-            self.assertEqual(pending, Decimal(0))
+            self.assertEqual(spent, 0)
+            self.assertGreater(pending, 0)
         finally:
             release.set()
             _wait(lambda: not subs.active)
+        _wait(lambda: not budget.totals()[2])
+        self.assertEqual(budget.category_totals('test', category='delegate'), (Decimal('0.00016'), 0))
+        self.assertEqual(subs._record(sub_id)['status'], 'stopped')
+        self.assertEqual(sum(r['type'] == 'settle' for r in store.read('costs.jsonl')), 1)
 
     def test_stop_while_reserving_does_not_start_a_paid_model_call(self):
         from unittest.mock import patch

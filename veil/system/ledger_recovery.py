@@ -318,6 +318,7 @@ class LedgerTotals:
     def __init__(self):
         self.gen, self.seen = None, 0
         self.reserves, self.settles, self.dispatches = {}, {}, {}
+        self.wake_requests = {}  # (character, wake_id) -> request IDs
         self.day, self.month = {}, {}          # settled spend by 'YYYY-MM-DD' / 'YYYY-MM'
         self.pending = Decimal(0)
         self.cat_day, self.cat_pending = {}, {}  # (category, character[, date]) -> Decimal
@@ -370,7 +371,15 @@ class LedgerTotals:
                 if kind == 'reserve' or kind == 'settle':
                     key = row['id']
                     self._apply(key, -1)
-                    (self.reserves if kind == 'reserve' else self.settles)[key] = row
+                    if kind == 'reserve':
+                        old = self.reserves.get(key)
+                        if old and old.get('wake_id'):
+                            self.wake_requests[old['character'], old['wake_id']].discard(key)
+                        if row.get('wake_id'):
+                            self.wake_requests.setdefault((row['character'], row['wake_id']), set()).add(key)
+                        self.reserves[key] = row
+                    else:
+                        self.settles[key] = row
                     self._apply(key, 1)
                 elif kind == 'dispatch':
                     key, claim = row['id'], row.get('grant_claim')

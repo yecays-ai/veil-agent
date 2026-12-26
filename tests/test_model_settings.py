@@ -115,6 +115,7 @@ class ModelSettingsTests(unittest.TestCase):
                 self.assertEqual([c['id'] for c in cfg.models.authorized_candidates(role)], [mid])
                 self.assertEqual(cfg.models.primary_id(role), mid)
             paid_cfg = request_config(cfg, 'background', 50)
+            self.assertEqual(request_config(cfg, 'peter', 50).provider['model'], paid_cfg.provider['model'])
             for role in ('autonomy', 'background', 'glance', 'delegate'):
                 cfg.models.use(role, mid)
                 self.assertEqual(request_config(cfg, role, 50).provider['protocol'], PLAN_PROTOCOL)
@@ -134,8 +135,8 @@ class ModelSettingsTests(unittest.TestCase):
             paid_hold, _ = budget.reserve(paid_cfg)
             budget.daily = budget.monthly = Decimal(0)
             with budget.autonomous(cfg.id):
-                self.assertEqual(budget.fit_output(cfg, 50, messages=[{'role': 'user', 'content': 'fixture'}],
-                                                  tools=None, wake_room=Decimal(-1)), 50)
+                self.assertEqual(budget.fit_request(cfg, 50, messages=[{'role': 'user', 'content': 'fixture'}],
+                                                  tools=None, remaining_cny=Decimal(-1))[0], 50)
                 free_hold, amount = budget.reserve(cfg, category_daily=Decimal(0))
                 self.assertEqual(amount, Decimal(0))
                 budget.release_not_sent(free_hold)
@@ -151,6 +152,17 @@ class ModelSettingsTests(unittest.TestCase):
                     patch('veil.core.chatgpt_plan.httpx.get', side_effect=httpx.ConnectError('offline')):
                 with self.assertRaisesRegex(SettingsError, '检查网络'):
                     cfg.models.fetch_models(endpoint['id'])
+            from openai import RateLimitError
+
+            from veil.core.model_client import SubscriptionLimit, call_model
+
+            clients, call = make_model(self.root, cfg)
+            response = httpx.Response(429, request=httpx.Request('POST', PLAN_URL))
+            with clients, patch('veil.core.chatgpt_plan.access_token', return_value='fixture'):
+                for code, failure in [(SubscriptionLimit.code, SubscriptionLimit), ('other', RateLimitError)]:
+                    error = RateLimitError('limit', response=response, body={'code': code})
+                    with patch('veil.core.model_client._call_plan', side_effect=error), self.assertRaises(failure):
+                        call_model(call, [{'role': 'user', 'content': 'test'}], cfg, 'peter')
             self.assertNotIn('VEIL_KEY_', (self.root / '.env').read_text())
             with self.assertRaises(SettingsError):
                 cfg.models.save({'endpoints': [{**endpoint, 'base_url': 'https://relay.invalid/v1'}], 'models': []})
@@ -727,6 +739,12 @@ output_cny_per_million = "2"
         self.assertIn('model "[k]fake-sonnet"', body['messages'][1]['content'])
         models = [row['model'] for row in store.read('costs.jsonl') if row['type'] == 'reserve']
         self.assertEqual(models, ['fake-model', '[k]fake-sonnet'])
+        view = cfg.models.public()
+        updated = [{**view['endpoints'][0], 'name': 'Renamed'}]
+        cfg.models.save({'endpoints': updated, 'models': [m for m in view['models'] if not m['builtin']]})
+        routes = chat.model_router.inspect_state(cfg, chat.budget)['candidates']
+        route = next(r for r in routes if r['id'] == model_id)
+        self.assertEqual(route['pricing']['today_spend_cny'], '0.06')
 
     def test_switch_and_calendar_send_only_the_actual_route_options(self):
         cfg, relay = self.add_relay()

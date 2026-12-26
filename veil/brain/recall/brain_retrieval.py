@@ -428,10 +428,13 @@ class QueryEmbedder:
             used = getattr(getattr(response, 'usage', None), 'prompt_tokens', None)
             if type(used) is int and used > 0:
                 tokens = used
-        except RequestNotSent:
-            budget.release_not_sent(reservation[0], accounting='embedding-not-sent')
-            raise
-        except BaseException:
+        except BaseException as exc:
+            from veil.core.model_client import connection_not_sent
+            if isinstance(exc, RequestNotSent) or connection_not_sent(exc):
+                budget.release_not_sent(reservation[0], accounting='embedding-not-sent')
+                if isinstance(exc, RequestNotSent):
+                    raise
+                raise RequestNotSent('未能建立向量连接，本次未发送。') from exc
             budget.settle_estimate(reservation, accounting='embedding-estimate')
             raise
         budget.settle_estimate(reservation, accounting='embedding-usage' if tokens else 'embedding-estimate',

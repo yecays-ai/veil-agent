@@ -1,6 +1,7 @@
 """Authorize and account for runtime spending."""
+from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 import hashlib
@@ -9,14 +10,14 @@ from pathlib import Path
 import threading
 import uuid
 
-from veil.core.agent_types import BudgetExceeded, UserError, format_cny, now
+from veil.core.agent_types import BudgetExceeded, RequestFailed, RequestNotSent, UserError, format_cny, now
 from veil.core import budget_reporting
 from veil.core.facts import (
     CacheUsage, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio, estimate_request_tokens,
     image_tokens_for_provider, native_token_limits, usage_status_for,
 )
 from veil.core.model_client import complete_reserved_request
-from veil.core.model_settings import PLAN_PROTOCOL
+from veil.core.model_settings import PLAN_PROTOCOL, billing_route_key
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 from veil.system.ledger_recovery import NOT_SENT_ACCOUNTINGS, synchronized
@@ -144,7 +145,20 @@ class ActivityState:
         chat.activity_settings = chat.budget.activity_settings = self
 
 
-class UsageUnavailable(UserError):
+@dataclass
+class _Grant:
+    day: str
+    amount: Decimal
+    dispatched: set[str]
+    claim_id: str | None
+    release_unused: Callable[[], None] | None
+
+    def finish(self):
+        if self.release_unused and not self.dispatched:
+            self.release_unused()
+
+
+class UsageUnavailable(RequestFailed):
     """Provider usage is invalid, independently of ledger health."""
 
 
@@ -152,7 +166,7 @@ class Budget:
     STALE_GLANCE_SECONDS = 600
 
     def __init__(self, store, daily=Decimal('10'), monthly=Decimal('300'), clock=now,
-                 autonomy_daily=Decimal('2'), glance_daily=Decimal('1'), cfg=None):
+                 autonomy_daily=Decimal('2'), glance_daily=Decimal('1')):
         self.mutex, self.store, self.clock = threading.RLock(), store, clock
         self.model_settings = self.acceptance_limits = None
         self.daily, self.monthly = daily, monthly
@@ -211,19 +225,20 @@ class Budget:
         self._glance_daily = Decimal(str(value))
 
     @contextmanager
-    def granted(self, amount, *, claim_id=None):
+    def granted(self, amount, *, claim_id=None, release_unused=None):
         prev = getattr(self.local, 'grant', None)
-        dispatched = prev[2] if prev else set()
-        self.local.grant = (self.clock()[:10], max(self.current_grant(), Decimal(str(amount))),
-                            dispatched, claim_id or (prev[3] if prev else None))
+        grant = _Grant(self.clock()[:10], max(self.current_grant(), Decimal(str(amount))),
+                       prev.dispatched if prev else set(), claim_id or (prev.claim_id if prev else None), release_unused)
+        self.local.grant = grant
         try:
-            yield dispatched
+            yield grant.dispatched
         finally:
             self.local.grant = prev
+            grant.finish()
 
     def current_grant(self, stamp=None):
         grant = getattr(self.local, 'grant', None)
-        return grant[1] if grant and grant[0] == (stamp or self.clock())[:10] else Decimal(0)
+        return grant.amount if grant and grant.day == (stamp or self.clock())[:10] else Decimal(0)
 
     def daily_limit(self):
         return self._effective_limits()[0]
@@ -253,18 +268,18 @@ class Budget:
         cat, role, wake_id = self._activity_context()
         return cat == 'autonomy' and role == character and bool(wake_id)
 
-    def glancing(self, character, daily=None):
-        return self._activity('glance', character, daily, None)
+    def glancing(self, character, daily=None, *, wake_id=None):
+        return self._activity('glance', character, daily, wake_id)
 
     def background_activity(self, character):
-        cat, owner, _ = self._activity_context()
-        return self._activity(cat, owner or character, None, None)
+        cat, owner, wake = self._activity_context()
+        return self._activity(cat, owner or character, None, wake)
 
     @contextmanager
     def _activity(self, category, character, daily, wake_id):
         if daily is not None:
             setattr(self, 'autonomy_daily' if category == 'autonomy' else 'glance_daily', daily)
-        prev = getattr(self.local, 'activity', ('chat', None, None))
+        prev = self._activity_context()
         self.local.activity = (category, character, wake_id)
         try:
             yield
@@ -272,20 +287,41 @@ class Budget:
             self.local.activity = prev
 
     @synchronized
-    def wake_dispatched(self, character, wake_id):
+    def wake_paid_dispatched(self, character, wake_id):
         run = self._read_cost_totals()
-        return any(k in run.dispatches and r.get('character') == character and r.get('wake_id') == wake_id
-                   and run.settles.get(k, {}).get('accounting') not in NOT_SENT_ACCOUNTINGS for k, r in run.reserves.items())
+        return any(k in run.dispatches and Decimal(run.reserves[k]['amount']) > 0
+                   and run.settles.get(k, {}).get('accounting') not in NOT_SENT_ACCOUNTINGS
+                   for k in run.wake_requests.get((character, wake_id), ()))
+
+    @staticmethod
+    def _wake_amounts(run, ids):
+        spent = sum((Decimal(run.settles[k]['amount']) for k in ids if k in run.settles), Decimal(0))
+        pending = sum((Decimal(run.reserves[k]['amount']) for k in ids if k in run.dispatches and k not in run.settles), Decimal(0))
+        return spent, pending
+
+    @synchronized
+    def wake_receipts(self, character, wake_ids):
+        """Project settled and pending charges without replacing legacy activity amounts."""
+        try:
+            run = self._read_cost_totals()
+        except UserError:
+            return {}  # Keep the last saved receipt when the ledger is unavailable.
+        receipts = {}
+        for wake_id in wake_ids:
+            if ids := run.wake_requests.get((character, wake_id)):
+                spent, pending = self._wake_amounts(run, ids)
+                receipts[wake_id] = {'cost_cny': format_cny(spent), 'pending_cny': format_cny(pending)}
+        return receipts
 
     @synchronized
     def wake_cost(self, character, wake_id, *, recover_legacy=False):
         run = self._read_cost_totals()
-        attempts = {k: r for k, r in run.reserves.items() if r.get('wake_id') == wake_id and r.get('character') == character}
-        if not attempts and recover_legacy:
+        ids = run.wake_requests.get((character, wake_id), ())
+        if not ids and recover_legacy:
             start = datetime.fromisoformat(wake_id)
-            attempts = {k: r for k, r in run.reserves.items() if r.get('category') == 'autonomy' and r.get('character') == character
-                        and not r.get('wake_id') and datetime.fromisoformat(r['time']) >= start}
-        return sum((Decimal((run.settles.get(k) or r)['amount']) for k, r in attempts.items() if k in run.settles or k in run.dispatches), Decimal(0))
+            ids = [k for k, r in run.reserves.items() if r.get('category') == 'autonomy' and r.get('character') == character
+                   and not r.get('wake_id') and datetime.fromisoformat(r['time']) >= start]
+        return sum(self._wake_amounts(run, ids))
 
     @synchronized
     def category_totals(self, character=None, stamp=None, category='autonomy'):
@@ -372,38 +408,57 @@ class Budget:
         return estimate_request_tokens(messages, tools=tools, calibration=conservative_token_ratio(self.input_token_ratio(cfg)),
                                        image_tokens=image_tokens_for_provider(cfg.provider))
 
-    @synchronized
+    @staticmethod
+    def _reserve_input(provider, messages, tools):
+        # Reserve the input margin before another request can spend it. Context fitting stays calibrated.
+        upper = estimate_request_tokens(messages, tools, calibration=1, image_tokens=image_tokens_for_provider(provider))
+        return min(int(provider['max_input_tokens']), upper)
+
     def estimate_reserve_amount(self, cfg, *, estimated_input_tokens=None, messages=None, tools=None):
-        p = cfg.provider
-        if p.get('cny_per_call'):
-            return p['cny_per_call']
-        max_in = int(p['max_input_tokens'])
-        est_in = (min(max_in, max(0, int(estimated_input_tokens))) if estimated_input_tokens is not None
-                  else min(max_in, self.input_tokens(cfg, messages, tools)) if messages is not None else max_in)
-        return (est_in * p['input_cny_per_million'] + cfg.max_output_tokens * p['output_cny_per_million']) / MILLION
+        provider = cfg.provider
+        if provider.get('cny_per_call'):
+            return provider['cny_per_call']
+        inputs = int(provider['max_input_tokens'])
+        if estimated_input_tokens is not None:
+            inputs = min(inputs, max(0, int(estimated_input_tokens)))
+        elif messages is not None:
+            inputs = self._reserve_input(provider, messages, tools)
+        return self.usage_amount(provider, inputs, cfg.max_output_tokens)
 
     @synchronized
-    def fit_output(self, cfg, ceiling, *, messages, tools, reserved=Decimal(0), wake_room=None,
-                   context_window=None, output_budget_divisor=1, estimated_input_tokens=None):
+    def fit_request(self, cfg, ceiling, *, messages, tools, reserved=Decimal(0), remaining_cny=None,
+                    context_window=None, output_budget_divisor=1, estimated_input_tokens=None):
+        """Return the output limit and the input count to reserve for the same request."""
         stamp, ledger = self.clock(), self._read_cost_totals()
         room = min(self._headroom(ledger, stamp)) + reserved
         cat, who, _ = self._activity_context()
         if cat in ('autonomy', 'glance'):
-            room = min(room, self._activity_cap(cat, stamp) - sum(self._category_from_totals(ledger, who, stamp, cat)) + reserved)
-        if wake_room is not None:
-            room = min(room, wake_room)
-        in_tok = self.input_tokens(cfg, messages, tools) if estimated_input_tokens is None else estimated_input_tokens
-        if in_tok > cfg.provider['max_input_tokens']:
-            return 0
+            used = sum(self._category_from_totals(ledger, who, stamp, cat))
+            room = min(room, self._activity_cap(cat, stamp) - used + reserved)
+        if remaining_cny is not None:
+            room = min(room, remaining_cny)
+
+        provider = cfg.provider
+        if estimated_input_tokens is None:
+            estimated_input_tokens = self.input_tokens(cfg, messages, tools)
+        if estimated_input_tokens > provider['max_input_tokens']:
+            return 0, estimated_input_tokens
         if context_window is not None:
-            ceiling = max(0, min(ceiling, context_window - in_tok))
-        in_cost = self.estimate_reserve_amount(replace(cfg, max_output_tokens=0), estimated_input_tokens=in_tok)
-        price = cfg.provider['output_cny_per_million']
-        if not in_cost and not price:
-            return ceiling
-        if room < in_cost:
-            return 0
-        return ceiling if not price or cfg.provider.get('cny_per_call') else min(ceiling, int((room - in_cost) * MILLION / (price * output_budget_divisor)))
+            ceiling = max(0, min(ceiling, context_window - estimated_input_tokens))
+        if not any(provider.get(key) for key in ('cny_per_call', 'input_cny_per_million', 'output_cny_per_million')):
+            return ceiling, estimated_input_tokens
+
+        if fee := provider.get('cny_per_call'):
+            return (ceiling if room >= fee else 0), estimated_input_tokens
+        reserve_tokens = estimated_input_tokens
+        if provider['input_cny_per_million']:
+            reserve_tokens = max(reserve_tokens, self._reserve_input(provider, messages, tools))
+        room -= self.usage_amount(provider, reserve_tokens, 0)
+        if room < 0:
+            return 0, reserve_tokens
+        if price := provider['output_cny_per_million']:
+            ceiling = min(ceiling, int(room * MILLION / (price * output_budget_divisor)))
+        return ceiling, reserve_tokens
 
     def _lookup_reservation(self, request_id):
         ledger = self._read_cost_totals()
@@ -414,29 +469,22 @@ class Budget:
     @synchronized
     def matching_hold(self, request_id, cfg):
         if request_id:
-            ledger = self._read_cost_totals()
-            row = ledger.reserves.get(request_id)
-            if row and request_id not in ledger.settles:
-                if row.get('model') == cfg.provider['model'] and row.get('provider_key') == token_calibration_key(getattr(cfg, 'provider_name', ''), cfg.provider):
-                    return Decimal(row['amount'])
+            row, settled = self._lookup_reservation(request_id)
+            if not settled and row.get('route_key') == billing_route_key(cfg.provider):
+                return Decimal(row['amount'])
 
     @synchronized
-    def ensure_reserve(self, request_id, cfg, *, accounting=None, category=None, category_daily=None,
-                       estimated_input_tokens=None, messages=None, tools=None):
-        needed = self.estimate_reserve_amount(cfg, estimated_input_tokens=estimated_input_tokens, messages=messages, tools=tools)
-        reserve, settled = self._lookup_reservation(request_id)
-        if settled or needed <= Decimal(reserve['amount']):
-            return request_id
-        self.release_not_sent(request_id)
-        return self.reserve(cfg, accounting=accounting or reserve.get('accounting'), category=category or reserve.get('category'),
-                            category_daily=category_daily, estimated_input_tokens=estimated_input_tokens, messages=messages, tools=tools)[0]
-
-    @synchronized
-    def reserve(self, cfg, *, accounting=None, category=None, category_daily=None, estimated_input_tokens=None, messages=None, tools=None):
+    def reserve(self, cfg, *, accounting=None, category=None, category_daily=None,
+                estimated_input_tokens=None, messages=None, tools=None, hold=None):
         p = cfg.provider
         amount = self.estimate_reserve_amount(cfg, estimated_input_tokens=estimated_input_tokens, messages=messages, tools=tools)
+        if hold:
+            reserved = self.matching_hold(hold, cfg)
+            if reserved is not None and reserved >= amount:
+                return hold, reserved
+            self.release_not_sent(hold)
         return self._reserve_amount(cfg.id, p['model'], amount, accounting, category=category, category_daily=category_daily,
-                                    provider_key=token_calibration_key(getattr(cfg, 'provider_name', ''), p))
+                                    route_key=billing_route_key(p), provider_key=token_calibration_key(getattr(cfg, 'provider_name', ''), p))
 
     @synchronized
     def estimate(self, character, model, tokens, rate):
@@ -464,15 +512,15 @@ class Budget:
             cap = Decimal(str(category_daily))
             if amount and sum(self._category_from_totals(ledger, character, stamp, module)) + amount > cap:
                 raise BudgetExceeded(f'{module} 已达到 ¥{cap}/日上限，未发送。')
-            if module != category:
-                metadata['module_category'] = module
+        if module != category:
+            metadata['module_category'] = module
         self._enforce_period_budget(ledger, stamp, amount)
         req_id = uuid.uuid4().hex
         event = {'period': stamp, 'amount': str(amount), 'character': character, 'model': model, 'category': category}
         if accounting or wake_field:
             event['accounting'] = accounting
-        if (wake_id := wake if category == 'autonomy' else None) or wake_field:
-            event['wake_id'] = wake_id
+        if wake or wake_field:
+            event['wake_id'] = wake
         self._append('reserve', req_id, **{**event, **metadata})
         return req_id, amount
 
@@ -514,9 +562,11 @@ class Budget:
     def mark_dispatched(self, request_id):
         try:
             grant = getattr(self.local, 'grant', None)
-            self._append('dispatch', request_id, **({'grant_claim': grant[3]} if grant and grant[3] else {}))
+            if grant and not Decimal(self._lookup_reservation(request_id)[0]['amount']):
+                grant = None
+            self._append('dispatch', request_id, **({'grant_claim': grant.claim_id} if grant and grant.claim_id else {}))
             if grant:
-                grant[2].add(request_id)
+                grant.dispatched.add(request_id)
         except BaseException:
             self.release_not_sent(request_id)
             raise
@@ -526,8 +576,32 @@ class Budget:
         if not self.settle_estimate((request_id, None), accounting, settled_amount=0):
             return False
         if grant := getattr(self.local, 'grant', None):
-            grant[2].discard(request_id)
+            grant.dispatched.discard(request_id)
         return True
+
+    def settle_after_stop(self, future, request_id, cfg, *, unknown_accounting, provider_failure=None, **details):
+        # Capture the original claim. The worker must not borrow a later turn's allowance.
+        grant = getattr(self.local, 'grant', None)
+
+        def finish_bill(done):
+            try:
+                response = done.result()
+            except RequestNotSent:
+                if self.release_not_sent(request_id) and grant:
+                    grant.dispatched.discard(request_id)
+                    grant.finish()
+                return
+            except BaseException as exc:
+                if provider_failure and isinstance(exc, Exception) and not isinstance(exc, (UserError, EOFError)):
+                    provider_failure(exc, late=True)
+                    return
+                response = None
+            if response is None:
+                self.settle_upper_bound(request_id, accounting=unknown_accounting)
+            else:
+                self.settle_response(request_id, cfg, response, accept_unknown_usage=True, **details)
+
+        future.add_done_callback(finish_bill)
 
     @synchronized
     def sent_model_grant_claims(self):
@@ -535,10 +609,6 @@ class Budget:
         run = self._read_cost_totals()
         return {claim for k, claims in run.dispatches.items() for claim in claims
                 if claim and run.settles.get(k, {}).get('accounting') not in NOT_SENT_ACCOUNTINGS}
-
-    @synchronized
-    def settle_interrupted(self, request_id):
-        return self.settle_upper_bound(request_id) if request_id in self._read_cost_totals().dispatches else self.release_not_sent(request_id)
 
     def _recover(self, matches, legacy_charge, accounting):
         if ledger_recovery.is_unverified(self.store.root):
@@ -585,15 +655,14 @@ class Budget:
         room = None
         if category_daily is not None and (cap := category_daily() if callable(category_daily) else category_daily) is not None:
             room = Decimal(str(cap)) - sum(self.category_totals(cfg.id, category=category))
-        tokens = self.fit_output(cfg, cfg.max_output_tokens, messages=messages, tools=None,
-                                 context_window=window or context_window, wake_room=room, estimated_input_tokens=input_tokens)
+        tokens, in_tok = self.fit_request(cfg, cfg.max_output_tokens, messages=messages, tools=None,
+                                          context_window=window or context_window, remaining_cny=room, estimated_input_tokens=input_tokens)
         if tokens < 1:
             raise BudgetExceeded('后台请求超过模型窗口或可用预算，未发送。')
-        return replace(cfg, max_output_tokens=tokens)
+        return replace(cfg, max_output_tokens=tokens), in_tok
 
     def request_model(self, cfg, model, messages, *, category, accounting, category_daily=None, role='peter', context_window=None, **options):
-        in_tok = self.input_tokens(cfg, messages)
-        cfg = self.fit_background(cfg, messages, category, category_daily, input_tokens=in_tok, context_window=context_window)
+        cfg, in_tok = self.fit_background(cfg, messages, category, category_daily, context_window=context_window)
         req_id, _ = self.reserve(cfg, estimated_input_tokens=in_tok, category=category, accounting=accounting, category_daily=category_daily)
         return self.dispatch_reserved_model(req_id, cfg, model, messages, accounting=accounting, role=role, **options)[0]
 
@@ -623,11 +692,13 @@ class Budget:
             return result
 
     @staticmethod
-    def usage_amount(provider, prompt, completion, cached):
-        return provider.get('cny_per_call') or (
-            (prompt - cached) * provider['input_cny_per_million']
-            + cached * provider['cached_input_cny_per_million']
-            + completion * provider['output_cny_per_million']) / MILLION
+    def usage_amount(provider, prompt, completion, cached=0):
+        if fee := provider.get('cny_per_call'):
+            return fee
+        cost = (prompt - cached) * provider['input_cny_per_million']
+        if cached:
+            cost += cached * provider['cached_input_cny_per_million']
+        return (cost + completion * provider['output_cny_per_million']) / MILLION
 
     @synchronized
     def settle(self, request_id, cfg, prompt, completion, cached, *, input_bytes=None,
@@ -652,7 +723,8 @@ class Budget:
         if over_bound and not tolerate_over_bound:
             raise UserError('接口用量超过配置边界；已停止并保留预留费用，请核对供应商。')
         amount = self.usage_amount(p, prompt, completion, cached)
-        if self._lookup_reservation(request_id)[1]:
+        reserve, settled = self._lookup_reservation(request_id)
+        if settled:
             return False
         settlement = {'amount': str(amount), 'prompt_tokens': prompt, 'completion_tokens': completion,
                       'cached_tokens': cached, 'cache_reported': cache_reported, 'cache_status': cache_status, **details}
@@ -662,7 +734,8 @@ class Budget:
             settlement['category'] = category
         if accounting:
             settlement['accounting'] = accounting
-        if over_bound:
+        if over_bound or amount > Decimal(reserve['amount']):
+            settlement['reserved_amount'] = reserve['amount']
             settlement['accounting'] = f"{accounting + '+' if accounting else ''}usage-over-bound"
             settlement['bounds'] = {'max_input_tokens': p['max_input_tokens'], 'max_output_tokens': cfg.max_output_tokens}
         if input_bytes is not None:
@@ -726,9 +799,8 @@ class Budget:
         return line
 
     @synchronized
-    def spend_by_model(self):
+    def spend_by_route(self):
         try:
-            totals = budget_reporting.today_model_costs(self._read_cost_totals(), self.clock(), with_pending=True)
-            return {model: amount for model, (amount, _) in totals.items()}
+            return budget_reporting.today_model_costs(self._read_cost_totals(), self.clock(), by_route=True)
         except (OSError, UserError, ValueError, TypeError):
             return {}

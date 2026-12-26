@@ -170,10 +170,14 @@ class RecallJudge:
         self._pool.submit(prewarm)
         self._warm_model_async()
 
+    def _submit(self, fn, arg):
+        activity = self.memory.budget.background_activity(self.memory.cfg.id)
+        return self._pool.submit(activity(fn), arg)
+
     def prefetch(self, query):
         self._touch_connections()
         try:
-            future = self._pool.submit(self._embed, query)
+            future = self._submit(self._embed, query)
         except RuntimeError:
             future = Future()
             future.set_exception(JudgeFailed('closed'))
@@ -312,7 +316,7 @@ class RecallJudge:
             if recent_block:
                 user_parts.append(f'Recent conversation (context only):\n{recent_block}')
             user_parts += [f'{ctx_label}: "{query[:QUERY_CHARS]}"', 'Saved memories:\n' + '\n'.join(lines)]
-            future = self._pool.submit(self._ask, [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': '\n\n'.join(user_parts)}])
+            future = self._submit(self._ask, [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': '\n\n'.join(user_parts)}])
             model_started = self.clock()
             try:
                 text, usage = future.result(timeout=max(0.05, model_started + self.settings['timeout_seconds'] + 0.5 - self.clock()))

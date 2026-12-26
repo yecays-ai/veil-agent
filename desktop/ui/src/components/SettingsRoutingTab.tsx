@@ -1,3 +1,4 @@
+import { planBillingNotice } from "../modelCatalog";
 import type { SettingsView } from "./SettingsModelsTab";
 import {
   VEIL_BUTTON,
@@ -40,9 +41,11 @@ type Props = {
 
 export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, onError }: Props) {
   const { role, options, presetName } = state;
+  const chatSubscription = view.models.find((m) => m.id === view.use.peter)?.billing === "subscription";
   const selected = view.use[role];
   const effective = selected === "follow-chat" || (role === "delegate" && !selected) ? view.use.peter : selected;
   const plan = view.models.find((m) => m.id === effective)?.protocol === "chatgpt_plan";
+  const background = view.models.find((m) => m.id === view.use.background);
 
   async function saveJsonOptions(asPreset = false) {
     try {
@@ -75,6 +78,9 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
 
   return (
     <div className={`${VEIL_PANEL} space-y-4`} style={VEIL_PANEL_STYLE}>
+      {chatSubscription && background && (
+        <p className="text-xs leading-relaxed">{planBillingNotice(background)}</p>
+      )}
       {ROLES.map(([id, label]) => (
         <div key={id} className="flex items-center justify-between gap-3">
           <span className="text-sm">{label}</span>

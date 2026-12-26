@@ -755,6 +755,7 @@ max_result_bytes = 200
             self.assertEqual(tools.invoke.call_args.args[:2], ('mem_shelf', {}))
 
     def test_tool_output_limit_is_reserved_sent_and_settled_without_raising_daily_cap(self):
+        self.cfg.provider['max_input_tokens'] = 32768  # Leave room above the tool schemas' input reserve.
         self.cfg.tools['max_output_tokens'] = 4096
         self.cfg.tools['max_steps'] = 2
         first = self.message([self.tool_call('scribble',
