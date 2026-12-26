@@ -31,7 +31,19 @@ class DesktopComposerContract(unittest.TestCase):
             window.snapshot={ready:true,busy:false,started_at:1,events:[],name:'Peter',character_name:'Peter'};
             window.veilDesktop=new Proxy({request:async(path,body)=>{
                 calls.push({path,body});
+                if (body?.action === 'read' && window.readFailures > 0) {
+                    window.readFailures--;
+                    return {ok:false,status:503,data:{ok:false}};
+                }
                 if(path==='/api/stop'&&window.delayStop)return new Promise(resolve=>window.releaseStop=()=>resolve({ok:true,data:{}}));
+                if(path==='/api/message/action'&&body?.action==='delete'&&window.delayDelete){
+                    snapshot.message_action_busy=true;
+                    return new Promise(resolve=>window.releaseDelete=()=>{
+                        snapshot.events.push({id:3,kind:'message_removed',message_id:body.message_id,text:'',time:new Date().toISOString()});
+                        snapshot.message_action_busy=false;
+                        resolve({ok:true,data:{}});
+                    });
+                }
                 if(path.startsWith('/api/events'))return {ok:true,data:{...snapshot,events:snapshot.events.filter(e=>e.id>Number(new URL(path,location.href).searchParams.get("after")))}};
                 if(path.startsWith('/api/chat/search'))return {ok:true,data:{items:window.searchItems||[],more:false}};
                 if(path==='/api/chat/translate'){window.translationRequests ||= [];translationRequests.push(body.text);return window.failTranslation?{ok:false,data:{error:"fixture failed translation"}}:{ok:true,data:{translation:"translated "+body.text}};}
@@ -55,6 +67,39 @@ class DesktopComposerContract(unittest.TestCase):
         page.evaluate('window.calls=[]')
         box.fill('Further input')
         page.wait_for_function("calls.some(c=>c.path==='/api/composing'&&c.body.composing&&c.body.activity)")
+
+    def test_delete_does_not_flash_reply_dots(self):
+        from playwright.sync_api import expect
+        page = self.open()
+        for width, height in ((1280, 800), (430, 932)):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": height})
+                page.reload()
+                page.evaluate("""snapshot.events=[
+                    {id:1,kind:'assistant',text:'old reply',message_id:'delete-target',time:new Date().toISOString(),history:true},
+                    {id:2,kind:'assistant',text:'keep reply',message_id:'keep-target',time:new Date().toISOString(),history:true}
+                ]; window.delayDelete=true;""")
+                page.clock.run_for(1000)
+                target = page.locator('[data-message-id="delete-target"]')
+                target.locator('[data-message-bubble]').click(button='right')
+                page.get_by_role('menu').get_by_text('删除', exact=True).click()
+                page.get_by_role('alertdialog').get_by_text('删除', exact=True).click()
+                page.wait_for_function("() => !!window.releaseDelete")
+                page.clock.run_for(2200)
+                expect(page.locator('.typing-indicator i')).to_have_count(0)
+                expect(page.locator('[data-mode="stop"]')).to_have_count(0)
+                page.evaluate('() => releaseDelete()')
+                page.clock.run_for(1000)
+                expect(target).to_have_count(0)
+                expect(page.locator('[data-message-id="keep-target"]')).to_be_visible()
+                expect(page.locator('.typing-indicator i')).to_have_count(0)
+                page.evaluate("snapshot.busy=true")
+                page.clock.run_for(1000)
+                expect(page.locator('.typing-indicator i')).to_have_count(3)
+                expect(page.locator('[data-mode="stop"]')).to_be_visible()
+                page.evaluate("snapshot.busy=false")
+                page.clock.run_for(1000)
+                expect(page.locator('.typing-indicator i')).to_have_count(0)
 
     def test_busy_allows_voice_and_user_event_flushes_reveal_queue(self):
         from playwright.sync_api import expect
@@ -169,6 +214,80 @@ class DesktopComposerContract(unittest.TestCase):
         page.clock.run_for(1500)
         expect(page.get_by_text('translated edited fictional sentence',exact=True)).to_be_visible()
         self.assertEqual(page.evaluate('translationRequests'), ['original fictional sentence','original fictional sentence','edited fictional sentence'])
+
+    def test_translation_ignores_observer_callback_after_message_removed(self):
+        from playwright.sync_api import expect
+        page = self.open()
+        page.evaluate("""window.heldTranslation = []; const NativeObserver = window.IntersectionObserver;
+            window.IntersectionObserver = class extends NativeObserver {
+                constructor(callback, options) { super(callback, options); this.callback = callback; }
+                observe(target) {
+                    if (target.dataset.translationText) {
+                        heldTranslation.push(() => this.callback([{target, isIntersecting:true}], this));
+                        return;
+                    }
+                    super.observe(target);
+                }
+            };
+            snapshot.events=[{id:1,kind:'assistant',text:'deleted fictional sentence',message_id:'deleted-translation',
+              time:new Date().toISOString(),history:true}];""")
+        page.clock.run_for(1000)
+        page.get_by_title('双语译文', exact=True).click()
+        page.clock.run_for(1000)
+        self.assertTrue(page.evaluate("heldTranslation.length > 0"))
+        page.evaluate("""snapshot.events.push({id:2,kind:'message_removed',message_id:'deleted-translation',
+            text:'',time:new Date().toISOString()})""")
+        page.clock.run_for(1000)
+        expect(page.locator('[data-message-id="deleted-translation"]')).to_have_count(0)
+        page.evaluate("heldTranslation.splice(0).forEach(callback => callback())")
+        self.assertEqual(page.evaluate('window.translationRequests || []'), [])
+
+    def open_with_visible_messages(self):
+        page = self.open()
+        page.bring_to_front()
+        page.evaluate("""() => {
+            document.hasFocus = () => true;
+            const NativeObserver = window.IntersectionObserver;
+            window.IntersectionObserver=class extends NativeObserver {
+                constructor(callback,options){super(callback,options);this.callback=callback;}
+                observe(target){
+                    if(target.dataset.readMessage){queueMicrotask(()=>this.callback([{target,isIntersecting:true}],this));return;}
+                    super.observe(target);
+                }
+            };
+        }""")
+        return page
+
+    def test_read_receipt_retries_once_while_visible(self):
+        page = self.open_with_visible_messages()
+        page.evaluate("""
+            window.readFailures = 1;
+            snapshot.events = [{id:1,kind:'assistant',text:'visible reply',
+                message_id:'visible',time:new Date().toISOString(),history:true}];
+        """)
+        page.clock.run_for(2000)
+        page.wait_for_function("() => window.readFailures === 0")
+        page.clock.run_for(2000)
+        self.assertEqual(page.evaluate("""calls.filter(c => c.body?.action === 'read')
+            .map(c => c.body.message_ids)"""), [['visible'], ['visible']])
+
+    def test_read_receipt_observes_replacement_with_same_message_count(self):
+        from playwright.sync_api import expect
+        page = self.open_with_visible_messages()
+        page.evaluate("""snapshot.events=[
+            {id:1,kind:'assistant',text:'old fictional reply',message_id:'old-read',time:new Date().toISOString(),history:true}
+        ]""")
+        page.clock.run_for(2000)
+        page.clock.run_for(1000)
+        self.assertTrue(page.evaluate("calls.some(c=>c.path==='/api/message/action'&&c.body.action==='read'&&c.body.message_ids.includes('old-read'))"))
+        page.evaluate("""snapshot.events.push(
+            {id:2,kind:'message_removed',message_id:'old-read',text:'',time:new Date().toISOString()},
+            {id:3,kind:'assistant',text:'new fictional reply',message_id:'new-read',time:new Date().toISOString(),history:true})""")
+        page.clock.run_for(2000)
+        page.clock.run_for(1000)
+        expect(page.locator('[data-message-id="old-read"]')).to_have_count(0)
+        expect(page.locator('[data-message-id="new-read"]')).to_be_visible()
+        self.assertTrue(page.evaluate("calls.some(c=>c.path==='/api/message/action'&&c.body.action==='read'&&c.body.message_ids.includes('new-read'))"))
 
     def test_jump_to_older_reply_does_not_follow_new_bottom(self):
         from playwright.sync_api import expect

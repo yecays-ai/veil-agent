@@ -189,7 +189,7 @@ def project_timeline_quotes(chat, events):
 
 def _offer_reaction_reply(hub, payload):
     with hub.cond:
-        if not hub.ready or hub.busy or hub.stopping or hub.stopped or hub.is_user_composing():
+        if not hub.ready or hub.chat_occupied or hub.stopping or hub.stopped or hub.is_user_composing():
             return
         last = next((r for r in reversed(hub.events) if r['kind'] in ('user', 'assistant') and r.get('message_id')), None)
         if (
@@ -314,10 +314,9 @@ def message_action(hub, action, message_id=None, *, message_ids=None, content=No
     with hub.cond:
         if hub.stopping or hub.stopped:
             return 'Agent 服务已退出。'
-        if hub.busy or hub.input_coordinator.submission_pending or hub.autonomy_busy:
+        if hub.chat_occupied or hub.input_coordinator.submission_pending or hub.autonomy_busy:
             return identity_text('{character_name} 正在处理消息，请稍后再试。', getattr(hub.chat, 'cfg', None))
-        hub.busy = True
-    queued = False
+        hub.message_action_busy = True
     try:
         if is_card:
             from veil.life.virtual_cards import VirtualCardError, client_action_id
@@ -345,7 +344,7 @@ def message_action(hub, action, message_id=None, *, message_ids=None, content=No
             user, removed = chat_delivery.prepare_regeneration(hub.chat, message_id)
             with hub.cond:
                 hub.input_coordinator.enqueue(ChatAction('regenerate', {'user': user, 'remove_ids': removed}))
-                queued = True
+                hub.busy = True
             return '已开始重新生成。'
         if action == 'delete':
             rows = chat_interactions.delete_messages(hub.chat, ids)
@@ -367,10 +366,10 @@ def message_action(hub, action, message_id=None, *, message_ids=None, content=No
     except OSError:
         return '虚拟卡片未能安全保存，请保留数据后重试。' if is_card else '消息记录未能安全更新，请保留数据后重试。'
     finally:
-        if not queued:
-            with hub.cond:
-                hub.busy = False
-                hub.cond.notify_all()
+        # A reply can start during a save. Release only the lock owned by this action.
+        with hub.cond:
+            hub.message_action_busy = False
+            hub.cond.notify_all()
 
 
 def message_memory(hub, message_id):
@@ -418,8 +417,7 @@ def _row_view(row, stars=None, attachment_info=None, heart_ids=()):
         result['media'] = {k: media[k] for k in ('id', 'filename', 'kind', 'mime', 'name', 'duration', 'transcript') if k in media}
         if isinstance(media.get('album'), list):
             result['media']['album'] = [{k: item[k] for k in ('id', 'filename', 'kind', 'mime', 'name', 'duration', 'transcript') if k in item} for item in media['album'] if isinstance(item, dict)]
-    if isinstance(card := row.get('virtual_card'), dict):
-        result['virtual_card'] = card
+    result.update({k: row[k] for k in ('virtual_card', 'virtual_card_event') if isinstance(row.get(k), dict)})
     if attachment_info and isinstance(row.get('attachments'), list):
         result['attachments'] = [{k: info[k] for k in ('id','filename','mime','view','name','size','kind') if k in info}
                                  for item in row['attachments'] if isinstance(item, dict) and (info := attachment_info(item.get('id')))]
@@ -430,7 +428,7 @@ def _archive_kind(row):
     text = row.get('content') or ''
     media = row.get('media') or {}
     mime = media.get('mime') or ''
-    if row.get('virtual_card') or text.startswith(('[小决定]','[悄悄话]')):
+    if row.get('virtual_card') or row.get('virtual_card_event') or text.startswith(('[小决定]','[悄悄话]')):
         return 'keepsakes'
     if text.startswith('[表情包：') or media.get('kind') in ('image', 'voice', 'video') or mime.startswith(('image/', 'audio/', 'video/')):
         return 'media'

@@ -1,8 +1,8 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ChevronDown, Check, CircleAlert, Info, Heart, Star } from "lucide-react";
 import { ChatMessage } from "../types/veil";
 import { LiveMedia, LiveAttachments, PhotoAlbum, photoGroup, useVoiceTranscripts } from "./LiveMedia";
-import { api, copyText, previewChatText, splitInlineQuote } from "../liveChat";
+import { copyText, previewChatText, splitInlineQuote } from "../liveChat";
 import { PeterAvatar, ProfileSoftIcon } from "./icons/VeilIcons";
 import { ChatHeader, type ChatHeaderProps } from "./ChatHeader";
 import {
@@ -14,7 +14,10 @@ import {
 } from "./ChatRichCards";
 import { MessageActionMenu, MessageInspectorKind, MessageInspectorModal } from "./MessageActionMenu";
 import { ChatSearchModal } from "./ChatSearchModal";
-import { errorMessage, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
+import { useChatScroll } from "./useChatScroll";
+import { useReadReceipts } from "./useReadReceipts";
+import { isBubbleTranslationText, useBubbleTranslations } from "./useBubbleTranslations";
+import { VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
 
 // Original bubble formatter: React escapes all text; only these three formats are supported.
 function formatBubble(text: string) {
@@ -23,13 +26,6 @@ function formatBubble(text: string) {
     : <React.Fragment key={i}>{block.split(/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*)/).map((part, j) =>
       part.startsWith("\x60") && part.endsWith("\x60") && part.length > 2 ? <code key={j}>{part.slice(1, -1)}</code> :
       part.startsWith("**") && part.endsWith("**") && part.length > 4 ? <strong key={j}>{part.slice(2, -2)}</strong> : part)}</React.Fragment>);
-}
-
-function isBubbleTranslationText(text: string) {
-  const prose = text
-    .replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|\x60[^\x60\n]+\x60|https?:\/\/[^\s<>\x60\u3000-\u303f\uff00-\uffef]*[^\s<>\x60\u3000-\u303f\uff00-\uffef.,!?;:)]/g, " ")
-    .normalize("NFKC");
-  return /[\u3400-\u9fff]/.test(prose) ? /[A-Za-z]{2,}/.test(prose) : /[A-Za-z]/.test(prose);
 }
 
 const mediaCaption = (message: ChatMessage) =>
@@ -123,10 +119,6 @@ export function ChatStage({
 }: ChatStageProps) {
   const latestUserId = findLastMessage(messages, (m) => m.sender === "user")?.id;
   const [answering, setAnswering] = useState<number | null>(null);
-  const translations = useRef(new Map<string, string>());
-  const translating = useRef(new Set<string>());
-  const failedTranslations = useRef(new Set<string>());
-  const [, setTranslationRevision] = useState(0);
   const [nudgedMsgId, setNudgedMsgId] = useState<string | null>(null);
   const [activePat, setActivePat] = useState<string | null>(null);
   const tappedAvatar = useRef<string | null>(null);
@@ -143,10 +135,9 @@ export function ChatStage({
     const timer = window.setTimeout(() => { setNudgedMsgId(null); setActivePat(null); }, 520);
     return () => window.clearTimeout(timer);
   }, [latestPat?.id]);
-  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [menuMessageId, setMenuMessageId] = useState<string | null>(null);
   const [inspector, setInspector] = useState<{ id: string; kind: MessageInspectorKind } | null>(null);
-  const [activeCard, setActiveCard] = useState<{ id: string; kind: "transfer" | "gift" } | null>(null);
+  const [activeCardId, setActiveCardId] = useState<string | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   useEffect(() => {
@@ -158,142 +149,26 @@ export function ChatStage({
     }
   }, [messages, selectMode, selectedIds]);
   const [toastText, setToastText] = useState<string | null>(null);
-  const [showScrollBottom, setShowScrollBottom] = useState(false);
 
+  const { scrollContainerRef, onScroll, scrollToBottom, showScrollBottom, highlightedMsgId, handleJumpToMessage } =
+    useChatScroll(messages, isPeterTyping, jumpToMessageId, onClearJumpToMessage);
+  useReadReceipts(scrollContainerRef, messages);
+  const translations = useBubbleTranslations(scrollContainerRef, messages, showTranslation);
   const transcripts = useVoiceTranscripts(messages);
   const menuAnchor = useRef<HTMLElement | null>(null);
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const lastAvatarTapRef = useRef<{ id: string; time: number } | null>(null);
   const singleTapTimerRef = useRef<number | null>(null);
-  const highlightTimer = useRef<number | undefined>(undefined);
   const toastTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => {
     if (singleTapTimerRef.current !== null) window.clearTimeout(singleTapTimerRef.current);
-    window.clearTimeout(highlightTimer.current);
     window.clearTimeout(toastTimer.current);
   }, []);
-  const followBottom = useRef(true);
-  const viewed = useRef(new Set<string>());
   const arrivals = useRef<Map<string, number> | null>(null);
   if (!arrivalReady) arrivals.current = null;
   else {
     const prior = arrivals.current, until = Date.now() + 450;
     arrivals.current = new Map(messages.map(m => [m.id, prior ? prior.get(m.id) ?? until : 0]));
   }
-
-  useEffect(() => {
-    if (showTranslation && failedTranslations.current.size) {
-      for (const text of failedTranslations.current) translations.current.delete(text);
-      failedTranslations.current.clear();
-      setTranslationRevision((v) => v + 1);
-    }
-  }, [showTranslation]);
-  useEffect(() => {
-    if (!showTranslation || !scrollContainerRef.current) return;
-    let active = true, running = 0;
-    const queue: string[] = [], pending = new Set<string>();
-    const bump = () => setTranslationRevision((v) => v + 1);
-    const drain = () => {
-      while (active && running < 3 && queue.length) {
-        const text = queue.shift()!;
-        if (translating.current.has(text) || translations.current.has(text)) continue;
-        running++;
-        translating.current.add(text);
-        void api<{ translation?: string; error?: string }>("/api/chat/translate", { text })
-          .then((v) => {
-            if (!v.translation) failedTranslations.current.add(text);
-            translations.current.set(text, v.translation || v.error || "翻译失败"); bump();
-          })
-          .catch((e) => { failedTranslations.current.add(text); translations.current.set(text, errorMessage(e, "翻译失败")); bump(); })
-          .finally(() => { running--; pending.delete(text); translating.current.delete(text); drain(); });
-      }
-    };
-    const observer = new IntersectionObserver((entries) => {
-      for (const { target, isIntersecting } of entries) {
-        if (!isIntersecting) continue;
-        observer.unobserve(target);
-        const text = (target as HTMLElement).dataset.translationText;
-        if (!text || translations.current.has(text) || pending.has(text) || translating.current.has(text)) continue;
-        if (Array.from(text).length > 3000) {
-          translations.current.set(text, "这条太长，未翻译（最多 3000 字）。");
-          bump();
-        } else {
-          pending.add(text);
-          queue.push(text);
-        }
-      }
-      drain();
-    }, { root: scrollContainerRef.current });
-    scrollContainerRef.current.querySelectorAll("[data-translation-text]").forEach((node) => observer.observe(node));
-    return () => { active = false; observer.disconnect(); };
-  }, [showTranslation, messages]);
-
-  useLayoutEffect(() => {
-    const el = scrollContainerRef.current;
-    if (el && followBottom.current && !jumpToMessageId) el.scrollTop = el.scrollHeight;
-  }, [messages.length, isPeterTyping, jumpToMessageId]);
-
-  useEffect(() => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    const observer = new ResizeObserver(() => {
-      if (followBottom.current && !jumpToMessageId) el.scrollTop = el.scrollHeight;
-    });
-    observer.observe(el);
-    if (el.firstElementChild) observer.observe(el.firstElementChild);
-    return () => observer.disconnect();
-  }, [jumpToMessageId]);
-
-  useEffect(() => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const queued = new Set<string>();
-    const flush = () => {
-      timer = undefined;
-      const ids = [...queued].slice(0, 100);
-      ids.forEach((id) => queued.delete(id));
-      if (ids.length)
-        void api("/api/message/action", { action: "read", message_ids: ids }).catch(() => ids.forEach((id) => viewed.current.delete(id)));
-      if (queued.size) timer = setTimeout(flush, 80);
-    };
-    const observer = new IntersectionObserver((entries) => {
-      for (const { target, isIntersecting } of entries) {
-        const id = (target as HTMLElement).dataset.readMessage;
-        if (!id || !isIntersecting || document.hidden || !document.hasFocus() || viewed.current.has(id)) continue;
-        viewed.current.add(id);
-        queued.add(id);
-        observer.unobserve(target);
-      }
-      if (queued.size && !timer) timer = setTimeout(flush, 80);
-    }, { root: el });
-    const refresh = () => el.querySelectorAll("[data-read-message]").forEach((node) => { observer.unobserve(node); observer.observe(node); });
-    refresh();
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      observer.disconnect();
-      clearTimeout(timer);
-      queued.forEach((id) => viewed.current.delete(id));
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [messages.length]);
-
-  const handleJumpToMessage = (messageId: string) => {
-    const node = scrollContainerRef.current?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`)?.closest("div[data-message-id]");
-    if (!node) return false;
-    followBottom.current = false;
-    node.scrollIntoView({ behavior: "auto", block: "center" });
-    setHighlightedMsgId(messageId);
-    window.clearTimeout(highlightTimer.current);
-    highlightTimer.current = window.setTimeout(() => setHighlightedMsgId(null), 1800);
-    return true;
-  };
-
-  useLayoutEffect(() => {
-    if (jumpToMessageId && handleJumpToMessage(jumpToMessageId)) onClearJumpToMessage?.();
-  }, [jumpToMessageId, messages]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -378,7 +253,7 @@ export function ChatStage({
     !!latestTurn.requestId && latestTurn.requestId === liveMenuMsg.requestId && !liveMenuMsg.recalled &&
     !liveMenuMsg.deliveryRejected && !liveMenuMsg.transfer && !liveMenuMsg.gift;
   const liveInspectorMsg = messages.find((m) => m.id === inspector?.id);
-  const liveCard = messages.find((m) => m.id === activeCard?.id);
+  const liveCard = messages.find((m) => m.id === activeCardId);
 
   return (
     <div className="flex-1 flex flex-col min-h-0 relative">
@@ -426,12 +301,7 @@ export function ChatStage({
 
       <div
         ref={scrollContainerRef}
-        onScroll={() => {
-          const el = scrollContainerRef.current;
-          if (!el) return;
-          followBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 120;
-          setShowScrollBottom(!followBottom.current);
-        }}
+        onScroll={onScroll}
         data-chat-scroll
         className="flex-1 overflow-y-auto veil-scroll px-4 sm:px-8 pt-3 pb-6"
       >
@@ -509,7 +379,7 @@ export function ChatStage({
             const isHighlighted = highlightedMsgId === msg.id || !!albumMessages?.some((p) => p.id === highlightedMsgId);
             const hasReactions = Boolean(msg.reactions?.length);
             const handleOpenMenu = (e: React.MouseEvent) => openMenu(msg, e, e.currentTarget as HTMLElement);
-            const translated = !isUser && !msg.recalled && showTranslation ? translations.current.get(msg.content) : undefined;
+            const translated = !isUser && !msg.recalled && showTranslation ? translations.get(msg.content)?.text : undefined;
             const isRead = receiptMessage.read || (isPeterTyping && receiptMessage.processing);
 
             const bubbleStyle = {
@@ -641,7 +511,7 @@ export function ChatStage({
                           </div>
                         ) : msg.transfer || msg.gift || msg.music || msg.whisper || msg.decision ? (
                           <ArchiveMedia message={msg} peterName={peterName}
-                            onOpenOriginal={() => setActiveCard({ id: msg.id, kind: msg.transfer ? "transfer" : "gift" })}
+                            onOpenOriginal={() => setActiveCardId(msg.id)}
                             onReveal={() => onRevealWhisper(msg.id)} />
                         ) : msg.sticker ? (
                           <div className={`flex flex-col ${isUser ? "items-end" : "items-start"} gap-1.5`}>
@@ -737,10 +607,7 @@ export function ChatStage({
       {showScrollBottom && (
         <button
           type="button"
-          onClick={() => {
-            followBottom.current = true;
-            scrollContainerRef.current?.scrollTo({ top: scrollContainerRef.current.scrollHeight, behavior: "smooth" });
-          }}
+          onClick={scrollToBottom}
           className="veil-card-strong veil-pop-enter veil-press absolute bottom-4 right-5 sm:right-8 z-30 w-9 h-9 rounded-full flex items-center justify-center cursor-pointer backdrop-blur-md"
           style={{ color: "var(--veil-ink-secondary)", boxShadow: "var(--veil-shadow-float)" }}
           aria-label="回到底部"
@@ -791,11 +658,11 @@ export function ChatStage({
         />
       )}
 
-      {activeCard?.kind === "transfer" && liveCard && (
-        <TransferReceiptModal message={liveCard} peterName={peterName} onDeclineCard={onDeclineCard} onClose={() => setActiveCard(null)} onAcceptTransfer={onAcceptTransfer} />
+      {liveCard?.transfer && (
+        <TransferReceiptModal message={liveCard} peterName={peterName} onDeclineCard={onDeclineCard} onClose={() => setActiveCardId(null)} onAcceptTransfer={onAcceptTransfer} />
       )}
-      {activeCard?.kind === "gift" && liveCard && (
-        <GiftRevealModal message={liveCard} peterName={peterName} onDeclineCard={onDeclineCard} onClose={() => setActiveCard(null)} onOpenGift={onOpenGift} />
+      {liveCard?.gift && (
+        <GiftRevealModal message={liveCard} peterName={peterName} onDeclineCard={onDeclineCard} onClose={() => setActiveCardId(null)} onOpenGift={onOpenGift} />
       )}
 
       <ChatSearchModal

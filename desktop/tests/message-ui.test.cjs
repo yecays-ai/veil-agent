@@ -16,7 +16,8 @@ test('card actions reflect server status rather than optimistically changing pay
   rows=projectEvents(rows,[event(2,'message_updated',{message_id:'transfer',virtual_card:{...card,status:'returned'}})]);
   assert.equal(rows[0].transfer.status,'returned');
   rows=projectEvents(rows,[event(3,'user',{message_id:'gift',virtual_card:{type:'gift',status:'accepted',icon:'🎁',content:'note'}})]);
-  assert.equal(rows[1].gift.opened,true);assert.equal(rows[1].gift.direction,'to-peter');
+  assert.equal(rows[1].gift.status, 'accepted');
+  assert.equal(rows[1].gift.direction, 'to-peter');
 });
 test('archive attachments and original media retain their authorized metadata',()=>{
   const attachments=[{id:'a'.repeat(32),filename:'sample.html',mime:'text/html',view:'html',name:'Sample',size:40}];
@@ -57,4 +58,41 @@ test('all whisper preview paths seal quoted and sticker-wrapped text, including 
   assert.ok(!rows[1].quote.preview.includes('private fixture'));
   assert.equal(decorateChatMessage(rows[2],[],{}).sticker.caption,'paper hint');
   assert.equal(previewChatText(rows[2].content),'[表情包：pack/sticker]\npaper hint');
+});
+
+test('receipts keep the original direction and hide internal text in previews and quotes', () => {
+  const id = 'a'.repeat(32);
+  const raw = `[VEIL转账结果 ${id}] internal receipt`;
+  const [transfer, gift, reply] = projectEvents([], [
+    event(1, 'assistant', {
+      message_id: 'receipt', text: raw,
+      virtual_card_event: {type: 'transfer', actor: 'character', action: 'receive', amount: '1.00'},
+    }),
+    event(2, 'user', {
+      message_id: 'return', text: `[VEIL礼物结果 ${id}] private note`,
+      virtual_card_event: {type: 'gift', actor: 'user', action: 'decline', content: 'private note'},
+    }),
+    event(3, 'assistant', {reply_to: 'return', text: 'ok'}),
+  ]);
+  assert.equal(transfer.transfer.direction, 'to-peter');
+  assert.equal(transfer.transfer.status, 'received');
+  assert.equal(transfer.transfer.receipt, true);
+  assert.equal(transfer.content, '[转账回执] ¥1.00');
+  assert.equal(gift.gift.direction, 'from-peter');
+  assert.equal(gift.gift.status, 'declined');
+  assert.equal(reply.quote.preview, '[礼物回执]');
+  assert.equal(previewChatText(raw), '[转账回执]');
+  assert.equal(previewChatText(`[VEIL虚拟礼物 ${id}] private note`), '[礼物]');
+  assert.equal(previewChatText(`ordinary text ${id}`), `ordinary text ${id}`);
+});
+
+test('sparse archived gifts remain read-only and receipts retain their recorded action', () => {
+  const [gift, receipt] = projectEvents([], [
+    event(1, 'assistant', {virtual_card: {type: 'gift'}}),
+    event(2, 'user', {virtual_card_event: {type: 'gift', actor: 'user', action: 'accept'}}),
+  ]);
+  assert.equal(gift.gift.note, '');
+  assert.equal(gift.gift.status, 'unknown');
+  assert.equal(receipt.gift.note, '');
+  assert.equal(receipt.gift.status, 'accepted');
 });

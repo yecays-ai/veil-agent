@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Calendar, ChevronRight, Copy, FileText, Gift, Image as ImageIcon, Link2, Search, User, X } from "lucide-react";
-import { copyText, decorateChatMessage, fetchArchivePage, getStickerCatalog, previewChatText } from "../liveChat";
+import { copyText, decorateChatMessage, fetchArchivePage, previewChatText } from "../liveChat";
+import { useStickerCatalog } from "../stickerCatalog";
 import type { ChatMessage } from "../types/veil";
 import { ArchiveMedia } from "./ChatRichCards";
 import { CalendarMonth, dateKey } from "./CalendarMonth";
@@ -19,18 +20,14 @@ type Tab = (typeof TABS)[number][0];
 
 const buttonStyle = { color: "var(--veil-ink-muted)", background: "var(--veil-surface-muted)" };
 
-const cardSummary = (msg: ChatMessage) =>
-  msg.transfer
-    ? `${msg.transfer.amount.toFixed(2)} · ${msg.transfer.note}`
-    : msg.gift
-      ? `${msg.gift.emoji} ${msg.gift.note}`
-      : msg.whisper
-        ? msg.whisper.hint || "悄悄话"
-        : msg.decision
-          ? `${msg.decision.question} · ${msg.decision.result}`
-          : msg.music
-            ? msg.music.title
-            : previewChatText(msg.content);
+function cardSummary(msg: ChatMessage) {
+  if (msg.transfer) return `${msg.transfer.amount.toFixed(2)} · ${msg.transfer.note}`;
+  if (msg.gift) return `${msg.gift.emoji} ${msg.gift.note}`;
+  if (msg.whisper) return msg.whisper.hint || "悄悄话";
+  if (msg.decision) return `${msg.decision.question} · ${msg.decision.result}`;
+  if (msg.music) return msg.music.title;
+  return previewChatText(msg.content);
+}
 
 export function ChatSearchModal({
   open,
@@ -107,11 +104,11 @@ export function ChatSearchModal({
     } else input.current?.focus();
   }, [open, initialDateKey]);
 
+  const catalog = useStickerCatalog();
   useDismiss(open, () => (preview ? setPreview(null) : onClose()));
   if (!open) return null;
 
   const mobile = mode === "mobile";
-  const catalog = getStickerCatalog();
   const stickers = catalog.packs.flatMap((p) => p.stickers);
   const displayRows = rows.map((m) => decorateChatMessage(m, stickers, catalog.history));
   const locate = (id: string) => { onJumpToMessage(id); onClose(); };

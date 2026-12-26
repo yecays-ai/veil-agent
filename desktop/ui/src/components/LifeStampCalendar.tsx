@@ -1,18 +1,8 @@
 import { useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Droplets } from "lucide-react";
 import type { Life, OwnerFilter } from "./lifeRecordsModel";
-import { buildMonthCells, formatChineseDate, MONTH_CN, parseDateKey, WEEKDAYS } from "./CalendarMonth";
+import { buildMonthCells, chatHeatTier, formatChineseDate, HEAT_BG, MONTH_CN, parseDateKey, WEEKDAYS } from "./CalendarMonth";
 import { VEIL_MUTED } from "./uiPrimitives";
-
-const HEAT_BG = [
-  "transparent",
-  "color-mix(in srgb, var(--veil-accent) 7%, var(--veil-surface))",
-  "color-mix(in srgb, var(--veil-accent) 16%, var(--veil-surface))",
-  "color-mix(in srgb, var(--veil-accent) 28%, var(--veil-surface))",
-  "color-mix(in srgb, var(--veil-accent) 44%, var(--veil-surface))",
-] as const;
-
-const heatTier = (count: number) => (count <= 0 ? 0 : count < 30 ? 1 : count < 100 ? 2 : count < 300 ? 3 : 4);
 
 export function LifeStampCalendar({
   isMobile,
@@ -51,6 +41,7 @@ export function LifeStampCalendar({
   const [weekCompact, setWeekCompact] = useState(false);
   const [showChatHeatmap, setShowChatHeatmap] = useState(true);
   const monthCells = buildMonthCells(viewYear, viewMonth);
+  const heatTier = chatHeatTier(chatDailyCounts);
   const weekIndex = Math.max(0, Math.floor(monthCells.findIndex((c) => c.key === selectedDate) / 7));
   const cells = isMobile && weekCompact ? monthCells.slice(weekIndex * 7, weekIndex * 7 + 7) : monthCells;
   const isSelectedPeriod = periodContains(selectedDate);

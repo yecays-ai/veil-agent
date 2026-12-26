@@ -59,14 +59,17 @@ export function ArchiveMedia({ message, fallback, peterName, onOpenOriginal, onR
   return fallback || null;
 }
 
+function transferStatus(transfer: TransferPayload, peterName: string) {
+  if (transfer.status === "pending") return "等待确认收款";
+  if (transfer.status !== "received") return "已退回";
+  return transfer.direction === "to-peter" ? `${peterName} 已收下` : "你已收下";
+}
+
 function TransferCard({ transfer, peterName = "Peter", onClick }: { transfer: TransferPayload; peterName?: string; onClick: () => void }) {
   const isReceived = transfer.status === "received";
-  const isReturned = transfer.status === "declined" || transfer.status === "returned";
-  const statusSubtitle = isReturned
-    ? "已退回"
-    : isReceived
-      ? transfer.direction === "to-peter" ? `${peterName} 已收下` : "你已收下"
-      : transfer.note || (transfer.direction === "to-peter" ? `待 ${peterName} 收款` : "点击收下这笔转账");
+  const pending = transfer.status === "pending";
+  const prompt = transfer.direction === "to-peter" ? `待 ${peterName} 收款` : "点击收下这笔转账";
+  const subtitle = pending ? transfer.note || prompt : transferStatus(transfer, peterName);
 
   return (
     <button
@@ -74,51 +77,47 @@ function TransferCard({ transfer, peterName = "Peter", onClick }: { transfer: Tr
       onClick={onClick}
       className="group/card veil-focus-ring text-left w-[252px] sm:w-[268px] rounded-[20px] overflow-hidden transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.985] cursor-pointer focus-visible:outline-none focus-visible:ring-2"
       style={{
-        background: isReceived
-          ? "linear-gradient(135deg, rgba(208, 165, 110, 0.44) 0%, rgba(181, 138, 88, 0.34) 100%)"
-          : "linear-gradient(135deg, #D59852 0%, #BD7E3B 58%, #A4672C 100%)",
-        border: isReceived ? "1px solid rgba(154, 120, 74, 0.28)" : "1px solid rgba(156, 98, 40, 0.32)",
-        boxShadow: isReceived
-          ? "0 6px 18px -10px rgba(72, 52, 30, 0.14)"
-          : "0 12px 26px -12px rgba(138, 84, 30, 0.42), inset 0 1px 0 rgba(255,255,255,0.28)",
+        background: "linear-gradient(135deg, rgba(208, 165, 110, 0.44), rgba(181, 138, 88, 0.34))",
+        border: "1px solid rgba(154, 120, 74, 0.28)",
+        boxShadow: "0 6px 18px -10px rgba(72, 52, 30, 0.14)",
+        color: "var(--veil-ink)",
       }}
     >
       <div className="relative px-4 pt-3.5 pb-3 flex items-center gap-3.5">
         <div
           className="pointer-events-none absolute -right-5 -top-6 w-24 h-24 rounded-full"
-          style={{ background: `radial-gradient(circle, ${isReceived ? "rgba(255,255,255,0.16)" : "rgba(255,245,225,0.22)"} 0%, transparent 70%)` }}
+          style={{ background: "radial-gradient(circle, rgba(255,255,255,0.16), transparent 70%)" }}
           aria-hidden="true"
         />
         <div
           className="w-10 h-10 rounded-full flex items-center justify-center shrink-0"
           style={{
-            backgroundColor: isReceived ? "rgba(138, 102, 58, 0.16)" : "rgba(255, 250, 240, 0.22)",
-            border: isReceived ? "1px solid rgba(138, 102, 58, 0.24)" : "1px solid rgba(255, 250, 240, 0.36)",
-            color: isReceived ? "var(--veil-ink)" : "#FFFBF3",
+            backgroundColor: "rgba(138, 102, 58, 0.16)",
+            border: "1px solid rgba(138, 102, 58, 0.24)",
           }}
         >
           {isReceived ? <Check className="w-[18px] h-[18px] stroke-[2.2]" /> : <ArrowLeftRight className="w-[17px] h-[17px] stroke-[1.9]" />}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="font-mono-num text-[18px] font-semibold leading-tight tracking-tight" style={{ color: isReceived ? "var(--veil-ink)" : "#FFFDF8" }}>
+          <div className="font-mono-num text-[18px] font-semibold leading-tight tracking-tight">
             ¥{transfer.amount.toFixed(2)}
           </div>
-          <div className="text-[12px] truncate mt-0.5" style={{ color: isReceived ? "var(--veil-ink-secondary)" : "rgba(255, 250, 240, 0.9)" }}>
-            {statusSubtitle}
+          <div className="text-[12px] truncate mt-0.5" style={{ color: "var(--veil-ink-secondary)" }}>
+            {subtitle}
           </div>
         </div>
       </div>
       <div
         className="px-4 py-1.5 flex items-center justify-between text-[11px]"
         style={{
-          backgroundColor: isReceived ? "rgba(255, 252, 246, 0.36)" : "rgba(84, 48, 16, 0.16)",
-          borderTop: isReceived ? "1px solid rgba(138, 102, 58, 0.14)" : "1px solid rgba(255, 255, 255, 0.14)",
-          color: isReceived ? "var(--veil-ink-muted)" : "rgba(255, 248, 236, 0.88)",
+          backgroundColor: "rgba(255, 252, 246, 0.36)",
+          borderTop: "1px solid rgba(138, 102, 58, 0.14)",
+          color: "var(--veil-ink-muted)",
         }}
       >
-        <span>VEIL 转账</span>
+        <span>{transfer.receipt ? "转账回执" : "VEIL 转账"}</span>
         <span className="flex items-center gap-0.5 opacity-90">
-          <span>{isReturned ? "已退回" : isReceived ? "查看凭证" : "待确认"}</span>
+          <span>{pending ? "待确认" : "查看凭证"}</span>
           <ChevronRight className="w-3 h-3 transition-transform group-hover/card:translate-x-0.5" />
         </span>
       </div>
@@ -177,10 +176,10 @@ export function TransferReceiptModal({
 }) {
   const transfer = message.transfer;
   if (!transfer) return null;
-  const canAccept = transfer.direction === "from-peter" && transfer.status === "pending";
+  const canAccept = transfer.direction === "from-peter" && transfer.status === "pending" && !message.deliveryRejected;
   const rows: [string, string, boolean?][] = [
     ["转账附言", transfer.note || "无附言"],
-    ["发起时间", [message.dateKey, message.timestamp].filter(Boolean).join(" "), true],
+    [transfer.receipt ? "回执时间" : "发起时间", [message.dateKey, message.timestamp].filter(Boolean).join(" "), true],
   ];
 
   return (
@@ -189,8 +188,8 @@ export function TransferReceiptModal({
         <div
           className="w-13 h-13 rounded-full flex items-center justify-center mb-3"
           style={{
-            background: transfer.status === "received" ? "var(--veil-accent-soft)" : "linear-gradient(135deg, #D59852, #B47434)",
-            color: transfer.status === "received" ? "var(--veil-accent)" : "#FFFDF8",
+            background: "var(--veil-accent-soft)",
+            color: "var(--veil-accent)",
           }}
         >
           {transfer.status === "received" ? <Check className="w-6 h-6" /> : <ArrowLeftRight className="w-5 h-5" />}
@@ -200,11 +199,7 @@ export function TransferReceiptModal({
         </div>
         <div className="font-mono-num text-[34px] font-semibold tracking-tight mt-1">¥{transfer.amount.toFixed(2)}</div>
         <div className="mt-1.5 text-[12px] font-medium" style={{ color: transfer.status === "received" ? "var(--veil-positive)" : "var(--veil-accent)" }}>
-          {transfer.status === "returned" || transfer.status === "declined"
-            ? "已退回"
-            : transfer.status === "received"
-              ? transfer.direction === "to-peter" ? `${peterName} 已收下并计入账本` : "你已收下这笔转账"
-              : "等待确认收款"}
+          {message.deliveryRejected ? "消息已拒收" : transferStatus(transfer, peterName)}
         </div>
       </div>
 
@@ -237,7 +232,25 @@ export function TransferReceiptModal({
   );
 }
 
+const giftAction = {
+  unknown: "查看详情",
+  pending: "查看礼物",
+  accepted: "已收下",
+  declined: "已退回",
+  returned: "已退回",
+} as const;
+
+function giftStatus(gift: GiftPayload, peterName: string) {
+  if (gift.status === "unknown") return "状态未知";
+  const outgoing = gift.direction === "to-peter";
+  if (gift.status === "pending") return outgoing ? `待 ${peterName} 领取` : "待领取";
+  const recipient = outgoing ? `${peterName} ` : "你";
+  return recipient + giftAction[gift.status];
+}
+
 function GiftCard({ gift, peterName = "Peter", onClick }: { gift: GiftPayload; peterName?: string; onClick: () => void }) {
+  const settled = gift.status !== "pending";
+  const accepted = gift.status === "accepted";
   return (
     <button
       type="button"
@@ -245,8 +258,8 @@ function GiftCard({ gift, peterName = "Peter", onClick }: { gift: GiftPayload; p
       className="group/gift veil-focus-ring relative text-left w-[258px] sm:w-[276px] rounded-[20px] overflow-hidden transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.985] cursor-pointer focus-visible:outline-none focus-visible:ring-2"
       style={{
         backgroundColor: "var(--veil-surface-strong)",
-        border: gift.opened ? "1px solid var(--veil-border)" : "1px solid var(--veil-accent)",
-        boxShadow: gift.opened ? "var(--veil-shadow-bubble)" : "0 12px 26px -14px rgba(138, 102, 54, 0.32)",
+        border: settled ? "1px solid var(--veil-border)" : "1px solid var(--veil-accent)",
+        boxShadow: settled ? "var(--veil-shadow-bubble)" : "0 12px 26px -14px rgba(138, 102, 54, 0.32)",
       }}
     >
       <div className="pointer-events-none absolute top-0 right-5 w-3.5 h-full opacity-25" style={{ backgroundColor: "var(--veil-accent)" }} aria-hidden="true" />
@@ -261,7 +274,7 @@ function GiftCard({ gift, peterName = "Peter", onClick }: { gift: GiftPayload; p
         <div className="min-w-0 flex-1 pr-2">
           <span className="block text-[14px] font-semibold truncate">{gift.name}</span>
           <div className="text-[12px] line-clamp-1 mt-0.5" style={{ color: "var(--veil-ink-secondary)" }}>
-            {gift.declined ? "已退回" : gift.opened ? gift.note : "轻点查看礼物"}
+            {accepted ? gift.note : giftStatus(gift, peterName)}
           </div>
         </div>
       </div>
@@ -273,8 +286,8 @@ function GiftCard({ gift, peterName = "Peter", onClick }: { gift: GiftPayload; p
           <Sparkles className="w-3 h-3" style={{ color: "var(--veil-accent)" }} />
           <span>{gift.direction === "from-peter" ? `${peterName} 的礼物` : `送给 ${peterName} 的礼物`}</span>
         </span>
-        <span className="font-medium flex items-center gap-0.5" style={{ color: gift.opened ? "var(--veil-ink-muted)" : "var(--veil-accent)" }}>
-          <span>{gift.declined ? "已退回" : gift.opened ? "已拆封" : "查看礼物"}</span>
+        <span className="font-medium flex items-center gap-0.5" style={{ color: settled ? "var(--veil-ink-muted)" : "var(--veil-accent)" }}>
+          <span>{giftAction[gift.status]}</span>
           <ChevronRight className="w-3 h-3 transition-transform group-hover/gift:translate-x-0.5" />
         </span>
       </div>
@@ -297,7 +310,9 @@ export function GiftRevealModal({
 }) {
   const gift = message.gift;
   if (!gift) return null;
-  const isUnwrapped = gift.opened || gift.direction === "to-peter";
+  const accepted = gift.status === "accepted";
+  const isUnwrapped = accepted || gift.direction === "to-peter";
+  const canAccept = gift.direction === "from-peter" && gift.status === "pending" && !message.deliveryRejected;
 
   return (
     <ReceiptDialog gift onClose={onClose}>
@@ -312,26 +327,25 @@ export function GiftRevealModal({
           {gift.direction === "from-peter" ? `来自 ${peterName} 的礼物` : `你送给 ${peterName} 的礼物`} · <span className="font-mono-num">{message.timestamp}</span>
         </div>
         <h3 className="font-editorial text-[24px] font-medium mt-1">{gift.name}</h3>
+        <div className="mt-1.5 text-[12px] font-medium" style={{ color: accepted ? "var(--veil-positive)" : "var(--veil-accent)" }}>
+          {message.deliveryRejected ? "消息已拒收" : giftStatus(gift, peterName)}
+        </div>
         {isUnwrapped ? (
           <div className="veil-card-strong w-full mt-4 p-4 rounded-[20px] text-left">
             <div className="text-[11px] font-medium mb-1.5" style={{ color: "var(--veil-accent)" }}>礼物内容</div>
             <p className="text-[14px] leading-[1.75] whitespace-pre-wrap">{gift.note}</p>
           </div>
-        ) : (
-          <p className="text-[13px] leading-relaxed mt-3 px-2" style={{ color: "var(--veil-ink-secondary)" }}>
-            {gift.declined ? "已退回" : "丝带还好好系着，轻点下面拆开看看里面藏了什么。"}
-          </p>
-        )}
+        ) : null}
       </div>
 
       <div className="mt-6 space-y-2">
-        {!isUnwrapped && !gift.declined && gift.direction === "from-peter" ? (
+        {canAccept ? (
           <>
-            <ReceiptButton onClick={() => onOpenGift(message.id)} primary>拆开丝带看看</ReceiptButton>
+            <ReceiptButton onClick={() => onOpenGift(message.id)} primary>领取礼物</ReceiptButton>
             {onDeclineCard && <ReceiptButton onClick={() => { onDeclineCard(message.id); onClose(); }}>退回</ReceiptButton>}
           </>
         ) : (
-          <ReceiptButton onClick={onClose}>收好珍藏</ReceiptButton>
+          <ReceiptButton onClick={onClose}>{accepted ? "收好珍藏" : "知道了"}</ReceiptButton>
         )}
       </div>
     </ReceiptDialog>

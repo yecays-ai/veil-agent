@@ -15,12 +15,10 @@ import {
   api,
   decorateChatMessage,
   previewChatText,
-  deriveModelCatalog,
   fetchArchive,
-  fetchStickerCatalog,
-  getStickerCatalog,
-  subscribeStickerCatalog,
 } from "./liveChat";
+import { deriveModelCatalog } from "./modelCatalog";
+import { fetchStickerCatalog, useStickerCatalog } from "./stickerCatalog";
 import { useLiveTimeline, type TimelineSignals } from "./useLiveTimeline";
 
 const MemoryVaultView = lazy(() => import("./components/MemoryVaultView").then((m) => ({ default: m.MemoryVaultView })));
@@ -131,7 +129,7 @@ export default function App() {
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
   const [pushState, setPushState] = useState<MobilePushState | null>(null);
   const [favorites, setFavorites] = useState<ChatMessage[]>([]);
-  const [stickerCatalog, setStickerCatalog] = useState(getStickerCatalog);
+  const stickerCatalog = useStickerCatalog();
   const [avatar, setAvatar] = useState<string | null>(null);
   const [error, setError] = useState("");
   const fail = (e: unknown) => setError(errorMessage(e));
@@ -197,13 +195,11 @@ export default function App() {
       bridge.onAvatarChanged?.(setAvatar),
     ];
     const offPush = phone?.setPushRouteHandler((route) => showApproval(route.startsWith("approval=") ? route.slice(9) : undefined));
-    const offStickers = subscribeStickerCatalog(setStickerCatalog);
     return () => {
       query.removeEventListener("change", onResize);
       window.removeEventListener("storage", appearanceChanged);
       off.forEach((unsubscribe) => { if (typeof unsubscribe === "function") unsubscribe(); });
       offPush?.();
-      offStickers();
     };
   }, []);
 

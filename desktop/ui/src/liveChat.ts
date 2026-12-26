@@ -1,10 +1,9 @@
 import type {
   ChatMessage,
-  ReasoningEffort,
+  GiftPayload,
+  TransferPayload,
   Relationship,
-  StickerCatalog,
   StickerPayload,
-  VeilModel,
 } from "./types/veil";
 
 export type TimelineEvent = {
@@ -34,13 +33,20 @@ export type TimelineEvent = {
   elapsed?: number;
   media?: ChatMessage["media"];
   attachments?: ChatMessage["attachments"];
-  virtual_card?: { type: string; status: string; amount: string; note: string; icon: string; content: string };
+  virtual_card?:
+    | { type: "transfer"; status: TransferPayload["status"]; amount: string; note?: string }
+    | { type: "gift"; status?: GiftPayload["status"]; icon?: string; content?: string };
+  virtual_card_event?: { actor: "user" | "character" } & (
+    | { type: "transfer"; action: "receive" | "decline" | "return"; amount: string; note?: string }
+    | { type: "gift"; action: "accept" | "decline" | "return"; icon?: string; content?: string }
+  );
 };
 
 export type Snapshot = {
   events: TimelineEvent[];
   started_at: number;
   busy: boolean;
+  message_action_busy?: boolean;
   ready: boolean;
   transcribing_voice?: boolean;
   pending?: number | null;
@@ -176,6 +182,9 @@ function whisperCard(text: string) {
 const STICKER_RE = /^\[表情包：([^\[\]\/\n]{1,30})\/([^\[\]\n]{1,40})\]\n?([\s\S]*)$/;
 
 export function previewChatText(text: string): string {
+  // A quote can arrive without its original card in the current page.
+  const marker = /^\[VEIL(?:虚拟(转账|礼物)|(转账|礼物)结果) [a-f0-9]{32}\]/.exec(text);
+  if (marker) return marker[1] ? `[${marker[1]}]` : `[${marker[2]}回执]`;
   const card = whisperCard(text);
   if (card) return card.hint || "悄悄话";
   const sticker = STICKER_RE.exec(text);
@@ -239,87 +248,47 @@ export function decorateChatMessage(
   };
 }
 
-const VALID_EFFORTS: ReasoningEffort[] = ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
-
-export function deriveModelCatalog(view: Snapshot["models"]) {
-  const models: VeilModel[] = (view?.models || []).map((m) => ({
-    id: m.id,
-    shortName: m.label || m.model,
-    variant: m.model,
-    provider: m.builtin ? "内置" : m.endpoint_name || "未命名中转站",
-    providerId: m.builtin ? "builtin" : m.endpoint || m.endpoint_name || "unregistered",
-    iconKey: /gemini/i.test(m.model) ? "gemini" : /claude/i.test(m.model) ? "claude" : /grok/i.test(m.model) ? "grok" : "gpt",
-  }));
-  const providers = [
-    ...(view?.endpoints || []),
-    ...(models.some((m) => m.providerId === "builtin") ? [{ id: "builtin", name: "内置" }] : []),
-  ];
-  for (const model of models)
-    if (model.providerId && !providers.some((p) => p.id === model.providerId))
-      providers.push({ id: model.providerId, name: model.provider });
-  const activeModelId = view?.use?.peter || "";
-  const activeModel = models.find((m) => m.id === activeModelId);
-  const rawEffort = String(view?.request_options?.peter?.reasoning_effort || "");
-  const reasoningEffort: ReasoningEffort = VALID_EFFORTS.includes(rawEffort as ReasoningEffort) ? (rawEffort as ReasoningEffort) : "";
-  const baseEfforts: ReasoningEffort[] =
-    activeModel?.iconKey === "gemini"
-      ? ["", "minimal", "low", "medium", "high"]
-      : activeModel?.iconKey === "claude"
-        ? ["", "low", "medium", "high", "max"]
-        : ["", "none", "low", "medium", "high", "xhigh"];
-  const effortOptions = reasoningEffort && !baseEfforts.includes(reasoningEffort) ? [...baseEfforts, reasoningEffort] : baseEfforts;
-  return { models, providers, activeModelId, reasoningEffort, effortOptions };
-}
-
-type StickerApiResult = {
-  packs: { id: string; name: string; stickers: { id: string; name: string; file: string }[] }[];
-  history?: Record<string, string>;
-  pack?: { id: string };
-  rows?: { name: string; url: string }[];
-  failed?: { name: string; url: string }[];
-  added?: number;
-  skipped?: unknown[];
-};
-
-let cachedStickers: StickerCatalog = { packs: [], history: {} };
-let stickerRev = 0;
-const stickerListeners = new Set<(c: StickerCatalog) => void>();
-
-export const getStickerCatalog = () => cachedStickers;
-export function subscribeStickerCatalog(listener: (c: StickerCatalog) => void) {
-  stickerListeners.add(listener);
-  return () => {
-    stickerListeners.delete(listener);
-  };
-}
-
-export async function fetchStickerCatalog(body?: Record<string, unknown>, upload = false) {
-  const rev = ++stickerRev;
-  const data = await api<StickerApiResult>(upload ? "/api/stickers/upload" : "/api/stickers", body);
-  const packs = await Promise.all(
-    data.packs.map(async (pack) => ({
-      id: pack.id || pack.name,
-      name: pack.name,
-      stickers: await Promise.all(
-        pack.stickers.map(async (sticker) => ({
-          id: sticker.id,
-          label: sticker.name,
-          file: sticker.file,
-          url: await window.veilDesktop.stickerUrl(sticker.file).catch(() => undefined),
-          sendText: "[表情包：" + pack.name + "/" + sticker.name + "]",
-        })),
-      ),
-    })),
-  );
-  if (rev === stickerRev) {
-    cachedStickers = { packs, history: data.history || {} };
-    stickerListeners.forEach((fn) => fn(cachedStickers));
-  }
-  return data;
-}
-
 function recalledMessage({ id, timelineId, sender, timestamp, dateKey, sentAt }: ChatMessage): ChatMessage {
   return { id, timelineId, sender, timestamp, dateKey, sentAt, kind: "text", content: "已撤回这条消息", recalled: true };
+}
+
+const receiptStatus = {
+  receive: "received",
+  accept: "accepted",
+  decline: "declined",
+  return: "returned",
+} as const;
+
+function applyCard(message: ChatMessage, event: TimelineEvent) {
+  const receipt = event.virtual_card_event;
+  const card = receipt || event.virtual_card;
+  if (!card) return;
+
+  // A receipt is sent by the recipient of the original card.
+  const userReceives = receipt ? receipt.actor === "user" : message.sender !== "user";
+  const direction = userReceives ? "from-peter" : "to-peter";
+  message.kind = card.type;
+  if (card.type === "transfer") {
+    const amount = Number(card.amount);
+    message.content = `[${receipt ? "转账回执" : "转账"}] ¥${amount.toFixed(2)}`;
+    message.transfer = {
+      amount,
+      note: card.note || "",
+      direction,
+      status: "action" in card ? receiptStatus[card.action] : card.status,
+      ...(receipt && { receipt: true }),
+    };
+  } else {
+    const name = receipt ? "礼物回执" : "礼物";
+    message.content = `[${name}]`;
+    message.gift = {
+      name,
+      emoji: card.icon || "🎁",
+      note: card.content ?? "",
+      direction,
+      status: "action" in card ? receiptStatus[card.action] : card.status ?? "unknown",
+    };
+  }
 }
 
 export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]): ChatMessage[] {
@@ -451,27 +420,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
         ...e.media,
         kind: e.media.kind || (e.media.mime?.startsWith("audio/") ? "voice" : e.media.mime?.startsWith("image/") ? "image" : "file"),
       };
-    const card = e.virtual_card;
-    if (card?.type === "transfer") {
-      msg.kind = "transfer";
-      msg.transfer = {
-        amount: Number(card.amount),
-        note: card.note,
-        direction: msg.sender === "user" ? "to-peter" : "from-peter",
-        status: card.status as NonNullable<ChatMessage["transfer"]>["status"],
-      };
-    }
-    if (card?.type === "gift") {
-      msg.kind = "gift";
-      msg.gift = {
-        emoji: card.icon,
-        name: "礼物",
-        note: card.content,
-        direction: msg.sender === "user" ? "to-peter" : "from-peter",
-        opened: card.status === "accepted",
-        declined: card.status === "declined" || card.status === "returned",
-      };
-    }
+    applyCard(msg, e);
     if (e.kind === "user" && e.media?.id) rows.delete("voice-draft-" + e.media.id);
     rows.set(id, e.recalled ? recalledMessage(msg) : msg);
   }
@@ -493,6 +442,7 @@ type ArchiveItem = {
   media?: ChatMessage["media"];
   attachments?: ChatMessage["attachments"];
   virtual_card?: TimelineEvent["virtual_card"];
+  virtual_card_event?: TimelineEvent["virtual_card_event"];
 };
 
 function archiveMessages(items: ArchiveItem[]): ChatMessage[] {
@@ -514,6 +464,7 @@ function archiveMessages(items: ArchiveItem[]): ChatMessage[] {
       media: r.media,
       attachments: r.attachments,
       virtual_card: r.virtual_card,
+      virtual_card_event: r.virtual_card_event,
     })),
   ).map((m) => ({ ...m, timelineId: undefined }));
 }

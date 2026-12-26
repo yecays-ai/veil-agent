@@ -3,7 +3,8 @@ import type { ChatMessage, NavId, ReasoningEffort, StickerCatalog } from "../typ
 import type { MobilePushState } from "../mobileTransport";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 import type { TimelineSignals, useLiveTimeline } from "../useLiveTimeline";
-import { api, projectEvents, decorateChatMessage, previewChatText, fetchArchive, fetchStickerCatalog } from "../liveChat";
+import { api, projectEvents, decorateChatMessage, previewChatText, fetchArchive } from "../liveChat";
+import { fetchStickerCatalog } from "../stickerCatalog";
 import { encodeFile, useChatDelivery } from "../useChatDelivery";
 import { TopModelIsland } from "./TopModelIsland";
 import { ChatStage } from "./ChatStage";
@@ -229,14 +230,16 @@ export function ChatWorkspace({
 
   const sendRich = (label: string, payload: Record<string, unknown>) => delivery.send("[" + label + "]" + JSON.stringify(payload), true);
 
+  const replying = !!snapshot?.busy;
+  const chatOccupied = replying || snapshot?.message_action_busy || queuedReplies > 0;
   const reply = async () => {
     if (lock.current) return;
-    if (!snapshot?.busy && queuedReplies) return flushReplies.current();
+    if (!replying && queuedReplies) return flushReplies.current();
     lock.current = true;
     setSending(true);
     try {
-      await api(snapshot?.busy ? "/api/stop" : "/api/request-reply", {});
-      if (snapshot?.busy) flushReplies.current();
+      await api(replying ? "/api/stop" : "/api/request-reply", {});
+      if (replying) flushReplies.current();
     } catch (e) {
       fail(e);
     } finally {
@@ -281,10 +284,10 @@ export function ChatWorkspace({
     [pageMessages, stickers, stickerCatalog.history, revealedWhispers, showInteraction],
   );
 
-  const newConversationDisabled = !snapshot?.ready || snapshot.stopped || !!(snapshot.busy || queuedReplies || sending);
+  const newConversationDisabled = !snapshot?.ready || snapshot.stopped || chatOccupied || sending;
   const latestUser = messages.filter((m) => m.sender === "user").at(-1);
   const typing =
-    !!(snapshot?.busy || queuedReplies) &&
+    (replying || queuedReplies > 0) &&
     !snapshot?.stopped &&
     !snapshot?.transcribing_voice &&
     !sending &&
@@ -345,7 +348,7 @@ export function ChatWorkspace({
         onEditMessage={(id, content) => action("edit", id, { content })}
         onDeleteMessage={(ids) => setDeleteTarget(Array.isArray(ids) ? ids : [ids])}
         onRecallMessage={(id) => void action("recall", id)}
-        onRegenerateMessage={archiveContext || snapshot?.busy || queuedReplies ? undefined : (id) => void action("regenerate", id)}
+        onRegenerateMessage={archiveContext || chatOccupied ? undefined : (id) => void action("regenerate", id)}
         onAcceptTransfer={(id) => void action("card_receive", id)}
         onOpenGift={(id) => void action("card_accept", id)}
         onDeclineCard={(id) => void action("card_decline", id)}
@@ -415,7 +418,7 @@ export function ChatWorkspace({
           quotedMessage={quote}
           onClearQuote={() => setQuote(null)}
           disabled={!snapshot?.ready || sending}
-          isBusy={!!snapshot?.busy}
+          isBusy={replying}
           peterName={displayName}
         />
       )}
