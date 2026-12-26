@@ -21,7 +21,7 @@ test('read receipt and processing use the same projection for text, picture, and
 });
 test('blocked delivery is shown as rejected rather than read',()=>{
   const [m]=projectEvents([], [event(1,'user',{message_id:'blocked',text:'hi',delivery_rejected:'blocked'})]);
-  assert.equal(m.deliveryRejected,true);assert.equal(m.read,false);assert.equal(m.processing,false);
+  assert.equal(m.deliveryRejected,'blocked');assert.equal(m.read,false);assert.equal(m.processing,false);
 });
 test('API failures reach caller, successful app actions use the actual result',async()=>{
   const {api}=require('../ui/src/liveChat.ts');let call;global.window={veilDesktop:{request:async(...args)=>{call=args;return {ok:false,data:{error:'fixture refused'}}}}};

@@ -772,7 +772,7 @@ class ChatSendUITests(unittest.TestCase):
                     transport = r"""
                     window.veilDesktop = new Proxy({
                         request: (path, body) => inject(() => window.fixtureRequest(path, body), path,
-                            () => ({ok:false,status:503,data:{error:'storage'}})),
+                            () => ({ok:false,status:500,data:{error:'storage'}})),
                         detachedViews: async () => [], getVisualTheme: async () => 'rose',
                         getAvatar: async () => '',
                         getPinned: async () => false,

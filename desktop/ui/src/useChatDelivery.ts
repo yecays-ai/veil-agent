@@ -17,7 +17,7 @@ function remainingDraft(value: string, original: string) {
 
 function deliveryUncertain(error: unknown) {
   const status = (error as { status?: number })?.status;
-  return !status || status === 503 || status === 504;
+  return !status || status >= 500;
 }
 
 function draw(decision: Decision) {
@@ -327,7 +327,8 @@ export function useChatDelivery({
       releaseUrl(temporary);
       await deliver({ text: "[voice message]", request_id: requestId, media: { id: res.media.id } });
     } catch (e) {
-      const uncertain = requestId !== temporary && deliveryUncertain(e);
+      const uncertain = requestId !== temporary && deliveryUncertain(e) &&
+        (e as { data?: { error?: string } })?.data?.error !== "media_storage";
       const delivery_error = uncertain ? "语音发送结果尚未确认。" : "没能发送，可删除这条录音。";
       setMessages((old) => old.map((message) =>
         message.id === requestId && message.pending && message.media

@@ -1502,6 +1502,22 @@ output_cny_per_million = "8"
         self.assertFalse(any(event.get('media', {}).get('id') == media_id for event in self.hub.events
                              if isinstance(event.get('media'), dict)))
 
+    def test_retry_after_storage_error_with_complete_write_is_admitted_once(self):
+        self._attach_chat(Chat(self.cfg, self.store, Budget(self.store), self.model))
+        body = {'text': 'fixture message', 'request_id': 'storage-retry'}
+        append = self.store.append
+
+        def after_write(name, row):
+            append(name, row)
+            if name.endswith('incoming-submissions.jsonl') and row.get('state') == 'received':
+                raise OSError('storage failure after complete write')
+
+        with patch.object(self.store, 'append', side_effect=after_write):
+            self.assertEqual(self.call('/api/send', body)[0], 500)
+        fresh = self._restart_hub()
+        self.assertEqual(self.call('/api/send', body), (200, {'ok': True, 'duplicate': True}))
+        self.assertEqual(fresh.input_coordinator.queued_message_ids(), [body['request_id']])
+
     def test_restart_deletes_unsent_recordings_instead_of_replaying_them(self):
         silent = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional silence')
         failed = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional network failure')
