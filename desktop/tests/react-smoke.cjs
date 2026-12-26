@@ -63,7 +63,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     else if(u.pathname==='/api/send'){
       let raw='';for await(const chunk of req)raw+=chunk;
       const body=JSON.parse(raw); assert.equal(req.headers.origin,'http://127.0.0.1:'+server.address().port);
-      events.push({id:events.length+1,kind:'user',text:body.text,message_id:'canonical-fixture',request_id:body.request_id,time:new Date().toISOString()});
+      events.push({id:events.length+1,kind:'user',text:body.text,message_id:body.request_id,request_id:body.request_id,time:new Date().toISOString()});
     } else if(u.pathname==='/api/chat/search') data={items:[],more:false};
     else if(u.pathname==='/api/windows-apps') {
       const app={app_id:'fixture-app',label:'Fixture application'};
@@ -175,7 +175,9 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   const sendSelector='button[aria-label="\u53d1\u9001\u6d88\u606f"]';
   await wait(()=>run(`!document.querySelector(${JSON.stringify(sendSelector)}).disabled`),'new message not sendable');
   await run(`document.querySelector(${JSON.stringify(sendSelector)}).click()`);
-  await wait(()=>run('!!document.querySelector("[data-message-id=canonical-fixture]")'),'canonical sent bubble not received');
+  await wait(()=>events.some(e=>e.kind==='user'&&e.text==='Fictional new message'),'send not admitted');
+  const sentId=events.find(e=>e.kind==='user'&&e.text==='Fictional new message').message_id;
+  await wait(()=>run(`document.querySelectorAll('[data-message-id="${sentId}"]').length===1&&document.querySelector('[data-message-id="${sentId}"]').textContent.includes("已送达")`),'canonical sent bubble not received');
   assert.equal(requests.filter(r=>r[0]==='POST'&&r[1]==='/api/send').length,1);
   await run('window.veilDesktop.windowControl("toggle-maximize")');await wait(()=>win.isMaximized(),'maximize failed');
   await run('window.veilDesktop.windowControl("toggle-maximize")');await wait(()=>!win.isMaximized(),'restore failed');

@@ -62,7 +62,7 @@ contextBridge.exposeInMainWorld('veilDesktop',{
     else if(path==='/api/chat/together')data={days:1,streak:0,today:'2026-12-24',activity:{}};
     else if(path==='/api/media'||path==='/api/voice') {const id='fixture-media-'+(media.size+1),kind=path==='/api/voice'?'voice':'image'; const item={id,kind,name:body.name,filename:id+(kind==='voice'?'.wav':'.png'),duration:body.duration,mime:body.mime};media.set(id,item);data={media:item};}
     else if(path==='/api/voice/retry'){const m={id:body.media_id,kind:'voice',filename:'voice.wav',duration:1,transcript:'fixture retried transcript',transcription_pending:false,transcription_error:''};event('voice_status',{media:m});data={media:m,transcript:m.transcript};}
-    else if(path==='/api/send'){if(failVoiceSend&&body.media){failVoiceSend=false;return {ok:false,status:503,data:{error:'fixture send failed'}}}event('user',{message_id:'canonical-'+(events.length+1),request_id:body.request_id,text:body.text,media:body.media&&media.get(body.media.id)});}
+    else if(path==='/api/send'){if(failVoiceSend&&body.media){failVoiceSend=false;return {ok:false,status:500,data:{error:'media_storage',message:'fixture send failed'}}}event('user',{message_id:body.request_id,request_id:body.request_id,text:body.text,media:body.media&&media.get(body.media.id)});}
     else if(path==='/api/message/action'&&body?.action==='relationship_state')data={relationship};
     else if(path==='/api/message/action'&&body?.action==='pat'){event('interaction_activity',{pat_actor:'user',pat_body:'拍了拍Ghost的肩膀',text:'Mira 拍了拍Ghost的肩膀'});data={relationship};}
     else if(path==='/api/message/action'&&body?.action==='heart')data={ok:true,note:'Fictional private feeling'};

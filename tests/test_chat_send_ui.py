@@ -866,7 +866,8 @@ class ChatSendUITests(unittest.TestCase):
                 self.assertTrue(fixture.wait(lambda: [row.get('message_id') for row in
                     fixture.store.read('test/chat.jsonl') if row.get('role')=='user'] == [first,second]))
                 send.click()
-                if mobile: composer.blur()
+                if mobile:
+                    composer.blur()
                 expect(composer).to_have_value('')
                 expect(send).to_be_disabled()
                 self.assertEqual(len(set(sent)), 3)
