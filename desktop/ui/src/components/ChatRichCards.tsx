@@ -233,6 +233,7 @@ export function TransferReceiptModal({
 }
 
 const giftAction = {
+  unknown: "查看详情",
   pending: "查看礼物",
   accepted: "已收下",
   declined: "已退回",
@@ -240,6 +241,7 @@ const giftAction = {
 } as const;
 
 function giftStatus(gift: GiftPayload, peterName: string) {
+  if (gift.status === "unknown") return "状态未知";
   const outgoing = gift.direction === "to-peter";
   if (gift.status === "pending") return outgoing ? `待 ${peterName} 领取` : "待领取";
   const recipient = outgoing ? `${peterName} ` : "你";

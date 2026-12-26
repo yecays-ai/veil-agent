@@ -85,3 +85,14 @@ test('receipts keep the original direction and hide internal text in previews an
   assert.equal(previewChatText(`[VEIL虚拟礼物 ${id}] private note`), '[礼物]');
   assert.equal(previewChatText(`ordinary text ${id}`), `ordinary text ${id}`);
 });
+
+test('sparse archived gifts remain read-only and receipts retain their recorded action', () => {
+  const [gift, receipt] = projectEvents([], [
+    event(1, 'assistant', {virtual_card: {type: 'gift'}}),
+    event(2, 'user', {virtual_card_event: {type: 'gift', actor: 'user', action: 'accept'}}),
+  ]);
+  assert.equal(gift.gift.note, '');
+  assert.equal(gift.gift.status, 'unknown');
+  assert.equal(receipt.gift.note, '');
+  assert.equal(receipt.gift.status, 'accepted');
+});

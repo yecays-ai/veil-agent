@@ -35,10 +35,10 @@ export type TimelineEvent = {
   attachments?: ChatMessage["attachments"];
   virtual_card?:
     | { type: "transfer"; status: TransferPayload["status"]; amount: string; note?: string }
-    | { type: "gift"; status: GiftPayload["status"]; icon?: string; content: string };
+    | { type: "gift"; status?: GiftPayload["status"]; icon?: string; content?: string };
   virtual_card_event?: { actor: "user" | "character" } & (
     | { type: "transfer"; action: "receive" | "decline" | "return"; amount: string; note?: string }
-    | { type: "gift"; action: "accept" | "decline" | "return"; icon?: string; content: string }
+    | { type: "gift"; action: "accept" | "decline" | "return"; icon?: string; content?: string }
   );
 };
 
@@ -284,9 +284,9 @@ function applyCard(message: ChatMessage, event: TimelineEvent) {
     message.gift = {
       name,
       emoji: card.icon || "🎁",
-      note: card.content,
+      note: card.content ?? "",
       direction,
-      status: "action" in card ? receiptStatus[card.action] : card.status,
+      status: "action" in card ? receiptStatus[card.action] : card.status ?? "unknown",
     };
   }
 }

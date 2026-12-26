@@ -31,6 +31,10 @@ class DesktopComposerContract(unittest.TestCase):
             window.snapshot={ready:true,busy:false,started_at:1,events:[],name:'Peter',character_name:'Peter'};
             window.veilDesktop=new Proxy({request:async(path,body)=>{
                 calls.push({path,body});
+                if (body?.action === 'read' && window.readFailures > 0) {
+                    window.readFailures--;
+                    return {ok:false,status:503,data:{ok:false}};
+                }
                 if(path==='/api/stop'&&window.delayStop)return new Promise(resolve=>window.releaseStop=()=>resolve({ok:true,data:{}}));
                 if(path==='/api/message/action'&&body?.action==='delete'&&window.delayDelete){
                     snapshot.message_action_busy=true;
@@ -238,8 +242,7 @@ class DesktopComposerContract(unittest.TestCase):
         page.evaluate("heldTranslation.splice(0).forEach(callback => callback())")
         self.assertEqual(page.evaluate('window.translationRequests || []'), [])
 
-    def test_read_receipt_observes_replacement_with_same_message_count(self):
-        from playwright.sync_api import expect
+    def open_with_visible_messages(self):
         page = self.open()
         page.bring_to_front()
         page.evaluate("""document.hasFocus=()=>true; const NativeObserver=window.IntersectionObserver;
@@ -249,8 +252,26 @@ class DesktopComposerContract(unittest.TestCase):
                     if(target.dataset.readMessage){queueMicrotask(()=>this.callback([{target,isIntersecting:true}],this));return;}
                     super.observe(target);
                 }
-            };
-            snapshot.events=[
+            };""")
+        return page
+
+    def test_read_receipt_retries_once_while_visible(self):
+        page = self.open_with_visible_messages()
+        page.evaluate("""
+            window.readFailures = 1;
+            snapshot.events = [{id:1,kind:'assistant',text:'visible reply',
+                message_id:'visible',time:new Date().toISOString(),history:true}];
+        """)
+        page.clock.run_for(2000)
+        page.wait_for_function("() => window.readFailures === 0")
+        page.clock.run_for(2000)
+        self.assertEqual(page.evaluate("""calls.filter(c => c.body?.action === 'read')
+            .map(c => c.body.message_ids)"""), [['visible'], ['visible']])
+
+    def test_read_receipt_observes_replacement_with_same_message_count(self):
+        from playwright.sync_api import expect
+        page = self.open_with_visible_messages()
+        page.evaluate("""snapshot.events=[
             {id:1,kind:'assistant',text:'old fictional reply',message_id:'old-read',time:new Date().toISOString(),history:true}
         ]""")
         page.clock.run_for(2000)

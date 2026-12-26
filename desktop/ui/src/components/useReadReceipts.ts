@@ -11,15 +11,28 @@ export function useReadReceipts(scrollContainerRef: RefObject<HTMLDivElement | n
     let timer: ReturnType<typeof setTimeout> | undefined;
     const queued = new Set<string>();
     let active = true;
+    async function report(ids: string[]) {
+      const body = { action: "read", message_ids: ids };
+      // Already visible and unobserved. A transient failure gets one more attempt.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await api("/api/message/action", body);
+          return;
+        } catch (error) {
+          const status = (error as { status?: number })?.status;
+          if (attempt > 0 || (status !== 409 && status !== 503)) break;
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          if (scrollContainerRef.current !== el) break;
+        }
+      }
+      for (const id of ids) viewed.current.delete(id);
+    }
+
     const flush = () => {
       timer = undefined;
       const ids = [...queued].slice(0, 100);
       ids.forEach((id) => queued.delete(id));
-      if (ids.length) {
-        void api("/api/message/action", { action: "read", message_ids: ids }).catch(() => {
-          for (const id of ids) viewed.current.delete(id);
-        });
-      }
+      if (ids.length) void report(ids);
       if (queued.size) timer = setTimeout(flush, 80);
     };
     const observer = new IntersectionObserver((entries) => {

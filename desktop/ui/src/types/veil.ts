@@ -41,7 +41,7 @@ export interface GiftPayload {
   name: string;
   note: string;
   direction: "to-peter" | "from-peter";
-  status: "pending" | "accepted" | "declined" | "returned";
+  status: "pending" | "accepted" | "declined" | "returned" | "unknown";
 }
 
 export interface MusicPayload {
