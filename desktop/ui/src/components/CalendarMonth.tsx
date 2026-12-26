@@ -40,6 +40,20 @@ export function buildMonthCells(year: number, monthIndex: number): CalendarCell[
   });
 }
 
+export const HEAT_BG = [
+  "transparent",
+  "color-mix(in srgb, var(--veil-accent) 7%, var(--veil-surface))",
+  "color-mix(in srgb, var(--veil-accent) 16%, var(--veil-surface))",
+  "color-mix(in srgb, var(--veil-accent) 28%, var(--veil-surface))",
+  "color-mix(in srgb, var(--veil-accent) 44%, var(--veil-surface))",
+] as const;
+
+export function chatHeatTier(activity: Record<string, number>) {
+  const active = Object.values(activity).filter((count) => count > 0).sort((a, b) => a - b);
+  const cuts = [.25, .5, .75].map((q) => active[Math.floor((active.length - 1) * q)]);
+  return (count: number) => count > 0 ? 1 + cuts.filter((cut) => count > cut).length : 0;
+}
+
 export function CalendarMonth({
   selected,
   onSelect,
@@ -56,6 +70,7 @@ export function CalendarMonth({
   const year = month.getFullYear(), mon = month.getMonth();
   const move = (delta: number) => setMonth(new Date(year, mon + delta, 1));
   const cells = buildMonthCells(year, mon);
+  const heatTier = chatHeatTier(activity);
 
   return (
     <>
@@ -81,7 +96,7 @@ export function CalendarMonth({
               style={
                 active
                   ? { background: "var(--veil-accent)", color: "var(--veil-accent-ink)" }
-                  : { background: count ? "var(--veil-accent-soft)" : "transparent", color: "var(--veil-ink)" }
+                  : { background: HEAT_BG[heatTier(count)], color: "var(--veil-ink)" }
               }
               title={count ? `${cell.key} · ${count} 条消息` : cell.key}
             >

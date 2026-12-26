@@ -249,6 +249,63 @@ class ChatSendUITests(unittest.TestCase):
             browser.close()
         fixture.model.assert_not_called()
 
+    def test_calendar_chat_activity_uses_four_shades_on_both_views(self):
+        from datetime import date
+        from unittest.mock import patch
+        from playwright.sync_api import expect, sync_playwright
+
+        fixture = web.WebTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.hub.chat = web.Chat(fixture.cfg, fixture.store, web.Budget(fixture.store),
+                                    fixture.model, output=fixture.hub.output)
+        fixture.hub.ready = True
+        token = 'fictional_phone_key_12345'
+        (fixture.store.root / 'web_service.json').write_text(json.dumps({
+            'port': fixture.port, 'token': web.TOKEN,
+            'gateway_token': fixture.server.gateway_token,
+        }), encoding='utf8')
+        today = date.today()
+        days = [today.replace(day=n).isoformat() for n in range(1, 6) if n != today.day][:4]
+        counts = dict(zip(days, [301, 401, 501, 601]))
+        together = {'today': today.isoformat(), 'days': 1, 'streak': 1, 'since': '',
+                    'lit_today': True, 'activity': counts, 'keepsakes': []}
+
+        def request(path, body=None):
+            status, data = fixture.call(path, body)
+            return {'ok': status == 200, 'status': status, 'data': data}
+
+        def assert_shades(page):
+            cells = [page.locator(f'button[title*="{count} 条消息"]') for count in counts.values()]
+            for cell in cells:
+                expect(cell).to_be_visible()
+            colors = [cell.evaluate("el => getComputedStyle(el).backgroundColor") for cell in cells]
+            self.assertEqual(len(set(colors)), 4, colors)
+
+        gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, token, 'test')
+        with patch('veil.server.chat_timeline.archive_together', return_value=(200, together)), serve(gateway) as port, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None)
+            for view in ['life', 'chat']:
+                desktop = browser.new_page(viewport={'width': 1440, 'height': 900})
+                desktop.expose_function('fixtureRequest', request)
+                desktop.add_init_script('''window.veilDesktop=new Proxy({request:window.fixtureRequest,
+                    detachedViews:async()=>[],getVisualTheme:async()=>({visualTheme:'night'}),getAvatar:async()=>'',getPinned:async()=>false},
+                    {get:(o,k)=>o[k]||(async()=>null)});''')
+                open_renderer(desktop, f'?view={view}&detached=1')
+                phone = browser.new_page(viewport={'width': 430, 'height': 932}, has_touch=True, is_mobile=True)
+                phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}')
+                phone.locator(f'[data-app-id="{view if view == "life" else "messages"}"]').first.click()
+                if view == 'chat':
+                    phone.locator('.imsg-pinned-card').first.click()
+                for page in [desktop, phone]:
+                    page.set_default_timeout(10000)
+                    if view == 'chat':
+                        page.get_by_role('button', name='查找聊天记录').click()
+                        page.get_by_role('button', name='日期', exact=True).click()
+                    assert_shades(page)
+                    page.close()
+            browser.close()
+
     def test_phone_keeps_image_ahead_of_followup_and_shows_reply_dots(self):
         import base64
         from threading import Event
