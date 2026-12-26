@@ -15,6 +15,10 @@ def external_chat_source(source):
     return source not in (None, '', 'desktop', 'phone', 'voice_wake')
 
 
+def is_shared_chat_message(row):
+    return isinstance(row, dict) and not (row.get('deleted') or row.get('recalled') or row.get('delivery_rejected'))
+
+
 def character_can_read_chat(row):
     return not row.get('deleted') and not (row.get('role') == 'user' and row.get('delivery_rejected'))
 

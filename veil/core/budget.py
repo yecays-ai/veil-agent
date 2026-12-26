@@ -623,16 +623,26 @@ class Budget:
         return count
 
     @synchronized
-    def recover_interrupted(self):
-        return self._recover(lambda _: True,
+    def confirmed_not_sent(self, request_id):
+        self._require_verified()
+        settled = self._read_cost_totals().settles.get(request_id, {})
+        return settled.get('accounting') in NOT_SENT_ACCOUNTINGS
+
+    @synchronized
+    def recover_interrupted(self, *, matches=lambda _: True):
+        return self._recover(matches,
                              lambda r: r.get('accounting') in ESTIMATE_ACCOUNTINGS and not r.get('dispatch_tracked'),
                              lambda r: f"{r.get('accounting') or 'chat'}-recovered")
 
-    @synchronized
     def reconcile_unsettled(self, accountings, *, character=None, request_ids=None):
         ids = set(request_ids) if request_ids is not None else None
-        matches = lambda r: r.get('accounting') in accountings and (character is None or r.get('character') == character) and (ids is None or r['id'] in ids)
-        return self._recover(matches, lambda r: not r.get('dispatch_tracked'), lambda r: f"{r['accounting']}-recovered")
+
+        def matches(row):
+            return (row.get('accounting') in accountings
+                    and (character is None or row.get('character') == character)
+                    and (ids is None or row['id'] in ids))
+
+        return self.recover_interrupted(matches=matches)
 
     @synchronized
     def input_token_ratio(self, cfg):
@@ -668,7 +678,10 @@ class Budget:
 
     def dispatch_reserved_model(self, request_id, cfg, model, messages, *, accounting, role='peter', category=None,
                                 input_bytes=None, accept_unknown_usage=True, **options):
-        self.mark_dispatched(request_id)
+        try:
+            self.mark_dispatched(request_id)
+        except (OSError, UserError) as exc:
+            raise RequestNotSent('费用账本无法登记发送，请求未发出。') from exc
         resp, settled, _ = complete_reserved_request(
             self, model, messages, cfg, role, request_id, accounting=accounting, category=category, input_bytes=input_bytes,
             accept_unknown_usage=accept_unknown_usage, unknown_accounting=f'{accounting}-usage-unknown', max_tokens=cfg.max_output_tokens, **options)

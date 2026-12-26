@@ -392,6 +392,8 @@ daily_budget_cny = "2"
                  'time': (stamp - timedelta(hours=6)).isoformat()},
                 {'role': 'assistant', 'content': 'hi', 'time': (stamp - timedelta(minutes=5)).isoformat(),
                  'autonomy_run_id': 'wake1'},
+                {'role': 'assistant', 'content': 'not received', 'time': (stamp - timedelta(minutes=2)).isoformat(),
+                 'autonomy_run_id': 'wake2', 'delivery_rejected': 'blocked'},
                 {'role': 'user', 'content': 'unread', 'time': stamp.isoformat(),
                  'source': 'phone', 'delivery_rejected': 'blocked'}]
         path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
@@ -407,15 +409,23 @@ daily_budget_cny = "2"
         for role, hint in [('user', 'paper'), ('assistant', 'ink')]:
             card = '[悄悄话]' + json.dumps({'secret': 'sealed-body', 'hint': hint})
             self.store.append(self.chat.path, {'role': role, 'message_id': hint, 'content': card})
-        self.store.append(self.chat.path, {'role': 'user', 'content': 'unread', 'delivery_rejected': 'blocked'})
+        self.store.append(self.chat.path, {'role': 'user', 'content': 'blocked-body', 'delivery_rejected': 'blocked'})
         for i in range(2):
             self.store.append(self.chat.path, {'role': 'assistant', 'content': f'follow-up {i}'})
-        chat = Chat(self.cfg, self.store, self.budget, self.model)
-        query = AutonomyController(chat, self.hub)._recall_query()
+        chat, model = self.autonomous_message_chat([])
+        controller = AutonomyController(chat, self.hub)
+        query = controller._recall_query()
         self.assertIn('Last user message: [Sealed whisper chat:paper] Hint: paper', query)
         self.assertIn('assistant: [Sealed whisper chat:ink] Hint: ink', query)
         self.assertNotIn('sealed-body', query)
-        self.assertNotIn('unread', query)
+        self.assertNotIn('blocked-body', query)
+
+        self.activity.set(True)
+        controller.run()
+        request = str(model.call_args_list[0].args[0])
+        self.assertIn('message_id=ink:', request)
+        self.assertNotIn('sealed-body', request)
+        self.assertNotIn('blocked-body', request)
 
     def test_background_delivery_restores_the_hub_after_an_exception(self):
         self.hub.autonomy_interrupted.set()

@@ -120,6 +120,28 @@ class Phase4M3DreamTests(unittest.TestCase):
         model.assert_called_once()
         self.assertEqual(Decimal(cons.status()['budget']['spent_cny']), Decimal(0))
 
+    def test_dream_recovery_counts_only_requests_the_ledger_confirms_were_sent(self):
+        for dispatched in (False, True):
+            for restart in (False, True):
+                with self.subTest(dispatched=dispatched, restart=restart):
+                    store, cfg, budget, memory, profile, _ = self.brain(['2026-12-04T23:45:00+08:00'])
+                    cons = self.dream(memory, profile, now_fn=budget.clock)
+                    request, amount = budget.reserve(cfg, category='cognitive_consolidation',
+                                                     accounting='cognitive_consolidation')
+                    state = cons._load_state()
+                    state['in_flight'] = {'phase': 'dispatched', 'request_id': request}
+                    cons._save_state(state)
+                    if dispatched:
+                        budget.mark_dispatched(request)
+                    if restart:
+                        memory.budget = Budget(store, clock=budget.clock)
+                        cons = self.dream(memory, profile, now_fn=budget.clock)
+                    else:
+                        cons.tick()
+                    self.assertEqual(cons._load_state()['runs_today'], int(dispatched))
+                    self.assertEqual(memory.budget.category_totals(cfg.id, category='cognitive_consolidation'),
+                                     (amount if dispatched else 0, 0))
+
     def test_unreadable_billing_leaves_interrupted_dream_pending_without_dispatch(self):
         _, _, budget, memory, profile, _ = self.brain(['2026-12-04T23:45:00+08:00'])
         cons = self.dream(memory, profile)
@@ -1318,6 +1340,20 @@ class Phase4M3DreamTests(unittest.TestCase):
             res2 = cons.run_once(trigger='manual', force=True)
         self.assertFalse(res2['ok'])
         self.assertEqual(res2['reason'], 'ledger_unavailable')
+        self.assertEqual(dispatched, [])
+
+        append = budget._append
+
+        def fail_dispatch(kind, *args, **kwargs):
+            if kind == 'dispatch':
+                raise OSError('cannot record dispatch')
+            return append(kind, *args, **kwargs)
+
+        with patch.object(budget, '_append', side_effect=fail_dispatch):
+            result = cons.run_once(force=True)
+        self.assertEqual((result['reason'], result['cost_cny']), ('request_not_sent', 0))
+        self.assertEqual(cons._load_state()['runs_today'], 0)
+        self.assertEqual(cons.status()['budget']['pending_cny'], '0')
         self.assertEqual(dispatched, [])
 
         snap_state = {'budget_exhausted_snapshot': {'day': '2026-12-03', 'cap': '1.0', 'shared_daily': '5'}}
