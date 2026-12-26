@@ -758,6 +758,13 @@ class ModelSettings:
                 mid = use.get(role, self.data['use'].get(role))
                 if not ((role == 'autonomy' and mid == FOLLOW_CHAT) or (role in ('delegate', 'image_gen') and mid in (None, ''))) and self._choice_ok(data, role, mid):
                     data['use'][role] = mid
+            for role in ROLES:
+                old = self._effective_id(self.data, role)
+                if (self._active_provider(self.data, role).get('billing') == 'subscription'
+                        and self._provider(data, old) is None
+                        and (fallback := self._active_provider(data, role)) and fallback.get('billing') != 'subscription'
+                        and (role not in data['use'] or self._selected(data, role) == self._selected(self.data, role))):
+                    raise SettingsError(f'请先在场景分配中切换{ROLE_LABELS[role]}模型，再删除当前订阅，以免自动切到按量付费接口。')
             if 'request_options' in payload or 'request_parameters' in payload:
                 self._store_options(data, options['request_options'], previous=self.data)
             ep_ids = {e['id'] for e in endpoints}

@@ -183,6 +183,21 @@ class ModelSettingsTests(unittest.TestCase):
         glance._budget_day = ''
         self.assertTrue(glance._budget_available()[1])
 
+    def test_removing_active_quota_model_requires_explicit_route_change(self):
+        cfg = load_character(self.root, 'test')
+        for role in ('peter', 'background', 'autonomy', 'glance', 'delegate'):
+            view = cfg.models.save(RELAY)
+            endpoint = view['endpoints'][0]
+            view = cfg.models.save({'endpoints': [endpoint], 'models': [{'endpoint': endpoint['id'],
+                                   'model': 'quota-model', 'billing': 'subscription', 'max_input_tokens': 6000}]})
+            mid = next(m['id'] for m in view['models'] if not m['builtin'])
+            cfg.models.use(role, mid)
+            with self.assertRaisesRegex(SettingsError, '再删除当前订阅'):
+                cfg.models.save({'endpoints': [], 'models': []})
+            self.assertEqual(load_character(self.root, 'test').models.primary_id(role), mid)
+            cfg.models.use(role, 'builtin:fake')
+            cfg.models.save({'endpoints': [], 'models': []})
+
     def test_chatgpt_subscription_translates_function_calls_and_completion(self):
         from types import SimpleNamespace
         from veil.core.model_client import _call_plan
@@ -277,21 +292,23 @@ class ModelSettingsTests(unittest.TestCase):
             self.assertIn('minime', names)
             runner = Mock()
             runner.control.side_effect = lambda args, *, start_fn, **_: start_fn(args)
-            runner.start.side_effect = lambda *_a, deps, **_kw: (deps['step_cfg'].provider['model'], deps['purpose'])
+            runner.start.side_effect = lambda *_a, deps, **_kw: (
+                deps['step_cfg'].provider['model'], deps['step_cfg'].provider['_request_options'].get('reasoning_effort'),
+                deps['step_cfg'].provider['_settings_revision'])
             def pick():
                 return chat_dispatch._invoke_subagent_tool(chat, {'task': 'Fictional routing check'}, False)
             with patch.object(chat.user_notices, 'subagents', runner):
-                self.assertEqual(pick(), ('fake-model', 'peter'))
-                main_model = chat_cfg.models.chosen('peter')[0]
-                chat_cfg.models.use('delegate', model_id)
-                self.assertEqual(pick(), ('[k]fake-sonnet', 'delegate'))
-                self.assertEqual(chat_cfg.models.chosen('peter')[0], main_model)
-                chat_cfg.models.use('delegate', '')
-                self.assertEqual(pick(), ('fake-model', 'peter'))
-                with patch.dict(chat_cfg.provider, protocol='chatgpt_plan'):
-                    self.assertEqual(pick(), ('fake-model', 'peter'))
-                    chat_cfg.models.use('delegate', model_id)
-                    self.assertEqual(pick(), ('[k]fake-sonnet', 'delegate'))
+                models = chat_cfg.models
+                models.save({'request_options': {'peter': {'reasoning_effort': 'high'}, 'delegate': {'reasoning_effort': 'low'}}})
+                self.assertEqual(pick(), ('fake-model', 'low', models.revision))
+                main_model = models.chosen('peter')[0]
+                models.use('delegate', main_model)
+                self.assertEqual(pick(), ('fake-model', 'low', models.revision))
+                models.use('delegate', model_id)
+                self.assertEqual(pick()[0], '[k]fake-sonnet')
+                self.assertEqual(models.chosen('peter')[0], main_model)
+                models.use('delegate', '')
+                self.assertEqual(pick(), ('fake-model', 'low', models.revision))
         finally:
             chat.host_turn.owner_host_turn = False
 

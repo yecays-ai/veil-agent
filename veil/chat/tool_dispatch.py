@@ -201,19 +201,22 @@ def _invoke_subagent_tool(chat, args, autonomy):
 
     def start_fn(start_args):
         models = chat.cfg.models
-        if models is not None and models.selected('delegate') is not None:
-            route, pname, provider, purpose = (*models.chosen('delegate'), 'delegate')
-        elif ov := getattr(chat.model_router.turn, 'override', None):
-            route, pname, provider, purpose = ov['id'], ov.get('channel') or chat.cfg.provider_name, dict(ov['provider']), 'peter'
-        else:
-            route = models.primary_id() if models else chat.cfg.provider_name
-            pname, provider, purpose = chat.cfg.provider_name, dict(chat.cfg.provider), 'peter'
-        if models is not None:
-            provider['_request_options'] = request_options_for(provider, models.data, purpose)
-        selected = replace(chat.cfg, provider=provider, provider_name=pname)
-        tool_out, window = chat.model_router._output_capacity(selected, purpose, True)
-        step_cfg = replace(selected, max_output_tokens=tool_out or chat.cfg.tools.get('max_output_tokens', chat.cfg.max_output_tokens))
-        deps = {'model': chat.model, 'step_cfg': step_cfg, 'purpose': purpose, 'context_window': window, 'router': chat.model_router,
+        override = getattr(chat.model_router.turn, 'override', None)
+        with models.lock if models is not None else nullcontext():
+            if models is not None and (models.selected('delegate') is not None or not override):
+                route, pname, provider = models.chosen('delegate')
+            elif override:
+                route, pname, provider = override['id'], override.get('channel') or chat.cfg.provider_name, dict(override['provider'])
+            else:
+                route = pname = chat.cfg.provider_name
+                provider = dict(chat.cfg.provider)
+            if models is not None:
+                provider.setdefault('_settings_revision', models.revision)
+                provider['_request_options'] = request_options_for(provider, models.data, 'delegate')
+            selected = replace(chat.cfg, provider=provider, provider_name=pname)
+            tool_out, window = chat.model_router._output_capacity(selected, 'delegate', True)
+            step_cfg = replace(selected, max_output_tokens=tool_out or chat.cfg.tools.get('max_output_tokens', chat.cfg.max_output_tokens))
+        deps = {'model': chat.model, 'step_cfg': step_cfg, 'context_window': window, 'router': chat.model_router,
                 'route': route, 'budget': chat.budget, 'store': chat.store, 'tools': chat.tools,
                 'mcp_services': chat.mcp_services if (chat.cfg.tools or {}).get('enabled') else None,
                 'mcp_visibility': (chat.tool_groups, frozenset(chat.expanded_groups)),
