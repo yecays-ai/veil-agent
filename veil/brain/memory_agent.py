@@ -61,7 +61,7 @@ def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='
     elif events and (event := events.event_row_for_memory(memory_id)) and event.get('status') != 'merged':
         event_id, title = event['event_id'], memory.title_for(memory_id) or 'Event'
     if event_id:
-        status = events.revise(event_id, text, title, seen=seen, why=reason, merge_sources=sources,
+        status = events.revise(event_id, text, title, seen=seen, why=reason, why_remembered=why, merge_sources=sources,
                                source=source, source_key=source_key)
         return status, event_id, None
     if not sources and seen.strip() == text:
@@ -92,6 +92,7 @@ class Memory(RecallLifecycle):
         memory_dir(store.root, cfg.id)
         self.diagnostics = f'{cfg.id}/memory/_agent/diagnostics.jsonl'
         self.delete_asked = None
+        self.reverify_relationship_evidence = None
         if budget is not None:
             budget.reconcile_unsettled({'ombre-model-estimate', 'embedding-estimate', 'memory-extraction'})
         self.mutex = threading.RLock()
@@ -234,14 +235,7 @@ class Memory(RecallLifecycle):
 
     def is_hidden(self, memory_id):
         """True when hidden from model recall (missing, tombstoned, deleted, pending delete, archived, or read error)."""
-        def _check(reader):
-            row = self._visibility_row(reader, memory_id)
-            # Fail closed on missing rows or non-visible lifecycle states via the shared recall_visible rule.
-            if row is None:
-                return True
-            return not recall_visible(row)
-
-        return self._brain_read(_check, default=True)
+        return not self._brain_read(lambda reader: recall_visible(self._visibility_row(reader, memory_id)), default=False)
 
     # ---------- Visibility & diagnostics ----------
 
@@ -370,6 +364,11 @@ class Memory(RecallLifecycle):
             erase_experience_drafts(self.store, self.cfg.id, memory_id)
             brain_writer.hard_delete(conn, memory_id, 'erase after confirmed delete')
         self.release_recall((memory_id,))
+        if self.reverify_relationship_evidence:
+            try:
+                self.reverify_relationship_evidence()
+            except (OSError, UserError) as exc:
+                self.messages.put(f'记忆已删除，关系依据暂时无法复核（{type(exc).__name__}）。')
         return True
 
     def _retire_legacy_shadow(self):

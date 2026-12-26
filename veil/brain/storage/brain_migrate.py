@@ -239,8 +239,19 @@ def _repair_legacy_visibility(db):
             SELECT 1 FROM json_each(CASE WHEN json_valid(tags_json) THEN tags_json END) WHERE value='__letter__')))"""
     active += " AND NOT EXISTS (SELECT 1 FROM delete_requests d WHERE d.memory_id=memories.id AND d.status='pending')"
     args = (json.dumps(LOOKUP_TYPES),)
-    if db.execute(f'SELECT 1 FROM memories WHERE {active} LIMIT 1', args).fetchone():
+    # Older panel archives emitted a spurious lan_edit. Keep the mark if any edit is unaccounted for.
+    archive_only = db.execute("""
+        SELECT s.memory_id FROM sidecar_state s JOIN sidecar_events e ON e.memory_id=s.memory_id
+        LEFT JOIN sidecar_events a ON a.seq=e.seq-1 AND a.memory_id=e.memory_id AND a.kind='archived'
+            AND substr(a.time,1,19)=substr(e.time,1,19)
+            AND NOT EXISTS (SELECT 1 FROM versions v WHERE v.memory_id=e.memory_id
+                            AND substr(v.time,1,19)=substr(e.time,1,19))
+        WHERE s.lan_edited IS NOT NULL AND e.kind='lan_edit'
+        GROUP BY s.memory_id HAVING count(*)=count(a.seq) AND max(e.time)=s.lan_edited
+    """).fetchall()
+    if archive_only or db.execute(f'SELECT 1 FROM memories WHERE {active} LIMIT 1', args).fetchone():
         brain_writer.verify_trusted_digest(db)
+        db.executemany('UPDATE sidecar_state SET lan_edited=NULL WHERE memory_id=?', archive_only)
         db.execute(f'UPDATE memories SET is_hidden=0,dont_surface=0 WHERE {active}', args)
         brain_writer.apply_digest(db)
 

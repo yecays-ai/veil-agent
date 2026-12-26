@@ -301,6 +301,8 @@ class BrainAuthority:
                 and _locked_memory(conn, (memory_id, *seen_bodies, merge_into if isinstance(merge_into, str) else None))):
             raise ProjectionLocked('This memory was locked on the memory page; nothing was changed.')
         if isinstance(merge_into, str) and merge_into:
+            if len(_active_memories(conn, (memory_id, merge_into))) != 2:
+                raise ProjectionLocked('Merge needs two distinct active memories. Nothing changed. Search again.')
             brain_writer.apply_merge_into(conn, memory_id, merge_into, 'tool merge')
             return f'已归档→{memory_id}', False, memory_id
         if seen_bodies:
@@ -309,7 +311,7 @@ class BrainAuthority:
                 if src not in current or current[src][0] != seen:
                     raise brain_writer.WriteConflict(src)
         if changes or archive or restore:
-            event = memory_story(conn, memory_id) if panel_edit else None
+            event = memory_story(conn, memory_id) if panel_edit or changes.get('title') else None
             if panel_edit and body and (event[0] if event else None) != args.get('_panel_event'):
                 raise brain_writer.WriteConflict(memory_id)
             story, panel_story = (event[1] if event else None), args.get('_panel_story')
@@ -318,7 +320,7 @@ class BrainAuthority:
                 brain_writer._check_expected_sha(conn, memory_id, str(args.get('expected_sha256') or ''), story=story, require_full=bool(panel_story))
                 res = brain_writer.apply_update_memory(
                     conn, memory_id, changes, vector=vector[0], state=vector[1],
-                    operation_reason=args.get('edit_reason') or 'trace', why_remembered=args.get('why_remembered') or '',
+                    operation_reason=args.get('edit_reason') or 'trace',
                     archive_raw=bool(args.get('archive_raw')),
                     archive_body=story if story and (panel_story != story or len(changes) > 1 or 'body' not in changes) else None,
                     event_id=event[0] if event and story_edit else '', embedder_model=model)
@@ -327,14 +329,14 @@ class BrainAuthority:
                 brain_writer.apply_set_state(conn, memory_id, archived=True)
             if restore:
                 brain_writer.apply_set_state(conn, memory_id, archived=False)
-            stamp = datetime.now().astimezone().isoformat() if panel_edit else None
+            stamp = datetime.now().astimezone().isoformat()
             title_edit = changes.get('title')
             event_changed = bool(event and (story_edit or title_edit) and conn.execute(
                 'UPDATE events SET title=coalesce(?,title),story=coalesce(?,story),updated_at=? '
                 'WHERE event_id=? AND (title IS NOT coalesce(?,title) OR ? IS NOT NULL)',
                 (title_edit, story_edit, stamp, event[0], title_edit, story_edit)).rowcount)
             body_changed = body_changed or bool(story_edit)
-            if stamp and (body_changed or event_changed or archive or (not event and changes)):
+            if panel_edit and (body_changed or event_changed or (not event and changes)):
                 brain_writer.apply_sidecar(conn, {'memory_id': memory_id, 'kind': 'lan_edit', 'time': stamp})
         for src in seen_bodies:
             if src != memory_id:
@@ -348,7 +350,7 @@ class BrainAuthority:
                 return False
             return True if (result := write(db)) is None else result
 
-    def commit_event_bundle(self, *, event, stage=None, projection=None, title='', importance=None, pinned=None,
+    def commit_event_bundle(self, *, event, stage=None, projection=None, title='', why_remembered='', importance=None, pinned=None,
                             embedder=None, old_story='', operation_reason='事件故事更新', ledger_rows=(),
                             seen_projection=None, defer_story=False, allow_locked_stage=False, abort_on_locked=False,
                             merge_sources=None, seen_event=..., archive_raw=False, if_current=None):
@@ -383,7 +385,8 @@ class BrainAuthority:
                 if memory_id:
                     story_changed = old_story and old_story != event.get('story')
                     result = brain_writer.apply_update_memory(
-                        conn, memory_id, {'body': projection, **({'title': title[:100]} if title else {})},
+                        conn, memory_id, {'body': projection, **({'title': title[:100]} if title else {}),
+                                          **({'why_remembered': why_remembered} if why_remembered else {})},
                         vector=vector, state=state, operation_reason=operation_reason, embedder_model=embed_model,
                         archive_raw=archive_raw, archive_body=old_story if story_changed else None,
                         event_id=event['event_id'] if story_changed or projection != seen_projection else '')

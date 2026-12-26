@@ -121,7 +121,7 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
             elif url.path == '/api/memory/versions':
                 versions = tools.panel_versions(body['id'], compare=True)
                 extra = {'versions': versions or []}
-                ok, message = versions is not None, '这条记忆不存在或已经删除。'
+                ok, message = (True, '') if versions is not None else (False, '这条记忆不存在或已经删除。')
             elif url.path == '/api/memory/restore-version':
                 index = body.get('index')
                 ok, message = (tools.panel_restore_version(body['id'], index, expected_sha256=expected_sha)

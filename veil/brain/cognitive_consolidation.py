@@ -35,7 +35,7 @@ from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
 from veil.brain.recall.brain_retrieval import dream_anchors
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import read_dream_memories
-from veil.core.agent_types import BudgetExceeded, UserError, format_cny, identity_text
+from veil.core.agent_types import BudgetExceeded, UserError, format_cny, identity_text, timeline_time
 from veil.core.facts import (
     autonomy_tool_refs, conservative_token_ratio, estimate_request_tokens,
     native_token_limits, request_byte_size,
@@ -303,23 +303,35 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         ids = {ref[5:] for m in memories for ref in m.get('chat_quotes', {})}
         saved, limit = {}, None
         if ids and self.profile:
-            saved = self.profile._chat_user_index(_EvidenceBudget(self.profile.evidence_budget_ms), ids=ids) or {}
+            saved = self.profile.chat_index(self.profile.root / 'chat.jsonl', _EvidenceBudget(self.profile.evidence_budget_ms),
+                                            ids=ids, roles=('user', 'assistant')) or {}
             if events := self._dream_events():
                 limit = events.settings['evidence_chars']
         sources = {}
         for m in memories:
             quotes = m.pop('chat_quotes', {})
+            revision_at = m.pop('revision_at', None)
+            if revision_at:
+                # A missing last line cannot promote an earlier quote to closing evidence.
+                m['chat_refs'] = list(reversed(quotes))
+                m['source_chat_id'] = next((r[5:] for r in m['chat_refs']
+                                            if saved.get(r[5:], {}).get('role') != 'assistant'), None)
             versions = {}
             source = 'chat:' + (m.get('source_chat_id') or '')
             ending = m.get('ending_evidence', {})
             for ref in set(m['chat_refs']) | set(ending) | {source}:
                 row, quote = saved.get(ref[5:]), quotes.get(ref)
-                if not row or _contains_secret(row['text']):
+                if not row or row['role'] != 'user' or _contains_secret(row['text']):
+                    continue
+                if revision_at and timeline_time(row.get('edited_at')) > timeline_time(revision_at):
                     continue
                 if quote is None or chat_quote_matches(quote, row['text'], limit):
                     versions[ref] = _sha(row['text'])
-            m['chat_refs'] = [ref for ref in m['chat_refs'] if ref in versions]
-            m['ending_evidence'] = {ref: q for ref, q in ending.items() if ref in versions and quotes.get(ref) == q}
+            m['chat_refs'] = [ref for ref in m['chat_refs'] if ref in versions][:6]
+            if revision_at and source in versions:
+                ending = {source: ' '.join(saved[source[5:]]['text'].split())}
+            m['ending_evidence'] = {ref: q for ref, q in ending.items()
+                                    if ref in versions and ' '.join(q.split()) == ' '.join(saved[ref[5:]]['text'].split())}
             m['chat_versions'] = versions
             if source in versions:
                 row = saved[source[5:]]

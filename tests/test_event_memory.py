@@ -199,11 +199,23 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(self.native.events.detail(event['event_id'])['story'], 'Corrected again.')
         self.assertEqual(self.memory.content_for(memory_id), 'Corrected again.')
         self.assertEqual(state, '成功', result)
+        self.assertEqual(self.native.events.detail(event['event_id'])['title'], 'New title')
         chosen = next(row for row in self.native.panel_versions(memory_id) if row['body'] == story)
         self.assertTrue(self.native.panel_restore_version(memory_id, chosen['index'])[0])
         self.assertEqual(self.memory.title_for(memory_id), 'Original title')
         self.assertEqual(self.native.events.detail(event['event_id'])['story'], story)
         self.assertEqual(self.memory.content_for(memory_id), visible)
+
+    def test_title_and_reason_survive_a_targeted_rewrite(self):
+        saved = self.native.events.record('Lantern at dawn.', 'Lantern', why='Old reason')
+        mid = saved['memory_id']
+        self.native._search({'query': 'Lantern'})
+        self.assertEqual(self.native.invoke('trace_mem', {'bucket_id': mid, 'title': 'Sunrise'})[1], '成功')
+        self.assertEqual(self.native.events.detail(saved['event_id'])['title'], 'Sunrise')
+        result, state, _ = self.native.invoke('hold', {'target_id': mid, 'content': 'Another dawn.', 'why_remembered': 'New reason'})
+        self.assertEqual(state, '成功', result)
+        row = self.memory._brain_read(lambda r: r.memory(mid))
+        self.assertEqual((row['title'], row['why_remembered']), ('Sunrise', 'New reason'))
 
     def test_keep_existing_story_still_commits_new_timeline_stage(self):
         old = 'I got absorbed in the workshop before texting. She felt forgotten.'
@@ -341,15 +353,32 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(events._event(eid)['story'], old['story'])
         self.assertEqual(len(events.stages(eid)), 2)
 
+    def test_old_archive_mark_is_cleared_only_without_user_edits(self):
+        from veil.brain.storage import brain_writer
+        from veil.brain.storage.brain_migrate import migrate_role
+
+        for edited in (False, True):
+            saved = self.native.events.record('A fictional festival.', 'Festival')
+            mid = saved['memory_id']
+            if edited:
+                self.assertTrue(self.native.panel_edit(mid, {'title': 'My festival'})[0])
+            self.assertTrue(self.native.panel_archive(mid)[0])
+            def old_mark(db):
+                stamp = db.execute("SELECT time FROM sidecar_events WHERE memory_id=? AND kind='archived'", (mid,)).fetchone()[0]
+                brain_writer.apply_sidecar(db, {'memory_id': mid, 'kind': 'lan_edit', 'time': stamp})
+            self.memory.brain_authority.write_event_rows(old_mark)
+            self.assertTrue(self.native.panel_unarchive(mid)[0])
+            migrate_role(self.store, self.cfg.id)
+            self.assertEqual(bool(self.native.sidecar.get(mid).get('lan_edited')), edited)
+
     def test_archived_story_waits_for_restore_before_running_dream(self):
         from veil.brain.brain_health import run_health_scan
-        from veil.brain.storage import brain_writer
 
         events = self.native.events
         saved = events.record('The lantern first glowed.', 'Lantern')
         eid, mid = saved['event_id'], saved['memory_id']
         fixture_event_append(self.memory, 'events', {**events._event(eid), 'story_pending': True, 'dirty': True})
-        self.memory.brain_authority.write_event_rows(lambda db: brain_writer.apply_set_state(db, mid, archived=True))
+        self.assertTrue(self.native.panel_archive(mid)[0])
 
         def timeline_check():
             report = run_health_scan(self.store.root, self.cfg.id, self.memory.brain_authority.db_path, persist=False)

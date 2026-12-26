@@ -737,6 +737,39 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(memory.content_for(mid), corrected)
         self.assertEqual(len(native.events.visible_events()), 2)
 
+    def test_revision_never_promotes_an_older_quote_after_the_last_user_line_disappears(self):
+        store, cfg, _, memory, profile, native = self.brain(['2026-12-03T23:40:00+08:00'])
+        cons = self.dream(memory, profile)
+        self.hold(native, 'Router', 'Fixed.')
+        eid, = native.events.events()
+        _record_user_evidence(cons, eid, 'old', 'Fixed.')
+        for mid, text in [('old', 'Fixed.'), ('first', 'Done.'), ('last', 'Broken again.'), ('reply', 'OK.')]:
+            store.append(f'{cfg.id}/chat.jsonl', {'message_id': mid, 'content': text, 'role': 'assistant' if mid == 'reply' else 'user'})
+        source = {'kind': 'chat', 'message_ids': ['first', 'last', 'reply']}
+        self.assertEqual(native.events.revise(eid, 'Reopened.', source=source), 'revised')
+        def sent():
+            return cons._build_payload(cons.select_batch(cons._load_state(), cons.settings()))['new_experiences'][0]
+        item = sent()
+        self.assertEqual(item['ending_evidence'], {'chat:last': 'Broken again.'})
+        self.assertEqual(item['user_chat_refs'], ['chat:last', 'chat:first'])
+        (store.root / cfg.id / 'chat.jsonl').write_text('{"role":"user","message_id":"first","content":"Done."}\n', encoding='utf8')
+        item = sent()
+        self.assertNotIn('ending_evidence', item)
+        self.assertNotIn('source_chat', item)
+
+    def test_deleting_the_only_memory_source_rechecks_confirmed_relationship_notes(self):
+        store, cfg, budget, memory, _, native = self.brain(['2026-12-03T23:40:00+08:00'])
+        profile = Chat(cfg, store, budget, Mock(), memory=memory).profile
+        self.hold(native, 'Report', 'Start with the summary.')
+        event, = native.events.events().values()
+        mid, quote = event['memory_id'], 'Start with the summary.'
+        store.append(f'{cfg.id}/chat.jsonl', {'message_id': 'pref', 'role': 'user', 'content': quote})
+        _record_user_evidence(self.dream(memory, profile), event['event_id'], 'pref', quote)
+        self.assertEqual(add_note(profile, 'relationship', quote, status='confirmed', sources=['memory:' + mid])[1], '成功')
+        self.assertEqual(profile.read()['relationship']['items'][0]['status'], 'confirmed')
+        self.assertTrue(native.panel_delete(mid)[0])
+        self.assertEqual(profile.read()['relationship']['items'][0]['status'], 'uncertain')
+
     def test_closed_finished_event_is_cold_in_auto_recall_but_searchable_on_demand(self):
         now = ['2026-12-03T23:40:00+08:00']
         store, cfg, budget, memory, profile, native = self.brain(now)

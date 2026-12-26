@@ -97,16 +97,22 @@ class NativeMemoryTools:
         except Exception:
             return 'The memory tool failed. Check the current memory state before retrying.', '出错', self.preview_summary(name, args)
 
-    def _visible_id(self, memory_id):
+    @staticmethod
+    def _archived_card(row):
+        return bool(row and row.get('bucket') == 'archive' and not row.get('is_deleted')
+                    and not row.get('is_tombstone') and not row.get('delete_pending'))
+
+    def _visible_id(self, memory_id, *, include_archive=False):
         if not isinstance(memory_id, str) or not memory_id:
             return False
-        return self.memory._brain_read(lambda r: recall_visible(r.memory(memory_id)), default=False)
+        row = self.memory._brain_read(lambda r: self.memory._visibility_row(r, memory_id))
+        return recall_visible(row) or (include_archive and self._archived_card(row))
 
     def panel_versions(self, memory_id, *, compare=False):
         def read(reader):
             reader.connection.execute('BEGIN')
             card = reader.memory(memory_id)
-            if recall_visible(card):
+            if recall_visible(card) or self._archived_card(card):
                 event = memory_story(reader.connection, memory_id)
                 return reader.versions(memory_id), (event[1] if event else None), card['body']
 
@@ -144,7 +150,7 @@ class NativeMemoryTools:
 
     def panel_unarchive(self, memory_id):
         row = self.memory._brain_read(lambda r: r.memory(memory_id)) if isinstance(memory_id, str) else None
-        if not row or row.get('bucket') != 'archive' or row.get('is_deleted') or row.get('is_tombstone'):
+        if not self._archived_card(row):
             return False, '找不到这条已归档的记忆。'
         try:
             self.memory.call('trace_mem', {'bucket_id': memory_id, 'restore': True, '_panel_edit': True})
@@ -164,7 +170,7 @@ class NativeMemoryTools:
         return (True, '已移入归档，可随时恢复。') if state == '成功' else (False, result)
 
     def panel_lock(self, memory_id, locked):
-        if not self._visible_id(memory_id):
+        if not self._visible_id(memory_id, include_archive=True):
             return False, '这条记忆不存在或已经删除。'
         self.sidecar.set_locked(memory_id, bool(locked))
         return True, ('已锁定：他不能改、不能合并、不能归档这条。' if locked else '已解锁。')
@@ -187,6 +193,8 @@ class NativeMemoryTools:
             names = {'title': '标题', 'content': '内容', 'why_remembered': '为什么记'}
             return False, '、'.join(names[k] for k in too_long) + '太长了，请删短一点再保存。'
         if not self._visible_id(memory_id):
+            if self.memory.is_archived(memory_id):
+                return False, '这条记忆已归档，请先恢复活跃再编辑。'
             return False, '这条记忆不存在或已经删除。'
         args = {'bucket_id': memory_id, **fields,
                 **({'expected_sha256': expected_sha256} if isinstance(expected_sha256, str) and expected_sha256 else {}),
@@ -196,7 +204,7 @@ class NativeMemoryTools:
 
     def panel_delete(self, memory_id):
         pending = lambda: self.memory._brain_read(lambda r: r.confirmed_delete_pending(memory_id), default=False)
-        if not isinstance(memory_id, str) or (not pending() and not self._visible_id(memory_id)):
+        if not isinstance(memory_id, str) or (not pending() and not self._visible_id(memory_id, include_archive=True)):
             return False, '这条记忆不存在或已经删除。'
         if self._delete(memory_id):
             return False, ('已确认删除，这条记忆不再参与召回；尚未擦除完，可以重试。' if pending() else '未确认删除，稍后可以重试。')
@@ -277,8 +285,7 @@ class NativeMemoryTools:
                     else 'The memory update was not confirmed. Check this memory before retrying.'), '出错', summary
         self.memory.refresh_visibility(memory_id)
         version_note = ' Complete memory before the change (including metadata) has been saved.' if isinstance(result, EditedMemoryBody) else ''
-        feedback = (f'{result}{version_note}\nReason for this operation: {edit_reason.strip() or "not provided"}. '
-                    'The content field and meaning_append/meaning_replace metadata are separate fields.')
+        feedback = f'{result}{version_note}\nReason for this operation: {edit_reason.strip() or "not provided"}.'
         bounded = bound_memory_result(feedback, self.max_result_bytes)
         if isinstance(result, EditedMemoryBody) and not any(safe_args.get(k) for k in ('merge_into', 'archive', 'restore')):
             bounded = MemoryToolResult(bounded, memory_id, edited=True)

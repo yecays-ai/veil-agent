@@ -7,7 +7,6 @@ from veil.brain.consolidation_state import (
     DREAM_WINDOW, MAX_COMMIT_ATTEMPTS, _parse_dt, _sha, record_failure,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
-from veil.brain.learned_evidence import _EvidenceBudget
 from veil.brain.storage.primitives import SOURCE_REF, norm_text as _norm_text
 
 
@@ -191,12 +190,10 @@ class DreamApplyMixin:
                 continue
 
             def is_current(cited=cited, ref=ref, quote=quote):
-                if self.profile is None:
-                    return False
-                chat, _ = self.profile._chat_lookup(ref[5:], _EvidenceBudget(self.profile.evidence_budget_ms))
-                return (chat is not None and ' '.join(chat['text'].split()) == ' '.join(quote.split())
-                        and any(m['fingerprint'] == cited['fingerprint'] and m['ending_evidence'].get(ref) == quote
-                                for m in self._read_db_memories(cited['id'])))
+                current = self._read_db_memories(cited['id'])
+                self._source_chats(current)
+                return any(m['fingerprint'] == cited['fingerprint'] and m['ending_evidence'].get(ref) == quote
+                           for m in current)
 
             summary['event_closures'].append({
                 'event_ref': op['event_ref'],

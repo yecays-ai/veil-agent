@@ -301,8 +301,15 @@ window.veilDesktop = new Proxy({
         self.assertEqual(events.events()[event_id]['story'], full)
         self.assertEqual(400, request('/api/memory/edit', {'id': memory_id, 'changes': {'content': 'not saved'}})['status'])
         self.assertEqual(events.events()[event_id]['story'], full)
-        self.assertEqual(200, request('/api/memory/archive', {'id': memory_id})['status'])
+        page.get_by_role('button', name='取消', exact=True).click()
+        page.get_by_role('button', name='归档', exact=True).click()
+        edit = page.get_by_role('button', name='编辑', exact=True)
+        expect(edit).to_be_disabled()
         self.assertTrue(fixture.memory.is_archived(memory_id))
+        expect(self.versions(page)).to_be_disabled()
+        page.get_by_role('button', name='恢复活跃', exact=True).click()
+        expect(edit).to_be_enabled()
+        self.assertFalse(fixture.memory.is_archived(memory_id))
         self.assertFalse(errors, errors)
 
     def test_phone_and_desktop_show_actual_failures_and_keep_trace_and_health(self):
@@ -322,12 +329,13 @@ window.veilDesktop = new Proxy({
         root, role = fixture.store.root, fixture.cfg.id
         notices = UserNotices(root, role)
         notices.maintenance_transition([('fixture', 'warning', 'Fictional receipt needs review.')])
-        worker = ExperienceMemory(SimpleNamespace(id=role, memory={}), fixture.store, SimpleNamespace(clock=now), None, '', None, load_settings({}))
+        chat_path = f'{role}/chat.jsonl'
+        worker = ExperienceMemory(SimpleNamespace(id=role, memory={}), fixture.store, SimpleNamespace(clock=now), None, chat_path, None, load_settings({}))
         fixture.store.append(worker.path, {'kind': 'manual-review', 'source_key': 'fixture-draft',
             'time': now(), 'items': [{'ref': 'fixture-ref', 'kind': 'entry', 'title': 'Fictional draft',
                                       'draft': 'Fictional review content'}]})
         migrate_role(fixture.store, role)
-        worker = ExperienceMemory(SimpleNamespace(id=role, memory={}), fixture.store, SimpleNamespace(clock=now), None, '', None, load_settings({}))
+        worker = ExperienceMemory(SimpleNamespace(id=role, memory={}), fixture.store, SimpleNamespace(clock=now), None, chat_path, None, load_settings({}))
         notices.maintenance_transition([('experience_review', 'review', 'One fictional draft needs review.')])
         target = 'Lab/' + 'a' * 150 + '.txt'
         fixture.store.append(f'{role}/tools.jsonl', {
@@ -356,7 +364,7 @@ window.veilDesktop = new Proxy({
         hub.chat = SimpleNamespace(cfg=fixture.cfg, store=fixture.store, memory=fixture.memory, user_notices=notices,
                                    experience=worker,
                                    pending_approvals=SimpleNamespace(list=lambda: []),
-                                   path=f'{role}/chat.jsonl', history_events=[])
+                                   path=chat_path, history_events=[])
         desk = start_server(hub, 'fixture-token', 0)
         self.addCleanup(desk.server_close)
         self.addCleanup(desk.shutdown)

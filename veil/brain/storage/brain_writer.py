@@ -14,7 +14,7 @@ import sqlite3
 import time
 import uuid
 
-from veil.brain.storage.brain_read import raw_markdown
+from veil.brain.storage.brain_read import header_value, raw_markdown
 from veil.brain.storage.primitives import (
     DIGEST_TABLES, digest_matches, memory_edit_revision, sha256_hex as _sha, table_fingerprints,
 )
@@ -203,7 +203,7 @@ def _with_metadata(raw, values, *, body=None):
     if parts is None:
         return raw if body is None else _with_metadata(body, values)
     bom, opening, header, closing, rest = parts
-    wanted = {k: ('true' if v else 'false') if k == 'pinned' else v for k, v in values.items() if v is not None}
+    wanted = {k: ('true' if v else 'false') if k == 'pinned' else header_value(v) for k, v in values.items() if v is not None}
     lines = header.splitlines(keepends=True)
     newline = '\r\n' if '\r\n' in (lines[0] if lines else '') else '\n'
     seen, out = set(), []
@@ -304,7 +304,7 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
 
 
 def apply_update_memory(connection, memory_id, changes, *, vector=None, state=None, operation_reason='',
-                        why_remembered='', archive_raw=False, embedder_model='', archive_body=None, event_id=''):
+                        archive_raw=False, embedder_model='', archive_body=None, event_id=''):
     cursor = connection.cursor()
     cursor.row_factory = sqlite3.Row
     row = cursor.execute('SELECT id,title,type,created,importance,pinned,why_remembered,meaning,body,raw_markdown,vector_state '
@@ -315,6 +315,7 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     card = row['raw_markdown']
     old_state = row['vector_state']
     changes = dict(changes)
+    why_remembered = changes.get('why_remembered') or ''
     if changes.get('body') == old_body:
         changes.pop('body', None)
     body_changed = 'body' in changes
@@ -350,7 +351,7 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     )
     body_sha, raw_hash = _sha(body), ''
     if card != b'':
-        metadata = {k: changes[k] for k in ('title', 'importance', 'pinned') if k in changes}
+        metadata = {k: changes[k] for k in ('title', 'importance', 'pinned', 'why_remembered') if k in changes}
         if isinstance(card, bytes) and not metadata:
             raw_hash = _sha(card + body.encode('utf-8'))
         else:
@@ -398,9 +399,9 @@ def apply_set_state(db, key, *, archived, reason=''):
         raise KeyError(key)
     bucket, kind = ('archive', 'archived') if archived else ('dynamic', 'dynamic')
     if not archived:
-        db.execute('UPDATE memories SET is_deleted=0,deleted_at=NULL WHERE id=?', (key,))
         _sidecar(db, key, 'restored')
-    db.execute('UPDATE memories SET bucket=?,type=? WHERE id=?', (bucket, kind, key))
+    db.execute('UPDATE memories SET bucket=?,type=?,deleted_at=CASE WHEN ? THEN deleted_at END WHERE id=?',
+               (bucket, kind, archived, key))
     _sidecar(db, key, 'archived' if archived else 'unarchived')
     if not archived:
         db.execute('UPDATE sidecar_state SET merged_into=NULL WHERE memory_id=?', (key,))

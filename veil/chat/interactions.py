@@ -589,7 +589,12 @@ def message_record(chat, message_id, *, archive=False):
 
 def _refresh_after_change(chat, rows):
     chat.history, chat.rounds = chat.recent()
-    if any(r.get('role') == 'user' for r in rows) and (profile := getattr(chat, 'profile', None)):
+    users = [r for r in rows if r.get('role') == 'user']
+    if not users:
+        return
+    if checkpoint := getattr(chat, 'investigation', None):
+        checkpoint.forget_request_goals({r['request_id'] for r in users if r.get('request_id')})
+    if profile := getattr(chat, 'profile', None):
         profile.reverify_relationship_evidence()
 
 

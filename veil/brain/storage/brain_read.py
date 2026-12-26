@@ -43,13 +43,15 @@ def model_recall_rows(connection, fields, tail='', params=(), *, legacy_reader=F
         return connection.execute(query + tail, (*ACTIVE_BUCKETS, *params))
 
 
+def header_value(value):
+    return json.dumps(value) if isinstance(value, str) and value.splitlines() != [value] else value
+
+
 def native_header(key, title, kind, created, importance, pinned, why, meaning):
     fields = (('id', key), ('title', title), ('type', kind), ('created', created),
               ('importance', importance), ('pinned', 'true' if pinned else ''),
               ('why_remembered', why), ('meaning', meaning))
-    return '---\n' + ''.join(
-        f'{k}: {json.dumps(v) if isinstance(v, str) and v.splitlines() != [v] else v}\n'
-        for k, v in fields if v not in (None, '')) + '---\n'
+    return '---\n' + ''.join(f'{k}: {header_value(v)}\n' for k, v in fields if v not in (None, '')) + '---\n'
 
 
 def raw_markdown(row):
@@ -397,7 +399,7 @@ class BrainRead:
         return {'unique': unique, 'owners': owners, 'own': own.keys(), 'reviewed': reviewed, 'stories': stories,
                 'cold': {k for k, evs in owners.items() if own.get(k) in ended or (evs & ended and not evs & active)}}
 
-    def related_memory_refs(self, key, is_public=public_memory_visible):
+    def related_memory_refs(self, key):
         src = self.connection.execute("SELECT related_events_json,payload_json FROM events WHERE memory_id=? AND status IS NOT 'merged' ORDER BY last_at DESC LIMIT 1", (key,)).fetchone()
         if src is None:
             return []
@@ -411,7 +413,7 @@ class BrainRead:
             "EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending') AS delete_pending "
             "FROM json_each(?) ref JOIN events e ON e.event_id=ref.value JOIN memories m ON m.id=e.memory_id "
             "WHERE e.status IS NOT 'merged' AND m.id!=? GROUP BY m.id ORDER BY MIN(CAST(ref.key AS INTEGER))", (json.dumps(event_ids), key))
-        return [{'memory_id': r['id'], 'title': (r['title'] or r['id'])[:80]} for r in map(dict, rows) if is_public(r) and not r['dont_surface']][:3]
+        return [{'memory_id': r['id'], 'title': (r['title'] or r['id'])[:80]} for r in map(dict, rows) if public_memory_visible(r) and not r['dont_surface']][:3]
 
     def event(self, event_id):
         if not self.connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone():
@@ -584,7 +586,7 @@ def read_dream_memories(db, memory_id=None, *, select=None):
         activation = 'a.delivery_count,a.distinct_days' if activated else '0 AS delivery_count,0 AS distinct_days'
         rows = conn.execute(f"""
             WITH picked AS (
-                SELECT memory_id,event_id,title,first_at,updated_at,status,payload_json,
+                SELECT memory_id,event_id,title,first_at,updated_at,status,story_source,payload_json,
                    row_number() OVER (PARTITION BY memory_id ORDER BY julianday(last_at) DESC,event_id) AS n
                 FROM events WHERE memory_id IS NOT NULL AND status IS NOT 'merged' AND status IS NOT 'closed'{' AND memory_id' + scope if args else ''}
             ), stages AS (
@@ -593,7 +595,12 @@ def read_dream_memories(db, memory_id=None, *, select=None):
             SELECT m.id,m.title,CASE WHEN COALESCE(m.body_sha256,'')='' THEN m.body END AS unhashed,
                 m.body_sha256,m.created,m.last_active,m.type,m.bucket,m.importance,m.pinned,m.meaning,m.why_remembered,
                 e.event_id,e.status AS event_status,e.title AS event_title,e.first_at AS event_first_at,
-                e.updated_at AS event_updated_at,e.payload_json AS ext,sc.n AS stage_count,s.locked,{activation}
+                e.updated_at AS event_updated_at,e.payload_json AS ext,e.story_source,sc.n AS stage_count,s.locked,{activation},
+                CASE WHEN e.story_source='tidy' THEN (
+                    SELECT r.payload_json FROM event_ledger r WHERE r.event_id=e.event_id AND r.kind='event-revision'
+                    AND json_valid(r.payload_json) AND json_extract(r.payload_json,'$.state')='done'
+                    AND json_extract(r.payload_json,'$.revision_id')=json_extract(e.payload_json,'$.revision_id')
+                    LIMIT 1) END AS revision
             FROM memories m LEFT JOIN picked e ON e.memory_id=m.id AND e.n=1
             LEFT JOIN stages sc ON sc.event_id=e.event_id LEFT JOIN sidecar_state s ON s.memory_id=m.id {'LEFT JOIN memory_activation a ON a.memory_id=m.id' if activated else ''}
             WHERE m.is_tombstone=0 AND m.is_deleted=0 AND COALESCE(m.bucket,'')!='archive' AND COALESCE(m.type,'')!='archived'
@@ -617,6 +624,14 @@ def read_dream_memories(db, memory_id=None, *, select=None):
                           str(row['meaning'] or ''), why, int(row['importance'] or 5), int(bool(row['pinned'])),
                           ev_id, sc, (row['event_updated_at'] or '') if ev_id else ''])[:16]
             ref, quote = latest_user_evidence.get(ev_id, ('', None))
+            source_chat = stage_chat.get(payload.get('story_through_id'), (0, None))[1]
+            revision = _json(row['revision'], {})
+            source = revision.get('source') or {}
+            if source.get('kind') == 'chat':
+                # A rewrite has its own sources. Never fall back to an earlier stage's ending.
+                quotes = dict.fromkeys('chat:' + cid for cid in source.get('message_ids', []) if isinstance(cid, str))
+            if row['story_source'] == 'tidy' or payload.get('story_pending'):
+                source_chat = quote = None
             memories.append({
                 'id': mid, 'title': str(row['title'] or mid), 'created': str(row['created'] or ''), 'last_active': str(row['last_active'] or ''),
                 'type': str(row['type'] or ''), 'bucket': str(row['bucket'] or ''), 'importance': int(row['importance'] or 5),
@@ -627,7 +642,8 @@ def read_dream_memories(db, memory_id=None, *, select=None):
                 'event_title': str(row['event_title'] or '') if ev_id else '', 'stage_count': sc,
                 'deliveries': int(row['delivery_count'] or 0), 'distinct_days': int(row['distinct_days'] or 0),
                 'chat_refs': sorted(quotes)[:6], 'chat_quotes': quotes,
-                'source_chat_id': stage_chat.get(payload.get('story_through_id'), (0, None))[1] if not payload.get('story_pending') else None,
+                'source_chat_id': source_chat,
+                'revision_at': revision.get('at') if source.get('kind') == 'chat' and not payload.get('story_pending') else None,
                 'ending_evidence': {ref: quote} if isinstance(quote, str) and quote.strip() and not contains_secret(quote) else {},
                 'fingerprint': fp,
             })

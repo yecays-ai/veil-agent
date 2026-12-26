@@ -543,7 +543,7 @@ class EventMemory:
                 event=event, stage={**stage, 'state': 'committed'},
                 if_current=chat_source_guard(self.memory, versions),
                 projection=None if locked or story_unchanged or (story_pending and memory_id) else projection,
-                title=title or event.get('title') or 'Event', importance=importance, pinned=pinned,
+                title=event.get('title') or title or 'Event', importance=importance, pinned=pinned,
                 embedder=None if story_unchanged else self._embedder(), old_story=old_story or '',
                 operation_reason='事件故事更新', ledger_rows=ledger_rows, seen_projection=old_projection,
                 seen_event=seen_event, defer_story=locked, allow_locked_stage=True)
@@ -581,7 +581,8 @@ class EventMemory:
         return status
 
     @_serialized
-    def revise(self, event_id, text, title='', seen=None, why='整理', *, merge_sources=None, source=None, seen_story=None, archive_raw=False, source_key=''):
+    def revise(self, event_id, text, title='', seen=None, why='整理', *, why_remembered='', merge_sources=None,
+               source=None, seen_story=None, archive_raw=False, source_key=''):
         if self.revision_recorded(source_key):
             return 'revised'
         event = self._event(event_id)
@@ -611,6 +612,7 @@ class EventMemory:
         try:
             self.memory.brain_authority.commit_event_bundle(
                 event=updated, projection=self.projection(text) if memory_id else None, title=explicit_title,
+                why_remembered=why_remembered,
                 if_current=chat_source_guard(self.memory, (source or {}).get('versions')),
                 embedder=self._embedder(), old_story=old_story, merge_sources=merge_sources,
                 archive_raw=archive_raw or bool(explicit_title), operation_reason='事件故事修订',
