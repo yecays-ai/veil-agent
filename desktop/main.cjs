@@ -3,17 +3,17 @@ const { app, BrowserWindow, ipcMain, dialog, screen, shell, clipboard, Notificat
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
-const { spawn } = require('node:child_process');
-const { createInterface } = require('node:readline');
 const { pathToFileURL } = require('node:url');
 const { connect, validRoot, readEndpoint } = require('./backend.cjs');
+const { allowedChatRequest } = require('./api-allowlist.cjs');
+const { createScreenPopHost } = require('./screen-pop-host.cjs');
+const { createVoiceWake } = require('./voice-wake.cjs');
 
 function characterName(){return agentEndpoint?.character_name||agentEndpoint?.name||'角色'}
 function publishIdentity(){tray?.setToolTip('VEIL · '+characterName())}
 let chat, tray, connecting = false, quitting = false, agentEndpoint, saveTimer, saveChain = Promise.resolve();
 const detachedWindows = new Map(), mergingViews = new Set();
-const screenPopWindows = new Map(), screenPopInFlight = new Set();
-let screenPopPollTimer = null, screenPopPolling = false, quitFlushStarted = false, lastEndpointRetry = 0;
+let quitFlushStarted = false;
 const VIEW_NAMES = new Set([
   'chat', 'peter', 'activity', 'context', 'memory', 'life', 'mcp', 'more', 'bookkeeping', 'me', 'my-profile',
   'brain-home', 'brain-health', 'brain-recall', 'brain-cognition', 'workspace-events',
@@ -22,7 +22,6 @@ const VIEW_NAMES = new Set([
 const settings = { theme: 'light', visualTheme: 'rose' };
 const chatURL = pathToFileURL(path.join(__dirname, 'ui/dist/index.html')).href;
 const bookkeepingURL = pathToFileURL(path.join(__dirname, 'bookkeeping/dist/index.html')).href;
-const screenPopURL = pathToFileURL(path.join(__dirname, 'screen-pop.html')).href;
 const viewURL = view => `${chatURL}?view=${view}&detached=1`;
 function isChatMediaAllowed(contents, permission, details, currentChat = chat) {
   const detached = detachedWindows.get('chat');
@@ -232,349 +231,27 @@ async function endpointRequest(pathname, method = 'GET', body, voiceWake = false
   }, body: body ? JSON.stringify(body) : undefined, redirect: 'error', signal: AbortSignal.timeout(5000) });
   const data = await response.json().catch(() => ({})); if (!response.ok) { const error = new Error(data.error || '请求失败'); error.status = response.status; throw error; } return data;
 }
-function screenPopWindow(bounds, type, name) {
-  const win = new BrowserWindow({ ...bounds, frame: false, transparent: true,
-    backgroundColor: '#00000000', resizable: false, movable: false,
-    minimizable: false, maximizable: false, hasShadow: false,
-    alwaysOnTop: true, skipTaskbar: true, focusable: type === 'popup',
-    fullscreenable: false, show: false, title: name || (characterName()),
-    webPreferences: { preload: path.join(__dirname, 'screen-pop-preload.cjs'),
-      contextIsolation: true, nodeIntegration: false, sandbox: true } });
-  safeContents(win, url => url === screenPopURL);
-  win.setAlwaysOnTop(true, 'screen-saver');
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  if (type === 'danmaku') win.setIgnoreMouseEvents(true, { forward: true });
-  return win;
-}
-async function postScreenPopEvent(record, event, item, total) {
-  const body = { id: record.id, event };
-  if (event === 'shown') Object.assign(body, { style: record.type, total });
-  else body.item = item;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try { await endpointRequest('/api/screen-pop/event', 'POST', body); return true; }
-    catch (error) {
-      // The agent no longer knows this pop (for example after a restart): stop retrying.
-      if (error?.status === 400 || error?.status === 409) return 'rejected';
-      if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 150 * (2 ** attempt)));
-    }
-  }
-  return false;
-}
-function forgetScreenPop(record) {
-  if (screenPopWindows.get(record.id) === record) screenPopWindows.delete(record.id);
-}
-function suppressAndCloseScreenPop(record) {
-  record.suppress = true;
-  for (const item of record.windows) if (!item.window.isDestroyed()) item.window.destroy();
-  forgetScreenPop(record);
-}
-function screenPopWindowClosed(record, index) {
-  if (record.suppress || !record.acknowledged || record.type !== 'popup' || record.dismissed.has(index)) return;
-  if (record.dismissalInFlight.has(index)) return;
-  record.dismissalInFlight.add(index);
-  void postScreenPopEvent(record, 'dismissed', index).then(ok => {
-    if (ok) {
-      record.dismissed.add(index);
-      if (record.dismissed.size >= record.total) forgetScreenPop(record);
-    } else if (!record.suppress && !quitting) {
-      setTimeout(() => screenPopWindowClosed(record, index), 1000);
-    }
-  }).finally(() => record.dismissalInFlight.delete(index));
-}
-async function prepareScreenPopWindow(record, win, payload, index) {
-  const item = { window: win, index, readyResolve: null };
-  item.ready = new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('screen-pop renderer did not become ready')), 5000);
-    item.readyResolve = () => { clearTimeout(timeout); resolve(); };
-    win.once('closed', () => { clearTimeout(timeout); reject(new Error('screen-pop window closed before rendering')); });
-  });
-  record.windows.push(item);
-  win.on('closed', () => screenPopWindowClosed(record, index));
-  await win.loadURL(screenPopURL);
-  win.webContents.send('screen-pop:payload', { ...payload, type: record.type });
-  await item.ready;
-}
-async function showScreenPop(popId) {
-  if (screenPopInFlight.has(popId)) return;
-  screenPopInFlight.add(popId);
-  let record;
-  try {
-    const claimed = await endpointRequest('/api/screen-pop/claim', 'POST', { id: popId });
-    const command = claimed?.command;
-    if (!command || command.id !== popId || typeof command.text !== 'string' ||
-        command.text.length < 1 || command.text.length > 500 || Buffer.byteLength(command.text, 'utf8') > 2000 ||
-        !['popup', 'danmaku'].includes(command.style) ||
-        typeof command.name !== 'string' || command.name.length > 100 ||
-        !/^#[0-9a-f]{6}$/i.test(command.color || '') ||
-        !['scroll', 'fade', 'bounce'].includes(command.animation) ||
-        !['top', 'center', 'bottom'].includes(command.position) ||
-        !Number.isInteger(command.duration) || command.duration < 1 || command.duration > 20) return;
-    if (command.style === 'popup' && (!Number.isInteger(command.count) || command.count < 1 || command.count > 10)) return;
-    if (process.platform !== 'win32') return;
-    record = { id: popId, type: command.style, total: command.style === 'popup' ? command.count : 0,
-      windows: [], dismissed: new Set(), dismissalInFlight: new Set(),
-      finished: new Set(), finishedInFlight: new Set(), acknowledged: false, suppress: false };
-    screenPopWindows.set(popId, record);
-    if (command.style === 'popup') {
-      const area = screen.getPrimaryDisplay().workArea;
-      const width = Math.min(520, area.width), height = Math.min(270, area.height);
-      const step = 24, firstX = area.x + Math.floor((area.width - width - step * (command.count - 1)) / 2);
-      const firstY = area.y + Math.floor((area.height - height - step * (command.count - 1)) / 2);
-      const wins = Array.from({ length: command.count }, (_, index) => {
-        const x = Math.max(area.x, Math.min(firstX + step * index, area.x + area.width - width));
-        const y = Math.max(area.y, Math.min(firstY + step * index, area.y + area.height - height));
-        return { index: index + 1, window: screenPopWindow({ x, y, width, height }, 'popup', command.name) };
-      });
-      await Promise.all(wins.map(item => prepareScreenPopWindow(record, item.window, command, item.index)));
-      for (const item of record.windows) item.window.showInactive();
-      if (await postScreenPopEvent(record, 'shown', undefined, record.total) !== true) {
-        suppressAndCloseScreenPop(record); return;
-      }
-      record.acknowledged = true;
-      for (const item of record.windows) item.window.webContents.send('screen-pop:start');
-      return;
-    }
-    const displays = screen.getAllDisplays();
-    if (!displays.length || displays.length > 32) { suppressAndCloseScreenPop(record); return; }
-    record.total = displays.length;
-    const wins = displays.map((display, index) => ({
-      index: index + 1,
-      window: screenPopWindow(display.bounds, 'danmaku', command.name),
-    }));
-    await Promise.all(wins.map(item => prepareScreenPopWindow(record, item.window, command, item.index)));
-    for (const item of record.windows) item.window.showInactive();
-    if (await postScreenPopEvent(record, 'shown', undefined, record.total) !== true) {
-      suppressAndCloseScreenPop(record); return;
-    }
-    record.acknowledged = true;
-    for (const item of record.windows) item.window.webContents.send('screen-pop:start');
-  } catch {
-    if (record) suppressAndCloseScreenPop(record);
-  } finally {
-    screenPopInFlight.delete(popId);
-  }
-}
-function screenPopRecordFor(event) {
-  for (const record of screenPopWindows.values()) {
-    for (const item of record.windows) {
-      if (item.window && !item.window.isDestroyed() && item.window.webContents === event.sender &&
-          event.senderFrame?.url === screenPopURL) return { record, item };
-    }
-  }
-  return null;
-}
-ipcMain.on('screen-pop:dismiss', event => {
-  const found = screenPopRecordFor(event);
-  if (found?.record.type === 'popup' && found.record.acknowledged) found.item.window.close();
-});
-ipcMain.on('screen-pop:ready', event => {
-  const found = screenPopRecordFor(event);
-  if (found?.item.readyResolve) {
-    const resolve = found.item.readyResolve;
-    found.item.readyResolve = null;
-    resolve();
-  }
-});
-function recordScreenPopFinished(record, item) {
-  if (record.suppress || record.finished.has(item.index) || record.finishedInFlight.has(item.index)) return;
-  record.finishedInFlight.add(item.index);
-  void postScreenPopEvent(record, 'finished', item.index).then(ok => {
-    if (ok) {
-      record.finished.add(item.index);
-      if (!item.window.isDestroyed()) item.window.close();
-      if (record.finished.size >= record.total) forgetScreenPop(record);
-    } else if (!record.suppress && !quitting) {
-      setTimeout(() => recordScreenPopFinished(record, item), 1000);
-    }
-  }).finally(() => record.finishedInFlight.delete(item.index));
-}
-ipcMain.on('screen-pop:finished', event => {
-  const found = screenPopRecordFor(event);
-  if (!found || found.record.type !== 'danmaku' || !found.record.acknowledged ||
-      found.record.finished.has(found.item.index)) return;
-  recordScreenPopFinished(found.record, found.item);
-});
 function adjacentAgentRoot() {
   return app.isPackaged
     ? path.resolve(path.dirname(process.execPath), '..', '..', '..', 'veil-agent')
     : path.resolve(__dirname, '..', 'veil-agent');
 }
-async function discoverRunningAgentForScreenPop(replace = false) {
-  const previous = agentEndpoint;
-  if (quitting || (previous && !replace)) return false;
-  const root = agentRoot() || adjacentAgentRoot();
-  if (!await validRoot(root)) return false;
-  const endpoint = await readEndpoint(root, { requireReady: false });
-  if (!endpoint || quitting || previous !== agentEndpoint || endpoint.url === previous?.url) return false;
-  // 服务重启后端口/token 会更新；必须重读文件，不能继续用旧地址。
-  agentEndpoint = endpoint;
-  publishIdentity();
-  return true;
-}
-async function pollScreenPop() {
-  if (screenPopPolling || quitting) return;
-  screenPopPolling = true;
-  try {
-    if (!agentEndpoint) {
-      if (Date.now() - lastEndpointRetry < 3000) return;
-      lastEndpointRetry = Date.now();
-      await discoverRunningAgentForScreenPop();
-    }
-    if (!agentEndpoint) return;
-    const result = await endpointRequest('/api/screen-pop/next');
-    for (const command of Array.isArray(result.commands) ? result.commands : []) {
-      if (command && typeof command.id === 'string') void showScreenPop(command.id);
-    }
-  } catch (error) {
-    if (agentEndpoint && [undefined, 401, 403].includes(error?.status) && Date.now() - lastEndpointRetry > 3000) {
-      lastEndpointRetry = Date.now();
-      await discoverRunningAgentForScreenPop(true);
-    }
-  } finally { screenPopPolling = false; }
-}
-function startScreenPopPolling() {
-  if (screenPopPollTimer) clearInterval(screenPopPollTimer);
-  screenPopPollTimer = setInterval(() => { void pollScreenPop(); }, 500);
-  void pollScreenPop();
-}
-async function flushScreenPopWindows() {
-  const records = [...screenPopWindows.values()];
-  await Promise.all(records.map(async record => {
-    if (record.type === 'popup' && record.acknowledged) {
-      await Promise.all(record.windows.filter(item => !record.dismissed.has(item.index)).map(async item => {
-        if (await postScreenPopEvent(record, 'dismissed', item.index)) record.dismissed.add(item.index);
-      }));
-    }
-    suppressAndCloseScreenPop(record);
-  }));
-}
+const screenPop = createScreenPopHost({
+  getEndpoint: () => agentEndpoint,
+  onEndpointDiscovered: endpoint => { agentEndpoint = endpoint; publishIdentity(); },
+  getAgentRoot: () => agentRoot() || adjacentAgentRoot(),
+  isQuitting: () => quitting,
+  getCharacterName: characterName,
+  endpointRequest,
+  safeContents,
+});
+screenPop.registerIpc();
 const fromChat = event => chat && !chat.isDestroyed() && event.sender === chat.webContents && event.senderFrame === chat.webContents.mainFrame && event.senderFrame?.url === chatURL;
 function detachedViewFromEvent(event) {
   for (const [view, win] of detachedWindows) if (win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame && event.senderFrame?.url === viewURL(view)) return view;
   return null;
 }
 const fromChatPage = event => fromChat(event) || detachedViewFromEvent(event) !== null;
-// Memory page actions the renderer may post (ticket 363 added versions, archive, lock and seen).
-const MEMORY_POSTS = ['/api/memory/edit', '/api/memory/delete', '/api/memory/versions', '/api/memory/restore-version',
-  '/api/memory/archive', '/api/memory/unarchive', '/api/memory/lock', '/api/memory/seen',
-  '/api/memory/event/split', '/api/memory/event/move', '/api/work-checkpoint'];
-const BRAIN_VIEWS = ['brain-home', 'brain-health', 'brain-recall', 'brain-cognition', 'workspace-events'];
-const CONFIG_VIEWS = ['diagnostics', 'instructions'];
-const noQuery = (_params, keys) => keys.length === 0;
-const onlyKeys = (...allowed) => (_params, keys) => keys.every(key => allowed.includes(key));
-const optional = (params, key, pattern) => !params.has(key) || pattern.test(params.get(key));
-const itemId = /^[A-Za-z0-9_-]{1,80}$/;
-const SNAPSHOT_VIEWS = ['context', ...BRAIN_VIEWS, ...CONFIG_VIEWS];
-const EVENT_VIEWS = ['activity', 'context', 'mcp', 'memory', 'life', 'more', 'peter', 'bookkeeping', 'me', 'my-profile', ...BRAIN_VIEWS, ...CONFIG_VIEWS];
-const SETTINGS_VIEWS = ['more', ...CONFIG_VIEWS];
-const MAIN_ONLY = [];
-// Each path declares its query contract and where detached renderers may reach it.
-const CHAT_GET = new Map([
-  ['/api/events', [(p, keys) => {
-    const order = keys.join(',');
-    return /^[0-9]+$/.test(p.get('after')) && (order === 'after' ||
-      (order === 'after,compact' && p.get('compact') === '1') ||
-      (order === 'after,context' && ['none', 'voice'].includes(p.get('context'))));
-  }, EVENT_VIEWS]],
-  ['/api/health', [noQuery, MAIN_ONLY]],
-  ['/api/life', [noQuery, ['life']]],
-  ['/api/wallet', [noQuery, ['bookkeeping', 'me']]],
-  ['/api/bookkeeping', [noQuery, ['bookkeeping', 'me']]],
-  ['/api/stickers', [noQuery, MAIN_ONLY]],
-  ['/api/windows-apps', [noQuery, SETTINGS_VIEWS]],
-  ['/api/peter-page', [(params, keys) => noQuery(params, keys)
-    || (keys.length === 1 && params.get('view') === 'cognition'),
-    params => params.has('view') ? BRAIN_VIEWS : ['peter', 'my-profile', ...BRAIN_VIEWS]]],
-  ['/api/peter-page/versions', [noQuery, ['peter', 'my-profile', ...BRAIN_VIEWS]]],
-  ['/api/pending-approvals', [noQuery, ['activity', ...CONFIG_VIEWS]]],
-  ['/api/chat/together', [noQuery, ['life']]],
-  ['/api/chat/search', [(p, keys) => onlyKeys('q', 'id', 'offset', 'day', 'favorites', 'favorite_owner', 'kind', 'sender')(p, keys)
-    && optional(p, 'kind', /^(all|media|files|links|keepsakes)$/) && optional(p, 'sender', /^(user|assistant)$/), MAIN_ONLY]],
-  ['/api/memory/events', [noQuery, ['memory', ...BRAIN_VIEWS]]],
-  ['/api/memory/event', [(p, keys) => keys.length === 1 && keys[0] === 'id' && itemId.test(p.get('id') || ''), ['memory', ...BRAIN_VIEWS]]],
-  ['/api/config/overview', [noQuery, SETTINGS_VIEWS]],
-  ['/api/budget/summary', [noQuery, [...SETTINGS_VIEWS, 'bookkeeping', 'me']]],
-  ['/api/brain/overview', [noQuery, ['memory', ...BRAIN_VIEWS]]],
-  ['/api/brain/consolidation', [(p, keys) => onlyKeys('limit', 'experience_page', 'experience_limit')(p, keys)
-    && optional(p, 'limit', /^[0-9]{1,2}$/) && optional(p, 'experience_page', /^[0-9]{1,4}$/)
-    && optional(p, 'experience_limit', /^[0-9]{1,3}$/), BRAIN_VIEWS]],
-  ['/api/memory/library', [(p, keys) => (keys.length === 1 && keys[0] === 'id' && /^[A-Za-z0-9_-]{1,100}$/.test(p.get('id') || '')) || onlyKeys('q', 'status', 'kind', 'source', 'sort', 'limit', 'offset')(p, keys)
-    && (p.get('q') || '').length <= 200 && optional(p, 'limit', /^[0-9]{1,3}$/) && optional(p, 'offset', /^[0-9]{1,6}$/), ['memory', ...BRAIN_VIEWS]]],
-  ['/api/brain/growth', [onlyKeys('range', 'from_date', 'to_date'), BRAIN_VIEWS]],
-  ['/api/brain/day-changes', [onlyKeys('date'), BRAIN_VIEWS]],
-  ['/api/brain/growth-report', [onlyKeys('from_date', 'to_date', 'include_content', 'include_health', 'format'), BRAIN_VIEWS]],
-  ['/api/brain/recall-turns', [onlyKeys('page', 'limit', 'date', 'purpose', 'model', 'status'), BRAIN_VIEWS]],
-  ['/api/brain/recall-report', [onlyKeys('request_id'), BRAIN_VIEWS]],
-  ['/api/brain/health', [(p, keys) => onlyKeys('from', 'to', 'format')(p, keys)
-    && ['from', 'to'].every(key => optional(p, key, /^[0-9]{4}-[0-9]{2}-[0-9]{2}$|^$/))
-    && optional(p, 'format', /^markdown$/), BRAIN_VIEWS]],
-  ['/api/brain/health/export', [(p, keys) => onlyKeys('format')(p, keys)
-    && (!p.has('format') || ['markdown', 'json'].includes(p.get('format'))), BRAIN_VIEWS]],
-  ['/api/instructions', [noQuery, CONFIG_VIEWS]],
-  ['/api/request-snapshots', [(p, keys) => keys.length <= 1 && onlyKeys('limit')(p, keys)
-    && optional(p, 'limit', /^[0-9]{1,2}$/), SNAPSHOT_VIEWS]],
-  ['/api/request-snapshot', [(p, keys) => keys.length === 1 && ['id', 'message_id'].includes(keys[0])
-    && itemId.test(p.get(keys[0]) || ''), SNAPSHOT_VIEWS]],
-  ['/api/diagnostics/overview', [(p, keys) => noQuery(p, keys) || (keys.length === 1 && p.get('failures') === '1'),
-    [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
-  ['/api/diagnostics/memory-review', [noQuery, ['diagnostics', 'brain-health']]],
-  ['/api/diagnostics/issues', [(p, keys) => onlyKeys('hours', 'module', 'limit', 'failures')(p, keys)
-    && p.getAll('failures').length <= 1 && optional(p, 'failures', /^1$/)
-    && optional(p, 'hours', /^[0-9]{1,3}$/) && optional(p, 'module', /^[a-z_]{1,24}$/)
-    && optional(p, 'limit', /^[0-9]{1,3}$/), [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
-  ['/api/diagnostics/trace', [(p, keys) => keys.length === 1 && ['request_id', 'run_id', 'call_id'].includes(keys[0])
-    && /^[A-Za-z0-9_:.+-]{1,120}$/.test(p.get(keys[0]) || ''), [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
-  ['/api/diagnostics/report', [(p, keys) => onlyKeys('scope', 'id', 'hours', 'failures')(p, keys)
-    && (!p.has('failures') || (p.getAll('failures').length === 1 && p.get('failures') === '1'))
-    && (p.get('scope') === 'overview' ? !p.has('id') : p.get('scope') === 'issue' && /^[A-Za-z0-9_.-]{1,120}$/.test(p.get('id') || ''))
-    && optional(p, 'hours', /^[0-9]{1,3}$/), [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
-  ['/api/mcp', [(p, keys) => noQuery(p, keys) || (keys.length === 1 && keys[0] === 'retry' && p.get('retry') === '1'),
-    p => p.has('retry') ? ['mcp'] : ['mcp', ...CONFIG_VIEWS]]],
-  ['/api/memory/read', [(p, keys) => keys.includes('id') && keys.length === new Set(keys).size
-    && onlyKeys('id', 'offset', 'version')(p, keys) && /^[A-Za-z0-9_-]{1,100}$/.test(p.get('id') || '')
-    && optional(p, 'offset', /^[0-9]{1,8}$/) && optional(p, 'version', /^[a-f0-9]{64}$/), ['memory', ...BRAIN_VIEWS]]],
-]);
-const posts = (paths, views) => paths.map(path => [path, views]);
-const CHAT_POST = new Map([
-  ...posts(['/api/send', '/api/media', '/api/voice', '/api/voice/retry', '/api/approve', '/api/message/action',
-    '/api/chat/translate', '/api/chat/together', '/api/stop', '/api/composing', '/api/request-reply',
-    '/api/stickers', '/api/stickers/upload', '/api/voice-style'], MAIN_ONLY),
-  ...posts(['/api/activity', '/api/glance', '/api/quiet-hours'], ['activity']),
-  ...posts(MEMORY_POSTS, ['memory', ...BRAIN_VIEWS]),
-  ...posts(['/api/diagnostics/memory-review'], ['diagnostics', 'brain-health']),
-  ...posts(['/api/models/use', '/api/models/fetch', '/api/windows-apps'], SETTINGS_VIEWS),
-  ...posts(['/api/models', '/api/budget/category'], [...SETTINGS_VIEWS, 'bookkeeping', 'me']),
-  ...posts(['/api/exit'], ['more']),
-  ...posts(['/api/experience-memory'], ['memory', ...BRAIN_VIEWS, ...SETTINGS_VIEWS, 'bookkeeping', 'me']),
-  ...posts(['/api/pending-approvals'], ['activity', ...CONFIG_VIEWS]),
-  ...posts(['/api/instructions'], CONFIG_VIEWS),
-  ...posts(['/api/mcp'], ['mcp', ...CONFIG_VIEWS]),
-  ...posts(['/api/life'], ['life']),
-  ...posts(['/api/wallet', '/api/bookkeeping'], ['bookkeeping', 'me']),
-  ...posts(['/api/peter-page'], ['peter', 'my-profile', ...BRAIN_VIEWS]),
-  ...posts(['/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle', '/api/brain/consolidation/run'], BRAIN_VIEWS),
-  ...posts(['/api/brain/consolidation/settings'], [...BRAIN_VIEWS, ...SETTINGS_VIEWS, 'bookkeeping', 'me']),
-]);
-function allowedChatRequest(pathname, method, detachedView, body) {
-  const allChat = !detachedView || detachedView === 'chat';
-  if (method === 'POST') {
-    if (['peter', 'my-profile'].includes(detachedView) && pathname === '/api/message/action')
-      return ['relationship_state', 'block', 'remark', 'signature', 'pat_text', 'pat'].includes(body?.action);
-    const authorized = CHAT_POST.get(pathname);
-    return Boolean(authorized && (allChat || authorized.includes(detachedView)));
-  }
-  if (method !== 'GET') return false;
-  let url;
-  try { url = new URL(pathname, 'http://127.0.0.1'); } catch { return false; }
-  const route = CHAT_GET.get(url.pathname);
-  if (!route || !route[0](url.searchParams, [...url.searchParams.keys()])) return false;
-  if (detachedView && url.pathname === '/api/health') return false;
-  if (allChat) return true;
-  // A detached page uses canonical same-service routes; fragments or path aliases grant nothing.
-  if (pathname !== url.pathname + url.search) return false;
-  const views = typeof route[1] === 'function' ? route[1](url.searchParams) : route[1];
-  return views.includes(detachedView);
-}
 ipcMain.handle('chat:request', async (event, pathname, body, timeoutMs) => {
   const detachedView = detachedViewFromEvent(event);
   if (!fromChatPage(event) || typeof pathname !== 'string' || !allowedChatRequest(pathname, body ? 'POST' : 'GET', detachedView, body))
@@ -835,12 +512,21 @@ ipcMain.on('desktop:expand', event => {
   if (!fromChat(event)) return;
   if (chat.isMaximized()) chat.unmaximize(); else chat.maximize();
 });
+const voiceWake = createVoiceWake({
+  getEndpoint: () => agentEndpoint,
+  getAgentRoot: agentRoot,
+  getCharacterName: characterName,
+  isQuitting: () => quitting,
+  runtimeDataPath,
+  endpointRequest,
+  onStateChange: refreshTrayMenu,
+});
 async function quitAgent() {
   if (quitting) return;
   quitting = true;
-  stopVoiceWake();
+  voiceWake.stop();
   try {
-    await flushScreenPopWindows();
+    await screenPop.flush();
     if (!agentEndpoint) {
       const root = agentRoot() || adjacentAgentRoot();
       agentEndpoint = await readEndpoint(root);
@@ -854,133 +540,16 @@ async function quitAgent() {
     app.quit();
   }
 }
-let voiceWakeChild = null, voiceWakeStopping = false, voiceWakePending = false;
-let voiceWakeStatus = '语音唤醒已关闭';
-function voiceWakeActive(child) {
-  return voiceWakeChild === child && !voiceWakeStopping && !quitting;
-}
-function stopVoiceWake() {
-  const child = voiceWakeChild;
-  if (!child) return;
-  voiceWakeStopping = true;
-  child.stdin.end();
-  child.kill();
-  voiceWakeStatus = '语音唤醒已关闭';
-  refreshTrayMenu();
-}
-async function sendWakeVoice(child, event, listeningText) {
-  if (!voiceWakeActive(child)) return;
-  const clientId = 'voice-wake-' + randomUUID(), endpoint = agentEndpoint;
-  try {
-    await endpointRequest('/api/composing', 'POST', { composing: true, client_id: clientId }, true);
-    if (!voiceWakeActive(child) || agentEndpoint !== endpoint) return;
-    const uploaded = await endpointRequest('/api/voice', 'POST', {
-      mime: 'audio/wav', data: event.data, name: 'voice-wake.wav',
-      duration: event.duration, send_first: true,
-    });
-    if (!voiceWakeActive(child) || agentEndpoint !== endpoint) return;
-    const result = await endpointRequest('/api/send', 'POST', {
-      text: '[voice message]', request_id: 'voice-send-' + uploaded.media.id,
-      media: { id: uploaded.media.id },
-    }, true);
-    if (voiceWakeActive(child)) voiceWakeStatus = result.delivery_rejected ? '语音消息被拒收' : listeningText + '（上次已发送）';
-  } catch {
-    if (voiceWakeActive(child)) voiceWakeStatus = '语音发送结果未确认，请先查看聊天记录';
-  } finally {
-    if (agentEndpoint === endpoint)
-      await endpointRequest('/api/composing', 'POST', { composing: false, client_id: clientId }, true).catch(() => {});
-    refreshTrayMenu();
-  }
-}
-async function startVoiceWake(mode) {
-  if (voiceWakePending || voiceWakeChild || quitting || !agentEndpoint || process.env.VEIL_AGENT_DATA) return;
-  voiceWakePending = true;
-  refreshTrayMenu();
-  try {
-    const root = agentRoot();
-    const profile = path.join(runtimeDataPath, 'voice-wake-profile.json');
-    const python = path.join(root, '.deps', 'voice-wake', 'Scripts', 'python.exe');
-    try { await fs.access(python); }
-    catch { dialog.showErrorBox('语音唤醒', '请先在 VEIL 根目录运行 .venv\\Scripts\\python.exe scripts\\setup_voice_wake.py'); return; }
-    if (mode === 'listen') {
-      try { await fs.access(profile); }
-      catch { dialog.showErrorBox('语音唤醒', '请先从托盘录入你的声纹。'); return; }
-    } else {
-      const answer = await dialog.showMessageBox({
-        type: 'info', buttons: ['开始录入', '取消'], cancelId: 1,
-        title: '录入声纹', message: '使用电脑默认麦克风。录入状态显示 0/3 后，分别说三句 3–5 秒的自然语句，句间停顿。',
-        detail: '录入只保存本地声纹向量，不保存音频。录入中可以通过托盘停止。',
-      });
-      if (answer.response !== 0) return;
-    }
-    if (quitting || !agentEndpoint) return;
-    const name = characterName();
-    const child = spawn(python, ['-m', 'veil.server.voice_wake', mode, '--name', name,
-      '--root', root, '--profile', profile, '--parent-pipe'],
-    { cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, PYTHONUTF8: '1' } });
-    voiceWakeChild = child;
-    voiceWakeStopping = false;
-    child.stdin.on('error', () => {});
-    voiceWakeStatus = '语音唤醒启动中';
-    let enrolled = false, sendTail = Promise.resolve();
-    const listeningText = '监听中 · Hey ' + name;
-    const lines = createInterface({ input: child.stdout });
-    lines.on('line', line => {
-      if (!voiceWakeActive(child)) return;
-      let event;
-      try { event = JSON.parse(line); } catch { return; }
-      if (event.kind === 'status') voiceWakeStatus = String(event.text);
-      if (event.kind === 'enrolled' && mode === 'enroll') {
-        enrolled = true;
-        voiceWakeStatus = '声纹已录入，点击开启';
-        void dialog.showMessageBox({ type: 'info', title: '语音唤醒', message: voiceWakeStatus });
-      }
-      if (event.kind === 'error') dialog.showErrorBox('语音唤醒', String(event.text));
-      if (event.kind === 'voice' && mode === 'listen' && typeof event.data === 'string' && event.data) {
-        voiceWakeStatus = '已唤醒，正在发送语音';
-        sendTail = sendTail.then(() => sendWakeVoice(child, event, listeningText));
-      }
-      refreshTrayMenu();
-    });
-    const finished = () => {
-      if (voiceWakeChild === child) {
-        voiceWakeChild = null;
-        voiceWakeStopping = false;
-        voiceWakeStatus = enrolled ? '声纹已录入，点击开启' : '语音唤醒已关闭';
-        refreshTrayMenu();
-      }
-    };
-    child.once('error', () => { dialog.showErrorBox('语音唤醒', '启动失败。'); finished(); });
-    child.once('exit', finished);
-  } finally {
-    voiceWakePending = false;
-    refreshTrayMenu();
-  }
-}
-async function forgetVoiceWake() {
-  if (voiceWakePending || voiceWakeChild || quitting) return;
-  voiceWakePending = true;
-  refreshTrayMenu();
-  try {
-    const reply = await dialog.showMessageBox({ type: 'question', title: '删除声纹',
-      message: '删除本机唤醒声纹？', buttons: ['删除', '取消'], cancelId: 1, defaultId: 1 });
-    if (reply.response !== 0 || quitting) return;
-    try { await fs.rm(path.join(runtimeDataPath, 'voice-wake-profile.json'), { force: true }); }
-    catch { dialog.showErrorBox('语音唤醒', '声纹删除失败。'); return; }
-    voiceWakeStatus = '声纹已删除';
-  } finally {
-    voiceWakePending = false;
-    refreshTrayMenu();
-  }
-}
 function refreshTrayMenu() {
   if (!tray || tray.isDestroyed()) return;
-  const voiceItems = process.env.VEIL_AGENT_DATA ? [] : [
-    { label: voiceWakeStatus, enabled: false },
-    { label: '录入/更新唤醒声纹', enabled: Boolean(agentEndpoint) && !voiceWakeChild && !voiceWakePending, click: () => void startVoiceWake('enroll') },
-    { label: '开启语音唤醒', enabled: Boolean(agentEndpoint) && !voiceWakeChild && !voiceWakePending, click: () => void startVoiceWake('listen') },
-    { label: '停止语音唤醒', enabled: Boolean(voiceWakeChild), click: stopVoiceWake },
-    { label: '删除本机声纹', enabled: !voiceWakeChild && !voiceWakePending, click: () => void forgetVoiceWake() },
+  const voice = voiceWake.getState();
+  const canStart = Boolean(agentEndpoint) && !voice.running && !voice.pending;
+  const voiceItems = voice.disabled ? [] : [
+    { label: voice.status, enabled: false },
+    { label: '录入/更新唤醒声纹', enabled: canStart, click: () => void voiceWake.start('enroll') },
+    { label: '开启语音唤醒', enabled: canStart, click: () => void voiceWake.start('listen') },
+    { label: '停止语音唤醒', enabled: voice.running, click: () => voiceWake.stop() },
+    { label: '删除本机声纹', enabled: !voice.running && !voice.pending, click: () => void voiceWake.forget() },
     { type: 'separator' },
   ];
   tray.setContextMenu(Menu.buildFromTemplate([
@@ -1022,16 +591,16 @@ else {
       canCheckChatMedia(contents, permission, details));
     createTray();
     await showChat();
-    startScreenPopPolling();
+    screenPop.startPolling();
   });
   app.on('before-quit', event => {
     quitting = true;
-    stopVoiceWake();
-    if (screenPopPollTimer) clearInterval(screenPopPollTimer);
-    if (quitFlushStarted || !screenPopWindows.size) return;
+    voiceWake.stop();
+    screenPop.stopPolling();
+    if (quitFlushStarted || !screenPop.hasActiveWindows()) return;
     event.preventDefault();
     quitFlushStarted = true;
-    void flushScreenPopWindows().finally(() => app.quit());
+    void screenPop.flush().finally(() => app.quit());
   });
   app.on('window-all-closed', () => app.quit());
 }

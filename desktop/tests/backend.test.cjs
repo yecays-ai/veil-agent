@@ -7,44 +7,136 @@ const path = require('node:path');
 const http = require('node:http');
 const vm = require('node:vm');
 const { readEndpoint, connect, validRoot, launchArgs } = require('../backend.cjs');
+const { allowedChatRequest } = require('../api-allowlist.cjs');
+const { createScreenPopHost, screenPopURL } = require('../screen-pop-host.cjs');
+const { createVoiceWake } = require('../voice-wake.cjs');
 
 test('a slow screen-pop discovery cannot erase a newer chat connection', async () => {
-  const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
-  const start = source.indexOf('async function discoverRunningAgentForScreenPop(');
-  const end = source.indexOf('\nasync function pollScreenPop()', start);
-  assert.ok(start >= 0 && end > start);
   let finish;
-  const context = { agentEndpoint: null, quitting: false, app: { isPackaged: false },
-    path, __dirname: path.join(__dirname, '..'), agentRoot: () => 'root',
-    validRoot: async () => true, readEndpoint: () => new Promise(resolve => { finish = resolve; }) };
-  vm.createContext(context);
-  const discover = vm.runInContext(`(${source.slice(start, end)})`, context);
-  const pending = discover();
+  let agentEndpoint = null;
+  const host = createScreenPopHost({
+    getEndpoint: () => agentEndpoint,
+    onEndpointDiscovered: endpoint => { agentEndpoint = endpoint; },
+    getAgentRoot: () => 'root',
+    isQuitting: () => false,
+    getCharacterName: () => 'Mira',
+    endpointRequest: async () => ({}),
+    safeContents: () => {},
+    backend: {
+      validRoot: async () => true,
+      readEndpoint: () => new Promise(resolve => { finish = resolve; }),
+    },
+  });
+  const pending = host.discoverRunningAgent();
   await new Promise(resolve => setImmediate(resolve));
   const connected = { origin: 'new-service' };
-  context.agentEndpoint = connected;
+  agentEndpoint = connected;
   finish({ url: 'http://127.0.0.1:2222/?t=stale' });
   await pending;
-  assert.equal(context.agentEndpoint, connected);
+  assert.equal(agentEndpoint, connected);
 });
 
 test('a stale agent endpoint is replaced after the service restarts with a new port or token', async () => {
-  const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
-  const start = source.indexOf('async function discoverRunningAgentForScreenPop(');
-  const end = source.indexOf('\nasync function pollScreenPop()', start);
-  assert.ok(start >= 0 && end > start);
   let published = 0;
-  const context = { agentEndpoint: { url: 'http://127.0.0.1:1111/?t=old' }, quitting: false,
-    app: { isPackaged: false }, path, __dirname: path.join(__dirname, '..'), agentRoot: () => 'root',
-    validRoot: async () => true, publishIdentity: () => { published += 1; },
-    readEndpoint: async () => ({ url: 'http://127.0.0.1:2222/?t=new' }) };
-  vm.createContext(context);
-  const discover = vm.runInContext('(' + source.slice(start, end) + ')', context);
-  assert.equal(await discover(true), true);
-  assert.equal(context.agentEndpoint.url, 'http://127.0.0.1:2222/?t=new');
+  let agentEndpoint = { url: 'http://127.0.0.1:1111/?t=old' };
+  const host = createScreenPopHost({
+    getEndpoint: () => agentEndpoint,
+    onEndpointDiscovered: endpoint => { agentEndpoint = endpoint; published += 1; },
+    getAgentRoot: () => 'root',
+    isQuitting: () => false,
+    getCharacterName: () => 'Mira',
+    endpointRequest: async () => ({}),
+    safeContents: () => {},
+    backend: {
+      validRoot: async () => true,
+      readEndpoint: async () => ({ url: 'http://127.0.0.1:2222/?t=new' }),
+    },
+  });
+  assert.equal(await host.discoverRunningAgent(true), true);
+  assert.equal(agentEndpoint.url, 'http://127.0.0.1:2222/?t=new');
   assert.equal(published, 1);
-  assert.equal(await discover(true), false, 'an unchanged endpoint must not reload windows');
+  assert.equal(await host.discoverRunningAgent(true), false, 'an unchanged endpoint must not reload windows');
   assert.equal(published, 1);
+});
+
+test('screen-pop host manages popup/danmaku lifecycle, IPC events, and quit flush', async () => {
+  const { EventEmitter } = require('node:events');
+  const ipcHandlers = {};
+  const createdWindows = [];
+  const eventsPosted = [];
+  class FakeWindow extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.opts = opts;
+      this.destroyed = false;
+      this.shown = false;
+      this.sent = [];
+      this.webContents = { send: (ch, payload) => this.sent.push([ch, payload]) };
+      createdWindows.push(this);
+    }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setIgnoreMouseEvents() {}
+    isDestroyed() { return this.destroyed; }
+    async loadURL(url) {
+      assert.equal(url, screenPopURL);
+      setImmediate(() => ipcHandlers['screen-pop:ready']({ sender: this.webContents, senderFrame: { url: screenPopURL } }));
+    }
+    showInactive() { this.shown = true; }
+    close() { this.destroy(); }
+    destroy() { if (!this.destroyed) { this.destroyed = true; this.emit('closed'); } }
+  }
+  const host = createScreenPopHost({
+    getEndpoint: () => ({ origin: 'http://127.0.0.1:9999', url: 'http://127.0.0.1:9999/?t=tok' }),
+    onEndpointDiscovered: () => {},
+    getAgentRoot: () => 'root',
+    isQuitting: () => false,
+    getCharacterName: () => 'Mira',
+    safeContents: () => {},
+    endpointRequest: async (route, _method, body) => {
+      if (route === '/api/screen-pop/claim') {
+        const style = body.id === 'danmaku-1' ? 'danmaku' : 'popup';
+        return {
+          command: {
+            id: body.id, text: 'hello', style, name: 'Mira', color: '#ff8899',
+            animation: 'scroll', position: 'top', duration: 3, ...(style === 'popup' ? { count: 1 } : {}),
+          },
+        };
+      }
+      if (route === '/api/screen-pop/event') {
+        eventsPosted.push(body);
+        return { ok: true };
+      }
+      return { commands: [] };
+    },
+    electron: {
+      BrowserWindow: FakeWindow,
+      screen: {
+        getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 720 } }),
+        getAllDisplays: () => [{ bounds: { x: 0, y: 0, width: 1280, height: 720 } }],
+      },
+      ipcMain: { on: (ch, fn) => { ipcHandlers[ch] = fn; } },
+    },
+  });
+  host.registerIpc();
+  await host.show('danmaku-1');
+  if (process.platform === 'win32') {
+    assert.equal(host.hasActiveWindows(), true);
+    const danmakuWin = createdWindows[0];
+    assert.equal(danmakuWin.shown, true);
+    assert.ok(danmakuWin.sent.some(([ch]) => ch === 'screen-pop:start'));
+    ipcHandlers['screen-pop:finished']({ sender: danmakuWin.webContents, senderFrame: { url: screenPopURL } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(danmakuWin.isDestroyed(), true);
+    assert.equal(host.hasActiveWindows(), false);
+
+    await host.show('popup-1');
+    assert.equal(host.hasActiveWindows(), true);
+    await host.flush();
+    assert.equal(host.hasActiveWindows(), false);
+    assert.ok(eventsPosted.some(e => e.id === 'danmaku-1' && e.event === 'finished'));
+    assert.ok(eventsPosted.some(e => e.id === 'popup-1' && e.event === 'dismissed'));
+  }
 });
 
 test('Windows launchers delegate to the hidden desktop entry', async () => {
@@ -151,13 +243,7 @@ test('missing Agent installation fails before invoking a launcher', async () => 
 });
 
 test('Peter page API is allowed for the main and detached window', async () => {
-  const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
-  const start = source.indexOf('const MEMORY_POSTS');
-  const end = source.indexOf("ipcMain.handle('chat:request'", start);
-  assert.ok(start >= 0 && end > start);
-  const context = { URL };
-  vm.createContext(context);
-  const allowed = vm.runInContext(source.slice(start, end) + '; allowedChatRequest', context);
+  const allowed = allowedChatRequest;
   assert.equal(allowed('/api/peter-page', 'GET'), true);
   assert.equal(allowed('/api/peter-page', 'POST'), true);
   assert.equal(allowed('/api/peter-page?x=1', 'GET'), false);
@@ -210,13 +296,13 @@ test('Peter page API is allowed for the main and detached window', async () => {
 });
 test('chat IPC scopes memory and maintenance actions to their supported windows', async () => {
   const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
-  const start = source.indexOf('const MEMORY_POSTS');
+  const start = source.indexOf("ipcMain.handle('chat:request'");
   const end = source.indexOf("ipcMain.handle('chat:copy-text'", start);
   assert.ok(start >= 0 && end > start);
   let handler;
   const forwarded = [];
   const context = {
-    URL, AbortSignal,
+    URL, AbortSignal, allowedChatRequest,
     ipcMain: { handle: (_name, fn) => { handler = fn; } },
     detachedViewFromEvent: event => event.view,
     fromChatPage: event => event.trusted,
@@ -331,17 +417,22 @@ test('desktop chat and composing requests carry the same authenticated origin', 
 
 test('voice wake gates enrollment, serializes speech, and restores tray status', async () => {
   const { EventEmitter } = require('node:events');
-  const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
-  const start = source.indexOf('let voiceWakeChild =');
-  const end = source.indexOf('function refreshTrayMenu()', start);
-  assert.ok(start >= 0 && end > start);
   let child, stopped = 0, confirm, upload, failSend = true, sequence = 0;
-  const launches = [], requests = [];
+  let endpoint = { origin: 'http://127.0.0.1:1' };
+  const launches = [], requests = [], removed = [];
   const tick = () => new Promise(resolve => setImmediate(resolve));
-  const context = {
-    path, fs: { access: async () => {}, rm: assert.fail }, process: { env: {} },
-    quitting: false, agentEndpoint: {}, agentRoot: () => 'fixture-root',
-    runtimeDataPath: 'fixture-profile', characterName: () => 'Mira',
+  const voice = createVoiceWake({
+    getEndpoint: () => endpoint,
+    getAgentRoot: () => 'fixture-root',
+    getCharacterName: () => 'Mira',
+    isQuitting: () => false,
+    runtimeDataPath: 'fixture-profile',
+    onStateChange() {},
+    fs: {
+      access: async () => {},
+      rm: async (target, opts) => { removed.push({ target, opts }); },
+    },
+    env: {},
     spawn: (_file, args, options) => {
       launches.push(args[2]);
       assert.ok(args.includes('--parent-pipe'));
@@ -353,9 +444,15 @@ test('voice wake gates enrollment, serializes speech, and restores tray status',
       child.kill = () => { stopped++; };
       return child;
     },
-    createInterface: () => child.stdout, refreshTrayMenu() {},
-    dialog: { showErrorBox: assert.fail, showMessageBox: options =>
-      options.buttons ? new Promise(resolve => { confirm = resolve; }) : Promise.resolve({ response: 0 }) },
+    createInterface: () => child.stdout,
+    dialog: {
+      showErrorBox: assert.fail,
+      showMessageBox: options => (
+        options.buttons && options.title === '录入声纹'
+          ? new Promise(resolve => { confirm = resolve; })
+          : Promise.resolve({ response: 0 })
+      ),
+    },
     randomUUID: () => String(++sequence),
     endpointRequest: async (url, method, body, voiceWake) => {
       requests.push({ url, method, body, voiceWake });
@@ -363,13 +460,11 @@ test('voice wake gates enrollment, serializes speech, and restores tray status',
       if (url === '/api/send' && failSend) { failSend = false; throw Error('fixture delivery error'); }
       return { ok: true, media: { id: 'fixture-media' + sequence } };
     },
-  };
-  vm.createContext(context);
-  const voice = vm.runInContext(source.slice(start, end) + '\n({startVoiceWake,stopVoiceWake,forgetVoiceWake,status:()=>voiceWakeStatus})', context);
-  const enrollment = voice.startVoiceWake('enroll');
+  });
+  const enrollment = voice.start('enroll');
   await tick();
-  await voice.startVoiceWake('listen');
-  await voice.forgetVoiceWake();
+  await voice.start('listen');
+  await voice.forget();
   assert.equal(launches.length, 0);
   confirm({ response: 0 });
   await enrollment;
@@ -378,14 +473,14 @@ test('voice wake gates enrollment, serializes speech, and restores tray status',
   child.stdout.emit('line', JSON.stringify({ kind: 'enrolled' }));
   child.emit('exit', 0);
   assert.equal(requests.length, 0);
-  assert.equal(voice.status(), '声纹已录入，点击开启');
-  await voice.startVoiceWake('listen');
-  await voice.startVoiceWake('listen');
+  assert.equal(voice.getState().status, '声纹已录入，点击开启');
+  await voice.start('listen');
+  await voice.start('listen');
   assert.deepEqual(launches, ['enroll', 'listen']);
   child.stdout.emit('line', speech);
   await tick();
   assert.deepEqual(requests.map(r => r.url), ['/api/composing', '/api/voice', '/api/send', '/api/composing']);
-  assert.equal(voice.status(), '语音发送结果未确认，请先查看聊天记录');
+  assert.equal(voice.getState().status, '语音发送结果未确认，请先查看聊天记录');
   let release;
   upload = new Promise(resolve => { release = resolve; });
   child.stdout.emit('line', speech);
@@ -398,7 +493,7 @@ test('voice wake gates enrollment, serializes speech, and restores tray status',
     '/api/composing', '/api/voice', '/api/send', '/api/composing',
     '/api/composing', '/api/voice', '/api/send', '/api/composing',
   ]);
-  assert.equal(voice.status(), '监听中 · Hey Mira（上次已发送）');
+  assert.equal(voice.getState().status, '监听中 · Hey Mira（上次已发送）');
   for (let i = 0; i < requests.length; i += 4) {
     assert.equal(requests[i].body.composing, true);
     assert.equal(requests[i + 1].body.data, 'd2F2');
@@ -407,10 +502,25 @@ test('voice wake gates enrollment, serializes speech, and restores tray status',
     assert.equal(requests[i + 3].body.composing, false);
     assert.equal(requests[i].body.client_id, requests[i + 3].body.client_id);
   }
-  voice.stopVoiceWake();
+  // Endpoint reconnect mid-upload must abort stale send without sending to the new endpoint.
+  let releaseReconnect;
+  upload = new Promise(resolve => { releaseReconnect = resolve; });
   child.stdout.emit('line', speech);
   await tick();
-  assert.equal(requests.length, 12);
+  endpoint = { origin: 'http://127.0.0.1:2' };
+  releaseReconnect();
+  await tick();
+  assert.equal(requests.length, 14); // composing(true) + voice upload only; no /api/send after reconnect.
+  upload = null;
+  voice.stop();
+  child.stdout.emit('line', speech);
+  await tick();
+  assert.equal(requests.length, 14);
   assert.equal(stopped, 1);
   child.emit('exit', 0);
+  assert.equal(voice.getState().running, false);
+  await voice.forget();
+  assert.equal(removed.length, 1);
+  assert.match(removed[0].target, /voice-wake-profile\.json$/);
+  assert.equal(voice.getState().status, '声纹已删除');
 });

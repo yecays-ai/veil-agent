@@ -1,9 +1,7 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
+const { allowedChatRequest } = require("../api-allowlist.cjs");
 const { fixture: baseFixture } = require("./model-fallback-settings.test.cjs");
 function fixture(name,api,props,globals={}) {
   const target = new EventTarget();
@@ -11,7 +9,6 @@ function fixture(name,api,props,globals={}) {
   const f=baseFixture(name,api,props,{...globals,Event,window});
   return Object.assign(f,{navigate:()=>window.dispatchEvent(new Event("veil:before-navigate",{cancelable:true}))});
 }
-const mainSource = fs.readFileSync(path.join(__dirname, "../main.cjs"), "utf8");
 const full = () => ({
   counts: { active: 12, archived: 3 },
   layers: [],
@@ -94,14 +91,8 @@ test("Brain Recall shows selected turn, model and actual report", async () => {
   assert.ok(f.text(f.tree).includes("fixture diagnostic report"));
   assert.ok(paths.some((p) => p.startsWith("/api/brain/recall-report")));
 });
-test("Electron main.cjs allows active consolidation routes and rejects retired weights/experience routes", () => {
-  const start = mainSource.indexOf("const MEMORY_POSTS =");
-  const end = mainSource.indexOf("ipcMain.handle('chat:request'", start);
-  const context = vm.createContext({ URL });
-  const allowed = vm.runInContext(
-    mainSource.slice(start, end) + "; allowedChatRequest",
-    context,
-  );
+test("Electron api-allowlist allows active consolidation routes and rejects retired weights/experience routes", () => {
+  const allowed = allowedChatRequest;
   assert.equal(allowed("/api/brain/consolidation", "GET"), true);
   assert.equal(allowed("/api/peter-page", "GET", "peter"), true);
   assert.equal(
