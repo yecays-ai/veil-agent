@@ -1,12 +1,12 @@
 """Install the optional local Windows voice models in a separate environment."""
-from hashlib import sha256
-from pathlib import Path
 import subprocess
 import sys
 import tarfile
 import tempfile
-from urllib.request import urlretrieve
 import venv
+from hashlib import sha256
+from pathlib import Path
+from urllib.request import urlretrieve
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = ROOT / ".deps" / "voice-wake"

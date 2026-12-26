@@ -1,10 +1,15 @@
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
-from veil.server.voice_wake import LocalVoice, SPEAKER_MODEL, command_text, keyword_tokens
+from veil.server.voice_wake import (
+    SPEAKER_MODEL,
+    LocalVoice,
+    command_text,
+    keyword_tokens,
+)
 
 
 class VoiceWakeTests(unittest.TestCase):

@@ -6,12 +6,12 @@ import io
 import json
 import math
 import os
-from pathlib import Path
 import re
 import sys
 import threading
 import time
 import wave
+from pathlib import Path
 
 from veil.paths import atomic_write_bytes
 
