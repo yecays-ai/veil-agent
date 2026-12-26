@@ -14,6 +14,7 @@ from pathlib import Path
 from veil.brain.consolidation_state import experience_cap, load_experience_settings
 from veil.brain.recall import brain_retrieval
 from veil.brain.recall.recall_lifecycle import RecallLifecycle
+from veil.brain.recent_experiences import chat_source_guard
 from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_authority import Sidecar, attach_authority, prepare_write_receipts
 from veil.brain.storage.brain_lock import write_lock
@@ -58,9 +59,9 @@ def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='
     if events and via != 'experience-rewrite':
         event_id = events.event_for_memory(memory_id)
     elif events and (event := events.event_row_for_memory(memory_id)) and event.get('status') != 'merged':
-        event_id, title = event['event_id'], memory.title_for(memory_id) or 'Event'
+        event_id = event['event_id']
     if event_id:
-        status = events.revise(event_id, text, title, seen=seen, why=reason, merge_sources=sources,
+        status = events.revise(event_id, text, title, seen=seen, why=reason, why_remembered=why, merge_sources=sources,
                                source=source, source_key=source_key)
         return status, event_id, None
     if not sources and seen.strip() == text:
@@ -70,6 +71,8 @@ def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='
             return 'unchanged', None, None
     fields = {'bucket_id': memory_id, 'content': text, 'edit_reason': reason,
               '_seen_bodies': {memory_id: seen, **(sources or {})}, 'archive_raw': archive_raw}
+    if source and source.get('versions'):
+        fields['_source_versions'] = source['versions']
     fields.update((k, v) for k, v in (('title', title), ('why_remembered', why)) if v)
     return 'revised', None, memory.call('trace_mem', fields, via=via)
 
@@ -89,6 +92,7 @@ class Memory(RecallLifecycle):
         memory_dir(store.root, cfg.id)
         self.diagnostics = f'{cfg.id}/memory/_agent/diagnostics.jsonl'
         self.delete_asked = None
+        self.reverify_relationship_evidence = None
         if budget is not None:
             budget.reconcile_unsettled({'ombre-model-estimate', 'embedding-estimate', 'memory-extraction'})
         self.mutex = threading.RLock()
@@ -175,6 +179,7 @@ class Memory(RecallLifecycle):
                       else self.write_fingerprint({k: v for k, v in args.items() if k != '_panel_edit'})
                       if name == 'trace_mem' and args.get('_panel_edit') is False else None)
             reply, seq, op_id = authority.call(name, args, embedder=embedder, via=via,
+                                               if_current=chat_source_guard(self, args.get('_source_versions')),
                                                claim=(op_id, self.write_fingerprint(args), legacy))
             authority.acknowledge(seq, op_id)
         except Exception as exc:
@@ -230,14 +235,7 @@ class Memory(RecallLifecycle):
 
     def is_hidden(self, memory_id):
         """True when hidden from model recall (missing, tombstoned, deleted, pending delete, archived, or read error)."""
-        def _check(reader):
-            row = self._visibility_row(reader, memory_id)
-            # Fail closed on missing rows or non-visible lifecycle states via the shared recall_visible rule.
-            if row is None:
-                return True
-            return not recall_visible(row)
-
-        return self._brain_read(_check, default=True)
+        return not self._brain_read(lambda reader: recall_visible(self._visibility_row(reader, memory_id)), default=False)
 
     # ---------- Visibility & diagnostics ----------
 
@@ -366,6 +364,11 @@ class Memory(RecallLifecycle):
             erase_experience_drafts(self.store, self.cfg.id, memory_id)
             brain_writer.hard_delete(conn, memory_id, 'erase after confirmed delete')
         self.release_recall((memory_id,))
+        if self.reverify_relationship_evidence:
+            try:
+                self.reverify_relationship_evidence()
+            except (OSError, UserError) as exc:
+                self.messages.put(f'记忆已删除，关系依据暂时无法复核（{type(exc).__name__}）。')
         return True
 
     def _retire_legacy_shadow(self):

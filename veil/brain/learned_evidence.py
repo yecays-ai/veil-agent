@@ -4,7 +4,7 @@ import re
 import sqlite3
 import time
 
-from veil.brain.storage.brain_events import STAGE_EVIDENCE
+from veil.brain.storage.brain_events import STAGE_EVIDENCE, chat_revisions
 from veil.brain.storage.brain_read import connect_readonly
 from veil.brain.storage.primitives import SOURCE_REF, norm_text as _norm_text
 from veil.core.agent_types import character_can_read_chat, character_chat_text, identity_text, message_id_for, timeline_time, whisper_payload
@@ -68,13 +68,37 @@ def _lift_exact_veto(block, text):
         block['vetoed'] = [r for r in block['vetoed'] if not (isinstance(r, dict) and r.get('norm_text') == norm)]
 
 
+def chat_quote_matches(quote, original, limit):
+    text = ' '.join(original.split())
+    return quote == text or quote == text[:limit]
+
+
+def chat_unchanged_since(row, saved_at):
+    """An ID alone cannot identify the original text after a later edit."""
+    if not row:
+        return False
+    edited = row.get('edited_at')
+    return not edited or float('-inf') < timeline_time(edited) <= timeline_time(saved_at)
+
+
+def current_chat_evidence(row, quote, saved_at, limit):
+    if not row or row['role'] != 'user':
+        return False
+    if quote is not None:
+        return chat_quote_matches(quote, row['text'], limit)
+    return chat_unchanged_since(row, saved_at)
+
+
 class LearnedEvidence:
     """Resolve and verify source records without changing the profile."""
 
     def _chat_user_index(self, budget=None, *, ids=None):
+        return self.chat_index(self.root / 'chat.jsonl', budget, ids=ids)
+
+    @staticmethod
+    def chat_index(path, budget=None, *, ids=None, roles=('user',)):
         """One read-only scan of complete lines in chat.jsonl for a verification pass."""
-        path = self.root / 'chat.jsonl'
-        if not path.exists():
+        if (ids is not None and not ids) or not path.exists():
             return {}
         seen, seq = {}, 0
         try:
@@ -103,9 +127,9 @@ class LearnedEvidence:
                         if not isinstance(mid, str) or not SOURCE_REF.fullmatch(f'chat:{mid}') or (ids is not None and mid not in ids):
                             continue
                         text = character_chat_text(row.get('content') if 'content' in row else row.get('text'), mid)
-                        if (mid not in seen and not row.get('recalled') and row.get('role') == 'user' and character_can_read_chat(row)
+                        if (mid not in seen and not row.get('recalled') and row.get('role') in roles and character_can_read_chat(row)
                                 and isinstance(text, str) and text.strip() and '\ufffd' not in text):
-                            seen[mid] = {'role': 'user', 'text': text, 'edited_at': row.get('edited_at'),
+                            seen[mid] = {'role': row['role'], 'text': text, 'edited_at': row.get('edited_at'),
                                          'time': row.get('time') if isinstance(row.get('time'), str) else '', 'seq': seq}
                         else:
                             seen[mid] = None
@@ -113,30 +137,18 @@ class LearnedEvidence:
             return None
         return None if (budget is not None and budget.expired()) else {k: v for k, v in seen.items() if v is not None}
 
-    def _chat_lookup(self, mid, budget=None, chat_index=None):
-        if not isinstance(mid, str) or not mid:
-            return None, 'missing'
-        if chat_index is None:
-            chat_index = self._chat_user_index(budget, ids={mid})
-        if chat_index is None:
-            return None, 'unavailable'
-        info = chat_index.get(mid)
-        return (dict(info), 'ok') if info is not None else (None, 'missing')
-
-    def _resolve_db_evidence(self, pointer_kind, pointer_id, chat_index, budget=None):
+    def _resolve_db_evidence(self, pointer_kind, pointer_id, chat_index, budget):
         """Resolve event/memory pointers with bounded pages and one shared wall-clock budget."""
-        result = {'exists': False, 'unavailable': False, 'missing_origin': False,
-                  'origins': set(), 'infos': {}, 'truncated': False, 'scanned': 0}
+        result = {'unavailable': False, 'missing_origin': True, 'infos': {}}
         try:
             (self.root / 'brain.db').stat()
         except FileNotFoundError:
             return result
         except OSError:
             return {**result, 'unavailable': True}
-        if budget is not None and budget.expired():
-            return {**result, 'unavailable': True, 'reason': 'evidence_budget_exhausted'}
-        remaining = budget.remaining() if budget is not None else 1.0
-        timeout = next((e for e in (1, .8, .4, .2, .1) if e <= remaining), .05)
+        if budget.expired():
+            return {**result, 'unavailable': True}
+        timeout = min(1.0, budget.remaining())
         conn = None
         try:
             conn = connect_readonly(self.root / 'brain.db', timeout=timeout)
@@ -152,19 +164,13 @@ class LearnedEvidence:
                     'SELECT 1 FROM memories WHERE id=? AND is_tombstone=0 AND is_deleted=0', (memory_id,)).fetchone() is None
             ):
                 return result
-            result['exists'] = True
-            if chat_index is None:
-                return {**result, 'unavailable': True}
+            result['missing_origin'] = False
 
-            def verify(mid, copied):
-                if not isinstance(mid, str):
-                    result['missing_origin'] = True
-                    return
-                raw, status = self._chat_lookup(mid, budget, chat_index=chat_index)
-                if status == 'unavailable':
-                    result['unavailable'] = True
-                elif raw and isinstance(copied, str) and copied.strip() and ' '.join(copied.split()) == ' '.join(raw['text'].split()):
-                    result['origins'].add(mid)
+            def verify(mid, copied=None, revision_at=None):
+                raw = chat_index.get(mid) if isinstance(mid, str) else None
+                if isinstance(copied, str):
+                    copied = ' '.join(copied.split())
+                if current_chat_evidence(raw, copied, revision_at, None):
                     result['infos'][mid] = raw
                 else:
                     result['missing_origin'] = True
@@ -172,31 +178,37 @@ class LearnedEvidence:
             def read_pages(sql, owner, pages, size=50):
                 cursor = None
                 for _ in range(pages):
-                    if budget is not None and budget.expired():
-                        result.update(unavailable=True, reason='evidence_budget_exhausted')
+                    if budget.expired():
+                        result['unavailable'] = True
                         return
                     if cursor is None:
                         cursor = conn.execute(sql + ' LIMIT ?', (owner, pages * size))
                     yield cursor.fetchmany(size)
 
+            revisions = {}
             if 'event_ledger' in tables and 'events' in tables:
                 owner = 'event_id' if pointer_kind == 'event' else 'memory_id'
-                for rows in read_pages(f"SELECT payload_json FROM {STAGE_EVIDENCE} WHERE {owner}=? ORDER BY ledger_seq DESC,id DESC",
+                revisions = chat_revisions(conn, (r[0] for r in conn.execute(f'SELECT event_id FROM events WHERE {owner}=?', (pointer_id,))))
+                for revision in revisions.values():
+                    for mid in revision['source'].get('message_ids', []):
+                        verify(mid, revision_at=revision.get('at'))
+                for rows in read_pages(f"SELECT event_id,id,payload_json FROM {STAGE_EVIDENCE} WHERE {owner}=? ORDER BY ledger_seq DESC,id DESC",
                                        pointer_id, EVIDENCE_STAGE_PAGES, EVIDENCE_PAGE_ROWS):
-                    result['scanned'] += len(rows)
                     for row in rows:
+                        if row['event_id'] in revisions and row['id'] <= revisions[row['event_id']]['ledger_id']:
+                            continue
                         try:
                             payload = json.loads(row['payload_json'])
                         except (ValueError, TypeError):
                             continue
                         if isinstance(payload, dict) and payload.get('kind') == 'chat' and payload.get('role') == 'user':
-                            verify(payload.get('message_id'), payload.get('text'))
-                    if result['origins'] or len(rows) < EVIDENCE_PAGE_ROWS:
+                            verify(payload.get('message_id'), payload.get('text') or '')
+                    if result['infos'] or len(rows) < EVIDENCE_PAGE_ROWS:
                         break
                 else:
-                    result.update(truncated=True, unavailable=True, reason='evidence_window_truncated')
+                    result['unavailable'] = True
 
-            if memory_id and 'quotes' in tables:
+            if memory_id and not revisions and 'quotes' in tables:
                 quote_texts, quote_truncated = set(), False
                 for rows in read_pages("SELECT text FROM quotes WHERE memory_id=? AND speaker='user' ORDER BY ord,rowid",
                                        memory_id, EVIDENCE_QUOTE_PAGES):
@@ -214,21 +226,19 @@ class LearnedEvidence:
                         for (ref,) in rows:
                             mid = ref.removeprefix('chat:') if isinstance(ref, str) else None
                             if (raw := chat_index.get(mid)) and ' '.join(raw['text'].split()) in quote_texts:
-                                result['origins'].add(mid)
                                 result['infos'][mid] = raw
-                        if result['origins'] or len(rows) < 50:
+                        if result['infos'] or len(rows) < 50:
                             break
                     else:
                         quote_truncated = True
-                if quote_texts and not result['origins']:
-                    if quote_truncated or (budget is not None and budget.expired()):
-                        result.update(truncated=True, unavailable=True)
-                        result.setdefault('reason', 'evidence_window_truncated')
+                if quote_texts and not result['infos']:
+                    if quote_truncated or budget.expired():
+                        result['unavailable'] = True
                     else:
                         result['missing_origin'] = True
             return result
         except (sqlite3.Error, OSError, ValueError):
-            return dict(exists=False, unavailable=True, missing_origin=False, origins=set(), infos={}, truncated=False, scanned=0)
+            return {'unavailable': True, 'missing_origin': False, 'infos': {}}
         finally:
             if conn is not None:
                 conn.close()
@@ -254,8 +264,7 @@ class LearnedEvidence:
             if kind == 'chat':
                 # Edits keep the bubble ID, but a later version cannot support an earlier citation.
                 info = chat_index.get(value)
-                if info is None or (cited_at is not None and info.get('edited_at')
-                                    and timeline_time(info['edited_at']) > timeline_time(cited_at)):
+                if info is None or (cited_at is not None and not chat_unchanged_since(info, cited_at)):
                     dropped.append(source)
                     missing_refs.append(source)
                     continue
@@ -263,9 +272,13 @@ class LearnedEvidence:
             elif kind in ('event', 'memory'):
                 resolved = self._resolve_db_evidence(kind, value, chat_index, budget)
                 any_unavailable |= resolved['unavailable']
-                origins = resolved['origins']
-                resolved_infos.update(resolved.get('infos') or {})
-                if not resolved['unavailable'] and (not resolved['exists'] or resolved['missing_origin']):
+                # A later event update cannot retroactively supply proof for an earlier claim.
+                origins = {mid for mid, raw in resolved['infos'].items() if not cited_at
+                           or max(timeline_time(raw.get('time')), timeline_time(raw.get('edited_at'))) <= timeline_time(cited_at)}
+                resolved_infos.update((mid, resolved['infos'][mid]) for mid in origins)
+                if resolved['infos'] and not origins:
+                    resolved['missing_origin'] = True
+                if not resolved['unavailable'] and resolved['missing_origin']:
                     missing_refs.append(source)
             else:
                 kept_refs.append(source)
@@ -287,7 +300,7 @@ class LearnedEvidence:
             'evidence_state': evidence_state, 'rebutted': rebutted, 'budget_exhausted': budget.expired(),
         }
 
-    def _is_rebutted_by_lan(self, claim_text, data, *, section=None):
+    def _is_rebutted_by_lan(self, claim_text, data):
         if not _norm_text(claim_text) or not isinstance(data, dict):
             return False
         if any(isinstance(v, dict) and _matches_governed_claim(claim_text, v.get('text', ''))

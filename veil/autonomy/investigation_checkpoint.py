@@ -81,6 +81,21 @@ class InvestigationCheckpoint:
         except OSError as exc:
             raise UserError('Investigation checkpoint could not be saved safely.') from exc
 
+    def forget_request_goals(self, request_ids):
+        """Discard the superseded wording only. Tool receipts still guard against replay."""
+        with self.store.mutex:
+            if not request_ids or not (task := self._read()):
+                return
+            work = task.get('work') or {}
+            task_match = task['request_id'] in request_ids
+            work_match = work.get('goal_source') == 'request' and work.get('request_id', task['request_id']) in request_ids
+            if task_match:
+                task['goal'] = ''
+            if work_match:
+                work.update(goal='', goal_source='')
+            if task_match or work_match:
+                self._save(task)
+
     def resumes(self, retry_of_request_id):
         if not retry_of_request_id:
             return False
@@ -292,9 +307,11 @@ class InvestigationCheckpoint:
             long_task_id = str((active_task or {}).get('task_id') or '')
             if current and current.get('goal') != goal and goal:
                 current = None
+            request_id = stored['request_id']
             if not goal and current and current.get('goal'):
                 goal, source = current['goal'], current['goal_source']
-            projection = {'goal': goal, 'goal_source': source, 'next_step': next_step,
+                request_id = current.get('request_id', request_id)
+            projection = {'goal': goal, 'goal_source': source, 'request_id': request_id, 'next_step': next_step,
                           'confirmed': confirmed[-MAX_WORK_CONFIRMED:], 'unconfirmed': unconfirmed,
                           'failed': failed[-MAX_WORK_FAILED:], 'long_task_id': long_task_id}
             if current is None:

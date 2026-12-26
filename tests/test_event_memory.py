@@ -169,6 +169,12 @@ class EventMemoryTests(unittest.TestCase):
         chat.send('Where exactly did I say the observatory spare key was?')
         self.assertEqual(['recall', 'memory_timeline', 'dig_back'], called)
         self.assertIn(tail, [row['content'] for row in self.base_store.read(path) if row['role'] == 'assistant'])
+        eid, = self.native.events.events()
+        self.base_store.update_record(path, 0, {'content': 'Changed plans.'})
+        timeline = self.native.invoke('memory_timeline', {'event_id': eid})[0]
+        self.assertIn('We talked about the observatory.', timeline)
+        self.assertNotIn('observatory-original', timeline)
+        self.assertNotIn('A long update', timeline)
 
     def test_trace_uses_visible_spacing_and_restore_recovers_the_original_title(self):
         self.save('First sentence.', 'Original title')
@@ -193,11 +199,40 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(self.native.events.detail(event['event_id'])['story'], 'Corrected again.')
         self.assertEqual(self.memory.content_for(memory_id), 'Corrected again.')
         self.assertEqual(state, '成功', result)
+        self.assertEqual(self.native.events.detail(event['event_id'])['title'], 'New title')
         chosen = next(row for row in self.native.panel_versions(memory_id) if row['body'] == story)
         self.assertTrue(self.native.panel_restore_version(memory_id, chosen['index'])[0])
         self.assertEqual(self.memory.title_for(memory_id), 'Original title')
         self.assertEqual(self.native.events.detail(event['event_id'])['story'], story)
         self.assertEqual(self.memory.content_for(memory_id), visible)
+
+    def test_title_and_reason_survive_a_targeted_rewrite(self):
+        saved = self.native.events.record('Lantern at dawn.', 'Lantern', why='Old reason')
+        mid = saved['memory_id']
+        self.native._search({'query': 'Lantern'})
+        self.assertEqual(self.native.invoke('trace_mem', {'bucket_id': mid, 'title': 'Sunrise'})[1], '成功')
+        self.assertEqual(self.native.events.detail(saved['event_id'])['title'], 'Sunrise')
+        result, state, _ = self.native.invoke('hold', {'target_id': mid, 'content': 'Another dawn.', 'why_remembered': 'New reason'})
+        self.assertEqual(state, '成功', result)
+        row = self.memory._brain_read(lambda r: r.memory(mid))
+        self.assertEqual((row['title'], row['why_remembered']), ('Sunrise', 'New reason'))
+
+    def test_reason_only_panel_edit_wins_even_during_embedding(self):
+        saved = self.native.events.record('Lantern at dawn.', 'Lantern', why='Old reason')
+        mid = saved['memory_id']
+        self.native._search({'query': 'Lantern'})
+        edits = []
+
+        def edit(_):
+            edits.append(self.native.panel_edit(mid, {'why_remembered': 'My own reason.'})[0])
+
+        with patch.object(self.memory, 'embedder', return_value=edit):
+            result = self.native.invoke('hold', {'target_id': mid, 'content': 'Another dawn.', 'why_remembered': 'Stale reason.'})
+        self.assertEqual(edits, [True])
+        self.assertEqual(result[1], '被拒绝', result)
+        self.assertEqual(self.native.invoke('trace_mem', {'bucket_id': mid, 'why_remembered': 'Stale reason.'})[1], '被拒绝')
+        row = self.memory._brain_read(lambda reader: reader.memory(mid))
+        self.assertEqual((row['body'], row['why_remembered']), ('Lantern at dawn.', 'My own reason.'))
 
     def test_keep_existing_story_still_commits_new_timeline_stage(self):
         old = 'I got absorbed in the workshop before texting. She felt forgotten.'
@@ -335,15 +370,32 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(events._event(eid)['story'], old['story'])
         self.assertEqual(len(events.stages(eid)), 2)
 
+    def test_old_archive_mark_is_cleared_only_without_user_edits(self):
+        from veil.brain.storage import brain_writer
+        from veil.brain.storage.brain_migrate import migrate_role
+
+        for edited in (False, True):
+            saved = self.native.events.record('A fictional festival.', 'Festival')
+            mid = saved['memory_id']
+            if edited:
+                self.assertTrue(self.native.panel_edit(mid, {'title': 'My festival'})[0])
+            self.assertTrue(self.native.panel_archive(mid)[0])
+            def old_mark(db):
+                stamp = db.execute("SELECT time FROM sidecar_events WHERE memory_id=? AND kind='archived'", (mid,)).fetchone()[0]
+                brain_writer.apply_sidecar(db, {'memory_id': mid, 'kind': 'lan_edit', 'time': stamp})
+            self.memory.brain_authority.write_event_rows(old_mark)
+            self.assertTrue(self.native.panel_unarchive(mid)[0])
+            migrate_role(self.store, self.cfg.id)
+            self.assertEqual(bool(self.native.sidecar.get(mid).get('lan_edited')), edited)
+
     def test_archived_story_waits_for_restore_before_running_dream(self):
         from veil.brain.brain_health import run_health_scan
-        from veil.brain.storage import brain_writer
 
         events = self.native.events
         saved = events.record('The lantern first glowed.', 'Lantern')
         eid, mid = saved['event_id'], saved['memory_id']
         fixture_event_append(self.memory, 'events', {**events._event(eid), 'story_pending': True, 'dirty': True})
-        self.memory.brain_authority.write_event_rows(lambda db: brain_writer.apply_set_state(db, mid, archived=True))
+        self.assertTrue(self.native.panel_archive(mid)[0])
 
         def timeline_check():
             report = run_health_scan(self.store.root, self.cfg.id, self.memory.brain_authority.db_path, persist=False)
@@ -971,6 +1023,23 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(stage.get('interpretation'), 'I thought she was angry.')
         detail = self.native.events.detail(first['event_id'])
         self.assertEqual(detail['belief_history'][0]['belief'], 'I thought she was angry.')
+
+    def test_duplicate_hold_cannot_change_a_protected_stage(self):
+        args = dict(title='Walk', content='A rainbow.', interpretation='Clear skies.')
+        self.assertEqual(self.native.invoke('hold', args)[1], '成功')
+        reply, status, _ = self.native.invoke('hold', args)
+        self.assertEqual(status, '成功')
+        self.assertIn('Nothing changed', reply)
+        event, = self.native.events.events().values()
+        mid = event['memory_id']
+        self.assertTrue(self.native.panel_lock(mid, True)[0])
+        for state in ('locked', 'archived'):
+            if state == 'archived':
+                self.assertTrue(self.native.panel_lock(mid, False)[0])
+                self.assertTrue(self.native.panel_archive(mid)[0])
+            self.assertEqual(self.native.invoke('hold', dict(args, interpretation='Storm.'))[1], '被拒绝')
+            self.assertEqual(self.native.events.stages(event['event_id'])[0]['interpretation'], 'Clear skies.')
+        self.assertEqual(self.native.invoke('hold', args)[1], '被拒绝')
 
     def test_full_chain_three_saves_tidy_lan_split_move_restart(self):
         self.use_brain()

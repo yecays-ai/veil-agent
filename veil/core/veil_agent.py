@@ -124,6 +124,8 @@ class Chat:
                 ps.update(file=Path(ps['file']).with_suffix('.json').name, legacy_file=ps.get('legacy_file', ps['file']),
                           facts_max_bytes=ps.get('facts_max_bytes') or ps.get('max_bytes', 3000))
             self.profile = LearnedContext(store.root, cfg.id, ps, cfg=cfg)
+            if self.memory is not None:
+                self.memory.reverify_relationship_evidence = self.profile.reverify_relationship_evidence
         if getattr(cfg, 'user_persona', None) and getattr(cfg, 'persona_path', None):
             from veil.persona.user_persona import UserPersona
             self.user_persona = UserPersona(Path(cfg.persona_path).parent, cfg.user_persona, cfg=cfg)

@@ -188,7 +188,7 @@ class ProfileMaintenance:
         raise UserError(f'{section} 分区超出独立上限 {over} 字节（当前 {after} / {limit} B）；没有保存。'
                         f'请精简 {section} 分区至少 {over} 字节，其他分区不受影响。')
 
-    def rewrite_dream_section(self, section, old_text, new_text, *, status='uncertain', sources=(), idempotency_key=None):
+    def rewrite_dream_section(self, section, old_text, new_text, *, status='uncertain', sources=(), idempotency_key=None, if_current=None):
         name = 'profile_replace'
         if section not in ('facts', 'growth') or not isinstance(old_text, str) or not isinstance(new_text, str):
             return 'Dream rewrite needs facts or growth and complete text.', '被拒绝', {'code': 'rejected'}
@@ -223,6 +223,8 @@ class ProfileMaintenance:
             if key is not None:
                 self._remember_idempotent(data, key, fingerprint, result,
                                           guard={'kind': 'section_text', 'section': section, 'text': _norm_text(after)})
+            if if_current and not if_current():
+                return 'Evidence changed.', '被拒绝', {'code': 'stale_evidence'}
             self._commit_with_version(name, old_data, data, sources=sources)
             message, state, _ = self._capacity_receipt(data, section, result)
             return message, state, {'code': 'accepted'}
@@ -428,7 +430,7 @@ class ProfileMaintenance:
             return 'offset must be a non-negative integer.', '被拒绝', 'ongoing'
         return format_ongoing_history(data['ongoing']['items'], status, offset), '成功', 'ongoing'
 
-    def profile_edit(self, args, *, approval_preview=False, approved_base=None, dream=False):
+    def profile_edit(self, args, *, approval_preview=False, approved_base=None, dream=False, if_current=None):
         def refused(msg, code='rejected'):
             return msg, '被拒绝', ({'code': code} if dream else 'jot_about_lan')
 
@@ -473,6 +475,8 @@ class ProfileMaintenance:
                     sources = [row['id'] for row in self._evaluate_sources(refs)['raw_origins']]
                     if set(refs) - set(sources):
                         return refused('Use a chat reference from a real user message. Nothing was changed.')
+            if if_current and not if_current():
+                return refused('Evidence changed.', 'stale_evidence')
             self._commit_with_version('profile_edit', data, plan['data'], sources=sources)
             if not dream:
                 return result

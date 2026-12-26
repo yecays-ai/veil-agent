@@ -14,9 +14,9 @@ import sqlite3
 import time
 import uuid
 
-from veil.brain.storage.brain_read import raw_markdown
+from veil.brain.storage.brain_read import header_value, raw_markdown
 from veil.brain.storage.primitives import (
-    DIGEST_TABLES, digest_matches, memory_edit_revision, sha256_hex as _sha, table_fingerprints,
+    ACTIVE_MEMORY_SQL, DIGEST_TABLES, digest_matches, memory_edit_revision, sha256_hex as _sha, table_fingerprints,
 )
 
 SCHEMA_ADDITIONS = ("ALTER TABLE memories ADD COLUMN vector_state TEXT NOT NULL DEFAULT 'ready'",)
@@ -203,7 +203,7 @@ def _with_metadata(raw, values, *, body=None):
     if parts is None:
         return raw if body is None else _with_metadata(body, values)
     bom, opening, header, closing, rest = parts
-    wanted = {k: ('true' if v else 'false') if k == 'pinned' else v for k, v in values.items() if v is not None}
+    wanted = {k: ('true' if v else 'false') if k == 'pinned' else header_value(v) for k, v in values.items() if v is not None}
     lines = header.splitlines(keepends=True)
     newline = '\r\n' if '\r\n' in (lines[0] if lines else '') else '\n'
     seen, out = set(), []
@@ -304,7 +304,7 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
 
 
 def apply_update_memory(connection, memory_id, changes, *, vector=None, state=None, operation_reason='',
-                        why_remembered='', archive_raw=False, embedder_model='', archive_body=None, event_id=''):
+                        archive_raw=False, embedder_model='', archive_body=None, event_id=''):
     cursor = connection.cursor()
     cursor.row_factory = sqlite3.Row
     row = cursor.execute('SELECT id,title,type,created,importance,pinned,why_remembered,meaning,body,raw_markdown,vector_state '
@@ -315,6 +315,7 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     card = row['raw_markdown']
     old_state = row['vector_state']
     changes = dict(changes)
+    why_remembered = changes.get('why_remembered') or ''
     if changes.get('body') == old_body:
         changes.pop('body', None)
     body_changed = 'body' in changes
@@ -350,7 +351,7 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     )
     body_sha, raw_hash = _sha(body), ''
     if card != b'':
-        metadata = {k: changes[k] for k in ('title', 'importance', 'pinned') if k in changes}
+        metadata = {k: changes[k] for k in ('title', 'importance', 'pinned', 'why_remembered') if k in changes}
         if isinstance(card, bytes) and not metadata:
             raw_hash = _sha(card + body.encode('utf-8'))
         else:
@@ -398,9 +399,9 @@ def apply_set_state(db, key, *, archived, reason=''):
         raise KeyError(key)
     bucket, kind = ('archive', 'archived') if archived else ('dynamic', 'dynamic')
     if not archived:
-        db.execute('UPDATE memories SET is_deleted=0,deleted_at=NULL WHERE id=?', (key,))
         _sidecar(db, key, 'restored')
-    db.execute('UPDATE memories SET bucket=?,type=? WHERE id=?', (bucket, kind, key))
+    db.execute('UPDATE memories SET bucket=?,type=?,deleted_at=CASE WHEN ? THEN deleted_at END WHERE id=?',
+               (bucket, kind, archived, key))
     _sidecar(db, key, 'archived' if archived else 'unarchived')
     if not archived:
         db.execute('UPDATE sidecar_state SET merged_into=NULL WHERE memory_id=?', (key,))
@@ -558,19 +559,27 @@ def apply_merge_into(connection, source_id, target_id, reason=''):
     _journal(connection, 'merge', source_id, {'target': target_id}, 'saved')
 
 
+PENDING_VECTORS = f"FROM memories m WHERE m.vector_state='pending' AND {ACTIVE_MEMORY_SQL}"
+
+
 def retry_pending_vectors(open_db, embedder, *, model='', after=0):
     with open_db() as connection:
         ensure_schema(connection)
-        pending = "vector_state='pending' AND is_deleted=0 AND is_tombstone=0"
-        total = connection.execute(f'SELECT count(*) FROM memories WHERE {pending}').fetchone()[0]
+        total = connection.execute(f'SELECT count(*) {PENDING_VECTORS}').fetchone()[0]
         model, stored_model = str(model or '').strip() or embedding_model_of(embedder), _meta_model(connection)
         if total and stored_model and model and stored_model != model:
             return {'retried': 0, 'saved': 0, 'pending': total, 'cursor': after, 'blocked': 'embedding_model_mismatch',
                     'stored_model': stored_model, 'current_model': model}
-        query = f'SELECT rowid,id,body FROM memories WHERE {pending} AND rowid>? ORDER BY rowid LIMIT 11'
+        query = f'SELECT m.rowid,m.id {PENDING_VECTORS} AND m.rowid>? ORDER BY m.rowid LIMIT 11'
         rows = connection.execute(query, (after,)).fetchall() or (connection.execute(query, (0,)).fetchall() if after else [])
     saved = retried = 0
-    for retried, (after, memory_id, body) in enumerate(rows, 1):
+    for after, memory_id in rows:
+        with open_db() as connection:
+            row = connection.execute(f'SELECT m.body {PENDING_VECTORS} AND m.id=?', (memory_id,)).fetchone()
+        if not row:
+            continue
+        body = row[0]
+        retried += 1
         try:
             values = _valid_vector(embedder(body))
         except Exception as exc:
@@ -581,7 +590,7 @@ def retry_pending_vectors(open_db, embedder, *, model='', after=0):
             continue
         try:
             with open_db() as connection, _write_tx(connection):
-                if not connection.execute(f'SELECT 1 FROM memories WHERE id=? AND body=? AND {pending}',
+                if not connection.execute(f'SELECT 1 {PENDING_VECTORS} AND m.id=? AND m.body=?',
                                           (memory_id, body)).fetchone():
                     continue
                 values, _, _ = _vector_compat(connection, values, 'ready', model)

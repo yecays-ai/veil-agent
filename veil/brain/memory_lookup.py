@@ -42,10 +42,6 @@ class MemoryLookup:
             return reader.catalog_snapshot()
 
     @staticmethod
-    def _public_memory(row):
-        return public_memory_visible(row)
-
-    @staticmethod
     def _library_stats(records, stamps, counts):
         events, archived = counts
         size = sum(size for _, _, size in records.values())
@@ -116,7 +112,7 @@ class MemoryLookup:
         with BrainRead(self.memory.brain_authority.db_path) as reader:
             reader.connection.execute('BEGIN')
             record = reader.memory(key)
-            if not self._public_memory(record):
+            if not public_memory_visible(record):
                 return 'This memory does not exist or cannot be read.', '被拒绝', 'read_memory'
             title = record.get('title') or record.get('name') or key
             if record['raw_markdown'] == b'' and not record['why_remembered']:
@@ -129,7 +125,7 @@ class MemoryLookup:
             if offset > len(raw):
                 return 'The requested offset is beyond the current memory length. Re-read it from offset=0.', '被拒绝', 'read_memory'
             try:
-                related = reader.related_memory_refs(key, self._public_memory) if offset == 0 else []
+                related = reader.related_memory_refs(key) if offset == 0 else []
             except SQLiteError:
                 related = []
         result = render_memory_read_page(key, raw, offset, version, related, result_limit)
@@ -161,13 +157,13 @@ class MemoryLookup:
         def _read_history(reader):
             reader.connection.execute('BEGIN')
             entry = reader.memory(memory_id)
-            if not self._public_memory(entry):
+            if not public_memory_visible(entry):
                 return entry, []
             return entry, list(reversed(reader.versions(memory_id)))
 
         entry, rows = self.memory._brain_read(_read_history, default=(None, []))
         self.memory._visible_rows({memory_id}, {memory_id: entry} if entry is not None else {})
-        if not self._public_memory(entry):
+        if not public_memory_visible(entry):
             return 'This memory is archived, deleted, or unavailable.', '被拒绝', memory_id
         summary = entry.get('title') or entry.get('name') or memory_id
         if not rows:

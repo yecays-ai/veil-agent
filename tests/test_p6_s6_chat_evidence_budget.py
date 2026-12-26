@@ -34,13 +34,13 @@ class ChatEvidenceIndexTests(unittest.TestCase):
         index = self.lc._chat_user_index()
         self.assertNotIn('u1', index)
         self.assertIn('u2', index)
-        self.assertEqual('missing', self.lc._chat_lookup('u1', chat_index=index)[1])
+        self.assertEqual(self.lc._evaluate_sources(['chat:u1'], chat_index=index)['evidence_state'], 'invalid')
 
     def test_rejected_user_text_is_not_source_evidence(self):
         self.write_rows([self.user_row('u1', 'delivered'), self.user_row('u2', 'blocked', delivery_rejected='blocked')])
         index = self.lc._chat_user_index()
         self.assertEqual(set(index), {'u1'})
-        self.assertEqual('missing', self.lc._chat_lookup('u2', chat_index=index)[1])
+        self.assertEqual(self.lc._evaluate_sources(['chat:u2'], chat_index=index)['valid_origin_count'], 0)
 
     def test_deleted_log_is_missing_evidence(self):
         self.write_rows([self.user_row('u1', '会被删除。')])
@@ -48,7 +48,7 @@ class ChatEvidenceIndexTests(unittest.TestCase):
         self.chat.unlink()
         index = self.lc._chat_user_index()
         self.assertEqual({}, index)
-        self.assertEqual('missing', self.lc._chat_lookup('u1', chat_index=index)[1])
+        self.assertEqual(self.lc._evaluate_sources(['chat:u1'])['evidence_state'], 'invalid')
 
     def test_duplicate_and_recalled_rows_are_never_evidence(self):
         self.write_rows([
@@ -59,10 +59,7 @@ class ChatEvidenceIndexTests(unittest.TestCase):
         index = self.lc._chat_user_index()
         self.assertNotIn('u1', index)
         self.assertNotIn('u2', index)
-        self.assertEqual('missing', self.lc._chat_lookup('u1')[1])
-        info, status = self.lc._chat_lookup('u2')
-        self.assertEqual('missing', status)
-        self.assertIsNone(info)
+        self.assertEqual(self.lc._evaluate_sources(['chat:u1', 'chat:u2'])['valid_origin_count'], 0)
 
     def test_torn_tail_line_and_expired_budget(self):
         self.chat.write_text(
@@ -80,7 +77,7 @@ class ChatEvidenceIndexTests(unittest.TestCase):
                 return True
 
         self.assertIsNone(self.lc._chat_user_index(ExpiredBudget()))
-        self.assertEqual((None, 'unavailable'), self.lc._chat_lookup('u1', ExpiredBudget()))
+        self.assertEqual(self.lc._evaluate_sources(['chat:u1'], budget=ExpiredBudget())['evidence_state'], 'unavailable')
 
 
 if __name__ == '__main__':

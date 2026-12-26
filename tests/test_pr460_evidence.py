@@ -19,7 +19,7 @@ class Pr460EvidenceTests(unittest.TestCase):
         self.db.executescript("""
             CREATE TABLE memories (id TEXT, is_tombstone INTEGER, is_deleted INTEGER);
             CREATE TABLE events (event_id TEXT, memory_id TEXT);
-            CREATE TABLE event_stages (stage_id TEXT PRIMARY KEY, event_id TEXT);
+            CREATE TABLE event_stages (stage_id TEXT PRIMARY KEY, event_id TEXT, state TEXT);
             CREATE TABLE event_ledger (id INTEGER PRIMARY KEY, ledger_seq INTEGER, kind TEXT,
                                        event_id TEXT, payload_json TEXT,stage_id TEXT,memory_id TEXT);
             CREATE TABLE quotes (memory_id TEXT, ord INTEGER, speaker TEXT, text TEXT);
