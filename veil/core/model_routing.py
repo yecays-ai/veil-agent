@@ -11,7 +11,7 @@ import time
 from veil.core.agent_types import BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now
 from veil.core.facts import is_deepseek_official, is_openai_official, requires_user_wake_after_system, thinking_enabled
 from veil.core.model_client import complete_reserved_request
-from veil.core.model_settings import BUILTIN_PREFIX, TOKEN_PRICES, SettingsError, output_capacity
+from veil.core.model_settings import BUILTIN_PREFIX, PLAN_LOGIN, PLAN_PROTOCOL, TOKEN_PRICES, SettingsError, output_capacity
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 
@@ -426,6 +426,8 @@ class ModelRouter:
             if not cfg.models.is_authorized(mid, role=role):
                 return 'not_authorized', None
             if self._should_check_key(base_cfg, model, for_select=select_only) and not candidate.get('key_set', False):
+                if cfg.provider.get('protocol') == PLAN_PROTOCOL:
+                    raise RequestNotSent(PLAN_LOGIN)
                 return 'missing_key', None
         if (health := self.candidate_health(mid))['in_cooldown'] and not ignore_cooldown:
             return f"in_cooldown:{health['cooldown_until']}", None

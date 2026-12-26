@@ -16,6 +16,7 @@ from veil.core.facts import (
     image_tokens_for_provider, native_token_limits, usage_status_for,
 )
 from veil.core.model_client import complete_reserved_request
+from veil.core.model_settings import PLAN_PROTOCOL
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 from veil.system.ledger_recovery import NOT_SENT_ACCOUNTINGS, synchronized
@@ -642,7 +643,8 @@ class Budget:
         if input_bytes is not None and (type(input_bytes) is not int or input_bytes <= 0):
             raise UserError('输入长度记录无效；本次保留预留费用。')
         p = cfg.provider
-        over_bound = prompt > p['max_input_tokens'] or completion > cfg.max_output_tokens
+        over_bound = prompt > p['max_input_tokens'] or (
+            p.get('protocol') != PLAN_PROTOCOL and completion > cfg.max_output_tokens)
         if over_bound and not tolerate_over_bound:
             raise UserError('接口用量超过配置边界；已停止并保留预留费用，请核对供应商。')
         amount = self.usage_amount(p, prompt, completion, cached)

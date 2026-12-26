@@ -40,6 +40,8 @@ type Props = {
 
 export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, onError }: Props) {
   const { role, options, presetName } = state;
+  const plan = view.models.find((m) => m.id === view.use.peter)?.protocol === "chatgpt_plan";
+  const follow = plan ? "暂停，需单独选模型" : "跟随聊天模型";
 
   async function saveJsonOptions(asPreset = false) {
     try {
@@ -83,12 +85,12 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
             onChange={(e) => void selectModel(id, e.target.value, e.currentTarget)}
           >
             {(id === "delegate" || id === "image_gen") && (
-              <option value="">{id === "image_gen" ? "未配置" : "跟随聊天模型"}</option>
+              <option value="">{id === "image_gen" ? "未配置" : follow}</option>
             )}
-            {(id === "autonomy" || id === "glance") && <option value="follow-chat">跟随聊天模型</option>}
-            {view.models.map((m) => (
+            {(id === "autonomy" || id === "glance") && <option value="follow-chat">{follow}</option>}
+            {view.models.filter((m) => id === "peter" || m.protocol !== "chatgpt_plan").map((m) => (
               <option key={m.id} value={m.id}>
-                {m.label || m.model} · {m.endpoint_name}{m.key_set ? "" : "（未配置 Key）"}
+                {m.label || m.model} · {m.endpoint_name}{m.key_set ? "" : m.protocol === "chatgpt_plan" ? "（订阅未授权）" : "（未配置 Key）"}
               </option>
             ))}
           </select>
@@ -140,6 +142,7 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
               <option key={id} value={id}>{label}</option>
             ))}
           </select>
+          {plan && role === "peter" && <p className="text-xs">订阅仅支持 reasoning_effort，无法指定输出上限。</p>}
           <textarea
             aria-label="请求参数 JSON"
             rows={6}

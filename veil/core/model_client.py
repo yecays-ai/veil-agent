@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from veil.core.agent_types import RequestNotSent, UserError
 from veil.core.facts import CacheUsage, is_deepseek_official, is_openai_official, parse_cache_usage
-from veil.core.model_settings import output_capacity, read_request_key, request_options_for
+from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL, output_capacity, read_request_key, request_options_for
 
 MODEL_TIMEOUT_SECONDS = 180
 CONNECTION_KEEPALIVE_SECONDS = 90.0
@@ -287,25 +287,87 @@ def complete_reserved_request(budget, model, messages, cfg, role, reservation, *
     return response, settled, None
 
 
+def _responses_content(content):
+    if isinstance(content, str):
+        return content
+    parts = []
+    for part in content or []:
+        if part.get('type') == 'text':
+            parts.append({'type': 'input_text', 'text': part['text']})
+        elif part.get('type') == 'image_url':
+            image = part['image_url']
+            parts.append({'type': 'input_image', 'image_url': image['url'],
+                          'detail': image.get('detail', 'auto')})
+        else:
+            raise RequestNotSent('ChatGPT 订阅暂不支持此媒体类型。')
+    return parts
+
+
+def _plan_input(messages, tools):
+    items = []
+    if tools:
+        definitions = [{'type': 'function', **t['function'], 'strict': False} for t in tools]
+        items.append({'type': 'additional_tools', 'role': 'developer', 'tools': definitions})
+    for msg in messages:
+        role, content = msg['role'], _responses_content(msg.get('content'))
+        if role == 'tool':
+            items.append({'type': 'function_call_output', 'call_id': msg['tool_call_id'], 'output': content})
+        elif content:
+            items.append({'role': 'developer' if role == 'system' else role, 'content': content})
+        if role == 'assistant':
+            for tc in msg.get('tool_calls') or []:
+                fn = tc['function']
+                items.append({'type': 'function_call', 'call_id': tc['id'], 'name': fn['name'], 'arguments': fn['arguments']})
+    return items
+
+
+def _call_plan(client, model, messages, tools, options, *, want_message, detail):
+    req = {'model': model, 'input': _plan_input(messages, tools), 'store': False, 'stream': True}
+    if effort := options.get('reasoning_effort'):
+        req['reasoning'] = {'effort': effort}
+    with client.responses.create(**req) as stream:
+        for event in stream:
+            if event.type == 'response.completed':
+                final = event.response
+                break
+            if event.type in ('response.failed', 'response.incomplete', 'error'):
+                error = getattr(getattr(event, 'response', None), 'error', event)
+                if getattr(error, 'code', None) == 'subscription_sharing_usage_limit_exceeded':
+                    raise ProviderHTTPError(429, 'ChatGPT 订阅用量已达上限。')
+                raise RuntimeError('ChatGPT 订阅请求未完成。')
+        else:
+            raise RuntimeError('ChatGPT 订阅请求没有收到完成事件。')
+    calls = [SimpleNamespace(id=item.call_id, type='function',
+                             function=SimpleNamespace(name=item.name, arguments=item.arguments))
+             for item in final.output if item.type == 'function_call']
+    content = final.output_text or None
+    usage = final.usage
+    prompt = getattr(usage, 'input_tokens', None)
+    completion = getattr(usage, 'output_tokens', None)
+    body = _ModelMessage(content=content, tool_calls=calls) if want_message else (content or '')
+    result = (body, prompt, completion, parse_cache_usage(usage, prompt, final))
+    return result + ('tool_calls' if calls else 'stop',) if detail else result
+
+
 def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=None):
-    from httpx import ConnectError, ConnectTimeout
+    from httpx import Client, ConnectError, ConnectTimeout
     from openai import APIConnectionError, OpenAI
     clients, http_pools, lock = {}, {}, threading.Lock()
 
     def _snapshot(p, role):
         models = getattr(cfg, 'models', None)
+        plan = p.get('protocol') == PLAN_PROTOCOL
+        if p.get('missing'):
+            raise RequestNotSent('请先在模型设置里选择一个可用的 API 模型。')
         if models is None:
-            key = read_request_key(Path(root), None, p) if not p.get('missing') else ''
-            opts = p.get('_request_options') or {}
-            return p, key, opts
+            key = None if plan else read_request_key(root, None, p)
+            return p, key, p.get('_request_options') or {}
         with models.env_lock, models.lock:
-            if models.blocked:
-                raise RequestNotSent('模型设置保存未完成，请重启恢复。')
-            if p.get('missing'):
-                raise RequestNotSent('请先在模型设置里选择一个可用的 API 模型。')
-            key = read_request_key(Path(root), models, p)
-            opts = p.get('_request_options') if p.get('_request_options') is not None else request_options_for(p, models.data, role)
-            return dict(p), key, dict(opts)
+            if models.blocked or (plan and p.get('_settings_revision') != models.revision):
+                raise RequestNotSent('模型设置正在更新，本次未发送。')
+            key = None if plan else read_request_key(root, models, p)
+            opts = p.get('_request_options')
+            return dict(p), key, dict(opts if opts is not None else request_options_for(p, models.data, role))
 
     def client_for(p, key=None):
         if p.get('missing'):
@@ -346,6 +408,23 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
         raw_p = _provider if _provider is not None else provider if provider is not None else cfg.provider
         role = _purpose or purpose or ('background' if provider is not None else 'peter')
         p, key, options = _snapshot(raw_p, role)
+        if p.get('protocol') == PLAN_PROTOCOL:
+            from veil.core.chatgpt_plan import PlanError, access_token
+
+            if role != 'peter' or json_output or p['base_url'].rstrip('/') != PLAN_URL:
+                raise RequestNotSent('ChatGPT 订阅仅支持官方地址的普通聊天。')
+            duration = min(timeout, request_timeout) if request_timeout is not None else timeout
+            try:
+                with OpenAI(api_key=access_token(root), base_url=PLAN_URL, max_retries=0, timeout=duration,
+                            http_client=Client(timeout=duration, follow_redirects=False)) as client:
+                    return _call_plan(client, p['model'], messages, tools, options,
+                                      want_message=tools is not None or message_output, detail=detail)
+            except PlanError as exc:
+                raise RequestNotSent(str(exc)) from exc
+            except APIConnectionError as exc:
+                if isinstance(exc.__cause__, (ConnectError, ConnectTimeout)):
+                    raise RequestNotSent('未能建立 ChatGPT 连接，本次未发送。') from exc
+                raise
         if not key:
             raise RequestNotSent('本机 .env 缺少所选接口的 API Key，请按 README 填写。')
         thinking = thinking or p.get('thinking')

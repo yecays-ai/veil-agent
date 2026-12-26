@@ -13,6 +13,7 @@ import stat
 import threading
 
 from veil.core.agent_types import RequestNotSent, format_cny
+from veil.core.chatgpt_plan import PLAN_LOGIN, PLAN_PROTOCOL, PLAN_URL
 from veil.core.facts import native_token_limits
 from veil.core.runtime_env import env_file, exclusive_file_lock
 from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
@@ -170,6 +171,8 @@ def request_options_for(provider, data, role):
     scoped = by_route.get(_route_key(provider))
     if scoped is None and provider:
         scoped = by_route.get(_route_key(provider, legacy=True), {})
+    if provider and provider.get('protocol') == PLAN_PROTOCOL:
+        return {k: v for k, v in (scoped or {}).items() if k == 'reasoning_effort'}
     return {**generic, **(scoped or {})}
 
 
@@ -201,6 +204,8 @@ def request_config(cfg, role, default, *, ceiling=False, chat_limit=True):
     mid = models._effective_id(data, role)
     if not (p := models._provider(data, mid)):
         raise SettingsError('请先在模型设置里选择可用的模型。')
+    if role == 'peter' and p.get('protocol') == PLAN_PROTOCOL:
+        return request_config(cfg, 'background', default, ceiling=ceiling, chat_limit=chat_limit)
     p['_request_options'], p['_settings_revision'] = request_options_for(p, data, role), rev
     lim, _ = output_capacity(p, data, role, False if chat_limit else None)
     if models.blocked or models.revision != rev or models.data is not data:
@@ -273,6 +278,9 @@ class ModelSettings:
             return {}
 
     def _key_available(self, provider, env=None):
+        if provider.get('protocol') == PLAN_PROTOCOL:
+            from veil.core.chatgpt_plan import connected
+            return connected(self.root)
         return bool(((self._env_values() if env is None else env).get(provider.get('api_key_env') or '') or '').strip())
 
     def _recover(self):
@@ -407,9 +415,9 @@ class ModelSettings:
 
     def _effective_id(self, data, role):
         sel = self._selected(data, role)
-        if role == 'image_gen':
-            return sel
-        return self._selected(data, 'peter') if sel == FOLLOW_CHAT or (role == 'delegate' and sel is None) else sel
+        if sel == FOLLOW_CHAT or (role == 'delegate' and sel is None):
+            sel = self._selected(data, 'peter')
+        return sel if self._choice_ok(data, role, sel) else None
 
     def _active_provider(self, data, role):
         return self._provider(data, self._effective_id(data, role)) or {}
@@ -419,11 +427,16 @@ class ModelSettings:
         data['request_options'] = generic
         for role in ROLES:
             cur = options.get(role, {})
+            active = self._active_provider(data, role)
+            if previous and active.get('protocol') == PLAN_PROTOCOL:
+                if set(cur) - {'reasoning_effort'}:
+                    raise SettingsError('ChatGPT 订阅仅支持设置推理强度 reasoning_effort，无法指定输出上限。')
+                cur = {**cur, **previous['request_options'].get(role, {})}
             if basic := {k: v for k, v in cur.items() if k not in ROUTE_REQUEST_FIELDS}:
                 generic[role] = basic
             if not migrate and previous is None:
                 continue
-            route = _route_key(self._active_provider(data, role))
+            route = _route_key(active)
             before = self._active_provider(previous, role) if previous is not None else {}
             scoped = {k: v for k, v in cur.items() if k in ROUTE_REQUEST_FIELDS}
             if route is None or (previous is not None and _route_key(before) != route):
@@ -433,8 +446,9 @@ class ModelSettings:
                 continue
             if scoped or route in profiles.get(role, {}):
                 by = profiles.setdefault(role, {})
-                by[route] = scoped if scoped else by.pop(route, None)
-                if not scoped:
+                if scoped:
+                    by[route] = scoped
+                else:
                     by.pop(route, None)
                 if not by:
                     profiles.pop(role, None)
@@ -469,9 +483,18 @@ class ModelSettings:
                   'base_url': _base_url(item.get('base_url')), 'key_env': f'VEIL_KEY_{eid.upper()}'}
             if eid in endpoints:
                 raise SettingsError('两个接口不能使用相同 ID。')
+            prev = old_ep.get(eid)
+            auth = item.get('auth', (prev or {}).get('auth', 'api_key'))
+            if auth not in ('api_key', PLAN_PROTOCOL):
+                raise SettingsError('接口授权类型无效。')
+            if prev and auth != prev.get('auth', 'api_key'):
+                raise SettingsError('更改授权类型请新建接口。')
+            if auth == PLAN_PROTOCOL:
+                if ep['base_url'] != PLAN_URL or item.get('key'):
+                    raise SettingsError('ChatGPT 订阅只允许官方地址，不填写 API Key。')
+                ep['auth'] = PLAN_PROTOCOL
             endpoints[eid] = ep
-            if editing:
-                prev = old_ep.get(eid)
+            if editing and auth != PLAN_PROTOCOL:
                 changed = prev is not None and ep['base_url'] != prev['base_url']
                 if isinstance(k := item.get('key'), str) and k.strip():
                     keys[ep['key_env']] = _key(k)
@@ -503,15 +526,16 @@ class ModelSettings:
             mid = 'm' + secrets.token_hex(3)
         if item.get('endpoint') not in endpoint_ids:
             raise SettingsError('模型要选一个接口。')
-        billing = item.get('billing')
-        if billing not in ('call', 'tokens'):
+        plan = endpoint_ids[item['endpoint']].get('auth') == PLAN_PROTOCOL
+        billing = 'subscription' if plan else item.get('billing')
+        if not plan and billing not in ('call', 'tokens'):
             raise SettingsError('计费方式要选“按次”或“按 token”。')
         model = {'id': mid, 'endpoint': item['endpoint'], 'model': _text(item.get('model'), '模型名', 200),
                  'label': _text(item['label'], '显示名', 40) if str(item.get('label') or '').strip() else '',
                  'thinking': item.get('thinking', True) is not False, 'billing': billing}
         if billing == 'call':
             model['cny_per_call'] = str(_decimal(item.get('cny_per_call'), '每次价格', maximum=Decimal(100)))
-        else:
+        elif not plan:
             model.update({k: str(v) for k, v in _token_prices(item).items()})
         try:
             mi = int(item.get('max_input_tokens', DEFAULT_MAX_INPUT))
@@ -526,11 +550,14 @@ class ModelSettings:
             raise SettingsError('推理字段只能是 reasoning_content 或 reasoning。')
         if rf:
             model['reasoning_field'] = rf
-        if (proto := item.get('protocol') or 'openai') not in PROTOCOLS:
+        proto = PLAN_PROTOCOL if plan else item.get('protocol') or 'openai'
+        if not plan and proto not in PROTOCOLS:
             raise SettingsError('模型协议只能是 openai 或 gemini_native。')
         if proto != 'openai':
             model['protocol'] = proto
-        if item.get('input_modalities') is not None:
+        if plan:
+            model['input_modalities'] = ['text', 'image']
+        elif item.get('input_modalities') is not None:
             model['input_modalities'] = _check_modalities(item['input_modalities'])
         model.update(_protocol_overrides(item))
         return model
@@ -566,56 +593,62 @@ class ModelSettings:
         return p
 
     def _choice_ok(self, data, role, model_id):
-        return (role in ('glance', 'autonomy') and model_id == FOLLOW_CHAT) or self._provider(data, model_id) is not None
+        if role in ('glance', 'autonomy') and model_id == FOLLOW_CHAT:
+            return True
+        p = self._provider(data, model_id)
+        return p is not None and (role == 'peter' or p.get('protocol') != PLAN_PROTOCOL)
 
     def selected(self, role):
         with self.lock:
             return self._selected(self.data, role)
 
     def _selected(self, data, role):
+        if role in data['use']:
+            return data['use'][role]
         if role in ('delegate', 'image_gen'):
-            return data['use'].get(role)
+            return None
         if role == 'glance':
-            if (stored := data['use'].get('glance')) is not None:
-                return stored
             for m in data['models']:
-                if any(GLANCE_DEFAULT_MODEL in s for s in ((m.get('label') or '').lower(), m['model'].lower())) and self._provider(data, m['id']):
+                if GLANCE_DEFAULT_MODEL in f"{m['label']} {m['model']}".lower() and self._choice_ok(data, role, m['id']):
                     return m['id']
             for name, p in self.builtins.items():
-                if GLANCE_DEFAULT_MODEL in name.lower() or GLANCE_DEFAULT_MODEL in p['model'].lower():
+                if GLANCE_DEFAULT_MODEL in f"{name} {p['model']}".lower():
                     return BUILTIN_PREFIX + name
-            return FOLLOW_CHAT
-        if role == 'autonomy' and 'autonomy' not in data['use']:
-            cands = (data['use'].get('peter', self.default), self.default, *(BUILTIN_PREFIX + n for n in self.builtins), *(m['id'] for m in data['models']))
-            return next((mid for mid in cands if self._choice_ok(data, role, mid)), None)
-        return data['use'].get(role, self.default)
+        return FOLLOW_CHAT if role in ('autonomy', 'glance') else self.default
 
     def chosen(self, role):
-        with self.lock:
-            if self.blocked:
-                raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
-            mid = self._effective_id(self.data, role)
-            if (p := self._provider(self.data, mid)) is None:
-                msgs = {'peter': '还没有可用的聊天模型；请先在模型设置里选择。', 'background': '还没有可用的记忆后台模型；请先在模型设置里选择。',
-                        'autonomy': '自主活动尚无可用的 API 模型；请先添加或启用一个 API 模型。', 'image_gen': '尚未配置可选生图模型。'}
-                raise SettingsError(msgs.get(role, f'{role} 选中的模型无效；已停止模型请求。'))
-            return mid, _provider_name(mid, p), p
+        if choice := self.startup_choice(role):
+            return choice
+        if role in ('autonomy', 'glance', 'delegate') and self._active_provider(self.data, 'peter').get('protocol') == PLAN_PROTOCOL:
+            raise SettingsError(f'ChatGPT 订阅仅供聊天，请为{ROLE_LABELS[role]}单独选择模型。')
+        if role == 'image_gen':
+            raise SettingsError('尚未配置可选生图模型。')
+        raise SettingsError(f'还没有可用的{ROLE_LABELS[role]}模型；请先在模型设置里选择。')
 
     def startup_choice(self, role):
         with self.lock:
             if self.blocked:
                 raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
-            return None if self._provider(self.data, self._effective_id(self.data, role)) is None else self.chosen(role)
+            mid = self._effective_id(self.data, role)
+            if mid:
+                p = self._provider(self.data, mid)
+                return mid, _provider_name(mid, p), p
 
     def primary_id(self, role='peter'):
         with self.lock:
-            mid = self._effective_id(self.data, role)
-            return mid if self._provider(self.data, mid) is not None else None
+            return self._effective_id(self.data, role)
 
     def is_authorized(self, model_id, *, role='peter'):
         with self.lock:
-            return not self.blocked and isinstance(model_id, str) and self._provider(self.data, model_id) is not None and (
-                model_id == self.primary_id(role) or model_id in self.data.get('authorized_models', ()))
+            primary = self._effective_id(self.data, role)
+            if self.blocked or not primary:
+                return False
+            if model_id == primary:
+                return True
+            if model_id not in self.data['authorized_models'] or not self._choice_ok(self.data, role, model_id):
+                return False
+            return (self._provider(self.data, primary)['protocol'] != PLAN_PROTOCOL
+                    or self._provider(self.data, model_id)['protocol'] == PLAN_PROTOCOL)
 
     def authorized_candidates(self, role='peter'):
         with _ENV_LOCK, self.lock:
@@ -623,20 +656,14 @@ class ModelSettings:
                 raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
             env, primary = self._env_values(), self._effective_id(self.data, role)
             items = []
-            for mid in dict.fromkeys(([primary] if primary else []) + list(self.data.get('authorized_models', ()))):
-                if (p := self._provider(self.data, mid)) is None:
+            for mid in dict.fromkeys([primary, *self.data['authorized_models']]):
+                if not self.is_authorized(mid, role=role):
                     continue
+                p = self._provider(self.data, mid)
                 p['_settings_revision'], p['_request_options'] = self.revision, request_options_for(p, self.data, role)
                 items.append({'id': mid, 'name': _provider_name(mid, p), 'provider': p,
                               'is_default': mid == primary, 'authorized': True, 'key_set': self._key_available(p, env)})
             return items
-
-    def _public_use(self, role):
-        if role == 'autonomy':
-            return self.selected(role) if 'autonomy' in self.data['use'] else FOLLOW_CHAT
-        if role in ('glance', 'delegate', 'image_gen'):
-            return self.selected(role)
-        return None if (c := self.startup_choice(role)) is None else c[0]
 
     def limits(self):
         lim = self.data['limits']
@@ -646,8 +673,10 @@ class ModelSettings:
         with self.lock:
             env = self._env_values()
             endpoints = [{'id': e['id'], 'name': e['name'], 'base_url': e['base_url'],
-                          'key_set': bool(k := (env.get(e['key_env']) or '').strip()),
-                          'key_hint': ('…' + k[-4:]) if len(k) >= 8 else ''} for e in self.data['endpoints']]
+                          **({'auth': PLAN_PROTOCOL} if e.get('auth') == PLAN_PROTOCOL else {}),
+                          'key_set': self._key_available({'protocol': e.get('auth'), 'api_key_env': e['key_env']}, env),
+                          'key_hint': ('…' + k[-4:]) if len(k := (env.get(e['key_env']) or '').strip()) >= 8 and e.get('auth') != PLAN_PROTOCOL else ''}
+                         for e in self.data['endpoints']]
             models = []
             for name, base in self.builtins.items():
                 eff = self._provider(self.data, BUILTIN_PREFIX + name)
@@ -667,9 +696,14 @@ class ModelSettings:
                            'key_set': ep_map.get(m['endpoint'], {}).get('key_set', False)} for m in self.data['models'])
             daily, monthly = self.limits()
             choice = self.startup_choice('peter')
-            notice = ('还没有可用的聊天模型；请在模型设置里添加接口和模型。' if choice is None else
-                      '当前聊天模型缺少 API Key；请填写 Key 或在模型设置里重新选择。' if not self._key_available(choice[2]) else '')
-            return {'endpoints': endpoints, 'models': models, 'use': {r: self._public_use(r) for r in ROLES},
+            use = {r: self._selected(self.data, r) for r in ROLES}
+            use.update(peter=choice[0] if choice else None, background=self.primary_id('background'))
+            notice = ''
+            if choice is None:
+                notice = '还没有可用的聊天模型；请在模型设置里添加接口和模型。'
+            elif not self._key_available(choice[2]):
+                notice = PLAN_LOGIN if choice[2]['protocol'] == PLAN_PROTOCOL else '当前聊天模型缺少 API Key；请填写 Key 或在模型设置里重新选择。'
+            return {'endpoints': endpoints, 'models': models, 'use': use,
                     'use_explicit': {r: r in self.data['use'] for r in ROLES}, 'migration_notice': notice,
                     'request_options': self._public_options(self.data), 'presets': self.data['presets'],
                     'builtin_overrides': self.data['builtin_overrides'], 'output_limits': self.effective_output_limits(),
@@ -774,7 +808,8 @@ class ModelSettings:
             data = {**self.data, 'use': use}
             self._write(data)
             self._publish(data)
-            return (None, None, None) if clear else self.chosen(role)
+            choice = None if clear else self.startup_choice(role)
+            return choice or (None, None, None)
 
     def _write(self, data):
         atomic_write_bytes(self.path, (json.dumps({**data, 'model_schema': 2}, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
@@ -809,6 +844,14 @@ class ModelSettings:
                 ep = next((dict(e) for e in self.data['endpoints'] if e['id'] == tid), None)
             if ep is None:
                 raise SettingsError('选中的接口不存在，请刷新模型设置后重试。')
+        if ep and ep.get('auth') == PLAN_PROTOCOL:
+            from veil.core.chatgpt_plan import PlanError, models
+            if key or (base_url and _base_url(base_url) != PLAN_URL):
+                raise SettingsError('ChatGPT 订阅只允许官方地址，不能提供 API Key。')
+            try:
+                return [{'id': slug, 'display_name': display} for slug, display in models(self.root)]
+            except PlanError as exc:
+                raise SettingsError(str(exc)) from exc
         url = _base_url(base_url) if isinstance(base_url, str) and base_url.strip() else (ep['base_url'] if ep else '')
         if not url:
             raise SettingsError('请先填写接口地址。')
