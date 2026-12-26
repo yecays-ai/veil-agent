@@ -245,14 +245,17 @@ class DesktopComposerContract(unittest.TestCase):
     def open_with_visible_messages(self):
         page = self.open()
         page.bring_to_front()
-        page.evaluate("""document.hasFocus=()=>true; const NativeObserver=window.IntersectionObserver;
+        page.evaluate("""() => {
+            document.hasFocus = () => true;
+            const NativeObserver = window.IntersectionObserver;
             window.IntersectionObserver=class extends NativeObserver {
                 constructor(callback,options){super(callback,options);this.callback=callback;}
                 observe(target){
                     if(target.dataset.readMessage){queueMicrotask(()=>this.callback([{target,isIntersecting:true}],this));return;}
                     super.observe(target);
                 }
-            };""")
+            };
+        }""")
         return page
 
     def test_read_receipt_retries_once_while_visible(self):
