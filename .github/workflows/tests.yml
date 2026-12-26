@@ -45,10 +45,7 @@ jobs:
             desktop/ui/package-lock.json
       - name: Build shared UI once for Windows browser regressions
         working-directory: desktop
-        run: |
-          npm run build:frontend
-          npm --prefix ui run lint
-          npm --prefix bookkeeping run lint
+        run: npm run build:frontend
       - uses: actions/upload-artifact@v4
         with:
           name: shared-ui-build

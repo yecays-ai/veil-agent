@@ -465,7 +465,7 @@ def build_report(history_weeks=26, compare_base=None):
         'methodology': {
             'line_unit': '按 Git 跟踪文本文件的物理行统计，包含空行与注释，不按字节或 token。',
             'code': '生产代码 + 测试代码 + 维护代码。',
-            'excludes': 'desktop/ui/src/constants/legacyEmoji.js（生成文件）、desktop/ui/src/components/vendor/（第三方源码）、.agents/、二进制资源、锁文件与配置数据不计入代码体积。',
+            'excludes': 'desktop/ui/src/constants/legacyEmoji.js（生成文件）、desktop/emoji-data.js（历史生成文件）、desktop/ui/src/components/vendor/（第三方源码）、.agents/、二进制资源、锁文件与配置数据不计入代码体积。',
             'archive': 'docs/tickets/ 与 docs/reports/ 单列为历史文档，绝不并入生产代码。',
             'history': '按 UTC 自然周，从第一父提交重建；没有提交的周不生成。',
             'structure': '2026-11 的仓库目录重构会让模块名前后不一致；跨重构只比较总体积，不把“新模块”误写成新增代码。',
