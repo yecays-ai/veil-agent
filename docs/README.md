@@ -1,6 +1,6 @@
 # 文档索引
 
-仓库根目录的 [`README.md`](../README.md) 是项目首页；这里按用途列出全部文档。
+仓库根目录的 [`README.md`](../README.md) 是项目首页；这里按用途列出当前文档；旧工单与报告查 Git 历史，不作为当前施工指令。
 
 ## 上手
 
@@ -35,15 +35,16 @@
 | 目录 / 文档 | 内容 |
 | --- | --- |
 | [../maintenance/README.md](../maintenance/README.md) | 仓库维护中心：真实体积、模块变化、体检工具取舍、Pages 与自动更新 |
-| [reports/](reports/) | 架构、审计、实验与验收报告 |
-| [reports/p6-4-brain-architecture-integration-20261126.md](reports/p6-4-brain-architecture-integration-20261126.md) | Brain 架构整合与 P6 施工路线 |
-| [reports/p6-s4-decision-table-20261126.md](reports/p6-s4-decision-table-20261126.md) | P6-S4 白话决策表 |
-| [reports/p3-4-final-acceptance-20261125.md](reports/p3-4-final-acceptance-20261125.md) | P3-4 维护窗口最终验收 |
-| [reports/config-audit/](reports/config-audit/) | 全局配置审计（668 项清单与 8 域证据） |
-| [tickets/](tickets/) | 全部工单；`tickets/p2/`、`tickets/p3/` 是 P2/P3 阶段 |
+| [历史报告](https://github.com/yecays-ai/veil-agent/tree/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs/reports) | 架构、审计、实验与验收报告 |
+| [P6 Brain 架构整合](https://github.com/yecays-ai/veil-agent/blob/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs/reports/p6-4-brain-architecture-integration-20261126.md) | 历史施工路线 |
+| [P6-S4 白话决策表](https://github.com/yecays-ai/veil-agent/blob/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs/reports/p6-s4-decision-table-20261126.md) | 历史取舍 |
+| [P3-4 最终验收](https://github.com/yecays-ai/veil-agent/blob/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs/reports/p3-4-final-acceptance-20261125.md) | 历史维护窗口验收 |
+| [全局配置审计](https://github.com/yecays-ai/veil-agent/tree/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs/reports/config-audit) | 历史 668 项清单与 8 域证据 |
+| [历史工单](https://github.com/yecays-ai/veil-agent/tree/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs/tickets) | 旧工单；`tickets/p2/`、`tickets/p3/` 是 P2/P3 阶段 |
 
 ## 归档
 
 | 文档 | 说明 |
 | --- | --- |
 | [ombre-005-compatibility.md](ombre-005-compatibility.md) | Ombre 时期的历史兼容说明，P3 已卸载 Ombre，仅作归档 |
+| [第二阶段总工单](https://github.com/yecays-ai/veil-agent/blob/16e8d8e14028ec67a00514ebab5660f1b3c3d204/veil.md) | 聊天和全场景连续性历史计划，现行状态与验收以上述清单为准 |
