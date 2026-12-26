@@ -35,6 +35,8 @@ class DesktopComposerContract(unittest.TestCase):
                     window.readFailures--;
                     return {ok:false,status:503,data:{ok:false}};
                 }
+                if(path==='/api/send'&&window.failSend){window.failSend=false;return {ok:false,status:503,data:{error:'fixture refused'}};}
+                if(path==='/api/media')return {ok:true,data:{media:{id:body.upload_id}}};
                 if(path==='/api/stop'&&window.delayStop)return new Promise(resolve=>window.releaseStop=()=>resolve({ok:true,data:{}}));
                 if(path==='/api/message/action'&&body?.action==='delete'&&window.delayDelete){
                     snapshot.message_action_busy=true;
@@ -101,6 +103,50 @@ class DesktopComposerContract(unittest.TestCase):
                 page.clock.run_for(1000)
                 expect(page.locator('.typing-indicator i')).to_have_count(0)
 
+    def test_retry_preserves_attachment_chain(self):
+        from playwright.sync_api import expect
+        page = self.open()
+        page.get_by_role('button', name='展开面板').click()
+        page.get_by_role('button', name='媒体 / 文件').click()
+        page.locator('input[type=file]').set_input_files([
+            {'name': 'a.pdf', 'mimeType': 'application/pdf', 'buffer': b'fixture A'},
+            {'name': 'b.pdf', 'mimeType': 'application/pdf', 'buffer': b'fixture B'},
+        ])
+        # Reject the second submission before admission, after accepting the first.
+        page.evaluate("""() => { const next=veilDesktop.request; let count=0;
+            veilDesktop.request=async(path,body)=>{if(path==='/api/send'&&++count===2)window.failSend=true;
+                return next(path,body);}; }""")
+        send = page.get_by_role('button', name='发送消息')
+        send.click()
+        expect(page.get_by_role('button', name='移除 a.pdf')).to_have_count(0)
+        expect(page.get_by_role('button', name='移除 b.pdf')).to_be_visible()
+        expect(send).to_be_enabled()
+        send.click()
+        expect(page.get_by_role('button', name='移除 b.pdf')).to_have_count(0)
+        bodies = page.evaluate("calls.filter(c=>c.path==='/api/send').map(c=>c.body)")
+        self.assertEqual(len(bodies), 3)
+        self.assertEqual(bodies[1]['after_media'], bodies[0]['request_id'])
+        self.assertEqual(bodies[1], bodies[2])
+
+    def test_retry_uses_current_whisper_callback(self):
+        from playwright.sync_api import expect
+        page = self.open()
+        page.get_by_role('button', name='展开面板').click()
+        page.get_by_role('button', name='悄悄话', exact=True).click()
+        secret = page.get_by_placeholder('写下悄悄话…')
+        submit = page.get_by_role('button', name='折好发送')
+        secret.fill(' A ')
+        page.evaluate('window.failSend=true')
+        submit.click()
+        expect(submit).to_be_enabled()
+        expect(secret).to_have_value(' A ')
+        secret.fill('A')
+        submit.click()
+        page.get_by_role('button', name='悄悄话', exact=True).click()
+        expect(secret).to_have_value('')
+        bodies = page.evaluate("calls.filter(c=>c.path==='/api/send').map(c=>c.body)")
+        self.assertEqual(bodies[-1], bodies[-2])
+
     def test_busy_allows_voice_and_user_event_flushes_reveal_queue(self):
         from playwright.sync_api import expect
         page=self.open()
@@ -127,12 +173,14 @@ class DesktopComposerContract(unittest.TestCase):
         self.assertLess(first.bounding_box()['y'],second.bounding_box()['y'])
         # A still-busy turn can be stopped and saved bubbles remain visible.
         page.evaluate('window.delayStop=true')
-        page.get_by_role('button',name='让 Peter 立刻回复').click()
+        box.fill('')
+        page.get_by_role('button',name='停止回复').click()
         page.wait_for_function("() => !!window.releaseStop")
         expect(first).to_be_visible()
         page.evaluate("snapshot={...snapshot,busy:false,events:[]}")
         page.clock.fast_forward(1500)
         expect(page.get_by_role('button',name='发送消息')).to_be_disabled()
+        box.fill('next draft')
         page.evaluate('() => releaseStop()')
         expect(page.get_by_role('button',name='发送消息')).to_be_enabled()
 

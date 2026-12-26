@@ -95,7 +95,7 @@ export function useChatDelivery({
     localUrls = useRef(new Map<string, string>()),
     stickerTail = useRef<Promise<unknown> | null>(null);
   const fileRequests = useRef(
-    new WeakMap<File, { uploadId: string; requestId: string; mediaId?: string }>(),
+    new WeakMap<File, { uploadId: string; requestId: string; mediaId?: string; afterMedia?: string }>(),
   );
   function releaseUrl(id: string, delay = 0) {
     const url = localUrls.current.get(id);
@@ -177,6 +177,7 @@ export function useChatDelivery({
       row = {
         uploadId: crypto.randomUUID().replaceAll("-", ""),
         requestId: kind === "image" ? "photo-" + group + "_" + crypto.randomUUID() : crypto.randomUUID(),
+        afterMedia,
       };
       fileRequests.current.set(file, row);
     }
@@ -194,7 +195,7 @@ export function useChatDelivery({
         return false;
       }
     }
-    const message = { content: text, id: row.requestId, afterMedia, confirm: accepted };
+    const message = { content: text, id: row.requestId, afterMedia: row.afterMedia, confirm: accepted };
     return (await sendPart("file", message, row.mediaId)) && row.requestId;
   }
 
@@ -235,7 +236,7 @@ export function useChatDelivery({
       const key = typeof input === "string" ? input : JSON.stringify(input);
       // A retry can belong to an older conversation. Only its server event may put it back here.
       let message: Submission;
-      if (!uploads && retry?.key === key) message = retry;
+      if (!uploads && retry?.key === key) message = onConfirmed ? { ...retry, confirm } : retry;
       else {
         const text = typeof input === "string" ? input : draw(input);
         const content = quoted(text, selected);
