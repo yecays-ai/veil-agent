@@ -413,11 +413,12 @@ class ModelRouter:
         base_ceiling = ceiling or cfg.max_output_tokens
         ceiling = min(base_ceiling, 512) if (short_receipt or (thinking_wake and tools is None)) else base_ceiling
         bg, notices = getattr(chat, 'bg', None), getattr(chat, 'user_notices', None)
-        wake_room = (bg.run_budget - chat.budget.wake_cost(cfg.id, bg.run_id)
-                     if role == 'autonomy' and tools is not None and bg and bg.run_id and bg.run_budget is not None else None)
+        wake_room = None
+        if role == 'autonomy' and tools is not None and bg and bg.run_id and bg.run_budget is not None:
+            wake_room = bg.run_budget - chat.budget.wake_cost(cfg.id, bg.run_id)
         has_bg = any(m and m.active_context() for m in (getattr(notices, 'subagents', None), getattr(notices, 'host_jobs', None)))
         tokens, input_tokens = chat.budget.fit_request(
-            cfg, ceiling, messages=model_messages, tools=tools, reserved=reserved or Decimal(0), wake_room=wake_room,
+            cfg, ceiling, messages=model_messages, tools=tools, reserved=reserved or Decimal(0), remaining_cny=wake_room,
             context_window=window, estimated_input_tokens=input_tokens, output_budget_divisor=2 if role == 'peter' and has_bg else 1)
         if tokens < 1:
             raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
@@ -551,7 +552,12 @@ class ModelRouter:
     def wake_tool_route_fits(self, chat, messages, tools, room):
         for c in self._candidates_for_role(chat.cfg, 'autonomy'):
             _, prep = self._prepare_candidate(chat.cfg, chat.budget, chat.model, c, 'autonomy', messages, tools, autonomy=chat.turn.autonomy)
-            if prep and chat.budget.fit_request(prep[0], 1, messages=prep[2], tools=tools, wake_room=room, estimated_input_tokens=prep[3])[0]:
+            if not prep:
+                continue
+            cfg, _, outbound, inputs, _ = prep
+            output, _ = chat.budget.fit_request(cfg, 1, messages=outbound, tools=tools,
+                                                remaining_cny=room, estimated_input_tokens=inputs)
+            if output:
                 return True
         return False
 
@@ -602,8 +608,7 @@ class ModelRouter:
                     cand_cfg, tokens = self._fit_attempt_output(
                         chat, cand_cfg, role, model_msgs, tools, tool_turn=tool_turn, reserved=reserved,
                         input_tokens=tokens, short_receipt=short_receipt)
-                    attempt_res = (chat.budget.ensure_reserve(hold, cand_cfg, estimated_input_tokens=tokens) if hold
-                                   else chat.budget.reserve(cand_cfg, estimated_input_tokens=tokens)[0])
+                    attempt_res, _ = chat.budget.reserve(cand_cfg, estimated_input_tokens=tokens, hold=hold)
                     hold = None
                 except BudgetExceeded as exc:
                     failed.append((cid, 'budget_insufficient'))

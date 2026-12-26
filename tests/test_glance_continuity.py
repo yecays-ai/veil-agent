@@ -169,7 +169,7 @@ class GlanceContinuityTests(unittest.TestCase):
         self.model.return_value = ('I saw a fictional forum discussing AI companions.', 100, 20, 0)
         glance.run()
         last = glance.status()['glance_activity'][0]
-        with self.budget.glancing(self.cfg.id, wake_id='glance:' + last['started_at']):
+        with chat.background_turn('glance:' + last['started_at'], glance_steps=1):
             request, amount = self.budget.reserve(self.cfg)
             self.budget.mark_dispatched(request)
         self.assertEqual(glance.status()['glance_activity'][0]['pending_cny'], str(amount))

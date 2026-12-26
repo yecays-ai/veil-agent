@@ -607,7 +607,7 @@ daily_budget_cny = "2"
         self.controller.run()
         original = self.controller.rows[-1]
         run_id = original['started_at']
-        with self.budget.autonomous(self.cfg.id, wake_id=run_id):
+        with self.chat.background_turn(run_id):
             request, amount = self.budget.reserve(self.cfg)
             self.budget.mark_dispatched(request)
         pending = self.controller.status()['last_activity']

@@ -747,7 +747,7 @@ class PausedTasks:
             approval=getattr(runner, '_capture_approval', None),
             run_budget=run_budget,
         ):
-            with chat.budget.autonomous(chat.cfg.id, wake_id=run_id), chat.budget.granted(grant):
+            with chat.budget.granted(grant):
                 chat.send(text, autonomy=True, **send)
             attempts = [row for row in chat.turn.tool_summaries if row.get('path') == 'bubble_up'
                         and recorded_tool_name(row) == 'bubble_up']

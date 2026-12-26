@@ -101,7 +101,7 @@ class BudgetGrantSpendTests(unittest.TestCase):
         fit = dict(messages=messages, tools=None)
         limit = Decimal('0.0019')
         self.assertEqual(self.budget.fit_request(self.cfg, 50, **fit)[0], 50)
-        self.assertEqual(self.budget.fit_request(self.cfg, 50, module_room=limit, **fit)[0], 0)
+        self.assertEqual(self.budget.fit_request(self.cfg, 50, remaining_cny=limit, **fit)[0], 0)
         for activity in (self.budget.autonomous, self.budget.glancing):
             with activity(self.cfg.id, limit):
                 self.assertEqual(self.budget.fit_request(self.cfg, 50, **fit)[0], 0)
@@ -113,29 +113,22 @@ class BudgetGrantSpendTests(unittest.TestCase):
 
     def test_concurrent_background_call_cannot_spend_inflight_input_margin(self):
         from concurrent.futures import ThreadPoolExecutor
-        from threading import Event
 
-        started, release = Event(), Event()
         self.budget.daily = Decimal('0.0124')
-
-        def hold(*args, **kwargs):
-            started.set()
-            self.assertTrue(release.wait(5))
-            return 'done', 5550, 30, 0
+        calendar = Mock(return_value=('done', 1200, 30, 0))
 
         def send(model, size, category):
-            messages = [{'role': 'user', 'content': 'a3X9' * (size // 4)}]
+            messages = [{'role': 'user', 'content': 'x' * size}]
             return self.budget.request_model(self.cfg, model, messages, category=category, accounting=category)
 
-        with ThreadPoolExecutor() as pool:
-            first = pool.submit(send, hold, 8500, 'experience_memory')
-            try:
-                self.assertTrue(started.wait(5))
-                with self.assertRaises(BudgetExceeded):
-                    send(Mock(return_value=('done', 1200, 30, 0)), 1800, 'calendar_agreements')
-            finally:
-                release.set()
-            first.result()
+        def summarize(*args, **kwargs):
+            # The first request has been sent but has not reported its usage yet.
+            with ThreadPoolExecutor(max_workers=1) as pool, self.assertRaises(BudgetExceeded):
+                pool.submit(send, calendar, 1800, 'calendar_agreements').result(timeout=5)
+            return 'done', 5550, 30, 0
+
+        send(summarize, 8500, 'experience_memory')
+        calendar.assert_not_called()
         self.assertEqual(Budget(Store(self.store.root)).totals(), (Decimal('0.01134'), Decimal('0.01134'), 0))
 
     def test_output_fit_does_not_mix_expired_and_current_periods(self):
@@ -265,20 +258,16 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         cfg = replace(self.cfg, provider={**self.cfg.provider, 'input_cny_per_million': Decimal(0),
                                           'output_cny_per_million': Decimal(0), 'cached_input_cny_per_million': Decimal(0)})
         approvals = self.chat.pending_approvals
+        messages = [{'role': 'user', 'content': 'hello'}]
         for activity in ('chat', 'glance'):
             approved = self._approved_budget(activity)
             with approvals.grant_for_turn(self.budget, activity):
-                request_id, amount = self.budget.reserve(cfg)
-                self.assertEqual(amount, 0)
-                self.budget.mark_dispatched(request_id)
-                self.budget.settle(request_id, cfg, 100, 20, 0)
-            restored = approvals.next_budget_grant(activity)
-            self.assertEqual(restored and restored['id'], approved['id'])
-        with self.budget.autonomous(cfg.id, wake_id='fixture-free-wake'):
-            request_id, _ = self.budget.reserve(cfg)
-            self.budget.mark_dispatched(request_id)
-            self.budget.settle(request_id, cfg, 100, 20, 0)
+                self.budget.request_model(cfg, self.model, messages, category=activity, accounting='fixture')
+            self.assertEqual(approvals.next_budget_grant(activity)['id'], approved['id'])
+        with self.chat.background_turn('fixture-free-wake'):
+            self.budget.request_model(cfg, self.model, messages, category='autonomy', accounting='fixture')
         self.assertFalse(self.budget.wake_paid_dispatched(cfg.id, 'fixture-free-wake'))
+        self.assertEqual(self.budget.totals(), (0, 0, 0))
 
     def test_late_connection_refusal_returns_only_an_unused_grant(self):
         from concurrent.futures import Future

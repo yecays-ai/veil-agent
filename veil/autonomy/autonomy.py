@@ -426,16 +426,21 @@ class AutonomyController:
         if any(r.get('started_at') == wake_id for r in self.rows):
             self.active_path.unlink(missing_ok=True)
             return
-        if (pending := getattr(self.chat, 'pending_approvals', None)) is not None and not self.chat.budget.wake_cost(self.chat.cfg.id, wake_id) and not self.chat.budget.wake_paid_dispatched(self.chat.cfg.id, wake_id):
+        budget, character = self.chat.budget, self.chat.cfg.id
+        pending = getattr(self.chat, 'pending_approvals', None)
+        # A paid dispatch can settle at zero and still consume its grant.
+        if (pending is not None
+                and not budget.wake_cost(character, wake_id)
+                and not budget.wake_paid_dispatched(character, wake_id)):
             pending.release_unsent_budget_grant(wake_id)
-        tools = interrupted_wake_tools(self.chat.store.read_incremental(f'{self.chat.cfg.id}/tools.jsonl'), wake_id)
+        tools = interrupted_wake_tools(self.chat.store.read_incremental(f'{character}/tools.jsonl'), wake_id)
         self._append({
             'started_at': wake_id, 'finished_at': now(), 'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
             'tools': tools, 'lab_files_changed': lab_files_changed(tools),
             'result': '部分完成' if any(i['state'] in ('成功', '已降级', '部分完成', '结果未确认') for i in tools) else '失败',
             'result_reason': '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。', 'current_focus': '',
             'next_step': '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。',
-            'cost_cny': str(self.chat.budget.wake_cost(self.chat.cfg.id, wake_id, recover_legacy=True)),
+            'cost_cny': str(budget.wake_cost(character, wake_id, recover_legacy=True)),
         })
         self.active_path.unlink(missing_ok=True)
 
@@ -719,13 +724,12 @@ class AutonomyController:
             if bg is not None:
                 bg.run_budget = run_budget
             record['allocated_cny'] = str(run_budget)
-            interrupted = False
-            with self.chat.budget.autonomous(self.chat.cfg.id, wake_id=started_at):
-                if self.should_yield():
-                    interrupted, answer = True, ''
-                else:
-                    answer = self.chat.send(self._context(wake_reason), autonomy=True, memory_query=self._recall_query(wake_reason=wake_reason))
-                    self._mark_missed_reported()
+            interrupted = self.should_yield()
+            answer = ''
+            if not interrupted:
+                answer = self.chat.send(self._context(wake_reason), autonomy=True,
+                                        memory_query=self._recall_query(wake_reason=wake_reason))
+                self._mark_missed_reported()
             turn = bg.turn if bg is not None else None
             record['tools'] = [dict(i) for i in (turn.tool_summaries if turn else ())]
             note = answer.strip()[:1000]

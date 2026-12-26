@@ -279,7 +279,7 @@ class Budget:
     def _activity(self, category, character, daily, wake_id):
         if daily is not None:
             setattr(self, 'autonomy_daily' if category == 'autonomy' else 'glance_daily', daily)
-        prev = getattr(self.local, 'activity', ('chat', None, None))
+        prev = self._activity_context()
         self.local.activity = (category, character, wake_id)
         try:
             yield
@@ -412,44 +412,49 @@ class Budget:
         upper = estimate_request_tokens(messages, tools, calibration=1, image_tokens=image_tokens_for_provider(provider))
         return min(int(provider['max_input_tokens']), upper)
 
-    @synchronized
     def estimate_reserve_amount(self, cfg, *, estimated_input_tokens=None, messages=None, tools=None):
-        p = cfg.provider
-        if p.get('cny_per_call'):
-            return p['cny_per_call']
-        max_in = int(p['max_input_tokens'])
-        est_in = (min(max_in, max(0, int(estimated_input_tokens))) if estimated_input_tokens is not None
-                  else self._reserve_input(p, messages, tools) if messages is not None else max_in)
-        return (est_in * p['input_cny_per_million'] + cfg.max_output_tokens * p['output_cny_per_million']) / MILLION
+        provider = cfg.provider
+        if provider.get('cny_per_call'):
+            return provider['cny_per_call']
+        inputs = int(provider['max_input_tokens'])
+        if estimated_input_tokens is not None:
+            inputs = min(inputs, max(0, int(estimated_input_tokens)))
+        elif messages is not None:
+            inputs = self._reserve_input(provider, messages, tools)
+        return self.usage_amount(provider, inputs, cfg.max_output_tokens)
 
     @synchronized
-    def fit_request(self, cfg, ceiling, *, messages, tools, reserved=Decimal(0), wake_room=None,
-                    module_room=None, context_window=None, output_budget_divisor=1, estimated_input_tokens=None):
+    def fit_request(self, cfg, ceiling, *, messages, tools, reserved=Decimal(0), remaining_cny=None,
+                    context_window=None, output_budget_divisor=1, estimated_input_tokens=None):
         """Return the output limit and the input count to reserve for the same request."""
         stamp, ledger = self.clock(), self._read_cost_totals()
         room = min(self._headroom(ledger, stamp)) + reserved
         cat, who, _ = self._activity_context()
         if cat in ('autonomy', 'glance'):
-            room = min(room, self._activity_cap(cat, stamp) - sum(self._category_from_totals(ledger, who, stamp, cat)) + reserved)
-        if module_room is not None:
-            room = min(room, module_room)
-        p = cfg.provider
-        in_tok = self.input_tokens(cfg, messages, tools) if estimated_input_tokens is None else estimated_input_tokens
-        if in_tok > p['max_input_tokens']:
-            return 0, in_tok
+            used = sum(self._category_from_totals(ledger, who, stamp, cat))
+            room = min(room, self._activity_cap(cat, stamp) - used + reserved)
+        if remaining_cny is not None:
+            room = min(room, remaining_cny)
+
+        provider = cfg.provider
+        if estimated_input_tokens is None:
+            estimated_input_tokens = self.input_tokens(cfg, messages, tools)
+        if estimated_input_tokens > provider['max_input_tokens']:
+            return 0, estimated_input_tokens
         if context_window is not None:
-            ceiling = max(0, min(ceiling, context_window - in_tok))
-        if not p.get('cny_per_call') and p['input_cny_per_million']:
-            in_tok = max(in_tok, self._reserve_input(p, messages, tools))
-        if wake_room is not None:
-            room = min(room, wake_room)
-        room -= self.estimate_reserve_amount(replace(cfg, max_output_tokens=0), estimated_input_tokens=in_tok)
+            ceiling = max(0, min(ceiling, context_window - estimated_input_tokens))
+
+        if fee := provider.get('cny_per_call'):
+            return (ceiling if room >= fee else 0), estimated_input_tokens
+        reserve_tokens = estimated_input_tokens
+        if provider['input_cny_per_million']:
+            reserve_tokens = max(reserve_tokens, self._reserve_input(provider, messages, tools))
+        room -= self.usage_amount(provider, reserve_tokens, 0)
         if room < 0:
-            return 0, in_tok
-        price = p['output_cny_per_million']
-        if price and not p.get('cny_per_call'):
+            return 0, reserve_tokens
+        if price := provider['output_cny_per_million']:
             ceiling = min(ceiling, int(room * MILLION / (price * output_budget_divisor)))
-        return ceiling, in_tok
+        return ceiling, reserve_tokens
 
     def _lookup_reservation(self, request_id):
         ledger = self._read_cost_totals()
@@ -460,27 +465,20 @@ class Budget:
     @synchronized
     def matching_hold(self, request_id, cfg):
         if request_id:
-            ledger = self._read_cost_totals()
-            row = ledger.reserves.get(request_id)
-            if row and request_id not in ledger.settles:
-                if row.get('route_key') == billing_route_key(cfg.provider):
-                    return Decimal(row['amount'])
+            row, settled = self._lookup_reservation(request_id)
+            if not settled and row.get('route_key') == billing_route_key(cfg.provider):
+                return Decimal(row['amount'])
 
     @synchronized
-    def ensure_reserve(self, request_id, cfg, *, accounting=None, category=None, category_daily=None,
-                       estimated_input_tokens=None, messages=None, tools=None):
-        needed = self.estimate_reserve_amount(cfg, estimated_input_tokens=estimated_input_tokens, messages=messages, tools=tools)
-        reserve, settled = self._lookup_reservation(request_id)
-        if settled or needed <= Decimal(reserve['amount']):
-            return request_id
-        self.release_not_sent(request_id)
-        return self.reserve(cfg, accounting=accounting or reserve.get('accounting'), category=category or reserve.get('category'),
-                            category_daily=category_daily, estimated_input_tokens=estimated_input_tokens, messages=messages, tools=tools)[0]
-
-    @synchronized
-    def reserve(self, cfg, *, accounting=None, category=None, category_daily=None, estimated_input_tokens=None, messages=None, tools=None):
+    def reserve(self, cfg, *, accounting=None, category=None, category_daily=None,
+                estimated_input_tokens=None, messages=None, tools=None, hold=None):
         p = cfg.provider
         amount = self.estimate_reserve_amount(cfg, estimated_input_tokens=estimated_input_tokens, messages=messages, tools=tools)
+        if hold:
+            reserved = self.matching_hold(hold, cfg)
+            if reserved is not None and reserved >= amount:
+                return hold, reserved
+            self.release_not_sent(hold)
         return self._reserve_amount(cfg.id, p['model'], amount, accounting, category=category, category_daily=category_daily,
                                     route_key=billing_route_key(p), provider_key=token_calibration_key(getattr(cfg, 'provider_name', ''), p))
 
@@ -654,7 +652,7 @@ class Budget:
         if category_daily is not None and (cap := category_daily() if callable(category_daily) else category_daily) is not None:
             room = Decimal(str(cap)) - sum(self.category_totals(cfg.id, category=category))
         tokens, in_tok = self.fit_request(cfg, cfg.max_output_tokens, messages=messages, tools=None,
-                                          context_window=window or context_window, module_room=room, estimated_input_tokens=input_tokens)
+                                          context_window=window or context_window, remaining_cny=room, estimated_input_tokens=input_tokens)
         if tokens < 1:
             raise BudgetExceeded('后台请求超过模型窗口或可用预算，未发送。')
         return replace(cfg, max_output_tokens=tokens), in_tok
@@ -690,11 +688,13 @@ class Budget:
             return result
 
     @staticmethod
-    def usage_amount(provider, prompt, completion, cached):
-        return provider.get('cny_per_call') or (
-            (prompt - cached) * provider['input_cny_per_million']
-            + cached * provider['cached_input_cny_per_million']
-            + completion * provider['output_cny_per_million']) / MILLION
+    def usage_amount(provider, prompt, completion, cached=0):
+        if fee := provider.get('cny_per_call'):
+            return fee
+        cost = (prompt - cached) * provider['input_cny_per_million']
+        if cached:
+            cost += cached * provider['cached_input_cny_per_million']
+        return (cost + completion * provider['output_cny_per_million']) / MILLION
 
     @synchronized
     def settle(self, request_id, cfg, prompt, completion, cached, *, input_bytes=None,

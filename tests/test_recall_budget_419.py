@@ -321,14 +321,14 @@ class ChatAssemblyBudgetTests(ChatAssemblyFixture, unittest.TestCase):
         budget = chat.budget
         memory.cfg.memory['input_cny_per_million'] = '1'
         memory.judge.make_embedder = lambda: embedding_client(memory.cfg, budget, lambda _: [1., 0., 0.], tokens=100)
-        with budget.autonomous(chat.cfg.id, wake_id='first'), chat.background_turn('first'):
+        with chat.background_turn('first'):
             chat.send('wake', autonomy=True, memory_query='video night brass lamp')
         spent = budget.totals()[0]
         self.assertEqual(budget.wake_cost(chat.cfg.id, 'first'), spent)
         self.assertGreater(budget.category_totals(chat.cfg.id, category='recall_judge')[0], 0)
         self.assertTrue(any(row.get('accounting') == 'embedding-usage' for row in self.store.read('costs.jsonl')))
         budget.autonomy_daily = spent
-        with budget.autonomous(chat.cfg.id, wake_id='second'), chat.background_turn('second'), self.assertRaises(BudgetExceeded):
+        with chat.background_turn('second'), self.assertRaises(BudgetExceeded):
             chat.send('wake', autonomy=True, memory_query='video night brass lamp')
         self.assertEqual(budget.totals(), (spent, spent, Decimal(0)))
         self.assertEqual(budget.wake_cost(chat.cfg.id, 'second'), 0)

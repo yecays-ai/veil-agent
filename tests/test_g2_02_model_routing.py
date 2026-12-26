@@ -977,9 +977,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         _, _, budget, chat, _ = self._make_chat(harness)
         wake_id = 'same-wake'
         chat.activity_enabled = lambda: True
-        with chat.background_turn(wake_id), budget.autonomous(chat.cfg.id, wake_id=wake_id):
-            with self.assertRaises(RequestFailed):
-                chat.send('Continue this wake.', autonomy=True)
+        with chat.background_turn(wake_id), self.assertRaises(RequestFailed):
+            chat.send('Continue this wake.', autonomy=True)
         previous = chat.paused_tasks.paused_task()
         self.assertIsNotNone(previous)
         self.assertEqual(Decimal(previous['cost_cny']), budget.wake_cost(chat.cfg.id, wake_id))
@@ -1089,17 +1088,17 @@ class G202ModelRoutingTests(unittest.TestCase):
         chat.pending_approvals.decide(item['id'], 'approved')
         grant = chat.pending_approvals.take_next_budget_grant(lambda: False, wake_id=wake_id)
         self.assertEqual(grant, 1)
-        with chat.background_turn(wake_id), budget.autonomous(chat.cfg.id, daily=Decimal('0.01'), wake_id=wake_id):
+        budget.autonomy_daily = Decimal('0.01')
+        with chat.background_turn(wake_id, run_budget=Decimal('0.05')):
             reserve = budget.reserve_amount(chat.cfg.id, 'fake-primary', Decimal('0.01'), 'test')
             budget.settle_estimate(reserve, 'test')
-            chat.bg.run_budget = Decimal('0.05')
             with budget.granted(grant):
                 chat.paused_tasks.save_paused_task(
                     chat, role='autonomy', autonomy=True, request_id='original-request',
                     goal='Finish the note', input_text='Finish the note', completed_results=[],
                     failure_reason='retry after cooldown',
                 )
-        chat.bg = None
+        self.assertIsNone(chat.bg)
         task = chat.paused_tasks.paused_task()
         self.assertEqual(Decimal(task['autonomy_base_budget']), 0)
         self.assertEqual(task['autonomy_run_id'], wake_id)
