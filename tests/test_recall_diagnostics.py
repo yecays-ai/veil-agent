@@ -1,16 +1,17 @@
-from veil.chat.delivery import BackgroundContext
 """Ticket 391: the read-only record of where each recall candidate went."""
 import unittest
 from dataclasses import replace
 from unittest.mock import Mock, patch
 
 from test_free_reply import _text_message, _tool_message
+from test_recall_judge import FakeEmbedder, FakeJudgeModel
 from test_recall_rotation import RecallMemoryFixture, seed_brain_rows
+
 from veil.brain.brain_p4_api import library
 from veil.brain.memory_agent import Memory
+from veil.chat.delivery import BackgroundContext
 from veil.core.veil_agent import ActivityState, Budget, Chat, RequestFailed, Store
 from veil.server.web_agent import Hub
-
 
 ROWS = {
     'rose': {'content': 'garden roses planted together in spring', 'importance': 8},
@@ -44,6 +45,8 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.assertEqual(row['request_id'], 'r1')
         self.assertEqual(row['injected'], ['rose'])
         self.assertEqual(row['query_chars'], len('garden roses'))
+        self.assertEqual(row['association']['mode'], 'disabled')
+        self.assertEqual(row['association']['picked'], [])
         self.memory.context('garden roses')
         self.memory.note_budget_dropped(['rose', 'train'])
         self.memory.save_recall_debug('r2')
@@ -53,6 +56,28 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         persisted = self.store.read('fake/recall-diagnostics.jsonl')[-1]
         self.assertEqual(persisted['budget_dropped'], ['rose', 'train'])
         self.assertEqual(persisted['injected'], ['rose'])  # caller records the actual cut
+
+    def test_association_reports_the_judgment_not_search_fallback(self):
+        memory = self.memory
+        memory.set_association_enabled(True)
+        memory.context('garden roses')
+        self.assertEqual(memory.last_recall_debug['association']['mode'], 'skipped')
+        self.assertEqual(memory.last_recall_debug['association']['picked'], [])
+
+        model = FakeJudgeModel(pick=['garden roses'])
+        judge = memory.attach_recall_judge(memory.cfg, model)
+        judge.make_embedder = lambda: FakeEmbedder()
+        memory.context('garden roses')
+        self.assertEqual(memory.last_recall_debug['association']['picked'], ['rose'])
+        model.pick = []
+        memory.context('garden roses')
+        self.assertEqual(memory.last_recall_debug['association']['reason'], 'judge_selected_none')
+        model.error = ConnectionError('down')
+        memory.context('garden roses')
+        debug = memory.last_recall_debug
+        self.assertEqual(debug['injected'], ['rose'])
+        self.assertEqual(debug['association']['mode'], 'fallback')
+        self.assertEqual(debug['association']['picked'], [])
 
     def counts(self, hub):
         return {item['memory_id']: item['recalled'] for item in library(hub, {'status': ['all']})['items']}
@@ -123,7 +148,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         batches = iter([('rose',), later])
         def candidates(*_a, **_kw):
             hits = [(key, ROWS[key]['content']) for key in next(batches)]
-            return hits, [], hits, True
+            return hits, [], True
 
         with patch.object(hub.input_coordinator, 'wait_for_complete_expression'), patch.object(
                 memory, '_find_recall_candidates', side_effect=candidates), patch.dict(
@@ -179,6 +204,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
 
     def test_panel_edit_reaches_the_actual_chat_request_and_only_then_grants_access(self):
         from test_native_memory import fixture_event_append
+
         from veil.brain.memory_native import NativeMemoryTools
 
         fixture_event_append(self.memory, 'events', {'event_id': 'garden', 'memory_id': 'rose',

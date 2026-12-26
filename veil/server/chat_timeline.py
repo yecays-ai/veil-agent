@@ -465,7 +465,12 @@ def archive_search(chat, query, attachment_info=None):
         if fav and not (r.get('favorite') or stars.get(r['message_id'], {}).get('character_favorite')):
             return False
         media = r.get('media') or {}
-        return not term or any(term in str(value or '').casefold() for value in (r.get('content'), media.get('name'), media.get('transcript'), media.get('filename')))
+        fields = (r.get('content'), media.get('name'), media.get('transcript'), media.get('filename'))
+        if not term or any(term in str(value or '').casefold() for value in fields):
+            return True
+        return any(term in str(item.get(key) or '').casefold()
+                   for item in r.get('attachments') or () if isinstance(item, dict)
+                   for key in ('name', 'filename'))
     rows = _archive_rows(chat)
     hearts = _heart_ids(chat, rows)
     matches = [r for r in reversed(rows) if match(r)]
@@ -492,7 +497,7 @@ def archive_together(chat, body=None):
     since = date.fromisoformat(saved['since']) if saved.get('since') else None
     counts, voices, rows = Counter(), defaultdict(set), _archive_rows(chat)
     for r in rows:
-        if (d := _row_day(r)) and d <= today:
+        if not r.get('delivery_rejected') and (d := _row_day(r)) and d <= today:
             counts[d] += 1
             voices[d].add(r['role'])
     streak, cur = 0, today if len(voices[today]) == 2 else today - timedelta(days=1)

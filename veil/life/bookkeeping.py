@@ -173,21 +173,25 @@ def merge_prefs(existing, data):
 
 def import_data(data, state):
     require(isinstance(data, dict) and all(isinstance(data.get(k), list) for k in TABLES))
-    # Portable ledger import merges records and rejects conflicting IDs; never overwrites current entries.
+    # Only a pristine ledger has placeholders that a backup may replace.
+    restore = (not state['transactions'] and state['prefs'] == DEFAULT_PREFS
+               and state['accounts'] == [{**DEFAULT_ACCOUNT, 'balance_cents': 0}]
+               and state['categories'] == sorted(DEFAULT_CATEGORIES, key=lambda c: c['id']))
     result = {k: [dict(x) for x in state[k]] for k in TABLES}
     calibration = None
     for table in TABLES:
+        placeholders = {r['id'] for r in state[table]} if restore else set()
         for row in data[table]:
             require(isinstance(row, dict) and row.get('id'))
             item = validate_entity(table, row, result, importing=True)
             old = next((r for r in result[table] if r['id'] == item['id']), None)
-            if old:
-                if table == 'accounts' and old == {**DEFAULT_ACCOUNT, 'balance_cents': 0} and not state['transactions']:
-                    old.update(item)
-                    if 'balance_cents' in row:
-                        calibration = cents(row['balance_cents'])
-                else:
-                    require({k: old[k] for k in item} == item, 'Import conflicts with existing entry.')
+            if item['id'] in placeholders:
+                placeholders.remove(item['id'])
+                old.update(item)
+                if table == 'accounts' and 'balance_cents' in row:
+                    calibration = cents(row['balance_cents'])
+            elif old:
+                require({k: old[k] for k in item} == item, 'Import conflicts with existing entry.')
             else:
                 if table == 'accounts':
                     item['balance_cents'] = item['opening_cents']
@@ -196,7 +200,7 @@ def import_data(data, state):
         account = next(a for a in result['accounts'] if a['id'] == DEFAULT_ACCOUNT['id'])
         account['opening_cents'] = cents(calibration - sum(signed_amount(t) for t in result['transactions'] if t.get('accountId') == account['id']))
     result['prefs'] = merge_prefs(state['prefs'], data.get('prefs', {}))
-    return result
+    return result, restore
 
 
 def execute(chat, body=None, *, actor='user', record_id=None):
@@ -228,16 +232,18 @@ def execute(chat, body=None, *, actor='user', record_id=None):
         if action == 'view':
             return state
         if action in ('import_preview','import_commit'):
-            merged = import_data(data,state)
+            merged, restore = import_data(data, state)
             token = hashlib.sha256(dump([state,data]).encode()).hexdigest()
             if action == 'import_preview':
-                return dict(token=token, counts={k:len(merged[k])-len(state[k]) for k in TABLES})
+                return dict(token=token, restore=restore, counts={k: len(merged[k]) - len(state[k]) for k in TABLES})
             require(body.get('token') == token, 'Ledger changed. Preview import again.')
+            # A merge only appends rows. Never write back existing rows or wallet projections.
             for table in TABLES:
-                for item in merged[table]:
-                    if not item.get('linkedReceiptId'):
-                        save(db,table,{k:v for k,v in item.items() if k != 'balance_cents'})
-            db.execute('UPDATE prefs SET data=?',(dump(merged['prefs']),))
+                start = 0 if restore else len(state[table])
+                for item in merged[table][start:]:
+                    save(db, table, {k: v for k, v in item.items() if k != 'balance_cents'})
+            if restore:
+                db.execute('UPDATE prefs SET data=?', (dump(merged['prefs']),))
         elif action == 'save_prefs':
             db.execute('UPDATE prefs SET data=?',(dump(merge_prefs(state['prefs'],data)),))
         elif action in ('add_transaction','edit_transaction','save_account','save_category'):

@@ -587,6 +587,12 @@ def message_record(chat, message_id, *, archive=False):
     raise MessageNotFound('找不到这条消息，请重新打开菜单后再试。')
 
 
+def _refresh_after_change(chat, rows):
+    chat.history, chat.rounds = chat.recent()
+    if any(r.get('role') == 'user' for r in rows) and (profile := getattr(chat, 'profile', None)):
+        profile.reverify_relationship_evidence()
+
+
 def delete_messages(chat, message_ids):
     if (
         not isinstance(message_ids, list) or not message_ids
@@ -600,9 +606,7 @@ def delete_messages(chat, message_ids):
     if any(r.get('role') not in ('user', 'assistant') for _, r in selected):
         raise UserError('这类消息不能删除。')
     removed = chat.store.remove_records(chat.path, [i for i, _ in selected], preserve_before=chat.session_start)
-    chat.history, chat.rounds = chat.recent()
-    if any(r.get('role') == 'user' for r in removed) and callable(fn := getattr(getattr(chat, 'profile', None), 'reverify_relationship_evidence', None)):
-        fn()
+    _refresh_after_change(chat, removed)
     return [{**r, 'message_id': message_id_for(r)} for r in removed]
 
 
@@ -616,9 +620,13 @@ def edit_message(chat, message_id, content):
         raise UserError('消息内容不能为空或超过 12,000 个字符。')
     if row.get('media'):
         raise UserError('图片和语音消息不能编辑。')
-    chat.store.update_record(chat.path, idx, {'content': content.strip()})
-    chat.history, chat.rounds = chat.recent()
-    return {**row, 'content': content.strip()}
+    content = content.strip()
+    if content == row['content']:
+        return row
+    changes = {'message_id': message_id, 'content': content, 'edited_at': now()}
+    chat.store.update_record(chat.path, idx, changes)
+    _refresh_after_change(chat, [row])
+    return {**row, **changes}
 
 
 def favorite_message(chat, message_id, favorite):
@@ -683,7 +691,7 @@ def finish_message_recall(chat, message_id, role, *, qq_message_id=None):
             'message_id': message_id, 'content': '[Message recalled]', 'recalled': True, 'media': None,
             'attachments': [], 'capture_source': None, 'virtual_card': None, 'virtual_card_event': None, 'reply_to': None,
         })
-    chat.history, chat.rounds = chat.recent()
+    _refresh_after_change(chat, [row])
     return row
 
 

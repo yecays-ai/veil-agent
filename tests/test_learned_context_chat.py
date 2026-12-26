@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from tests.test_free_reply import TOML, _text_message, _tool_message
-from tests.test_learned_context import add_note
+from tests.test_learned_context import add_note, replace_note
 
 
 CONFIG = TOML + '''
@@ -101,6 +101,39 @@ class LearnedContextChatTests(unittest.TestCase):
             self.assertNotIn(dialogue[0][1], system)
             self.assertNotIn('chat:routine-', system)
             self.assertIn('Do not infer their current state', system)
+
+    def test_edited_and_recalled_messages_stop_confirming_previous_relationship_notes(self):
+        chat = self.chat()
+        for mid, text in [('first', '周末发短消息'), ('second', '周末说简短点')]:
+            self.store.append(chat.path, {'role': 'user', 'message_id': mid, 'request_id': mid,
+                                         'time': chat.budget.clock(), 'content': text})
+        chat.history, chat.rounds = chat.recent()
+        agreement = '周末不要发长消息'
+        add_note(chat.profile, 'relationship', agreement, status='confirmed', sources=['chat:first', 'chat:second'])
+        chat_interactions.edit_message(chat, 'first', '周末买苹果')
+        item, = chat.profile.relationship_items()
+        self.assertEqual((item['status'], item['missing_refs']), ('confirmed', ['chat:first']))
+
+        # A temporarily unreadable evidence index cannot undo an already-observed edit.
+        with patch.object(chat.profile, '_chat_user_index', return_value=None):
+            chat.profile.reverify_relationship_evidence()
+        self.assertEqual(chat.profile.relationship_items()[0]['missing_refs'], ['chat:first'])
+
+        # Rewording the note must not give its old citation a fresh start.
+        revised = '周末消息简短些'
+        result, state, _ = replace_note(chat.profile, 'relationship', agreement, revised, status='confirmed')
+        self.assertEqual(state, '成功', result)
+        chat_interactions.recall_message(chat, 'second')
+        self.assertEqual(chat.profile.relationship_items()[-1]['status'], 'uncertain')
+        add_note(chat.profile, 'relationship', '周末买苹果', status='confirmed', sources=['chat:first'])
+        reopened = self.chat()
+        _, old, new = reopened.profile.reverify_relationship_evidence()['items']
+        self.assertEqual((old['evidence_state'], new['evidence_state']), ('invalid', 'valid'))
+        reopened.send('还记得吗？')
+        system = '\n'.join(row['content'] for row in self.prompts[-1][0] if row['role'] == 'system')
+        self.assertIn('(not confirmed yet) ' + revised, system)
+        self.assertIn('周末买苹果', system)
+        self.assertNotIn('(not confirmed yet) 周末买苹果', system)
 
     def test_reloaded_relationship_context_keeps_settings_and_downgrades_deleted_source(self):
         chat = self.chat()
