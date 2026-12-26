@@ -90,6 +90,78 @@ class ModelSettingsTests(unittest.TestCase):
         (self.root / 'characters' / 'test' / 'character.toml').write_text(TOML, encoding='utf-8')
         (self.root / '.env').write_text('FAKE_KEY=fake\n', encoding='utf-8')
 
+    def test_chatgpt_subscription_is_chat_only_and_keeps_credentials_out_of_catalog(self):
+        from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL, request_config
+
+        cfg = load_character(self.root, 'test')
+        with patch('veil.core.chatgpt_plan.connected', return_value=True):
+            view = cfg.models.save({'endpoints': [{'name': 'ChatGPT subscription', 'auth': PLAN_PROTOCOL,
+                                                   'base_url': PLAN_URL}], 'models': []})
+            endpoint = view['endpoints'][0]
+            self.assertTrue(endpoint['key_set'])
+            self.assertEqual(endpoint['key_hint'], '')
+            view = cfg.models.save({'endpoints': [endpoint], 'models': [{'endpoint': endpoint['id'],
+                                     'model': 'gpt-6.3-astra', 'label': 'Subscription Astra',
+                                     'billing': 'subscription', 'max_input_tokens': 100000}]})
+            mid = next(m['id'] for m in view['models'] if not m['builtin'])
+            cfg.models.save({'authorized_models': ['builtin:fake'], 'request_options': {'peter': {'max_tokens': 73}}})
+            cfg.models.use('peter', mid)
+            cfg.models.use('glance', FOLLOW_CHAT)
+            cfg.models.save({'request_options': {'peter': {'reasoning_effort': 'high'}}})
+            cfg = load_character(self.root, 'test')
+            self.assertEqual(cfg.models.public()['request_options']['peter'], {'reasoning_effort': 'high'})
+            self.assertEqual([c['id'] for c in cfg.models.authorized_candidates()], [mid])
+            for role in ('autonomy', 'glance', 'delegate'):
+                self.assertFalse(cfg.models.authorized_candidates(role))
+                with self.assertRaisesRegex(SettingsError, '单独选择'):
+                    cfg.models.chosen(role)
+                cfg.models.use(role, 'builtin:fake')
+                self.assertEqual(cfg.models.primary_id(role), 'builtin:fake')
+            _, _, provider = cfg.models.chosen('peter')
+            self.assertEqual(provider['protocol'], PLAN_PROTOCOL)
+            self.assertEqual(provider['input_cny_per_million'], Decimal(0))
+            for role in ('autonomy', 'background', 'glance', 'delegate', 'image_gen'):
+                with self.assertRaises(SettingsError):
+                    cfg.models.use(role, mid)
+            self.assertEqual(request_config(cfg, 'peter', 50).provider['model'], 'fake-model')
+            with patch('veil.core.chatgpt_plan.models', return_value=[('gpt-6.3-astra', 'Astra')]):
+                self.assertEqual(cfg.models.fetch_models(endpoint['id']), [{'id': 'gpt-6.3-astra', 'display_name': 'Astra'}])
+            self.assertNotIn('VEIL_KEY_', (self.root / '.env').read_text())
+            with self.assertRaises(SettingsError):
+                cfg.models.save({'endpoints': [{**endpoint, 'base_url': 'https://relay.invalid/v1'}], 'models': []})
+
+        self.assertIn('chatgpt_plan login', cfg.models.public()['migration_notice'])
+        with self.assertRaisesRegex(SettingsError, '输出上限'):
+            cfg.models.save({'request_options': {'peter': {'max_tokens': 100}}})
+        cfg.models.use('peter', 'builtin:fake')
+        self.assertEqual(cfg.models.public()['request_options']['peter']['max_tokens'], 73)
+
+    def test_chatgpt_subscription_translates_function_calls_and_completion(self):
+        from types import SimpleNamespace
+        from veil.core.model_client import _call_plan
+
+        final = SimpleNamespace(output_text='Fixture answer',
+                                output=[SimpleNamespace(type='function_call', call_id='call_test', name='lookup', arguments='{}')],
+                                usage=SimpleNamespace(input_tokens=32, output_tokens=8))
+        event = SimpleNamespace(type='response.completed', response=final)
+        client = Mock()
+        client.responses.create.return_value.__enter__ = lambda self: iter([event])
+        client.responses.create.return_value.__exit__ = lambda *args: None
+        tools = [{'type': 'function', 'function': {'name': 'lookup', 'description': 'Read fixture',
+                   'parameters': {'type': 'object', 'properties': {}}}}]
+        messages = [{'role': 'system', 'content': 'Fixture persona'}, {'role': 'user', 'content': 'Read data'},
+                    {'role': 'assistant', 'tool_calls': [{'id': 'call_old', 'function': {'name': 'lookup', 'arguments': '{}'}}]},
+                    {'role': 'tool', 'tool_call_id': 'call_old', 'content': 'fixture result'}]
+        result = _call_plan(client, 'gpt-6.3-astra', messages, tools, {}, want_message=True, detail=True)
+        self.assertEqual(result[0].tool_calls[0].function.name, 'lookup')
+        self.assertEqual(result[1:3], (32, 8))
+        payload = client.responses.create.call_args.kwargs
+        self.assertFalse(payload['store'])
+        self.assertTrue(payload['stream'])
+        self.assertEqual(payload['input'][0]['type'], 'additional_tools')
+        self.assertEqual(payload['input'][1]['role'], 'developer')
+        self.assertEqual(payload['input'][-1], {'type': 'function_call_output', 'call_id': 'call_old', 'output': 'fixture result'})
+
     def add_relay(self, per_call=True):
         cfg = load_character(self.root, 'test')
         view = cfg.models.save(RELAY)
@@ -167,6 +239,11 @@ class ModelSettingsTests(unittest.TestCase):
                 self.assertEqual(chat_cfg.models.chosen('peter')[0], main_model)
                 chat_cfg.models.use('delegate', '')
                 self.assertEqual(pick(), ('fake-model', 'peter'))
+                with patch.dict(chat_cfg.provider, protocol='chatgpt_plan'):
+                    with self.assertRaisesRegex(UserError, '单独选择'):
+                        pick()
+                    chat_cfg.models.use('delegate', model_id)
+                    self.assertEqual(pick(), ('[k]fake-sonnet', 'delegate'))
         finally:
             chat.host_turn.owner_host_turn = False
 

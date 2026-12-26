@@ -12,7 +12,7 @@ export type Model = {
   label: string;
   builtin: boolean;
   key_set: boolean;
-  billing?: "call" | "tokens";
+  billing?: "call" | "tokens" | "subscription";
   thinking?: boolean | "enabled" | "disabled";
   protocol?: string;
   max_input_tokens?: number;
@@ -32,7 +32,7 @@ export type ModelDraft = {
   model: string;
   label: string;
   thinking: boolean;
-  billing: "call" | "tokens";
+  billing: "call" | "tokens" | "subscription";
   protocol: string;
   max_input_tokens: string;
   reasoning_field: string;
@@ -57,14 +57,14 @@ export type FetchedModel = {
   max_output_tokens?: number;
 };
 
-export const modelDraft = (endpoint: string, m?: Model): ModelDraft => ({
+export const modelDraft = (endpoint: string, m?: Model, auth?: "chatgpt_plan"): ModelDraft => ({
   id: m?.id,
   endpoint,
   model: m?.model || "",
   label: m?.label || "",
   thinking: m?.thinking !== false && m?.thinking !== "disabled",
-  billing: m?.billing || "tokens",
-  protocol: m?.protocol || "openai",
+  billing: m?.billing || (auth ? "subscription" : "tokens"),
+  protocol: m?.protocol || auth || "openai",
   max_input_tokens: String(m?.max_input_tokens || 32768),
   reasoning_field: m?.reasoning_field || "",
   wake_boundary: typeof m?.requires_user_wake === "boolean" ? String(m.requires_user_wake) : "",
@@ -77,39 +77,39 @@ export const modelDraft = (endpoint: string, m?: Model): ModelDraft => ({
 
 type ChangeModelDraft<T extends ModelDraft> = (next: T) => void;
 
-export function ProtocolOptions({ value, onChange }: { value: ModelDraft; onChange: (value: ModelDraft) => void }) {
+export function ProtocolOptions<T extends ModelDraft>({ value, onChange }: { value: T; onChange: ChangeModelDraft<T> }) {
   return (
-    <details>
-      <summary className="text-sm cursor-pointer">高级兼容选项</summary>
-      <div className="grid grid-cols-2 gap-2 mt-2">
-        {selectField("系统唤醒边界", value, onChange, "wake_boundary", [
+    <>
+      <div className="grid grid-cols-2 gap-2">
+        {selectField("协议", value, onChange, "protocol", [["openai", "OpenAI 兼容"], ["gemini_native", "Gemini 原生"]])}
+        {selectField("思考字段", value, onChange, "reasoning_field", [
           ["", "自动"],
-          ["true", "加一条唤醒消息"],
-          ["false", "不加"],
-        ])}
-        {selectField("事件故事推理", value, onChange, "story_thinking", [
-          ["", "自动"],
-          ["enabled", "沿用开启"],
-          ["disabled", "关闭"],
+          ["reasoning_content", "reasoning_content"],
+          ["reasoning", "reasoning"],
         ])}
       </div>
-    </details>
+      <label className="flex gap-2 text-sm">
+        <input type="checkbox" checked={value.thinking}
+          onChange={(e) => onChange({ ...value, thinking: e.target.checked })} />
+        支持思考
+      </label>
+      <details>
+        <summary className="text-sm cursor-pointer">高级兼容选项</summary>
+        <div className="grid grid-cols-2 gap-2 mt-2">
+          {selectField("系统唤醒边界", value, onChange, "wake_boundary", [
+            ["", "自动"],
+            ["true", "加一条唤醒消息"],
+            ["false", "不加"],
+          ])}
+          {selectField("事件故事推理", value, onChange, "story_thinking", [
+            ["", "自动"],
+            ["enabled", "沿用开启"],
+            ["disabled", "关闭"],
+          ])}
+        </div>
+      </details>
+    </>
   );
-}
-
-export function protocolField<T extends ModelDraft>(value: T, onChange: ChangeModelDraft<T>) {
-  return selectField("协议", value, onChange, "protocol", [
-    ["openai", "OpenAI 兼容"],
-    ["gemini_native", "Gemini 原生"],
-  ]);
-}
-
-export function reasoningField<T extends ModelDraft>(value: T, onChange: ChangeModelDraft<T>) {
-  return selectField("思考字段", value, onChange, "reasoning_field", [
-    ["", "自动"],
-    ["reasoning_content", "reasoning_content"],
-    ["reasoning", "reasoning"],
-  ]);
 }
 
 export function maxInputField<T extends ModelDraft>(value: T, onChange: ChangeModelDraft<T>, custom: boolean) {
@@ -119,19 +119,6 @@ export function maxInputField<T extends ModelDraft>(value: T, onChange: ChangeMo
     min: "4096",
     max: custom ? "2000000" : undefined,
   });
-}
-
-export function thinkingField<T extends ModelDraft>(value: T, onChange: ChangeModelDraft<T>) {
-  return (
-    <label className="flex gap-2 text-sm">
-      <input
-        type="checkbox"
-        checked={value.thinking}
-        onChange={(e) => onChange({ ...value, thinking: e.target.checked })}
-      />
-      支持思考
-    </label>
-  );
 }
 
 export function tokenPriceFields<T extends ModelDraft>(
@@ -190,14 +177,13 @@ export function customModelConfig(modelForm: ModelDraft, previous: Model | undef
     thinking: modelForm.thinking,
     billing: modelForm.billing,
     ...commonModelParameters(modelForm),
-    ...(modelForm.billing === "call"
-      ? { cny_per_call: modelForm.cny_per_call }
-      : {
-          input_cny_per_million: modelForm.input_cny_per_million,
-          cached_input_cny_per_million: modelForm.cached_input_cny_per_million || modelForm.input_cny_per_million,
-          output_cny_per_million: modelForm.output_cny_per_million,
-        }),
   } as Model;
+  if (modelForm.billing === "call") next.cny_per_call = modelForm.cny_per_call;
+  if (modelForm.billing === "tokens") {
+    next.input_cny_per_million = modelForm.input_cny_per_million;
+    next.cached_input_cny_per_million = modelForm.cached_input_cny_per_million || modelForm.input_cny_per_million;
+    next.output_cny_per_million = modelForm.output_cny_per_million;
+  }
   applyCompatibility(next, modelForm);
   const providerOutput =
     fetched.find((item) => item.id === trimmedModel)?.max_output_tokens ??

@@ -3,7 +3,7 @@ from collections.abc import Mapping
 import math
 import re
 
-from veil.core.model_settings import BUILTIN_PREFIX, FOLLOW_CHAT, ID_PATTERN, ROLE_LABELS, ROLES
+from veil.core.model_settings import BUILTIN_PREFIX, FOLLOW_CHAT, ID_PATTERN, PLAN_PROTOCOL, ROLE_LABELS, ROLES
 
 _ROLE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
 _MODEL_APPLY = {
@@ -78,7 +78,10 @@ def model_config_overview(*, role_id: str, settings: Mapping | None = None,
     _check_role(role_id)
     use = settings.get('use') if isinstance(settings, Mapping) else None
     explicit = settings.get('use_explicit') if isinstance(settings, Mapping) else None
+    catalog = settings.get('models') if isinstance(settings, Mapping) else None
     runtime = {'peter': chat_model, 'background': background_model}
+    chat_only = isinstance(catalog, (list, tuple)) and any(
+        isinstance(row, Mapping) and row.get('id') == chat_model and row.get('protocol') == PLAN_PROTOCOL for row in catalog)
     entries = []
     for purpose in ROLES:
         cfg_obs = {'status': 'unknown', 'value': None, 'source': None}
@@ -90,13 +93,12 @@ def model_config_overview(*, role_id: str, settings: Mapping | None = None,
                 cfg_obs = _obs(src, value, 'model_id', effective=False)
             if purpose not in runtime:
                 follows = value == FOLLOW_CHAT or (purpose == 'delegate' and raw is None)
-                runtime[purpose] = chat_model if follows else value
+                runtime[purpose] = (None if chat_only else chat_model) if follows else value
         eff_val = _model_id(runtime.get(purpose))
         eff_obs = _obs('runtime' if eff_val is not None else None, eff_val, 'model_id', effective=True)
         entries.append(_entry(f'models.{purpose}', ROLE_LABELS[purpose], 'model_id',
                               _MODEL_APPLY[purpose], cfg_obs, eff_obs))
 
-    catalog = settings.get('models') if isinstance(settings, Mapping) else None
     key_states: dict[str, str] = {}
     duplicates: set[str] = set()
     if isinstance(catalog, (list, tuple)):

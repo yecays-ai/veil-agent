@@ -4,7 +4,6 @@ import { api } from "../liveChat";
 import {
   CatalogForm,
   VEIL_BUTTON,
-  VEIL_INPUT_STYLE,
   VEIL_MUTED,
   VEIL_PANEL_STYLE,
   draftField,
@@ -17,10 +16,7 @@ import {
   type FetchedModel,
   modelDraft,
   ProtocolOptions,
-  protocolField,
-  reasoningField,
   maxInputField,
-  thinkingField,
   tokenPriceFields,
   customModelConfig,
   builtinModelConfig,
@@ -30,9 +26,15 @@ type SettingsEndpoint = {
   id: string;
   name: string;
   base_url: string;
+  auth?: "chatgpt_plan";
   key_set: boolean;
   key_hint?: string;
 };
+
+function authStatus(endpoint: SettingsEndpoint) {
+  if (endpoint.auth === "chatgpt_plan") return endpoint.key_set ? "订阅已授权" : "订阅未授权";
+  return endpoint.key_set ? "已配置 Key" : "未配置 Key";
+}
 
 export type SettingsView = {
   presets?: Record<string, Record<string, unknown>>;
@@ -45,7 +47,7 @@ export type SettingsView = {
   limits?: Record<string, string>;
 };
 
-type ProviderDraft = { id?: string; name: string; base_url: string; key: string };
+type ProviderDraft = { id?: string; name: string; base_url: string; key: string; auth?: "chatgpt_plan" };
 
 type ModelsTabForm =
   | { kind: "endpoint"; draft: ProviderDraft }
@@ -139,7 +141,8 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
       ...(endpointForm.id ? { id: endpointForm.id } : {}),
       name: endpointForm.name.trim(),
       base_url: endpointForm.base_url.trim(),
-      ...(endpointForm.key.trim() ? { key: endpointForm.key.trim() } : {}),
+      ...(endpointForm.auth ? { auth: endpointForm.auth } : {}),
+      ...(endpointForm.auth !== "chatgpt_plan" && endpointForm.key.trim() ? { key: endpointForm.key.trim() } : {}),
     };
     const endpoints = endpointForm.id
       ? view.endpoints.map((p) => (p.id === endpointForm.id ? { ...p, ...item } : p))
@@ -213,7 +216,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
               key={p.id}
               active={selected === p.id && !endpointForm}
               title={p.name}
-              subtitle={`${view.models.filter((m) => m.endpoint === p.id).length} 模型 · ${p.key_set ? "已配置 Key" : "未配置 Key"}`}
+              subtitle={`${view.models.filter((m) => m.endpoint === p.id).length} 模型 · ${authStatus(p)}`}
               onClick={() => selectProvider(p.id)}
             />
           ))}
@@ -267,22 +270,30 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
                   {draftField("最大输出 tokens", builtinForm, setBuiltinForm, "max_output_tokens", { type: "number", min: "1" })}
                 </div>
                 {tokenPriceFields(builtinForm, setBuiltinForm, true)}
-                <div className="grid grid-cols-2 gap-2">
-                  {protocolField(builtinForm, setBuiltinForm)}
-                  {reasoningField(builtinForm, setBuiltinForm)}
-                </div>
-                {thinkingField(builtinForm, setBuiltinForm)}
-                <ProtocolOptions value={builtinForm} onChange={(value) => setBuiltinForm({ ...builtinForm, ...value })} />
+                <ProtocolOptions value={builtinForm} onChange={setBuiltinForm} />
               </>
             ) : endpointForm ? (
               <>
+                {!endpointForm.id && (
+                  <select aria-label="接口授权方式" value={endpointForm.auth || "api_key"}
+                    onChange={(e) => setEndpointForm(e.target.value === "chatgpt_plan"
+                      ? { name: "ChatGPT 订阅", base_url: "https://api.openai.com/v1", key: "", auth: "chatgpt_plan" }
+                      : { name: "", base_url: "", key: "" })}>
+                    <option value="api_key">API Key</option>
+                    <option value="chatgpt_plan">ChatGPT 订阅</option>
+                  </select>
+                )}
                 {draftField("名称", endpointForm, setEndpointForm, "name", { required: true })}
-                {draftField("API 地址", endpointForm, setEndpointForm, "base_url", { required: true, type: "url" })}
-                {draftField(endpointForm.id ? "API Key（留空保留原来的）" : "API Key", endpointForm, setEndpointForm, "key", {
-                  type: "password",
-                  autoComplete: "off",
-                  required: !endpointForm.id,
-                })}
+                {endpointForm.auth === "chatgpt_plan" ? (
+                  <p className="text-xs" style={VEIL_MUTED}>仅用于聊天。请在 VEIL 目录运行 <code>python -m veil.core.chatgpt_plan login</code> 授权。</p>
+                ) : (
+                  <>
+                    {draftField("API 地址", endpointForm, setEndpointForm, "base_url", { required: true, type: "url" })}
+                    {draftField(endpointForm.id ? "API Key（留空保留原来的）" : "API Key", endpointForm, setEndpointForm, "key", {
+                      type: "password", autoComplete: "off", required: !endpointForm.id,
+                    })}
+                  </>
+                )}
               </>
             ) : modelForm && (
               <>
@@ -295,45 +306,29 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
                     onClick={() => void fetchModels(modelForm.endpoint)}>
                     获取模型列表
                   </button>
-                  {fetched.length > 0 && (
-                    <select
-                      aria-label="选择模型"
-                      className="min-w-0 flex-1 rounded-xl px-2 text-sm"
-                      style={VEIL_INPUT_STYLE}
-                      value=""
-                      onChange={(e) => {
-                        const item = fetched.find((m) => m.id === e.target.value);
-                        if (item) {
-                          setModelForm({
-                            ...modelForm,
-                            model: item.id,
-                            max_input_tokens: String(item.max_input_tokens || modelForm.max_input_tokens),
-                          });
-                        }
-                      }}
-                    >
-                      <option value="">选择已获取模型</option>
-                      {fetched.map((m) => (
-                        <option key={m.id} value={m.id}>{m.id}</option>
-                      ))}
-                    </select>
-                  )}
+                  {fetched.length > 0 && selectField("选择模型", { id: "" }, ({ id }) => {
+                    const item = fetched.find((m) => m.id === id);
+                    if (item) setModelForm({
+                      ...modelForm,
+                      model: id,
+                      max_input_tokens: String(item.max_input_tokens || modelForm.max_input_tokens),
+                    });
+                  }, "id", [["", "选择已获取模型"], ...fetched.map((m): [string, string] => [m.id, m.id])])}
                 </div>
                 {draftField("模型 ID", modelForm, setModelForm, "model", { required: true })}
                 {draftField("显示名", modelForm, setModelForm, "label")}
-                <div className="grid grid-cols-2 gap-3">
-                  {protocolField(modelForm, setModelForm)}
-                  {maxInputField(modelForm, setModelForm, true)}
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  {selectField("计费", modelForm, setModelForm, "billing", [["tokens", "按 token"], ["call", "按次"]])}
-                  {reasoningField(modelForm, setModelForm)}
-                </div>
-                {modelForm.billing === "call"
-                  ? draftField("每次价格（元）", modelForm, setModelForm, "cny_per_call", { type: "number", min: "0", step: "any", required: true })
-                  : tokenPriceFields(modelForm, setModelForm, false)}
-                {thinkingField(modelForm, setModelForm)}
-                <ProtocolOptions value={modelForm} onChange={setModelForm} />
+                {maxInputField(modelForm, setModelForm, true)}
+                {modelForm.billing === "subscription" ? (
+                  <p className="text-xs">使用 ChatGPT 订阅额度。可调整推理强度，无法指定输出上限。</p>
+                ) : (
+                  <>
+                    {selectField("计费", modelForm, setModelForm, "billing", [["tokens", "按 token"], ["call", "按次"]])}
+                    {modelForm.billing === "call"
+                      ? draftField("每次价格（元）", modelForm, setModelForm, "cny_per_call", { type: "number", min: "0", step: "any", required: true })
+                      : tokenPriceFields(modelForm, setModelForm, false)}
+                    <ProtocolOptions value={modelForm} onChange={setModelForm} />
+                  </>
+                )}
               </>
             )}
           </CatalogForm>
@@ -346,7 +341,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
                 <div className="min-w-0">
                   <h2 className="font-medium">{endpoint.name}</h2>
                   <p className="truncate text-xs mt-1" style={VEIL_MUTED}>
-                    {endpoint.base_url} · {endpoint.key_set ? "Key 已保存" : "未配置 Key"}
+                    {endpoint.base_url} · {authStatus(endpoint)}
                   </p>
                 </div>
                 <div className="flex gap-1">
@@ -355,7 +350,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
                     type="button"
                     onClick={() => onStateChange((prev) => ({
                       ...prev,
-                      form: { kind: "custom", draft: modelDraft(endpoint.id) },
+                      form: { kind: "custom", draft: modelDraft(endpoint.id, undefined, endpoint.auth) },
                       fetched: [],
                     }))}
                     aria-label="添加模型"
@@ -365,7 +360,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
                   <button
                     className={VEIL_BUTTON}
                     type="button"
-                    onClick={() => setEndpointForm({ id: endpoint.id, name: endpoint.name, base_url: endpoint.base_url, key: "" })}
+                    onClick={() => setEndpointForm({ id: endpoint.id, name: endpoint.name, base_url: endpoint.base_url, key: "", auth: endpoint.auth })}
                     aria-label="编辑中转站"
                   >
                     <Pencil size={15} />

@@ -13,7 +13,7 @@ from veil.chat import delivery as chat_delivery, reply_cadence as chat_cadence, 
 from veil.chat.interactions import RecallRejected, execute_message_interact
 from veil.core.agent_types import ToolRejected, UserError, _ToolExecution, now
 from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
-from veil.core.model_settings import request_options_for
+from veil.core.model_settings import PLAN_PROTOCOL, request_options_for
 from veil.integrations.mcp_local import change_local
 from veil.tools import approvals, pending_approvals as approval_requests, tool_failures
 from veil.tools.tool_activity import private_browser_tool
@@ -208,6 +208,8 @@ def _invoke_subagent_tool(chat, args, autonomy):
         else:
             route = models.primary_id() if models else chat.cfg.provider_name
             pname, provider, purpose = chat.cfg.provider_name, dict(chat.cfg.provider), 'peter'
+        if provider.get('protocol') == PLAN_PROTOCOL:
+            raise UserError('ChatGPT 订阅仅供聊天，请为子 Agent 单独选择模型。')
         if models is not None:
             provider['_request_options'] = request_options_for(provider, models.data, purpose)
         selected = replace(chat.cfg, provider=provider, provider_name=pname)
