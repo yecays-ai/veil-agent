@@ -13,15 +13,17 @@ from veil.paths import atomic_write_bytes
 LIFE_TOOL = SimpleNamespace(name='life_record', description=(
     'Life: event (time for reminders), note (daily/weekly), plan, deadline (date due, no reminder). '
     'List by kind: deadline shows days left; event supports date range. Mood: empty clears. '
-    'List sticky; reply with id/content, or delete_reply with id/reply_id to withdraw your own reply. Period is read-only, null end unrecorded. Delete only events, notes, plans, and deadlines you wrote.'), inputSchema={
+    'List sticky; reply with id/content, or delete_reply with id/reply_id to withdraw your own reply. Followup: set this week\'s state (reminded/snoozed/completed/cancelled/active) for a weekly note by id and date. Period is read-only, null end unrecorded. Delete only events, notes, plans, and deadlines you wrote.'), inputSchema={
         'type':'object','additionalProperties':False,
-        'properties':{'action':{'type':'string','enum':['list','create','update','delete','mood','reply','delete_reply']},
+        'properties':{'action':{'type':'string','enum':['list','create','update','delete','mood','reply','delete_reply','followup']},
             'id':{'type':'string'},'reply_id':{'type':'string'},'kind':{'type':'string','enum':['event','note','plan','sticky','period','deadline']},
             'repeat':{'type':'string','enum':['none','daily','weekly']},
             'title':{'type':'string'},'content':{'type':'string'},'time':{'type':'string'},
             'date':{'type':'string'},'date_from':{'type':'string'},'date_to':{'type':'string'},
             'emoji':{'type':'string'},
             'state':{'type':'string','enum':['active','completed','paused','cancelled']},
+            'followup_status':{'type':'string','enum':['reminded','snoozed','completed','cancelled','active']},
+            'snoozed_until':{'type':'string'},
             'remind':{'type':'boolean'},'remind_before':{'type':'integer','enum':[0,15,30]}},
         'required':['action']})
 
@@ -259,7 +261,8 @@ class LifeRecords:
                 or remind_before not in (0,15,30) or remind and (kind!='event' or not time)): raise ValueError('invalid record')
             try: calendar_date.fromisoformat(date)
             except ValueError: raise ValueError('invalid record date') from None
-            if repeat=='weekly' and state=='completed' and not weekly_due(date,today):
+            yesterday = (calendar_date.fromisoformat(today) - timedelta(days=1)).isoformat()
+            if repeat=='weekly' and state=='completed' and not (weekly_due(date,today) or weekly_due(date,yesterday)):
                 raise ValueError('This weekly to-do is not scheduled for today.')
             stamp=now()
             row={'id':key or creation or secrets.token_hex(12),
@@ -296,6 +299,12 @@ class LifeRecords:
             # became daily gets its first line. Repeating the same save adds nothing.
             if repeat in ('daily','weekly') and checks['days'].get(stamp[:10], {}).get(row['id'], {}).get('state', 'unchecked') != _check_state(state):
                 self._log_check(row,state,actor,stamp)
+            if repeat == 'weekly':
+                target_day = today if weekly_due(date, today) else (yesterday if weekly_due(date, yesterday) else today)
+                if state in ('completed', 'paused', 'cancelled'):
+                    self._append_weekly_followup(row['id'], target_day, 'completed' if state == 'completed' else 'cancelled', at=stamp)
+                elif prior and prior.get('state') in ('completed', 'paused', 'cancelled') and state == 'active':
+                    self._append_weekly_followup(row['id'], target_day, 'active', at=stamp)
         if (actor=='character' and not auto and prior and prior.get('created_by')=='user' and callable(self.on_lan_record_changed)
                 and any(prior.get(k)!=row.get(k) for k in ('title','content','date','time','state','kind','repeat'))):
             try: self.on_lan_record_changed(prior,row)
@@ -412,6 +421,46 @@ class LifeRecords:
                 handle.write(json.dumps(row,ensure_ascii=False)+'\n')
                 handle.flush(); os.fsync(handle.fileno())
             return event
+
+    def _append_weekly_followup(self, record_id, scheduled_day, status, *, snoozed_until=None, at=None):
+        path = self.path.with_name('weekly-followups.jsonl')
+        entry = {'id': record_id, 'day': scheduled_day, 'status': status,
+                 'snoozed_until': snoozed_until, 'at': at or now()}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('a', encoding='utf-8') as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + '\n')
+            handle.flush(); os.fsync(handle.fileno())
+        return entry
+
+    def record_weekly_followup(self, record_id, scheduled_day, status, *, snoozed_until=None, at=None):
+        if status not in ('reminded', 'snoozed', 'completed', 'cancelled', 'active'):
+            raise ValueError('invalid weekly followup status')
+        with self.store.mutex:
+            return self._append_weekly_followup(record_id, scheduled_day, status, snoozed_until=snoozed_until, at=at)
+
+    def weekly_followups(self):
+        path = self.path.with_name('weekly-followups.jsonl')
+        result = {}
+        if not path.exists():
+            return result
+        for line in path.read_bytes().splitlines():
+            try: row = json.loads(line)
+            except (ValueError, UnicodeError): continue
+            if isinstance(row, dict) and row.get('id') and row.get('day'):
+                result[(row['id'], row['day'])] = row
+        return result
+
+    def weekly_followup_state(self, record_id, scheduled_day):
+        path = self.path.with_name('weekly-followups.jsonl')
+        if not path.exists():
+            return None
+        latest = None
+        for line in path.read_bytes().splitlines():
+            try: row = json.loads(line)
+            except (ValueError, UnicodeError): continue
+            if isinstance(row, dict) and row.get('id') == record_id and row.get('day') == scheduled_day:
+                latest = row
+        return latest
 
     @staticmethod
     def _daily_claims(path, day):
@@ -633,6 +682,24 @@ class LifeRecords:
             if action == 'delete_reply':
                 self.delete_sticky_reply(args.get('id'), args.get('reply_id'))
                 return 'Withdrawn.', '成功', 'sticky note reply'
+            if action == 'followup':
+                rec_id = args.get('id')
+                status = args.get('followup_status')
+                if not isinstance(rec_id, str) or not rec_id.strip():
+                    raise ValueError('followup requires id')
+                target = next((r for r in self.read() if r.get('id') == rec_id), None)
+                if not target or target.get('kind') != 'note' or target.get('repeat') != 'weekly':
+                    raise ValueError('followup only applies to an existing weekly note')
+                today_str = now()[:10]
+                yesterday_str = (calendar_date.fromisoformat(today_str) - timedelta(days=1)).isoformat()
+                day = args.get('date') or (today_str if weekly_due(target.get('date'), today_str) else (yesterday_str if weekly_due(target.get('date'), yesterday_str) else today_str))
+                if not isinstance(day, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+                    raise ValueError('invalid followup date')
+                snoozed_until = args.get('snoozed_until')
+                if status == 'snoozed' and (not isinstance(snoozed_until, str) or not snoozed_until.strip()):
+                    raise ValueError('snoozed requires snoozed_until')
+                entry = self.record_weekly_followup(rec_id, day, status, snoozed_until=snoozed_until)
+                return json.dumps(entry, ensure_ascii=False), '成功', target.get('title') or 'weekly followup'
             if action=='mood':
                 day=args.get('date') or now()[:10]
                 emoji=args.get('emoji','')
@@ -646,7 +713,7 @@ class LifeRecords:
             if action=='create' and args.get('id'): raise ValueError('create cannot set id')
             if action=='update' and not args.get('id'): raise ValueError('update requires id')
             if action not in ('create','update'): raise ValueError('invalid action')
-            body={k:v for k,v in args.items() if k not in ('action','emoji','date_from','date_to')}
+            body={k:v for k,v in args.items() if k not in ('action','emoji','date_from','date_to','followup_status','snoozed_until')}
             row=self.write(body,'character')
             return json.dumps(row,ensure_ascii=False),'成功',row['title']
         except OSError:

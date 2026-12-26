@@ -588,6 +588,7 @@ class Chat:
                 life_note = state_brief(
                     self.long_tasks.read(), self.long_tasks.history(MAX_FINISHED), self.life_records.read(),
                     stamp[:10], moods=self.life_records.moods(), reference=stamp, cfg=self.cfg,
+                    followups=self.life_records.weekly_followups(),
                 )
                 if life_note:
                     changing += '\n' + life_note
