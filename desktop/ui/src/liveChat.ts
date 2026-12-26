@@ -12,6 +12,7 @@ export type TimelineEvent = {
   text: string;
   time: string;
   message_id?: string;
+  queued_ids?: string[];
   media_id?: string;
   request_id?: string;
   reply_to?: string;
@@ -293,6 +294,8 @@ function applyCard(message: ChatMessage, event: TimelineEvent) {
   }
 }
 
+export const isSubmission = (e: TimelineEvent) => e.kind === "user" || e.kind === "media_pending";
+
 export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]): ChatMessage[] {
   const rows = new Map(previous.map((m) => [m.id, m]));
   for (const e of events) {
@@ -332,26 +335,24 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
     if (e.kind === "voice_status" && e.media?.id) {
       const existing = [...rows.values()].find((m) => m.media?.id === e.media!.id);
       if (existing) {
-        rows.set(existing.id, { ...existing, media: { ...existing.media, ...e.media } });
-      } else if (e.request_id) {
-        const local = [...rows.values()].find((m) => m.pendingVoice && m.pending && m.media?.localUrl);
-        if (local) rows.delete(local.id);
-        const draft = projectEvents([], [{ ...e, kind: "user", message_id: "voice-draft-" + e.media.id, text: "[voice message]" }])[0];
-        rows.set(draft.id, { ...draft, pendingVoice: true, pending: true });
+        const media = { ...existing.media, ...e.media };
+        rows.set(existing.id, { ...existing, media, pending: existing.pendingVoice && !media.delivery_error });
       }
       continue;
     }
     if (e.kind === "reset") {
-      rows.clear();
+      const queued = new Set(e.queued_ids);
+      for (const [key, row] of rows) {
+        if (row.sender !== "user" || !queued.has(row.requestId ?? key)) rows.delete(key);
+      }
       continue;
     }
-    const pending =
-      e.kind === "user" && e.request_id ? [...rows.values()].find((m) => m.pending && m.requestId === e.request_id) : undefined;
-    const old = rows.get(id) || pending;
-    if (pending && pending.id !== id) rows.delete(pending.id);
+    const old = rows.get(id);
     if (e.kind === "message_removed") {
       rows.delete(id);
-      if (e.media_id || e.media?.id) rows.delete("voice-draft-" + (e.media_id || e.media?.id));
+      const mediaId = e.media_id || e.media?.id;
+      if (mediaId) for (const row of rows.values())
+        if (row.pendingVoice && row.media?.id === mediaId) rows.delete(row.id);
       continue;
     }
     if (e.kind === "message_recalled") {
@@ -367,8 +368,9 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
     const update = e.kind === "message_updated",
       system = ["system", "notice", "interaction_activity", "interaction_notice", "error", "approval"].includes(e.kind);
     if (update && !old) continue;
-    if (!update && !system && !["user", "assistant"].includes(e.kind)) continue;
-    const sender = e.kind === "user" ? "user" : e.kind === "assistant" ? "peter" : "system";
+    const fromUser = isSubmission(e);
+    if (!update && !system && !fromUser && e.kind !== "assistant") continue;
+    const sender = fromUser ? "user" : e.kind === "assistant" ? "peter" : "system";
     const msg: ChatMessage = old
       ? { ...old, id }
       : {
@@ -383,10 +385,13 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
           kind: system ? "system" : "text",
           ...(e.pat_actor && { pat: { actor: e.pat_actor, body: e.pat_body || "", history: !!e.history } }),
         };
-    if (e.kind === "user") {
-      msg.timelineId = e.id;
-      msg.pending = false;
-      msg.pendingVoice = false;
+    if (fromUser) {
+      const preview = e.kind === "media_pending";
+      // Order local drafts by admission. A media commit replaces its preview in place.
+      if (old?.pending && (preview || !old.media)) rows.delete(id);
+      msg.timelineId = preview ? undefined : e.id;
+      msg.pending = preview && !e.media?.delivery_error;
+      msg.pendingVoice = preview && e.media?.kind === "voice";
       msg.requestId = e.request_id;
       msg.content = e.text || "";
     } else if (e.kind === "assistant" && e.request_id) {
@@ -396,8 +401,8 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
     msg.content = sealQuotedText(msg.content);
     if (e.has_heart !== undefined) msg.hasHeart = e.has_heart;
     if (e.kind === "approval") msg.approvalId = e.id;
-    if (e.delivery_rejected === "blocked") {
-      msg.deliveryRejected = true;
+    if (fromUser || e.delivery_rejected) msg.deliveryRejected = e.delivery_rejected;
+    if (msg.deliveryRejected) {
       msg.read = false;
       msg.processing = false;
     }
@@ -423,7 +428,6 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
         kind: e.media.kind || (e.media.mime?.startsWith("audio/") ? "voice" : e.media.mime?.startsWith("image/") ? "image" : "file"),
       };
     applyCard(msg, e);
-    if (e.kind === "user" && e.media?.id) rows.delete("voice-draft-" + e.media.id);
     rows.set(id, e.recalled ? recalledMessage(msg) : msg);
   }
   return [...rows.values()];

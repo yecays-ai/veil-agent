@@ -74,6 +74,8 @@ export interface StickerPayload {
 
 export type StickerPack = { id: string; name: string; stickers: StickerPayload[] };
 export type StickerCatalog = { packs: StickerPack[]; history: Record<string, string> };
+export type ChatUploads = { files: File[]; accepted: (file: File) => void };
+
 export interface ChatMedia {
   id: string;
   kind: string;
@@ -114,7 +116,7 @@ export interface ChatMessage {
   pending?: boolean;
   requestId?: string;
   approvalId?: number;
-  deliveryRejected?: boolean;
+  deliveryRejected?: string;
   recalled?: boolean;
   bookmarkedByUser?: boolean;
   bookmarkedByPeter?: boolean;

@@ -17,7 +17,7 @@ import threading
 import time
 import wave
 
-from veil.core.agent_types import RequestNotSent, UserError, identity_text
+from veil.core.agent_types import RequestNotSent, UserError
 from veil.core.facts import DEFAULT_IMAGE_TOKENS
 from veil.paths import atomic_write_bytes, file_identity, is_reparse_or_link
 
@@ -511,14 +511,19 @@ class MediaFiles:
         data = ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in self.index.values()).encode('utf-8')
         atomic_write_bytes(index or self.root / 'index.jsonl', data, mode=None, sync_parent=False)
 
-    def _index_add(self, mid, row, *cleanup_paths):
+    def _save_row(self, row, *cleanup_paths):
+        mid = row['id']
+        previous = self.index.get(mid)
+        self.index[mid] = row
         try:
-            self.index[mid] = row
             self.rewrite_index()
         except OSError:
-            self.index.pop(mid, None)
-            for p in cleanup_paths:
-                p.unlink(missing_ok=True)
+            if previous is None:
+                del self.index[mid]
+            else:
+                self.index[mid] = previous
+            for path in cleanup_paths:
+                path.unlink(missing_ok=True)
             raise
 
     def discard_unsent_voice(self, keep_ids):
@@ -570,7 +575,7 @@ class MediaFiles:
             if mid in self.index or target.exists() or target.is_symlink():
                 return None
             atomic_write_bytes(target, raw, mode=None, sync_parent=False, replace=False)
-            self._index_add(mid, row, target)
+            self._save_row(row, target)
         return dict(row)
 
     def read_attachment(self, media_id):
@@ -654,7 +659,7 @@ class MediaFiles:
                 payload = json.dumps({'id': mid, 'mime': mime, 'name': row['name']}).encode('utf-8')
                 atomic_write_bytes(marker, payload, mode=None, sync_parent=False, replace=False)
                 atomic_write_bytes(target, raw, mode=None, sync_parent=False)
-                self._index_add(mid, row, target, marker)
+                self._save_row(row)
                 marker.unlink(missing_ok=True)
             except OSError:
                 target.unlink(missing_ok=True)
@@ -698,13 +703,9 @@ class MediaFiles:
     def record_voice_result(self, media_id, transcript, error):
         with self.lock:
             if row := self.index.get(media_id):
-                previous = dict(row)
-                row['transcript'], row['transcription_error'] = transcript, error
                 try:
-                    self.rewrite_index()
+                    self._save_row(dict(row, transcript=transcript, transcription_error=error))
                 except OSError:
-                    row.clear()
-                    row.update(previous)
                     if not row.get('transcript'):
                         row['transcription_error'] = '语音识别结果未能保存；录音已保留，可以稍后重试识别。'
                     logger.warning('Voice transcription result could not be saved: %s', media_id)
@@ -738,10 +739,10 @@ class MediaFiles:
                 if existing.get('request_id') == request_id:
                     return dict(existing)
                 if existing.get('kind') == 'voice' and existing.get('request_id', '').startswith('voice-'):
-                    existing.update(request_id=request_id, submission_digest=submission_digest.hex(), delivery_pending=True)
-                    existing.pop('delivery_error', None)
-                    self.rewrite_index()
-                    return dict(existing)
+                    row = dict(existing, request_id=request_id, submission_digest=submission_digest.hex(), delivery_pending=True)
+                    row.pop('delivery_error', None)
+                    self._save_row(row)
+                    return dict(row)
                 return None
             if not (pending := self.pending_media.get(media_id)):
                 return None
@@ -749,21 +750,16 @@ class MediaFiles:
                    **({'submission_digest': submission_digest.hex()} if submission_digest is not None else {}),
                    **({'delivery_pending': True} if pending.get('kind') == 'voice' else {})}
             source, target = self.upload_root / row['filename'], self.root / row['filename']
-            moved = False
+            with source.open('rb+') as handle:
+                os.fsync(handle.fileno())
+            source.replace(target)
             try:
-                with source.open('rb+') as handle:
-                    os.fsync(handle.fileno())
-                source.replace(target)
-                moved = True
-                self.index[media_id] = row
-                self.rewrite_index()
+                self._save_row(row)
             except OSError:
-                self.index.pop(media_id, None)
-                if moved:
-                    try:
-                        target.replace(source)
-                    except OSError:
-                        pass
+                try:
+                    target.replace(source)
+                except OSError:
+                    pass
                 raise
             self.pending_media.pop(media_id, None)
             self.pending_media_times.pop(media_id, None)
@@ -789,7 +785,7 @@ class MediaFiles:
                 row = self.index.get(media.get('id'))
                 if row and row.get('delivery_pending') and row['request_id'] == request_id:
                     row['request_id'] = 'voice-' + row['id']
-                    row['delivery_error'] = identity_text('语音没有交给 {character_name}；录音已保留，可以重试识别。', None)
+                    row['delivery_error'] = '语音未发送，可删除这条录音后重说。'
                     row.pop('submission_digest', None)
                     row.pop('delivery_pending', None)
                     self.rewrite_index()

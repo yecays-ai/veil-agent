@@ -164,10 +164,13 @@ export function ChatStage({
     window.clearTimeout(toastTimer.current);
   }, []);
   const arrivals = useRef<Map<string, number> | null>(null);
+  const animatedDraft = useRef("");
   if (!arrivalReady) arrivals.current = null;
   else {
     const prior = arrivals.current, until = Date.now() + 450;
-    arrivals.current = new Map(messages.map(m => [m.id, prior ? prior.get(m.id) ?? until : 0]));
+    arrivals.current = new Map(messages.map(m => [
+      m.id, prior?.get(m.id) ?? (!prior || animatedDraft.current === m.id ? 0 : until),
+    ]));
   }
 
   useEffect(() => {
@@ -315,6 +318,13 @@ export function ChatStage({
             const albumMessages = end > index + 1 ? messages.slice(index, end) : undefined;
             const receiptMessage = messages[end - 1];
 
+            if (msg.deliveryRejected === "unsent")
+              return (
+                <div key={msg.id} data-message-id={msg.id} className="self-end max-w-[85%] my-2 select-text whitespace-pre-wrap break-words">
+                  {previewChatText(msg.content)}
+                  <div className="text-[11px] mt-1" style={{ color: "var(--veil-danger)" }}>未发送，可复制后重发</div>
+                </div>
+              );
             if (msg.reasoningSteps?.length)
               return (
                 <div key={msg.id} className="pl-11 mt-2 -mb-0.5">
@@ -415,6 +425,9 @@ export function ChatStage({
               <div
                 key={msg.id}
                 data-message-id={msg.id}
+                onAnimationStart={msg.pending ? e => {
+                  if (e.target === e.currentTarget) animatedDraft.current = msg.id;
+                } : undefined}
                 data-push-event={msg.timelineId}
                 data-read-message={msg.sender === "peter" && msg.timelineId && !msg.recalled ? msg.id : undefined}
                 className={`group flex flex-col rounded-[24px] transition-all duration-300 ${isUser ? "items-end" : "items-start"} ${prevIsReasoning ? "mt-1" : isFirst ? "mt-5 first:mt-0" : hasReactions ? "mt-3" : "mt-1.5"} ${isFreshLive ? (isUser ? "veil-bubble-enter-user" : "veil-bubble-enter-ai") : ""} ${isHighlighted ? "px-2.5 py-2 -mx-2.5" : ""}`}

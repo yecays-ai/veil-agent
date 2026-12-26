@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Relationship, ChatMessage } from "./types/veil";
 import type { Together } from "./components/LifeRecordsView";
 import type { LiveContext } from "./components/ContextOverview";
-import { api, projectEvents, type Snapshot, type TimelineEvent } from "./liveChat";
+import { api, isSubmission, projectEvents, type Snapshot, type TimelineEvent } from "./liveChat";
 
 const immediates = new Set([
   "message_read", "message_processing", "message_removed", "message_recalled",
@@ -47,8 +47,8 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
       // History and flushed queues can contain hundreds of rows. Project the ordered batch once.
       if (!events.length) return;
       for (const e of events) {
-        if (e.kind === "user") {
-          if (e.request_id) signals.current.canonical?.(e.request_id);
+        if (isSubmission(e)) {
+          if (e.message_id) signals.current.canonical?.(e.message_id);
           roundStartedAt = Date.parse(e.time) || Date.now();
           roundHasReply = false;
         } else if (e.kind === "assistant") roundHasReply = true;
@@ -87,7 +87,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
       else reveal();
     }
     function receiveEvent(e: TimelineEvent) {
-      const fromUser = e.kind === "user" || (e.kind === "voice_status" && e.request_id);
+      const fromUser = isSubmission(e);
       if (e.kind === "reset") {
         clearTimeout(revealTimer);
         revealTimer = undefined;

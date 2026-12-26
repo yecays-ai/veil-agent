@@ -2,10 +2,12 @@
 from collections import OrderedDict
 from contextlib import nullcontext
 from datetime import datetime, timezone
+import hashlib
 import json
 import sqlite3
 
 from veil import prompts
+from veil.chat.attachment_utils import media_ids
 from veil.core.agent_types import MESSAGE_ID_RE, UserError, character_can_read_chat, character_chat_text, external_chat_source, identity_text, message_id_for, now, user_name
 from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
 from veil.life.life_state import local_time_label
@@ -66,6 +68,22 @@ def _snippet(text, limit=60):
 def _is_voice_row(row):
     media = row.get('media') if isinstance(row, dict) else None
     return isinstance(media, dict) and (media.get('kind') == 'voice' or str(media.get('mime') or '').startswith('audio/'))
+
+
+def submission_digest(text, ids):
+    return hashlib.sha256(text.encode('utf-8') + b'\0' + ','.join(ids).encode()).digest()
+
+
+def receipt_digest(row, media_info=None):
+    digest = row.get('submission_digest')
+    if not digest and media_info and 'state' not in row and row.get('media'):
+        # Legacy media can predate the journal. Only its own upload proves the original text.
+        info = media_info(row['media'].get('id')) or {}
+        if info.get('request_id') == row['message_id']:
+            digest = info.get('submission_digest')
+    if digest:
+        return bytes.fromhex(digest)
+    return submission_digest(row.get('content') or '', media_ids(row.get('media')))
 
 
 def chat_rows(chat):
@@ -629,6 +647,10 @@ def delete_messages(chat, message_ids):
     if any(r.get('role') not in ('user', 'assistant') for _, r in selected):
         raise UserError('这类消息不能删除。')
     with _evidence_lock(chat):
+        # The rejected bubble is its only receipt until deletion.
+        for _, row in selected:
+            if row['role'] == 'user' and row.get('delivery_rejected'):
+                chat.record_incoming_state([row['message_id']], 'rejected', submission_digest=receipt_digest(row).hex())
         removed = chat.store.remove_records(chat.path, [i for i, _ in selected], preserve_before=chat.session_start)
     _refresh_after_change(chat, removed)
     return [{**r, 'message_id': message_id_for(r)} for r in removed]

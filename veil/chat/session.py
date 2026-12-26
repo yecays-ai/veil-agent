@@ -28,13 +28,19 @@ def drop_typeahead():
     return dropped
 
 
-def _handle_command(chat, text, raw_text, cmd_out, message_id, activity, autonomy):
+def is_chat_command(text):
+    if not isinstance(text, str):
+        return False
+    text = text.strip()
+    return (text in ('/quit', '/new', '/new-en', '/pause', '/resume', '/autonomy', '/cost', '/self', '/memory')
+            or text.startswith(('/forget ', '/restore ', '/delete ')))
+
+
+def _handle_command(chat, text, cmd_out, message_id, activity, autonomy):
     if text == '/new-en':
         cmd_out(ChatOutput('旧命令 /new-en 已退役，请使用 /new。', request_id=message_id, is_error=True))
-        if callable(cb := getattr(raw_text, 'complete', None)):
-            cb(False)
     elif text == '/new':
-        chat.start_new_conversation()
+        chat.start_new_conversation(queued=bool(message_id))
         cmd_out(ChatOutput('新对话已开始；旧聊天保留在本机，长期记忆与实验室未改动。', reset=True))
     elif text in ('/pause', '/resume'):
         enabled = text == '/resume'
@@ -53,11 +59,8 @@ def _handle_command(chat, text, raw_text, cmd_out, message_id, activity, autonom
             cmd_out(build_self_description(chat.cfg, chat.budget, memory_mode(chat.memory), chat.tools, chat.voice is not None and chat.tools is not None))
         else:
             cmd_out(chat.last_self)
-    elif text == '/memory' or text.startswith(('/forget ', '/restore ', '/delete ')):
-        cmd_out(chat.memory.command(text) if chat.memory else '当前没有接入长期记忆。')
     else:
-        return False
-    return True
+        cmd_out(chat.memory.command(text) if chat.memory else '当前没有接入长期记忆。')
 
 
 def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, autonomy=None, start_notes=True):
@@ -118,8 +121,8 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                 continue
             media, message_id, source = getattr(raw_text, 'media', None), getattr(raw_text, 'message_id', None), getattr(raw_text, 'source', None)
             text, cmd_out = raw_text.strip(), output
-            ext_cmd = text.startswith('/') and external_chat_source(source)
-            if ext_cmd:
+            command = is_chat_command(text)
+            if command and external_chat_source(source):
                 channel = chat.mcp_services.channel(source)
                 if not channel or not channel.active():
                     chat.cancel_incoming([message_id], reason=f'{source}_disabled')
@@ -129,13 +132,18 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                     chat.cancel_incoming([message_id], reason=f'{source}_binding_changed')
                     output(ChatOutput(f'{source.upper()} 原绑定已变更，这条排队命令未执行。', request_id=message_id, is_error=True))
                     continue
-                chat.mark_incoming_processing([message_id])
                 cmd_out = channel.command_output(message_id, output)
-            if text == '/quit':
-                if ext_cmd:
+            if command:
+                persisted = getattr(raw_text, 'persisted', False)
+                if persisted and text != '/new':
+                    chat.mark_incoming_processing([message_id])
+                if text != '/quit':
+                    _handle_command(chat, text, cmd_out, message_id, activity, autonomy)
+                if persisted:
                     chat.commit_incoming([message_id])
-                break
-            if not _handle_command(chat, text, raw_text, cmd_out, message_id, activity, autonomy) and text:
+                if text == '/quit':
+                    break
+            elif text:
                 done, user_events = False, getattr(raw_text, 'user_events', None)
                 def complete(ok):
                     nonlocal done
@@ -147,7 +155,7 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                     chat.turn.persisted = False
                     try:
                         if user_events and chat.user_stop.is_set():
-                            raise RequestNotSent('本轮已停止，未发送模型请求。')
+                            raise RequestNotSent('本轮已停止，消息已保留。')
                         ctxs = (
                             pending_deletion_context(chat), getattr(raw_text, 'runtime_context', None),
                             chat_cadence.pending_reply_later_context(chat),
@@ -169,10 +177,7 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                 except (TooLong, RequestFailed, EmptyReplyError, BudgetExceeded, RequestNotSent) as exc:
                     if isinstance(exc, (EmptyReplyError, BudgetExceeded)):
                         chat.history, chat.rounds = chat.recent()
-                    rows = user_events or ({'media': media, 'source': source},)
-                    if chat.turn.persisted or not all(isinstance(i := r.get('media'), dict) and i.get('kind') != 'voice'
-                                                      and not external_chat_source(r.get('source')) for r in rows):
-                        output(ChatOutput(getattr(exc, 'chat_message', str(exc)), request_id=message_id, is_error=True))
+                    output(ChatOutput(getattr(exc, 'chat_message', str(exc)), request_id=message_id, is_error=True))
                     if not isinstance(exc, TooLong) and drop():
                         output('（等回复时打的字没有收到，请重新输入。）')
                     continue
@@ -180,8 +185,6 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                 calendar_agreements.consider(text, str(reply), user_events=user_events)
                 if drop():
                     output('（等回复时打的字没有收到，请重新输入。）')
-            if ext_cmd:
-                chat.commit_incoming([message_id])
     except (KeyboardInterrupt, EOFError):
         output('\n已退出，已保存的记录仍在；未完成请求的预留额可用 /cost 查看。')
     finally:

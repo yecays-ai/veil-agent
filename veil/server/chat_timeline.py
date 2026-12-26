@@ -167,11 +167,16 @@ def bubble_fields(hub, row):
         fields['memory_refs'] = row['memory_refs']
     if attachments := timeline_attachments(hub, row.get('attachments')):
         fields['attachments'] = attachments
-    media = (row.get('media') or hub.media.media_for_request(row.get('request_id'))) if row.get('role') == 'user' else (
-        hub.media.register_voice_media(row.get('media')) if isinstance(row.get('media'), dict) else row.get('media'))
-    if row.get('role') == 'user' and isinstance(media, dict) and media.get('kind') == 'voice':
-        if updated := hub.media.info(media.get('id')):
+    media = row.get('media')
+    if row.get('role') == 'user':
+        # Only legacy rows lack a message ID. A request can span several bubbles.
+        mid = fields.get('message_id')
+        if not media and not row.get('recalled') and (not mid or mid.startswith('legacy-')) and row.get('request_id'):
+            media = hub.media.media_for_request(row['request_id'])
+        if media and media.get('kind') == 'voice' and (updated := hub.media.info(media.get('id'))):
             media = {**media, **{k: updated[k] for k in ('transcript', 'transcription_error') if k in updated}}
+    elif isinstance(media, dict):
+        media = hub.media.register_voice_media(media)
     return {**fields, 'media': media} if media else fields
 
 
