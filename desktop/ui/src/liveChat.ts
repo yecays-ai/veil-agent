@@ -56,7 +56,7 @@ export type Snapshot = {
   character_name?: string;
   user_name?: string;
   models?: {
-    use: { peter: string };
+    use: { peter: string; background?: string };
     request_options?: Record<string, Record<string, unknown>>;
     endpoints?: { id: string; name: string }[];
     models: {
@@ -64,6 +64,7 @@ export type Snapshot = {
       model: string;
       label?: string;
       builtin?: boolean;
+      protocol?: string;
       endpoint?: string;
       endpoint_name?: string;
       key_set?: boolean;

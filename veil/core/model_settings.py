@@ -2,6 +2,7 @@
 import base64
 from dataclasses import replace
 from decimal import Decimal, InvalidOperation
+import hashlib
 import json
 import math
 import os
@@ -165,6 +166,11 @@ def _route_key(provider, *, legacy=False):
     return json.dumps(parts, ensure_ascii=False, separators=(',', ':'))
 
 
+def billing_route_key(provider):
+    # Keep editable labels and raw endpoint details out of the ledger identity.
+    return hashlib.sha256(_route_key(provider).encode('utf-8')).hexdigest()
+
+
 def request_options_for(provider, data, role):
     generic = data.get('request_options', {}).get(role, {})
     by_route = data.get('route_request_options', {}).get(role, {})
@@ -190,6 +196,11 @@ def output_capacity(provider, data, role, tool_turn):
 
 def _provider_name(model_id, provider):
     return model_id.removeprefix(BUILTIN_PREFIX) if model_id.startswith(BUILTIN_PREFIX) else provider['endpoint_name']
+
+
+def activity_paused(cfg, role):
+    models = getattr(cfg, 'models', None)
+    return models is not None and (models.blocked or models.primary_id(role) is None)
 
 
 def request_config(cfg, role, default, *, ceiling=False, chat_limit=True):
@@ -761,10 +772,15 @@ class ModelSettings:
                 mid = use.get(role, self.data['use'].get(role))
                 if not ((role == 'autonomy' and mid == FOLLOW_CHAT) or (role in ('delegate', 'image_gen') and mid in (None, ''))) and self._choice_ok(data, role, mid):
                     data['use'][role] = mid
+            if (self._active_provider(self.data, 'peter').get('protocol') == PLAN_PROTOCOL
+                    and self._active_provider(data, 'peter').get('protocol') != PLAN_PROTOCOL
+                    and ('peter' not in data['use'] or data['use']['peter'] == self._selected(self.data, 'peter'))):
+                raise SettingsError('请先在场景分配中切换聊天模型，再删除或更改当前订阅，以免自动切到按量付费接口。')
             if 'request_options' in payload or 'request_parameters' in payload:
                 self._store_options(data, options['request_options'], previous=self.data)
             ep_ids = {e['id'] for e in endpoints}
-            self._save_files(data, new_keys, [e['key_env'] for e in self.data['endpoints'] if e['id'] not in ep_ids])
+            removed = [e['key_env'] for e in self.data['endpoints'] if e['id'] not in ep_ids and e.get('auth') != PLAN_PROTOCOL]
+            self._save_files(data, new_keys, removed)
             return self.public()
 
     def _save_files(self, data, new_keys, removed):

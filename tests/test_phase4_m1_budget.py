@@ -230,14 +230,14 @@ class Phase4M1BudgetTests(unittest.TestCase):
         self.assertTrue(res3['ok'])
         self.assertEqual(res3['status'], 'completed')
 
-    def test_ensure_reserve_blocks_oversized_steered_or_retried_payload(self):
+    def test_reserve_blocks_oversized_steered_or_retried_payload(self):
         small_msgs = [{'role': 'user', 'content': 'hi'}]
         large_msgs = [{'role': 'user', 'content': 'x' * 40_000}]
         small_amt = self.budget.estimate_reserve_amount(self.cfg, messages=small_msgs)
         self.budget.daily = small_amt + Decimal('0.0005')
         req_id, _ = self.budget.reserve(self.cfg, messages=small_msgs)
         with self.assertRaises(BudgetExceeded):
-            self.budget.ensure_reserve(req_id, self.cfg, messages=large_msgs)
+            self.budget.reserve(self.cfg, hold=req_id, messages=large_msgs)
         day, _, pending = self.budget.totals()
         self.assertEqual((day, pending), (Decimal('0'), Decimal('0')))
 

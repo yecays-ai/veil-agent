@@ -105,7 +105,8 @@ class KeeperTests(unittest.TestCase):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
         cfg = SimpleNamespace(id='fake', provider={'model': 'judge-model'})
-        memory = SimpleNamespace(cfg=cfg, store=SimpleNamespace(root=Path(root.name)))
+        store = Store(Path(root.name))
+        memory = SimpleNamespace(cfg=cfg, store=store, budget=Budget(store))
         judge = RecallJudge(memory, cfg, _CountingModel(), dict(DEFAULTS))
         self.addCleanup(judge.close)
         judge._embedder = _CountingEmbedder()
@@ -143,7 +144,6 @@ class KeeperTests(unittest.TestCase):
                 judge = self.make_judge()
                 judge.memory.cfg.memory = {'base_url': provider.base_url, 'model': 'loopback-embedding',
                                            'input_cny_per_million': '1'}
-                judge.memory.budget = Budget(Store(judge.memory.store.root))
                 keys = mock.patch.object(QueryEmbedder, '_key', return_value='test-key')
                 keys.start()
                 self.addCleanup(keys.stop)

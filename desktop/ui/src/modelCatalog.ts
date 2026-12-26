@@ -10,10 +10,18 @@ function modelIcon(model: string): VeilModel["iconKey"] {
   return "gpt";
 }
 
+export function planBillingNotice(background?: { model: string; label?: string; endpoint_name?: string }) {
+  if (!background) return;
+  const name = [background.label || background.model, background.endpoint_name].filter(Boolean).join(" · ");
+  return `订阅只用于聊天。开启日历自动记事时，最近对话和相关日程会交给记忆后台（${name}）判断，按后台模型单独计费。`;
+}
+
 export function deriveModelCatalog(view: Snapshot["models"]) {
+  const background = view?.models?.find((m) => m.id === view.use?.background);
   const models: VeilModel[] = (view?.models || []).map((m) => ({
     id: m.id,
     shortName: m.label || m.model,
+    billingNotice: m.protocol === "chatgpt_plan" ? planBillingNotice(background) : undefined,
     variant: m.model,
     provider: m.builtin ? "内置" : m.endpoint_name || "未命名中转站",
     providerId: m.builtin ? "builtin" : m.endpoint || m.endpoint_name || "unregistered",

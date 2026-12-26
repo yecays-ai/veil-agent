@@ -223,9 +223,11 @@ def background_turn(chat, run_id, *, background_state=None, message_lock=None, c
         approval=pick(approval, 'approval'), message_lock=pick(message_lock, 'message_lock'),
         composing_active=pick(composing_active, 'composing_active'), should_yield=pick(should_yield, 'should_yield'),
         glance_steps=glance_steps, run_budget=run_budget)
+    billing = chat.budget.glancing if bg.is_glance else chat.budget.autonomous
+    scope = background_state.scope() if background_state is not None else nullcontext()
     chat.bg = bg
     try:
-        with (background_state.scope() if background_state is not None else nullcontext()):
+        with scope, billing(chat.cfg.id, wake_id=run_id):
             yield bg
     finally:
         chat.bg = prev

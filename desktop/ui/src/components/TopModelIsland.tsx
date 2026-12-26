@@ -60,7 +60,7 @@ export function TopModelIsland({
                   color: active ? "var(--veil-ink)" : "var(--veil-ink-muted)",
                 }}
                 aria-pressed={active}
-                title={model.shortName === model.variant ? model.shortName : `${model.shortName} · ${model.variant}`}
+                title={[model.shortName === model.variant ? model.shortName : `${model.shortName} · ${model.variant}`, model.billingNotice].filter(Boolean).join("\n")}
               >
                 <span className="flex items-center justify-center gap-1.5 max-w-full min-w-0 text-[12.5px] font-semibold tracking-tight whitespace-nowrap">
                   <span className="shrink-0" style={{ color: active ? "var(--veil-accent)" : "var(--veil-ink-muted)" }}>
@@ -72,7 +72,7 @@ export function TopModelIsland({
                   className="max-w-full truncate text-[11px] mt-0.5 leading-none whitespace-nowrap"
                   style={{ color: active ? "var(--veil-ink-secondary)" : "var(--veil-ink-faint)" }}
                 >
-                  {model.variant === model.shortName ? model.provider : model.variant}
+                  {model.billingNotice ? "日历自动记事另计费" : model.variant === model.shortName ? model.provider : model.variant}
                 </span>
               </button>
             );

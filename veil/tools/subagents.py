@@ -269,8 +269,9 @@ class Subagents(JobRecords):
                 return 'failed', '', 'Selected model is cooling down.'
             size = _trim_messages_to_fit(messages, step_tools, step_cfg, budget)
             try:
-                tokens = budget.fit_output(step_cfg, step_cfg.max_output_tokens, messages=messages, tools=step_tools,
-                                           context_window=deps.get('context_window'), output_budget_divisor=2, estimated_input_tokens=size)
+                tokens, size = budget.fit_request(
+                    step_cfg, step_cfg.max_output_tokens, messages=messages, tools=step_tools,
+                    context_window=deps.get('context_window'), output_budget_divisor=2, estimated_input_tokens=size)
                 if tokens < 1:
                     return 'failed', '', 'Budget or context limit reached before sending.'
                 request_cfg = replace(step_cfg, max_output_tokens=tokens)

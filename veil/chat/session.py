@@ -41,13 +41,8 @@ def _handle_command(chat, text, raw_text, cmd_out, message_id, activity, autonom
         chat_tools.set_activity_enabled(chat, activity, enabled)
         cmd_out('自主活动已开启；常驻网页服务运行时按角色配置的间隔唤醒。' if enabled else '自主活动已暂停。')
     elif text == '/autonomy':
-        if autonomy:
-            cmd_out(autonomy.command())
-        else:
-            rows = chat.store.read_incremental(f'{chat.cfg.id}/autonomy.jsonl')[-10:]
-            cmd_out('\n'.join(f"{r.get('started_at')} | {r.get('decision') or '未留下决定'} | "
-                              f"{r.get('result')}：{r.get('result_reason')} | ¥{r.get('cost_cny')}"
-                              for r in reversed(rows)) or '还没有自主活动记录。')
+        from veil.autonomy.autonomy import activity_command
+        cmd_out(activity_command(chat, autonomy))
     elif text == '/cost':
         total, cache, models = chat.budget.cost_lines(chat.cfg.id)
         cmd_out(total)
@@ -182,7 +177,7 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                         output('（等回复时打的字没有收到，请重新输入。）')
                     continue
                 chat_delivery.emit_reply_bubbles(chat, output)
-                calendar_agreements.consider(text, str(reply))
+                calendar_agreements.consider(text, str(reply), user_events=user_events)
                 if drop():
                     output('（等回复时打的字没有收到，请重新输入。）')
             if ext_cmd:
