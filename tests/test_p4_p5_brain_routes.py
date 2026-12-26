@@ -42,7 +42,7 @@ def create_legacy_schema(conn):
     CREATE TABLE delete_requests(request_id TEXT PRIMARY KEY, memory_id TEXT, reason TEXT, status TEXT, created_at TEXT, raw_json TEXT);
     CREATE TABLE write_journal(seq INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT, operation TEXT, memory_id TEXT, detail_json TEXT, status TEXT);
     CREATE TABLE events(event_id TEXT PRIMARY KEY, title TEXT, status TEXT, first_at TEXT, last_at TEXT, story_source TEXT, memory_id TEXT, payload_json TEXT);
-    CREATE TABLE event_stages(stage_id TEXT PRIMARY KEY, event_id TEXT, at TEXT, text TEXT, facts_json TEXT, ord INTEGER, payload_json TEXT);
+    CREATE TABLE event_stages(stage_id TEXT PRIMARY KEY, event_id TEXT, at TEXT, state TEXT, text TEXT, facts_json TEXT, ord INTEGER, payload_json TEXT);
     CREATE TABLE event_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, ledger_seq INTEGER, kind TEXT, source_file TEXT, source_seq INTEGER, at TEXT, event_id TEXT, stage_id TEXT, memory_id TEXT, payload_json TEXT);
     """)
 
@@ -282,7 +282,6 @@ class P4P5BrainRoutesTest(TestCase):
 
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.execute("ALTER TABLE events ADD COLUMN story TEXT")
-            conn.execute("ALTER TABLE event_stages ADD COLUMN state TEXT")
             conn.execute("UPDATE events SET story=? WHERE event_id='ev1'", ('长故事里的无词界检索点，文字I+🐦和Straße。',))
             conn.execute("INSERT INTO events(event_id,memory_id,status,story,payload_json) "
                          "VALUES ('obsolete','m1','merged','Retired detail.','{}')")
@@ -429,7 +428,6 @@ class P4P5BrainRoutesTest(TestCase):
 
     def test_library_hydrates_stage_reasons_and_stories_for_page_ids(self):
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
-            conn.execute("ALTER TABLE event_stages ADD COLUMN state TEXT")
             conn.execute("ALTER TABLE events ADD COLUMN story TEXT")
             conn.execute("UPDATE memories SET why_remembered='' WHERE id='m1'")
             conn.execute("UPDATE events SET story='Full narrative for the chosen card.' WHERE event_id='ev1'")

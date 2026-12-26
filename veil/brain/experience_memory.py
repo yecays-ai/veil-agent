@@ -9,18 +9,18 @@ from decimal import Decimal
 
 from veil import prompts
 from veil.brain.background_tick import PeriodicBackgroundTick
-from veil.brain.consolidation_state import experience_cap, load_experience_settings as load_settings
+from veil.brain.consolidation_state import _sha, experience_cap, load_experience_settings as load_settings
 from veil.brain.content_safety import contains_secret
 from veil.brain.event_story import preview
 from veil.brain.memory_agent import record_memory, revise_memory
 from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS
-from veil.brain.recent_experiences import ExperienceRecoveryMixin, FAILURE_LEDGER, REVIEW_LEDGER
+from veil.brain.recent_experiences import ExperienceRecoveryMixin, FAILURE_LEDGER, REVIEW_LEDGER, visible_chat
 from veil.brain.storage.brain_authority import ProjectionLocked, Sidecar
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead, aware_record_time
 from veil.brain.storage.brain_writer import WriteConflict
 from veil.brain.storage.primitives import load_json_dict, parse_json_object
-from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError, character_chat_text, character_name, format_cny, message_id_for, user_name
+from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError, character_name, format_cny, message_id_for, user_name
 from veil.core.facts import conservative_token_ratio, estimate_request_tokens, native_token_limits
 from veil.core.model_settings import request_config
 
@@ -122,22 +122,6 @@ class ExperienceMemory(ExperienceRecoveryMixin):
     def _events(self):
         return self.store.read_incremental(self.path)
 
-    def _visible(self, rows, start=0):
-        for index in range(start, len(rows)):
-            row = rows[index]
-            content = character_chat_text(row.get('content'), message_id_for(row)) if isinstance(row, dict) else None
-            if (row.get('role') not in ('user', 'assistant') or not isinstance(content, str) or not content.strip()
-                    or row.get('recalled') or row.get('virtual_card') or row.get('virtual_card_event')):
-                continue
-            if (stamp := aware_record_time(row.get('time'))) is None:
-                continue
-            item = {'position': index, 'id': message_id_for(row), 'time': stamp,
-                    'role': row['role'], 'text': ' '.join(content.split())}
-            if row.get('autonomy_run_id'):
-                origin = row.get('autonomy_origin')
-                item['own'] = str(origin) if isinstance(origin, str) and origin else True
-            yield item
-
     def _cursor(self, rows, events):
         for event in reversed(events):
             if event.get('kind') not in ('checkpoint', 'start'):
@@ -182,9 +166,10 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         rows = self.store.read_incremental(self.chat_path)
         events = self._events() if events is None else events
         start, progress, out = self._cursor(rows, events), self._chunk_progress(events), []
-        for item in self._visible(rows, start):
+        for item in visible_chat(rows, start):
             chunks = self._message_chunks(item)
-            if progress and item.get('id') and progress.get('message_id') == item['id']:
+            if (progress and progress.get('message_id') == item['id']
+                    and progress.get('version', item['version']) == item['version']):
                 chunks = chunks[max(0, int(progress.get('next_chunk') or 0)):]
                 if chunks and 0 < (offset := int(progress.get('offset') or 0)) < len(chunks[0]['text']):
                     chunks[0] = dict(chunks[0], text=chunks[0]['text'][offset:], offset=offset)
@@ -200,26 +185,17 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         return None
 
     @staticmethod
-    def _split_message(text, limit):
-        text = str(text or '')
-        if len(text) <= limit:
-            return [text]
-        pieces, rest = [], text
+    def _message_chunks(item):
+        limit = max(200, MESSAGE_CHARS)
+        rest, parts = item['text'], []
         while len(rest) > limit:
-            cut = max([rest.rfind('\n', 0, limit + 1), *(rest.rfind(m, 0, limit + 1) + 1 for m in '。！？.!?')])
+            cut = max(rest.rfind(mark, 0, limit + 1) + 1 for mark in '。！？.!?')
             if cut < limit // 3:
                 cut = limit
-            pieces.append(rest[:cut].rstrip() or rest[:cut])
-            rest = rest[cut:].lstrip('\n')
+            parts.append(rest[:cut].rstrip())
+            rest = rest[cut:]
         if rest:
-            pieces.append(rest)
-        return pieces or [text]
-
-    def _message_chunks(self, item):
-        limit = max(200, MESSAGE_CHARS)
-        parts = self._split_message(item['text'], limit)
-        if len(parts) == 1 and len(item['text']) <= limit:
-            return [dict(item, chunk=0, chunks=1)]
+            parts.append(rest)
         return [{**item, 'text': part, 'chunk': i, 'chunks': len(parts)} for i, part in enumerate(parts)]
 
     @staticmethod
@@ -312,8 +288,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                 if used + len(item['text']) > char_limit:
                     if not batch:
                         # Keep the original chunk index; its partial progress is a character offset.
-                        batch.append(dict(item, text=item['text'][:char_limit], partial=True)
-                                     if item.get('id') else dict(item))
+                        batch.append(dict(item, text=item['text'][:char_limit], partial=True))
                     break
                 batch.append(dict(item))
                 used += len(item['text'])
@@ -469,11 +444,14 @@ class ExperienceMemory(ExperienceRecoveryMixin):
 
     @staticmethod
     def _chat_source(batch, refs=None):
+        # The whole batch informed the draft. Only the cited lines are evidence.
+        versions = {r['id']: r['version'] for r in batch}
         if isinstance(refs, list) and refs and all(type(n) is int and 1 <= n <= len(batch) for n in refs):
             batch = [batch[n - 1] for n in sorted(set(refs))]
-        ids = list(dict.fromkeys(r['id'] for r in batch if r.get('id')))
+        ids = list(dict.fromkeys(r['id'] for r in batch))
         return {'kind': 'chat', 'from': batch[0]['time'].isoformat(), 'to': batch[-1]['time'].isoformat(),
-                'message_ids': ids, 'count': len(ids)}
+                'message_ids': ids, 'count': len(ids), 'versions': versions,
+                'version': _sha([versions[mid] for mid in ids])[:16]}
 
     def _decisions(self, output, candidates):
         payload = parse_json_object(output)
@@ -520,9 +498,14 @@ class ExperienceMemory(ExperienceRecoveryMixin):
     def _save_entry(self, entry, source, source_key, index):
         rows = self._events()
         # A batch can cross an upgrade after a standalone entry was stored, but before the cursor advanced.
-        if source_key and (prior := next((r for r in rows if r.get('kind') == 'entry' and r.get('source_key') == source_key
-                                         and r.get('entry_index', 0) == index), None)):
+        prior = source_key and next((r for r in reversed(rows) if r.get('kind') == 'entry' and r.get('source_key') == source_key
+                                     and r.get('entry_index', 0) == index), None)
+        if prior and not (source or {}).get('version'):
             return prior.get('memory_id')
+        if prior and not self._alive(prior.get('memory_id')):
+            stages = self.events.story.read_events('event-stages', record_stage=(prior['stage_id'], '')) if prior.get('stage_id') else []
+            if not stages or stages[0]['state'] != 'superseded':
+                return None
         saved = record_memory(self.memory, {'content': entry['text'], 'title': entry['title'],
                                           'link_to': entry.get('continues')},
                               events=self.events, via='experience', source=source,
@@ -530,9 +513,9 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         if saved.get('pending'):
             raise UserError('经历整理的事件还在等待恢复，没有推进游标。')
         memory_id, stage_id = saved['memory_id'], saved['stage_id']
-        if not (saved.get('duplicate') and any(r.get('kind') == 'entry' and r.get('stage_id') == stage_id for r in rows)):
+        if not prior or prior.get('stage_id') != stage_id:
             self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id, 'stage_id': stage_id, 'source_key': source_key, 'entry_index': index, 'time': self.budget.clock()})
-        return memory_id
+        return None if prior and saved.get('duplicate') else memory_id
 
     def _preserve_rejected_update(self, update, seen, source_key, reason):
         key = source_key or f'rejected:{update["id"]}:{hashlib.sha1(str(update.get("text") or "").encode("utf-8")).hexdigest()[:10]}'
@@ -553,7 +536,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                 event = self.events.event_row_for_memory(memory_id)
                 self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'time': self.budget.clock(),
                                               'source_key': source_key, 'event_id': event['event_id'] if event else None})
-            return 'covered' if recovery else True
+            return 'covered' if recovery or (reported and (source or {}).get('version')) else True
         if not memory_id or not self._alive(memory_id):
             return 'missing' if recovery else False
         if self.sidecar.locked(memory_id):
@@ -565,7 +548,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                 self._preserve_rejected_update(update, seen, source_key, 'event closed')
             return 'closed'
         if reported:
-            return 'covered' if recovery else True
+            return 'covered' if recovery or (source or {}).get('version') else True
         if recovery and (not isinstance(seen, str) or not seen.strip()):
             return 'no-version'
         previous = self.memory.content_for(memory_id)
@@ -622,7 +605,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         messages, self._retried = build(candidates), 0
         complete = [it for it in batch if not it.get('partial') and it['chunk'] == it['chunks'] - 1]
         mark = ({'through_message_id': complete[-1]['id'], 'through_position': complete[-1]['position'] + 1,
-                 'through_anchors': [it['id'] for it in complete[-8:] if it.get('id')]} if complete
+                 'through_anchors': [it['id'] for it in complete[-8:]]} if complete
                 else {'through_message_id': None, 'through_position': batch[0]['position'], 'next_message_id': batch[0]['id']})
         mark.update(messages=len(batch), chars=sum(len(it['text']) for it in batch), reason=reason,
                     covers={'from': batch[0]['time'].isoformat(), 'to': last['time'].isoformat()})
@@ -632,42 +615,58 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         if tail.get('partial'):
             progress = {'message_id': tail['id'], 'next_chunk': tail['chunk'],
                         'offset': tail.get('offset', 0) + len(tail['text'])}
+        if progress:
+            progress['version'] = tail['version']
         span = [batch[0]['time'].isoformat(timespec='minutes'), last['time'].isoformat(timespec='minutes')]
         source = self._chat_source(batch)
         message_ids = source['message_ids']
         bits = []
         for it in batch:
-            if isinstance(it.get('id'), str) and it['id']:
-                key = it['id'] if it['chunks'] == 1 else f"{it['id']}#{it['chunk']}"
-                if it.get('partial') or it.get('offset'):
-                    key += f"@{it.get('offset', 0)}+{len(it['text'])}"
-                bits.append(key)
-        source_key = ('chat:' + '|'.join(bits)) if bits else ('chat:' + ':'.join(span))
+            # The first fragment keeps its identity even when an edit makes it fit in one piece.
+            key = it['id'] if not it['chunk'] else f"{it['id']}#{it['chunk']}"
+            if it.get('offset'):
+                key += f"@{it['offset']}"
+            bits.append(key)
+        source_key = 'chat:' + '|'.join(bits)
         self._failure_context = {'source_key': source_key, 'covers': span, 'message_ids': message_ids}
         written = updated = deferred = 0
         failed, rejected = [], []
         try:
             decisions, review, dropped = self._decisions(self._call_model(messages), candidates)
+            rows = self.store.read_incremental(self.chat_path)
+            current = visible_chat(rows[batch[0]['position']:last['position'] + 1])
+            if {r['id']: r['version'] for r in current} != source['versions']:
+                return 'skipped'  # The next tick must see the revised messages, without advancing this cursor.
             failed = [{k: r[k] for k in ('title', 'id', 'problem') if k in r} for r in review]
             if review:
                 self._save_review(source_key, [
                     {**{k: v for k, v in r.items() if k not in ('text', 'messages')}, 'draft': r['text'],
                      'failure_time': self.budget.clock(), 'model': self._failure_context.get('model', ''), 'what': 'unfixed_draft'}
                     for r in review], covers=span, message_ids=message_ids, source=source)
-            for item in sorted(decisions, key=lambda it: it['kind'] != 'update'):
+            entry_counts = {}
+            # Rejected drafts still occupy their slot within the same set of cited messages.
+            for item in sorted((*decisions, *review), key=lambda it: it.get('entry_index', -1)):
                 evidence = self._chat_source(batch, item['messages'])
                 if item['kind'] == 'entry':
-                    written += self._save_entry(item, evidence, source_key, item['entry_index']) is not None
+                    key = 'chat:' + '|'.join(bit for bit, row in zip(bits, batch) if row['id'] in evidence['message_ids'])
+                    index = entry_counts.get(key, 0)
+                    entry_counts[key] = index + 1
+                    if 'problem' not in item:
+                        written += self._save_entry(item, evidence, key, index) is not None
                     continue
-                mid, seen, update_key = item['id'], item['seen'], f'{source_key}:{item["id"]}'
+                if 'problem' in item:
+                    continue
+                mid, seen, update_key = item['id'], item['seen'], f'{source_key}:{item["id"]}:{evidence["version"]}'
                 result = self._save_update(item, seen, source_key=update_key, source=evidence)
+                if result == 'covered':
+                    continue
                 if result == 'closed':
                     rejected.append({'memory_id': mid, 'reason': 'event closed'})
                 elif result == 'locked':
                     if not any(r.get('kind') == 'manual-review' and r.get('source_key') == update_key
                                and any(isinstance(i, dict) and i.get('deferred') for i in r.get('items') or []) for r in events):
                         draft = {'ref': 'deferred', 'kind': 'update', 'id': mid, 'draft': item['text'], 'seen': seen, 'deferred': True}
-                        if self._save_review(update_key, [draft], covers=span, message_ids=message_ids, source=evidence):
+                        if self._save_review(update_key, [draft], covers=span, message_ids=evidence['message_ids'], source=evidence):
                             deferred += 1
                 elif result:
                     updated += 1

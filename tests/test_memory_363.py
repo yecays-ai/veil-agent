@@ -124,6 +124,16 @@ class RewriteTests(Fixture):
         self.b = self.saved('Fog Tide copy', 'fog tide week, honey and the axe.')
         self.tools.invoke('recall', {'query': 'fog'}, None)
 
+    def test_archived_merge_target_does_not_hide_the_active_copy(self):
+        self.assertTrue(self.native.panel_archive(self.a)[0])
+        result, state, _ = self.tools.invoke('trace_mem', {'bucket_id': self.b, 'merge_into': self.a}, None)
+        self.assertEqual(state, '被拒绝', result)
+        self.assertIn(self.b, self.tools.invoke('recall', {'query': 'fog'}, None)[0])
+        self.assertTrue(self.native.panel_unarchive(self.a)[0])
+        result, state, _ = self.tools.invoke('trace_mem', {'bucket_id': self.b, 'merge_into': self.a}, None)
+        self.assertEqual(state, '成功', result)
+        self.assertTrue(self.memory.is_archived(self.b))
+
     def test_merge_archives_the_copies_and_lan_can_restore_them(self):
         text = 'on 11-06 i bet her a week on fog tide: honey, the axe she checked, the cabin.'
         result, state, summary = self.hold(target_id=self.a, content=text, merge_ids=[self.b])

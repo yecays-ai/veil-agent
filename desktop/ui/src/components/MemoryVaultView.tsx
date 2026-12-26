@@ -350,13 +350,14 @@ export function MemoryVaultView({
                         {format(selected.updated_at)}
                         {selected.recalled ? ` · 召回 ${selected.recalled} 次` : ""}
                         {selected.locked ? " · 已锁定" : ""}
+                        {selected.archived ? " · 已归档，恢复活跃后可编辑或恢复旧版本" : ""}
                       </p>
                     </div>
                     {!editing && (
                       <button
                         title="编辑"
                         aria-label="编辑"
-                        disabled={selected.delete_pending || (!selected.archived && !["dynamic", "permanent"].includes(selected.bucket || ""))}
+                        disabled={selected.delete_pending || !["dynamic", "permanent"].includes(selected.bucket || "")}
                         onClick={beginEdit}
                       >
                         <Pencil size={17} />
@@ -476,8 +477,8 @@ export function MemoryVaultView({
                                 {v.restorable !== false && (
                                   <MemoryButton
                                     className="mt-2"
-                                    disabled={busy}
-                                    onClick={() => void write("restore-version", { index: v.index, expected_sha256: selected.edit_revision || selected.sha256 }, "确定恢复这个历史版本？")}
+                                    disabled={busy || !!selected.archived}
+                                    onClick={() => void write("restore-version", { index: v.index, expected_sha256: selected.edit_revision || selected.sha256 }, "恢复此版本的正文和已有标题？“为什么记住”会保留当前内容。")}
                                   >
                                     恢复此版本
                                   </MemoryButton>

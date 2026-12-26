@@ -70,6 +70,8 @@ class WorkCheckpointTests(unittest.TestCase):
         self.assertEqual(saved['goal'], 'Six-day hunt')
         self.assertEqual(saved['goal_source'], 'long_task')
         self.assertEqual(saved['next_step'], 'check the third clue')
+        self.checkpoint.forget_request_goals({'r1'})
+        self.assertEqual(self.checkpoint.work_view()['goal'], 'Six-day hunt')
 
     def test_unconfirmed_and_rejected_actions_keep_their_state(self):
         self.make([evidence(state='结果未知'), evidence(tool='edit_file', state='被拒绝')])
@@ -170,6 +172,11 @@ class WorkCheckpointTests(unittest.TestCase):
         self.assertIsNotNone(reloaded)
         self.assertEqual(reloaded['id'], saved['id'])
         self.assertEqual(reloaded['status'], 'open')
+        self.checkpoint.forget_request_goals({'r1'})
+        task = self.checkpoint.read()
+        self.assertEqual(task['goal'], 'new investigation goal')
+        self.assertEqual(task['work']['goal'], '')
+        self.assertTrue(task['work']['confirmed'])
 
     def test_stale_investigation_evidence_is_not_copied_into_new_work(self):
         old_time = (datetime.now().astimezone() - timedelta(hours=72)).isoformat()

@@ -175,6 +175,9 @@ class WriterTests(unittest.TestCase):
             self.assertIn('title: old body title', raw)
             self.assertIn('new body', raw)
             self.assertNotIn('\nold body\n', raw)
+            edit_seed(connection, memory_id, {'why_remembered': 'Another\nreason'})
+            with BrainRead(self.db) as reader:
+                self.assertIn('why_remembered: "Another\\nreason"', reader.raw(memory_id))
 
     def test_native_card_is_rendered_from_sqlite_only_at_the_read_and_version_boundary(self):
         from veil.brain.storage.brain_read import BrainRead
@@ -252,6 +255,30 @@ class WriterTests(unittest.TestCase):
             self.assertEqual(first['saved'], 1)
             self.assertEqual(second['retried'], 0)
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM vectors').fetchone()[0], 1)
+
+    def test_vector_retry_skips_a_card_archived_during_the_batch_until_restored(self):
+        sent = []
+        with closing(self.connect()) as db:
+            seed_memory(db, {'body': 'first'})
+            mid = seed_memory(db, {'body': 'second'})['memory_id']
+
+            def embed(body):
+                sent.append(body)
+                if body == 'first':
+                    with brain_writer._write_tx(db):
+                        brain_writer.apply_set_state(db, mid, archived=True)
+                return vector()
+
+            def retry():
+                return brain_writer.retry_pending_vectors(lambda: closing(self.connect()), embed)
+
+            self.assertEqual(retry()['saved'], 1)
+            self.assertEqual(retry()['retried'], 0)
+            self.assertEqual(sent, ['first'])
+            with brain_writer._write_tx(db):
+                brain_writer.apply_set_state(db, mid, archived=False)
+            self.assertEqual(retry()['saved'], 1)
+            self.assertEqual(sent, ['first', 'second'])
 
     def test_failed_insert_rolls_back_without_journal(self):
         with closing(self.connect()) as connection:

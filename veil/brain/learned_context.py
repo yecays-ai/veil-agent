@@ -274,7 +274,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             # User-authored paragraphs stay visible; only inferred notes can be vetoed by newer rebuttals.
             if is_lan_explicit:
                 return False
-            if self._is_rebutted_by_lan(text, data, section=section):
+            if self._is_rebutted_by_lan(text, data):
                 return True
             return any(_matches_governed_claim(text, old) for old in conflicts)
 

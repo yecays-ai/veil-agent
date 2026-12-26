@@ -25,7 +25,7 @@ from veil.brain.event_memory import EventMemory
 from veil.brain.experience_memory import ExperienceMemory, load_settings
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
-from veil.core.veil_agent import Budget, Character, Store
+from veil.core.veil_agent import Budget, Character, Chat, Store
 def entities(text):
     """The fake model compares candidate words, not program-side grouping."""
     import re
@@ -987,6 +987,138 @@ class BackgroundFlowTests(Fixture):
         stage = self.events.stages()[0]
         self.assertEqual(stage['source']['count'], 2)       # u-long is one message, not its chunks
         self.assertEqual(stage['source']['message_ids'], ['u-long', 'a-short'])
+
+    def test_shortened_message_retires_all_processed_chunks_after_restart(self):
+        from veil.chat.interactions import edit_message
+
+        clock = ['2026-11-20T11:00:00+08:00']
+        self.cfg.provider['max_output_tokens'] = 1024
+        feature = self.make_feature(clock)
+        self.chat_row('2026-11-20T10:00:00+08:00', 'OldPort. ' + 'detail ' * 700, 'city')
+        self.model.merge = True
+        for text in ('OldPort boat.', 'OldPort train.'):
+            self.model.entries = [{'title': 'Trip', 'text': text, 'messages': [1]}]
+            self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.assertTrue(feature.pending())
+        self.assertEqual(len(self.events.stages()), 2)
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        edit_message(chat, 'city', 'New port.')
+        self.assertNotIn('OldPort', str(feature.context()))
+        self.model.entries = [{'title': 'Trip', 'text': 'New port.', 'messages': [1]}]
+        self.assertEqual(self.make_feature(clock).run_if_due(force=True), 'written')
+        stage, = self.events.stages()
+        self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
+        self.assertIn('New port.', self.events.timeline(stage['event_id'])[0])
+
+    def test_edit_back_to_the_first_chunk_does_not_block_later_messages(self):
+        from veil.chat.interactions import edit_message
+
+        clock = ['2026-11-20T11:00:00+08:00']
+        self.cfg.provider['max_output_tokens'] = 1024
+        feature = self.make_feature(clock)
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        original = 'OldPort. ' + 'detail ' * 700
+        self.chat_row('2026-11-20T10:00:00+08:00', original, 'city')
+        self.model.entries = [{'title': 'Trip', 'text': 'OldPort boat.', 'messages': [1]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        edit_message(chat, 'city', 'NewPort.')
+        edit_message(chat, 'city', original)
+        self.chat_row('2026-11-20T10:01:00+08:00', 'Cat show.', 'other')
+        self.assertEqual(self.make_feature(clock).run_if_due(force=True), 'written')
+        self.assertEqual(len(self.events.stages()), 1)
+        self.model.entries = []
+        for _ in range(len(feature.pending())):
+            if not feature.pending():
+                break
+            self.assertEqual(feature.run_if_due(force=True), 'skipped')
+        self.assertFalse(feature.pending())
+
+    def test_deleting_the_assistant_half_of_an_entry_rechecks_its_relationship_evidence(self):
+        from test_learned_context import add_note
+
+        from veil.chat.interactions import delete_messages
+
+        self.cfg.profile = {'file': 'learned-context.json', 'learned': True}
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        self.chat_row('2026-11-20T10:00:00+08:00', 'Meet on Friday.', 'day')
+        self.store.append(chat.path, {'role': 'assistant', 'time': '2026-11-20T10:01:00+08:00',
+                                      'message_id': 'reply', 'content': 'At the port.'})
+        self.model.entries = [{'title': 'Trip', 'text': 'Friday at the port.', 'messages': [1, 2]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        stage, = self.events.stages()
+        add_note(chat.profile, 'relationship', 'Meet on Friday.', status='confirmed', sources=['event:' + stage['event_id']])
+        self.assertEqual(chat.profile.relationship_items()[0]['status'], 'confirmed')
+        delete_messages(chat, ['reply'])
+        self.assertEqual(chat.profile.relationship_items()[0]['status'], 'uncertain')
+
+    def test_removing_a_continuation_keeps_the_revision_and_retires_the_original_title(self):
+        from veil.chat.interactions import delete_messages
+
+        clock = ['2026-11-20T11:00:00+08:00']
+        feature = self.make_feature(clock)
+        self.chat_row('2026-11-20T10:00:00+08:00', 'OldPort closed.', 'first')
+        self.model.entries = [{'title': 'OldPort', 'text': 'OldPort closed.'}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        mid, = self.rows()
+        revised = 'NewPort reopened. ' + 'details ' * 65 + 'Friday.'
+        self.chat_row('2026-11-20T10:01:00+08:00', revised, 'change')
+        self.model.entries = []
+        self.model.updates = [{'id': mid, 'messages': [1], 'text': revised}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.model.updates = []
+        self.chat_row('2026-11-20T10:02:00+08:00', 'WestGate.', 'later')
+        self.model.entries = [{'title': 'Trip', 'text': 'WestGate.', 'continues': mid, 'messages': [1]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.assertIn('WestGate', self.memory.content_for(mid))
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        delete_messages(chat, ['later'])
+        self.assertEqual(self.events.event_row_for_memory(mid)['story'], revised)
+        delete_messages(chat, ['first'])
+        self.open_memory(feature.budget)
+        self.assertEqual(self.memory.title_for(mid), 'NewPort reopened.')
+        self.assertEqual(self.events.event_row_for_memory(mid)['story'], revised)
+        self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
+
+    def test_editing_one_of_two_citations_retires_the_automatic_revision(self):
+        from veil.chat.interactions import edit_message
+
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        self.chat_row('2026-11-20T10:00:00+08:00', 'Boat.', 'first')
+        self.model.entries = [{'title': 'Trip', 'text': 'Boat.'}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        mid, = self.rows()
+        self.chat_row('2026-11-20T10:01:00+08:00', 'Friday.', 'day')
+        self.chat_row('2026-11-20T10:02:00+08:00', 'OldPort.', 'port')
+        self.model.entries = []
+        self.model.updates = [{'id': mid, 'messages': [1, 2], 'text': 'Friday at OldPort.'}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.assertIn('OldPort', self.memory.content_for(mid))
+        edit_message(Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory), 'port', 'NewPort.')
+        self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
+
+    def test_reordered_batch_cannot_recreate_a_deleted_entry_after_checkpoint_loss(self):
+        clock = ['2026-11-20T11:00:00+08:00']
+        feature = self.make_feature(clock)
+        self.model.merge = False
+        self.chat_row('2026-11-20T10:00:00+08:00', 'SilverHall concert.', 'first')
+        self.chat_row('2026-11-20T10:03:00+08:00', 'Blue lights.', 'second')
+        self.model.entries = [{'title': 'Concert', 'text': 'Blue lights at SilverHall.', 'messages': [1, 2]},
+                              {'title': 'Lights', 'text': 'Blue lights.', 'messages': [2]}]
+        append = self.store.append
+
+        def interrupt(path, row):
+            if path == feature.path and row.get('kind') == 'checkpoint':
+                raise OSError('interrupted')
+            return append(path, row)
+
+        with patch.object(self.store, 'append', side_effect=interrupt), self.assertRaises(OSError):
+            feature.run_if_due(force=True)
+        mid = next(k for k, row in self.rows().items() if 'SilverHall' in row['content'])
+        self.assertTrue(self.native.panel_delete(mid)[0])
+        self.model.entries.reverse()
+        self.assertEqual(self.make_feature(clock).run_if_due(force=True), 'skipped')
+        self.assertEqual([s['text'] for s in self.events.stages()], ['Blue lights.'])
 
     def test_a_closed_experience_cannot_block_the_batch_forever(self):
         clock = ['2026-11-20T09:00:00+08:00']

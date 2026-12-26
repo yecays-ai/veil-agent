@@ -1,7 +1,9 @@
 """Bidirectional message interactions: reactions, favorites, voice receipts, recall, edit, delete."""
 from collections import OrderedDict
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import json
+import sqlite3
 
 from veil import prompts
 from veil.core.agent_types import MESSAGE_ID_RE, UserError, character_can_read_chat, character_chat_text, external_chat_source, identity_text, message_id_for, now, user_name
@@ -587,10 +589,31 @@ def message_record(chat, message_id, *, archive=False):
     raise MessageNotFound('找不到这条消息，请重新打开菜单后再试。')
 
 
+def _evidence_lock(chat):
+    # Chat changes and Dream commits share the role's write lock.
+    return chat.profile.lock if getattr(chat, 'profile', None) else nullcontext()
+
+
 def _refresh_after_change(chat, rows):
     chat.history, chat.rounds = chat.recent()
-    if any(r.get('role') == 'user' for r in rows) and (profile := getattr(chat, 'profile', None)):
-        profile.reverify_relationship_evidence()
+    drafts_changed = False
+    if event_memory := getattr(getattr(chat, 'memory', None), 'event_memory', None):
+        try:
+            if events := event_memory():
+                drafts_changed = events.retire_chat_drafts({message_id_for(row) for row in rows})
+        except (OSError, sqlite3.Error, UserError):
+            chat.output('消息已更新，自动整理的经历未能同步。请保留现有数据并检查。')
+    users = [r for r in rows if r.get('role') == 'user']
+    if users and (checkpoint := getattr(chat, 'investigation', None)):
+        try:
+            checkpoint.forget_request_goals({r['request_id'] for r in users if r.get('request_id')})
+        except (OSError, UserError):
+            chat.output('消息已更新，任务检查点清理失败。请保留现有数据并检查。')
+    if (users or drafts_changed) and (profile := getattr(chat, 'profile', None)):
+        try:
+            profile.reverify_relationship_evidence()
+        except (OSError, UserError):
+            chat.output('消息已更新，关系证据复核失败。请保留现有数据并检查。')
 
 
 def delete_messages(chat, message_ids):
@@ -605,7 +628,8 @@ def delete_messages(chat, message_ids):
         raise UserError('所选消息不在当前对话中，请刷新后重试。')
     if any(r.get('role') not in ('user', 'assistant') for _, r in selected):
         raise UserError('这类消息不能删除。')
-    removed = chat.store.remove_records(chat.path, [i for i, _ in selected], preserve_before=chat.session_start)
+    with _evidence_lock(chat):
+        removed = chat.store.remove_records(chat.path, [i for i, _ in selected], preserve_before=chat.session_start)
     _refresh_after_change(chat, removed)
     return [{**r, 'message_id': message_id_for(r)} for r in removed]
 
@@ -624,7 +648,8 @@ def edit_message(chat, message_id, content):
     if content == row['content']:
         return row
     changes = {'message_id': message_id, 'content': content, 'edited_at': now()}
-    chat.store.update_record(chat.path, idx, changes)
+    with _evidence_lock(chat):
+        chat.store.update_record(chat.path, idx, changes)
     _refresh_after_change(chat, [row])
     return {**row, **changes}
 
@@ -680,7 +705,7 @@ def recall_message(chat, message_id, role='user'):
 
 
 def finish_message_recall(chat, message_id, role, *, qq_message_id=None):
-    with chat.store.mutex:
+    with _evidence_lock(chat), chat.store.mutex:
         match = next(((i, r) for i, r in enumerate(chat_rows(chat))
                       if r.get('message_id') == message_id and r.get('role') == role and not r.get('recalled')
                       and (qq_message_id is None or (r.get('source') == 'qq' and r.get('qq_message_id') == qq_message_id))), None)
