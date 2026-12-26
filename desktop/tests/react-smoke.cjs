@@ -36,7 +36,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     {id:'inst-a',title:'指令A',kind:'prompt',text:'原文A',editable:true,overridden:false},
     {id:'inst-b',title:'指令B',kind:'prompt',text:'原文B',editable:true,overridden:true},
   ]}]};
-  let delayNextInstruction=false,pendingApprovals=[],activityEnabled=false;
+  let delayNextInstruction=false,releaseInstruction,pendingApprovals=[],activityEnabled=false;
   let consolidation={enabled:false,daily_cap_cny:1,interval_hours:8,max_runs_per_day:2,settings_revision:3,spent_cny:0,pending_cny:0,remaining_cny:1,status_text:'Fixture off'};
   const cap={spent_cny:0,limit_cny:10,remaining_cny:10};
   shell.openExternal=async url=>{external.push(url)}; // Record calls; never launch a real browser.
@@ -110,7 +110,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
         instructionPage={...instructionPage,categories:[{title:'核心',entries:instructionPage.categories[0].entries.map(e=>e.id!==body.id?e:body.action==='reset'?{...e,text:'默认B',overridden:false}:{...e,text:body.text,overridden:true})}]};
         data={page:instructionPage};
       } else if(delayNextInstruction){
-        delayNextInstruction=false;await new Promise(r=>setTimeout(r,260));
+        delayNextInstruction=false;await new Promise(r=>{releaseInstruction=r;});
         data={generated_at:'2026-12-26T09:00:00Z',categories:[{title:'旧',entries:[{id:'stale',title:'过期指令',kind:'prompt',text:'stale'}]}]};
       } else data=instructionPage;
     }
@@ -265,18 +265,26 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   await run('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="待核查草稿").click()');
   await wait(()=>run('!!document.querySelector("[role=dialog][aria-label=待核查的记忆草稿]") && document.body.textContent.includes("核查草稿1")'),'memory review dialog portal did not open');
   // Switch back to Instructions tab while review dialog is open -> portal must unmount and draft must survive
+  const instructionReads=()=>requests.filter(([method,url])=>method==='GET'&&url==='/api/instructions').length;
+  const previousReads=instructionReads();
   await run('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("指令集")).click()');
   await wait(()=>run('!document.querySelector("[role=dialog][aria-label=待核查的记忆草稿]")'),'memory review portal leaked across tab switch');
   assert.equal(await run('document.querySelector("textarea")?.value'),'未保存草稿A','instruction draft lost across 3-tab round-trip');
-  // Trigger a slow stale instructions refresh, switch away before it returns, verify stale response never overwrites
+  // Wait for the entry refresh before clicking, then control the old response explicitly.
+  const refreshReady=()=>run('document.querySelector("button[aria-label=刷新]")?.disabled===false');
+  await wait(()=>instructionReads()>previousReads,'instruction re-entry request did not start');
+  await wait(refreshReady,'instruction re-entry refresh did not finish');
   delayNextInstruction=true;
   await run('document.querySelector("button[aria-label=刷新]").click()');
-  await wait(()=>!delayNextInstruction,'slow instruction request did not start');
+  await wait(()=>typeof releaseInstruction==='function','slow instruction request did not start');
   await run('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("请求快照")).click()');
-  await new Promise(r=>setTimeout(r,340));
-  assert.equal(await run('document.body.textContent.includes("过期指令")'),false,'hidden instruction pane accepted stale response before refresh');
+  await wait(()=>run('!![...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("请求快照")&&e.getAttribute("aria-selected")==="true")'),'snapshot tab did not activate');
+  instructionPage.categories[0].entries[0].title='指令A（最新）';
   await run('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("指令集")).click()');
-  await wait(()=>run('document.body.textContent.includes("指令A") && !document.body.textContent.includes("过期指令")'),'stale instruction response overwrote fresh list');
+  await wait(()=>run('document.body.textContent.includes("指令A（最新）")'),'fresh instruction response was not rendered');
+  releaseInstruction();
+  await wait(refreshReady,'slow instruction request did not finish');
+  assert.equal(await run('document.body.textContent.includes("指令A（最新）") && !document.body.textContent.includes("过期指令")'),true,'stale instruction response overwrote fresh list');
   assert.equal(await run('document.querySelector("textarea")?.value'),'未保存草稿A','instruction draft lost after stale refresh guard');
   await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="保存").click()');
   await wait(()=>instructionWrites.length===1,'instruction save not sent');
