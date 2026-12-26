@@ -211,155 +211,262 @@ class LifeRecords:
         atomic_write_bytes(self.path, (json.dumps(document,ensure_ascii=False,indent=2)+'\n').encode('utf-8'))
 
     def write(self, body, actor, *, auto=False, expected_revision=None, undo_id=None):
-        actor=semantic_role(actor)
+        actor = semantic_role(actor)
         with self.store.mutex:
-            document=self._document()
-            rows=[identity_fields(row) for row in document['records']]
-            key=body.get('id')
-            creation=body.get('create_id')
+            document = self._document()
+            rows = [identity_fields(row) for row in document['records']]
+            key = body.get('id')
+            creation = body.get('create_id')
             if creation is not None:
-                if (actor!='user' or key is not None or not isinstance(creation,str)
-                        or not re.fullmatch(r'[a-f0-9]{32}',creation)):
+                if (actor != 'user' or key is not None or not isinstance(creation, str)
+                        or not re.fullmatch(r'[a-f0-9]{32}', creation)):
                     raise ValueError('invalid creation id')
-                existing=next((r for r in rows if r.get('id')==creation),None)
+                existing = next((r for r in rows if r.get('id') == creation), None)
                 if existing:
                     return effective(existing)
-            prior=next((r for r in rows if r.get('id')==key),None) if key else None
-            if key and not prior: raise ValueError('record not found')
-            if expected_revision is not None and (not prior or prior.get('revision',0)!=expected_revision):
+            prior = next((r for r in rows if r.get('id') == key), None) if key else None
+            if key and not prior:
+                raise ValueError('record not found')
+            if expected_revision is not None and (not prior or prior.get('revision', 0) != expected_revision):
                 raise ValueError('record changed during automatic update')
-            original=prior
+            original = prior
             recurring = body.get('repeat', (prior or {}).get('repeat')) in ('daily', 'weekly')
             record_id = key or creation
             check_rows = [prior] if prior and prior.get('repeat') == 'weekly' else []
-            checks = (self.daily_checks(check_rows, record_id=record_id) if record_id and
-                      (recurring or (prior or {}).get('repeat') in ('daily', 'weekly')) else {'days': {}})
-            if prior: prior=effective(prior)
-            current=datetime.fromisoformat(now())
-            today=current.date().isoformat()
-            yesterday=(current.date()-timedelta(days=1)).isoformat()
+            checks = (
+                self.daily_checks(check_rows, record_id=record_id)
+                if record_id and (recurring or (prior or {}).get('repeat') in ('daily', 'weekly'))
+                else {'days': {}}
+            )
+            if prior:
+                prior = effective(prior)
+            current = datetime.fromisoformat(now())
+            today = current.date().isoformat()
             if 'occurrence_day' in body:
-                if (not prior or prior.get('repeat') != 'weekly' or prior.get('state') not in ('active', 'completed')
-                        or set(body) != {'id', 'state', 'occurrence_day'} or body.get('state') not in ('completed', 'active')
-                        or not body['occurrence_day'] or body['occurrence_day'] != weekly_occurrence(prior.get('date'), today)):
+                if (not prior or prior.get('repeat') != 'weekly'
+                        or prior.get('state') not in ('active', 'completed')
+                        or set(body) != {'id', 'state', 'occurrence_day'}
+                        or body.get('state') not in ('completed', 'active')
+                        or not body['occurrence_day']
+                        or body['occurrence_day'] != weekly_occurrence(prior.get('date'), today)):
                     raise ValueError('This weekly occurrence is no longer editable. Refresh the calendar.')
-                body = {key: value for key, value in body.items() if key != 'occurrence_day'}
-            target_day=body.get('date')
-            cross_day=(actor=='character' and prior and prior.get('repeat')=='daily'
-                       and body.get('state')=='completed' and set(body)<= {'id','state','date'}
-                       and current.hour<6 and (target_day==yesterday or target_day in (None,today)
-                           and (self._daily_reminder_contains(yesterday,prior['id'])
-                                or self._daily_hint_contains(yesterday,prior['id']))))
-            weekly_carryover = (prior and prior.get('repeat') == 'weekly'
-                                and prior.get('state') in ('active', 'completed')
-                                and not auto
-                                and body.get('state') in ('completed', 'active')
-                                and set(body) <= {'id', 'state'}
-                                and not weekly_due(prior.get('date'), today)
-                                and weekly_due(prior.get('date'), yesterday))
-            if cross_day or weekly_carryover:
-                stamp = current.isoformat()
-                state = body['state']
-                checked = checks['days'].get(yesterday, {}).get(prior['id'], {})
-                if (weekly_carryover and not checked and original.get('state') == 'completed'
-                        and _local_day(original.get('completed_at')) == yesterday):
-                    checked = {'state': 'completed', 'at': original['completed_at'], 'by': original.get('updated_by')}
-                before_state = 'completed' if checked.get('state') == 'completed' else 'active'
-                changed = before_state != state or bool(checked.get('followup'))
-                done_at = checked.get('at') if before_state == state == 'completed' else stamp
-                if weekly_carryover and not changed:
-                    return {**prior, 'state': state, 'completion_day': yesterday,
-                            'completed_at': done_at if state == 'completed' else None, 'today_state': 'active'}
-                if weekly_carryover:
-                    self._catch_up_last_day(original, today, checks)
-                if changed:
-                    self._log_check(prior, state, actor, stamp, day=yesterday)
-                saved = {**original, 'state': 'active', 'completed_at': None,
-                         'revision': original.get('revision', 0)+1,
-                         'updated_at': stamp, 'updated_by': actor,
-                         'last_completed_at': done_at if state == 'completed' else None,
-                         'last_completion_day': yesterday if state == 'completed' else None}
-                rows[rows.index(original)] = saved
-                self._save(rows, document)
-                result = {**saved, 'state': state, 'completion_day': yesterday,
-                          'completed_at': done_at if state == 'completed' else None, 'today_state': 'active'}
-                if weekly_carryover:
-                    self._notify_record_change({**prior, 'state': before_state, 'date': yesterday},
-                                               {**result, 'date': yesterday}, actor, auto)
-                return result
-            kind=body.get('kind',prior.get('kind') if prior else None)
-            title=body.get('title',prior.get('title') if prior else None)
-            content=body.get('content',prior.get('content','') if prior else '')
-            owner=prior.get('owner',actor) if prior else actor   # kept for old data; who wrote it is created_by
-            date=body.get('date',prior.get('date') if prior else now()[:10])
-            time=body.get('time',prior.get('time','') if prior else '')
-            remind=body.get('remind',prior.get('remind',False) if prior else False)
-            remind_before=body.get('remind_before',prior.get('remind_before',0) if prior else 0)
-            state=body.get('state',prior.get('state') if prior else 'active')
-            mood=prior.get('mood','') if prior else ''           # old per-record mood text: kept, no longer written
-            repeat=body.get('repeat',prior.get('repeat','none') if prior else 'none')
-            if kind == 'sticky' or prior and prior.get('kind') == 'sticky':
-                if actor != 'user' or kind != 'sticky' or prior and prior.get('kind') != 'sticky':
-                    raise ValueError('Use reply to respond to a sticky note.')
-                if not isinstance(content, str) or not content.strip():
-                    raise ValueError('请先写下便签内容')
-                title = '便签'
-            # Ticket 427: Peter may create plan records now; Ombre's plan tool is gone and the calendar
-            # is the single place plans are written, read and closed.
-            if (kind not in ('event','note','plan','sticky','deadline')
-                or repeat not in ('none','daily','weekly') or repeat!='none' and kind!='note'
-                or not isinstance(title,str) or not title.strip() or len(title)>240
-                or not isinstance(content,str) or len(content)>12000
-                or not isinstance(time,str) or time and (kind!='event' or not TIME_RE.fullmatch(time))
-                or not isinstance(date,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',date)
-                or state not in ('active','completed','paused','cancelled') or state=='cancelled' and kind!='event'
-                or not isinstance(remind,bool) or type(remind_before) is not int
-                or remind_before not in (0,15,30) or remind and (kind!='event' or not time)): raise ValueError('invalid record')
-            try: calendar_date.fromisoformat(date)
-            except ValueError: raise ValueError('invalid record date') from None
-            if repeat=='weekly' and state=='completed' and not weekly_due(date,today):
-                raise ValueError('This weekly to-do is not scheduled for today.')
-            stamp=now()
-            row={'id':key or creation or secrets.token_hex(12),
-                'revision':(prior.get('revision',0) if prior else 0)+1,
-                'kind':kind,'title':title.strip(),
-                'content':content,'owner':owner,'date':date,'time':time,'state':state,'mood':mood,'repeat':repeat,
-                'remind':remind,'remind_before':remind_before,
-                'reminder_revision': (stamp if not prior or any(prior.get(k)!=v for k,v in
-                    {'date':date,'time':time,'remind':remind,'remind_before':remind_before}.items())
-                    else prior.get('reminder_revision',prior.get('updated_at'))),
-                'auto_recorded':prior.get('auto_recorded',False) if prior else bool(auto),
-                'created_at':prior.get('created_at',stamp) if prior else stamp,
-                'created_by':prior.get('created_by',actor) if prior else actor,
-                'updated_at':stamp,'updated_by':actor,
-                'history': (original.get('history',[]) + [{'at':original['updated_at'],'by':original['updated_by'],
-                    'title':original['title'],'content':original['content'],'state':original['state'],
-                    'date':original.get('date'),'time':original.get('time','')}] if original else [])[-50:],
-                'completed_at':stamp if state=='completed' and (not prior or prior.get('state')!='completed') else
-                    prior.get('completed_at') if prior and state=='completed' else None}
-            # A lost log line from the record's last day is written before the record moves on: if that fails too,
-            # nothing is saved, so the next attempt still sees how that day ended and tries again.
-            if original and original.get('repeat') in ('daily','weekly'): self._catch_up_last_day(original,stamp[:10],checks)
-            if prior and kind == 'sticky' and 'replies' in prior:
-                row['replies'] = prior['replies']
-            if prior: rows[rows.index(original)]=row
-            else: rows.append(row)
-            if undo_id is not None:
-                # A missing receipt must never leave behind a calendar change.
-                self.store.append(f'{self.path.parent.name}/calendar-agreements.jsonl',
-                                  {'at':stamp,'undo_id':undo_id,'before':original,'after':row})
-            self._save(rows, document)
-            # The log is compared with what it already says for today, not only with the record's previous state:
-            # a tick saved while the log could not be written is caught up on the next save, and a note that just
-            # became daily gets its first line. Repeating the same save adds nothing.
-            checked = checks['days'].get(stamp[:10], {}).get(row['id'], {})
-            reopen_weekly = (repeat == 'weekly' and body.get('state') == 'active'
-                             and prior and prior.get('state') == 'completed')
-            if repeat in ('daily', 'weekly') and (checked.get('state', 'unchecked') != _check_state(state)
-                    or 'state' in body and checked.get('followup') or reopen_weekly):
-                self._log_check(row, state, actor, stamp)
+                body = {k: v for k, v in body.items() if k != 'occurrence_day'}
+            carryover = self._try_write_carryover(
+                rows, document, original, prior, body, actor, auto, current, today, checks
+            )
+            if carryover is not None:
+                return carryover
+            row = self._build_validated_row(body, prior, original, actor, auto, today)
+            self._persist_record_write(rows, document, original, prior, row, body, actor, undo_id, checks)
         self._notify_record_change(prior, row, actor, auto)
         return row
+
+    def _try_write_carryover(self, rows, document, original, prior, body, actor, auto, current, today, checks):
+        """Settle cross-day daily completion or yesterday's weekly carryover inside the store lock."""
+        yesterday = (current.date() - timedelta(days=1)).isoformat()
+        target_day = body.get('date')
+        cross_day = (
+            actor == 'character' and prior and prior.get('repeat') == 'daily'
+            and body.get('state') == 'completed' and set(body) <= {'id', 'state', 'date'}
+            and current.hour < 6 and (
+                target_day == yesterday
+                or target_day in (None, today) and (
+                    self._daily_reminder_contains(yesterday, prior['id'])
+                    or self._daily_hint_contains(yesterday, prior['id'])
+                )
+            )
+        )
+        weekly_carryover = (
+            prior and prior.get('repeat') == 'weekly'
+            and prior.get('state') in ('active', 'completed')
+            and not auto
+            and body.get('state') in ('completed', 'active')
+            and set(body) <= {'id', 'state'}
+            and not weekly_due(prior.get('date'), today)
+            and weekly_due(prior.get('date'), yesterday)
+        )
+        if not (cross_day or weekly_carryover):
+            return None
+
+        stamp = current.isoformat()
+        state = body['state']
+        checked = checks['days'].get(yesterday, {}).get(prior['id'], {})
+        if (weekly_carryover and not checked and original.get('state') == 'completed'
+                and _local_day(original.get('completed_at')) == yesterday):
+            checked = {'state': 'completed', 'at': original['completed_at'], 'by': original.get('updated_by')}
+        before_state = 'completed' if checked.get('state') == 'completed' else 'active'
+        changed = before_state != state or bool(checked.get('followup'))
+        done_at = checked.get('at') if before_state == state == 'completed' else stamp
+        if weekly_carryover and not changed:
+            return {
+                **prior,
+                'state': state,
+                'completion_day': yesterday,
+                'completed_at': done_at if state == 'completed' else None,
+                'today_state': 'active',
+            }
+        if weekly_carryover:
+            self._catch_up_last_day(original, today, checks)
+        if changed:
+            self._log_check(prior, state, actor, stamp, day=yesterday)
+        saved = {
+            **original,
+            'state': 'active',
+            'completed_at': None,
+            'revision': original.get('revision', 0) + 1,
+            'updated_at': stamp,
+            'updated_by': actor,
+            'last_completed_at': done_at if state == 'completed' else None,
+            'last_completion_day': yesterday if state == 'completed' else None,
+        }
+        rows[rows.index(original)] = saved
+        self._save(rows, document)
+        result = {
+            **saved,
+            'state': state,
+            'completion_day': yesterday,
+            'completed_at': done_at if state == 'completed' else None,
+            'today_state': 'active',
+        }
+        if weekly_carryover:
+            self._notify_record_change(
+                {**prior, 'state': before_state, 'date': yesterday},
+                {**result, 'date': yesterday},
+                actor,
+                auto,
+            )
+        return result
+
+    def _build_validated_row(self, body, prior, original, actor, auto, today):
+        """Validate sticky/calendar fields and construct the next record version."""
+        kind = body.get('kind', prior.get('kind') if prior else None)
+        title = body.get('title', prior.get('title') if prior else None)
+        content = body.get('content', prior.get('content', '') if prior else '')
+        owner = prior.get('owner', actor) if prior else actor  # kept for old data; who wrote it is created_by
+        date = body.get('date', prior.get('date') if prior else now()[:10])
+        time = body.get('time', prior.get('time', '') if prior else '')
+        remind = body.get('remind', prior.get('remind', False) if prior else False)
+        remind_before = body.get('remind_before', prior.get('remind_before', 0) if prior else 0)
+        state = body.get('state', prior.get('state') if prior else 'active')
+        mood = prior.get('mood', '') if prior else ''  # old per-record mood text: kept, no longer written
+        repeat = body.get('repeat', prior.get('repeat', 'none') if prior else 'none')
+
+        if kind == 'sticky' or (prior and prior.get('kind') == 'sticky'):
+            if actor != 'user' or kind != 'sticky' or (prior and prior.get('kind') != 'sticky'):
+                raise ValueError('Use reply to respond to a sticky note.')
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError('请先写下便签内容')
+            title = '便签'
+
+        # Ticket 427: Peter may create plan records now; Ombre's plan tool is gone and the calendar
+        # is the single place plans are written, read and closed.
+        if kind not in ('event', 'note', 'plan', 'sticky', 'deadline'):
+            raise ValueError('invalid record')
+        if repeat not in ('none', 'daily', 'weekly') or (repeat != 'none' and kind != 'note'):
+            raise ValueError('invalid record')
+        if not isinstance(title, str) or not title.strip() or len(title) > 240:
+            raise ValueError('invalid record')
+        if not isinstance(content, str) or len(content) > 12000:
+            raise ValueError('invalid record')
+        if not isinstance(time, str) or (time and (kind != 'event' or not TIME_RE.fullmatch(time))):
+            raise ValueError('invalid record')
+        if not isinstance(date, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date):
+            raise ValueError('invalid record')
+        if state not in ('active', 'completed', 'paused', 'cancelled') or (state == 'cancelled' and kind != 'event'):
+            raise ValueError('invalid record')
+        if (not isinstance(remind, bool) or type(remind_before) is not int
+                or remind_before not in (0, 15, 30) or (remind and (kind != 'event' or not time))):
+            raise ValueError('invalid record')
+
+        try:
+            calendar_date.fromisoformat(date)
+        except ValueError:
+            raise ValueError('invalid record date') from None
+        if repeat == 'weekly' and state == 'completed' and not weekly_due(date, today):
+            raise ValueError('This weekly to-do is not scheduled for today.')
+
+        stamp = now()
+        schedule_fields = {'date': date, 'time': time, 'remind': remind, 'remind_before': remind_before}
+        schedule_changed = not prior or any(prior.get(k) != v for k, v in schedule_fields.items())
+        history = []
+        if original:
+            history = original.get('history', []) + [{
+                'at': original['updated_at'],
+                'by': original['updated_by'],
+                'title': original['title'],
+                'content': original['content'],
+                'state': original['state'],
+                'date': original.get('date'),
+                'time': original.get('time', ''),
+            }]
+        if state == 'completed' and (not prior or prior.get('state') != 'completed'):
+            completed_at = stamp
+        elif prior and state == 'completed':
+            completed_at = prior.get('completed_at')
+        else:
+            completed_at = None
+
+        row = {
+            'id': body.get('id') or body.get('create_id') or secrets.token_hex(12),
+            'revision': (prior.get('revision', 0) if prior else 0) + 1,
+            'kind': kind,
+            'title': title.strip(),
+            'content': content,
+            'owner': owner,
+            'date': date,
+            'time': time,
+            'state': state,
+            'mood': mood,
+            'repeat': repeat,
+            'remind': remind,
+            'remind_before': remind_before,
+            'reminder_revision': stamp if schedule_changed else prior.get('reminder_revision', prior.get('updated_at')),
+            'auto_recorded': prior.get('auto_recorded', False) if prior else bool(auto),
+            'created_at': prior.get('created_at', stamp) if prior else stamp,
+            'created_by': prior.get('created_by', actor) if prior else actor,
+            'updated_at': stamp,
+            'updated_by': actor,
+            'history': history[-50:],
+            'completed_at': completed_at,
+        }
+        if prior and kind == 'sticky' and 'replies' in prior:
+            row['replies'] = prior['replies']
+        return row
+
+    def _persist_record_write(self, rows, document, original, prior, row, body, actor, undo_id, checks):
+        """Persist a validated record write, undo receipt, and recurring check log inside the store lock."""
+        stamp = row['updated_at']
+        repeat = row['repeat']
+        state = row['state']
+        # A lost log line from the record's last day is written before the record moves on: if that fails too,
+        # nothing is saved, so the next attempt still sees how that day ended and tries again.
+        if original and original.get('repeat') in ('daily', 'weekly'):
+            self._catch_up_last_day(original, stamp[:10], checks)
+        if prior:
+            rows[rows.index(original)] = row
+        else:
+            rows.append(row)
+        if undo_id is not None:
+            # A missing receipt must never leave behind a calendar change.
+            self.store.append(
+                f'{self.path.parent.name}/calendar-agreements.jsonl',
+                {'at': stamp, 'undo_id': undo_id, 'before': original, 'after': row},
+            )
+        self._save(rows, document)
+        # The log is compared with what it already says for today, not only with the record's previous state:
+        # a tick saved while the log could not be written is caught up on the next save, and a note that just
+        # became daily gets its first line. Repeating the same save adds nothing.
+        checked = checks['days'].get(stamp[:10], {}).get(row['id'], {})
+        reopen_weekly = (
+            repeat == 'weekly' and body.get('state') == 'active'
+            and prior and prior.get('state') == 'completed'
+        )
+        if repeat in ('daily', 'weekly') and (
+            checked.get('state', 'unchecked') != _check_state(state)
+            or ('state' in body and checked.get('followup'))
+            or reopen_weekly
+        ):
+            self._log_check(row, state, actor, stamp)
 
     def _notify_record_change(self, prior, row, actor, auto):
         if (actor == 'character' and not auto and prior and prior.get('created_by') == 'user'

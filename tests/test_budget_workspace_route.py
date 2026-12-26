@@ -183,3 +183,23 @@ class BudgetWorkspaceRouteTest(TestCase):
         with self.budget.autonomous('fixture'):
             with self.assertRaisesRegex(BudgetExceeded, '自主活动'):
                 self.budget.reserve_amount('fixture', 'fake-model', '0.5', 'fixture')
+
+    def test_summary_preserves_null_when_consolidation_budget_unavailable(self):
+        from unittest.mock import patch
+
+        fake_cons = {
+            'available': True,
+            'settings': {'enabled': True, 'daily_budget_cny': 1.5, 'interval_hours': 24, 'max_runs_per_day': 2},
+            'settings_revision': 4,
+            'budget': {'daily_cap_cny': '1.5', 'spent_cny': None, 'pending_cny': None, 'remaining_cny': None, 'unavailable': True},
+            'effective': {'code': 'budget_unavailable', 'status_text': '今日费用账本暂不可读', 'runs_today': 0},
+            'totals': {'cognition_written': 0, 'cognition_revised': 0},
+        }
+        with patch('veil.brain.brain_p4_api.consolidation_status', return_value=fake_cons):
+            data = self._summary()
+        cons = data['cognitive_consolidation']
+        self.assertIsNone(cons['spent_cny'])
+        self.assertIsNone(cons['pending_cny'])
+        self.assertIsNone(cons['remaining_cny'])
+        self.assertTrue(cons['budget_unavailable'])
+        self.assertEqual(cons['effective_code'], 'budget_unavailable')

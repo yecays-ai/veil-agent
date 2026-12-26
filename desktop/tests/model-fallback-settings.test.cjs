@@ -404,6 +404,75 @@ if (require.main === module) {
     assert.ok(f.text(f.tree).includes("配置总览格式不受支持"));
     assert.ok(!f.text(f.tree).includes("Fixture restart setting"));
   });
+  test("switching settings tabs preserves unsaved drafts and avoids duplicate API requests", async () => {
+    const reads = [];
+    const f = fixture(
+      "UnifiedSettingsView",
+      async (route) => {
+        reads.push(route);
+        if (route.startsWith("/api/events")) return { models: base() };
+        throw Error("unexpected request " + route);
+      },
+      { mode: "desktop" },
+    );
+    await f.settle();
+    assert.equal(reads.length, 1);
+
+    await f.act(f.find((n) => n.props["aria-label"] === "添加中转站"));
+    const nameInput = f.find((n) => n.type === "input" && n.props.required && n.props.value === "");
+    await change(f, nameInput, "Unsaved Relay Draft");
+
+    await f.act(f.button("场景分配"));
+    const jsonInput = f.find((n) => n.props["aria-label"] === "请求参数 JSON");
+    await change(f, jsonInput, '{"temperature": 0.42}');
+    const presetInput = f.find((n) => n.props["aria-label"] === "预设名称");
+    await change(f, presetInput, "draft-preset");
+
+    await f.act(f.button("外观与偏好"));
+    await f.act(f.button("场景分配"));
+    assert.equal(f.find((n) => n.props["aria-label"] === "请求参数 JSON").props.value, '{"temperature": 0.42}');
+    assert.equal(f.find((n) => n.props["aria-label"] === "预设名称").props.value, "draft-preset");
+
+    await f.act(f.button("模型与中转站"));
+    assert.ok(f.all().some((n) => n.type === "input" && n.props.value === "Unsaved Relay Draft"));
+    assert.equal(reads.length, 1);
+  });
+  test("stale /api/models/fetch response is ignored after switching to another endpoint", async () => {
+    const view = {
+      ...base(),
+      endpoints: [
+        ...base().endpoints,
+        { id: "relay-b", name: "Second Relay", base_url: "https://relay-b.invalid/v1", key_set: true },
+      ],
+    };
+    let resolveFetch;
+    const f = fixture(
+      "UnifiedSettingsView",
+      async (route, body) => {
+        if (route.startsWith("/api/events")) return { models: view };
+        if (route === "/api/models/fetch") {
+          assert.equal(body.endpoint_id, "relay");
+          return new Promise((resolve) => {
+            resolveFetch = resolve;
+          });
+        }
+        throw Error("unexpected request " + route);
+      },
+      { mode: "desktop" },
+    );
+    await f.settle();
+    await f.act(f.find((n) => n.props["aria-label"] === "添加模型"));
+    const fetchBtn = f.button("获取模型列表");
+    const pendingFetch = fetchBtn.props.onClick({});
+    await f.settle();
+    await f.act(f.find((n) => n.type === "button" && f.text(n).includes("Second Relay")));
+    await f.act(f.find((n) => n.props["aria-label"] === "添加模型"));
+    resolveFetch({ models: [{ id: "stale-model-from-first-relay" }] });
+    await pendingFetch;
+    await f.settle();
+    assert.equal(f.all().some((n) => n.props["aria-label"] === "选择模型"), false);
+    assert.equal(f.text(f.tree).includes("stale-model-from-first-relay"), false);
+  });
   // Real model select, profile change and keyboard focus run in react-smoke.cjs;
   // this fixture covers the same model management controls in mobile mode.
 }

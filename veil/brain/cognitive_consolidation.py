@@ -196,8 +196,18 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             try:
                 stamp = self.budget.clock()
                 used, pending = self.budget.category_totals(self.cfg.id, stamp=stamp, category=COST_CATEGORY)
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    'Dream budget category totals query failed (%s)', type(exc).__name__,
+                )
+                return {
+                    'day': stamp[:10],
+                    'daily_cap_cny': format_cny(cap),
+                    'spent_cny': None,
+                    'pending_cny': None,
+                    'remaining_cny': None,
+                    'unavailable': True,
+                }
         return {'day': stamp[:10], 'daily_cap_cny': format_cny(cap), 'spent_cny': format_cny(used),
                 'pending_cny': format_cny(pending), 'remaining_cny': format_cny(max(Decimal('0'), cap - used - pending))}
 
@@ -224,8 +234,10 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 if snap.get(key) is not None and callable(fn := getattr(self.budget, attr, None)):
                     if fn() > Decimal(str(snap[key])):
                         return True
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                'Dream budget recovery check failed (%s)', type(exc).__name__,
+            )
         return False
 
     # ------------------------------------------------------------------ step 1: incremental batch selection
@@ -663,13 +675,15 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             persisted, revision = settings_snapshot(self.store, self.cfg.id)
             values, state = settings_from(persisted), self._load_state()
         budget_info = self._budget_snapshot(values)
-        cap, remaining, today = Decimal(budget_info['daily_cap_cny']), Decimal(budget_info['remaining_cny']), budget_info['day']
+        cap, today = Decimal(budget_info['daily_cap_cny']), budget_info['day']
+        remaining = None if budget_info.get('remaining_cny') is None else Decimal(budget_info['remaining_cny'])
         runs_today = int(state.get('runs_today') or 0) if state.get('day') == today else 0
         running = self._run_lock.locked()
         nights = max(1, -(-int(values['interval_hours']) // 24))
         eff_code, eff_text = (
             ('disabled', '已关闭（默认关闭）') if not values['enabled']
             else ('paused_budget_zero', '已开启但日额度为 ¥0（暂停运行）') if cap <= 0
+            else ('budget_unavailable', '今日费用账本暂不可读（未统计为 0，发送前仍受预算上限约束）') if remaining is None
             else ('budget_exhausted', '今日额度已用完（次日自动恢复）') if remaining <= 0
             else ('daily_limit_reached', f"今日已达次数上限（{runs_today}/{values['max_runs_per_day']}）") if runs_today >= int(values['max_runs_per_day'])
             else ('running', '后台巩固运行中') if running

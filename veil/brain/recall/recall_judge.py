@@ -7,6 +7,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as Futur
 from decimal import Decimal
 import hashlib
 import json
+import logging
 import threading
 import time
 
@@ -181,8 +182,8 @@ class RecallJudge:
         try:
             if (index := self._index()) is not None:
                 index.refresh()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning('Recall index refresh failed (%s)', type(exc).__name__)
         return future
 
     def _touch_connections(self):

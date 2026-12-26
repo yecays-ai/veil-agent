@@ -80,7 +80,7 @@ type DreamStatus = {
   available?: boolean;
   error?: string;
   effective?: { status_text?: string; last_run_at?: string; last_status?: string; last_reason?: string; runs_today?: number; max_runs_per_day?: number };
-  budget?: { spent_cny?: string; daily_cap_cny?: string };
+  budget?: { spent_cny?: string | null; daily_cap_cny?: string; unavailable?: boolean };
 };
 type EngineTab = "overview" | "recall" | "health";
 
@@ -479,7 +479,7 @@ export function MemoryEngineView({
                     ) : dream?.available && (
                       <div className="text-xs mt-2 leading-6" style={muted}>
                         <p>{dream.effective?.status_text || ""}</p>
-                        <p>今日 ¥{dream.budget?.spent_cny ?? "—"} / 上限 ¥{dream.budget?.daily_cap_cny ?? "—"} · {dream.effective?.runs_today ?? 0}/{dream.effective?.max_runs_per_day ?? "—"} 次</p>
+                        <p>{dream.budget?.unavailable || dream.budget?.spent_cny == null ? "今日账本暂不可读" : `今日 ¥${dream.budget.spent_cny}`} / 上限 ¥{dream.budget?.daily_cap_cny ?? "—"} · {dream.effective?.runs_today ?? 0}/{dream.effective?.max_runs_per_day ?? "—"} 次</p>
                         {dream.effective?.last_run_at && (
                           <p>上次 {stamp(dream.effective.last_run_at)} · {dream.effective.last_reason || dream.effective.last_status || ""}</p>
                         )}

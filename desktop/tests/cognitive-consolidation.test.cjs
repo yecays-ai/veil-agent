@@ -1,9 +1,7 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
+const { allowedChatRequest } = require("../api-allowlist.cjs");
 const { fixture: baseFixture } = require("./model-fallback-settings.test.cjs");
 function fixture(name,api,props,globals={}) {
   const target = new EventTarget();
@@ -11,7 +9,6 @@ function fixture(name,api,props,globals={}) {
   const f=baseFixture(name,api,props,{...globals,Event,window});
   return Object.assign(f,{navigate:()=>window.dispatchEvent(new Event("veil:before-navigate",{cancelable:true}))});
 }
-const mainSource = fs.readFileSync(path.join(__dirname, "../main.cjs"), "utf8");
 const full = () => ({
   counts: { active: 12, archived: 3 },
   layers: [],
@@ -51,6 +48,64 @@ test("Brain overview shows authoritative consolidation state and manual run", as
     calls.filter(([p]) => p === "/api/brain/consolidation/run").length,
     1,
   );
+});
+test("Brain overview shows budget unavailable instead of zero or NaN when ledger is unreadable", async () => {
+  const f = await engine("overview", async (p) => {
+    if (p === "/api/brain/overview") return full();
+    if (p === "/api/brain/consolidation")
+      return {
+        available: true,
+        effective: {
+          code: "budget_unavailable",
+          status_text: "今日费用账本暂不可读（未统计为 0，发送前仍受预算上限约束）",
+          runs_today: 0,
+          max_runs_per_day: 2,
+        },
+        budget: { spent_cny: null, pending_cny: null, remaining_cny: null, daily_cap_cny: "2", unavailable: true },
+      };
+    throw Error(p);
+  });
+  const text = f.text(f.tree);
+  assert.ok(text.includes("今日账本暂不可读"));
+  assert.ok(!text.includes("今日 ¥0"));
+  assert.ok(!text.includes("NaN"));
+});
+test("Bookkeeping ApiBudgetPage renders unavailable consolidation budget without NaN or zero", () => {
+  const { readFileSync } = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const { transformSync } = require("../bookkeeping/node_modules/esbuild");
+  const src = readFileSync(path.join(__dirname, "../bookkeeping/src/components/ApiBudgetPage.tsx"), "utf8");
+  const code = transformSync(src, { loader: "tsx", format: "cjs", target: "es2022", jsx: "automatic" }).code;
+  const jsx = (type, props) => (typeof type === "function" ? type(props || {}) : { type, props: props || {} });
+  const stubs = {
+    react: { useState: (init) => [typeof init === "function" ? init() : init, () => {}] },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
+    "../ledger/memberNames": { useMemberNames: () => ({ peter: "Mira", lan: "Lan" }) },
+    "lucide-react": new Proxy({}, { get: (_, k) => String(k) }),
+    "./HandDrawnIcons": { WarmCategoryIcon: "icon" },
+    "./BottomSheet": { BottomSheet: "sheet", sheetPanelClass: "" },
+    "../ledger/backend": { request: async () => ({}) },
+  };
+  const mod = { exports: {} };
+  vm.runInNewContext(code, { exports: mod.exports, module: mod, require: (id) => stubs[id] ?? assert.fail("unexpected " + id) });
+  const tree = mod.exports.ApiBudgetPage({
+    data: {
+      schema_version: 1, day: "2026-12-26", pending_cny: "0", ledger_unverified: false, categories: [],
+      daily: { spent_cny: "0.5", limit_cny: "10", remaining_cny: "9.5" },
+      monthly: { spent_cny: "1", limit_cny: "100", remaining_cny: "99" },
+      cognitive_consolidation: {
+        enabled: true, daily_cap_cny: "2", interval_hours: 24, max_runs_per_day: 2,
+        spent_cny: null, pending_cny: null, remaining_cny: null, budget_unavailable: true,
+        status_text: "今日费用账本暂不可读",
+      },
+    },
+    onRefresh: async () => {},
+  });
+  const rendered = JSON.stringify(tree);
+  assert.ok(rendered.includes("今日账本暂不可读（未计为 0）"));
+  assert.ok(!rendered.includes("NaN"));
+  assert.ok(!rendered.includes("已用 ¥0"));
 });
 test("Brain Health can run the first scan without an existing report", async () => {
   let calls = [];
@@ -94,14 +149,8 @@ test("Brain Recall shows selected turn, model and actual report", async () => {
   assert.ok(f.text(f.tree).includes("fixture diagnostic report"));
   assert.ok(paths.some((p) => p.startsWith("/api/brain/recall-report")));
 });
-test("Electron main.cjs allows active consolidation routes and rejects retired weights/experience routes", () => {
-  const start = mainSource.indexOf("const MEMORY_POSTS =");
-  const end = mainSource.indexOf("ipcMain.handle('chat:request'", start);
-  const context = vm.createContext({ URL });
-  const allowed = vm.runInContext(
-    mainSource.slice(start, end) + "; allowedChatRequest",
-    context,
-  );
+test("Electron api-allowlist allows active consolidation routes and rejects retired weights/experience routes", () => {
+  const allowed = allowedChatRequest;
   assert.equal(allowed("/api/brain/consolidation", "GET"), true);
   assert.equal(allowed("/api/peter-page", "GET", "peter"), true);
   assert.equal(
