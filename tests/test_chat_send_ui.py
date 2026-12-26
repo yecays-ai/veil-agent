@@ -182,6 +182,7 @@ class ChatSendUITests(unittest.TestCase):
             expect(dfr.locator('html')).to_have_attribute('data-theme', 'midnight')
             page.reload()  # A shared-app deep link remains on its current page.
             fr.get_by_role('button',name='流水',exact=True).click()
+            expect(fr.get_by_role('button').filter(has_text='Transfer fixture').get_by_text('R', exact=True)).to_be_visible()
             fr.get_by_text('Transfer fixture',exact=True).click()
             expect(fr.get_by_text('前往 Mira 钱包修改小票',exact=True)).to_be_visible()
             expect(fr.get_by_role('dialog',name='账单详情').get_by_text('支付宝',exact=True)).to_be_visible()

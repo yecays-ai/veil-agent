@@ -308,7 +308,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
                               isPeter ? 'bg-[#537391]' : 'bg-[#C8645E]'
                             }`}
                           >
-                            {isPeter ? 'P' : 'L'}
+                            {Array.from(names[tx.memberId].trim())[0]?.toUpperCase() || '?'}
                           </span>
                         </div>
 
