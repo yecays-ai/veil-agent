@@ -60,8 +60,29 @@ def expand_sources(refs, mem_by_id, *, section):
 
 
 class DreamApplyMixin:
+    def _stale_refs(self, shown, refs):
+        """A saved delivery receipt proves what was sent, not what still exists."""
+        current = self._read_db_memories(list(shown))
+        self._source_chats(current)
+        verified = set()
+        for now in current:
+            mid = now['id']
+            sent = shown[mid]
+            if now['fingerprint'] != sent['fingerprint']:
+                continue
+            if 'chat_versions' not in sent and (sent.get('chat_refs') or sent.get('ending_evidence') or sent.get('source_chat_id')):
+                continue
+            versions = sent.get('chat_versions', {})
+            if any(now['chat_versions'].get(ref) != version for ref, version in versions.items()):
+                continue
+            verified.add('memory:' + mid)
+            if sent.get('event_id'):
+                verified.add('event:' + sent['event_id'])
+            verified.update(versions)
+        return {ref for ref in refs if ref.startswith(('chat:', 'memory:', 'event:')) and ref not in verified}
+
     def _apply_outputs(self, parsed, batch, state):
-        batch_refs = batch['batch_refs']
+        batch_refs = set(batch['batch_refs'])
         mem_by_id = {m['id']: m for m in (*batch['new_memories'], *batch['anchor_memories'])}
         existing = self._existing_cognition_snapshot()
         batch_seen_texts = [p.strip() for s in ('facts', 'growth') for p in existing[s].split('\n\n') if p.strip()]
@@ -76,12 +97,14 @@ class DreamApplyMixin:
             except Exception:
                 summary['reverify'] = {'checked': False, 'changed': False}
 
-        self._apply_event_ops(parsed, mem_by_id, batch_refs, summary)
+        stale = self._stale_refs(mem_by_id, batch_refs) if mem_by_id and (
+            parsed['cognition_updates'] or parsed.get('event_moves') or parsed.get('event_revisions')) else set()
+        self._apply_event_ops(parsed, mem_by_id, batch_refs - stale, summary)
 
         for upd in sorted(parsed['cognition_updates'], key=lambda it: 0 if it.get('kind') in ('revision', 'rewrite') else 1):
             valid_refs = [r for r in upd['evidence_refs'] if r in batch_refs]
             section, kind, text = upd['section'], upd['kind'], upd['text']
-            if not valid_refs or (kind == 'revision' and not upd['replace_id']):
+            if not valid_refs or stale.intersection(valid_refs) or (kind == 'revision' and not upd['replace_id']):
                 summary['rejected_ungrounded'] += 1
                 continue
             if kind == 'new' and not is_novel_text(text, batch_seen_texts):
@@ -146,7 +169,7 @@ class DreamApplyMixin:
             summary['event_revisions'].append({'memory_ref': ref, 'outcome': 'events_unavailable' if events is None else events.apply_dream_revision(mem, op)})
         for op in moves:
             source, target = shown.get(op['memory_ref'].removeprefix('memory:')), targets.get(op['to_event_ref'])
-            if not source or not target or op['memory_ref'] not in batch_refs:
+            if not source or not target or op['memory_ref'] not in batch_refs or op['to_event_ref'] not in batch_refs:
                 summary['rejected_ungrounded'] += 1
                 continue
             story = op.get('story')

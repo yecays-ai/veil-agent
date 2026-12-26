@@ -68,13 +68,21 @@ def _lift_exact_veto(block, text):
         block['vetoed'] = [r for r in block['vetoed'] if not (isinstance(r, dict) and r.get('norm_text') == norm)]
 
 
+def chat_quote_matches(quote, original, limit):
+    text = ' '.join(original.split())
+    return quote == text or quote == text[:limit]
+
+
 class LearnedEvidence:
     """Resolve and verify source records without changing the profile."""
 
     def _chat_user_index(self, budget=None, *, ids=None):
+        return self.chat_index(self.root / 'chat.jsonl', budget, ids=ids)
+
+    @staticmethod
+    def chat_index(path, budget=None, *, ids=None, roles=('user',)):
         """One read-only scan of complete lines in chat.jsonl for a verification pass."""
-        path = self.root / 'chat.jsonl'
-        if not path.exists():
+        if (ids is not None and not ids) or not path.exists():
             return {}
         seen, seq = {}, 0
         try:
@@ -103,9 +111,9 @@ class LearnedEvidence:
                         if not isinstance(mid, str) or not SOURCE_REF.fullmatch(f'chat:{mid}') or (ids is not None and mid not in ids):
                             continue
                         text = character_chat_text(row.get('content') if 'content' in row else row.get('text'), mid)
-                        if (mid not in seen and not row.get('recalled') and row.get('role') == 'user' and character_can_read_chat(row)
+                        if (mid not in seen and not row.get('recalled') and row.get('role') in roles and character_can_read_chat(row)
                                 and isinstance(text, str) and text.strip() and '\ufffd' not in text):
-                            seen[mid] = {'role': 'user', 'text': text, 'edited_at': row.get('edited_at'),
+                            seen[mid] = {'role': row['role'], 'text': text, 'edited_at': row.get('edited_at'),
                                          'time': row.get('time') if isinstance(row.get('time'), str) else '', 'seq': seq}
                         else:
                             seen[mid] = None

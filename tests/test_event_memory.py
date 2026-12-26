@@ -169,6 +169,12 @@ class EventMemoryTests(unittest.TestCase):
         chat.send('Where exactly did I say the observatory spare key was?')
         self.assertEqual(['recall', 'memory_timeline', 'dig_back'], called)
         self.assertIn(tail, [row['content'] for row in self.base_store.read(path) if row['role'] == 'assistant'])
+        eid, = self.native.events.events()
+        self.base_store.update_record(path, 0, {'content': 'Changed plans.'})
+        timeline = self.native.invoke('memory_timeline', {'event_id': eid})[0]
+        self.assertIn('We talked about the observatory.', timeline)
+        self.assertNotIn('observatory-original', timeline)
+        self.assertNotIn('A long update', timeline)
 
     def test_trace_uses_visible_spacing_and_restore_recovers_the_original_title(self):
         self.save('First sentence.', 'Original title')
@@ -971,6 +977,23 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(stage.get('interpretation'), 'I thought she was angry.')
         detail = self.native.events.detail(first['event_id'])
         self.assertEqual(detail['belief_history'][0]['belief'], 'I thought she was angry.')
+
+    def test_duplicate_hold_cannot_change_a_protected_stage(self):
+        args = dict(title='Walk', content='A rainbow.', interpretation='Clear skies.')
+        self.assertEqual(self.native.invoke('hold', args)[1], '成功')
+        reply, status, _ = self.native.invoke('hold', args)
+        self.assertEqual(status, '成功')
+        self.assertIn('Nothing changed', reply)
+        event, = self.native.events.events().values()
+        mid = event['memory_id']
+        self.assertTrue(self.native.panel_lock(mid, True)[0])
+        for state in ('locked', 'archived'):
+            if state == 'archived':
+                self.assertTrue(self.native.panel_lock(mid, False)[0])
+                self.assertTrue(self.native.panel_archive(mid)[0])
+            self.assertEqual(self.native.invoke('hold', dict(args, interpretation='Storm.'))[1], '被拒绝')
+            self.assertEqual(self.native.events.stages(event['event_id'])[0]['interpretation'], 'Clear skies.')
+        self.assertEqual(self.native.invoke('hold', args)[1], '被拒绝')
 
     def test_full_chain_three_saves_tidy_lan_split_move_restart(self):
         self.use_brain()

@@ -14,13 +14,13 @@ from veil.brain.content_safety import contains_secret
 from veil.brain.event_story import preview
 from veil.brain.memory_agent import record_memory, revise_memory
 from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS
-from veil.brain.recent_experiences import ExperienceRecoveryMixin, FAILURE_LEDGER, REVIEW_LEDGER
+from veil.brain.recent_experiences import ExperienceRecoveryMixin, FAILURE_LEDGER, REVIEW_LEDGER, visible_chat
 from veil.brain.storage.brain_authority import ProjectionLocked, Sidecar
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead, aware_record_time
 from veil.brain.storage.brain_writer import WriteConflict
 from veil.brain.storage.primitives import load_json_dict, parse_json_object
-from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError, character_chat_text, character_name, format_cny, message_id_for, user_name
+from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError, character_name, format_cny, message_id_for, user_name
 from veil.core.facts import conservative_token_ratio, estimate_request_tokens, native_token_limits
 from veil.core.model_settings import request_config
 
@@ -122,22 +122,6 @@ class ExperienceMemory(ExperienceRecoveryMixin):
     def _events(self):
         return self.store.read_incremental(self.path)
 
-    def _visible(self, rows, start=0):
-        for index in range(start, len(rows)):
-            row = rows[index]
-            content = character_chat_text(row.get('content'), message_id_for(row)) if isinstance(row, dict) else None
-            if (row.get('role') not in ('user', 'assistant') or not isinstance(content, str) or not content.strip()
-                    or row.get('recalled') or row.get('virtual_card') or row.get('virtual_card_event')):
-                continue
-            if (stamp := aware_record_time(row.get('time'))) is None:
-                continue
-            item = {'position': index, 'id': message_id_for(row), 'time': stamp,
-                    'role': row['role'], 'text': ' '.join(content.split())}
-            if row.get('autonomy_run_id'):
-                origin = row.get('autonomy_origin')
-                item['own'] = str(origin) if isinstance(origin, str) and origin else True
-            yield item
-
     def _cursor(self, rows, events):
         for event in reversed(events):
             if event.get('kind') not in ('checkpoint', 'start'):
@@ -182,9 +166,10 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         rows = self.store.read_incremental(self.chat_path)
         events = self._events() if events is None else events
         start, progress, out = self._cursor(rows, events), self._chunk_progress(events), []
-        for item in self._visible(rows, start):
+        for item in visible_chat(rows, start):
             chunks = self._message_chunks(item)
-            if progress and item.get('id') and progress.get('message_id') == item['id']:
+            if (progress and progress.get('message_id') == item['id']
+                    and progress.get('version', item['version']) == item['version']):
                 chunks = chunks[max(0, int(progress.get('next_chunk') or 0)):]
                 if chunks and 0 < (offset := int(progress.get('offset') or 0)) < len(chunks[0]['text']):
                     chunks[0] = dict(chunks[0], text=chunks[0]['text'][offset:], offset=offset)
@@ -464,11 +449,13 @@ class ExperienceMemory(ExperienceRecoveryMixin):
 
     @staticmethod
     def _chat_source(batch, refs=None):
+        # The whole batch informed the draft. Only the cited lines are evidence.
+        versions = {r['id']: r['version'] for r in batch}
         if isinstance(refs, list) and refs and all(type(n) is int and 1 <= n <= len(batch) for n in refs):
             batch = [batch[n - 1] for n in sorted(set(refs))]
-        ids = list(dict.fromkeys(r['id'] for r in batch if r.get('id')))
+        ids = list(dict.fromkeys(r['id'] for r in batch))
         return {'kind': 'chat', 'from': batch[0]['time'].isoformat(), 'to': batch[-1]['time'].isoformat(),
-                'message_ids': ids, 'count': len(ids)}
+                'message_ids': ids, 'count': len(ids), 'versions': versions}
 
     def _decisions(self, output, candidates):
         payload = parse_json_object(output)
@@ -627,22 +614,27 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         if tail.get('partial'):
             progress = {'message_id': tail['id'], 'next_chunk': tail['chunk'],
                         'offset': tail.get('offset', 0) + len(tail['text'])}
+        if progress:
+            progress['version'] = tail['version']
         span = [batch[0]['time'].isoformat(timespec='minutes'), last['time'].isoformat(timespec='minutes')]
         source = self._chat_source(batch)
         message_ids = source['message_ids']
         bits = []
         for it in batch:
-            if isinstance(it.get('id'), str) and it['id']:
-                key = it['id'] if it['chunks'] == 1 else f"{it['id']}#{it['chunk']}"
-                if it.get('partial') or it.get('offset'):
-                    key += f"@{it.get('offset', 0)}+{len(it['text'])}"
-                bits.append(key)
-        source_key = ('chat:' + '|'.join(bits)) if bits else ('chat:' + ':'.join(span))
+            key = it['id'] if it['chunks'] == 1 else f"{it['id']}#{it['chunk']}"
+            if it.get('partial') or it.get('offset'):
+                key += f"@{it.get('offset', 0)}+{len(it['text'])}"
+            bits.append(key)
+        source_key = 'chat:' + '|'.join(bits)
         self._failure_context = {'source_key': source_key, 'covers': span, 'message_ids': message_ids}
         written = updated = deferred = 0
         failed, rejected = [], []
         try:
             decisions, review, dropped = self._decisions(self._call_model(messages), candidates)
+            rows = self.store.read_incremental(self.chat_path)
+            current = visible_chat(rows[batch[0]['position']:last['position'] + 1])
+            if {r['id']: r['version'] for r in current} != source['versions']:
+                return 'skipped'  # The next tick must see the revised messages, without advancing this cursor.
             failed = [{k: r[k] for k in ('title', 'id', 'problem') if k in r} for r in review]
             if review:
                 self._save_review(source_key, [
@@ -662,7 +654,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                     if not any(r.get('kind') == 'manual-review' and r.get('source_key') == update_key
                                and any(isinstance(i, dict) and i.get('deferred') for i in r.get('items') or []) for r in events):
                         draft = {'ref': 'deferred', 'kind': 'update', 'id': mid, 'draft': item['text'], 'seen': seen, 'deferred': True}
-                        if self._save_review(update_key, [draft], covers=span, message_ids=message_ids, source=evidence):
+                        if self._save_review(update_key, [draft], covers=span, message_ids=evidence['message_ids'], source=evidence):
                             deferred += 1
                 elif result:
                     updated += 1

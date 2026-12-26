@@ -611,7 +611,7 @@ def read_dream_memories(db, memory_id=None, *, select=None):
         for row in rows:
             mid, ev_id = row['id'], row['event_id'] or ''
             status, payload, sc = (row['event_status'] if ev_id else ''), (json.loads(row['ext'] or '{}') if ev_id else {}), int(row['stage_count'] or 0)
-            chat_refs = set(user_chat_refs.get(mid) or ()) | (set(user_chat_refs.get('ev:' + ev_id) or ()) if ev_id else set())
+            quotes = user_chat_refs.get(mid, {}) | user_chat_refs.get('ev:' + ev_id, {})
             why = str(row['why_remembered'] or reasons.get(ev_id) or '')
             fp = fp_hash([mid, str(row['title'] or ''), row['body_sha256'] or sha256_hex(row['unhashed'] or '')[:16],
                           str(row['meaning'] or ''), why, int(row['importance'] or 5), int(bool(row['pinned'])),
@@ -626,7 +626,7 @@ def read_dream_memories(db, memory_id=None, *, select=None):
                 'event_status': status or '', 'event_first_at': (row['event_first_at'] or '') if ev_id and payload.get('first_at_known', True) else '',
                 'event_title': str(row['event_title'] or '') if ev_id else '', 'stage_count': sc,
                 'deliveries': int(row['delivery_count'] or 0), 'distinct_days': int(row['distinct_days'] or 0),
-                'chat_refs': sorted(chat_refs)[:6],
+                'chat_refs': sorted(quotes)[:6], 'chat_quotes': quotes,
                 'source_chat_id': stage_chat.get(payload.get('story_through_id'), (0, None))[1] if not payload.get('story_pending') else None,
                 'ending_evidence': {ref: quote} if isinstance(quote, str) and quote.strip() and not contains_secret(quote) else {},
                 'fingerprint': fp,
@@ -677,9 +677,9 @@ def _dream_chat_evidence(db, *, memory_ids=None, event_ids=None):
         if isinstance(stage, str) and isinstance(text, str) and len(text.strip()) > stage_chat.get(stage, (0, None))[0]:
             stage_chat[stage] = (len(text.strip()), cid)
         if memory:
-            refs.setdefault(memory, set()).add(ref)
+            refs.setdefault(memory, {}).setdefault(ref, text)
         if event:
-            refs.setdefault('ev:' + event, set()).add(ref)
+            refs.setdefault('ev:' + event, {}).setdefault(ref, text)
             if isinstance(text, str) and text.strip():
                 latest.setdefault(event, (ref, text))
     src_rows = (db.execute("SELECT memory_id,ref FROM sources WHERE kind='chat' AND memory_id IN (SELECT value FROM json_each(?))", (json.dumps(m_ids),))
@@ -688,7 +688,7 @@ def _dream_chat_evidence(db, *, memory_ids=None, event_ids=None):
         raw_ref = str(raw_ref or '').strip()
         ref = raw_ref if raw_ref.startswith('chat:') else f'chat:{raw_ref}'
         if raw_ref and SOURCE_REF.fullmatch(ref):
-            refs.setdefault(memory, set()).add(ref)
+            refs.setdefault(memory, {}).setdefault(ref, None)
     return refs, latest, stage_chat
 
 

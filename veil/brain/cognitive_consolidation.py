@@ -30,7 +30,7 @@ from veil.brain.consolidation_state import (
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
 from veil.brain.event_story import preview
-from veil.brain.learned_evidence import _EvidenceBudget
+from veil.brain.learned_evidence import _EvidenceBudget, chat_quote_matches
 from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
 from veil.brain.recall.brain_retrieval import dream_anchors
 from veil.brain.storage.brain_lock import write_lock
@@ -299,12 +299,32 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         return snap
 
     def _source_chats(self, memories):
-        ids = {m['id']: m.get('source_chat_id') for m in memories if m.get('source_chat_id')}
-        if not ids or self.profile is None:
-            return {}
-        saved = self.profile._chat_user_index(_EvidenceBudget(self.profile.evidence_budget_ms), ids=set(ids.values())) or {}
-        return {mid: {'ref': f'chat:{cid}', 'text': _clip(saved[cid]['text'], 400), 'time': saved[cid]['time']}
-                for mid, cid in ids.items() if cid in saved and not _contains_secret(saved[cid]['text'])}
+        """Only expose chat links whose stored quote still matches its visible original."""
+        ids = {ref[5:] for m in memories for ref in m.get('chat_quotes', {})}
+        saved, limit = {}, None
+        if ids and self.profile:
+            saved = self.profile._chat_user_index(_EvidenceBudget(self.profile.evidence_budget_ms), ids=ids) or {}
+            if events := self._dream_events():
+                limit = events.settings['evidence_chars']
+        sources = {}
+        for m in memories:
+            quotes = m.pop('chat_quotes', {})
+            versions = {}
+            source = 'chat:' + (m.get('source_chat_id') or '')
+            ending = m.get('ending_evidence', {})
+            for ref in set(m['chat_refs']) | set(ending) | {source}:
+                row, quote = saved.get(ref[5:]), quotes.get(ref)
+                if not row or _contains_secret(row['text']):
+                    continue
+                if quote is None or chat_quote_matches(quote, row['text'], limit):
+                    versions[ref] = _sha(row['text'])
+            m['chat_refs'] = [ref for ref in m['chat_refs'] if ref in versions]
+            m['ending_evidence'] = {ref: q for ref, q in ending.items() if ref in versions and quotes.get(ref) == q}
+            m['chat_versions'] = versions
+            if source in versions:
+                row = saved[source[5:]]
+                sources[m['id']] = {'ref': source, 'text': _clip(row['text'], 400), 'time': row['time']}
+        return sources
 
     def select_batch(self, state, values, *, min_items=0):
         processed_mem, processed_auto, now_dt = state.get('processed_memories') or {}, state.get('processed_autonomy') or {}, _parse_dt(self._now())
@@ -350,9 +370,8 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         if isinstance(selected, dict):
             return selected
         chosen, pool, active_ids = selected
-        anchors, sources = [], {}
+        anchors, sources = [], self._source_chats(chosen)
         if limit := int(values['max_anchor_memories']):
-            sources = self._source_chats(chosen)
             while pool:
                 ranked = dream_anchors(self._db_path(), chosen, pool, chosen_auto, sources, limit,
                                        int((state.get('totals') or {}).get('completed') or 0))
@@ -366,6 +385,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 dropped = {m['id'] for m in ranked} - {m['id'] for m in anchors}
                 pool = [m for m in pool if m['id'] not in dropped]
 
+        self._source_chats(anchors)
         batch = {'new_memories': chosen, 'anchor_memories': anchors, 'autonomy_items': chosen_auto,
                  'existing_cognition': self._existing_cognition_snapshot(), 'source_chats': sources,
                  'autonomy_audit_stats': auto_audit_stats, 'active_memory_ids': active_ids,

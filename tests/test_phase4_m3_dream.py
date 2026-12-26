@@ -757,6 +757,9 @@ class Phase4M3DreamTests(unittest.TestCase):
         cons.update_settings({'enabled': True, 'min_new_items': 1})
         _record_user_evidence(cons, eid, ref, quote)
         row = {'message_id': ref, 'role': 'user', 'content': quote}
+        missing = cons.select_batch(cons._load_state(), cons.settings())
+        self.assertNotIn(ref, str(cons._build_payload(missing)))
+        store.append(f'{cfg.id}/chat.jsonl', row)
         batch = cons.select_batch(cons._load_state(), cons.settings())
         sent = cons._fit_messages('dream', batch, 20000, calibration=0.4)[-1]
         for edit in ({'recalled': True}, {'content': 'The router issue is still open.'}, {}):
@@ -867,6 +870,31 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertTrue(resumed['resumed_from_pending_commit'])
         self.assertEqual(len(model_calls), 1)
         self.assertIn('pour-over coffee beans', profile.context() or '')
+
+    def test_pending_dream_cannot_restore_erased_facts_or_drop_unrelated_growth(self):
+        now = ['2026-12-03T23:40:00+08:00']
+        _, _, budget, memory, profile, native = self.brain(now)
+        self.hold(native, 'Paper', 'Cotton paper is my favourite.')
+        self.hold(native, 'Friday', 'At 3am she drew a poster for the Oslo conference.')
+
+        def model(messages, **kwargs):
+            cards = {m['title']: m for m in json.loads(messages[-1]['content'])['new_experiences']}
+            updates = [dict(kind='rewrite', section=section, text=cards[title]['excerpt'],
+                            evidence_refs=[cards[title]['ref']], reason='From the note.')
+                       for title, section in [('Paper', 'facts'), ('Friday', 'growth')]]
+            return json.dumps({'cognition_updates': updates}), 120, 30, 0, 'stop'
+
+        dream = self.dream(memory, profile, model, now_fn=budget.clock)
+        with patch.object(dream, '_apply_outputs', side_effect=OSError('interrupted')):
+            self.assertEqual(dream.run_once(force=True)['status'], 'apply_failed')
+        mid = next(m['memory_id'] for m in native.events.events().values() if m['title'] == 'Paper')
+        self.assertTrue(native.panel_delete(mid)[0])
+        offline = Mock(side_effect=AssertionError('must not redispatch'))
+        resumed = self.dream(memory, profile, offline, now_fn=budget.clock).run_once(force=True)
+        offline.assert_not_called()
+        self.assertEqual(resumed['results']['rejected_ungrounded'], 1)
+        self.assertNotIn('Cotton paper', profile.build_prompt()['stable'])
+        self.assertIn('Oslo conference', profile.build_prompt()['stable'])
 
     def test_dream_writes_new_revises_and_merges_relationship_notes(self):
         now = ['2026-12-03T23:40:00+08:00']

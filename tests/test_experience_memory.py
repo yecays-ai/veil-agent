@@ -347,6 +347,21 @@ class WritingTests(Fixture):
         self.reply([{'title': '她想换记忆系统', 'text': '11月12日上午 Lan 想把我的记忆整个换掉，我没同意，觉得这想法有点怪。'}])
         self.feature.run_if_due()
 
+    def test_changed_source_discards_the_old_digest_without_advancing(self):
+        self.due_conversation()
+
+        def edited(messages, **kwargs):
+            self.store.update_record('fake/chat.jsonl', 0, {'content': 'Revised plan.'})
+            return '{"entries":[{"title":"Trip","text":"Old plan."}]}', 1800, 120, 0
+
+        self.feature.model = edited
+        self.assertEqual(self.feature.run_if_due(), 'skipped')
+        self.assertFalse(self.ombre.items)
+        self.feature = self.make()
+        self.assertEqual(self.feature.pending()[0]['text'], 'Revised plan.')
+        self.tidy('written', [{'title': 'Trip', 'text': 'Revised plan.'}])
+        self.assertEqual(self.ombre.items['m1']['content'], 'Revised plan.')
+
     def test_lans_edit_made_while_the_model_was_thinking_is_not_overwritten(self):
         self.first_entry()
         self.add(long_talk('2026-11-20', 14))
@@ -881,7 +896,17 @@ class RealMemoryTests(test_native_memory.Fixture):
             'kind': 'checkpoint', 'through_position': 0, 'through_message_id': None})
         for item in long_talk('2026-11-20', 14):
             self.store.append('fake/chat.jsonl', item)
-        self.assertEqual(feature.run_if_due(), 'written')
+
+        def edit_during_embedding(body):
+            if body == '后来觉得还不错。':
+                self.store.update_record(feature.chat_path, 1, {'content': 'Revised message.'})
+
+        with mock.patch.object(self.memory, 'embedder', return_value=edit_during_embedding):
+            with self.assertRaisesRegex(UserError, '没有推进游标'):
+                feature.run_if_due()
+        self.assertEqual(self.memory.content_for('mem001').strip(), 'old memory body')
+        self.assertEqual(feature.pending()[1]['text'], 'Revised message.')
+        self.assertEqual(feature.run_if_due(force=True), 'written')
         stored = self.memory.content_for('mem001')
         self.assertEqual('后来觉得还不错。', stored)
         self.assertIn('old memory body', self.memory._brain_read(lambda r: r.versions('mem001'))[0]['old_content'])
@@ -923,6 +948,21 @@ class RealMemoryTests(test_native_memory.Fixture):
             reply = routes._get_memory(SimpleNamespace(path='/api/memory/event'), {'id': [event_id]})
             self.assertEqual(reply.status_code, 200)
             self.assertNotIn('related_memory_id', json.loads(reply.body)['stages'][0])
+
+    def test_pending_event_is_retired_if_the_message_changed_before_recovery(self):
+        self.cfg.memory['experience'] = {}
+        feature = ExperienceMemory(self.cfg, self.store, Budget(self.store), Mock(),
+                                   'fake/chat.jsonl', self.memory, load_settings({'enabled': True}))
+        self.store.append(feature.path, {'kind': 'checkpoint', 'through_position': 0})
+        self.store.append(feature.chat_path, long_talk(DAY1)[0])
+        source = feature._chat_source(feature.pending())
+        with mock.patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError):
+            with self.assertRaises(UserError):
+                feature._save_entry({'title': 'Trip', 'text': 'Old plan.'}, source, 'chat:trip', 0)
+        self.store.update_record(feature.chat_path, 0, {'content': 'Revised plan.'})
+        self.assertEqual(feature.events.retry_pending(), 0)
+        self.assertFalse(feature.events.story.read_events('event-stages', stage_scope='runnable'))
+        self.assertFalse(feature.events.stages())
 
     def test_pending_event_survives_hard_deletion_of_its_related_note_without_a_dangling_link(self):
         self.cfg.memory['experience'] = {}

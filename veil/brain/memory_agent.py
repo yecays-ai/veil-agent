@@ -14,6 +14,7 @@ from pathlib import Path
 from veil.brain.consolidation_state import experience_cap, load_experience_settings
 from veil.brain.recall import brain_retrieval
 from veil.brain.recall.recall_lifecycle import RecallLifecycle
+from veil.brain.recent_experiences import chat_source_guard
 from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_authority import Sidecar, attach_authority, prepare_write_receipts
 from veil.brain.storage.brain_lock import write_lock
@@ -70,6 +71,8 @@ def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='
             return 'unchanged', None, None
     fields = {'bucket_id': memory_id, 'content': text, 'edit_reason': reason,
               '_seen_bodies': {memory_id: seen, **(sources or {})}, 'archive_raw': archive_raw}
+    if source and source.get('versions'):
+        fields['_source_versions'] = source['versions']
     fields.update((k, v) for k, v in (('title', title), ('why_remembered', why)) if v)
     return 'revised', None, memory.call('trace_mem', fields, via=via)
 
@@ -175,6 +178,7 @@ class Memory(RecallLifecycle):
                       else self.write_fingerprint({k: v for k, v in args.items() if k != '_panel_edit'})
                       if name == 'trace_mem' and args.get('_panel_edit') is False else None)
             reply, seq, op_id = authority.call(name, args, embedder=embedder, via=via,
+                                               if_current=chat_source_guard(self, args.get('_source_versions')),
                                                claim=(op_id, self.write_fingerprint(args), legacy))
             authority.acknowledge(seq, op_id)
         except Exception as exc:

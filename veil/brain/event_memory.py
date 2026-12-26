@@ -19,6 +19,7 @@ from veil.brain.content_safety import contains_secret
 from veil.brain.event_story import (
     EventRecovery, EventStory, event_snapshot, facts, narrative_fields, preview, render_stages,
 )
+from veil.brain.recent_experiences import chat_source_guard
 from veil.brain.storage import brain_events, brain_read, brain_writer
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.brain.storage.brain_read import BrainRead, linked_events
@@ -434,16 +435,22 @@ class EventMemory:
         if event_id and existing.get('event_id') != event_id:
             raise ValueError('stage already belongs to another event')
         event = self._event(existing.get('event_id')) or {}
-        if interpretation and existing.get('interpretation') != interpretation:
-            def apply(db):
-                brain_events.upsert_stage(db, {**existing, 'interpretation': ' '.join(interpretation.split())[:300]}, commit=False, ensure=False)
-                if event:
-                    brain_events.upsert_event(db, {**event, 'story_pending': True, 'dirty': True, 'belief_history': None}, commit=False, ensure=False)
+        interpretation = ' '.join(interpretation.split())[:300]
+        changed = bool(interpretation and existing.get('interpretation') != interpretation)
+
+        def apply(db):
+            if not event or is_retired(event) or _edit_state(db, event):
+                raise ProjectionLocked('This experience is unavailable, locked or user-edited. Nothing was changed.')
+            brain_events.upsert_stage(db, {**existing, 'interpretation': interpretation}, commit=False, ensure=False)
+            brain_events.upsert_event(db, {**event, 'story_pending': True, 'dirty': True, 'belief_history': None}, commit=False, ensure=False)
+
+        if changed:
             self.memory.brain_authority.write_event_rows(apply)
-            if event:
-                self._rebuild_after_event_edit()
+            self._rebuild_after_event_edit()
+        elif not event or is_retired(event) or not self._visible(event):
+            raise ProjectionLocked('This experience is unavailable. Nothing was changed.')
         return {'event_id': existing.get('event_id'), 'title': event.get('title') or title, 'memory_id': event.get('memory_id'),
-                'updated': True, 'changed': True, 'locked': False, 'confidence': event.get('confidence'),
+                'updated': changed, 'changed': changed, 'confidence': event.get('confidence'),
                 'duplicate': True, 'stage_id': existing['stage_id'], 'source': existing.get('source')}
 
     def _record_target(self, event_id, pending_reuse, *, title, text, source, stage_id, occurred, saved_at):
@@ -503,7 +510,9 @@ class EventMemory:
             **({'source': summary} if (summary := self._normalise_source(source)) else {}),
             **({'interpretation': ' '.join(interpretation.split())[:300]} if interpretation else {}),
         }
-        authority.write_event_rows(lambda db: brain_events.journal_stage(db, stage, event, supersede=bool(pending_reuse is not None and source_key)))
+        versions = source.get('versions') if isinstance(source, dict) else None
+        pending = dict(stage, source_versions=versions) if versions else stage
+        authority.write_event_rows(lambda db: brain_events.journal_stage(db, pending, event, supersede=bool(pending_reuse is not None and source_key)))
         old_story, memory_id = event.get('story'), event.get('memory_id')
         old_projection = self.memory.content_for(memory_id) if memory_id else None
 
@@ -532,6 +541,7 @@ class EventMemory:
         try:
             result = authority.commit_event_bundle(
                 event=event, stage={**stage, 'state': 'committed'},
+                if_current=chat_source_guard(self.memory, versions),
                 projection=None if locked or story_unchanged or (story_pending and memory_id) else projection,
                 title=title or event.get('title') or 'Event', importance=importance, pinned=pinned,
                 embedder=None if story_unchanged else self._embedder(), old_story=old_story or '',
@@ -541,6 +551,8 @@ class EventMemory:
             return pending_reply(locked_state=locked, conflict=True)
         except Exception:
             return pending_reply(locked_state=locked)
+        if result is None:
+            raise UserError('整理期间原消息已改变，未保存旧内容，没有推进游标。')
         event, locked = result['event'], result['locked']
         story_pending = bool(event.get('story_pending'))
         return {
@@ -599,6 +611,7 @@ class EventMemory:
         try:
             self.memory.brain_authority.commit_event_bundle(
                 event=updated, projection=self.projection(text) if memory_id else None, title=explicit_title,
+                if_current=chat_source_guard(self.memory, (source or {}).get('versions')),
                 embedder=self._embedder(), old_story=old_story, merge_sources=merge_sources,
                 archive_raw=archive_raw or bool(explicit_title), operation_reason='事件故事修订',
                 seen_projection=old_projection if memory_id else None, seen_event=event,

@@ -9,7 +9,9 @@ from datetime import datetime, timedelta
 from veil import prompts
 from veil.tools.recorded_tools import recorded_tool_name
 from veil.brain.content_safety import redact_event_evidence_text
+from veil.brain.learned_evidence import LearnedEvidence, chat_quote_matches
 from veil.brain.memory_tool_protocol import is_memory_tool_record
+from veil.brain.recent_experiences import chat_source_guard
 from veil.brain.storage import brain_events
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.brain.storage.brain_read import BrainRead
@@ -126,9 +128,17 @@ class EventStory:
 
     def _grouped_stage_evidence(self, stages):
         grouped = {r['stage_id']: [] for r in stages if r.get('stage_id')}
-        if grouped:
-            for row in self.read_ledger('stage-evidence', stage_ids=list(grouped)):
-                grouped[row['stage_id']].append(row)
+        rows = self.read_ledger('stage-evidence', stage_ids=list(grouped)) if grouped else []
+        ids = {r['message_id'] for r in rows if r.get('kind') == 'chat' and isinstance(r.get('message_id'), str)}
+        live = LearnedEvidence.chat_index(self.store.root / self.cfg.id / 'chat.jsonl', ids=ids, roles=('user', 'assistant')) or {}
+        for row in rows:
+            if row.get('kind') == 'chat':
+                original = live.get(str(row.get('message_id')))
+                if not original or original['role'] != row.get('role'):
+                    continue
+                if not chat_quote_matches(row.get('text'), original['text'], self.settings['evidence_chars']):
+                    continue
+            grouped[row['stage_id']].append(row)
         return grouped
 
     def _evidence_by_stage(self, stages):
@@ -233,15 +243,9 @@ class EventStory:
     def _explicit_user_quotes(self, stage):
         source = stage.get('source') if isinstance(stage.get('source'), dict) else {}
         wanted = {it for it in (source.get('message_ids') or []) if isinstance(it, str) and it}
-        if not wanted:
-            return []
-        try:
-            rows = self.store.read_incremental(f'{self.cfg.id}/chat.jsonl')
-        except Exception:
-            return []
-        return [{'message_id': mid, 'speaker': 'user', 'text': ' '.join(text.split())}
-                for r in rows if (mid := message_id_for(r) if whisper_payload(r.get('content')) else r.get('message_id') or r.get('id')) in wanted and r.get('role') == 'user' and character_can_read_chat(r)
-                and isinstance(text := character_chat_text(r.get('content') or r.get('text'), mid), str) and text.strip()]
+        live = LearnedEvidence.chat_index(self.store.root / self.cfg.id / 'chat.jsonl', ids=wanted) or {}
+        return [{'message_id': mid, 'speaker': 'user', 'text': ' '.join(row['text'].split())}
+                for mid, row in live.items()]
 
     def _story_records(self, items):
         records, seen = [], set()
@@ -409,7 +413,7 @@ class EventStory:
             ('content',) if kind == 'chat' else ('detail', 'path', 'text', 'summary'))
         for row in rows:
             if kind == 'chat':
-                if not character_can_read_chat(row):
+                if row.get('recalled') or not character_can_read_chat(row):
                     continue
                 if whisper_payload(row.get('content')):
                     row = {**row, 'message_id': message_id_for(row)}
@@ -501,6 +505,7 @@ class EventRecovery:
             if not isinstance(snapshot := stage.get('event_row'), dict):
                 continue
             clean = {k: v for k, v in stage.items() if k != 'event_row'}
+            versions = clean.pop('source_versions', None)
             current, stages = event_snapshot(authority.db_path, clean.get('event_id'))
             seen_event = current
             if current:
@@ -522,15 +527,16 @@ class EventRecovery:
             stamp = record_time(clean.get('saved_at')) or record_time(clean.get('at')) or datetime.now().astimezone()
             need_proj = not event.get('memory_id')
             try:
-                authority.commit_event_bundle(
+                saved = authority.commit_event_bundle(
                     event=event, stage={**clean, 'state': 'committed'},
+                    if_current=chat_source_guard(self.memory, versions),
                     projection=self.story.projection(event['story']) if need_proj else None,
                     title=(event.get('title') or 'Event') if need_proj else '',
                     importance=event.get('importance'), pinned=event.get('pinned'),
                     embedder=self.embedder() if need_proj else None, old_story='', operation_reason='待提交阶段恢复',
                     ledger_rows=self.story.evidence_ledger(clean, collected, explicit_quotes, stamp),
                     abort_on_locked=True, seen_event=seen_event)
-                fixed += 1
+                fixed += saved is not None
             except (ProjectionLocked, ProjectionConflict):
                 continue
             except Exception as exc:

@@ -6,9 +6,9 @@ from veil import prompts
 from veil.brain.content_safety import contains_secret, safe_tool_activity_detail
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.primitives import (
-    FAILURE_LEDGER, REVIEW_ARCHIVE_PREFIX, REVIEW_LEDGER, aware_record_time, legacy_failure_ref,
+    FAILURE_LEDGER, REVIEW_ARCHIVE_PREFIX, REVIEW_LEDGER, aware_record_time, legacy_failure_ref, sha256_hex,
 )
-from veil.core.agent_types import UserError
+from veil.core.agent_types import UserError, character_can_read_chat, character_chat_text, message_id_for
 from veil.life.life_state import local_time_label
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 
@@ -25,6 +25,40 @@ _GLANCE_ERROR_NOTES = (
     ('image_capability_unknown', '未确认模型支持图片，后续请求没有发出'),
     ('tools_capability_unknown', '未确认模型支持工具，后续请求没有发出'),
 )
+
+
+def visible_chat(rows, start=0, *, ids=None):
+    for index in range(start, len(rows)):
+        row = rows[index]
+        mid = message_id_for(row)
+        if ids is not None and mid not in ids:
+            continue
+        if (row.get('role') not in ('user', 'assistant') or row.get('recalled') or not character_can_read_chat(row)
+                or row.get('virtual_card') or row.get('virtual_card_event')):
+            continue
+        content = character_chat_text(row.get('content'), mid)
+        stamp = aware_record_time(row.get('time'))
+        if not isinstance(content, str) or not content.strip() or stamp is None:
+            continue
+        text = ' '.join(content.split())
+        item = {'position': index, 'id': mid, 'time': stamp, 'role': row['role'], 'text': text,
+                'version': sha256_hex(row['role'] + '\n' + text)}
+        if row.get('autonomy_run_id'):
+            origin = row.get('autonomy_origin')
+            item['own'] = str(origin) if isinstance(origin, str) and origin else True
+        yield item
+
+
+def chat_source_guard(memory, versions):
+    """Recheck the selected messages after story generation or embedding, just before writing."""
+    if not versions:
+        return None
+
+    def current():
+        rows = memory.store.read_incremental(f'{memory.cfg.id}/chat.jsonl')
+        return {r['id']: r['version'] for r in visible_chat(rows, ids=versions)} == versions
+
+    return current
 
 
 def _short(value, limit=240):
@@ -406,9 +440,15 @@ class ExperienceRecoveryMixin:
         if not source_key or not ids or any(mid not in visible for mid in ids):
             return None
         ids = list(dict.fromkeys(ids))
-        start, end, source = visible[ids[0]]['time'], visible[ids[-1]]['time'], item.get('source')
+        start, end = visible[ids[0]]['time'], visible[ids[-1]]['time']
+        source = item['source'] if isinstance(item.get('source'), dict) else {}
+        versions = source.get('versions', {})
+        if item.get('deferred') and not item.get('legacy') and not versions:
+            return None
+        if any(visible.get(mid, {}).get('version') != version for mid, version in versions.items()):
+            return None
         return {**item, 'message_ids': ids, 'covers': [start.isoformat(timespec='minutes'), end.isoformat(timespec='minutes')],
-                'source': {**(source if isinstance(source, dict) else {}), 'kind': 'chat',
+                'source': {**source, 'kind': 'chat',
                            'from': start.isoformat(), 'to': end.isoformat(), 'message_ids': ids, 'count': len(ids)}}
 
     def _recover_pending(self, force=False, rows=None):
@@ -430,9 +470,9 @@ class ExperienceRecoveryMixin:
                     status, reason = 'archived', 'draft cannot be verified for automatic recovery'
                 else:
                     if visible is None:
-                        visible = {r['id']: r for r in self._visible(self.store.read_incremental(self.chat_path)) if r.get('id')}
+                        visible = {r['id']: r for r in visible_chat(self.store.read_incremental(self.chat_path))}
                     if (verified := self._verified_recovery_item(item, visible)) is None:
-                        status, reason = 'archived', 'no visible source messages'
+                        status, reason = 'archived', 'source messages missing or changed'
                     else:
                         status, reason, memory_id = self._recover_item(verified)
             except Exception as exc:

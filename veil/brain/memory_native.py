@@ -478,6 +478,8 @@ class NativeMemoryTools:
         if event_id := saved.get('event_id'):
             if saved.get('pending'):
                 return 'The stage is saved but not yet committed; the program will finish it. Do not save it again.', '出错', summary
+            if saved.get('duplicate') and not saved.get('changed'):
+                return f'This stage is already saved (event {event_id}). Nothing changed.', '成功', summary
             if link_to:
                 return f'Added to experience {event_id}.{self._event_note(saved)}', '成功', summary
             if saved.get('locked'):

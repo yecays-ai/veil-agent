@@ -178,13 +178,13 @@ class BrainAuthority:
     def embedding_model(self):
         return str(((getattr(self.cfg, 'memory', {}) or {}).get('model')) or '').strip()
 
-    def call(self, name, args, embedder=None, *, claim=None, via=None):
+    def call(self, name, args, embedder=None, *, claim=None, via=None, if_current=None):
         with _claims_guard:
             turn = _claimed_writes.setdefault((self.db_path, claim[1]), Lock()) if claim else nullcontext()
         with turn:
-            return self._write(name, args, embedder, claim, via)
+            return self._write(name, args, embedder, claim, via, if_current)
 
-    def _write(self, name, args, embedder, claim, via):
+    def _write(self, name, args, embedder, claim, via, if_current):
         if name not in ('hold', 'trace_mem'):
             raise ValueError(f'unsupported authority tool: {name}')
         operation_id, fingerprint, legacy_fp = claim or (None, None, None)
@@ -204,7 +204,7 @@ class BrainAuthority:
                         reply = detail['reply']
                         return (EditedMemoryBody(reply) if detail.get('edited') else reply), pending[0], detail['operation_id']
                 current = db.execute('SELECT body,title,why_remembered,importance,pinned,bucket,type,is_deleted,is_tombstone FROM memories WHERE id=?', (key,)).fetchone() if key else None
-                if vector is not None and current != snapshot:
+                if vector is not None and (current != snapshot or (if_current and not if_current())):
                     conflict = brain_writer.WriteConflict(key)
                     conflict.not_sent = True
                     raise conflict
@@ -351,12 +351,17 @@ class BrainAuthority:
     def commit_event_bundle(self, *, event, stage=None, projection=None, title='', importance=None, pinned=None,
                             embedder=None, old_story='', operation_reason='事件故事更新', ledger_rows=(),
                             seen_projection=None, defer_story=False, allow_locked_stage=False, abort_on_locked=False,
-                            merge_sources=None, seen_event=..., archive_raw=False):
+                            merge_sources=None, seen_event=..., archive_raw=False, if_current=None):
         embed = method if callable(method := getattr(embedder, 'embed', None)) else embedder
         memory_id, result = event.get('memory_id'), None
         vector, state = brain_writer._vector(projection, None, embed) if projection and projection != seen_projection else (None, None)
         embed_model = brain_writer.embedding_model_of(embed)
         with self._writer() as conn, brain_writer._write_tx(conn):
+            if if_current and not if_current():
+                if stage is None:
+                    raise ProjectionConflict('source messages changed')
+                brain_events.retire_pending(conn, [stage['stage_id']])
+                return None
             if seen_event is not ... and next(iter(brain_events.read_rows(conn, 'events', event['event_id'])), None) != seen_event:
                 raise ProjectionConflict('event changed concurrently')
             if stage is not None and conn.execute("SELECT 1 FROM event_stages WHERE stage_id=? AND state IN ('committed','superseded')", (stage['stage_id'],)).fetchone():
