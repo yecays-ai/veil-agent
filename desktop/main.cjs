@@ -3,6 +3,8 @@ const { app, BrowserWindow, ipcMain, dialog, screen, shell, clipboard, Notificat
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
+const { spawn } = require('node:child_process');
+const { createInterface } = require('node:readline');
 const { pathToFileURL } = require('node:url');
 const { connect, validRoot, readEndpoint } = require('./backend.cjs');
 
@@ -149,7 +151,7 @@ async function showChat() {
     if (!root && await validRoot(adjacent)) { root = adjacent; settings.root = root; await save().catch(() => {}); }
     if (!root) root = await selectRoot(); if (!root) return;
     agentEndpoint = await connect(root); if (quitting) return;
-    publishIdentity();
+    publishIdentity(); refreshTrayMenu();
     const restored = settings.chatBounds && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(settings.chatBounds[key]));
     const anchor = restored ? settings.chatBounds : screen.getCursorScreenPoint();
     const area = workAreaAt(anchor.x ?? 0, anchor.y ?? 0);
@@ -835,6 +837,7 @@ ipcMain.on('desktop:expand', event => {
 async function quitAgent() {
   if (quitting) return;
   quitting = true;
+  stopVoiceWake();
   try {
     await flushScreenPopWindows();
     if (!agentEndpoint) {
@@ -850,18 +853,111 @@ async function quitAgent() {
     app.quit();
   }
 }
-function createTray() {
-  tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'assets/pep.png')).resize({ width: 16, height: 16 }));
+let voiceWakeChild = null, voiceWakeStopping = false, voiceWakeStatus = '语音唤醒已关闭';
+function stopVoiceWake() {
+  const child = voiceWakeChild;
+  if (!child) return;
+  voiceWakeStopping = true;
+  child.stdin.end();
+  child.kill();
+  voiceWakeStatus = '语音唤醒已关闭';
+  refreshTrayMenu();
+}
+async function startVoiceWake(mode) {
+  if (voiceWakeChild || quitting || !agentEndpoint || process.env.VEIL_AGENT_DATA) return;
+  const root = agentRoot();
+  const profile = path.join(runtimeDataPath, 'voice-wake-profile.json');
+  const python = path.join(root, '.deps', 'voice-wake', 'Scripts', 'python.exe');
+  try { await fs.access(python); }
+  catch { dialog.showErrorBox('语音唤醒', '请先在 VEIL 根目录运行 .venv\\Scripts\\python.exe scripts\\setup_voice_wake.py'); return; }
+  if (mode === 'listen') {
+    try { await fs.access(profile); }
+    catch { dialog.showErrorBox('语音唤醒', '请先从托盘录入你的声纹。'); return; }
+  } else {
+    const answer = await dialog.showMessageBox({
+      type: 'info', buttons: ['开始录入', '取消'], cancelId: 1,
+      title: '录入声纹', message: '使用电脑默认麦克风。录入状态显示 0/3 后，分别说三句 3–5 秒的自然语句，句间停顿。',
+      detail: '录入只保存本地声纹向量，不保存音频。录入中可以通过托盘停止。',
+    });
+    if (answer.response !== 0) return;
+  }
+  if (voiceWakeChild || quitting) return;
+  const child = spawn(python, ['-m', 'veil.server.voice_wake', mode, '--name', characterName(),
+    '--root', root, '--profile', profile, '--parent-pipe'],
+  { cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, PYTHONUTF8: '1' } });
+  voiceWakeChild = child;
+  voiceWakeStopping = false;
+  child.stdin.on('error', () => {});
+  voiceWakeStatus = '语音唤醒启动中';
+  refreshTrayMenu();
+  const lines = createInterface({ input: child.stdout });
+  lines.on('line', async line => {
+    if (voiceWakeChild !== child || voiceWakeStopping || quitting) return;
+    let event;
+    try { event = JSON.parse(line); } catch { return; }
+    if (event.kind === 'status') voiceWakeStatus = String(event.text);
+    if (event.kind === 'enrolled') {
+      voiceWakeStatus = '声纹已录入，点击开启';
+      void dialog.showMessageBox({ type: 'info', title: '语音唤醒', message: voiceWakeStatus });
+    }
+    if (event.kind === 'error') dialog.showErrorBox('语音唤醒', String(event.text));
+    if (event.kind === 'command' && mode === 'listen' && typeof event.text === 'string'
+        && event.text.trim() && !event.text.trimStart().startsWith('/')) {
+      try {
+        const result = await endpointRequest('/api/send', 'POST', {
+          text: event.text, request_id: 'voice-wake-' + randomUUID(),
+        });
+        if (result.delivery_rejected) throw new Error('消息被拒收');
+      } catch { voiceWakeStatus = '语音消息未送达，请重说'; }
+    }
+    refreshTrayMenu();
+  });
+  const finished = () => {
+    if (voiceWakeChild === child) {
+      voiceWakeChild = null;
+      voiceWakeStopping = false;
+      voiceWakeStatus = '语音唤醒已关闭';
+      refreshTrayMenu();
+    }
+  };
+  child.once('error', () => { dialog.showErrorBox('语音唤醒', '启动失败。'); finished(); });
+  child.once('exit', finished);
+}
+async function forgetVoiceWake() {
+  if (voiceWakeChild) return;
+  const reply = await dialog.showMessageBox({ type: 'question', title: '删除声纹',
+    message: '删除本机唤醒声纹？', buttons: ['删除', '取消'], cancelId: 1, defaultId: 1 });
+  if (reply.response !== 0 || voiceWakeChild) return;
+  try { await fs.rm(path.join(runtimeDataPath, 'voice-wake-profile.json'), { force: true }); }
+  catch { dialog.showErrorBox('语音唤醒', '声纹删除失败。'); return; }
+  voiceWakeStatus = '声纹已删除';
+  refreshTrayMenu();
+}
+function refreshTrayMenu() {
+  if (!tray || tray.isDestroyed()) return;
+  const voiceItems = process.env.VEIL_AGENT_DATA ? [] : [
+    { label: voiceWakeStatus, enabled: false },
+    { label: '录入/更新唤醒声纹', enabled: Boolean(agentEndpoint) && !voiceWakeChild, click: () => void startVoiceWake('enroll') },
+    { label: '开启语音唤醒', enabled: Boolean(agentEndpoint) && !voiceWakeChild, click: () => void startVoiceWake('listen') },
+    { label: '停止语音唤醒', enabled: Boolean(voiceWakeChild), click: stopVoiceWake },
+    { label: '删除本机声纹', enabled: !voiceWakeChild, click: () => void forgetVoiceWake() },
+    { type: 'separator' },
+  ];
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '打开聊天', click: showChat },
     { label: '查看自主活动', click: showActivity },
     { label: '外观设置', click: showAppearance },
-    { type: 'separator' },
+    { type: 'separator' }, ...voiceItems,
     { label: '完全退出（含后台 Agent）', click: quitAgent },
   ]));
+}
+function createTray() {
+  tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'assets/pep.png')).resize({ width: 16, height: 16 }));
+  refreshTrayMenu();
   tray.on('click', showChat);
   publishIdentity();
 }
+
 
 if (!process.env.VEIL_DESKTOP_TEST && !app.requestSingleInstanceLock()) app.quit();
 else {
@@ -890,6 +986,7 @@ else {
   });
   app.on('before-quit', event => {
     quitting = true;
+    stopVoiceWake();
     if (screenPopPollTimer) clearInterval(screenPopPollTimer);
     if (quitFlushStarted || !screenPopWindows.size) return;
     event.preventDefault();
