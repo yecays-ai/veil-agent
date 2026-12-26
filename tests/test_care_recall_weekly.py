@@ -29,7 +29,7 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             {'id': 'w2', 'kind': 'note', 'title': '🚚 快递发货', 'date': '2026-12-26', 'repeat': 'weekly', 'state': 'active'},
         ]
         ctrl.chat = SimpleNamespace(
-            history_events=[
+            model_history_events=[
                 {'role': 'user', 'content': '我昨晚胃有点不舒服还没吃饭'},
                 {'role': 'assistant', 'content': 'checking vpn status 1'},
                 {'role': 'assistant', 'content': 'checking vpn status 2'},

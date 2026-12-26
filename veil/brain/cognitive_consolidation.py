@@ -211,7 +211,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         return {'day': stamp[:10], 'daily_cap_cny': format_cny(cap), 'spent_cny': format_cny(used),
                 'pending_cny': format_cny(pending), 'remaining_cny': format_cny(max(Decimal('0'), cap - used - pending))}
 
-    def _budget_limits_snapshot(self, values, *, day=''):
+    def _budget_limits_snapshot(self, values):
         shared = {}
         for key, attr in (('shared_daily', 'daily_limit'), ('shared_monthly', 'monthly_limit')):
             try:
@@ -219,7 +219,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 shared[key] = str(fn()) if callable(fn) else None
             except Exception:
                 shared[key] = None
-        return {'day': day or self._now()[:10], 'cap': str(Decimal(str(values['daily_budget_cny']))), **shared}
+        return {'day': self._now()[:10], 'cap': str(Decimal(str(values['daily_budget_cny']))), **shared}
 
     def _free_model(self):
         try:
@@ -519,7 +519,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             return (toks if type(toks) is int and toks >= 0 else None), status
         return (cached_tok, 'reported') if (type(cached_tok) is int and cached_tok >= 0) else (None, 'unreported')
 
-    def _call_model(self, batch, cap, timeout, stopped):
+    def _call_model(self, batch, values, stopped, *, trigger, force):
         from veil.brain.content_safety import redact_text
         from veil.core.agent_types import RequestNotSent
         from veil.core.budget import UsageUnavailable
@@ -538,6 +538,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         if context_window:
             max_input = min(max_input, context_window - 1)
         in_rate, out_rate = Decimal(str(provider.get('input_cny_per_million', 0) or 0)), Decimal(str(provider.get('output_cny_per_million', 0) or 0))
+        cap = Decimal(str(values['daily_budget_cny']))
         available = cap - Decimal(request_cfg.max_output_tokens) * out_rate / Decimal(1_000_000)
         if cap > 0 and in_rate > 0 and available > 0:
             max_input = min(max_input, int(available * Decimal(1_000_000) / in_rate))
@@ -548,31 +549,40 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         result['sent_batch'] = sent_batch
         if stopped():
             return dict(result, status='skipped', reason='stopped')
-        try:
-            request_cfg, input_tokens = self.budget.fit_background(request_cfg, messages, COST_CATEGORY, cap, input_tokens=input_tokens)
-            request_id, reserved = self.budget.reserve(request_cfg, estimated_input_tokens=input_tokens, category=COST_CATEGORY,
-                                                       accounting=COST_ACCOUNTING, category_daily=cap)
-        except BudgetExceeded:
-            return dict(result, status='budget_exhausted', reason='budget_exhausted')
-        except UserError:
-            return dict(result, reason='ledger_unavailable')
+        with self.mutex:
+            state = self._load_state()
+            current = self.settings()
+            if current != values:
+                due, reason = self._due_check(state, current, trigger=trigger, force=force)
+                if not due:
+                    return dict(result, status='skipped', reason=reason)
+                cap = Decimal(str(current['daily_budget_cny']))
+            try:
+                request_cfg, input_tokens = self.budget.fit_background(
+                    request_cfg, messages, COST_CATEGORY, cap, input_tokens=input_tokens)
+                request_id, reserved = self.budget.reserve(
+                    request_cfg, estimated_input_tokens=input_tokens, category=COST_CATEGORY,
+                    accounting=COST_ACCOUNTING, category_daily=cap)
+            except BudgetExceeded:
+                return dict(result, status='budget_exhausted', reason='budget_exhausted',
+                            limits=self._budget_limits_snapshot(current))
+            except UserError:
+                return dict(result, reason='ledger_unavailable')
 
-        ready = False
-        try:
-            if stopped():
-                return dict(result, status='skipped', reason='stopped')
-            with self.mutex:
-                state = self._load_state()
-                if isinstance(state.get('in_flight'), dict):
-                    inputs = sent_batch['inputs_summary']
-                    state['in_flight'].update(request_id=request_id, phase='dispatched', batch_key=sent_batch['batch_key'],
-                                              inputs={k: inputs[k] for k in ('new_memory_ids', 'anchor_memory_ids', 'autonomy_ids')})
-                    self._save_state(state)
-            ready = True
-        finally:
-            if not ready:
-                self.budget.release_not_sent(request_id)
+            ready = False
+            try:
+                if stopped():
+                    return dict(result, status='skipped', reason='stopped')
+                inputs = sent_batch['inputs_summary']
+                state['in_flight'].update(request_id=request_id, phase='dispatched', batch_key=sent_batch['batch_key'],
+                                          inputs={k: inputs[k] for k in ('new_memory_ids', 'anchor_memory_ids', 'autonomy_ids')})
+                self._save_state(state)
+                ready = True
+            finally:
+                if not ready:
+                    self.budget.release_not_sent(request_id)
 
+        timeout = int(current['timeout_seconds'])
         start = time.monotonic()
         try:
             response, settled = self.budget.dispatch_reserved_model(
@@ -667,7 +677,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 state['in_flight'] = dict(run, phase='starting', counted_run=False, inputs=inputs_summary_for(batch))
                 self._save_state(state)
 
-            response = self._call_model(batch, Decimal(str(values['daily_budget_cny'])), int(values['timeout_seconds']), stopped)
+            response = self._call_model(batch, values, stopped, trigger=trigger, force=force)
             sent = response.get('sent_batch') or batch
             run['batch_key'] = sent['batch_key']
             inputs = sent.get('inputs_summary') or inputs_summary_for(sent)
@@ -692,7 +702,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                     if status == 'budget_exhausted':
                         state['totals']['budget_exhausted'] += 1
                         record_failure(state, 'budget_backoff_streak', finished_at)
-                        state['budget_exhausted_snapshot'] = self._budget_limits_snapshot(values, day=today)
+                        state['budget_exhausted_snapshot'] = response['limits']
                     elif status == 'skipped':
                         state['totals']['skipped'] += 1
                     else:

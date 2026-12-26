@@ -14,7 +14,8 @@ from veil.autonomy.wake_record import finish_result
 from veil.chat import tool_schemas as chat_tools
 from veil.tools.tool_facts import interrupted_wake_tools, lab_files_changed
 from veil.core.agent_types import (
-    AUTONOMY_WAKE, GLANCE_WAKE, BudgetExceeded, EmptyReplyError, RequestFailed, RequestNotSent, TooLong, UserError, identity_text, now,
+    AUTONOMY_WAKE, GLANCE_WAKE, BudgetExceeded, EmptyReplyError, RequestFailed, RequestNotSent, TooLong, UserError,
+    character_chat_text, identity_text, now,
 )
 from veil.core.facts import (
     activity_view, short_activity_text as _short_context_value, tool_state,
@@ -602,15 +603,19 @@ class AutonomyController:
     def _recall_query(self, wake_reason=None):
         stamp = datetime.now().astimezone()
         today = stamp.date().isoformat()
-        history = [r for r in getattr(self.chat, 'history_events', [])
-                   if isinstance(r, dict) and r.get('role') in ('user', 'assistant') and not r.get('recalled') and isinstance(r.get('content'), str)]
+
+        def snippet(row, limit):
+            return character_chat_text(row['content'], row.get('message_id')).strip()[:limit]
+
+        history = [r for r in self.chat.model_history_events
+                   if r.get('role') in ('user', 'assistant') and not r.get('recalled') and isinstance(r.get('content'), str)]
         tail = history[-3:]
-        recent = '\n'.join(f'{r["role"]}: {r["content"].strip()[:65]}' for r in tail) or '(none)'
+        recent = '\n'.join(f'{r["role"]}: {snippet(r, 65)}' for r in tail) or '(none)'
         last_user = ''
-        if not any(r.get('role') == 'user' for r in tail):
-            prior_user = next((r for r in reversed(history[:-3]) if r.get('role') == 'user'), None)
+        if not any(r['role'] == 'user' for r in tail):
+            prior_user = next((r for r in reversed(history) if r['role'] == 'user'), None)
             if prior_user:
-                last_user = f'\nLast user message: {prior_user["content"].strip()[:80]}'
+                last_user = f'\nLast user message: {snippet(prior_user, 80)}'
         task = self.chat.long_tasks.read()
         active_task = task.get('title', '')[:80] if task and task.get('status') != 'completed' and not self._task_is_stale(task, stamp) else '(none)'
         prev = activity_view(self.rows[-1]) if self.rows else None

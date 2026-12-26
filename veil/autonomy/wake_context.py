@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 from veil import prompts
-from veil.core.agent_types import UserError, identity_text
+from veil.core.agent_types import UserError, character_can_read_chat, identity_text
 from veil.core.facts import UNCONFIRMED_STATES, activity_view, short_activity_text as _short_context_value
 from veil.core.model_settings import SettingsError
 from veil.tools.recorded_tools import recorded_tool_name
@@ -255,7 +255,8 @@ def routes_cooling(chat):
 
 def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_bytes, previous_tool_limit, earlier_activity_count):
     stamp = stamp or datetime.now().astimezone()
-    rows = controller.chat.store.read(controller.chat.path)
+    rows = [r for r in controller.chat.store.read(controller.chat.path)
+            if isinstance(r, dict) and character_can_read_chat(r)]
     from veil.life.life_state import gap_text
     elapsed = gap_text(rows, stamp.isoformat(), cfg=controller.chat.cfg) or 'No previous visible user message is recorded.'
     previous = activity_view(controller.rows[-1]) if controller.rows else None

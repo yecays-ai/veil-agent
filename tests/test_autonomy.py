@@ -388,16 +388,34 @@ daily_budget_cny = "2"
         path = self.store.root / 'test' / 'chat.jsonl'
         path.parent.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().astimezone()
-        rows = [{'role': 'user', 'content': 'going to sleep', 'time': (stamp - timedelta(hours=6)).isoformat()},
+        rows = [{'role': 'user', 'content': 'going to sleep', 'source': 'desktop',
+                 'time': (stamp - timedelta(hours=6)).isoformat()},
                 {'role': 'assistant', 'content': 'hi', 'time': (stamp - timedelta(minutes=5)).isoformat(),
-                 'autonomy_run_id': 'wake1'}]
+                 'autonomy_run_id': 'wake1'},
+                {'role': 'user', 'content': 'unread', 'time': stamp.isoformat(),
+                 'source': 'phone', 'delivery_rejected': 'blocked'}]
         path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
         text = self.controller._context()
         self.assertIn('about 6 hours', text)
+        self.assertIn('last chat message from desktop', text)
         # Phase 2B: her last visible messages are already in the included chat history.
         self.assertNotIn('going to sleep', text)
         self.assertNotIn('sleep after that message is unknown', text)
         self.assertIn('on your own 1 time(s)', text)
+
+    def test_wake_recall_only_uses_visible_chat_after_restart(self):
+        for role, hint in [('user', 'paper'), ('assistant', 'ink')]:
+            card = '[悄悄话]' + json.dumps({'secret': 'sealed-body', 'hint': hint})
+            self.store.append(self.chat.path, {'role': role, 'message_id': hint, 'content': card})
+        self.store.append(self.chat.path, {'role': 'user', 'content': 'unread', 'delivery_rejected': 'blocked'})
+        for i in range(2):
+            self.store.append(self.chat.path, {'role': 'assistant', 'content': f'follow-up {i}'})
+        chat = Chat(self.cfg, self.store, self.budget, self.model)
+        query = AutonomyController(chat, self.hub)._recall_query()
+        self.assertIn('Last user message: [Sealed whisper chat:paper] Hint: paper', query)
+        self.assertIn('assistant: [Sealed whisper chat:ink] Hint: ink', query)
+        self.assertNotIn('sealed-body', query)
+        self.assertNotIn('unread', query)
 
     def test_background_delivery_restores_the_hub_after_an_exception(self):
         self.hub.autonomy_interrupted.set()

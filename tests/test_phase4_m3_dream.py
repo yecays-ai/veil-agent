@@ -81,6 +81,30 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(status, '成功', text)
         return text
 
+    def test_dream_honors_settings_changed_while_preparing_the_request(self):
+        _, _, budget, memory, profile, native = self.brain(['2026-12-04T23:45:00+08:00'])
+        self.hold(native, 'Monday', 'A shared fictional work session.')
+        model = Mock(return_value=('{"cognition_updates":[],"event_moves":[],"event_closures":[]}', 100, 10, 0, 'stop'))
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        fit = cons._fit_messages
+
+        def prepare(*args, **kwargs):
+            messages = fit(*args, **kwargs)
+            cons.update_settings(change)
+            return messages
+
+        with patch.object(cons, '_fit_messages', side_effect=prepare):
+            for change, reason in [({'daily_budget_cny': 0}, 'budget_cap_zero'),
+                                   ({'daily_budget_cny': 0.00001}, 'budget_exhausted'),
+                                   ({'enabled': False}, 'disabled')]:
+                cons.update_settings({'enabled': True, 'min_new_items': 1, 'daily_budget_cny': 1})
+                self.assertEqual(cons.tick()['reason'], reason)
+        model.assert_not_called()
+        self.assertEqual(cons.status()['budget']['pending_cny'], '0')
+        restarted = self.dream(memory, profile, model, now_fn=budget.clock)
+        self.assertTrue(restarted.run_once()['ok'])
+        model.assert_called_once()
+
     def test_free_dream_runs_at_zero_money_cap(self):
         now = ['2026-12-04T23:45:00+08:00']
         _, cfg, budget, memory, profile, native = self.brain(now)
