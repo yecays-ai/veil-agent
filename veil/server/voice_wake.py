@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import wave
+from importlib import import_module
 from pathlib import Path
 
 from veil.paths import atomic_write_bytes
@@ -64,7 +65,7 @@ class LocalVoice:
         self.extractor = None
         self.vad_config = sherpa.VadModelConfig()
         self.vad_config.silero_vad.model = str(models / "silero_vad.onnx")
-        self.vad_config.silero_vad.min_silence_duration = 0.55
+        self.vad_config.silero_vad.min_silence_duration = 0.85
         self.vad_config.silero_vad.max_speech_duration = 15.0
         self.vad_config.num_threads = 1
         self.vad_config.sample_rate = RATE
@@ -81,7 +82,7 @@ class LocalVoice:
                 encoder=str(folder / f"encoder-{prefix}.int8.onnx"),
                 decoder=str(folder / f"decoder-{prefix}.onnx"),
                 joiner=str(folder / f"joiner-{prefix}.int8.onnx"),
-                keywords_file=str(keyword_file), num_threads=1, provider="cpu")
+                keywords_file=str(keyword_file), num_threads=1, max_active_paths=8, provider="cpu")
 
     def speaker(self):
         if self.extractor is None:
@@ -130,6 +131,8 @@ class LocalVoice:
         vad = self.sherpa.VoiceActivityDetector(self.vad_config, buffer_size_in_seconds=20)
         with sd.InputStream(samplerate=RATE, channels=1, dtype="float32",
                             blocksize=self.window_size) as mic:
+            if deadline is None:
+                emit("status", text=f"监听中 · Hey {self.name}")
             while deadline is None or time.monotonic() < deadline:
                 samples, overflow = mic.read(self.window_size)
                 if overflow:
@@ -169,9 +172,9 @@ class LocalVoice:
         if not isinstance(vectors, list) or len(vectors) != 3 or saved.get("model") != SPEAKER_MODEL:
             raise VoiceWakeError("本机声纹无效，请重新录入。")
         self.load_keyword()
-        emit("status", text=f"监听中 · Hey {self.name}")
         for samples in self.segments():
             if not self.keyword(samples):
+                emit("status", text=f"监听中 · Hey {self.name}（最近未识别唤醒词）")
                 continue
             vector = self.embedding(samples)
             matches = vector is not None and self.manager(vectors).verify("owner", vector, SPEAKER_THRESHOLD)
@@ -179,6 +182,18 @@ class LocalVoice:
             if matches:
                 emit("voice", data=base64.b64encode(wav_bytes(samples)).decode("ascii"),
                      duration=len(samples) / RATE)
+                self.feedback(True)
+            else:
+                emit("status", text=f"监听中 · Hey {self.name}（声纹未通过）")
+                self.feedback(False)
+
+    @staticmethod
+    def feedback(accepted):
+        import winsound
+        try:
+            winsound.MessageBeep(winsound.MB_OK if accepted else winsound.MB_ICONEXCLAMATION)
+        except RuntimeError:
+            pass  # System sound unavailable; the tray still reports the result.
 
 
 def main():
@@ -191,12 +206,16 @@ def main():
     args = parser.parse_args()
     # NumPy/OpenBLAS otherwise reserves a large thread pool even for this mono stream.
     os.environ.update(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
-    if args.parent_pipe:
-        def parent_closed():
-            sys.stdin.buffer.read()
-            os._exit(0)
-        threading.Thread(target=parent_closed, daemon=True).start()
     try:
+        # Load native audio dependencies before the pipe watcher starts.
+        # On Windows, importing NumPy after the watcher begins can deadlock.
+        import_module("numpy")
+        import_module("sounddevice")
+        if args.parent_pipe:
+            def parent_closed():
+                sys.stdin.buffer.read()
+                os._exit(0)
+            threading.Thread(target=parent_closed, daemon=True).start()
         engine = LocalVoice(args.root / ".deps" / "voice-models", args.profile, args.name)
         if args.mode == "enroll":
             engine.enroll()
@@ -212,4 +231,7 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    result = main()
+    if "--parent-pipe" in sys.argv:
+        os._exit(result)  # Do not finalize Python with the pipe reader blocked.
+    raise SystemExit(result)

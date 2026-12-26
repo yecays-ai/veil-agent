@@ -29,6 +29,7 @@ class VoiceWakeTests(unittest.TestCase):
             (RuntimeError("private-path"), None),
         ):
             with self.subTest(error=type(error).__name__), patch("sys.argv", args), \
+                    patch("veil.server.voice_wake.import_module"), \
                     patch("veil.server.voice_wake.LocalVoice", side_effect=error), \
                     patch("veil.server.voice_wake.emit") as emitted:
                 self.assertEqual(main(), 1)
@@ -49,6 +50,7 @@ class VoiceWakeTests(unittest.TestCase):
             voice.segments = lambda: iter(["ambient", "other speaker", "wake", "unarmed"])
             voice.keyword = Mock(side_effect=[False, True, True, False])
             voice.embedding = Mock(return_value=[1])
+            voice.feedback = Mock()
             manager = Mock()
             manager.verify.side_effect = [False, True]
             voice.manager = Mock(return_value=manager)
@@ -57,6 +59,10 @@ class VoiceWakeTests(unittest.TestCase):
                 voice.listen()
             encode.assert_called_once_with("wake")
             self.assertEqual(manager.verify.call_count, 2)
+            self.assertEqual([call.args for call in voice.feedback.call_args_list], [(False,), (True,)])
+            statuses = [call.kwargs["text"] for call in emitted.call_args_list if call.args == ("status",)]
+            self.assertTrue(any("未识别唤醒词" in text for text in statuses))
+            self.assertTrue(any("声纹未通过" in text for text in statuses))
             self.assertEqual([call.kwargs["data"] for call in emitted.call_args_list
                               if call.args == ("voice",)], ["d2F2"])
 
