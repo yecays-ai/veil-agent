@@ -189,9 +189,4 @@ function allowedChatRequest(pathname, method, detachedView, body) {
   return views.includes(detachedView);
 }
 
-module.exports = {
-  MEMORY_POSTS,
-  CHAT_GET,
-  CHAT_POST,
-  allowedChatRequest,
-};
+module.exports = { allowedChatRequest };

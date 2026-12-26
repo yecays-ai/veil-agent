@@ -139,6 +139,68 @@ test('screen-pop host manages popup/danmaku lifecycle, IPC events, and quit flus
   }
 });
 
+test('screen-pop host cleans up loadURL failure without unhandled ready rejection', async () => {
+  const { EventEmitter } = require('node:events');
+  const unhandled = [];
+  const onUnhandled = reason => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  const createdWindows = [];
+  class FailingLoadWindow extends EventEmitter {
+    constructor() {
+      super();
+      this.destroyed = false;
+      this.webContents = { send() {} };
+      createdWindows.push(this);
+    }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setIgnoreMouseEvents() {}
+    isDestroyed() { return this.destroyed; }
+    async loadURL() { throw new Error('simulated loadURL failure'); }
+    showInactive() {}
+    close() { this.destroy(); }
+    destroy() { if (!this.destroyed) { this.destroyed = true; this.emit('closed'); } }
+  }
+  try {
+    const host = createScreenPopHost({
+      getEndpoint: () => ({ origin: 'http://127.0.0.1:9999', url: 'http://127.0.0.1:9999/?t=tok' }),
+      onEndpointDiscovered: () => {},
+      getAgentRoot: () => 'root',
+      isQuitting: () => false,
+      getCharacterName: () => 'Mira',
+      safeContents: () => {},
+      endpointRequest: async route => (
+        route === '/api/screen-pop/claim'
+          ? {
+            command: {
+              id: 'pop-load-fail', text: 'hello', style: 'danmaku', name: 'Mira', color: '#ff8899',
+              animation: 'scroll', position: 'top', duration: 3,
+            },
+          }
+          : { ok: true }
+      ),
+      electron: {
+        BrowserWindow: FailingLoadWindow,
+        screen: {
+          getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 720 } }),
+          getAllDisplays: () => [{ bounds: { x: 0, y: 0, width: 1280, height: 720 } }],
+        },
+        ipcMain: { on() {} },
+      },
+    });
+    await host.show('pop-load-fail');
+    await new Promise(resolve => setImmediate(resolve));
+    if (process.platform === 'win32') {
+      assert.equal(createdWindows.length, 1);
+      assert.equal(createdWindows[0].isDestroyed(), true);
+    }
+    assert.equal(host.hasActiveWindows(), false);
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
 test('Windows launchers delegate to the hidden desktop entry', async () => {
   const root = path.join(__dirname, '..', '..');
   const [script, desktopBat, webBat] = await Promise.all([
@@ -502,7 +564,8 @@ test('voice wake gates enrollment, serializes speech, and restores tray status',
     assert.equal(requests[i + 3].body.composing, false);
     assert.equal(requests[i].body.client_id, requests[i + 3].body.client_id);
   }
-  // Endpoint reconnect mid-upload must abort stale send without sending to the new endpoint.
+  // Endpoint reconnect mid-upload must abort stale send without sending to the new endpoint,
+  // and must surface the interrupted status instead of staying on "正在发送语音".
   let releaseReconnect;
   upload = new Promise(resolve => { releaseReconnect = resolve; });
   child.stdout.emit('line', speech);
@@ -511,11 +574,21 @@ test('voice wake gates enrollment, serializes speech, and restores tray status',
   releaseReconnect();
   await tick();
   assert.equal(requests.length, 14); // composing(true) + voice upload only; no /api/send after reconnect.
-  upload = null;
-  voice.stop();
+  assert.equal(voice.getState().status, '连接已断开，上次语音未发送');
+  // Explicit stop mid-upload must cancel without replaying /api/send and keep stopped status.
+  let releaseStop;
+  upload = new Promise(resolve => { releaseStop = resolve; });
   child.stdout.emit('line', speech);
   await tick();
-  assert.equal(requests.length, 14);
+  voice.stop();
+  releaseStop();
+  await tick();
+  assert.equal(requests.filter(r => r.url === '/api/send').length, 3);
+  assert.equal(voice.getState().status, '语音唤醒已关闭');
+  upload = null;
+  child.stdout.emit('line', speech);
+  await tick();
+  assert.equal(requests.filter(r => r.url === '/api/send').length, 3);
   assert.equal(stopped, 1);
   child.emit('exit', 0);
   assert.equal(voice.getState().running, false);

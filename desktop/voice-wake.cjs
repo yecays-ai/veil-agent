@@ -43,9 +43,19 @@ function createVoiceWake({
     if (!isActive(activeChild)) return;
     const clientId = 'voice-wake-' + randomUUID();
     const endpoint = getEndpoint();
+    const abortedBeforeSend = () => {
+      // Explicit stop, app quit, or child exit must never replay a cancelled voice turn.
+      if (!isActive(activeChild)) return true;
+      // If the backend reconnected/switched mid-upload, never send to the new session and surface the interruption.
+      if (getEndpoint() !== endpoint) {
+        status = '连接已断开，上次语音未发送';
+        return true;
+      }
+      return false;
+    };
     try {
       await endpointRequest('/api/composing', 'POST', { composing: true, client_id: clientId }, true);
-      if (!isActive(activeChild) || getEndpoint() !== endpoint) return;
+      if (abortedBeforeSend()) return;
       const uploaded = await endpointRequest('/api/voice', 'POST', {
         mime: 'audio/wav',
         data: event.data,
@@ -53,7 +63,7 @@ function createVoiceWake({
         duration: event.duration,
         send_first: true,
       });
-      if (!isActive(activeChild) || getEndpoint() !== endpoint) return;
+      if (abortedBeforeSend()) return;
       const result = await endpointRequest('/api/send', 'POST', {
         text: '[voice message]',
         request_id: 'voice-send-' + uploaded.media.id,

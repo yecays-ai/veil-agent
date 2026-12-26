@@ -29,7 +29,7 @@ export type ConfigOverviewEntry = {
   sensitive?: boolean;
 };
 
-export type ConfigOverviewState = {
+type ConfigOverviewState = {
   entries: ConfigOverviewEntry[] | null;
   busy: boolean;
   error: string;

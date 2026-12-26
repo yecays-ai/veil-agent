@@ -396,6 +396,8 @@ def _consolidation_module(cons):
                        last_ok=last_ok, last_fail=eff.get('last_run_at'))
     if code in ('disabled', 'paused_budget_zero', 'budget_exhausted'):
         state, evidence = 'paused', '来自认知巩固设置/预算状态'
+    elif code == 'budget_unavailable':
+        state, evidence = 'attention', '今日费用账本暂不可读，无法核对认知巩固当日已用额度'
     elif code == 'running':
         state, evidence = 'running', '认知巩固后台正在运行'
     elif last_ok:

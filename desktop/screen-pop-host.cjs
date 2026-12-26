@@ -108,6 +108,8 @@ function createScreenPopHost({
       item.readyResolve = () => { clearTimeout(timeout); resolve(); };
       win.once('closed', () => { clearTimeout(timeout); reject(new Error('screen-pop window closed before rendering')); });
     });
+    // Observe rejections upfront so a loadURL failure followed by suppressAndClose cannot raise unhandledRejection.
+    item.ready.catch(() => {});
     record.windows.push(item);
     win.on('closed', () => onWindowClosed(record, index));
     await win.loadURL(screenPopURL);
@@ -309,7 +311,6 @@ function createScreenPopHost({
     flush,
     hasActiveWindows: () => windows.size > 0,
     show,
-    poll,
     discoverRunningAgent,
   };
 }

@@ -1112,6 +1112,9 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertIsNone(st['budget']['remaining_cny'])
         self.assertTrue(st['budget'].get('unavailable'))
         self.assertEqual(st['effective']['code'], 'budget_unavailable')
+        from veil.system.diagnostics import _consolidation_module
+        diag_mod = _consolidation_module(st)
+        self.assertEqual(diag_mod['state'], 'attention')
         joined = '\n'.join(captured.output)
         self.assertIn('Dream budget category totals query failed (OSError)', joined)
         self.assertNotIn('secret-api-key-999', joined)

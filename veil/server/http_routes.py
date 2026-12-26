@@ -162,12 +162,14 @@ class ApiRoutes:
                 cs_b = cs.get('budget') or {}
                 cs_eff = cs.get('effective') or {}
                 cs_tot = cs.get('totals') or {}
+                budget_unavailable = bool(cs_b.get('unavailable'))
                 consolidation_budget = {
                     'enabled': bool(cs_cfg.get('enabled', False)),
                     'daily_cap_cny': format_cny(cs_b.get('daily_cap_cny', cs_cfg.get('daily_budget_cny', '1'))),
-                    'spent_cny': format_cny(cs_b.get('spent_cny', '0')),
-                    'pending_cny': format_cny(cs_b.get('pending_cny', '0')),
-                    'remaining_cny': format_cny(cs_b.get('remaining_cny', '0')),
+                    'spent_cny': None if (v := cs_b.get('spent_cny', '0')) is None else format_cny(v),
+                    'pending_cny': None if (v := cs_b.get('pending_cny', '0')) is None else format_cny(v),
+                    'remaining_cny': None if (v := cs_b.get('remaining_cny', '0')) is None else format_cny(v),
+                    'budget_unavailable': budget_unavailable,
                     'interval_hours': int(cs_cfg.get('interval_hours', 24)),
                     'max_runs_per_day': int(cs_cfg.get('max_runs_per_day', 2)),
                     'timeout_seconds': int(cs_cfg.get('timeout_seconds', 25)),

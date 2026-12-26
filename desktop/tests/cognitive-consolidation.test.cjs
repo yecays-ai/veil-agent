@@ -49,6 +49,92 @@ test("Brain overview shows authoritative consolidation state and manual run", as
     1,
   );
 });
+test("Brain overview shows budget unavailable instead of zero or NaN when ledger is unreadable", async () => {
+  const f = await engine("overview", async (p) => {
+    if (p === "/api/brain/overview") return full();
+    if (p === "/api/brain/consolidation")
+      return {
+        available: true,
+        effective: {
+          code: "budget_unavailable",
+          status_text: "今日费用账本暂不可读（未统计为 0，发送前仍受预算上限约束）",
+          runs_today: 0,
+          max_runs_per_day: 2,
+        },
+        budget: { spent_cny: null, pending_cny: null, remaining_cny: null, daily_cap_cny: "2", unavailable: true },
+      };
+    throw Error(p);
+  });
+  const text = f.text(f.tree);
+  assert.ok(text.includes("今日账本暂不可读"));
+  assert.ok(!text.includes("今日 ¥0"));
+  assert.ok(!text.includes("NaN"));
+});
+test("Bookkeeping ApiBudgetPage renders unavailable consolidation budget without NaN or zero", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const { transformSync } = require("../bookkeeping/node_modules/esbuild");
+  const src = fs.readFileSync(path.join(__dirname, "../bookkeeping/src/components/ApiBudgetPage.tsx"), "utf8");
+  const code = transformSync(src, { loader: "tsx", format: "cjs", target: "es2022", jsx: "automatic" }).code;
+  const jsx = (type, props) => (typeof type === "function" ? type(props || {}) : { type, props: props || {} });
+  const mod = { exports: {} };
+  vm.runInNewContext(code, {
+    exports: mod.exports,
+    module: mod,
+    require: (id) =>
+      id === "react"
+        ? { useState: (init) => [typeof init === "function" ? init() : init, () => {}] }
+        : id === "react/jsx-runtime"
+          ? { jsx, jsxs: jsx, Fragment: "fragment" }
+          : id === "../ledger/memberNames"
+            ? { useMemberNames: () => ({ peter: "Mira", lan: "Lan" }) }
+            : id === "lucide-react"
+              ? new Proxy({}, { get: (_, k) => String(k) })
+              : id === "./HandDrawnIcons"
+                ? { WarmCategoryIcon: "icon" }
+                : id === "./BottomSheet"
+                  ? { BottomSheet: "sheet", sheetPanelClass: "" }
+                  : id === "../ledger/backend"
+                    ? { request: async () => ({}) }
+                    : assert.fail("unexpected import " + id),
+  });
+  const tree = mod.exports.ApiBudgetPage({
+    data: {
+      schema_version: 1,
+      day: "2026-12-26",
+      daily: { spent_cny: "0.5", limit_cny: "10", remaining_cny: "9.5" },
+      monthly: { spent_cny: "1", limit_cny: "100", remaining_cny: "99" },
+      pending_cny: "0",
+      ledger_unverified: false,
+      categories: [],
+      cognitive_consolidation: {
+        enabled: true,
+        daily_cap_cny: "2",
+        interval_hours: 24,
+        max_runs_per_day: 2,
+        spent_cny: null,
+        pending_cny: null,
+        remaining_cny: null,
+        budget_unavailable: true,
+        status_text: "今日费用账本暂不可读",
+      },
+    },
+    onRefresh: async () => {},
+  });
+  const flatten = (n) =>
+    Array.isArray(n)
+      ? n.map(flatten).join("")
+      : n && typeof n === "object"
+        ? flatten(n.props?.children)
+        : typeof n === "string" || typeof n === "number"
+          ? String(n)
+          : "";
+  const rendered = flatten(tree);
+  assert.ok(rendered.includes("今日账本暂不可读（未计为 0）"));
+  assert.ok(!rendered.includes("NaN"));
+  assert.ok(!rendered.includes("已用 ¥0"));
+});
 test("Brain Health can run the first scan without an existing report", async () => {
   let calls = [];
   const f = await engine("health", async (p, b) => {

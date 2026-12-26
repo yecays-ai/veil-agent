@@ -252,7 +252,7 @@ class LifeRecords:
                     raise ValueError('This weekly occurrence is no longer editable. Refresh the calendar.')
                 body = {k: v for k, v in body.items() if k != 'occurrence_day'}
             carryover = self._try_write_carryover(
-                rows, document, original, prior, body, actor, auto, current, checks
+                rows, document, original, prior, body, actor, auto, current, today, checks
             )
             if carryover is not None:
                 return carryover
@@ -261,9 +261,8 @@ class LifeRecords:
         self._notify_record_change(prior, row, actor, auto)
         return row
 
-    def _try_write_carryover(self, rows, document, original, prior, body, actor, auto, current, checks):
+    def _try_write_carryover(self, rows, document, original, prior, body, actor, auto, current, today, checks):
         """Settle cross-day daily completion or yesterday's weekly carryover inside the store lock."""
-        today = current.date().isoformat()
         yesterday = (current.date() - timedelta(days=1)).isoformat()
         target_day = body.get('date')
         cross_day = (

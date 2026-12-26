@@ -26,7 +26,7 @@ import {
   builtinModelConfig,
 } from "./ModelConfigurationFields";
 
-export type SettingsEndpoint = {
+type SettingsEndpoint = {
   id: string;
   name: string;
   base_url: string;
@@ -45,9 +45,9 @@ export type SettingsView = {
   limits?: Record<string, string>;
 };
 
-export type ProviderDraft = { id?: string; name: string; base_url: string; key: string };
+type ProviderDraft = { id?: string; name: string; base_url: string; key: string };
 
-export type ModelsTabForm =
+type ModelsTabForm =
   | { kind: "endpoint"; draft: ProviderDraft }
   | { kind: "custom"; draft: ModelDraft }
   | { kind: "builtin"; draft: BuiltinModelDraft }
@@ -106,7 +106,6 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
   const setEndpointForm = (draft: ProviderDraft) => setForm({ kind: "endpoint", draft });
   const setModelForm = (draft: ModelDraft) => setForm({ kind: "custom", draft });
   const setBuiltinForm = (draft: BuiltinModelDraft) => setForm({ kind: "builtin", draft });
-  const setFetched = (next: FetchedModel[]) => onStateChange((prev) => ({ ...prev, fetched: next }));
 
   const catalog = (endpoints: Partial<SettingsEndpoint>[], models: Model[]) => onSave({ endpoints, models });
   const models = view.models || [];
@@ -159,7 +158,11 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
   const fetchModels = (endpointId: string) =>
     onRunTask(async () => {
       const result = await api<{ models: FetchedModel[] }>("/api/models/fetch", { endpoint_id: endpointId });
-      setFetched(result.models);
+      onStateChange((prev) => (
+        prev.selected === endpointId && prev.form?.kind === "custom" && prev.form.draft.endpoint === endpointId
+          ? { ...prev, fetched: result.models }
+          : prev
+      ));
     });
 
   async function removeEndpoint(p: SettingsEndpoint) {

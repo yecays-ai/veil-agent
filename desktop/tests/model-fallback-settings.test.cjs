@@ -437,6 +437,42 @@ if (require.main === module) {
     assert.ok(f.all().some((n) => n.type === "input" && n.props.value === "Unsaved Relay Draft"));
     assert.equal(reads.length, 1);
   });
+  test("stale /api/models/fetch response is ignored after switching to another endpoint", async () => {
+    const view = {
+      ...base(),
+      endpoints: [
+        ...base().endpoints,
+        { id: "relay-b", name: "Second Relay", base_url: "https://relay-b.invalid/v1", key_set: true },
+      ],
+    };
+    let resolveFetch;
+    const f = fixture(
+      "UnifiedSettingsView",
+      async (route, body) => {
+        if (route.startsWith("/api/events")) return { models: view };
+        if (route === "/api/models/fetch") {
+          assert.equal(body.endpoint_id, "relay");
+          return new Promise((resolve) => {
+            resolveFetch = resolve;
+          });
+        }
+        throw Error("unexpected request " + route);
+      },
+      { mode: "desktop" },
+    );
+    await f.settle();
+    await f.act(f.find((n) => n.props["aria-label"] === "添加模型"));
+    const fetchBtn = f.button("获取模型列表");
+    const pendingFetch = fetchBtn.props.onClick({});
+    await f.settle();
+    await f.act(f.find((n) => n.type === "button" && f.text(n).includes("Second Relay")));
+    await f.act(f.find((n) => n.props["aria-label"] === "添加模型"));
+    resolveFetch({ models: [{ id: "stale-model-from-first-relay" }] });
+    await pendingFetch;
+    await f.settle();
+    assert.equal(f.all().some((n) => n.props["aria-label"] === "选择模型"), false);
+    assert.equal(f.text(f.tree).includes("stale-model-from-first-relay"), false);
+  });
   // Real model select, profile change and keyboard focus run in react-smoke.cjs;
   // this fixture covers the same model management controls in mobile mode.
 }
