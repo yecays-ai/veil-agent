@@ -20,7 +20,6 @@
 | [PRODUCT_PREMISE.md](PRODUCT_PREMISE.md) | 产品纲领：核心理念、五条长期方向、体验验收与技术取舍 |
 | [../AGENTS.md](../AGENTS.md) | 开发 Agent 施工规则 |
 | [RELIABILITY.md](RELIABILITY.md) | 长期可靠性计划的阶段、契约与退出条件 |
-| [p3-4-maintenance-runbook.md](p3-4-maintenance-runbook.md) | 历史：已结案的 P3-4 一次性维护 |
 
 ## 状态、交接与验收
 
@@ -46,5 +45,6 @@
 
 | 文档 | 说明 |
 | --- | --- |
-| [ombre-005-compatibility.md](ombre-005-compatibility.md) | Ombre 时期的历史兼容说明，P3 已卸载 Ombre，仅作归档 |
+| [ombre-005-compatibility.md](https://github.com/yecays-ai/veil-agent/blob/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs/ombre-005-compatibility.md) | Ombre 时期的历史兼容说明，P3 已卸载 Ombre，仅作归档 |
+| [p3-4-maintenance-runbook.md](https://github.com/yecays-ai/veil-agent/blob/16e8d8e14028ec67a00514ebab5660f1b3c3d204/docs/p3-4-maintenance-runbook.md) | 历史：已结案的 P3-4 一次性维护 |
 | [第二阶段总工单](https://github.com/yecays-ai/veil-agent/blob/16e8d8e14028ec67a00514ebab5660f1b3c3d204/veil.md) | 聊天和全场景连续性历史计划，现行状态与验收以上述清单为准 |
