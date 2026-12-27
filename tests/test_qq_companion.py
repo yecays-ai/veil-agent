@@ -391,7 +391,8 @@ class QQBridgeTest(QQFixture):
         eventually(lambda: path.exists() and not self.hub.busy)
         self.script = None
         self.hub.submit('Something else on desktop.', 'unrelated-desktop', source='desktop')
-        eventually(lambda: any(r.get('content') == 'An ordinary reply.' for r in self.store.read(self.chat.path)))
+        eventually(lambda: not self.hub.busy and any(e['kind'] == 'assistant' and e['text'] == 'An ordinary reply.'
+                                                    for e in self.hub.events))
         self.script = lambda *_: SimpleNamespace(content='Forced deferred reply.', tool_calls=[])
         self.assertTrue(self.hub.request_reply())
         self.wait_for_reply()
