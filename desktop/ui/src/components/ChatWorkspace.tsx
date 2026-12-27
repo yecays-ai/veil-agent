@@ -5,7 +5,7 @@ import type { DesktopAppearance } from "./VeilWallpaperLayer";
 import type { TimelineSignals, useLiveTimeline } from "../useLiveTimeline";
 import { api, changesQuote, projectEvents, decorateChatMessage, previewChatText, fetchArchive } from "../liveChat";
 import { fetchStickerCatalog } from "../stickerCatalog";
-import { encodeFile, useChatDelivery } from "../useChatDelivery";
+import { encodeFile, useChatDelivery, type SelectedQuote } from "../useChatDelivery";
 import { TopModelIsland } from "./TopModelIsland";
 import { ChatStage } from "./ChatStage";
 import { ChatComposer } from "./ChatComposer";
@@ -90,7 +90,7 @@ export function ChatWorkspace({
   const [archiveContext, setArchiveContext] = useState<ChatMessage[] | null>(null);
   const [jumpTo, setJumpTo] = useState<string | null>(null);
   const [approvalTarget, setApprovalTarget] = useState<string | null>(null);
-  const [quote, setQuote] = useState<ChatMessage | null>(null);
+  const [quote, setQuote] = useState<SelectedQuote | null>(null);
   const [translationRaw, setTranslationRaw] = useStoredString("veil.chat.translation");
   const translation = translationRaw === "1";
   const toggleTranslation = () => setTranslationRaw(translation ? "0" : "1");
@@ -137,6 +137,7 @@ export function ChatWorkspace({
     setMessages,
     setQuote,
     quote,
+    supportsReplyTo: snapshot?.supports_reply_to,
     setError,
     flushReplies,
     syncComposing,
@@ -351,7 +352,7 @@ export function ChatWorkspace({
             fail(e);
           }
         }}
-        onQuoteMessage={(message) => { ++locateSeq.current; setQuote({ ...message, content: previewChatText(message.content) }); setArchiveContext(null); setJumpTo(null); }}
+        onQuoteMessage={(message) => { ++locateSeq.current; setQuote({ ...message, selection: Symbol(), content: previewChatText(message.content) }); setArchiveContext(null); setJumpTo(null); }}
         onReactMessage={(id, emoji) => void action("react", id, { emoji })}
         onEditMessage={(id, content) => action("edit", id, { content })}
         onDeleteMessage={(ids) => setDeleteTarget(Array.isArray(ids) ? ids : [ids])}

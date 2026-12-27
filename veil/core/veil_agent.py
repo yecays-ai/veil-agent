@@ -129,6 +129,12 @@ class Chat:
         if getattr(cfg, 'user_persona', None) and getattr(cfg, 'persona_path', None):
             from veil.persona.user_persona import UserPersona
             self.user_persona = UserPersona(Path(cfg.persona_path).parent, cfg.user_persona, cfg=cfg)
+        self.pending_replacements = set()
+        if getattr(memory, 'event_memory', None):
+            self.pending_replacements.update(mid for row in store.read_incremental(self.path)
+                                             for mid in row.get('replaced_message_ids', ()))
+        if self.pending_replacements:
+            chat_interactions.retire_changed_sources(self, replaced=self.pending_replacements)
         self.activity_enabled, self._active_capability_schemas = (lambda: False), None
         for hook in (*_CHANNEL_HOOKS - {'activity_enabled', 'glance_enabled'}, 'publish_timeline', 'interaction_updated'):
             setattr(self, hook, None)
@@ -553,8 +559,11 @@ class Chat:
             is_glance = bool(self.bg and self.bg.is_glance)
             if is_glance or (not autonomy and not kwargs.get('system_event')):
                 stack.enter_context(self.pending_approvals.grant_for_turn(self.budget, 'glance' if is_glance else 'chat'))
-            if (old := kwargs.get('replaced_replies')) and (omit := getattr(self.memory, 'without_chat_drafts', None)):
-                stack.enter_context(omit({r['message_id'] for r in old}))
+            if self.pending_replacements:
+                chat_interactions.retire_changed_sources(self, replaced=self.pending_replacements)
+            hidden = self.pending_replacements.union(r['message_id'] for r in kwargs.get('replaced_replies') or ())
+            if hidden and (omit := getattr(self.memory, 'without_chat_drafts', None)):
+                stack.enter_context(omit(hidden))
             stack.enter_context(self.host_turn.scope(self, text, autonomy, kwargs))
             try:
                 return self._send(text, autonomy=autonomy, **kwargs)

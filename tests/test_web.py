@@ -1000,6 +1000,7 @@ output_cny_per_million = "8"
 
     def test_edit_and_delete_retire_payloads_but_keep_the_original_receipt(self):
         import sqlite3
+
         from veil.brain.learned_context import LearnedContext
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         chat.profile = LearnedContext(self.store.root, self.cfg.id, {'file': 'fictional.json', 'learned': True}, cfg=self.cfg)

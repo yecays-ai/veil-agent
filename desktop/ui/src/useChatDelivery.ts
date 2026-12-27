@@ -3,6 +3,7 @@ import type { ChatMessage, ChatMedia, ChatUploads, StickerPayload } from "./type
 import { api, messageStamp } from "./liveChat";
 import { errorMessage } from "./components/uiPrimitives";
 
+export type SelectedQuote = ChatMessage & { selection: symbol };
 type SendSource = "draft" | "action" | "file" | "decision" | "whisper";
 type Decision = { question: string; options: string[] };
 type Submission = { id: string; content: string; confirm: (late: boolean) => void; key?: string; afterMedia?: string; replyTo?: string };
@@ -30,8 +31,9 @@ type Owner = {
   lock: { current: boolean };
   setSending: Dispatch<SetStateAction<boolean>>;
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
-  setQuote: Dispatch<SetStateAction<ChatMessage | null>>;
-  quote: ChatMessage | null;
+  setQuote: (value: null) => void;
+  quote: SelectedQuote | null;
+  supportsReplyTo?: boolean;
   setError: Dispatch<SetStateAction<string>>;
   flushReplies: { current: () => void };
   syncComposing: (active: boolean, activity?: boolean, renew?: boolean) => void;
@@ -78,6 +80,7 @@ export function useChatDelivery({
   setMessages,
   setQuote,
   quote,
+  supportsReplyTo,
   setError,
   flushReplies,
   syncComposing,
@@ -186,7 +189,9 @@ export function useChatDelivery({
         return false;
       }
     }
-    const message = { content: text, id: row.requestId, afterMedia: row.afterMedia, replyTo, confirm: accepted };
+    const retry = retries.current.get("file");
+    const message = retry?.id === row.requestId ? retry
+      : { content: text, id: row.requestId, afterMedia: row.afterMedia, replyTo, confirm: accepted };
     return (await sendPart("file", message, row.mediaId)) && row.requestId;
   }
 
@@ -199,8 +204,12 @@ export function useChatDelivery({
       return false;
     }
     const selected = source === "draft" ? currentQuote.current : null;
+    if (selected && !supportsReplyTo) {
+      setError("当前服务不支持引用，请更新并重启服务，或取消引用后发送。");
+      return false;
+    }
     const confirm = (late: boolean) => {
-      if (selected && currentQuote.current === selected) {
+      if (selected && currentQuote.current?.selection === selected.selection) {
         currentQuote.current = null;
         setQuote(null);
       }
@@ -227,13 +236,10 @@ export function useChatDelivery({
       const retry = retries.current.get(source);
       const key = typeof input === "string" ? input : JSON.stringify(input);
       // A retry can belong to an older conversation. Only its server event may put it back here.
-      const previous = !uploads && retry?.key === key ? retry : undefined;
-      const content = previous?.content ?? (typeof input === "string" ? input : draw(input));
-      const message: Submission = {
-        id: previous?.id ?? crypto.randomUUID(), content, key, afterMedia: previous?.afterMedia ?? afterMedia,
-        replyTo: selected?.id, confirm,
-      };
-      if (!previous && !content.startsWith("/")) optimistic(message.id, content);
+      if (!uploads && retry?.key === key) return await sendPart(source, retry);
+      const content = typeof input === "string" ? input : draw(input);
+      const message = { id: crypto.randomUUID(), content, key, afterMedia, replyTo: selected?.id, confirm };
+      if (!content.startsWith("/")) optimistic(message.id, content);
       return await sendPart(source, message);
     } finally {
       endSend();

@@ -1050,7 +1050,12 @@ class BackgroundFlowTests(Fixture):
             chat.send(**prepare_regeneration(chat, 'assistant'))
         self.assertNotIn('OldPort', str(model.call_args.args[0]))
         self.assertIn('OldPort', str(feature.context()))
-        chat.send(**prepare_regeneration(chat, 'assistant'))
+        with patch.object(self.events, 'retire_chat_drafts', side_effect=OSError):
+            chat.send(**prepare_regeneration(chat, 'assistant'))
+            self.assertIn('OldPort', str(feature.context()))
+            chat.send('What is the plan?')
+            self.assertNotIn('OldPort', str(model.call_args.args[0]))
+        Chat(self.cfg, self.store, feature.budget, model, memory=self.memory)
         self.assertNotIn('OldPort', str(feature.context()))
         self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
 

@@ -52,6 +52,7 @@ export type Snapshot = {
   started_at: number;
   busy: boolean;
   message_action_busy?: boolean;
+  supports_reply_to?: boolean;
   ready: boolean;
   transcribing_voice?: boolean;
   pending?: number | null;

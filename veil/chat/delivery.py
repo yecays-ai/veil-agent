@@ -368,16 +368,16 @@ def _append_local_reply(chat, event):
         indexes = [i for i, row in enumerate(rows) if row['message_id'] in replaced]
         if len(indexes) != len(replaced):
             raise UserError('原回复已变化，无法重新生成。')
-        # The first visible bubble and retirement of the old version are one disk commit.
+        # The new bubble is also the durable receipt if the separate memory write fails.
+        event['replaced_message_ids'] = sorted(replaced)
         try:
             chat.store.remove_records(chat.path, indexes, append=event)
         except OSError as exc:
             raise UserError('重新生成的回复未能保存，请检查本机存储。') from exc
         chat.turn.regeneration_replaced_ids = frozenset()
-    previous = [rows[i] for i in indexes]
-    chat_interactions.retire_changed_sources(chat, previous)
+    chat_interactions.retire_changed_sources(chat, replaced=replaced)
     if callable(removed := getattr(chat, 'message_removed', None)):
-        removed(previous)
+        removed([rows[i] for i in indexes])
 
 
 def _save_prepared_message(chat, event, output, *, track=True):

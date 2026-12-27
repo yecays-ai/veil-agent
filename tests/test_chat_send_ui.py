@@ -149,7 +149,16 @@ class ChatSendUITests(unittest.TestCase):
         fixture.model.return_value = (_tool_message(('q', 'bubble_up', {
             'text': 'quoted reply', 'reply_to': 'chat:source', 'done': True})), 100, 20, 0)
         with chat_browser(fixture, token, mobile=False) as (browser, _, expect):
-            page = desktop_page(browser, request)
+            attempts = []
+
+            def timeout_once(path, body=None):
+                if path == '/api/send':
+                    attempts.append(body)
+                    if len(attempts) == 1:
+                        return {'ok': False, 'status': 504, 'data': {'message': 'fixture timeout'}}
+                return request(path, body)
+
+            page = desktop_page(browser, timeout_once)
             page.locator('[data-chat-draft]').first.wait_for()
             self.assertTrue(request('/api/send', {'text': 'original source', 'request_id': 'source'})['ok'])
             fixture._run_one_chat_input(chat)
@@ -161,7 +170,11 @@ class ChatSendUITests(unittest.TestCase):
             draft = page.locator('[data-chat-draft]').first
             draft.fill('my comment')
             draft.press('Enter')
-            expect(page.get_by_label('取消引用')).to_have_count(0)
+            expect(page.get_by_role('button', name=re.compile('fixture timeout'))).to_be_visible()
+            page.get_by_label('取消引用').click()
+            draft.press('Enter')
+            expect(page.get_by_text('my comment', exact=True)).to_be_visible()
+            self.assertEqual(attempts, [attempts[0], attempts[0]])
             fixture.model.return_value = (_text_message('received'), 100, 20, 0)
             fixture._run_one_chat_input(chat)
             sent = fixture.store.read(chat.path)[-2]

@@ -644,13 +644,18 @@ def _refresh_after_change(chat, rows):
     retire_changed_sources(chat, rows)
 
 
-def retire_changed_sources(chat, rows):
+def retire_changed_sources(chat, rows=(), *, replaced=()):
     drafts_changed = False
     if event_memory := getattr(getattr(chat, 'memory', None), 'event_memory', None):
         try:
-            if events := event_memory():
-                drafts_changed = events.retire_chat_drafts({message_id_for(row) for row in rows})
+            # Replaying a settled replacement on startup must not reopen a write transaction.
+            if (events := event_memory()) and (rows or events.chat_draft_ids(replaced)):
+                drafts_changed = events.retire_chat_drafts(set(replaced).union(message_id_for(row) for row in rows))
+            if replaced:
+                chat.pending_replacements.difference_update(replaced)
         except (OSError, sqlite3.Error, UserError):
+            if replaced:
+                chat.pending_replacements.update(replaced)
             chat.output('消息已更新，自动整理的经历未能同步。请保留现有数据并检查。')
     users = [r for r in rows if r.get('role') == 'user']
     if users and (checkpoint := getattr(chat, 'investigation', None)):
