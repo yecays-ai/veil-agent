@@ -19,7 +19,9 @@ MEMORY_KIND_LABELS = {
     'search': '搜索命中', 'feel': '情绪相关', 'context': '借上文命中', 'opening': '开场', 'rotation': '轮换选出',
     'random': '随机想起', 'association': '自然浮现', 'relevant': '相关记忆', 'followup': '追问延续',
 }
+MEDIA_WARNING = '消息已移除，但部分媒体文件或索引未能清理，请检查本机存储。'
 OK_ACTION_RESULTS = frozenset({
+    MEDIA_WARNING,
     '已开始重新生成。', '消息已删除。', '已删除所选消息。', '消息已撤回。', '消息已更新。',
     '已收藏消息。', '已取消收藏。', '虚拟卡片已发送。', '虚拟卡片状态已更新。',
 })
@@ -80,11 +82,19 @@ def post_message_action(hub, body):
                 row = hub.media.info(media_id)
                 if not row or row.get('kind') != 'voice' or row.get('request_id') != 'voice-' + media_id or row.get('delivery_pending'):
                     return 409, {'ok': False, 'message': '录音不是可删除的未发送草稿。'}
+                if hub.chat:
+                    with hub.chat.store.mutex:
+                        chat_interactions.retire_submissions(hub.chat, voice_draft=media_id)
                 hub.media.discard(media_id)
-        except OSError:
-            return 503, {'ok': False, 'message': '录音没有删除，请稍后重试。'}
-        hub.push('message_removed', '', media_id=media_id)
-        return 200, {'ok': True, 'message': '录音已删除。', 'action': action}
+        except (OSError, UserError):
+            if hub.media.info(media_id):
+                return 503, {'ok': False, 'message': '录音没有删除，请稍后重试。'}
+            hub.push('error', MEDIA_WARNING)
+            result = MEDIA_WARNING
+        else:
+            result = '录音已删除。'
+        hub.publish_removed([], draft_id=media_id)
+        return 200, {'ok': True, 'message': result, 'action': action}
     if action in ('read', 'react', 'voice_state'):
         if hub.chat is None:
             return 409, {'ok': False}
@@ -159,6 +169,12 @@ def timeline_attachments(hub, attachments):
 def bubble_fields(hub, row):
     fields = {k: row[k] for k in ('message_id', 'request_id') if isinstance(row.get(k), str)}
     fields.update({k: row[k] for k in ('virtual_card', 'virtual_card_event') if isinstance(row.get(k), dict)})
+    if row.get('input_message_ids'):
+        fields['input_message_ids'] = row['input_message_ids']
+    elif parent := row.get('regeneration_parent_message_id'):
+        fields['input_message_ids'] = [parent]
+    if row.get('autonomy_run_id'):
+        fields['autonomous'] = True
     if row.get('delivery_rejected'):
         fields['delivery_rejected'] = row['delivery_rejected']
     if row.get('reply_to') and not row.get('recalled'):
@@ -181,16 +197,14 @@ def bubble_fields(hub, row):
 
 
 def project_timeline_quotes(chat, events):
-    if not (refs := {r['reply_to'] for r in events if r.get('reply_to')}):
-        return events
-    sources = {}
-    for row in reversed(chat.store.read_incremental(chat.path)):
-        mid = chat_interactions.message_id_for(row)
-        if mid in refs and mid not in sources and row.get('role') == 'user' and not row.get('recalled'):
-            sources[mid] = row.get('content', '')[:200]
-            if len(sources) == len(refs):
-                break
-    return [{**r, 'quote_text': sources.get(r['reply_to'])} if r.get('reply_to') else r for r in events]
+    sources = chat_interactions.quote_sources(chat, events)
+    result = []
+    for event in events:
+        if mid := event.get('reply_to'):
+            role, text = sources.get(mid, (None, None))
+            event = {**event, 'quote_text': text, 'quote_role': role}
+        result.append(event)
+    return result
 
 
 def _offer_reaction_reply(hub, payload):
@@ -211,7 +225,7 @@ def _offer_reaction_reply(hub, payload):
 def publish_interaction_update(hub, chat, payload):
     kind, mid = payload.get('kind'), payload.get('message_id')
     if kind == 'user_activity':
-        hub.push('interaction_activity', payload['text'], time=payload['time'], optional_interaction=payload.get('optional_interaction', False),
+        hub.push('interaction_activity', payload['text'], time=payload['time'], message_id=mid, optional_interaction=payload.get('optional_interaction', False),
                  **({k: payload[k] for k in ('pat_actor', 'pat_body')} if payload.get('pat_actor') else {}))
         if 'relationship' in payload:
             hub.push('relationship_updated', '', relationship=payload['relationship'])
@@ -269,8 +283,7 @@ def restore_chat_timeline(hub, chat):
             except (UserError, ValueError, OSError):
                 hub.push('notice', '转账已入账，卡片回执未能保存。请检查存储后重启重试。')
     states, cutoff = chat_interactions.project_message_states(chat, interaction_events), getattr(chat, 'history_window', {}).get('cutoff', '')
-    activities = [{'role': 'interaction_activity', 'content': i['text'], 'time': i['time'], 'optional_interaction': i.get('optional_interaction', False),
-                   **({k: i[k] for k in ('pat_actor', 'pat_body')} if i.get('pat_actor') else {})}
+    activities = [{'role': 'interaction_activity', **i}
                   for i in chat_interactions.recent_interaction_activity(chat, after=cutoff, include_character=True,
                                                                         interaction_events=interaction_events)]
     heart_ids = _heart_ids(chat, chat.history_events)
@@ -302,8 +315,7 @@ def restore_chat_timeline(hub, chat):
                      elapsed=msg['elapsed'], history=True)
             continue
         if msg['role'] == 'interaction_activity':
-            hub.push('interaction_activity', msg['content'], time=msg['time'], history=True, optional_interaction=msg['optional_interaction'],
-                     **({k: msg[k] for k in ('pat_actor', 'pat_body')} if msg.get('pat_actor') else {}))
+            hub.push('interaction_activity', history=True, **{k: v for k, v in msg.items() if k != 'role'})
             continue
         state = states.get(msg['message_id']) or {}
         hub.push(msg['role'], msg['content'], time=msg['time'], history=True, source=msg.get('source'), favorite=msg.get('favorite') is True,
@@ -360,26 +372,25 @@ def message_action(hub, action, message_id=None, *, message_ids=None, content=No
             except VirtualCardError as exc:
                 return exc.zh
         if action == 'regenerate':
-            user, removed = chat_delivery.prepare_regeneration(hub.chat, message_id)
+            request = chat_delivery.prepare_regeneration(hub.chat, message_id)
             with hub.cond:
-                hub.input_coordinator.enqueue(ChatAction('regenerate', {'user': user, 'remove_ids': removed}))
+                hub.input_coordinator.enqueue(ChatAction('regenerate', request))
                 hub.busy = True
             return '已开始重新生成。'
         if action == 'delete':
             rows = chat_interactions.delete_messages(hub.chat, ids)
-            (getattr(hub.chat, 'message_removed', None) or hub.publish_removed)(rows)
-            return '已删除所选消息。' if len(rows) > 1 else '消息已删除。'
+            warning = (getattr(hub.chat, 'message_removed', None) or hub.publish_removed)(rows)
+            return warning or ('已删除所选消息。' if len(rows) > 1 else '消息已删除。')
         if action == 'edit':
             row = chat_interactions.edit_message(hub.chat, message_id, content)
-            hub.push('message_updated', row['content'], message_id=message_id, edited=True, favorite=row.get('favorite', False))
+            hub.publish_edit(row)
             return '消息已更新。'
         if action == 'favorite':
             row = chat_interactions.favorite_message(hub.chat, message_id, favorite)
             hub.push('message_updated', '', message_id=message_id, favorite=row['favorite'])
             return '已收藏消息。' if favorite else '已取消收藏。'
         row = chat_interactions.recall_message(hub.chat, message_id)
-        (getattr(hub.chat, 'message_recalled', None) or hub.publish_recalled)(row)
-        return '消息已撤回。'
+        return (getattr(hub.chat, 'message_recalled', None) or hub.publish_recalled)(row) or '消息已撤回。'
     except UserError as exc:
         return str(exc)
     except OSError:
@@ -464,7 +475,10 @@ def archive_search(chat, query, attachment_info=None):
         hearts = _heart_ids(chat, rows)
         stars = chat_interactions.project_message_states(chat)
         idx = next((i for i, r in enumerate(rows) if r['message_id'] == target), None)
-        return (200, {'items': [_row_view(r, stars, attachment_info, hearts) for r in rows[max(0, idx - 5):idx + 6]]}) if idx is not None else (404, {'error': '这条消息已经不在聊天记录里。'})
+        if idx is None:
+            return 404, {'error': '这条消息已经不在聊天记录里。'}
+        items = [_row_view(r, stars, attachment_info, hearts) for r in rows[max(0, idx - 5):idx + 6]]
+        return 200, {'items': project_timeline_quotes(chat, items)}
     term, fav = query.get('q', [''])[0].strip().casefold(), query.get('favorites') == ['1']
     kind, sender = query.get('kind', [''])[0], query.get('sender', [''])[0]
     try:
@@ -493,7 +507,8 @@ def archive_search(chat, query, attachment_info=None):
     rows = _archive_rows(chat)
     hearts = _heart_ids(chat, rows)
     matches = [r for r in reversed(rows) if match(r)]
-    return 200, {'items': [_row_view(r, stars, attachment_info, hearts) for r in matches[offset:offset + 30]],
+    items = [_row_view(r, stars, attachment_info, hearts) for r in matches[offset:offset + 30]]
+    return 200, {'items': project_timeline_quotes(chat, items),
                  'more': len(matches) > offset + 30, 'total': len(matches)}
 
 

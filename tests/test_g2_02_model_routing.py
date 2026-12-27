@@ -735,24 +735,19 @@ class G202ModelRoutingTests(unittest.TestCase):
         original = next(r for r in store.read('test/chat.jsonl') if r['role'] == 'assistant')
         harness.handlers['fake-primary'] = lambda _: httpx.Response(
             524, json={'error': {'message': 'upstream timeout'}})
-        user, old = delivery.prepare_regeneration(chat, original['message_id'])
-
         def regenerate():
-            return chat.send(user['content'], persist_user=False, user_events=user['user_events'],
-                             regeneration_parent_message_id=user['message_id'])
+            return chat.send(**delivery.prepare_regeneration(chat, original['message_id']))
 
         with self.assertRaises(RequestFailed):
             regenerate()
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary'])
         self.assertTrue(chat.model_router.candidate_health('builtin:primary')['in_cooldown'])
         self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
+        self.assertFalse(chat.turn.regeneration_replaced_ids)
         self.assertIn(original['message_id'], [r['message_id'] for r in store.read('test/chat.jsonl')])
-        user, old = delivery.prepare_regeneration(chat, original['message_id'])
         harness.handlers['fake-primary'] = lambda _: _fixture_reply('fake-primary', 'Replacement.')
         self.assertEqual(regenerate(), 'Replacement.')
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary'] * 3)
-        self.assertTrue(delivery.regeneration_has_reply(chat))
-        delivery.finish_regeneration(chat, old)
         rows = store.read('test/chat.jsonl')
         self.assertEqual([r['content'] for r in rows if r['role'] == 'assistant'], ['Replacement.'])
         self.assertEqual(sum(r['role'] == 'user' for r in rows), 1)

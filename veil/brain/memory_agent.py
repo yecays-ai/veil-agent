@@ -9,6 +9,7 @@ import re
 import threading
 import uuid
 from contextlib import closing
+from contextlib import contextmanager
 from pathlib import Path
 
 from veil.brain.consolidation_state import experience_cap, load_experience_settings
@@ -97,7 +98,7 @@ class Memory(RecallLifecycle):
             budget.reconcile_unsettled({'ombre-model-estimate', 'embedding-estimate', 'memory-extraction'})
         self.mutex = threading.RLock()
         self._fingerprint_key = prepare_write_receipts(self)
-        self.messages, self._turn_notice_local = queue.Queue(), threading.local()
+        self.messages, self._turn_local = queue.Queue(), threading.local()
         self._init_recall(cfg, store)
         self.native_hidden = self._brain_read(lambda r: r.hidden_lifecycle_ids(), default=set())
         try:
@@ -244,8 +245,8 @@ class Memory(RecallLifecycle):
             return [(k, text) for k, text in candidates if k not in self.native_hidden]
 
     def _notice_once(self, key, text):
-        if (seen := getattr(self._turn_notice_local, 'seen', None)) is None:
-            seen = self._turn_notice_local.seen = set()
+        if (seen := getattr(self._turn_local, 'seen', None)) is None:
+            seen = self._turn_local.seen = set()
         if key not in seen:
             seen.add(key)
             self.messages.put(text)
@@ -261,6 +262,18 @@ class Memory(RecallLifecycle):
                                 on_error=(lambda exc: self.retrieval_failure(failure_stage, exc)) if failure_stage else None)
         return self._visible_rows(ids, rows)
 
+    @contextmanager
+    def without_chat_drafts(self, message_ids):
+        # Replacement is speculative. Other threads and failed turns keep the committed story.
+        events = self.event_memory()
+        previous = getattr(self._turn_local, 'omitted', set())
+        if events:
+            self._turn_local.omitted = previous | events.chat_draft_ids(message_ids)
+        try:
+            yield
+        finally:
+            self._turn_local.omitted = previous
+
     def _visible_rows(self, ids, rows):
         if not ids:
             return set()
@@ -270,7 +283,7 @@ class Memory(RecallLifecycle):
             self.native_hidden.update(ids - visible)
         if rows is None:
             self._notice_once('visibility', 'Memory visibility could not be confirmed; affected memories were withheld this turn.')
-        return visible
+        return visible.difference(getattr(self._turn_local, 'omitted', ()))
 
     def context_visible(self, candidates, *, failure_stage=None):
         visible = self._visible_memory_ids((k for k, _ in candidates), failure_stage=failure_stage)

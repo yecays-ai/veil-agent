@@ -251,7 +251,7 @@ class RecallLifecycle:
         return pool
 
     def context(self, query, *, include_opening=True, recent=None, rotate=False, wake=False, defer=False):
-        self._turn_notice_local.seen = set()
+        self._turn_local.seen = set()
         self.last_context_sources.clear()
         self._pending_recall = None
         self.last_recall_debug = {

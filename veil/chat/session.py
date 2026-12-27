@@ -79,20 +79,11 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
         output(chat.tools.startup_notice)
 
     def handle_regenerate(payload):
-        user = payload['user']
         try:
-            chat.send(user['content'], extra_context=pending_deletion_context(chat), media=user.get('media'),
-                      persist_user=False, user_events=user.get('user_events'), regeneration_parent_message_id=user.get('message_id'))
-            if chat_delivery.regeneration_has_reply(chat):
-                removed = chat_delivery.finish_regeneration(chat, payload['remove_ids'])
-                if callable(cb := getattr(chat, 'message_removed', None)):
-                    cb(removed)
-            else:
-                chat.history, chat.rounds = chat.recent()
+            chat.send(**payload, extra_context=pending_deletion_context(chat))
             chat_delivery.emit_reply_bubbles(chat, output)
         except UserError as exc:
-            chat.history, chat.rounds = chat.recent()
-            output(ChatOutput(getattr(exc, 'chat_message', str(exc)), request_id=user.get('message_id'), is_error=True))
+            output(ChatOutput(getattr(exc, 'chat_message', str(exc)), is_error=True))
 
     actions = {
         'request_reply': lambda p: chat_cadence.request_reply(chat, p, output),

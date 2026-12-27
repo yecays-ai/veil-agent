@@ -115,6 +115,8 @@ export interface ChatMessage {
   pendingVoice?: boolean;
   pending?: boolean;
   requestId?: string;
+  inputMessageIds?: string[];
+  autonomous?: boolean;
   approvalId?: number;
   deliveryRejected?: string;
   recalled?: boolean;
@@ -129,7 +131,7 @@ export interface ChatMessage {
   pat?: { actor: "user" | "character"; body: string; history: boolean };
   quote?: {
     id?: string;
-    sender: "peter" | "user";
+    sender?: "peter" | "user";
     preview: string;
   };
   reasoningSteps?: ReasoningStep[];

@@ -232,7 +232,11 @@ export function ChatStage({
       openMenu(msg, e, e.currentTarget);
     };
   };
-  const renderQuote = ({ id, author, preview }: { id?: string; author: string; preview: string }) => {
+  const renderQuote = (quote?: ChatMessage["quote"] | { author: string; preview: string }) => {
+    if (!quote) return null;
+    const { preview } = quote;
+    const id = "id" in quote ? quote.id : undefined;
+    const author = "author" in quote ? quote.author : quote.sender === "peter" ? peterName : quote.sender === "user" ? userName : "引用";
     const inner = <><strong>{author}</strong><span>{preview}</span></>;
     return id ? (
       <button
@@ -254,7 +258,9 @@ export function ChatStage({
   const latestTurn = findLastMessage(messages, (m) => m.sender !== "system" && !m.recalled && !m.transfer && !m.gift);
   const canRegenerate = latestTurn?.sender === "peter" && liveMenuMsg?.sender === "peter" &&
     !!latestTurn.requestId && latestTurn.requestId === liveMenuMsg.requestId && !liveMenuMsg.recalled &&
-    !liveMenuMsg.deliveryRejected && !liveMenuMsg.transfer && !liveMenuMsg.gift;
+    !liveMenuMsg.autonomous && !liveMenuMsg.deliveryRejected && !liveMenuMsg.transfer && !liveMenuMsg.gift &&
+    messages.some((m) => m.sender === "user" && !m.recalled && !m.deliveryRejected &&
+      (liveMenuMsg.inputMessageIds?.length ? m.id === liveMenuMsg.inputMessageIds[0] : m.requestId === liveMenuMsg.requestId));
   const liveInspectorMsg = messages.find((m) => m.id === inspector?.id);
   const liveCard = messages.find((m) => m.id === activeCardId);
 
@@ -398,14 +404,15 @@ export function ChatStage({
               ...BUBBLE_GLASS_STYLE,
             };
             const renderCaption = (caption: string, photo?: ChatMessage, sticker = false) => {
-              if (!caption) return null;
+              const quote = (photo ?? msg).quote;
+              if (!caption && !quote) return null;
               const parsed = sticker ? { body: caption, quote: undefined } : splitInlineQuote(caption);
               return (
                 <div key={photo?.id} onContextMenu={photo ? e => openMenu(photo, e, e.currentTarget) : undefined}
                   className={["relative px-4 py-2.5", photo ? (isUser ? "self-end mt-1" : "self-start mt-1") : "", bubbleCorner(isUser, true, true), isUser ? "veil-bubble-user" : "veil-bubble-ai"].join(" ")}
                   style={bubbleStyle}>
-                  {parsed.quote && renderQuote(parsed.quote)}
-                  <p className="text-[14.5px] leading-[1.6] whitespace-pre-wrap break-words">{parsed.body}</p>
+                  {renderQuote(quote ?? parsed.quote)}
+                  {parsed.body && <p className="text-[14.5px] leading-[1.6] whitespace-pre-wrap break-words">{parsed.body}</p>}
                 </div>
               );
             };
@@ -533,20 +540,13 @@ export function ChatStage({
                           </div>
                         ) : msg.attachments?.length && !msg.content.trim() ? null : (() => {
                           const parsed = splitInlineQuote(msg.content);
-                          const structuredQuote = msg.quote
-                            ? {
-                                id: msg.quote.id,
-                                author: msg.quote.sender === "peter" ? peterName : userName,
-                                preview: msg.quote.preview,
-                              }
-                            : parsed.quote;
                           return (
                             <div
                               data-translation-text={!isUser && !msg.recalled && showTranslation && isBubbleTranslationText(msg.content) ? msg.content : undefined}
                               className={`relative px-4 py-2.5 sm:px-4.5 sm:py-3 ${bubbleCorner(isUser, isFirst, isLast)} ${isUser ? "veil-bubble-user" : "veil-bubble-ai"} transition-all duration-150`}
                               style={bubbleStyle}
                             >
-                              {structuredQuote && renderQuote(structuredQuote)}
+                              {renderQuote(msg.quote ?? parsed.quote)}
                               <div className={`chat-bubble-content text-[14.5px] leading-[1.6] whitespace-pre-wrap break-words ${heartMessage && !translated ? "pr-4" : "pr-1"}`}>{formatBubble(parsed.body)}</div>
                               {translated && (
                                 <div className={`veil-bubble-translation mt-2 pt-2 text-[13px] leading-[1.6] ${heartMessage ? "pr-4" : "pr-1"}`} style={{ borderTop: "1px solid var(--veil-hairline)", color: "var(--veil-ink-secondary)" }}>
@@ -652,7 +652,8 @@ export function ChatStage({
           onToggleBookmark={onToggleBookmark}
           onDelete={onDeleteMessage}
           onRecall={onRecallMessage}
-          alreadyAnswered={messages.some((m) => m.sender === "peter" && !!liveMenuMsg.requestId && m.requestId === liveMenuMsg.requestId)}
+          alreadyAnswered={messages.some((m) => m.sender === "peter" &&
+            (m.inputMessageIds?.includes(liveMenuMsg.id) || (!!liveMenuMsg.requestId && m.requestId === liveMenuMsg.requestId)))}
           onRegenerate={canRegenerate ? onRegenerateMessage : undefined}
           onToggleTranscript={(id) => void transcripts.toggle(id)}
           onToggleSelectMode={(id) => { setSelectMode(true); setSelectedIds([id]); }}

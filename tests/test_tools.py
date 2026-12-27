@@ -533,8 +533,7 @@ max_result_bytes = 200
                               retry_of_request_id=original['request_id'])
                 else:
                     selected = self.store.read(chat.path)[-1]['message_id']
-                    user, _ = prepare_regeneration(chat, selected)
-                    chat.send(user['content'], persist_user=False, regeneration_parent_message_id=user['message_id'])
+                    chat.send(**prepare_regeneration(chat, selected))
                 self.assertEqual(target.read_text(encoding='utf-8'), 'entry\n')
                 receipt = self.store.read('test/tools.jsonl')[-1]
                 self.assertEqual(receipt['state'], '被拒绝' if executed else '成功')

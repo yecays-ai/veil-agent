@@ -140,6 +140,54 @@ class ChatSendUITests(unittest.TestCase):
 
         return fixture, token, request
 
+    def test_live_answer_and_quote_follow_edit_and_deletion(self):
+        from tests.test_free_reply import _text_message, _tool_message
+        fixture, token, request = self.paired_chat(tools={'enabled': True, 'max_steps': 4})
+        chat = fixture.hub.chat
+        chat.cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 12000}}})
+        fixture._attach_chat(chat)
+        fixture.model.return_value = (_tool_message(('q', 'bubble_up', {
+            'text': 'quoted reply', 'reply_to': 'chat:source', 'done': True})), 100, 20, 0)
+        with chat_browser(fixture, token, mobile=False) as (browser, _, expect):
+            attempts = []
+
+            def timeout_once(path, body=None):
+                if path == '/api/send':
+                    attempts.append(body)
+                    if len(attempts) == 1:
+                        return {'ok': False, 'status': 504, 'data': {'message': 'fixture timeout'}}
+                return request(path, body)
+
+            page = desktop_page(browser, timeout_once)
+            page.locator('[data-chat-draft]').first.wait_for()
+            self.assertTrue(request('/api/send', {'text': 'original source', 'request_id': 'source'})['ok'])
+            fixture._run_one_chat_input(chat)
+            quote = page.locator('.veil-quote-block').first
+            expect(quote).to_contain_text('original source')
+            page.get_by_text('original source', exact=True).first.click(button='right')
+            expect(page.get_by_text('撤回', exact=True).locator('xpath=ancestor-or-self::button')).to_be_disabled()
+            page.get_by_text('引用', exact=True).first.click()
+            draft = page.locator('[data-chat-draft]').first
+            draft.fill('my comment')
+            draft.press('Enter')
+            expect(page.get_by_role('button', name=re.compile('fixture timeout'))).to_be_visible()
+            page.get_by_label('取消引用').click()
+            draft.press('Enter')
+            expect(page.get_by_text('my comment', exact=True)).to_be_visible()
+            self.assertEqual(attempts, [attempts[0], attempts[0]])
+            fixture.model.return_value = (_text_message('received'), 100, 20, 0)
+            fixture._run_one_chat_input(chat)
+            sent = fixture.store.read(chat.path)[-2]
+            self.assertEqual((sent['content'], sent['reply_to']), ('my comment', 'source'))
+            self.assertIn('[Quoted user chat:source]', str(fixture.model.call_args))
+            action = {'message_id': 'source'}
+            self.assertTrue(request('/api/message/action', dict(action, action='edit', content='changed source'))['ok'])
+            expect(page.locator('.veil-quote-block').filter(has_text='changed source')).to_have_count(2)
+            self.assertTrue(request('/api/message/action', dict(action, action='delete'))['ok'])
+            expect(quote).to_contain_text('原消息不可用')
+            page.reload()
+            expect(page.locator('.veil-quote-block').filter(has_text='原消息不可用')).to_have_count(2)
+
     def test_wallet_on_phone_and_desktop(self):
         from veil.chat.delivery import create_virtual_card, act_on_virtual_card
 

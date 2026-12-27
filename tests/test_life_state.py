@@ -372,9 +372,9 @@ class ChatPlacementTests(unittest.TestCase):
                 'decision': decision, 'reason': '', 'tools': [], 'lab_files_changed': [],
                 'result': '完成', 'result_reason': '', 'current_focus': '', 'next_step': ''})
         chat.history, chat.rounds = chat.recent()
-        chat_delivery.prepare_regeneration(chat, 'a2')
+        request = chat_delivery.prepare_regeneration(chat, 'a2')
         self.clock[0] = '2026-11-13T09:00:00+08:00'
-        chat.send('hello', persist_user=False, regeneration_parent_message_id='u2')
+        chat.send(**request)
         prompt = json.dumps(self.sent[-1], ensure_ascii=False)
         self.assertIn('about 6 hours', prompt)
         self.assertNotIn('about 1 day', prompt)

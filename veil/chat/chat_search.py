@@ -343,7 +343,9 @@ def search_tool_history(rows, tool, keywords, since=None, until=None, *, sanitiz
         target = clean(str(r.get('tool_target') or r.get('path') or ''))
         target = '' if target in names else target
         rid = clean(str(r.get('result_id') or ''))
-        detail = sanitize(clean(str(r['detail']))) if r.get('detail') and tool_fact_status(r, orphaned=orphaned) != 'confirmation_required' else ''
+        detail = ''
+        if TOOL_NAME not in names and r.get('detail') and tool_fact_status(r, orphaned=orphaned) != 'confirmation_required':
+            detail = sanitize(clean(str(r['detail'])))
         paths = [p for p in r.get('lab_outputs') or () if isinstance(p, str)]
         receipt = next((p for p in paths if any(w in p.casefold() for w in words)), None)
         artifacts = '; '.join(paths)

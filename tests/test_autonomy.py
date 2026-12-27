@@ -1159,6 +1159,7 @@ daily_budget_cny = "2"
                 self.assertFalse(self.hub.autonomy_interrupted.is_set())
                 return tool('scribble', {'operation': 'append', 'path': 'lab/before.md', 'content': 'before'}, 'before')
             if n == 2:
+                self.assertIn(f'chat:{choice}-earlier, chat:{choice}', str(messages))
                 self.assertIn([{'type': 'text', 'text': 'Earlier message'}, {'type': 'text', 'text': 'Live ' + choice}], [m['content'] for m in messages if m['role'] == 'user'])
                 self.assertTrue({'bubble_up', 'reply_later', 'stay_silent'} <= {
                     item['function']['name'] for item in kwargs['tools']})
@@ -1192,6 +1193,9 @@ daily_budget_cny = "2"
         self.assertFalse(any('lab/before.md' in e or 'lab/after.md' in e for e in traces), traces)
         processing = self.store.read('test/message-processing.jsonl')
         self.assertEqual(processing[0]['message_ids'], [choice + '-earlier', choice])
+        if choice == 'bubble_up':
+            answer = next(e for e in events if e['kind'] == 'assistant' and e['text'] == 'Answer now.')
+            self.assertEqual(answer['input_message_ids'], processing[0]['message_ids'])
         self.assertEqual(processing[0]['read_message_id'], choice)
         self.assertEqual(processing[-1]['state'], {'bubble_up': 'replied', 'reply_later': 'reply_later', 'stay_silent': 'silent'}[choice])
         tool_rows = self.store.read('test/tools.jsonl')

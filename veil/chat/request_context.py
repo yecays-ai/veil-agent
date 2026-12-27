@@ -15,7 +15,7 @@ from veil.chat.chat_search import project_search_history
 from veil.chat.history_compaction import compacted_history_context
 from veil.chat.interactions import (
     autonomy_message_note, is_interaction_states_note, private_note_replies, private_note_sources,
-    project_open_state, recall_context,
+    project_open_state, quote_sources, recall_context,
 )
 from veil.core.agent_types import (
     QQ_CHANNEL_TAG, SubagentResult, TooLong, UserError, character_chat_batch_text,
@@ -83,13 +83,22 @@ def project_recent_print(chat, history, events, wrap, labels):
         labels[id(msg)] = 'private_print_history'
 
 
-def with_message_source(content, source):
-    if source not in ('phone', 'desktop', 'qq', 'voice_wake'):
+def with_message_source(content, row, sources):
+    source = row.get('source')
+    prefix = ''
+    if source in ('phone', 'desktop', 'qq', 'voice_wake'):
+        prefix = '[from desktop voice wake] ' if source == 'voice_wake' else f'[from {source}] '
+    if mid := row.get('reply_to'):
+        if mid in sources:
+            role, preview = sources[mid]
+            prefix += f'[Quoted {role} chat:{mid}]\n> ' + preview.replace('\n', '\n> ') + '\n\n'
+        else:
+            prefix += '[Quoted message unavailable] '
+    if not prefix:
         return content
-    prefix = '[from desktop voice wake]' if source == 'voice_wake' else f'[from {source}]'
     if isinstance(content, list):
-        return [{**content[0], 'text': f"{prefix} {content[0]['text']}"}, *content[1:]]
-    return f'{prefix} {content}' if content else prefix
+        return [{**content[0], 'text': prefix + content[0]['text']}, *content[1:]]
+    return prefix + content if content else prefix.rstrip()
 
 
 def user_message_content(chat, text, media, user_events=None):
@@ -97,12 +106,13 @@ def user_message_content(chat, text, media, user_events=None):
     if not events:
         return chat._photo_content(character_chat_text(text), media)
     parts = []
+    sources = quote_sources(chat, events)
     for row in events:
-        content = character_chat_text(row.get('content'), row.get('message_id')) if isinstance(row.get('content'), str) else ''
+        content = character_chat_text(row.get('content') or '', row.get('message_id'))
         if isinstance(rm := row.get('media'), dict):
             content = chat._photo_content(content or ('[图片]' if rm.get('kind') != 'voice' else ''), rm)
         if content:
-            marked = with_message_source(content, row.get('source'))
+            marked = with_message_source(content, row, sources)
             parts.extend(marked if isinstance(marked, list) else [{'type': 'text', 'text': marked}])
     return text if not parts else parts[0]['text'] if len(parts) == 1 and parts[0]['type'] == 'text' else parts
 
@@ -150,8 +160,9 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
             if batches > 2:
                 photo_start = i + 1
                 break
+    sources = quote_sources(chat, events)
     for i, msg in enumerate(events):
-        role, content = msg['role'], character_chat_text(msg['content'], msg.get('message_id'))
+        role, content = msg['role'], character_chat_text(msg.get('content') or '', msg.get('message_id'))
         if msg.get('recalled'):
             content = '[Message recalled]'
         else:
@@ -197,7 +208,7 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
             if note := autonomy_message_note(msg, autonomy_facts):
                 content += note
             if role == 'user':
-                content = with_message_source(content, msg.get('source'))
+                content = with_message_source(content, msg, sources)
         history.append({'role': role, 'content': with_timeline(content, previous, msg.get('time'))})
         previous = msg.get('time')
     return history
@@ -378,6 +389,10 @@ class TurnContext:
                 target.append(msg)
                 self.labels[id(msg)] = label
 
+    @property
+    def mids(self):
+        return tuple(r['message_id'] for r in self.rows if r.get('message_id'))
+
     def _sync_capture(self, messages, insert_at=None):
         refs, capture = self.mids, None
         if self.can_capture_relationship and refs and all(isinstance(r, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', r) for r in refs):
@@ -516,19 +531,22 @@ class TurnContext:
         self._fit_private_context(messages, lambda: estimate_request_tokens(messages, calibration=self.calibration, image_tokens=self.image_tokens) > self.limit)
         self.history, self.auxiliary_context = history, aux
 
+    def refresh_quote_targets(self, messages, rows):
+        messages[:] = [m for m in messages if m is not self.quote_targets]
+        self.quote_targets = self.add_quote_targets(messages, rows, len(messages) - 1)
+
     def refresh_input(self, sent_messages, item, *, history, background, recall_id, record_pending):
-        new_rows = chat_delivery._incoming_rows(chat_delivery._steer_events(item))
+        new_rows = chat_delivery._steer_events(item)
         self.current_text += '\n' + character_chat_batch_text(str(item), new_rows)
-        new_ids = [mid for r in new_rows if (mid := r.get('message_id')) and mid not in self.mids]
-        self.mids.extend(new_ids)
-        if new_ids and self.tool_schema:
-            self.rows = chat_delivery._incoming_rows([*self.rows, *new_rows])
-            sent_messages[:] = [m for m in sent_messages if m is not self.quote_targets]
-            self.quote_targets = self.add_quote_targets(sent_messages, self.rows, len(sent_messages) - 1)
-        if new_ids and self.can_capture_relationship:
-            self._sync_capture(sent_messages, len(sent_messages) - 1)
-        if record_pending and new_ids:
-            record_pending(message_ids=self.mids, receipt_message_id=new_ids[-1])
+        known = set(self.mids)
+        added = [r for r in new_rows if r.get('message_id') and r['message_id'] not in known]
+        if added:
+            self.rows.extend(added)
+            record_pending(self.mids, added[0]['message_id'])
+            if self.tool_schema:
+                self.refresh_quote_targets(sent_messages, self.rows)
+            if self.can_capture_relationship:
+                self._sync_capture(sent_messages, len(sent_messages) - 1)
         replaced = {id(m) for m in (*self.recalled_memories, self.background_message) if m is not None}
         sent_messages[:] = [m for m in sent_messages if id(m) not in replaced]
         self.background_message, _ = background_context(background, self.current_text, history)
@@ -699,7 +717,8 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
         chat_delivery._incoming_rows(user_events) if isinstance(user_events, list) and user_events
         else [{'content': text, 'message_id': message_id, 'media': media}]
     )
-    request.mids = [r.get('message_id') for r in request.rows if r.get('message_id')]
+    if chat.turn.input_message_ids:
+        request.rows = [dict(r, persisted=True) for r in chat.history_events if r.get('message_id') in chat.turn.input_message_ids]
     bg_query = (request.current_text if isinstance(text, str) else '') + ('\n' + extra_context if autonomy and extra_context else '')
     request.background_message, request.background_details = background_context(cfg.background, bg_query, chat.history)
     work_cp = None
