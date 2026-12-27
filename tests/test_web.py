@@ -246,6 +246,43 @@ output_cny_per_million = "8"
         self.assertFalse(self.store.read(chat.path))
         self.model.assert_not_called()
 
+    def test_blocked_voice_append_failure_preserves_only_the_saved_recording(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat, self.hub.ready, self.hub.busy = chat, True, False
+        chat_interactions.execute_message_interact(chat, '{"action":"block","blocked":true}')
+        raw = b'\x1a\x45\xdf\xa3fictional audio'
+        append = self.store.append
+        for written in (False, True):
+            with self.subTest(written=written):
+                mid = f'voice-sync-{written}'
+                media = self.hub.media.save_voice('audio/webm', raw)
+
+                def fail(name, row):
+                    if name == chat.path and row.get('message_id') == mid:
+                        if not written:
+                            raise OSError('fictional write failed')
+                        with patch('os.fsync', side_effect=OSError('fictional sync failed')):
+                            return append(name, row)
+                    return append(name, row)
+
+                body = {'text': '[voice message]', 'request_id': mid, 'media': {'id': media['id']}}
+                with patch.object(self.store, 'append', side_effect=fail):
+                    status, response = self.call('/api/send', body)
+                self.assertEqual((self.hub.media.root / media['filename']).exists(), written)
+                self.assertEqual(bool(self.hub.media.info(media['id'])), written)
+                self.assertEqual(any(r['message_id'] == mid for r in self.store.read_incremental(chat.path)), written)
+                if written:
+                    self.assertEqual((status, response.get('delivery_rejected')), (200, 'blocked'))
+                    self.assertFalse(self.hub.media.info(media['id']).get('delivery_pending'))
+                    fresh = self._restart_hub()
+                    self.assertTrue(fresh.media.info(media['id']))
+                    self.assertEqual(self.call('/api/send', body), (200, {'ok': True, 'duplicate': True}))
+                    with urllib.request.urlopen(f'http://127.0.0.1:{self.port}/media/{media["filename"]}?t={TOKEN}') as reply:
+                        self.assertEqual(reply.read(), raw)
+                else:
+                    self.assertGreaterEqual(status, 400)
+        self.model.assert_not_called()
+
     def test_rejected_content_cannot_be_recovered_via_search_or_interactions(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.chat, self.hub.ready = chat, True

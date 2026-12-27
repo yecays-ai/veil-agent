@@ -303,12 +303,16 @@ class Hub:
         self.publish_removed([], draft_id=media_id)
         return result
 
+    def _saved_user_row(self, request_id):
+        if self.chat is not None:
+            return next((r for r in reversed(self.chat.store.read_incremental(self.chat.path))
+                         if r.get('message_id') == request_id and r.get('role') == 'user'), None)
+
     def finish_media_submission(self, committed, text, media, request_id, source=None, received=None, reply_to=None):
         local = not external_chat_source(source)
         voice = media and media.get('kind') == 'voice'
-        if not committed and local and self.chat is not None:
-            committed = any(r.get('message_id') == request_id and r.get('role') == 'user'
-                            for r in reversed(self.chat.store.read_incremental(self.chat.path)))
+        if not committed and local:
+            committed = self._saved_user_row(request_id) is not None
         if committed:
             if media:
                 with self.cond:
@@ -471,7 +475,7 @@ class Hub:
             chat, external = self.chat, external_chat_source(source)
             if reply_to and (command or not chat or not chat_interactions.quote_sources(chat, [{'reply_to': reply_to}])):
                 return SubmissionReceipt('quote')
-            media = None
+            media, blocked = None, False
             try:
                 media = self.media.commit_uploads(media_id, request_id, digest)
                 if media_id is not None and not media:
@@ -489,9 +493,16 @@ class Hub:
                         chat.persist_incoming(text, request_id, media, source, received=received,
                                               stopped=item.stopped, after_media=after_media, reply_to=reply_to)
             except (OSError, ValueError, UserError) as exc:
-                if media and media.get('kind') == 'voice' and not external:
+                failure = SubmissionReceipt('media_storage' if media_id else 'storage', str(exc) if isinstance(exc, UserError) else '消息没能写入本机记录。')
+                if not (media and media.get('kind') == 'voice' and not external):
+                    return failure
+                try:
+                    row = self._saved_user_row(request_id) if blocked else None
+                except (OSError, UserError):
+                    return failure  # The recording may already belong to a saved chat row.
+                if row is None:
                     self.discard_voice(media['id'], request_id)
-                return SubmissionReceipt('media_storage' if media_id else 'storage', str(exc) if isinstance(exc, UserError) else '消息没能写入本机记录。')
+                    return failure
             if blocked:
                 if isinstance(media, dict) and media.get('kind') == 'voice':
                     self.media.finish_voice(media)
