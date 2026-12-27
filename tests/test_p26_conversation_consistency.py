@@ -609,14 +609,15 @@ class ConversationConsistencyTests(unittest.TestCase):
         reopened, _, _ = self.make_chat(model)
         self.assertEqual(reopened.history_events[-1]['content'], 'original')
 
-    def test_split_tool_reply_stops_on_partial_save_without_resending(self):
+    def test_partial_save_after_tool_bubble_stops_without_resending(self):
         from veil.core.agent_types import UserError
 
         append = self.store.append
-        for error in (OSError, UserError):
-            question = error.__name__
+        for error, mixed in ((OSError, False), (UserError, False), (OSError, True), (UserError, True)):
+            question = f'{error.__name__}-{mixed}'
             first = f'first for {question}'
-            model, prompts = _model_script(_tool_message(('send', 'bubble_up', {'text': first + '\ntwo', 'done': True})))
+            call = _tool_message(('send', 'bubble_up', {'text': first if mixed else first + '\ntwo', 'done': not mixed}))
+            model, prompts = _model_script(call, _text_message('two')) if mixed else _model_script(call)
             chat, _, shown = self.make_chat(model)
             before = len(self.store.read(chat.path))
 
@@ -628,14 +629,14 @@ class ConversationConsistencyTests(unittest.TestCase):
             inputs = iter([ChatInput(question, None, message_id=question), '/quit'])
             with patch.object(self.store, 'append', side_effect=fail_second):
                 run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
-            self.assertEqual(len(prompts), 1)
+            self.assertEqual(len(prompts), 2 if mixed else 1)
             self.assertTrue(any('只保存了部分回复' in str(line) for line in shown))
             reopened, _, _ = self.make_chat(model)
             self.assertEqual(chat_delivery.latest_read_message_id(reopened), question)
             rows = self.store.read(chat.path)[before:]
             self.assertEqual([r['content'] for r in rows], [question, first])
             receipt = self.store.read('test/tools.jsonl')[-1]
-            self.assertEqual(receipt['state'], '部分完成')
+            self.assertEqual(receipt['state'], '成功' if mixed else '部分完成')
             self.assertIn(rows[-1]['message_id'], receipt['detail'])
 
     def test_stop_during_synthesis_does_not_replace_the_original(self):

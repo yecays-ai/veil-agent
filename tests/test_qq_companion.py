@@ -179,15 +179,16 @@ class QQBridgeTest(QQFixture):
         self.assertEqual(len(self.packets()), 2)
 
     def test_delayed_reply_keeps_its_qq_destination_after_desktop_turn(self):
+        from datetime import datetime, timedelta
+
         from tests.test_free_reply import _tool_message
-        from veil.chat.reply_cadence import reply_later_due
 
         pending = self.store.root / 'test/reply-later.json'
         self.script = lambda messages, tools: _tool_message(
             ('later', 'reply_later', {'minutes': 5, 'note': 'circle back'})
         )
         self.endpoint.emit(1200, 70, 'Tell me on this chat when you know.')
-        eventually(pending.exists)
+        eventually(lambda: pending.exists() and not self.hub.busy)
         due = next(
             r for r in json.loads(pending.read_text(encoding='utf-8'))['pending'] if r['state'] == 'pending'
         )
@@ -197,7 +198,13 @@ class QQBridgeTest(QQFixture):
         eventually(lambda: any(r.get('content') == 'An ordinary reply.' for r in self.store.read(self.chat.path)))
         self.assertFalse(any(op == 'send_private_msg' for op, _ in self.endpoint.calls))
         self.script = lambda messages, tools: SimpleNamespace(content='The delayed answer.', tool_calls=[])
-        reply_later_due(self.chat, due, self.hub.output)
+        with patch('veil.chat.reply_cadence.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime.fromisoformat(due['due']) + timedelta(seconds=1)
+            self.hub.next_calendar_poll = 0
+            self.wait_for_reply()
+            eventually(lambda: not self.hub.busy)
+        self.assertEqual(json.loads(pending.read_text(encoding='utf-8'))['pending'][0]['state'], 'replied')
+        self.assertTrue(any(e.get('text') == 'An ordinary reply.' for e in self.hub.events))
         replies = self.packets()
         self.assertEqual(
             [(r['user_id'], r['message'][0]['data']['text']) for r in replies], [(1200, 'The delayed answer.')]

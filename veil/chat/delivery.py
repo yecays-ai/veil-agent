@@ -158,9 +158,12 @@ class TurnState:
         self.tool_stop_reason = str(reason or '')
         return True
 
+    @property
+    def sent_since_input(self):
+        return len(self.sent_messages) > self.steered_sent_count
+
     def answered(self, ids):
-        return bool(len(self.sent_messages) > self.steered_sent_count
-                    or self.interaction_reply_ids.intersection(ids))
+        return self.sent_since_input or bool(self.interaction_reply_ids.intersection(ids))
 
     def resolve_outcome(self, *, stopped=False, require_delivery=False):
         message_ids = self.input_message_ids
@@ -437,7 +440,7 @@ def _append_local_reply(chat, event):
 
 
 def _reply_save_failure(turn, exc):
-    partial = len(turn.sent_messages) > turn.steered_sent_count
+    partial = turn.sent_since_input
     if isinstance(exc, UserError):
         return ('只保存了部分回复。' if partial else '') + str(exc)
     return ('只保存了部分回复。' if partial else '回复未能保存。') + '请检查本机存储。'
@@ -646,7 +649,7 @@ def _publish_send_reply(chat, reply, request_id, autonomy, opening_turn):
                 try:
                     append_reply(chat, event)
                 except (OSError, UserError) as exc:
-                    if not turn.reply_bubbles:
+                    if not turn.reply_bubbles and not turn.sent_since_input:
                         raise
                     emit_reply_bubbles(chat, turn_output(chat))
                     _commit_private_note(chat, request_id, False, message_ids)
