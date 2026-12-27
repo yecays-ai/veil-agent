@@ -212,6 +212,7 @@ def _available_schemas(chat, configurable):
     from veil.life.wallet import WALLET_TOOL
     from veil.life.bookkeeping import BOOKKEEPING_TOOL
     from veil.phone_activity import ACTIVITY_FILE, PHONE_TOOL
+    from veil.tools.pending_approvals import SCREEN_SHARE_TOOL
     from veil.tools.tool_access import function_schema, permitted_tools
 
     tcfg = chat.cfg.tools or {}
@@ -251,7 +252,7 @@ def _available_schemas(chat, configurable):
     if chat.task_tools_enabled and tools_on:
         schemas.extend([function_schema(LIFE_TOOL), WALLET_TOOL, BOOKKEEPING_TOOL])
         if (chat.store.root / chat.cfg.id / ACTIVITY_FILE).is_file():
-            schemas.append(PHONE_TOOL)
+            schemas.extend([PHONE_TOOL, SCREEN_SHARE_TOOL])
     schemas.extend(connection_schemas(chat, configurable and host_on))
     if not chat.tool_mode or (chat.bg and chat.bg.is_glance):
         return schemas

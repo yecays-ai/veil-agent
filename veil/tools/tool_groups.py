@@ -44,7 +44,7 @@ GROUP_TOOL_NAMES = {
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
     'lab': frozenset({'shove_it', 'minime', 'mcp_local'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
-    'self': frozenset({'adjust_my_clock', 'card_action', 'patch_notes', 'swap_brain', 'generate_image', 'pocket', 'ledger', 'check_phone'}),
+    'self': frozenset({'adjust_my_clock', 'card_action', 'patch_notes', 'swap_brain', 'generate_image', 'pocket', 'ledger', 'check_phone', 'ask_phone_screen'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
         'get_thread', 'list_threads', 'create_thread', 'create_reply', 'delete_reply', 'list_notifications',
         'list_activity', 'get_self', 'get_tool_schema')),
@@ -178,7 +178,7 @@ def expand_schema(hidden, *, local_mcp, directories):
     def label(group):
         suffix = ', local MCP setup' if group == 'lab' and local_mcp else ''
         if 'check_phone' in hidden[group]:
-            suffix += ', check_phone (recent phone activity and battery)'
+            suffix += ', check_phone (phone activity), ask_phone_screen (request user-shared screenshot)'
         summary = GROUP_SUMMARIES.get(group) or f'tools from the {group.removeprefix(SERVICE_GROUP_PREFIX)} service'
         return f'{group} ({summary}{suffix})'
     listing = '; '.join(map(label, hidden))

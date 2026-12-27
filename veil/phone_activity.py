@@ -355,13 +355,17 @@ def wifi_target(directory):
     return data.get('wifi')
 
 
-def _merge_report(events, token, key, report, locked, now, yesterday):
+def verify_report_key(token, key):
     if not key:
         raise PairingError('没有收到 X-Token，请检查快捷指令的头部名称。')
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}', key):
         raise PairingError('X-Token 应为 43 个字符，请检查是否粘贴了完整配对码。')
     if not token or not hmac.compare_digest(key, token):
         raise PairingError('配对码与当前设备不匹配或已停用。')
+
+
+def _merge_report(events, token, key, report, locked, now, yesterday):
+    verify_report_key(token, key)
     if isinstance(report, (bool, int)):
         report = _lock_state(report)
     lines = report.splitlines() if isinstance(report, str) else []

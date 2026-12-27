@@ -3334,6 +3334,68 @@ output_cny_per_million = "8"
         finally:
             connection.close()
 
+    def test_phone_screen_share_requires_one_live_request_and_explicit_picture(self):
+        from PIL import Image
+
+        from veil.phone_activity import activity
+        from veil.tools.pending_approvals import request_screen_share
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self._attach_chat(chat)
+        phone_token = 'phone-' * 5
+        phone_port = self._phone_gateway(self.store.root, phone_token)
+        key = activity(self.store.root / 'test', 'pair', device=phone_token)['key']
+        path = '/api/mobile/screen-share'
+
+        def share(body=None, token=key):
+            req = urllib.request.Request(f'http://127.0.0.1:{phone_port}{path}',
+                headers={'X-Token': token, 'Content-Type': 'application/json'},
+                data=json.dumps(body).encode() if body is not None else None)
+            try:
+                with urllib.request.urlopen(req, timeout=5) as response:
+                    return response.status, json.load(response)
+            except urllib.error.HTTPError as error:
+                return error.code, json.load(error)
+
+        image = BytesIO()
+        Image.new('RGB', (24, 24), 'blue').save(image, 'JPEG')
+        picture = base64.encodebytes(image.getvalue()).decode()
+        self.assertEqual(share(token=phone_token)[0], 403)
+        self.assertEqual(share()[1]['request_id'], '')
+        self.assertEqual(share({'request_id': 'none', 'data': picture})[0], 409)
+        with patch('veil.server.settings_notices.phone_push.notify') as notify:
+            self.assertEqual(request_screen_share(chat, {'reason': 'How are you?'})[1], '成功')
+        self.assertIn('同意查岗', notify.call_args.kwargs['body'])
+        request_id = share()[1]['request_id']
+        self.assertTrue(request_id)
+        request_screen_share(chat, {'reason': 'Again'})
+        self.assertEqual(share()[1]['request_id'], request_id)
+        self.assertEqual(self.call('/api/pending-approvals', {'id': request_id, 'decision': 'approved'})[0], 400)
+        self.assertEqual(share({'request_id': 'wrong', 'data': picture})[0], 409)
+        self.assertEqual(share({'request_id': request_id, 'data': 'invalid'})[0], 400)
+        self.assertIsNone(self.hub._saved_user_row('phone-screen-' + request_id))
+        self.assertEqual(share({'request_id': request_id, 'data': picture})[0], 200)
+        row = next(r for r in self.store.read_incremental('test/incoming-submissions.jsonl')
+                   if r.get('message_id') == 'phone-screen-' + request_id and r.get('state') == 'received')
+        self.assertEqual(row['source'], 'phone')
+        self.assertTrue(row['media']['id'])
+        self.assertEqual(chat.pending_approvals.list()['items'][0]['status'], 'approved')
+        self.assertEqual(chat.pending_approvals.list()['items'][0]['uses_left'], 0)
+        self.assertEqual(share({'request_id': request_id, 'data': picture})[0], 409)
+        request_screen_share(chat, {'reason': 'Another request'})
+        request_id = share()[1]['request_id']
+        self.assertEqual(self.call('/api/pending-approvals', {'id': request_id, 'decision': 'denied'})[0], 200)
+        self.assertEqual(share({'request_id': request_id, 'data': picture})[0], 409)
+        activity(self.store.root / 'test', 'pair', device=phone_token)
+        self.assertEqual(share()[0], 403)
+        self.model.assert_not_called()
+        self._run_one_chat_input(chat)
+        saved = self.hub._saved_user_row(row['message_id'])
+        self.assertEqual(saved['media']['id'], row['media']['id'])
+        sent_images = [part for call in self.model.call_args_list for msg in call.args[0]
+                       if isinstance(msg.get('content'), list) for part in msg['content']
+                       if part.get('type') == 'image_url']
+        self.assertTrue(sent_images)
+
     def test_phone_and_computer_sources_reach_the_model_and_the_next_wake(self):
         from veil.autonomy.autonomy import AutonomyController
         from veil.autonomy.wake_context import presence_text

@@ -11,12 +11,13 @@ export type Approval = {
   decided_at?: string;
   expires_at?: string;
   amount_cny?: string;
+  target?: { screen_share?: boolean };
 };
 
 const when = (s?: string | null) => formatShortTime(s || undefined, true);
 
 export function ApprovalButtons({ label, retry, disabled, onAnswer }: {
-  label: string;
+  label: string | null;
   retry?: boolean;
   disabled: boolean;
   onAnswer: (accept: boolean) => void;
@@ -26,8 +27,8 @@ export function ApprovalButtons({ label, retry, disabled, onAnswer }: {
     <>
       <button type="button" disabled={disabled} className={style} onClick={() => onAnswer(false)}
         style={{ background: "var(--veil-surface-muted)", color: "var(--veil-ink)" }}>{retry ? "停止重试" : "拒绝"}</button>
-      <button type="button" disabled={disabled} className={style} onClick={() => onAnswer(true)}
-        style={VEIL_ACCENT_STYLE}>{retry ? "重试开启" : label}</button>
+      {label !== null && <button type="button" disabled={disabled} className={style} onClick={() => onAnswer(true)}
+        style={VEIL_ACCENT_STYLE}>{retry ? "重试开启" : label}</button>}
     </>
   );
 }
@@ -61,7 +62,7 @@ export function PendingApprovalCards({
       {approvals.map((approval) => (
         <article key={approval.id} data-approval-id={approval.id} className="p-3 rounded-2xl" style={{ ...VEIL_PANEL_STYLE, backgroundColor: "var(--veil-approval-surface, var(--veil-surface-strong))" }}>
           <div className="text-xs text-ink-muted">
-            {approval.kind === "budget"
+            {approval.target?.screen_share ? "手机截图申请" : approval.kind === "budget"
               ? `预算申请 ¥${approval.amount_cny || ""}`
               : approval.kind === "enable"
                 ? (approval.decided_at ? "已同意，开启结果待确认" : "申请开启")
@@ -70,9 +71,10 @@ export function PendingApprovalCards({
           </div>
           <p className="text-sm mt-1 whitespace-pre-wrap">{approval.prompt}</p>
           <div className="flex justify-end gap-2 mt-2">
+            {approval.target?.screen_share && <p className="text-xs my-auto mr-auto text-ink-muted">在要展示的 App 中打开控制中心，点「同意查岗」并确认</p>}
             <ApprovalButtons
               retry={!!approval.decided_at}
-              label={approval.kind === "enable" ? "同意开启" : "同意一次"}
+              label={approval.target?.screen_share ? null : approval.kind === "enable" ? "同意开启" : "同意一次"}
               disabled={decisionTask.busy}
               onAnswer={(accept) => void decisionTask.run(() => onDecide(approval.id, accept ? "approved" : "denied"))}
             />

@@ -172,7 +172,9 @@ def publish_approval_request(hub, row=None, *, live_id=None):
     else:
         event_id, approval = live_id, f'live-{live_id}'
     phone_push.notify(getattr(hub.chat, 'cfg', None), 'approval',
-                      store=getattr(hub.chat, 'store', None), approval=approval, view=(hub, event_id) if event_id else None)
+                      store=getattr(hub.chat, 'store', None), approval=approval, view=(hub, event_id) if event_id else None,
+                      body='手机截图申请：请在当前 App 打开控制中心，点「同意查岗」。'
+                      if row and row.get('screen_share') else None)
 
 
 def _push_receipt(hub, row):

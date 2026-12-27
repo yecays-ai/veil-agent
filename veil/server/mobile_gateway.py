@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 import anyio
 
 from veil.core.model_settings import ROLES, basic_request_update
-from veil.chat.attachment_utils import MAX_VIDEO_UPLOAD_BYTES
+from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MAX_VIDEO_UPLOAD_BYTES
 from veil.server.http_transport import (
     MEMORY_EDIT_BODY_LIMIT, PETER_PAGE_BODY_LIMIT, HTTPTransport, Listener, http_response, query_dict,
 )
@@ -23,7 +23,7 @@ from starlette.responses import Response
 from veil.server.chat_translation import MAX_BUBBLE_CHARS
 from veil.server.iphone_lock import IPhoneLock
 from veil.server.mobile_assets import MobileAssets
-from veil.phone_activity import PairingError, activity
+from veil.phone_activity import PairingError, activity, verify_report_key
 
 # Share feature data with the paired phone, not the desktop process/control plane.
 GET = {
@@ -146,6 +146,20 @@ class MobileGateway(MobileAssets, HTTPTransport):
                     return await handler._relay_request(
                         False, url, query_dict(request), path, file_request=True, preview=preview)
                 return http_response(404, {'error': 'not available on the phone link'})
+
+            if raw_path == '/api/mobile/screen-share':
+                if url.query:
+                    return http_response(400, {'error': 'invalid screenshot request'})
+                try:
+                    body = await handler._read_body_async(MAX_PHOTO_BYTES * 2) if post else None
+                    paired = await anyio.to_thread.run_sync(
+                        lambda: activity(server.data_dir / server.character, 'list', device=server.phone_token))
+                    verify_report_key(paired.get('key'), handler.headers.get('X-Token', ''))
+                except PairingError as exc:
+                    return http_response(403, {'error': str(exc)})
+                except ValueError:
+                    return http_response(400, {'error': 'invalid screenshot request'})
+                return await anyio.to_thread.run_sync(handler._forward, raw_path, {}, body, False, None, None)
 
             if raw_path in ('/api/mobile/activity', '/api/mobile/report'):
                 reporting = raw_path == '/api/mobile/report'
@@ -297,7 +311,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
         try:
             endpoint = json.loads((self.server.data_dir / 'web_service.json').read_text(encoding='utf-8'))
             headers = {'X-Token': endpoint['token']}
-            if path in ('/api/send', '/api/composing') and endpoint.get('gateway_token'):
+            if path in ('/api/send', '/api/composing', '/api/mobile/screen-share') and endpoint.get('gateway_token'):
                 headers['X-Veil-Gateway'] = endpoint['gateway_token']
             if path == '/api/events' and (view := self.headers.get('X-Veil-Phone-View')) and endpoint.get('gateway_token'):
                 headers.update({'X-Veil-Gateway': endpoint['gateway_token'], 'X-Veil-Phone-View': view})
