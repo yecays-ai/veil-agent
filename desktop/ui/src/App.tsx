@@ -29,6 +29,7 @@ const UnifiedSettingsView = lazy(() => import("./components/UnifiedSettingsView"
 const McpToolsView = lazy(() => import("./components/McpToolsView").then((m) => ({ default: m.McpToolsView })));
 const LiveProfileView = lazy(() => import("./components/CompanionProfileView").then((m) => ({ default: m.LiveProfileView })));
 const LiveLifeRecordsView = lazy(() => import("./components/LifeRecordsView").then((m) => ({ default: m.LiveLifeRecordsView })));
+const PhoneActivity = lazy(() => import("./components/PhoneActivity"));
 const PhoneHomeShell = lazy(() => import("../phone/PhoneHomeShell").then((m) => ({ default: m.PhoneHomeShell })));
 
 const phone = location.pathname.startsWith("/mobile") ? installMobileTransport() : null;
@@ -41,6 +42,7 @@ const NATIVE_VIEW: Partial<Record<NavId, string>> = {
   chat: "chat",
   journal: "life",
   activity: "activity",
+  footprints: "footprints",
   profile: "peter",
   "my-profile": "my-profile",
   ledger: "bookkeeping",
@@ -354,8 +356,10 @@ export default function App() {
         }}
       />
     ),
+    footprints: phone && <PhoneActivity userName={userName} onBack={home} revision={timeline.snapshot?.footprint_revision} />,
     activity: (
       <AutonomousActivityView
+        onFootprints={phone ? () => nav("footprints") : undefined}
         mode={mode}
         snapshot={timeline.snapshot}
         detached={detached}
@@ -496,8 +500,7 @@ export default function App() {
     }
 
     const isLedger = activeNav === "ledger";
-    const hasSecondaryHeader =
-      activeNav !== "chat" && activeNav !== "ledger" && activeNav !== "journal" && activeNav !== "activity";
+    const hasSecondaryHeader = !["chat", "ledger", "journal", "activity", "footprints"].includes(activeNav);
     const headerOwnsSafeTop = hasSecondaryHeader || activeNav === "journal" || isLedger;
     return (
       <main

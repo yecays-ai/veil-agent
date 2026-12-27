@@ -24,6 +24,7 @@ export type TimelineEvent = {
   delivery_rejected?: string;
   relationship?: Relationship;
   optional_interaction?: boolean;
+  footprint_group?: string;
   pat_actor?: 'user' | 'character';
   pat_body?: string;
   history?: boolean;
@@ -50,6 +51,7 @@ export type TimelineEvent = {
 export type Snapshot = {
   events: TimelineEvent[];
   started_at: number;
+  footprint_revision?: string;
   busy: boolean;
   message_action_busy?: boolean;
   supports_reply_to?: boolean;
@@ -314,7 +316,10 @@ export const changesQuote = (e: TimelineEvent) => e.edited || e.kind === "messag
 export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]): ChatMessage[] {
   const rows = new Map(previous.map((m) => [m.id, m]));
   for (const e of events) {
-    const id = e.kind === "interaction_activity" || e.kind === "interaction_notice" ? "event-" + e.id : e.message_id || "event-" + e.id;
+    const interaction = e.kind === "interaction_activity" || e.kind === "interaction_notice";
+    const id = e.footprint_group
+      ? "footprint-" + e.footprint_group
+      : (!interaction && e.message_id) || "event-" + e.id;
     if (e.kind === "trace" && e.trace) {
       let block: ChatMessage | undefined;
       for (const row of Array.from(rows.values()).reverse()) {
@@ -366,6 +371,10 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       const activity = rows.get("event-" + key);
       if (activity) rows.set(activity.id, { ...activity, content: text });
     }
+    if (e.footprint_group) {
+      rows.delete(id);
+      if (e.kind === "footprint_removed") continue;
+    }
     const old = rows.get(id);
     if (changesQuote(e)) {
       const preview = e.edited ? previewChatText(e.text).slice(0, 200) : "原消息不可用";
@@ -405,6 +414,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
           sentAt: e.time,
           requestId: e.request_id,
           optionalInteraction: e.optional_interaction,
+          footprints: !!e.footprint_group,
           content: e.text || "",
           ...messageStamp(new Date(e.time)),
           kind: system ? "system" : "text",

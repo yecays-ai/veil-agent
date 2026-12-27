@@ -21,7 +21,9 @@ from veil.server.http_transport import (
 from starlette.requests import Request
 from starlette.responses import Response
 from veil.server.chat_translation import MAX_BUBBLE_CHARS
+from veil.server.iphone_lock import IPhoneLock
 from veil.server.mobile_assets import MobileAssets
+from veil.phone_activity import PairingError, activity
 
 # Share feature data with the paired phone, not the desktop process/control plane.
 GET = {
@@ -144,6 +146,36 @@ class MobileGateway(MobileAssets, HTTPTransport):
                     return await handler._relay_request(
                         False, url, query_dict(request), path, file_request=True, preview=preview)
                 return http_response(404, {'error': 'not available on the phone link'})
+
+            if raw_path in ('/api/mobile/activity', '/api/mobile/report'):
+                reporting = raw_path == '/api/mobile/report'
+                key = handler.headers.get('X-Token', '')
+                if not reporting and (denied := handler._denial(key)):
+                    return denied
+                if url.query or (reporting and not post):
+                    return http_response(400, {'error': '请使用无参数的上报地址'})
+                try:
+                    body = await handler._read_json_body_async(32768) if post else {}
+                    action = 'report' if reporting else body.get('action', 'list')
+                    if action == 'wifi_status':
+                        return http_response(200, server.iphone.status)
+                    if action in ('wifi_on', 'wifi_off', 'disable', 'pair'):
+                        result = await server.iphone.configure(action, handler.client_address[0])
+                    elif reporting or action in ('list', 'clear'):
+                        result = await anyio.to_thread.run_sync(
+                            lambda: activity(server.data_dir / server.character, action, device=server.phone_token,
+                                             key=key, report=body.get('event'), locked=body.get('locked')))
+                    else:
+                        raise ValueError
+                    if not reporting:
+                        result['wifi_status'] = server.iphone.status
+                except PairingError as exc:
+                    return http_response(403, {'error': str(exc)})
+                except (ValueError, OverflowError):
+                    return http_response(400, {'error': '请检查活动格式和时间。仅接受今天和昨天的记录，每批最多 128 条。'})
+                except OSError:
+                    return http_response(500, {'error': '无法读写手机活动'})
+                return http_response(200, result)
 
             if raw_path == '/api/mobile/push':
                 if denied := handler._denial(handler.headers.get('X-Token')):
@@ -381,7 +413,9 @@ def create_server(host, port, network, data_dir, phone_token, character, *, tls=
         raise ValueError('Invalid character')
     if not address.is_loopback and tls is None:
         raise ValueError('The LAN phone gateway requires HTTPS')
-    server = Listener((host, port), MobileGateway, tls=tls)
+    iphone = IPhoneLock(Path(data_dir) / character, phone_token)
+    server = Listener((host, port), MobileGateway, tls=tls, lifespan=iphone.lifespan)
+    server.iphone = iphone
     server.network, server.data_dir = network, Path(data_dir)
     server.phone_token, server.character = phone_token, character
     return server

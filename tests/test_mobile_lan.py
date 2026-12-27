@@ -1,6 +1,7 @@
 import json
 import os
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -9,6 +10,7 @@ from threading import Thread
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from veil.phone_activity import phone_events, query_history
 from veil.server.mobile_gateway import create_server
 
 
@@ -106,6 +108,270 @@ class MobileLanTest(TestCase):
                 return response.status, response.headers, response.read()
         finally:
             connection.close()
+
+    def test_shortcuts_observations_are_scoped_and_revocable(self):
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
+            admin, report = '/api/mobile/activity', '/api/mobile/report'
+            root = Path(folder) / 'fixture'
+            key = json.loads(self.request(port, admin, {'action': 'pair'})[2])['key']
+            for supplied, reason in [(None, '没有收到'), (key[:20], '43'), ('x' * 43, '不匹配')]:
+                code, _, response = self.request(port, report, {'event': '已锁定'}, key=supplied)
+                self.assertEqual(code, 403)
+                self.assertIn(reason, json.loads(response)['error'])
+            with patch('veil.phone_activity.atomic_write_bytes', side_effect=PermissionError):
+                self.assertEqual(self.request(port, report, {'event': '已锁定'}, key=key)[0], 500)
+            self.assertEqual(self.request(port, admin, key=key)[0], 403)
+            self.assertEqual(self.request(port, '/api/send', {'text': 'test'}, key=key)[0], 403)
+            now = datetime.now(timezone.utc)
+            lines = [f'{(now - timedelta(seconds=90)).isoformat()}|打开 相册', f'{now.isoformat()}|离开 相册']
+            for event in ['电量 101', '位置 92,12', '不支持', '打开 相册\n电量 -1',
+                          f'{(now - timedelta(days=2)).isoformat()}|前台 相册']:
+                self.assertEqual(self.request(port, report, {'event': event}, key=key)[0], 400)
+            self.assertFalse(phone_events(root))
+            for _ in range(2):
+                status, _, body = self.request(port, report, {'event': '\n'.join(lines)}, key=key)
+                self.assertEqual((status, json.loads(body)), (200, {'ok': True}))
+            self.assertIn('90 秒', query_history(root, {})[0])
+            self.assertFalse(phone_events(root.parent / 'other'))
+            refreshed = json.loads(self.request(port, admin)[2])
+            self.assertEqual(refreshed['key'], key)
+            self.assertEqual(len(refreshed['rows']), 1)  # One interval, even after replaying the batch.
+            events = '前台 相册\n专注开启 工作\n电量 33\n已锁定\n开始充电\n蓝牙连接 耳机\n到达 家\n连上WiFi 家\n位置 31.2,121.3'
+            self.assertEqual(self.request(port, report, {'event': events}, key=key)[0], 200)
+            self.assertIn('31.200000', query_history(root, {})[0])
+            self.assertNotIn("90 秒", query_history(root, {})[0])
+            self.assertEqual(self.request(port, admin, {'action': 'clear'})[0], 200)
+            self.assertFalse(phone_events(root))
+            self.assertEqual(self.request(port, admin, {'action': 'disable'})[0], 200)
+            self.assertEqual(self.request(port, report, {'event': '已锁定'}, key=key)[0], 403)
+            self.assertEqual(calls, [])
+
+    def test_phone_notifications_fold_without_waking_or_losing_events(self):
+        import test_web as web
+
+        from veil.chat.interactions import footprint_notices
+
+        f = web.WebTests()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        chat = f.hub.chat = web.Chat(f.cfg, f.store, web.Budget(f.store), f.model)
+        f.hub.ready = True
+        fixture = create_server('127.0.0.1', 0, '127.0.0.0/24', f.store.root, KEY, chat.cfg.id)
+        with serve(fixture) as port:
+            admin, report = '/api/mobile/activity', '/api/mobile/report'
+            key = json.loads(self.request(port, admin, {'action': 'pair'})[2])['key']
+            def events(after=0):
+                return f.call('/api/events?compact=1&after=' + str(after))[1]['events']
+
+            def send(text):
+                self.assertEqual(self.request(port, report, {'event': text}, key=key)[0], 200)
+
+            # One local ten-minute group, followed by the next.
+            noon = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+            with patch('veil.phone_activity.time', **{'time.return_value':noon.timestamp()}):
+                send('打开 邮件')
+                first = events()[-1]
+                self.assertEqual(first['kind'], 'interaction_activity')
+                send('打开 地图\n电量 30')
+                updated = events(first['id'])
+                self.assertEqual(len(updated), 1)
+                self.assertEqual(first['footprint_group'], updated[0]['footprint_group'])
+                self.assertEqual(updated[0]['text'].splitlines(), ['12:00:00 · 打开 邮件', '12:00:00 · 打开 地图', '12:00:00 · 电量 30%'])
+                self.assertEqual(footprint_notices(chat)[0]['content'], updated[0]['text'])
+                self.assertFalse(events(updated[0]['id']))
+                revision = f.call('/api/events?compact=1')[1]['footprint_revision']
+                send((noon - timedelta(days=1)).isoformat() + '|前台 昨日补传')
+                after = f.call('/api/events?compact=1&after=' + str(updated[0]['id']))[1]
+                self.assertNotEqual(revision, after['footprint_revision'])
+                self.assertFalse(after['events'])
+                self.assertEqual(len([e for e in events() if e.get('footprint_group')]), 1)
+            with patch('veil.phone_activity.time', **{'time.return_value':noon.timestamp() + 601}):
+                send('开始充电')
+                groups = [e for e in events() if e.get('footprint_group')]
+                self.assertEqual(len(groups), 2)
+                self.assertEqual(chat.user_notices.claim_wake(), ('', ()))
+                f.model.assert_not_called()
+                self.assertEqual(self.request(port, admin, {'action':'clear'})[0], 200)
+                cleared = events(groups[-1]['id'])
+                self.assertEqual({e['kind'] for e in cleared}, {'footprint_removed'})
+                self.assertEqual({e['footprint_group'] for e in cleared}, {g['footprint_group'] for g in groups})
+                self.assertFalse(footprint_notices(chat))
+                self.assertNotIn('地图', str(events()))
+
+    def test_wifi_lock_switch_reconnect_and_revocation(self):
+        import time
+        from contextlib import asynccontextmanager
+
+        states = [False, False, True, True, TimeoutError(), False, True, False]
+        device_id = 'fixture-iphone'
+        class Phone:
+            paired = True
+            udid = device_id
+
+            async def get_value(self, *, key):
+                if key != 'PasswordProtected':
+                    raise AssertionError(key)
+                state = states.pop(0) if states else False
+                if isinstance(state, Exception):
+                    raise state
+                return state
+
+        @asynccontextmanager
+        async def opened():
+            yield Phone()
+
+        connections = []
+        async def connect(*, host=None, target=None):
+            connections.append((host, target))
+            return opened()
+
+        with TemporaryDirectory() as folder, patch('veil.server.iphone_lock.connect', connect), \
+                patch('veil.server.iphone_lock.POLL_SECONDS', .03), patch('veil.server.iphone_lock.RETRY_SECONDS', .05):
+            admin = '/api/mobile/activity'
+            root = Path(folder) / 'fixture'
+            with self.phone(folder) as (port, calls):
+                def settings(action):
+                    status, _, body = self.request(port, admin, {'action':action})
+                    self.assertEqual(status, 200)
+                    self.assertNotIn(device_id, body.decode())
+                    return json.loads(body)
+
+                key = settings('pair')['key']
+                self.assertFalse(connections)
+                self.assertEqual(self.request(port, admin, {'action':'wifi_on'}, key=key)[0], 403)
+                self.assertTrue(settings('wifi_on')['wifi'])
+                deadline = time.monotonic() + 4
+                while len(phone_events(root)) < 5 and time.monotonic() < deadline:
+                    time.sleep(.03)
+                self.assertEqual([i['text'] for i in phone_events(root)], [
+                    '锁屏采样 手机未锁定', '锁屏采样 手机已锁定', '锁屏采样 手机未锁定',
+                    '锁屏采样 手机已锁定', '锁屏采样 手机已解锁'])
+                self.assertEqual(connections, [('127.0.0.1', None), (None, device_id), (None, device_id)])
+                self.assertFalse(calls)
+            with self.phone(folder) as (port, _):
+                self.assertTrue(settings('list')['wifi'])
+                self.assertEqual(len(connections), 4)
+                self.assertFalse(settings('wifi_off')['wifi'])
+                status, _, body = self.request(port, admin, {'action':'wifi_status'})
+                self.assertEqual((status, json.loads(body)), (200, '已关闭'))
+                self.assertEqual(settings('list')['wifi_status'], '已关闭')
+                self.assertEqual(settings('list')['key'], key)
+                self.assertEqual(self.request(port, '/api/mobile/report', {'event':'打开 相册'}, key=key)[0], 200)
+                self.assertIn('打开 相册', phone_events(root)[-1]['text'])
+                settings('disable')
+                self.assertEqual(phone_events(root), [])
+
+    def test_shortcuts_lock_samples_are_not_app_exits(self):
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
+            root = Path(folder) / 'fixture'
+            key = json.loads(self.request(port, '/api/mobile/activity', {'action': 'pair'})[2])['key']
+
+            def send(event, **extra):
+                return self.request(port, '/api/mobile/report', dict(event=event, **extra), key=key)[0]
+
+            self.assertEqual(send('打开 相册', locked=False), 200)
+            self.assertEqual(send('离开 前台'), 200)
+            self.assertEqual(send('锁屏 否'), 200)
+            self.assertFalse(any('已解锁' in item['text'] for item in phone_events(root)))
+            self.assertEqual(send('锁屏 True'), 200)
+            self.assertEqual(send(True), 200)
+            self.assertEqual(send('锁屏 未知'), 400)
+            self.assertEqual(send('打开 地图', locked='0'), 200)
+            self.assertEqual(send('锁屏 false'), 200)
+            notices = [row['text'] for row in phone_events(root)]
+            self.assertEqual([s for s in notices if s.startswith('锁屏采样')],
+                             ['锁屏采样 手机未锁定', '锁屏采样 手机已锁定', '锁屏采样 手机已解锁'])
+            self.assertIn('打开 地图', notices)
+            self.assertIn('手机已解锁', query_history(root, {})[0])
+            self.assertEqual(calls, [])
+
+    def test_foreground_exit_before_and_after_a_new_launch(self):
+        from veil.phone_activity import activity
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            key = activity(root, 'pair', device='fixture')['key']
+            now = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+            with patch('veil.phone_activity.time', **{'time.return_value':now.timestamp()}):
+                events = [(60, '打开 相册'), (40, '打开 地图'), (39.99, '离开 前台'),
+                          (20, '离开 前台'), (19.99, '打开 邮件'), (6, '离开 前台'), (1, '离开 前台')]
+                report = '\n'.join(f'{(now-timedelta(seconds=sec)).isoformat()}|{item}' for sec, item in events)
+                activity(root, 'report', device='fixture', key=key, report=report)
+                exits = [r['text'] for r in phone_events(root) if r['text'].startswith('离开')]
+                self.assertEqual(exits, ['离开 相册（按前台切换估算 20 秒）', '离开 地图（按前台切换估算 20 秒）',
+                                         '离开 邮件（按前台切换估算 13 秒）', '离开 前台'])
+                self.assertIn('按前台切换估算 20 秒', query_history(root, {'app':'地图'})[0])
+
+    def test_phone_days_switches_backfill_and_recovery(self):
+        now = datetime(2026, 12, 27, 12)
+        admin, report = '/api/mobile/activity', '/api/mobile/report'
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, _), patch(
+                'veil.phone_activity.time', **{'time.return_value': now.timestamp()}):
+            root = Path(folder) / 'fixture'
+
+            def manage(action):
+                status, _, raw = self.request(port, admin, {'action': action})
+                self.assertEqual(status, 200)
+                return json.loads(raw)
+
+            def event(seconds, text):
+                return (now - timedelta(seconds=seconds)).astimezone().isoformat() + '|' + text
+
+            def send(*rows):
+                self.assertEqual(self.request(port, report, {'event': '\n'.join(rows)}, key=key)[0], 200)
+
+            key = manage('pair')['key']
+            send(event(50000, '打开 昨天专属'), event(46800, '打开 相册'))
+            self.assertIn('昨日 23:00:00 打开 相册（未收到离开记录）', query_history(root, {})[0])
+            self.assertEqual([row['text'] for row in phone_events(root)], ['打开 相册（昨日打开，未收到离开记录）'])
+            self.assertNotIn('相册', query_history(root, {'app': '地图'})[0])
+            send(event(32401, '打开 地图'), event(32400, '离开 相册'), event(32341, '离开 地图'))
+            today = query_history(root, {})[0]
+            self.assertNotIn('昨天专属', today)
+            self.assertIn('昨日 23:00:00–03:00:00', today)
+            self.assertIn('4 小时', today)
+            notices = [row['text'] for row in phone_events(root)]
+            self.assertEqual(notices, ['打开 地图', '离开 相册（打开到离开间隔 4 小时）', '离开 地图（打开到离开间隔 60 秒）'])
+            self.assertIn('60 秒', today)
+            self.assertIn('次日 03:00:00 离开', query_history(root, {'day':'yesterday', 'app':'相册'})[0])
+            send(*(event(200-i, f'前台 应用{i}') for i in range(128)))
+            send(event(300, '打开 补传相册'))
+            self.assertIn('补传相册', query_history(root, {'app': '补传相册'})[0])
+            self.assertIn('下一页 offset=6', query_history(root, {})[0])
+            self.assertIn('应用121', query_history(root, {'offset': 6, 'limit': 1})[0])
+            self.assertNotIn('补传相册', query_history(root, {})[0])
+            self.assertEqual(len(phone_events(root)), 132)
+            self.assertNotEqual(manage('pair')['key'], key)
+            self.assertEqual(self.request(port, report, {'event':'开始充电'}, key=key)[0], 403)
+            path = root / 'phone-activity.json'
+            path.write_text('{', encoding='utf8')
+            self.assertTrue(manage('list')['damaged'])
+            self.assertFalse(phone_events(root))
+            key = manage('pair')['key']
+            send('打开 邮件', '离开 邮件', '打开 邮件')
+            self.assertIn('未收到离开记录', query_history(root, {})[0])
+            path.write_text('{', encoding='utf8')
+            manage('disable')
+            self.assertFalse(path.exists())
+
+    @skipUnless(os.environ.get('VEIL_REQUIRE_CHAT_UI') == '1', 'requires a local browser')
+    def test_phone_pairing_survives_page_reload(self):
+        from playwright.sync_api import sync_playwright
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, _), sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None)
+            page = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+            page.goto(f'http://127.0.0.1:{port}/mobile/?view=appearance&t={KEY}')
+            page.get_by_text('iPhone 活动感知', exact=False).click()
+            page.get_by_text('配对快捷指令', exact=True).click()
+            page.get_by_text('复制配对码', exact=True).wait_for()
+            page.reload()
+            page.get_by_text('连接', exact=True).click()
+            page.get_by_text('复制配对码', exact=True).wait_for()
+            page.get_by_text('测试连接 · 上报当前页面').click()
+            page.get_by_text('连接成功', exact=False).wait_for()
+            page.get_by_text('时间线', exact=True).click()
+            page.get_by_text('前台', exact=True).wait_for()
+            browser.close()
 
     def test_phone_install_and_push_share_notification_icon_without_changing_chat_avatar(self):
         with (TemporaryDirectory() as folder,

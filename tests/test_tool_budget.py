@@ -17,10 +17,14 @@ from veil.core.veil_agent import Budget, Chat, Store, load_character
 PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'lab', 'self',
                 'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'other')
 # Modules whose tool definitions are plain values in the repository (MCP services define theirs at run time).
-SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents', 'veil.life.life_records', 'veil.life.wallet',
-                  'veil.tools.host_files', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
-                  'veil.chat.chat_search', 'veil.chat.interactions', 'veil.integrations.mcp_services', 'veil.life.virtual_cards',
-                  'veil.integrations.web_tools', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview', )
+SCHEMA_MODULES = (
+    'veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native',
+    'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents',
+    'veil.life.life_records', 'veil.life.wallet', 'veil.phone_activity', 'veil.tools.host_files',
+    'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
+    'veil.chat.chat_search', 'veil.chat.interactions', 'veil.integrations.mcp_services', 'veil.life.virtual_cards',
+    'veil.integrations.web_tools', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview',
+)
 
 
 def tool(name, text=''):
@@ -121,6 +125,65 @@ tool_groups = [{groups}]
             schema('mcp__galatea_garden__get_thread'), schema('mcp__galatea_garden__nostos_status'),
             schema('mcp__nowhere__walk'), schema('mcp__weather__today')]
         self.chat.mcp_services.has_stateful_services.return_value = False
+
+    def test_footprints_only_reads_reported_activity_after_expansion(self):
+        from veil.chat.tool_dispatch import _execute_tool_call
+        from veil.phone_activity import activity
+        directory = self.chat.store.root / self.cfg.id
+        key = activity(directory, 'pair', device='demo')['key']
+        activity(directory, 'report', device='demo', key=key, report='打开 相册\n电量 50\n已锁定\n开始充电')
+
+        def call(name, **args):
+            offered = chat_tools.tool_schemas(self.chat)
+            request = SimpleNamespace(id=name, function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+            return _execute_tool_call(self.chat, request, 'probe', name, False, offered=offered)
+
+        self.assertNotIn('footprints', self.names())
+        self.assertIn('footprints', call('expand_capability', groups=['self']).result)
+        result = call('footprints', app='相册')
+        self.assertEqual(result.state, '成功')
+        self.assertIn('打开 相册（未收到离开记录）', result.result)
+        self.assertNotIn('电量', result.result)
+        self.assertNotIn(key, result.result)
+        self.assertEqual(call('footprints', limit=0).state, '被拒绝')
+        activity(directory, 'report', device='demo', key=key, report='离开 相册')
+        self.assertIn('打开到离开间隔', call('footprints', limit=1).result)
+        activity(directory, 'disable', device='demo')
+        self.assertEqual(call('footprints').state, '被拒绝')
+
+    def test_phone_tool_reaches_model_without_logging_activity(self):
+        from tests.test_subagents import _call, _text_msg, _tool_msg
+        from veil.phone_activity import activity
+        self.cfg.provider['max_input_tokens'] = 65536
+        root = self.chat.store.root / self.cfg.id
+        key = activity(root, 'pair', device='fixture')['key']
+        activity(root, 'report', device='fixture', key=key, report='位置 31.22220,121.23333\n打开 样例相册')
+
+        def model(messages, **kwargs):
+            tools = {item['function']['name']: item['function'] for item in kwargs['tools']}
+            if self.chat.model.call_count == 1:
+                self.assertIn('样例相册', str(messages))
+                self.assertIn('31.222200', str(messages))
+                self.assertIn('footprints', str(tools['expand_capability']))
+                reply = _tool_msg([_call('expand_capability', {'groups':['self']}, 'expand')])
+            elif self.chat.model.call_count == 2:
+                self.assertIn('footprints', tools)
+                reply = _tool_msg([_call('footprints', {}, 'read')])
+            else:
+                receipt = next(m['content'] for m in messages if m.get('tool_call_id') == 'read')
+                self.assertIn('31.222200', receipt)
+                reply = _text_msg('Read it.')
+            return reply, 10, 2, 0
+
+        self.chat.model.side_effect = model
+        self.chat.send('Check recent activity.')
+        self.assertEqual(self.chat.model.call_count, 3)
+        activity(root, 'disable', device='fixture')
+        for path in root.rglob('*'):
+            if path.is_file():
+                data = path.read_bytes()
+                self.assertNotIn(b'31.222200', data, path.name)
+                self.assertNotIn('样例相册'.encode(), data, path.name)
 
     def test_retired_desktop_group_does_not_break_upgraded_role(self):
         from veil.core.agent_types import UserError

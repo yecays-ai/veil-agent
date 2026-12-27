@@ -685,12 +685,13 @@ class ToolTurn:
         call_id = f'{self.request_id}:{step}:{getattr(call, "id", None) or ("budget" if refusal else call_index)}'
         args, summary, cp_name, classified = self._preview_call(call, canonical_name)
         private_browser = private_browser_tool(self.mcp_services, cp_name)
-        if private_browser:
+        phone_lookup = cp_name == 'footprints'
+        if private_browser or phone_lookup:
             summary = cp_name
         if refusal:
             self._trace(display_call(self.cfg, call.function.name, summary, '被拒绝', refusal), 'tool')
             self.log_tool(call.function.name, summary, '被拒绝', call_id=call_id, detail=refusal)
-            if not self.autonomy:
+            if not self.autonomy and not phone_lookup:
                 self._record_checkpoint(call.function.name, args if isinstance(args, dict) else {}, '被拒绝', summary, refusal, classified, cp_name, call_id)
             return False, unsent_reply
         bg_job = (
@@ -701,7 +702,7 @@ class ToolTurn:
                       else isinstance(args, dict) and args.get('action') not in ('list', 'view') if cp_name in ('life_record', 'thought', 'pocket', 'ledger')
                       else args.get('action') in ('start', 'stop') if bg_job else classified)
         private_print = cp_name in PRIVATE_PRINT_TOOLS
-        private_result = private_print or bg_job or cp_name in ('thought', 'dig_back')
+        private_result = private_print or bg_job or phone_lookup or cp_name in ('thought', 'dig_back')
         record_inv = not (self.autonomy or private_result)
         side_effect = bool(classified if classified is not None else self.long_tasks.is_side_effect(cp_name))
         replay_se = replay_has_side_effect(cp_name, classified)
@@ -795,7 +796,7 @@ class ToolTurn:
             log_detail = display_detail = private_detail
         elif private_print or bg_job:
             log_detail = display_detail = 'Private printer tool.' if private_print else execution.summary
-        elif cp_name == 'dig_back':
+        elif phone_lookup or cp_name == 'dig_back':
             # The live result belongs to this request, never to a searchable copy of the chat.
             log_detail = display_detail = None
         elif cp_name == 'thought' and state == '成功':

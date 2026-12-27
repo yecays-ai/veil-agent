@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { ChevronLeft, RefreshCw, Square, Terminal } from "lucide-react";
+import { MobileActivityTimeline } from "./MobileActivityTimeline";
+import { ChevronLeft, Footprints, RefreshCw, Square, Terminal } from "lucide-react";
 import { api, messageStamp } from "../liveChat";
 import { parse as parseNowhere } from "./nowhereActivity.js";
 import { PendingApprovalCards, type Approval } from "./PendingApprovals";
@@ -7,7 +8,6 @@ import {
   HairlineSwitch,
   VEIL_ACCENT_STYLE,
   VEIL_MUTED,
-  VEIL_PANEL_STYLE,
   formatShortTime,
   useAsyncTask,
 } from "./uiPrimitives";
@@ -76,6 +76,7 @@ interface Props {
   onRefreshApprovals: () => void;
   onDecideApproval: (id: string, decision: "approved" | "denied") => Promise<void>;
   onBackMobile?: () => void;
+  onFootprints?: () => void;
 }
 
 const when = (s?: string | null) => formatShortTime(s || undefined, true);
@@ -166,6 +167,7 @@ export function AutonomousActivityView({
   onRefreshApprovals,
   onDecideApproval,
   onBackMobile,
+  onFootprints,
 }: Props) {
   const [filter, setFilter] = useState("all");
   const [selected, setSelected] = useState<string | null>(null);
@@ -503,88 +505,14 @@ export function AutonomousActivityView({
       {!mobileGroups.length ? (
         <p className="py-14 text-center text-[13px]" style={VEIL_MUTED}>暂无轨迹记录</p>
       ) : (
-        <div className="relative pl-5 space-y-5">
-          <span
-            aria-hidden="true"
-            className="absolute left-[7px] top-2 bottom-4 w-px"
-            style={{ backgroundColor: "var(--veil-border-strong)" }}
-          />
-          {mobileGroups.map((grp, gIdx) => (
-            <div key={grp.dayKey} className="space-y-3">
-              <div className="relative flex items-center gap-2.5">
-                <span
-                  aria-hidden="true"
-                  className="absolute -left-5 w-3.5 h-3.5 rounded-full flex items-center justify-center"
-                  style={{
-                    backgroundColor: grp.isToday ? "var(--veil-accent)" : "var(--veil-ink)",
-                    boxShadow: grp.isToday ? "0 0 0 3px var(--veil-accent-soft)" : "none",
-                  }}
-                >
-                  {grp.isToday && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
-                </span>
-                <span
-                  className={
-                    grp.isToday
-                      ? "px-2.5 py-0.5 rounded-full text-[11.5px] font-medium"
-                      : "font-editorial text-[16px] font-semibold"
-                  }
-                  style={grp.isToday ? VEIL_ACCENT_STYLE : { color: "var(--veil-ink)" }}
-                >
-                  {grp.label}
-                </span>
-                <span className="flex-1 border-t border-dashed" style={{ borderColor: "var(--veil-hairline)" }} />
-                <span className="font-mono-num text-[11px]" style={{ color: "var(--veil-ink-faint)" }}>{grp.items.length}</span>
-              </div>
-
-              <div className="space-y-2.5">
-                {grp.items.map((row, rIdx) => {
-                  const key = activityKey(row);
-                  const failed = activityFailed(row);
-                  const status = activityStatus(row);
-                  const isFeatured = gIdx === 0 && rIdx === 0;
-                  const timeText = when(row.started_at);
-                  const snippet = row.detail?.split("\n")[0]?.trim();
-                  return (
-                    <div key={key} className="relative">
-                      <span
-                        aria-hidden="true"
-                        className="absolute -left-[16.5px] top-4 w-2 h-2 rounded-full"
-                        style={{ backgroundColor: failed ? "var(--veil-danger)" : isFeatured ? "var(--veil-accent)" : "var(--veil-ink-muted)" }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => choose(row)}
-                        className={`w-full text-left rounded-[20px] px-4 py-3 cursor-pointer veil-press transition-all ${isFeatured ? "veil-accent-hero" : ""}`}
-                        style={isFeatured ? undefined : { ...VEIL_PANEL_STYLE, boxShadow: "var(--veil-shadow-bubble)", color: "var(--veil-ink)" }}
-                      >
-                        <div className="flex items-center justify-between gap-2 text-[11px]">
-                          <span className={`font-mono-num truncate ${isFeatured ? "opacity-80" : ""}`} style={isFeatured ? undefined : VEIL_MUTED}>
-                            {timeText}{row.source ? ` · ${row.source}` : ""}
-                          </span>
-                          <span
-                            className="px-2 py-0.5 rounded-full text-[10.5px] font-medium shrink-0"
-                            style={{
-                              backgroundColor: failed ? "rgba(184, 75, 67, 0.16)" : isFeatured ? "rgba(255, 255, 255, 0.18)" : "var(--veil-accent-soft)",
-                              color: failed ? "var(--veil-danger)" : isFeatured ? "inherit" : "var(--veil-accent)",
-                            }}
-                          >
-                            {status}
-                          </span>
-                        </div>
-                        <div className="mt-1 text-[14.5px] font-semibold truncate">{row.tool}</div>
-                        {snippet && (
-                          <p className={`mt-1 text-[12px] line-clamp-2 leading-relaxed ${isFeatured ? "opacity-85" : ""}`} style={isFeatured ? undefined : { color: "var(--veil-ink-secondary)" }}>
-                            {snippet}
-                          </p>
-                        )}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
+        <MobileActivityTimeline groups={mobileGroups.map(group => ({
+          ...group,
+          items: group.items.map(row => ({
+            key: activityKey(row), failed: activityFailed(row), status: activityStatus(row),
+            timeText: when(row.started_at), source: row.source, tool: row.tool,
+            snippet: row.detail?.split("\n")[0]?.trim(), onClick: () => choose(row),
+          })),
+        }))} />
       )}
     </div>
   );
@@ -615,6 +543,10 @@ export function AutonomousActivityView({
           </h1>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          {compact && onFootprints && <button type="button" aria-label="Footprints" onClick={onFootprints}
+            className="veil-press w-8 h-8 inline-flex items-center justify-center" style={{color:"var(--veil-accent)"}}>
+            <Footprints size={18} />
+          </button>}
           {compact && (
             <div className="inline-flex items-center p-0.5 rounded-full" style={{ backgroundColor: "var(--veil-surface-muted)", border: "1px solid var(--veil-hairline)" }}>
               {([["timeline", "时间线"], ["terminal", "终端"]] as const).map(([id, label]) => (

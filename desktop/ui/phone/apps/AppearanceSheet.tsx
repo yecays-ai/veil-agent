@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Bell, ChevronLeft, Image as ImageIcon, Trash2 } from "lucide-react";
+import { Bell, Footprints, ChevronLeft, Image as ImageIcon, Trash2 } from "lucide-react";
 import type { MobilePushState } from "../../src/mobileTransport";
 import { api } from "../../src/liveChat";
 import type { BuiltinAppId, DesktopState, LayoutPresetId, ThemeId } from "../model/types";
@@ -11,6 +11,7 @@ import { RangeSliders, useAsyncTask } from "../../src/components/uiPrimitives";
 import { PhonePresetButtons, PhoneThemeButtons, PhoneWallpaperBackdrop } from "../shell/PhoneViewportShell";
 
 interface AppearanceSheetProps {
+  userName: string;
   theme: ThemeId;
   preset: LayoutPresetId;
   desktopState: DesktopState;
@@ -34,6 +35,7 @@ interface AppearanceSheetProps {
 }
 
 export function AppearanceSheet({
+  userName,
   theme,
   preset,
   desktopState,
@@ -119,6 +121,13 @@ export function AppearanceSheet({
             </div>
           </div>
         )}
+
+        <button type="button" className="widget-surface rounded-[22px] p-4 flex items-center gap-2.5"
+          onClick={() => onOpenView("footprints")}>
+          <Footprints size={18} style={{ color: "var(--veil-accent)" }} />
+          <span className="text-[14px] font-semibold">{userName}’s Footprints</span>
+          <span className="ml-auto text-[12px]">iPhone 活动感知 ›</span>
+        </button>
 
         <div className="widget-surface rounded-[22px] p-4 flex flex-col gap-3">
           <div className="flex items-center justify-between">

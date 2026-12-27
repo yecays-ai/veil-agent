@@ -10,7 +10,7 @@ import h11
 import uvicorn
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
-from starlette.routing import Route
+from starlette.routing import Route, Router
 from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from veil.brain.memory_tool_protocol import (
@@ -181,7 +181,7 @@ class HTTPTransport:
 
 
 class Listener:
-    def __init__(self, address, handler, *, tls=None):
+    def __init__(self, address, handler, *, tls=None, lifespan=None):
         self.socket = socket.socket()
         try:
             if os.name != 'nt':
@@ -198,7 +198,9 @@ class Listener:
         self._thread_lock = threading.Lock()
         self._stop_requested = False
         app = handler.asgi(self)
-        config = uvicorn.Config(app, access_log=False, log_config=None, lifespan='off',
+        if lifespan:
+            app = Router(default=app, redirect_slashes=False, lifespan=lifespan)
+        config = uvicorn.Config(app, access_log=False, log_config=None, lifespan='on' if lifespan else 'off',
                                 proxy_headers=False, ws='none', timeout_graceful_shutdown=5,
                                 http=_TimedH11Protocol)
         try:

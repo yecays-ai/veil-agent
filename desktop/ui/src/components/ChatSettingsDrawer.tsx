@@ -35,6 +35,7 @@ interface ChatSettingsDrawerProps {
   onChangeChatWallpaper: (dataUrl: string | null) => void;
   showTranslation?: boolean;
   onToggleTranslation?: () => void;
+  onFootprints: () => void;
   phonePush?: MobilePushState | null;
   onPhonePush?: (enabled: boolean) => void;
 }
@@ -105,6 +106,7 @@ export function ChatSettingsDrawer({
   showTranslation,
   onToggleTranslation,
   phonePush,
+  onFootprints,
   onPhonePush,
 }: ChatSettingsDrawerProps) {
   const [remark, setRemark] = useState("");
@@ -184,6 +186,11 @@ export function ChatSettingsDrawer({
             )}
           </section>
         )}
+
+        {phonePush && <button type="button" onClick={onFootprints}
+          className="w-full flex items-center justify-between rounded-[20px] p-4 text-sm font-semibold" style={VEIL_CARD_STYLE}>
+          {userName}’s Footprints <span style={VEIL_MUTED}>›</span>
+        </button>}
 
         <section className="rounded-[20px] p-4 space-y-3.5" style={VEIL_CARD_STYLE}>
           <div className="flex items-center justify-between">
