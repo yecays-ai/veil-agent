@@ -22,7 +22,7 @@ from veil.brain.storage import brain_events, brain_writer  # noqa: E402
 from veil.brain.storage.brain_lock import write_lock  # noqa: E402
 from veil.brain.storage.brain_migrate import pending_review  # noqa: E402
 from veil.brain.storage.brain_read import connect_readonly  # noqa: E402
-from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, sha256_hex  # noqa: E402
+from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, event_clock_time, sha256_hex  # noqa: E402
 from veil.core.veil_agent import Store  # noqa: E402
 
 
@@ -239,6 +239,8 @@ def recover_slice(
 ) -> dict[str, Any]:
     """Idempotently append a dropped slice to its event story and projection."""
     role, db = Path(role_dir), Path(db_path)
+    if not db.is_file():
+        raise FileNotFoundError(db)
     key = make_recovery_source_key(memory_id, from_time, to_time)
     legacy = _legacy_recovery_key(memory_id, from_time, to_time)
     marker = {'ts': _now_iso(), 'kind': 'p6-s2-recovery', 'memory_id': memory_id,
@@ -293,13 +295,21 @@ def recover_slice(
             brain_writer.apply_update_memory(conn, memory_id, {'body': append(mem[0])}, state='pending',
                                              archive_body=event.get('story'), event_id=eid,
                                              operation_reason=f'p6-s2-recover:{from_time}..{to_time}')
-            event.update(story=append(event.get('story')), story_source='p6-s2-recovery', dirty=False)
-            brain_events.upsert_event(conn, event, commit=False, ensure=False)
             brain_events.upsert_stage(conn, {
                 'stage_id': sid, 'event_id': eid, 'at': to_time, 'saved_at': marker['ts'],
                 'state': 'committed', 'text': summary, 'source_key': key,
                 'source': {'type': 'p6-s2-recovery', 'from_time': from_time, 'to_time': to_time, 'message_ids': ids},
             }, commit=False, ensure=False)
+            count, = conn.execute("SELECT count(*) FROM event_stages WHERE event_id=? AND state='committed'", (eid,)).fetchone()
+            event.update(stage_count=count, story=append(event.get('story')), last_saved_at=marker['ts'])
+            for field, pick in (('first_at', min), ('last_at', max)):
+                previous = event.get(field)
+                if not event_clock_time(previous) or pick(previous, to_time, key=event_clock_time) == to_time:
+                    event[field], event[field + '_known'] = to_time, True
+            if event.get('story_source') != 'panel':
+                event['story_source'] = 'p6-s2-recovery'
+            event['story_coverage'] = [*(event.get('story_coverage') or []), sid]
+            brain_events.upsert_event(conn, event, commit=False, ensure=False)
             brain_events.append_ledger(conn, 'stage-evidence', {
                 'at': marker['ts'], 'event_id': eid, 'stage_id': sid, 'memory_id': memory_id,
                 'source_key': key, 'message_ids': ids, 'evidence': [{'kind': 'chat', 'message_id': mid} for mid in ids],

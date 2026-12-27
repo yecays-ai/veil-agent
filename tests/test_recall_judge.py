@@ -101,6 +101,7 @@ class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
         self.recall(memory)
         self.assertEqual(self.embedder.calls, 0)
         self.assertTrue(memory.last_recall_debug['retrieval']['model_mismatch'])
+        self.assertEqual(memory.last_recall_debug['retrieval']['embedding'], 'skipped')
         self.assertTrue(self.model.calls)
 
     def test_a_memory_found_only_by_vector_is_recalled_and_the_weak_hit_is_dropped(self):

@@ -272,6 +272,8 @@ class TestRecoverHistory(RecoveryHistoryFixture):
             self.assertEqual(_count(db, 'versions'), 1)
             story, title, status = db.execute("SELECT story,title,status FROM events WHERE event_id='evt-recover-001'").fetchone()
             self.assertEqual((title, status), ('Test event', 'active'))
+            event, = brain_events.read_rows(db, 'events', 'evt-recover-001')
+            self.assertEqual((event['stage_count'], event['story_coverage']), (1, [result1['stage_id']]))
             self.assertIn('Full day story', db.execute('SELECT old_content FROM versions').fetchone()[0])
             body, state = db.execute("SELECT body,vector_state FROM memories WHERE id='mem-recover-001'").fetchone()
             self.assertIn('Chat message 0 from Peter', story)
@@ -290,6 +292,16 @@ class TestRecoverHistory(RecoveryHistoryFixture):
             self.recover()
         with self._open() as db:
             self.assertEqual(_count(db, 'experience_recoveries'), 0)
+
+    def test_historical_recovery_preserves_the_owners_newer_story_and_dates(self):
+        with self._open() as db, db:
+            db.execute("UPDATE events SET story_source='panel',last_at='2026-12-01T00:00:00+08:00'")
+            brain_writer.refresh_digest(db)
+        self.recover()
+        with self._open() as db:
+            event, = brain_events.read_rows(db, 'events', 'evt-recover-001')
+            self.assertEqual((event['story_source'], event['last_at']), ('panel', '2026-12-01T00:00:00+08:00'))
+            self.assertTrue(event['story'].startswith('Full day story'))
 
     def test_recover_locked_event_refused(self):
         with self._open() as db, db:

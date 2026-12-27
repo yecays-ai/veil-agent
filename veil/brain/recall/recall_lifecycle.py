@@ -132,7 +132,8 @@ class RecallLifecycle:
                                  embedding_wait_ms=round((time.monotonic() - started) * 1000, 1))
                     raise
                 if vector is not None:
-                    debug.update(embedding='shared', embedding_wait_ms=round((time.monotonic() - started) * 1000, 1))
+                    debug.update(embedding='shared' if vector else 'skipped',
+                                 embedding_wait_ms=round((time.monotonic() - started) * 1000, 1))
             if vector is None:
                 if (embedder := self.embedder()) is None:
                     raise RuntimeError('embedder unavailable')
