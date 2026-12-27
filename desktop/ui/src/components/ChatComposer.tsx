@@ -5,10 +5,13 @@ import { ChevronDown, Plus, Sparkles, Square, X } from "lucide-react";
 import type { ChatMessage, ChatUploads, ReasoningEffort } from "../types/veil";
 import { RequestReplyStarIcon, SendSoftIcon, TranslateSoftIcon } from "./icons/VeilIcons";
 import { prepareChatFile } from "./LiveMedia";
-import { ComposerDrawer, type DrawerActions, type MobileModelPickerProps, type TrayTab } from "./ComposerDrawer";
+import { ComposerDrawer, type DrawerActions, type TrayTab } from "./ComposerDrawer";
+import type { useChatDraft } from "../useChatDelivery";
+import type { ModelPickerProps } from "./TopModelIsland";
 import { errorMessage, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
 
 interface ChatComposerProps extends DrawerActions {
+  draft: Pick<ReturnType<typeof useChatDraft>, "text" | "files">;
   onSend: (text: string, setText: React.Dispatch<React.SetStateAction<string>>, uploads?: ChatUploads) => Promise<void>;
   onDraftChange: (text: string) => void;
   onSendVoice?: (blob: Blob, duration: number) => Promise<void>;
@@ -25,7 +28,7 @@ interface ChatComposerProps extends DrawerActions {
   isBusy?: boolean;
   compactMobile?: boolean;
   peterName?: string;
-  modelPicker?: MobileModelPickerProps;
+  modelPicker?: ModelPickerProps;
   onOpenChatSettings?: () => void;
 }
 
@@ -50,6 +53,7 @@ function FilePreview({ file, remove }: { file: File; remove: () => void }) {
 }
 
 export function ChatComposer({
+  draft,
   onSend,
   onDraftChange,
   onSendVoice,
@@ -70,8 +74,7 @@ export function ChatComposer({
   onOpenChatSettings,
   ...drawerActions
 }: ChatComposerProps) {
-  const [text, setText] = useState("");
-  const [files, setFiles] = useState<File[]>([]);
+  const { text: [text, setText], files: [files, setFiles] } = draft;
   const [preparingFiles, setPreparingFiles] = useState(false);
   const [fileError, setFileError] = useState("");
   const [keyboardVisible, setKeyboardVisible] = useState(false);
@@ -124,7 +127,6 @@ export function ChatComposer({
     el.style.height = `${Math.max(compactMobile ? 24 : 44, Math.min(el.scrollHeight, compactMobile ? 104 : 152))}px`;
   }, [text, compactMobile, voiceActive]);
 
-  // Match #701 mobile-bridge.js: sync tray/composing BEFORE blur so switching keyboard -> panel never triggers premature reply.
   const setTrayState = (nextOpen: boolean, nextTab: TrayTab = "main") => {
     onTrayOpenChange(nextOpen);
     setTrayOpen(nextOpen);
@@ -133,7 +135,6 @@ export function ChatComposer({
     if (nextOpen && compactMobile) textareaRef.current?.blur();
   };
 
-  // Keep iOS soft keyboard open when tapping composer buttons while editing draft (#701 keepDraftFocus).
   const keepDraftFocus = (e: React.PointerEvent | React.MouseEvent) => {
     if (compactMobile && e.button === 0 && document.activeElement === textareaRef.current) e.preventDefault();
   };

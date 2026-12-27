@@ -106,10 +106,8 @@ export const WalletPage: React.FC<WalletPageProps> = ({
 
       )}
 
-      {/* === PETER'S VIRTUAL POCKET WALLET === */}
       {activeMember === 'peter' ? (
         <div className="space-y-4">
-          {/* 1. Peter Pocket Card (Linen Parchment) */}
           <section
             aria-label={names.peter + " 的口袋零花钱"}
             className="rounded-[24px] bookkeeping-linen border border-[#E0D5C5] px-5 pt-4 pb-3.5 shadow-[0_10px_28px_-16px_rgba(61,51,42,0.16)]"
@@ -124,7 +122,6 @@ export const WalletPage: React.FC<WalletPageProps> = ({
               {formatSignedCurrency(peterWalletState.pocketBalance)}
             </div>
 
-            {/* Three Independent Quick Actions: +奖励 / -支出 / -罚款 */}
             <div className="mt-4 grid grid-cols-3 gap-2">
               <button
                 type="button"
@@ -150,7 +147,6 @@ export const WalletPage: React.FC<WalletPageProps> = ({
             </div>
           </section>
 
-          {/* 2. 储蓄罐 (Piggy Bank & Goal Progress) */}
           <section aria-label="储蓄罐与目标" className="warm-card rounded-[22px] px-4 py-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
@@ -192,7 +188,6 @@ export const WalletPage: React.FC<WalletPageProps> = ({
               )}
             </div>
 
-            {/* Progress Track */}
             <div className="mt-3 h-[6px] w-full rounded-full bg-ledger-surface-muted overflow-hidden">
               <div
                 className="h-full rounded-full transition-all duration-300"
@@ -203,7 +198,6 @@ export const WalletPage: React.FC<WalletPageProps> = ({
               />
             </div>
 
-            {/* Piggy Bank Actions */}
             <div className="mt-3.5 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <button
@@ -233,7 +227,6 @@ export const WalletPage: React.FC<WalletPageProps> = ({
             </div>
           </section>
 
-          {/* 3. 零花钱小票 (Receipt Timeline — Tap to Edit/Delete) */}
           <section
             aria-label="零花钱小票"
             className="bg-ledger-surface-strong rounded-[22px] border border-ledger-border shadow-[0_6px_20px_-14px_rgba(61,51,42,0.14)] px-4 pt-4 pb-2"
@@ -244,7 +237,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
 
             {peterWalletState.receipts.length === 0 ? (
               <div className="py-10 text-center text-[12px] text-ledger-ink-muted">
-                小票还是空的，试试上面的奖励或罚款记一笔
+                暂无小票
               </div>
             ) : (
               <div className="divide-y divide-dashed divide-ledger-surface-muted">
@@ -287,9 +280,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
           </section>
         </div>
       ) : (
-        /* === LAN'S WALLET (Matched Linen Card Style + Real Accounts) === */
         <div className="space-y-4">
-          {/* Matched Warm Linen Summary Card */}
           <section
             aria-label={names.lan + " 的小钱包"}
             className="rounded-[24px] bookkeeping-linen border border-[#E0D5C5] px-5 pt-4 pb-4 shadow-[0_10px_28px_-16px_rgba(61,51,42,0.16)]"
@@ -320,11 +311,10 @@ export const WalletPage: React.FC<WalletPageProps> = ({
             </div>
           </section>
 
-          {/* Real Accounts List */}
           <section aria-label="账户列表">
             <div className="px-1.5 mb-1.5 flex items-center justify-between">
               <span className="text-[11px] font-medium text-ledger-ink-muted">
-                名下账户（点击可校对余额）
+                名下账户
               </span>
               <button
                 type="button"
@@ -370,7 +360,6 @@ export const WalletPage: React.FC<WalletPageProps> = ({
             </div>
           </section>
 
-          {/* Quick Jump to API Cost (shown on mobile wallet tab; desktop already has top live API bar) */}
           {onChangeMember && (
             <button
               type="button"
@@ -396,7 +385,6 @@ export const WalletPage: React.FC<WalletPageProps> = ({
         </div>
       )}
 
-      {/* Peter Action Bottom Sheet */}
       <PeterActionSheet
         mode={peterActionMode}
         currentGoalTitle={peterWalletState.goalTitle}

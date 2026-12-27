@@ -18,7 +18,6 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
   const inputValue = draft ?? String(wallet.monthlyBudget);
 
   const handleInputChange = (raw: string) => {
-    // Allow any digits and at most one decimal point with up to 2 decimal places
     const cleaned = raw.replace(/[^\d.]/g, '');
     const parts = cleaned.split('.');
     if (parts.length > 2) return;

@@ -156,7 +156,6 @@ export function SettingsAppearanceTab({
       <section className={`${VEIL_PANEL} space-y-4`} style={VEIL_PANEL_STYLE}>
         <div>
           <h2 className="text-[14.5px] font-semibold">主题风格</h2>
-          <p className="text-[12px] mt-0.5" style={VEIL_MUTED}>切换全站色彩与聊天气泡基调</p>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {THEME_OPTIONS.map((card) => {
@@ -199,7 +198,7 @@ export function SettingsAppearanceTab({
             strong
             className={`${VEIL_PANEL} space-y-4`}
             title="背景图片"
-            description="上传自定义背景照片，支持调节透明度与高斯模糊"
+
             imageUrl={wallpaperUrl || null}
             onChange={(url) => onChangeWallpaper?.(url)}
             blur={appearance.wallpaperBlur}
@@ -239,7 +238,6 @@ export function SettingsAppearanceTab({
               style={{ borderTop: "1px solid var(--veil-hairline)" }}>
               <div>
                 <div className="text-[13px] font-medium">聊天气泡字号</div>
-                <div className="text-[11.5px] mt-0.5" style={VEIL_MUTED}>调节聊天正文的阅读大小</div>
               </div>
               <div className="flex items-center gap-1.5 p-1 rounded-full" style={{ backgroundColor: "var(--veil-surface-muted)" }}>
                 {([["compact", "紧凑"], ["normal", "标准"], ["large", "舒适"]] as const).map(([id, label]) => (
@@ -260,7 +258,7 @@ export function SettingsAppearanceTab({
           <CustomCssSection
             className={`${VEIL_PANEL} space-y-3.5`}
             title="全局自定义 CSS"
-            description="作用于全站界面；聊天室内的「聊天专属 CSS」可单独覆盖此处样式"
+
             value={appearance.globalCustomCss}
             onChange={(globalCustomCss) => patchAppearance({ globalCustomCss })}
             presets={[
@@ -277,7 +275,6 @@ export function SettingsAppearanceTab({
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-[14.5px] font-semibold">配置总览</h2>
-            <p className="text-[12px] mt-0.5" style={VEIL_MUTED}>按需核对当前角色的配置与运行时生效状态</p>
           </div>
           <button
             type="button"

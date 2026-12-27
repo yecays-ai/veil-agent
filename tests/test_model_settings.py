@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from veil.core.model_settings import FOLLOW_CHAT, ModelSettings, SettingsError
+from veil.core.model_settings import FOLLOW_CHAT, ModelSettings, SettingsConflict, SettingsError
 from veil.core.veil_agent import Budget, Chat, Store, background_cfg, load_character, make_model
 from veil.core.agent_types import BudgetExceeded, UserError
 
@@ -250,6 +250,32 @@ class ModelSettingsTests(unittest.TestCase):
                                            if k in ('id', 'name', 'base_url')}], 'models': [model]}
         view = cfg.models.save(payload)
         return cfg, next(m['id'] for m in view['models'] if not m['builtin'])
+
+    def test_stale_catalog_or_presets_cannot_remove_another_devices_changes(self):
+        settings = load_character(self.root, 'test').models
+        before = settings.public()['revision']
+        after = settings.save({**RELAY, 'revision': before, 'presets': {'desk': {'top_p': 0.6}}})
+        settings = load_character(self.root, 'test').models
+        for change in ({'endpoints': [], 'models': []}, {'presets': {'phone': {}}}):
+            with self.assertRaises(SettingsConflict):
+                settings.save({**change, 'revision': before})
+        self.assertEqual(settings.public(), after)
+
+    def test_role_options_preserve_other_roles_and_reject_stale_edits(self):
+        cfg, model = self.add_relay()
+        settings = cfg.models
+        previous = settings.public()['use']['peter']
+        patch = {'role_options': {'role': 'peter', 'model': previous,
+                                  'previous': {}, 'values': {'temperature': 0.4}}}
+        settings.save({'request_parameters': {'role': 'glance', 'values': {'top_p': 0.7}}})
+        settings.save(patch)
+        expected = {'peter': {'temperature': 0.4}, 'glance': {'top_p': 0.7}}
+        with self.assertRaises(SettingsConflict):
+            settings.save(patch)
+        self.assertEqual(load_character(self.root, 'test').models.public()['request_options'], expected)
+        settings.save({'use': {'peter': model}})
+        with self.assertRaises(SettingsConflict):
+            settings.save(patch)
 
     def test_phone_parameters_save_and_reset_keep_desktop_only_values(self):
         cfg, _ = self.add_relay()

@@ -45,7 +45,7 @@ export function useChatScroll(
   }, [jumpToMessageId]);
 
   const handleJumpToMessage = (messageId: string) => {
-    const node = scrollContainerRef.current?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`)?.closest("div[data-message-id]");
+    const node = scrollContainerRef.current?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
     if (!node) return false;
     followBottom.current = false;
     node.scrollIntoView({ behavior: "auto", block: "center" });

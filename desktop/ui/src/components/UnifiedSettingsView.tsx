@@ -88,7 +88,9 @@ export function UnifiedSettingsView({
     return Boolean(
       await task.run(async () => {
         try {
-          const data = await api<{ models: SettingsView }>(path, change);
+          const replacesList = "endpoints" in change || "builtin_overrides" in change || "presets" in change;
+          const body = replacesList && view?.revision ? { ...change, revision: view.revision } : change;
+          const data = await api<{ models: SettingsView }>(path, body);
           setView(data.models);
           return true;
         } catch (e) {

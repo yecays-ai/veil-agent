@@ -39,7 +39,7 @@ export function MemoryReviewDialog({ autoOpen = false, onClose }: { autoOpen?: b
       <button type="button" className="px-3 py-1.5 rounded-full text-xs cursor-pointer" style={{ background: "var(--veil-surface-muted)" }} onClick={openModal}>
         待核查草稿
       </button>
-      <ModalShell open={open} onClose={closeModal} ariaLabel="待核查的记忆草稿" maxWidth="max-w-[560px]" panelClassName="rounded-[22px] p-4 max-h-[80dvh] overflow-auto veil-scroll">
+      <ModalShell open={open} onClose={closeModal} ariaLabel="待核查的记忆草稿" maxWidth="max-w-[560px]" panelClassName="rounded-[22px] p-4">
         <header className="flex justify-between gap-2 mb-3">
           <h2 className="text-base font-medium">待核查的记忆草稿</h2>
           <button type="button" aria-label="关闭" className="cursor-pointer" onClick={closeModal}>×</button>

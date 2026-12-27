@@ -476,7 +476,6 @@ const MIME_BY_EXT: Record<string, string> = {
 };
 const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
-// Preserve the existing upload limits and native media kinds; compress oversized photos only.
 export async function prepareChatFile(file: File): Promise<File> {
   const mime = file.type || MIME_BY_EXT[file.name.toLowerCase().split(".").at(-1) || ""] || "";
   if (!IMAGE_MIMES.has(mime) && !["application/pdf", "video/mp4", "video/webm", "video/quicktime"].includes(mime))

@@ -10,6 +10,7 @@ import { SecondaryDrawer, FavoritesPanelContent } from "./components/SecondaryDr
 import { AutonomousActivityView } from "./components/AutonomousActivityView";
 import { usePendingApprovals } from "./components/PendingApprovals";
 import { ChatWorkspace, type ChatIntent, type ChatIntentPayload } from "./components/ChatWorkspace";
+import { useChatDraft } from "./useChatDelivery";
 import { VeilWallpaperLayer, APPEARANCE_KEY, THEME_OPTIONS, loadAppearance, saveAppearance, type DesktopAppearance } from "./components/VeilWallpaperLayer";
 import { errorMessage, useStoredString } from "./components/uiPrimitives";
 import {
@@ -82,25 +83,27 @@ function initialTheme(): ThemeId {
     const found = THEME_OPTIONS.find((t) => t.native === saved)?.id;
     if (found) return found;
   } catch {
-    // Ignore storage access errors
   }
   return phone ? "mist" : "parchment";
 }
 
 const mayNavigate = () => window.dispatchEvent(new Event("veil:before-navigate", { cancelable: true }));
 
+function useMediaQuery(query: string) {
+  const [matches, setMatches] = useState(() => matchMedia(query).matches);
+  useEffect(() => {
+    const media = matchMedia(query);
+    const update = () => setMatches(media.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, [query]);
+  return matches;
+}
+
 export default function App() {
   const home = () => {
     if (!mayNavigate()) return;
-    if (phone) {
-      setActiveNav("home");
-      return;
-    }
-    if (window.parent !== window) {
-      window.parent.postMessage({ type: "veil:phone-home" }, location.origin);
-      return;
-    }
-    location.assign(phoneUrl());
+    setActiveNav("home");
   };
   const [activeNav, setActiveNav] = useState<NavId>(() => mapView(params.get("view")));
   const [initialPhoneAppearance, setInitialPhoneAppearance] = useState(() => params.get("view") === "appearance");
@@ -111,7 +114,6 @@ export default function App() {
     ledger: "home" | "wallet" | "api_budget";
     cognition: "memories" | "cognition" | "events";
   }>({ review: false, ledger: detachedView === "me" ? "wallet" : "home", cognition: params.get("view") === "brain-cognition" ? "cognition" : params.get("view") === "workspace-events" ? "events" : "memories" });
-  // SPA navigation keeps the current app on refresh without forcing a page reload.
   useEffect(() => {
     if (!phone) return;
     const view = activeNav === "home" ? (initialPhoneAppearance ? "appearance" : undefined) : activeNav === "favorites" ? "favorites" : activeNav === "memory-vault" && navTarget.cognition !== "memories" ? (navTarget.cognition === "events" ? "workspace-events" : "brain-cognition") : NATIVE_VIEW[activeNav];
@@ -127,7 +129,9 @@ export default function App() {
   const [appearance, setAppearance] = useState<DesktopAppearance>(loadAppearance);
   const [wallpaperUrl, updateWallpaper] = useStoredString("veil.desktop.wallpaper");
   const [chatWallpaperUrl, updateChatWallpaper] = useStoredString("veil.desktop.chat-wallpaper");
-  const [mobile, setMobile] = useState(() => window.matchMedia("(max-width:600px)").matches);
+  const narrow = useMediaQuery("(max-width:600px)");
+  const compactActivity = useMediaQuery("(width < 1024px), (height < 560px)");
+  const mobile = !!phone || narrow;
   const [selectedProvider, setSelectedProvider] = useState<string | null>(null);
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
   const [pushState, setPushState] = useState<MobilePushState | null>(null);
@@ -172,12 +176,9 @@ export default function App() {
       if (view === "bookkeeping") setNavTarget((t) => ({ ...t, ledger: target === "api_budget" ? "api_budget" : "home" }));
       return true;
     };
-    const showApproval = (id?: string) => {
-      if (open("chat") && id) pushIntent({ type: "approval", id });
+    const openNotification = (id?: string) => {
+      if (open("chat")) pushIntent({ type: "notification", id });
     };
-    const query = matchMedia("(max-width:600px)");
-    const onResize = () => setMobile(query.matches);
-    query.addEventListener("change", onResize);
 
     void bridge.getVisualTheme?.().then(applyTheme);
     void bridge.getAvatar().then(setAvatar).catch(() => {});
@@ -191,15 +192,14 @@ export default function App() {
       bridge.onShowView?.(open),
       bridge.onShowActivity?.(() => open("activity")),
       bridge.onShowSettings?.(() => open("more")),
-      bridge.onOpenApprovals?.(showApproval),
+      bridge.onOpenApprovals?.(openNotification),
       bridge.onOpenLifeRecord?.((id) => { if (open("life")) setNavTarget((t) => ({ ...t, life: id })); }),
       bridge.onOpenInstruction?.((id) => open("instructions", id)),
       bridge.onThemeChanged?.(applyTheme),
       bridge.onAvatarChanged?.(setAvatar),
     ];
-    const offPush = phone?.setPushRouteHandler((route) => showApproval(route.startsWith("approval=") ? route.slice(9) : undefined));
+    const offPush = phone?.setPushRouteHandler((route) => openNotification(route.startsWith("approval=") ? route.slice(9) : undefined));
     return () => {
-      query.removeEventListener("change", onResize);
       window.removeEventListener("storage", appearanceChanged);
       off.forEach((unsubscribe) => { if (typeof unsubscribe === "function") unsubscribe(); });
       offPush?.();
@@ -215,19 +215,20 @@ export default function App() {
     return phone.configurePush(setPushState);
   }, []);
 
+  const draft = useChatDraft();
   const signals = useRef<TimelineSignals>({ error: fail });
   const timeline = useLiveTimeline(chatScope, signals, chatScope || detachedView === "life");
   const pendingApprovals = usePendingApprovals(chatScope || detachedView === "activity", !detached);
   const { approvals, approvalError, refreshApprovals, decideApproval } = pendingApprovals;
 
   useEffect(() => {
-    if (detached && !["peter", "my-profile", "chat"].includes(detachedView || "")) return;
+    if (!timeline.snapshot || (detached && !["peter", "my-profile", "chat"].includes(detachedView || ""))) return;
     let live = true;
     void api<{ relationship: NonNullable<typeof timeline.relationship> }>("/api/message/action", { action: "relationship_state" })
       .then((v) => { if (live) timeline.setRelationship(v.relationship); })
       .catch(() => { if (live) timeline.setRelationship(null); });
     return () => { live = false; };
-  }, []);
+  }, [timeline.snapshot?.started_at]);
 
   useEffect(() => {
     if (activeNav !== "favorites" && !(activeNav === "journal" && chatScope) && !(phone && activeNav === "home")) return;
@@ -236,7 +237,7 @@ export default function App() {
       .then((items) => { if (alive) setFavorites(items); })
       .catch(fail);
     return () => { alive = false; };
-  }, [activeNav, timeline.favoriteRevision]);
+  }, [activeNav, timeline.archiveRevision]);
 
   const characterName = timeline.snapshot?.character_name || timeline.snapshot?.name || "角色";
   const displayName = timeline.relationship?.user.remark || characterName;
@@ -269,11 +270,18 @@ export default function App() {
     const peterOpts = { ...(request_options?.peter || {}) };
     if (next) peterOpts.reasoning_effort = next;
     else delete peterOpts.reasoning_effort;
-    void api("/api/models", { request_options: { ...request_options, peter: peterOpts } }).catch(fail);
+    void api("/api/models", {
+      role_options: { role: "peter", model: activeModelId, previous: request_options?.peter || {}, values: peterOpts },
+    }).catch(fail);
   };
-  const toggleFavorite = (id: string, favorite?: boolean) => {
-    const existing = timeline.messages.find((m) => m.id === id) || favorites.find((m) => m.id === id);
-    void api("/api/message/action", { action: "favorite", message_id: id, favorite: favorite ?? !existing?.bookmarkedByUser }).catch(fail);
+  const toggleFavorite = async (id: string, favorite = false) => {
+    try {
+      await api("/api/message/action", { action: "favorite", message_id: id, favorite });
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
   };
   const jumpToChatMessage = (id: string) => {
     if (nav("chat")) pushIntent({ type: "message", id });
@@ -301,11 +309,15 @@ export default function App() {
     onJumpToMessage: jumpToChatMessage,
   };
 
-  const modelIsland = { models, providers, activeModelId, selectedProvider,
+  const providerId = providers.some((p) => p.id === selectedProvider)
+    ? selectedProvider : models.find((m) => m.id === activeModelId)?.providerId || providers[0]?.id;
+  const modelIsland = { models, providers, activeModelId, selectedProvider: providerId,
+    providerModels: models.filter((m) => m.providerId === providerId),
     onSelectProvider: setSelectedProvider, onSelectModel: changeModel };
 
   const chatPage = (
     <ChatWorkspace
+      draft={draft}
       chatScope={chatScope}
       mobile={mobile}
       onBackMobile={phone ? home : undefined}
@@ -328,6 +340,11 @@ export default function App() {
       onChangeChatWallpaper={updateChatWallpaper}
       intent={chatIntent}
       onNavigate={nav}
+      onOpenLifeRecord={(id) => {
+        if (window.veilDesktop.openLifeRecord) {
+          void window.veilDesktop.openLifeRecord(id).then((opened) => { if (!opened) setError("无法打开生活记录"); }).catch(fail);
+        } else if (nav("journal")) setNavTarget((t) => ({ ...t, life: id }));
+      }}
       onOpenMemoryReview={() => { setNavTarget((t) => ({ ...t, review: true })); nav("diagnostics"); }}
       onToggleFavorite={toggleFavorite}
       phonePush={phone ? pushState : undefined}
@@ -346,7 +363,7 @@ export default function App() {
         onBackMobile={phone ? home : undefined}
         revision={timeline.lifeRevision}
         together={timeline.together.today ? timeline.together : null}
-        onTogetherChange={chatScope ? timeline.setTogether : undefined}
+        onTogetherChange={timeline.setTogether}
         targetRecordId={navTarget.life}
         favoriteQuoteMessages={favoriteMessages}
         onJumpToChatMessage={chatScope ? jumpToChatMessage : undefined}
@@ -359,7 +376,7 @@ export default function App() {
     footprints: phone && <PhoneActivity userName={userName} onBack={home} revision={timeline.snapshot?.footprint_revision} />,
     activity: (
       <AutonomousActivityView
-        mode={mode}
+        mode={compactActivity ? "mobile" : mode}
         snapshot={timeline.snapshot}
         detached={detached}
         onBackMobile={phone ? home : undefined}
@@ -394,7 +411,7 @@ export default function App() {
         theme={theme}
         userName={userName}
         characterName={characterName}
-        phoneShell={mobile && !detached}
+        phoneShell={!!phone}
         view={navTarget.ledger}
         onExit={() => (phone ? home() : detached ? void window.veilDesktop.windowControl?.("close") : nav("chat"))}
       />
@@ -426,7 +443,7 @@ export default function App() {
 
   const pageContent =
     activeNav === "favorites" ? (
-      mobile || detached ? (
+      phone ? (
         <div
           className="p-4 overflow-y-auto veil-scroll flex-1"
           style={mobile ? { paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)" } : undefined}
@@ -439,7 +456,12 @@ export default function App() {
     ) : (
       sections[activeNav] || chatPage
     );
-  const page = <Suspense fallback={<div className="flex-1" />}>{pageContent}</Suspense>;
+  const page = (
+    <Suspense fallback={<div className="flex-1" />}>
+      {pageContent}
+      {!phone && <SecondaryDrawer activeSection={activeNav} onClose={() => nav("chat")} {...favoriteProps} />}
+    </Suspense>
+  );
   const errorBanner = error && (
     <button
       onClick={() => setError("")}
@@ -450,7 +472,7 @@ export default function App() {
     </button>
   );
 
-  const chatAppearance = activeNav === "chat" || (activeNav === "favorites" && !phone && !detached);
+  const chatAppearance = activeNav === "chat" || (activeNav === "favorites" && !phone);
   const activeWallpaper = chatAppearance ? chatWallpaperUrl || wallpaperUrl : wallpaperUrl;
   const appearanceLayers = <>
     {appearance.globalCustomCss && <style id="veil-global-custom-css">{appearance.globalCustomCss}</style>}
@@ -493,7 +515,7 @@ export default function App() {
             onCloseAppearance={() => setInitialPhoneAppearance(false)}
             onOpenView={(view) => {
               setInitialPhoneAppearance(false);
-              setActiveNav(mapView(view));
+              nav(mapView(view));
             }}
           />
         </Suspense>
@@ -610,7 +632,6 @@ export default function App() {
             {page}
           </div>
         </main>
-        <SecondaryDrawer activeSection={activeNav === "favorites" ? "favorites" : "chat"} onClose={() => nav("chat")} {...favoriteProps} />
       </div>
     </div>
   );

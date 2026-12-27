@@ -4,31 +4,27 @@ import type { VeilModel } from "../types/veil";
 import { ModelBrandIcon } from "./icons/VeilIcons";
 import { useDismiss, VEIL_MUTED } from "./uiPrimitives";
 
-interface TopModelIslandProps {
+export interface ModelPickerProps {
   models: VeilModel[];
+  providerModels: VeilModel[];
   providers: { id: string; name: string }[];
   activeModelId: string;
   onSelectModel: (id: string) => void;
-  selectedProvider: string | null;
+  selectedProvider?: string | null;
   onSelectProvider: (id: string) => void;
 }
 
 export function TopModelIsland({
-  models,
+  providerModels: barModels,
   providers,
   activeModelId,
   onSelectModel,
-  selectedProvider,
+  selectedProvider: providerId,
   onSelectProvider,
-}: TopModelIslandProps) {
+}: ModelPickerProps) {
   const [open, setOpen] = useState(false);
   const container = useRef<HTMLDivElement>(null);
-  const activeModel = models.find((m) => m.id === activeModelId);
-  const providerId = providers.some((p) => p.id === selectedProvider)
-    ? selectedProvider
-    : activeModel?.providerId || providers[0]?.id;
   const provider = providers.find((p) => p.id === providerId);
-  const barModels = models.filter((m) => m.providerId === providerId);
 
   useDismiss(open, () => setOpen(false), container);
 

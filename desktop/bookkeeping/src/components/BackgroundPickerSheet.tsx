@@ -56,7 +56,6 @@ export const BackgroundPickerSheet: React.FC<BackgroundPickerSheetProps> = ({
           <SheetClose onClose={onClose} />
         </div>
 
-        {/* Upload Local Image */}
         <input
           ref={fileInputRef}
           type="file"
@@ -73,7 +72,6 @@ export const BackgroundPickerSheet: React.FC<BackgroundPickerSheetProps> = ({
           <span>从相册选一张照片</span>
         </button>
 
-        {/* Curated Presets Grid */}
         <div className="mt-4">
           <div className="text-[11.5px] text-ledger-ink-muted mb-2.5">推荐卡面</div>
           <div className="grid grid-cols-3 gap-2.5">

@@ -197,9 +197,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
 
   return (
     <div className="flex flex-col justify-between min-h-full">
-      {/* Top Form Area */}
       <div className="px-4 pt-2 pb-3 space-y-3.5">
-        {/* 1. Clean Top Mode Tabs (支出 · 收入) + Manage Category Pill */}
         <div className="flex items-center justify-between border-b border-ledger-surface-muted pb-2">
           <div className="flex items-center gap-6" role="tablist" aria-label="记账类型">
             {(
@@ -244,7 +242,6 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
           </button>
         </div>
 
-        {/* 2. Large Clean Left-Aligned Amount Display with Crisp Hairline */}
         <div
           className="pt-2 pb-2.5 border-b-[1.5px] transition-colors"
           style={{ borderBottomColor: accentBorderColor }}
@@ -273,9 +270,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
           </div>
         </div>
 
-        {/* 3. Clean Breathable Form Rows */}
         <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-ledger-surface-muted">
-          {/* Row A: Category Picker Trigger */}
           <button
             type="button"
             onClick={() => {
@@ -303,7 +298,6 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
           </button>
 
           <div className="min-h-[50px] px-4 py-2.5 flex items-center gap-3 text-[13px]"><Wallet className="w-4 h-4 text-ledger-ink-muted"/><span className="text-ledger-ink-muted shrink-0 w-9">账户</span><select aria-label="支付账户" className="flex-1 bg-transparent" value={accountId} onChange={e=>setAccountId(e.target.value)}>{accounts.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select></div>
-          {/* Row C: Time / Date Selector */}
           <div className="min-h-[50px] px-4 py-2.5 flex items-center justify-between gap-2">
             <div className="flex items-center gap-3 min-w-0">
               <Calendar className="w-4 h-4 text-ledger-ink-muted stroke-[1.75] shrink-0" />
@@ -332,7 +326,6 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
             </div>
           </div>
 
-          {/* Row D: Note / Title Inline Input */}
           <div className="min-h-[50px] px-4 py-2.5 flex items-center gap-3">
             <FileText className="w-4 h-4 text-ledger-ink-muted stroke-[1.75] shrink-0" />
             <span className="text-[13px] text-ledger-ink-muted shrink-0 w-9">备注</span>
@@ -347,7 +340,6 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
           </div>
         </div>
 
-        {/* 4. Soft Tag Pills Row (Member & Shared/Personal) */}
         <div className="flex items-center justify-between gap-2 px-0.5">
           <div className="flex items-center gap-1.5">
             {(
@@ -383,7 +375,6 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
         </div>
       </div>
 
-      {/* 5. Tactile iOS Calculator Numeric Keypad */}
       <div className="px-3 pb-3 pt-2 bookkeeping-linen border-t border-ledger-border">
         <div className="grid grid-cols-4 gap-2">
           {['7','8','9','-','4','5','6','+','1','2','3'].map(key=>(
@@ -419,7 +410,6 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
         </div>
       </div>
 
-      {/* === SLIDE-UP CATEGORY PICKER SHEET === */}
       {categoryPickerOpen && (
         <BottomSheet label="选择分类" onClose={() => setCategoryPickerOpen(false)}>
 

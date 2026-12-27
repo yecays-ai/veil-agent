@@ -79,10 +79,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     finally{saving.current=false;setPending(false)}
   };
 
-
   return (
     <div className="px-4 pt-2 pb-6 space-y-4">
-      {/* Group 1: 生活预算与分类 */}
       <section aria-label="生活预算与分类">
         <div className="px-1.5 mb-1.5 text-[11px] font-medium text-ledger-ink-muted">
           生活预算与分类
@@ -121,7 +119,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </div>
             </div>
           ))}
-          {/* 月度起始日 */}
           <div className="px-4 py-3 flex items-center justify-between gap-2">
             <span className="text-[13.5px] font-medium text-ledger-ink">月度起始日</span>
             <select aria-label="月度起始日" value={monthStartDay} onChange={e=>onChangeMonthStartDay(Number(e.target.value))} className="bg-ledger-surface-muted px-3 py-1 rounded-[9px] text-[12px] text-ledger-ink">
@@ -131,7 +128,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       </section>
 
-      {/* Group 2: API 费用与预算 (Standalone Sub-Page Entry) */}
       <section aria-label="API 费用与预算">
         <div className="px-1.5 mb-1.5 text-[11px] font-medium text-ledger-ink-muted">
           Agent 实时用量
@@ -163,7 +159,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       </section>
 
-      {/* Group 3: 外观 */}
       <section aria-label="外观设置">
         <div className="px-1.5 mb-1.5 text-[11px] font-medium text-ledger-ink-muted">外观</div>
         <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-ledger-surface-muted">
@@ -189,7 +184,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       </section>
 
-      {/* Group 4: 数据 */}
       <section aria-label="数据管理">
         <div className="px-1.5 mb-1.5 text-[11px] font-medium text-ledger-ink-muted">数据</div>
         <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-ledger-surface-muted">

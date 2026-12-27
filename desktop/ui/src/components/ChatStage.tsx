@@ -23,7 +23,6 @@ function selectable(message: ChatMessage) {
   return isConversationMessage(message) && !message.pending && !message.pendingVoice;
 }
 
-// Original bubble formatter: React escapes all text; only these three formats are supported.
 function formatBubble(text: string) {
   return text.split(/(\x60{3}[\s\S]*?\x60{3})/).map((block, i) => block.startsWith("\x60\x60\x60") && block.endsWith("\x60\x60\x60")
     ? <pre key={i}><code>{block.slice(3, -3).replace(/^[^\n]*\n/, "").replace(/\n$/, "")}</code></pre>
@@ -59,10 +58,13 @@ interface ChatStageProps extends ChatHeaderProps {
   messages: ChatMessage[];
   arrivalReady: boolean;
   approvalSlot?: React.ReactNode;
+  onOpenLifeRecord: (id: string) => void;
+  onUndoCalendar: (id: string) => void;
   onOpenMemoryReview?: () => void;
   showTranslation: boolean;
   isPeterTyping: boolean;
-  onToggleBookmark: (messageId: string, favorite?: boolean) => void;
+  archiveRevision: number;
+  onToggleBookmark: (messageId: string, favorite: boolean) => Promise<boolean>;
   pendingApprovalId?: number | null;
   onAnswerApproval?: (id: number, answer: "y" | "n") => Promise<void>;
   onQuoteMessage: (message: ChatMessage) => void;
@@ -71,8 +73,6 @@ interface ChatStageProps extends ChatHeaderProps {
   onDeleteMessage: (messageId: string | string[]) => void;
   onRecallMessage?: (messageId: string) => void;
   onRegenerateMessage?: (messageId: string) => void;
-  onAcceptTransfer: (messageId: string) => void;
-  onOpenGift: (messageId: string) => void;
   onRevealWhisper: (messageId: string) => void;
   onNudgePeter: () => Promise<boolean>;
   jumpToMessageId?: string | null;
@@ -80,7 +80,6 @@ interface ChatStageProps extends ChatHeaderProps {
   chatActivity?: Record<string, number>;
   onClearJumpToMessage?: () => void;
   searchInitialDateKey?: string | null;
-  onDeclineCard?: (id: string) => void;
   userName?: string;
   patEnabled?: boolean;
 }
@@ -89,11 +88,14 @@ export function ChatStage({
   messages,
   arrivalReady,
   approvalSlot,
+  onOpenLifeRecord,
+  onUndoCalendar,
   onOpenMemoryReview,
   showTranslation,
   isPeterTyping,
   searchOpen,
   onToggleSearch,
+  archiveRevision,
   onToggleBookmark,
   pendingApprovalId,
   onAnswerApproval,
@@ -103,8 +105,6 @@ export function ChatStage({
   onDeleteMessage,
   onRecallMessage,
   onRegenerateMessage,
-  onAcceptTransfer,
-  onOpenGift,
   onRevealWhisper,
   onNudgePeter,
   jumpToMessageId,
@@ -113,7 +113,6 @@ export function ChatStage({
   onClearJumpToMessage,
   searchInitialDateKey,
   compactMobile = false,
-  onDeclineCard,
   userName = "用户",
   peterName = "角色",
   peterAvatarUrl = null,
@@ -144,6 +143,7 @@ export function ChatStage({
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bookmarking, setBookmarking] = useState(false);
   useEffect(() => {
     if (!selectMode || !selectedIds.length) return;
     const remaining = selectedIds.filter((id) => messages.some((m) => m.id === id && selectable(m)));
@@ -225,8 +225,18 @@ export function ChatStage({
     menuAnchor.current = anchor;
     setMenuMessageId(message.id);
   };
-  const toggleSelectId = (id: string) =>
-    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+  const toggleSelectId = (id: string) => {
+    if (!bookmarking) setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+  };
+  async function bookmarkSelected() {
+    setBookmarking(true);
+    const remaining = selectedIds.filter((id) => messages.some((m) => m.id === id && !m.recalled && !m.bookmarkedByUser));
+    while (remaining.length && await onToggleBookmark(remaining[0], true)) remaining.shift();
+    setBookmarking(false);
+    setSelectedIds(remaining);
+    setSelectMode(remaining.length > 0);
+    showToast(remaining.length ? `还有 ${remaining.length} 条未收藏` : "已收藏");
+  }
   const bubbleClick = (msg: ChatMessage, ignore: string, mainBubble = false) => {
     if (!compactMobile && !(mainBubble && selectMode)) return;
     return (e: React.MouseEvent<HTMLElement>) => {
@@ -294,9 +304,9 @@ export function ChatStage({
 
       {selectMode && (
         <div className="px-4 sm:px-8 pb-2 shrink-0">
-          <div className="veil-card-strong max-w-[820px] mx-auto px-4 py-2 rounded-2xl flex items-center justify-between text-[12.5px]">
+          <div className="veil-card-strong max-w-[820px] mx-auto px-3 py-2 rounded-2xl flex flex-wrap gap-2 items-center justify-between text-[12.5px]">
             <span>已选择 <span className="font-mono-num font-semibold">{selectedIds.length}</span> 条消息</span>
-            <div className="flex items-center gap-3">
+            <fieldset disabled={bookmarking} className="flex items-center gap-3 disabled:opacity-60">
               <button type="button" onClick={() => {
                 const ids = messages.filter(selectable).map((m) => m.id);
                 setSelectedIds(ids.slice(-100));
@@ -305,7 +315,7 @@ export function ChatStage({
               <button
                 type="button"
                 disabled={selectedIds.length === 0}
-                onClick={() => { selectedIds.filter((id) => messages.some((m) => m.id === id && !m.recalled && !m.bookmarkedByUser)).forEach((id) => onToggleBookmark(id, true)); setSelectMode(false); setSelectedIds([]); }}
+                onClick={bookmarkSelected}
                 className="font-medium cursor-pointer disabled:opacity-40"
                 style={{ color: "var(--veil-accent)" }}
               >
@@ -317,7 +327,7 @@ export function ChatStage({
               <button type="button" onClick={() => { setSelectMode(false); setSelectedIds([]); }} className="cursor-pointer" style={VEIL_MUTED}>
                 完成
               </button>
-            </div>
+            </fieldset>
           </div>
         </div>
       )}
@@ -359,7 +369,7 @@ export function ChatStage({
             if (msg.approvalId !== undefined) {
               const id = msg.approvalId, pending = id === pendingApprovalId;
               return (
-                <article key={msg.id} className="veil-card-strong mx-auto my-3 w-full max-w-[460px] rounded-[20px] p-4">
+                <article key={msg.id} data-message-id={msg.id} data-push-event={msg.timelineId} className="veil-card-strong mx-auto my-3 w-full max-w-[460px] rounded-[20px] p-4">
                   <p className="text-sm whitespace-pre-wrap">{msg.content}</p>
                   <div className="mt-3 flex justify-end gap-2">
                     {pending && onAnswerApproval ? (
@@ -386,8 +396,9 @@ export function ChatStage({
               );
             }
 
-
             if (msg.sender === "system" || msg.kind === "system") {
+              const { life } = msg;
+              const undo = life?.undo;
               return (
                 <div key={msg.id} data-message-id={msg.id} data-push-event={msg.timelineId} className="my-4 flex flex-col items-center justify-center gap-1.5 select-none">
                   <span className="font-mono-num text-[11px]" style={{ color: "var(--veil-ink-faint)" }}>{msg.timestamp}</span>
@@ -395,6 +406,8 @@ export function ChatStage({
                     {msg.pat ? <span className={`w-6 h-6 rounded-full shrink-0 ${activePat === msg.id ? "veil-avatar-wobble" : ""}`}>{msg.pat.actor === "user" ? <PeterAvatar src={peterAvatarUrl} name={peterName} className="w-6 h-6 rounded-full" /> : <ProfileSoftIcon className="w-6 h-6" />}</span> : <Info className="w-3.5 h-3.5 shrink-0" style={VEIL_MUTED} />}
                     <span>
                       {msg.pat ? `${msg.pat.actor === "user" ? "你" : peterName}${msg.pat.body}` : msg.content}
+                      {life && <button type="button" className="ml-2 underline cursor-pointer" onClick={() => onOpenLifeRecord(life.id)}>查看</button>}
+                      {undo && <button type="button" className="ml-2 underline cursor-pointer" onClick={() => onUndoCalendar(undo)}>撤销</button>}
                       {msg.content.startsWith("维护：经历整理待人工核查") && onOpenMemoryReview && (
                         <button type="button" className="ml-2 underline cursor-pointer" onClick={onOpenMemoryReview}>查看</button>
                       )}
@@ -440,7 +453,7 @@ export function ChatStage({
                 type="button"
                 onClick={(e) => { e.stopPropagation(); setInspector({ id: heartMessage.id, kind: "mood" }); }}
                 className="absolute bottom-1.5 right-1.5 w-5 h-5 rounded-full flex items-center justify-center cursor-pointer group/dot z-10"
-                title={`${peterName} 在这里写下了心情 · 点击偷看`}
+                title={`${peterName} 的心情`}
                 aria-label={`偷看 ${peterName} 写下的心情`}
               >
                 <span className="w-[5.5px] h-[5.5px] rounded-full transition-transform duration-150 group-hover/dot:scale-150" style={{ backgroundColor: "var(--veil-accent)", opacity: 0.72 }} />
@@ -565,7 +578,7 @@ export function ChatStage({
                               style={bubbleStyle}
                             >
                               {renderQuote(msg.quote ?? parsed.quote)}
-                              <div className={`chat-bubble-content text-[14.5px] leading-[1.6] whitespace-pre-wrap break-words ${heartMessage && !translated ? "pr-4" : "pr-1"}`}>{formatBubble(parsed.body)}</div>
+                              <div className={`chat-bubble-content leading-[1.6] whitespace-pre-wrap break-words ${heartMessage && !translated ? "pr-4" : "pr-1"}`}>{formatBubble(parsed.body)}</div>
                               {translated && (
                                 <div className={`veil-bubble-translation mt-2 pt-2 text-[13px] leading-[1.6] ${heartMessage ? "pr-4" : "pr-1"}`} style={{ borderTop: "1px solid var(--veil-hairline)", color: "var(--veil-ink-secondary)" }}>
                                   {translated}
@@ -665,7 +678,7 @@ export function ChatStage({
           onReact={onReactMessage}
           onCopy={copyMessage}
           onQuote={onQuoteMessage}
-          onToggleBookmark={onToggleBookmark}
+          onToggleBookmark={(id) => void onToggleBookmark(id, !liveMenuMsg.bookmarkedByUser)}
           onDelete={onDeleteMessage}
           onRecall={onRecallMessage}
           alreadyAnswered={messages.some((m) => m.sender === "peter" &&
@@ -689,14 +702,15 @@ export function ChatStage({
       )}
 
       {liveCard?.transfer && (
-        <TransferReceiptModal message={liveCard} peterName={peterName} onDeclineCard={onDeclineCard} onClose={() => setActiveCardId(null)} onAcceptTransfer={onAcceptTransfer} />
+        <TransferReceiptModal message={liveCard} peterName={peterName} onClose={() => setActiveCardId(null)} />
       )}
       {liveCard?.gift && (
-        <GiftRevealModal message={liveCard} peterName={peterName} onDeclineCard={onDeclineCard} onClose={() => setActiveCardId(null)} onOpenGift={onOpenGift} />
+        <GiftRevealModal message={liveCard} peterName={peterName} onClose={() => setActiveCardId(null)} />
       )}
 
       <ChatSearchModal
         open={searchOpen}
+        revision={archiveRevision}
         mode={compactMobile ? "mobile" : "desktop"}
         userName={userName}
         peterName={peterName}

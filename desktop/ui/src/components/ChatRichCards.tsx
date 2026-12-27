@@ -2,7 +2,8 @@ import React, { useState, useEffect } from "react";
 import { ArrowLeftRight, Check, ChevronDown, ChevronRight, Disc3, Eye, Sparkles, Wrench, X } from "lucide-react";
 import { LiveMedia, LiveAttachments } from "./LiveMedia";
 import { ModalShell } from "./OverlayShells";
-import { VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
+import { api } from "../liveChat";
+import { useAsyncTask, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
 import type {
   ChatMessage,
   DecisionPayload,
@@ -68,14 +69,14 @@ function transferStatus(transfer: TransferPayload, peterName: string) {
 function TransferCard({ transfer, peterName = "角色", onClick }: { transfer: TransferPayload; peterName?: string; onClick: () => void }) {
   const isReceived = transfer.status === "received";
   const pending = transfer.status === "pending";
-  const prompt = transfer.direction === "to-peter" ? `待 ${peterName} 收款` : "点击收下这笔转账";
+  const prompt = transfer.direction === "to-peter" ? `待 ${peterName} 收款` : "待收款";
   const subtitle = pending ? transfer.note || prompt : transferStatus(transfer, peterName);
 
   return (
     <button
       type="button"
       onClick={onClick}
-      className="group/card veil-focus-ring text-left w-[252px] sm:w-[268px] rounded-[20px] overflow-hidden transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.985] cursor-pointer focus-visible:outline-none focus-visible:ring-2"
+      className="group/card veil-focus-ring text-left max-w-full w-[252px] sm:w-[268px] rounded-[20px] overflow-hidden transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.985] cursor-pointer focus-visible:outline-none focus-visible:ring-2"
       style={{
         background: "linear-gradient(135deg, rgba(208, 165, 110, 0.44), rgba(181, 138, 88, 0.34))",
         border: "1px solid rgba(154, 120, 74, 0.28)",
@@ -161,22 +162,42 @@ function ReceiptDialog({ gift = false, onClose, children }: { gift?: boolean; on
   );
 }
 
-export function TransferReceiptModal({
-  message,
-  onClose,
-  onAcceptTransfer,
-  onDeclineCard,
-  peterName = "角色",
-}: {
+type ReceiptProps = {
   message: ChatMessage;
   onClose: () => void;
-  onAcceptTransfer: (messageId: string) => void;
-  onDeclineCard?: (messageId: string) => void;
   peterName?: string;
-}) {
+};
+
+function ReceiptActions({ message, onClose }: ReceiptProps) {
+  const { busy, error, run } = useAsyncTask(true);
+  const card = message.gift || message.transfer!;
+  const pending = card.direction === "from-peter" && card.status === "pending" && !message.deliveryRejected;
+  function respond(action: "card_accept" | "card_receive" | "card_decline") {
+    void run(async () => {
+      await api("/api/message/action", { action, message_id: message.id });
+      if (action !== "card_accept") onClose();
+    });
+  }
+  if (!pending) return (
+    <div className="mt-6">
+      <ReceiptButton onClick={onClose}>{card.status === "accepted" ? "收好珍藏" : "知道了"}</ReceiptButton>
+    </div>
+  );
+  return (
+    <fieldset disabled={busy} className="mt-6 space-y-2 disabled:opacity-60">
+      {error && <p role="alert" className="text-sm" style={{ color: "var(--veil-danger)" }}>{error}</p>}
+      <ReceiptButton onClick={() => respond(message.gift ? "card_accept" : "card_receive")} primary>
+        {message.transfer ? "确认收下 ¥" + message.transfer.amount.toFixed(2) : "领取礼物"}
+      </ReceiptButton>
+      <ReceiptButton onClick={() => respond("card_decline")}>退回</ReceiptButton>
+    </fieldset>
+  );
+}
+
+export function TransferReceiptModal(props: ReceiptProps) {
+  const { message, onClose, peterName = "角色" } = props;
   const transfer = message.transfer;
   if (!transfer) return null;
-  const canAccept = transfer.direction === "from-peter" && transfer.status === "pending" && !message.deliveryRejected;
   const rows: [string, string, boolean?][] = [
     ["转账附言", transfer.note || "无附言"],
     [transfer.receipt ? "回执时间" : "发起时间", [message.dateKey, message.timestamp].filter(Boolean).join(" "), true],
@@ -207,27 +228,14 @@ export function TransferReceiptModal({
         {rows.map(([label, value, mono]) => (
           <div key={label} className="flex items-center justify-between gap-3">
             <span style={VEIL_MUTED}>{label}</span>
-            <span className={mono ? "font-mono-num" : "font-medium text-right"} style={{ color: mono ? "var(--veil-ink-secondary)" : "var(--veil-ink)" }}>
+            <span className={mono ? "font-mono-num" : "font-medium text-right min-w-0 [overflow-wrap:anywhere]"} style={{ color: mono ? "var(--veil-ink-secondary)" : "var(--veil-ink)" }}>
               {value}
             </span>
           </div>
         ))}
       </div>
 
-      <div className="mt-6 space-y-2">
-        {canAccept ? (
-          <>
-            <ReceiptButton onClick={() => { onAcceptTransfer(message.id); onClose(); }} primary>
-              确认收下 ¥{transfer.amount.toFixed(2)}
-            </ReceiptButton>
-            {onDeclineCard && (
-              <ReceiptButton onClick={() => { onDeclineCard(message.id); onClose(); }}>退回</ReceiptButton>
-            )}
-          </>
-        ) : (
-          <ReceiptButton onClick={onClose}>知道了</ReceiptButton>
-        )}
-      </div>
+      <ReceiptActions {...props} />
     </ReceiptDialog>
   );
 }
@@ -255,7 +263,7 @@ function GiftCard({ gift, peterName = "角色", onClick }: { gift: GiftPayload; 
     <button
       type="button"
       onClick={onClick}
-      className="group/gift veil-focus-ring relative text-left w-[258px] sm:w-[276px] rounded-[20px] overflow-hidden transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.985] cursor-pointer focus-visible:outline-none focus-visible:ring-2"
+      className="group/gift veil-focus-ring relative text-left max-w-full w-[258px] sm:w-[276px] rounded-[20px] overflow-hidden transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.985] cursor-pointer focus-visible:outline-none focus-visible:ring-2"
       style={{
         backgroundColor: "var(--veil-surface-strong)",
         border: settled ? "1px solid var(--veil-border)" : "1px solid var(--veil-accent)",
@@ -295,66 +303,41 @@ function GiftCard({ gift, peterName = "角色", onClick }: { gift: GiftPayload; 
   );
 }
 
-export function GiftRevealModal({
-  message,
-  onClose,
-  onOpenGift,
-  onDeclineCard,
-  peterName = "角色",
-}: {
-  message: ChatMessage;
-  onClose: () => void;
-  onOpenGift: (messageId: string) => void;
-  onDeclineCard?: (messageId: string) => void;
-  peterName?: string;
-}) {
+export function GiftRevealModal(props: ReceiptProps) {
+  const { message, onClose, peterName = "角色" } = props;
   const gift = message.gift;
   if (!gift) return null;
   const accepted = gift.status === "accepted";
-  const isUnwrapped = accepted || gift.direction === "to-peter";
-  const canAccept = gift.direction === "from-peter" && gift.status === "pending" && !message.deliveryRejected;
 
   return (
     <ReceiptDialog gift onClose={onClose}>
       <div className="pt-2 flex flex-col items-center">
         <div
           className="w-20 h-20 rounded-[24px] flex items-center justify-center text-[38px] leading-none transition-transform duration-300 select-none"
-          style={{ backgroundColor: "var(--veil-accent-soft)", border: "1px solid var(--veil-border)", transform: isUnwrapped ? "scale(1)" : "scale(0.95)" }}
+          style={{ backgroundColor: "var(--veil-accent-soft)", border: "1px solid var(--veil-border)" }}
         >
           {gift.emoji || "🎁"}
         </div>
         <div className="text-[11.5px] mt-4 tracking-wide" style={VEIL_MUTED}>
           {gift.direction === "from-peter" ? `来自 ${peterName} 的礼物` : `你送给 ${peterName} 的礼物`} · <span className="font-mono-num">{message.timestamp}</span>
         </div>
-        <h3 className="font-editorial text-[24px] font-medium mt-1">{gift.name}</h3>
+        <h3 className="font-editorial text-[24px] font-medium mt-1 [overflow-wrap:anywhere]">{gift.name}</h3>
         <div className="mt-1.5 text-[12px] font-medium" style={{ color: accepted ? "var(--veil-positive)" : "var(--veil-accent)" }}>
           {message.deliveryRejected ? "消息已拒收" : giftStatus(gift, peterName)}
         </div>
-        {isUnwrapped ? (
-          <div className="veil-card-strong w-full mt-4 p-4 rounded-[20px] text-left">
-            <div className="text-[11px] font-medium mb-1.5" style={{ color: "var(--veil-accent)" }}>礼物内容</div>
-            <p className="text-[14px] leading-[1.75] whitespace-pre-wrap">{gift.note}</p>
-          </div>
-        ) : null}
-      </div>
-
-      <div className="mt-6 space-y-2">
-        {canAccept ? (
-          <>
-            <ReceiptButton onClick={() => onOpenGift(message.id)} primary>领取礼物</ReceiptButton>
-            {onDeclineCard && <ReceiptButton onClick={() => { onDeclineCard(message.id); onClose(); }}>退回</ReceiptButton>}
-          </>
-        ) : (
-          <ReceiptButton onClick={onClose}>{accepted ? "收好珍藏" : "知道了"}</ReceiptButton>
+        {gift.note && (
+          <p className="veil-card-strong w-full mt-4 p-4 rounded-[20px] text-left text-[14px] leading-[1.75] whitespace-pre-wrap [overflow-wrap:anywhere]">{gift.note}</p>
         )}
       </div>
+
+      <ReceiptActions {...props} />
     </ReceiptDialog>
   );
 }
 
 function MusicCard({ music }: { music: MusicPayload }) {
   return (
-    <div className="veil-card-strong w-[268px] rounded-[20px] p-3.5 flex items-center gap-3">
+    <div className="veil-card-strong max-w-full w-[268px] rounded-[20px] p-3.5 flex items-center gap-3">
       <div className="w-12 h-12 rounded-full grid place-items-center shrink-0" style={{ background: "var(--veil-accent-soft)", color: "var(--veil-accent)" }}>
         <Disc3 size={24} />
       </div>
@@ -407,7 +390,7 @@ function WhisperCard({ whisper, onReveal }: { whisper: WhisperPayload; onReveal?
 
 function DecisionCard({ decision }: { decision: DecisionPayload }) {
   return (
-    <div className="veil-card-strong w-[258px] sm:w-[276px] rounded-[20px] overflow-hidden" style={{ boxShadow: "var(--veil-shadow-bubble)" }}>
+    <div className="veil-card-strong max-w-full w-[258px] sm:w-[276px] rounded-[20px] overflow-hidden" style={{ boxShadow: "var(--veil-shadow-bubble)" }}>
       <div className="px-4 pt-3.5 pb-3">
         <div className="text-[11.5px]" style={VEIL_MUTED}>{decision.question}</div>
         <div className="font-editorial text-[21px] font-medium mt-1 leading-snug" style={{ color: "var(--veil-accent)" }}>

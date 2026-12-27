@@ -14,7 +14,6 @@ import {
   useStoredString,
 } from "./uiPrimitives";
 
-/** Profiles backed by VEIL’s existing identity and interaction records. */
 type PageSection = { text: string; versions?: { name: string; time: number }[] };
 type PersonaPage = {
   persona: PageSection;

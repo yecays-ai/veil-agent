@@ -287,8 +287,10 @@ class OriginalPhoneHome(unittest.TestCase):
             page.locator('[data-chat-draft]').fill('Reply without opening it')
             with page.expect_request(lambda r: r.url.endswith('/api/send') and r.method == 'POST') as outgoing:
                 page.get_by_role('button', name='发送', exact=True).click()
-            self.assertIn('Paper hint', outgoing.value.post_data_json['text'])
-            self.assertNotIn('Hidden fixture words', outgoing.value.post_data_json['text'])
+            payload = outgoing.value.post_data_json
+            self.assertEqual(payload['reply_to'], 'qq-sealed')
+            self.assertEqual(payload['text'], 'Reply without opening it')
+            self.assertNotIn('Hidden fixture words', outgoing.value.post_data)
             # Windows application permissions remain owned by the desktop, never the phone bridge.
             page.goto(start + '&view=more')
             page.get_by_role('tab', name='外观与偏好', exact=True).click()

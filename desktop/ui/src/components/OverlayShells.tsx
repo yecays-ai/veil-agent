@@ -38,7 +38,7 @@ export function ModalShell({
     >
       <div className="veil-backdrop-enter absolute inset-0 bg-black/26 backdrop-blur-[5px]" style={{ touchAction: "none" }} onClick={onClose} aria-hidden="true" />
       <div
-        className={`veil-pop-enter relative z-10 w-full ${maxWidth} ${panelClassName} overflow-hidden`}
+        className={`veil-pop-enter relative z-10 w-full max-h-[90dvh] overflow-y-auto veil-scroll ${maxWidth} ${panelClassName}`}
         style={{
           backgroundColor: "var(--veil-shell-solid)",
           border: "1px solid var(--veil-border)",

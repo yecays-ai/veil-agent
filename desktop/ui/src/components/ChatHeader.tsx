@@ -107,9 +107,9 @@ export function ChatHeader({
               </div>
               <p className="text-[11.5px] mt-1.5 leading-relaxed whitespace-normal" style={VEIL_MUTED}>
                 {streakLitToday ? (
-                  <>今天已经聊了 <span className="font-mono-num font-medium" style={{ color: "var(--veil-ink)" }}>{todayMessageCount}</span> 条消息，热力色块已同步落进生活记录日历里。</>
+                  <>今天 <span className="font-mono-num font-medium" style={{ color: "var(--veil-ink)" }}>{todayMessageCount}</span> 条消息</>
                 ) : (
-                  <>过零点后火花暂为灰色，今天双方互发消息后会立刻重新点亮。</>
+                  <>今天互发消息后点亮</>
                 )}
               </p>
               {onOpenJournal && (
@@ -119,7 +119,7 @@ export function ChatHeader({
                   className="mt-2.5 text-[11.5px] font-medium underline decoration-dotted underline-offset-4 cursor-pointer"
                   style={{ color: "var(--veil-accent)" }}
                 >
-                  去生活记录看聊天气候 →
+                  查看日历 →
                 </button>
               )}
             </div>

@@ -257,7 +257,7 @@ export function LifeDailySheet({
               );
             })}
           </div>
-          {!!data?.folded && <p className="text-xs" style={VEIL_MUTED}>另有 {data.folded} 条已完成便签已折叠；可从聊天中的原记录打开。</p>}
+          {!!data?.folded && <p className="text-xs" style={VEIL_MUTED}>另有 {data.folded} 条已完成便签已折叠</p>}
         </div>
 
         <button type="button" onClick={onOpenMore} className="text-[11.5px] cursor-pointer" style={{ color: "var(--veil-accent)" }}>

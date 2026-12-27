@@ -60,12 +60,10 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   return (
     <div className="px-4 pt-2 pb-6 space-y-4">
-      {/* Editable Warm Couple Title */}
       <div className="px-1">
         <EditableHeadline value={homeHeadline} onSave={onChangeHomeHeadline}/>
       </div>
 
-      {/* 1. Shared Flippable Couple Wallet Card */}
       <DualWalletCard
         lanWallet={lanWallet}
         peterWallet={peterWallet}
@@ -77,7 +75,6 @@ export const HomePage: React.FC<HomePageProps> = ({
         onOpenWalletDetail={onOpenWalletDetail}
       />
 
-      {/* 2. Real-time Peter Daily API Spend Strip (At-a-glance live tracker) */}
       <button
         type="button"
         onClick={onOpenApiBudget}
@@ -125,16 +122,13 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       </button>
 
-      {/* 3. Combined Period Summary (Live from Transactions) */}
       <PeriodSummaryCard
         transactions={transactions}
         onSelectPeriod={onNavigateRecords}
       />
 
-      {/* 4. Interactive Dual-Person Spending Bar Chart (Live from Transactions) */}
       <CoupleSpendingChart transactions={transactions} />
 
-      {/* 5. Monthly Categorized Expense & Income */}
       <MonthlyCategorySection
         categories={categories}
         transactions={transactions}

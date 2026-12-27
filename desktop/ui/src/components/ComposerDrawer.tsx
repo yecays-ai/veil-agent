@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import { Check, ChevronLeft, SlidersHorizontal, Upload } from "lucide-react";
-import type { ReasoningEffort, StickerPack, StickerPayload, VeilModel } from "../types/veil";
+import type { ReasoningEffort, StickerPack, StickerPayload } from "../types/veil";
+import type { ModelPickerProps } from "./TopModelIsland";
 import {
   CoinDecisionIcon,
   GiftTrayIcon,
@@ -15,18 +16,8 @@ import { VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
 
 export type TrayTab = "main" | "stickers" | "media" | "transfer" | "gift" | "whisper" | "decision" | "sticky" | "models";
 
-export interface MobileModelPickerProps {
-  models: VeilModel[];
-  providers: { id: string; name: string }[];
-  activeModelId: string;
-  selectedProvider: string | null;
-  onSelectProvider: (id: string) => void;
-  onSelectModel: (id: string) => void;
-}
-
 export interface DrawerActions {
-  stickers?: StickerPayload[];
-  stickerPacks?: StickerPack[];
+  stickerPacks: StickerPack[];
   onStickerCatalog?: React.ComponentProps<typeof StickerTray>["change"];
   onStickerUpload?: React.ComponentProps<typeof StickerTray>["upload"];
   onSendSticker: (sticker: StickerPayload) => void;
@@ -68,7 +59,6 @@ export function ComposerDrawer({
   onChangeReasoningEffort,
   modelPicker,
   onOpenChatSettings,
-  stickers = [],
   stickerPacks,
   onStickerCatalog,
   onStickerUpload,
@@ -87,7 +77,7 @@ export function ComposerDrawer({
   reasoningEffort?: ReasoningEffort;
   reasoningEffortOptions?: ReasoningEffort[];
   onChangeReasoningEffort?: (effort: ReasoningEffort) => void;
-  modelPicker?: MobileModelPickerProps;
+  modelPicker?: ModelPickerProps;
   onOpenChatSettings?: () => void;
 }) {
   const [transferAmount, setTransferAmount] = useState("1.00");
@@ -134,15 +124,7 @@ export function ComposerDrawer({
         : undefined;
   const Panel = submit ? "form" : "div";
 
-  const activeModel = modelPicker?.models.find((m) => m.id === modelPicker.activeModelId);
-  const activeProviderId = modelPicker
-    ? (modelPicker.providers.some((p) => p.id === modelPicker.selectedProvider)
-        ? modelPicker.selectedProvider
-        : activeModel?.providerId || modelPicker.providers[0]?.id)
-    : null;
-  const providerModels = modelPicker
-    ? modelPicker.models.filter((m) => m.providerId === activeProviderId)
-    : [];
+  const { selectedProvider: activeProviderId, providerModels = [] } = modelPicker || {};
 
   return (
     <div className={`${compactMobile && trayTab === "main" ? "px-4 pt-3.5 pb-3" : "h-full px-4 py-3"} flex flex-col overflow-y-auto veil-scroll`}>
@@ -289,7 +271,7 @@ export function ComposerDrawer({
 
           {trayTab === "stickers" && (
             <StickerTray
-              packs={stickerPacks || [{ id: "all", name: "全部", stickers }]}
+          packs={stickerPacks}
               send={onSendSticker}
               change={onStickerCatalog}
               upload={onStickerUpload}

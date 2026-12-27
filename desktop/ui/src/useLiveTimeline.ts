@@ -11,12 +11,11 @@ const immediates = new Set([
 
 export type TimelineSignals = { canonical?: (id: string) => void; error?: (e: unknown) => void; archive?: (events: TimelineEvent[]) => void };
 
-// A single owner for the server timeline, reveal queue and shared projections.
 export function useLiveTimeline(chatScope: boolean, signals: { current: TimelineSignals }, togetherScope = chatScope) {
   const [lifeRevision, setLifeRevision] = useState(0);
   const [relationship, setRelationship] = useState<Relationship | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [favoriteRevision, setFavoriteRevision] = useState(0);
+  const [archiveRevision, setArchiveRevision] = useState(0);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [together, setTogether] = useState<Together>({
     since: "",
@@ -32,19 +31,17 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
   const cursor = useRef(0),
     started = useRef(0);
   useEffect(() => {
-    let togetherDirty = true,
+    let togetherDirty = true, today = new Date().toDateString(),
       nextWallet = 0;
     let stopped = false,
       polling = false,
       timer: ReturnType<typeof setTimeout>,
       nextFull = 0;
-    // Existing chat-bubbles.js reveal cadence: immediate user messages, delayed assistant bubbles.
     let revealTimer: ReturnType<typeof setTimeout> | undefined,
       roundStartedAt = 0,
       roundHasReply = false;
     const revealQueue: TimelineEvent[] = [];
     function applyEvents(events: TimelineEvent[]) {
-      // History and flushed queues can contain hundreds of rows. Project the ordered batch once.
       if (!events.length) return;
       for (const e of events) {
         if (isSubmission(e)) {
@@ -139,6 +136,9 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           cursor.current = 0;
           started.current = data.started_at;
           setMessages([]);
+          setLifeRevision((v) => v + 1);
+          setArchiveRevision((v) => v + 1);
+          setRelationship(null);
           nextFull = 0;
           togetherDirty = true;
           nextWallet = 0;
@@ -153,18 +153,18 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           cursor.current = data.events.at(-1)!.id;
           if (
             data.events.some(
-              (e) => e.favorite !== undefined || e.character_favorite !== undefined || ["message_removed", "message_recalled"].includes(e.kind) || e.edited || e.reactions,
+              (e) => e.favorite !== undefined || e.character_favorite !== undefined || changesQuote(e) || e.kind === "reset" || e.reactions || e.virtual_card,
             )
           )
-            setFavoriteRevision((v) => v + 1);
+            setArchiveRevision((v) => v + 1);
           const updatedRelationship = data.events
             .filter((e) => e.kind === "relationship_updated" && e.relationship)
             .at(-1)?.relationship;
           if (updatedRelationship) setRelationship(updatedRelationship);
-          if (data.events.some((e) => e.kind === "life_updated")) setLifeRevision((v) => v + 1);
+          if (data.events.some((e) => e.kind === "life_updated" || e.life_id)) setLifeRevision((v) => v + 1);
           if (
             data.events.some((e) =>
-              ["user", "assistant", "message_removed", "message_recalled", "reset"].includes(e.kind),
+              ["user", "assistant", "message_removed", "message_recalled", "reset", "together_updated"].includes(e.kind),
             )
           )
             togetherDirty = true;
@@ -174,6 +174,12 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
         setSnapshot((old) => ({ ...old, ...data, events: [] }));
         if (full) {
           nextFull = Date.now() + 5000;
+          const day = new Date().toDateString();
+          if (today !== day) {
+            today = day;
+            togetherDirty = true;
+            setLifeRevision((v) => v + 1);
+          }
           if (togetherScope && togetherDirty) {
             togetherDirty = false;
             void api<Together>("/api/chat/together")
@@ -228,9 +234,8 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
     balance,
     queuedReplies,
     flushReplies,
-    favoriteRevision,
+    archiveRevision,
     lifeRevision,
-    setLifeRevision,
     relationship,
     setRelationship,
   };

@@ -12,6 +12,9 @@ export type TimelineEvent = {
   text: string;
   time: string;
   message_id?: string;
+  life_id?: string;
+  calendar_undo_id?: string;
+  undone?: string;
   queued_ids?: string[];
   media_id?: string;
   request_id?: string;
@@ -107,6 +110,7 @@ declare global {
       onShowSettings?: (cb: () => void) => void | (() => void);
       onOpenApprovals?: (cb: (id?: string) => void) => void | (() => void);
       notifyApproval?: (item: unknown) => Promise<unknown>;
+      openLifeRecord?: (id: string) => Promise<boolean>;
       onOpenLifeRecord?: (cb: (id: string) => void) => void | (() => void);
       openInstruction?: (id: string) => Promise<boolean>;
       onOpenInstruction?: (cb: (id: string) => void) => void | (() => void);
@@ -367,6 +371,12 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       }
       continue;
     }
+    if (e.kind === "life_updated" && e.undone) {
+      for (const row of rows.values()) {
+        if (row.life?.undo === e.undone) rows.set(row.id, { ...row, content: "已撤销自动入历", life: undefined });
+      }
+      continue;
+    }
     for (const [key, text] of Object.entries(e.activity_texts ?? {})) {
       const activity = rows.get("event-" + key);
       if (activity) rows.set(activity.id, { ...activity, content: text });
@@ -413,6 +423,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
           content: e.text || "",
           ...messageStamp(new Date(e.time)),
           kind: system ? "system" : "text",
+          ...(e.life_id && { life: { id: e.life_id, undo: e.calendar_undo_id } }),
           ...(e.pat_actor && { pat: { actor: e.pat_actor, body: e.pat_body || "", history: !!e.history } }),
         };
     if (fromUser) {

@@ -392,7 +392,7 @@ export function MessageInspectorModal({
               ))
             ) : (
               <div className="veil-card-strong p-4 rounded-[18px] text-[13px] leading-relaxed" style={{ color: "var(--veil-ink-secondary)" }}>
-                这条回复延续了当前对话的自然上下文，未额外命中长期记忆库的新条目。
+                本次未召回长期记忆
               </div>
             )
           ) : detail.steps?.length ? (

@@ -99,6 +99,7 @@ export function LiveLifeRecordsView({
     setLocatedError("");
     setFilter("all");
     setOwner("all");
+    setMobileTab("sheet");
     const focus = (row: Row, folded = false) => {
       if (!alive) return;
       if (folded) setLocated(row);
@@ -466,6 +467,20 @@ export function LiveLifeRecordsView({
     boxShadow: active ? "var(--veil-shadow-bubble)" : "none",
   });
 
+  const autoRecord = (
+    <button
+      type="button"
+      disabled={!data || busy}
+      aria-pressed={!!data?.auto_record_enabled}
+      onClick={() => void action({ auto_record: !data?.auto_record_enabled })}
+      className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-full text-[12px] font-medium cursor-pointer transition-colors"
+      style={{ color: data?.auto_record_enabled ? "var(--veil-accent-ink)" : "var(--veil-ink-secondary)", backgroundColor: data?.auto_record_enabled ? "var(--veil-accent)" : "var(--veil-surface-muted)" }}
+    >
+      <MessageSquareHeart className="w-3.5 h-3.5" />
+      自动入历
+    </button>
+  );
+
   if (isMobile)
     return (
       <div className="flex-1 flex flex-col min-h-0 relative">
@@ -479,14 +494,17 @@ export function LiveLifeRecordsView({
             borderBottom: "1px solid var(--veil-hairline)",
           }}
         >
-          <button type="button" onClick={onBackMobile} className="w-9 h-9 rounded-full inline-flex items-center justify-center cursor-pointer veil-press" style={{ color: "var(--veil-ink-secondary)" }} aria-label="返回主页">
-            <ChevronLeft className="w-5 h-5" />
-          </button>
+          {onBackMobile && (
+            <button type="button" onClick={onBackMobile} className="w-9 h-9 rounded-full inline-flex items-center justify-center cursor-pointer veil-press" style={{ color: "var(--veil-ink-secondary)" }} aria-label="返回主页">
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+          )}
           <span className="font-editorial text-[19px] font-semibold">生活记录</span>
+          {autoRecord}
           <button
             type="button"
             onClick={() => setOwner((p) => (p === "all" ? "user" : p === "user" ? "character" : "all"))}
-            className="h-8 px-3 rounded-full text-[11.5px] font-medium cursor-pointer"
+            className="h-8 max-w-[25%] truncate px-3 rounded-full text-[11.5px] font-medium cursor-pointer"
             style={{
               backgroundColor: owner === "all" ? "var(--veil-surface-muted)" : "var(--veil-accent-soft)",
               color: owner === "all" ? "var(--veil-ink-secondary)" : "var(--veil-accent)",
@@ -569,15 +587,7 @@ export function LiveLifeRecordsView({
             </div>
 
             <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => void action({ auto_record: !data?.auto_record_enabled })}
-                className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-full text-[12px] cursor-pointer transition-colors"
-                style={{ color: data?.auto_record_enabled ? "var(--veil-ink-secondary)" : "var(--veil-ink-faint)" }}
-              >
-                <MessageSquareHeart className="w-3.5 h-3.5" style={{ color: data?.auto_record_enabled ? "var(--veil-accent)" : "var(--veil-ink-faint)" }} />
-                <span>自动入历</span>
-              </button>
+              {autoRecord}
               <div className="inline-flex items-center p-1 rounded-full" style={lifeCard} role="tablist">
                 {([
                   ["all", "全部"],

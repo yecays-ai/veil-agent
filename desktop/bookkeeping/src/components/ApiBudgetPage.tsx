@@ -113,7 +113,6 @@ export function ApiBudgetPage({data,onRefresh}:{data:BudgetSummary|null;onRefres
           </button>
         </div>
 
-        {/* Today Progress */}
         <div>
           <div className="flex items-center justify-between text-[11px] text-ledger-ink-muted tabular-nums mb-1.5">
             <span>
@@ -134,7 +133,6 @@ export function ApiBudgetPage({data,onRefresh}:{data:BudgetSummary|null;onRefres
           </div>
         </div>
 
-        {/* Monthly Cost Sub-bar */}
         <div className="pt-3 border-t border-ledger-surface-muted space-y-1.5">
           <div className="flex items-baseline justify-between text-[12px] tabular-nums">
             <span className="text-ledger-ink-secondary">本月累计消耗</span>
@@ -160,7 +158,6 @@ export function ApiBudgetPage({data,onRefresh}:{data:BudgetSummary|null;onRefres
           仅作实际用量统计，不重复计入账本流水或扣除 {names.peter} 零花钱。 {data.ledger_unverified && <strong className="text-[#C8645E]">账本有待核实记录，付费请求已暂停。</strong>}
         </p>
       </section>
-
 
       <section aria-label="模块额度与频率设置" className="warm-card rounded-[20px] overflow-hidden">
         <button type="button" onClick={()=>setModulesOpen(v=>!v)} aria-expanded={modulesOpen} className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-ledger-shell-solid transition-colors">

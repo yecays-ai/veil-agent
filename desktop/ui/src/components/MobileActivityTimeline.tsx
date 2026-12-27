@@ -22,7 +22,7 @@ export function MobileActivityTimeline({ groups }: { groups: Day[] }) {
       />
       {groups.map((grp, gIdx) => (
         <details key={grp.dayKey} open={!grp.folded} className="space-y-3 group/day">
-          <summary className="relative flex items-center gap-2.5 cursor-pointer list-none min-h-8">
+          <summary className="relative flex items-center gap-2.5 cursor-pointer list-none min-h-8 pr-1">
             <span
               aria-hidden="true"
               className="absolute -left-5 w-3.5 h-3.5 rounded-full flex items-center justify-center"
@@ -45,7 +45,7 @@ export function MobileActivityTimeline({ groups }: { groups: Day[] }) {
             </span>
             <span className="flex-1 border-t border-dashed" style={{ borderColor: "var(--veil-hairline)" }} />
             <span className="font-mono-num text-[11px]" style={{ color: "var(--veil-ink-faint)" }}>{grp.items.length}</span>
-            <span aria-hidden="true" className="group-open/day:rotate-90" style={VEIL_MUTED}>›</span>
+            <span aria-hidden="true" className="grid size-5 place-items-center leading-none group-open/day:rotate-90" style={VEIL_MUTED}>›</span>
           </summary>
 
           <div className="space-y-2.5">

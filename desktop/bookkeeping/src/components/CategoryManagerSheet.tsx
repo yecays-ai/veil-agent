@@ -54,7 +54,6 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
       <div className="relative z-10 w-full max-w-[460px] max-h-[86%] flex flex-col bg-ledger-surface-strong rounded-t-[28px] px-5 pt-2.5 pb-6 shadow-2xl border-t border-[#EAE1D5] animate-sheet-up">
         <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3 shrink-0" />
 
-        {/* Header */}
         <div className="flex items-center justify-between mb-3.5 shrink-0">
           <h3 className="text-[15.5px] font-semibold text-ledger-ink">
             {!draft ? '分类管理' : original ? '编辑分类' : `新增${activeType === 'expense' ? '支出' : '收入'}分类`}
@@ -150,7 +149,6 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
           </form>
         ) : (
           <>
-            {/* Type Switcher */}
             <div className="mb-3.5 flex items-center justify-between gap-2 shrink-0">
               <Segmented<"expense"|"income"> label="分类类型" buttonClass="px-3 py-1.5 text-[11.5px] rounded-[8px]" value={activeType}
                  options={[{id:'expense',label:'支出分类'},{id:'income',label:'收入分类'}]} onChange={setActiveType}/>
@@ -164,7 +162,6 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = ({
               </button>
             </div>
 
-            {/* Existing Categories List */}
             <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar divide-y divide-ledger-surface-muted">
               {list.map((cat) => (
                 <div

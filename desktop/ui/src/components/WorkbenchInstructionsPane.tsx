@@ -303,7 +303,6 @@ export function WorkbenchInstructionsPane({
               style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)" }}>
               <div className="flex items-center justify-between px-1 text-[11.5px]" style={VEIL_MUTED}>
                 <span>{group || "全部指令"} · {filtered.length} 条</span>
-                <span>轻点卡片查看与修改</span>
               </div>
               {filtered.map((e) => (
                 <button key={e.id} type="button" onClick={() => openInstruction(e.id)}

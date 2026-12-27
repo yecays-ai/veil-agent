@@ -17,9 +17,6 @@ export const CATEGORY_ICON_OPTIONS: { id: CategoryIconId; name: string }[] = [
   { id: 'gem', name: 'API' },
 ];
 
-/**
- * 12 hand-drawn warm editorial category icons with soft watercolor offset washes.
- */
 export const WarmCategoryIcon: React.FC<{
   iconId?: CategoryIconId;
   className?: string;
@@ -152,7 +149,6 @@ export const WarmCategoryIcon: React.FC<{
     case 'charm':
       return (
         <svg viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
-          {/* Cute bear/merch charm inspired by 制品 */}
           <circle cx="9.2" cy="9.5" r="2.7" fill="#F5DFC2" stroke="#5C443C" strokeWidth="1.4" />
           <circle cx="18.8" cy="9.5" r="2.7" fill="#F5DFC2" stroke="#5C443C" strokeWidth="1.4" />
           <circle cx="14" cy="15.2" r="6.4" fill="#F6E3C8" stroke="#5C443C" strokeWidth="1.5" />

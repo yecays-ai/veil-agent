@@ -31,6 +31,7 @@ function cardSummary(msg: ChatMessage) {
 
 export function ChatSearchModal({
   open,
+  revision,
   mode,
   initialDateKey,
   onClose,
@@ -40,6 +41,7 @@ export function ChatSearchModal({
   activity = {},
 }: {
   open: boolean;
+  revision: number;
   mode: "desktop" | "mobile";
   initialDateKey?: string | null;
   onClose: () => void;
@@ -85,6 +87,7 @@ export function ChatSearchModal({
 
   useEffect(() => {
     if (!open) return;
+    setPreview(null);
     setRows([]);
     setTotal(0);
     setMore(false);
@@ -94,7 +97,7 @@ export function ChatSearchModal({
       clearTimeout(timer);
       request.current++;
     };
-  }, [open, key]);
+  }, [open, key, revision]);
 
   useEffect(() => {
     if (!open) return setPreview(null);
@@ -123,6 +126,7 @@ export function ChatSearchModal({
       {!mobile && <div className="absolute inset-0 bg-black/25 backdrop-blur-[3px]" onClick={onClose} />}
       <div
         role="dialog"
+        aria-modal="true"
         aria-label="查找聊天记录"
         className={`relative z-10 flex flex-col overflow-hidden w-full ${mobile ? "h-full" : "max-w-[740px] h-[min(640px,84vh)] rounded-[28px]"}`}
         style={{

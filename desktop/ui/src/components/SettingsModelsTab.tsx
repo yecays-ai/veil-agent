@@ -37,6 +37,7 @@ function authStatus(endpoint: SettingsEndpoint) {
 }
 
 export type SettingsView = {
+  revision: string;
   presets?: Record<string, Record<string, unknown>>;
   endpoints: SettingsEndpoint[];
   models: Model[];

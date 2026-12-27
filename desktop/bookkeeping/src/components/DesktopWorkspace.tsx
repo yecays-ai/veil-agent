@@ -99,10 +99,8 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
 
   return (
     <div className="relative h-dvh w-full bookkeeping-page flex flex-col overflow-hidden">
-      {/* Slim Editorial Top Bar — Single-Page Panoramic MCP Header */}
       <header className="shrink-0 z-30 h-[62px] bookkeeping-top backdrop-blur-xl border-b border-ledger-border">
         <div className="max-w-[1400px] h-full mx-auto px-6 flex items-center justify-between gap-4">
-          {/* Left: Book Name & Editable Couple Headline */}
           <div className="flex items-center gap-3 min-w-0">
             <span className="text-[16px] font-semibold text-ledger-ink tracking-[-0.015em] whitespace-nowrap">
               {bookName}
@@ -111,9 +109,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
             <EditableHeadline compact value={homeHeadline} onSave={onChangeHomeHeadline}/>
           </div>
 
-          {/* Right: Live API Pill + Quick Add + Phone Preview Toggle + Settings */}
           <div className="flex items-center gap-2.5 shrink-0">
-            {/* Live Today API Cost Pill */}
             <button
               type="button"
               onClick={openBudget}
@@ -132,7 +128,6 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               <ChevronRight className="w-3.5 h-3.5 text-ledger-ink-faint" />
             </button>
 
-            {/* Primary Quick Add Record Button */}
             <button
               type="button"
               onClick={() => setDrawer('add')}
@@ -142,7 +137,6 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               <span>记一笔</span>
             </button>
 
-            {/* Switch to iPhone 14 Pro Max Preview */}
             <button
               type="button"
               onClick={onSwitchToPhonePreview}
@@ -153,7 +147,6 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               <span>手机预览</span>
             </button>
 
-            {/* Settings Gear */}
             <button
               type="button"
               onClick={() => setDrawer('settings')}
@@ -166,10 +159,8 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
         </div>
       </header>
 
-      {/* Single-Page Panoramic 3-Column Workspace (Independent gentle scrolling per column) */}
       <div className="flex-1 min-h-0 overflow-hidden">
         <div className="max-w-[1400px] h-full mx-auto px-6 py-5 grid grid-cols-12 gap-5">
-          {/* LEFT COLUMN: Dual Flip Card + Period Summary + Lan Real Accounts */}
           <aside className="col-span-4 xl:col-span-3 h-full overflow-y-auto overscroll-contain no-scrollbar space-y-4 pb-8">
             <DualWalletCard
               lanWallet={lanWallet}
@@ -192,9 +183,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
             </div>
           </aside>
 
-          {/* CENTER COLUMN: Switchable Overview (Trends + Category Breakdown) / Records / Reports */}
           <main className="col-span-4 xl:col-span-5 h-full flex flex-col min-h-0">
-            {/* Sleek Inline Switcher */}
             <div className="shrink-0 mb-3.5 flex items-center justify-between gap-2">
               <Segmented<"overview"|"records"|"reports"> label="主视图切换" className="inline-flex items-center p-1 rounded-[13px] bg-ledger-surface-muted" buttonClass="px-4 py-1.5 rounded-[10px] text-[12.5px]" value={centerMode}
                  options={[{id:'overview',label:'本月总览'},{id:'records',label:'双人流水'},{id:'reports',label:'收支报表'}]} onChange={setCenterMode}/>
@@ -203,7 +192,6 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               )}
             </div>
 
-            {/* Center Scrollable Content */}
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain no-scrollbar pb-8">
               {centerMode === 'overview' && (
                 <div className="space-y-4">
@@ -243,14 +231,12 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
             </div>
           </main>
 
-          {/* RIGHT COLUMN: Peter's Complete Pocket Wallet (Reward/Spend/Fine, Piggy Bank & Receipts) */}
           <aside ref={peterPocket} tabIndex={-1} className="col-span-4 xl:col-span-4 h-full overflow-y-auto overscroll-contain no-scrollbar pb-8">
             <WalletPage {...walletProps} activeMember="peter" />
           </aside>
         </div>
       </div>
 
-      {/* === RIGHT SLIDE-OVER DRAWER FOR ADD RECORD / SETTINGS / API BUDGET === */}
         <div
           style={{display:drawer?undefined:'none'}}
           className="absolute inset-0 z-40 flex justify-end"
@@ -270,7 +256,6 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
           />
 
           <div className="relative z-10 w-[430px] max-w-full h-full bookkeeping-page [--bookkeeping-page-alpha:1] [--bookkeeping-alpha:1] border-l border-ledger-border shadow-2xl flex flex-col overflow-hidden">
-            {/* Drawer Header */}
             <div className="shrink-0 h-[56px] px-4 flex items-center justify-between border-b border-ledger-surface-muted bookkeeping-top">
               <h2 className="text-[15.5px] font-semibold text-ledger-ink">
                 {drawer === 'add'
@@ -289,7 +274,6 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               </button>
             </div>
 
-            {/* Drawer Scroll Body */}
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain no-scrollbar">
               {drawer === 'add' && (
                 <AddRecordPage

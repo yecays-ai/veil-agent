@@ -19,7 +19,6 @@ function decorativeIcon(
   };
 }
 
-/* Bespoke Veil crescent-arch brand mark */
 export const VeilLogoMark = decorativeIcon(() => (
   <>
     <circle cx="14" cy="14" r="10.5" stroke="currentColor" strokeWidth="1.25" opacity="0.85" />
@@ -37,7 +36,6 @@ export const VeilLogoMark = decorativeIcon(() => (
   </>
 ), 'w-6 h-6', '0 0 28 28');
 
-/* Soft stylized Peter companion avatar */
 export function PeterAvatar({ className = 'w-9 h-9', src, name = '角色' }: IconProps & {
   src?: string | null; name?: string;
 }) {
@@ -84,7 +82,6 @@ export function PeterAvatar({ className = 'w-9 h-9', src, name = '角色' }: Ico
   );
 }
 
-/* Soft stylized Lan user avatar */
 export const ChatBubbleSoftIcon = decorativeIcon(active => (
   <>
     <path
@@ -279,7 +276,6 @@ export const SystemTerminalSoftIcon = decorativeIcon(active => (
   </>
 ));
 
-/* 10 Distinct Custom Icons for Unified Message Action Menu */
 export const RequestReplyStarIcon = decorativeIcon(active => (
   <>
     <path
@@ -371,7 +367,6 @@ const glyphs = {
   ),
 };
 
-/* Model brand glyphs */
 export function ModelBrandIcon({
   iconKey,
   className = 'w-3.5 h-3.5',

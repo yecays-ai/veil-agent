@@ -470,7 +470,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
       assert.deepEqual(lifeWrites,[{id:'weekly-cancelled',state:'active',occurrence_day:fixtureDay},{id:'weekly-yesterday',state:'completed',occurrence_day:fixtureYesterday},{id:'weekly-yesterday',state:'active',occurrence_day:fixtureYesterday}]);
       await current.call('document.querySelector("button[aria-label=关闭记录]").click()');
       await current.call('[...document.querySelectorAll("button")].find(b=>b.textContent==="回到今天").click()');
-      assert.equal(await current.call('window.veilDesktop.request("/api/chat/together",{since:"2000-01-01"}).then(r=>r.status)'),403);
+      assert.equal(await current.call('window.veilDesktop.request("/api/chat/together",{since:"2000-01-01"}).then(r=>r.status)'),200);
       assert.equal(await current.call('window.veilDesktop.focusView("chat","date:2026-12-25\\n")'),false);
       assert.equal(await current.call('window.veilDesktop.focusView("chat","file:///forbidden")'),false);
       await wait(()=>current.call('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="看当天聊天")'),'detached life lost date-to-chat entry');
@@ -519,7 +519,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   const views=['activity','context','peter','my-profile','me','memory','workspace-events','brain-health','brain-recall','brain-cognition','life','more','mcp','chat'];
   for(const view of views){
     const calls=viewCalls(view);
-    const unexpected=calls.filter(c=>c.status!==200 && !(c.status===403 && ((view==='activity'&&['/api/health','/api/send','/api/stop','/api/chat/together'].includes(c.path))||(view==='life'&&c.path==='/api/chat/together'&&c.method==='POST')||(view==='peter'&&c.path==='/api/message/action'&&c.action==='favorite'))));
+    const unexpected=calls.filter(c=>c.status!==200 && !(c.status===403 && ((view==='activity'&&['/api/health','/api/send','/api/stop','/api/chat/together'].includes(c.path))||(view==='peter'&&c.path==='/api/message/action'&&c.action==='favorite'))));
     assert.deepEqual(unexpected,[],'unexpected API failure over entire detached lifetime: '+view);
     console.log(view+': '+[...new Set(calls.filter(c=>c.status===200).map(c=>c.path.split('?')[0]))].join(', '));
   }

@@ -224,7 +224,6 @@ html.mobile .font-editorial {
   font-variant-numeric: tabular-nums;
 }
 
-/* Ambient architectural backdrop with soft luminous orbs for frosted glass depth */
 .veil-backdrop {
   background-color: var(--veil-outer-bg);
   background-image:
@@ -234,7 +233,6 @@ html.mobile .font-editorial {
   transition: background-color 260ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* Frosted translucent main stage canvas */
 .veil-chat-atmosphere {
   background-color: var(--veil-canvas-bg);
   background-image:
@@ -244,7 +242,6 @@ html.mobile .font-editorial {
   -webkit-backdrop-filter: blur(22px) saturate(140%);
 }
 
-/* Reusable Frosted Glass & Card Surfaces */
 .veil-glass {
   background: var(--veil-glass);
   backdrop-filter: blur(20px) saturate(148%);
@@ -271,7 +268,6 @@ html.mobile .font-editorial {
   border: 1px solid var(--veil-border);
 }
 
-/* Deepened theme-accent hero surface for cards across all 4 themes */
 .veil-accent-hero {
   background: linear-gradient(
     145deg,
@@ -322,7 +318,6 @@ html.mobile .font-editorial {
   border-bottom: 1px solid rgba(242, 231, 214, 0.07);
 }
 
-/* Sculpted frosted top notch curve */
 .veil-top-island {
   background: var(--veil-glass-strong);
   backdrop-filter: blur(22px) saturate(150%);
@@ -333,7 +328,6 @@ html.mobile .font-editorial {
   box-shadow: var(--veil-glass-rim), 0 10px 26px -14px rgba(45, 36, 26, 0.18);
 }
 
-/* Refined quiet scrollbar globally across desktop views */
 *::-webkit-scrollbar {
   width: 5px;
   height: 5px;
@@ -352,24 +346,22 @@ html.mobile .font-editorial {
   background: var(--veil-ink-muted);
 }
 
-/* Custom bubble opacity & chat font scale driven by appearance settings */
 .veil-bubble-user,
 .veil-bubble-ai {
   opacity: var(--veil-bubble-opacity, 1);
 }
+.chat-bubble-content,
 .veil-bubble-user p,
 .veil-bubble-ai p {
   font-size: var(--veil-chat-font-size, 14.5px);
 }
 
-/* Boost muted/secondary ink contrast whenever a background photo is active */
 [data-has-wallpaper="true"] {
   --veil-ink-secondary: color-mix(in srgb, var(--veil-ink) 84%, transparent);
   --veil-ink-muted: color-mix(in srgb, var(--veil-ink) 66%, transparent);
   --veil-ink-faint: color-mix(in srgb, var(--veil-ink) 50%, transparent);
 }
 
-/* iPhone 14 Pro Max safe-area helpers */
 .veil-safe-bottom {
   padding-bottom: max(env(safe-area-inset-bottom, 0px), 14px);
 }
@@ -383,7 +375,6 @@ html.mobile .font-editorial {
   scrollbar-width: none;
 }
 
-/* Tactile micro-interactions */
 @keyframes veil-stage-in {
   from { opacity: 0; transform: translateY(5px); }
   to { opacity: 1; transform: translateY(0); }
@@ -392,7 +383,6 @@ html.mobile .font-editorial {
   animation: veil-stage-in 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* Shared message markdown formatting. */
 .chat-bubble-content code{font:12px Consolas,monospace;background:color-mix(in srgb,currentColor 8%,transparent);padding:1px 4px;border-radius:4px}
 .chat-bubble-content pre{margin:6px 0;padding:8px;background:color-mix(in srgb,currentColor 5%,transparent);border-radius:8px;overflow:auto;white-space:pre}
 .chat-bubble-content pre code{background:none;padding:0}
@@ -452,7 +442,6 @@ html.mobile .font-editorial {
   animation: veil-avatar-wobble 480ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-/* Smooth #701-style bubble arrival, typing indicator dots, quote preview, and Douyin/QQ streak flame */
 @keyframes veil-bubble-in-user {
   from { opacity: 0; transform: translate3d(6px, 14px, 0) scale(0.95); }
   to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
@@ -542,7 +531,6 @@ html.mobile .font-editorial {
   }
 }
 
-/* Native frameless window drag & controls */
 .veil-window-drag { -webkit-app-region: drag; }
 .veil-window-button, [data-desktop-rail], .veil-top-island { -webkit-app-region: no-drag; }
 .veil-window-button { display:grid; place-items:center; width:28px; height:28px; border-radius:50%; color:var(--veil-ink-muted); cursor:pointer; transition:background-color 160ms,color 160ms; }

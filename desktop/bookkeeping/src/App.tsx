@@ -230,7 +230,18 @@ export default function App() {
     };
   }, [snapshot, peterWalletState.pocketBalance, month, memberNames]);
 
-  if (!snapshot) return <div className="p-5 text-sm">{loadError?<><p>{loadError}</p><button onClick={refresh}>重试</button></>:"正在加载账本…"}</div>;
+  const exitButton = phoneShell && (
+    <button type="button" aria-label="返回应用首页" onClick={() => postParent({ type: 'bookkeepingExit' })}
+      className="-ml-1.5 h-11 px-1.5 flex items-center gap-0.5 text-[13px] font-medium text-ledger-ink-secondary">
+      <ChevronLeft className="w-4.5 h-4.5" />返回
+    </button>
+  );
+  if (!snapshot) return (
+    <div className="p-5 text-sm" style={{ paddingTop: 'var(--bk-safe-top, 20px)' }}>
+      {exitButton}
+      {loadError ? <><p>{loadError}</p><button onClick={refresh}>重试</button></> : "正在加载账本…"}
+    </div>
+  );
   const {accounts, transactions, categories, prefs: {bookName, homeHeadline, monthStartDay}} = snapshot;
 
   const handleFlipCard = () => {
@@ -433,7 +444,6 @@ export default function App() {
     </>
   );
 
-  // === DESKTOP SINGLE-PAGE PANORAMIC VIEW (>= 1024px) ===
   if (showDesktopView) {
     return (
       <MemberNamesContext.Provider value={memberNames}><div className="relative h-dvh w-full overflow-hidden">
@@ -459,10 +469,8 @@ export default function App() {
     );
   }
 
-  // === MOBILE / iPHONE 14 PRO MAX SHELL (430×932) ===
   return (
     <MemberNamesContext.Provider value={memberNames}><div className="relative h-dvh w-full overflow-hidden bookkeeping-page bookkeeping-preview sm:flex sm:items-center sm:justify-center sm:p-4">
-      {/* Return to Desktop Panoramic Mode button when previewing phone on a wide screen */}
       {isWideScreen && forcePhonePreview && (
         <button
           type="button"
@@ -474,9 +482,7 @@ export default function App() {
         </button>
       )}
 
-      {/* iPhone 14 Pro Max Calibrated Shell */}
       <div className="relative w-full h-full sm:w-[430px] sm:h-[932px] sm:max-h-[94dvh] bookkeeping-page sm:[--bookkeeping-page-alpha:1] sm:[--bookkeeping-alpha:1] sm:rounded-[50px] sm:shadow-[0_28px_72px_-18px_rgba(61,51,42,0.22)] sm:ring-1 sm:ring-ledger-ink/[0.08] flex flex-col overflow-hidden">
-        {/* Fixed Top Bar extending seamlessly behind iPhone Dynamic Island */}
         <header
           className="shrink-0 z-30 bookkeeping-top backdrop-blur-xl border-b border-ledger-surface-muted/60"
           style={phoneShell ? { paddingTop: 'var(--bk-safe-top, 0px)' } : undefined}
@@ -493,9 +499,7 @@ export default function App() {
                   <ChevronLeft className="w-4.5 h-4.5 stroke-[2]" />
                   <span>返回</span>
                 </button>
-              ) : phoneShell ? (
-                <button type="button" aria-label="返回应用首页" onClick={()=>postParent({type:'bookkeepingExit'})} className="-ml-1.5 h-11 px-1.5 flex items-center gap-0.5 text-[13px] font-medium text-ledger-ink-secondary"><ChevronLeft className="w-4.5 h-4.5"/>返回</button>
-              ) : (
+              ) : exitButton || (
                 <span className="text-[11.5px] font-medium text-ledger-ink-muted tabular-nums whitespace-nowrap">
                   {activeTab === 'home' ? shiftMonth(month).label : ''}
                 </span>
@@ -521,7 +525,6 @@ export default function App() {
           </div>
         </header>
 
-        {/* Internal Scrollable Content Area */}
         <main
           ref={mainScrollRef}
           className="flex-1 min-h-0 overflow-y-auto overscroll-contain no-scrollbar"
@@ -596,7 +599,6 @@ export default function App() {
           )}
         </main>
 
-        {/* Fixed Bottom 5-Slot Navigation (首页 · 流水 · + · 报表 · 钱包) */}
         <BottomTabBar
           activeTab={activeTab}
           onChangeTab={(next) => {

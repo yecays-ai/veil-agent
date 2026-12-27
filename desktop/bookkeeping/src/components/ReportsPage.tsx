@@ -192,7 +192,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
   return (
     <div className="px-4 pt-1.5 pb-6 space-y-3.5">
-      {/* Top Bar: < [Calendar] 月份 / 年份 >  +  支出|收入 */}
       <div className="flex items-center justify-between gap-2">
         <div className="inline-flex items-center gap-0.5">
           <button
@@ -230,7 +229,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           options={[{id:'expense',label:'支出'},{id:'income',label:'收入'}]} onChange={type=>{setReportType(type);setSelectedSliceIndex(0);setSelectedBarIndex(-1)}}/>
       </div>
 
-      {/* Card 1: Period Total + Dual Person Proportion Bar */}
       <section aria-label="双人收支占比" className="warm-card rounded-[22px] px-4 py-4">
         <div className="flex items-baseline justify-between gap-2">
           <div>
@@ -290,14 +288,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
       </section>
 
-      {/* Empty State for Selected Period */}
       {txCount === 0 && (
         <section className="warm-card rounded-[22px] px-5 py-10 text-center">
           <div className="text-[13.5px] font-medium text-ledger-ink-secondary">
             {periodLabel} 还没有{reportType === 'expense' ? '支出' : '收入'}记录
-          </div>
-          <div className="mt-1 text-[11.5px] text-[#9A8F85]">
-            点上方日期可以切换到其它年份或月份看看
           </div>
           <button
             type="button"
@@ -309,7 +303,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </section>
       )}
 
-      {/* Card 2: Interactive Donut Chart + Category Split */}
       {slices.length > 0 && (
         <section aria-label="分类占比环图" className="warm-card rounded-[22px] px-4 py-4">
           <div className="flex items-center justify-between mb-3">
@@ -433,7 +426,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </section>
       )}
 
-      {/* Card 3: Daily (Month Mode) or Monthly (Year Mode) Stacked Bar Chart */}
       {barBuckets.length > 0 && activeBar && (
         <section
           aria-label={periodMode === 'year' ? '年度各月柱状图' : '当月每日柱状图'}
@@ -513,7 +505,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </section>
       )}
 
-      {/* Card 4: Top 3 Largest Records */}
       {topItems.length > 0 && (
         <section aria-label="大额排行" className="warm-card rounded-[22px] px-4 pt-3.5 pb-2">
           <div className="pb-2 border-b border-ledger-surface-muted text-[13.5px] font-semibold text-ledger-ink">
@@ -563,7 +554,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </section>
       )}
 
-      {/* === iOS-Style Month / Year Time Picker Bottom Sheet === */}
       {draftPeriod && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center"
@@ -577,7 +567,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           />
 
           <div className="relative z-10 w-full max-w-[460px] bg-ledger-surface-strong rounded-t-[28px] px-5 pt-4 pb-5 shadow-[0_-18px_48px_-14px_rgba(35,29,25,0.22)] animate-sheet-up">
-            {/* Sheet Title + Close */}
             <div className="relative flex items-center justify-center pb-4">
               <h3 className="text-[16px] font-semibold text-ledger-ink">选择时间</h3>
               <button
@@ -590,7 +579,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               </button>
             </div>
 
-            {/* Segmented Mode Switch: 月 | 年 */}
             <div className="grid grid-cols-2 gap-3 px-4 mb-4">
               {(
                 [
@@ -616,15 +604,12 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               })}
             </div>
 
-            {/* iOS Wheel Picker Area */}
             <div className="relative my-2 px-2">
-              {/* Highlighted Center Selection Band */}
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-[44px] rounded-[12px] bg-ledger-shell-solid border-y border-[#EFE6DA]"
               />
 
-              {/* Top & Bottom Soft Fade Masks */}
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-x-0 top-0 h-[76px] z-20 bg-gradient-to-b from-ledger-surface-strong via-ledger-surface-strong/85 to-transparent"
@@ -652,7 +637,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               </div>
             </div>
 
-            {/* Confirm CTA */}
             <button
               type="button"
               onClick={()=>{selectPeriod(draftPeriod);setDraftPeriod(null)}}

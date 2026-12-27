@@ -306,6 +306,57 @@ class DesktopComposerContract(unittest.TestCase):
         }""")
         return page
 
+    def test_bookmark_batch_retries_only_the_unfinished_selection(self):
+        from playwright.sync_api import expect
+        page = self.open()
+        page.evaluate("""() => {
+            snapshot.events = ['one','two','three'].map((text,i) => ({
+                id:i+1,kind:'user',text,message_id:text,time:new Date().toISOString(),history:true
+            }));
+            const request = veilDesktop.request;
+            window.saved = [];
+            veilDesktop.request = async (path, body) => {
+                if (body?.action !== 'favorite') return request(path, body);
+                saved.push(body.message_id);
+                if (saved.length === 1) return new Promise(resolve => window.finish = () => resolve({ok:true,data:{}}));
+                return saved.length === 2 ? {ok:false,status:409,data:{error:'fixture busy'}} : {ok:true,data:{}};
+            };
+        }""")
+        page.clock.run_for(2000)
+        page.get_by_text('one', exact=True).click(button='right')
+        page.get_by_text('多选', exact=True).click()
+        page.get_by_text('全选', exact=True).click()
+        button = page.get_by_role('button', name='批量收藏')
+        button.click()
+        expect(button).to_be_disabled()
+        self.assertEqual(page.evaluate('saved'), ['one'])
+        page.evaluate('finish()')
+        expect(page.get_by_text('还有 2 条未收藏')).to_be_visible()
+        button.click()
+        expect(button).to_have_count(0)
+        self.assertEqual(page.evaluate('saved'), ['one', 'two', 'two', 'three'])
+
+    def test_search_covers_receipts_and_updates_after_edit(self):
+        from playwright.sync_api import expect
+        page = self.open_with_visible_messages()
+        page.evaluate("""window.searchItems=[{id:'one',sender:'assistant',text:'first version',time:new Date().toISOString()}]""")
+        page.get_by_role('button', name='查找聊天记录').click()
+        dialog = page.get_by_role('dialog', name='查找聊天记录')
+        page.clock.run_for(500)
+        expect(dialog).to_contain_text('first version')
+        page.evaluate("""snapshot.events=[{id:1,kind:'assistant',text:'first version',
+            message_id:'one',time:new Date().toISOString(),history:true}]""")
+        page.clock.run_for(2000)
+        page.evaluate("""searchItems[0].text='new version';
+            snapshot.events.push({...snapshot.events[0],id:2,edited:true,text:'new version'})""")
+        page.clock.run_for(2000)
+        expect(dialog).to_contain_text('new version')
+        self.assertFalse(page.evaluate("calls.some(c=>c.body?.action==='read')"))
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        page.clock.run_for(1000)
+        self.assertEqual(page.evaluate("calls.filter(c=>c.body?.action==='read').map(c=>c.body.message_ids)"), [['one']])
+
     def test_read_receipt_retries_once_while_visible(self):
         page = self.open_with_visible_messages()
         page.evaluate("""

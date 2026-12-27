@@ -107,28 +107,31 @@ export function ChatSettingsDrawer({
   phonePush,
   onPhonePush,
 }: ChatSettingsDrawerProps) {
-  const [remark, setRemark] = useState("");
-  const [signature, setSignature] = useState("");
-  const [patText, setPatText] = useState("");
+  const [edits, setEdits] = useState<Partial<Record<"remark" | "signature" | "pat_text", string>>>({});
+  const remark = edits.remark ?? relationship?.user.remark ?? "";
+  const signature = edits.signature ?? relationship?.user.signature ?? "";
+  const patText = edits.pat_text ?? relationship?.user.pat_text ?? "";
   const [notice, setNotice] = useState("");
   const { busy, error, setError, run } = useAsyncTask();
 
   useEffect(() => {
     if (!open) return;
-    setRemark(relationship?.user.remark || "");
-    setSignature(relationship?.user.signature || "");
-    setPatText(relationship?.user.pat_text || "");
+    setEdits({});
     setNotice("");
     setError("");
-  }, [open, !!relationship, setError]);
+  }, [open, setError]);
 
   const blocked = !!relationship?.user.blocked;
   const patchAppearance = (next: Partial<DesktopAppearance>) => onChangeAppearance({ ...appearance, ...next });
-  const updateRelation = (payload: Record<string, unknown>, okText: string) =>
+  const updateRelation = (payload: { action: "block"; blocked: boolean } | { action: keyof typeof edits; value: string }, okText: string) =>
     void run(async () => {
       setNotice("");
       const res = await api<{ relationship?: Relationship }>("/api/message/action", payload);
-      if (res.relationship) onRelationshipChange(res.relationship);
+      if (res.relationship) {
+        onRelationshipChange(res.relationship);
+        const field = payload.action;
+        if (field !== "block") setEdits((old) => old[field]?.trim() === payload.value ? { ...old, [field]: undefined } : old);
+      }
       setNotice(okText);
     });
 
@@ -138,7 +141,6 @@ export function ChatSettingsDrawer({
       mobileFullPage={mobile}
       onClose={onClose}
       title="聊天设置"
-      subtitle={`与 ${peterName} 的聊天设置`}
       ariaLabel="聊天设置"
     >
       <div className="space-y-4">
@@ -155,10 +157,7 @@ export function ChatSettingsDrawer({
             <h3 className="text-[13.5px] font-semibold">翻译与手机通知</h3>
             {onToggleTranslation && (
               <div className="flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-[13px] font-medium">双语译文</div>
-                  <p className="text-[11.5px] mt-0.5" style={VEIL_MUTED}>在英文回复下方自动显示中文译文</p>
-                </div>
+                <span className="text-[13px] font-medium">双语译文</span>
                 <HairlineSwitch
                   checked={!!showTranslation}
                   ariaLabel="双语译文"
@@ -170,9 +169,7 @@ export function ChatSettingsDrawer({
               <div className="flex items-center justify-between gap-3 pt-2.5" style={{ borderTop: onToggleTranslation ? "1px solid var(--veil-hairline)" : undefined }}>
                 <div className="min-w-0">
                   <div className="text-[13px] font-medium">手机消息通知</div>
-                  <p className="text-[11.5px] mt-0.5" style={VEIL_MUTED}>
-                    {phonePush.message || (phonePush.enabled ? "已开启锁屏与后台推送通知" : "开启后可收到消息和审批通知")}
-                  </p>
+                  {phonePush.message && <p className="text-[11.5px] mt-0.5" style={VEIL_MUTED}>{phonePush.message}</p>}
                 </div>
                 <HairlineSwitch
                   checked={phonePush.enabled}
@@ -199,7 +196,7 @@ export function ChatSettingsDrawer({
             value={remark}
             placeholder="留空则显示角色原名"
             disabled={busy}
-            onChange={setRemark}
+            onChange={(remark) => setEdits({ ...edits, remark })}
             onSave={() => updateRelation({ action: "remark", value: remark.trim() }, "备注名已保存")}
           />
           <SettingInputRow
@@ -207,7 +204,7 @@ export function ChatSettingsDrawer({
             value={signature}
             placeholder="写一句签名…"
             disabled={busy}
-            onChange={setSignature}
+            onChange={(signature) => setEdits({ ...edits, signature })}
             onSave={() => updateRelation({ action: "signature", value: signature.trim() }, "签名已保存")}
           />
         </section>
@@ -217,20 +214,20 @@ export function ChatSettingsDrawer({
           <p className="text-[12px]" style={VEIL_MUTED}>
             双击头像触发 · 发出：你{patWording(relationship?.character.pat_text || "", userName, peterName)}
           </p>
-          <p className="text-[12px]" style={VEIL_MUTED}>收到：{peterName}{patWording(patText, peterName, userName)} · 不填写发起者，{"{name}"} 是我的名字。</p>
+          <p className="text-[12px]" style={VEIL_MUTED}>收到：{peterName}{patWording(patText, peterName, userName)}</p>
           <SettingInputRow
             label="我的拍一拍文案"
             value={patText}
             placeholder="例如：揉了揉{name}的脑袋"
             disabled={busy}
-            onChange={setPatText}
+            onChange={(pat_text) => setEdits({ ...edits, pat_text })}
             onSave={() => updateRelation({ action: "pat_text", value: patText.trim() }, "拍一拍文案已保存")}
           />
         </section>
 
         <WallpaperPickerCard
           title="聊天专属背景"
-          description="图片仅覆盖聊天页；模糊程度与全局共享"
+
           imageUrl={chatWallpaperUrl}
           onChange={onChangeChatWallpaper}
           blur={appearance.wallpaperBlur}
@@ -264,7 +261,7 @@ export function ChatSettingsDrawer({
 
         <CustomCssSection
           title="聊天专属 CSS"
-          description="仅作用于聊天页，自动覆盖全局自定义 CSS"
+
           value={appearance.chatCustomCss}
           onChange={(chatCustomCss) => patchAppearance({ chatCustomCss })}
           presets={CHAT_CSS_PRESETS}
@@ -272,12 +269,9 @@ export function ChatSettingsDrawer({
         />
 
         <section className="rounded-[20px] p-4 flex items-center justify-between gap-3" style={VEIL_CARD_STYLE}>
-          <div>
-            <h3 className="text-[13.5px] font-semibold" style={{ color: blocked ? "var(--veil-danger)" : "var(--veil-ink)" }}>
-              拉黑 {peterName}
-            </h3>
-            <p className="text-[11.5px] mt-0.5" style={VEIL_MUTED}>开启后将拒收对方消息，随时可以解除</p>
-          </div>
+          <h3 className="text-[13.5px] font-semibold" style={{ color: blocked ? "var(--veil-danger)" : "var(--veil-ink)" }}>
+            拉黑 {peterName}
+          </h3>
           <HairlineSwitch
             checked={blocked}
             disabled={busy || !relationship}

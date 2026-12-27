@@ -62,7 +62,6 @@ export const CoupleSpendingChart: React.FC<CoupleSpendingChartProps> = ({
       aria-label="双人支出柱状图"
       className="warm-card rounded-[22px] px-4 pt-3.5 pb-4"
     >
-      {/* Top Row: Clean Title + Compact Segmented Switch */}
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-[13.5px] font-semibold text-ledger-ink whitespace-nowrap">
           支出趋势
@@ -71,7 +70,6 @@ export const CoupleSpendingChart: React.FC<CoupleSpendingChartProps> = ({
         <Segmented label="图表周期切换" value={range} options={[{id:'7d',label:'近7天'},{id:'month',label:'本月周'}]} onChange={handleRangeChange}/>
       </div>
 
-      {/* Concise Selected Point Readout */}
       <div className="mt-3 flex items-end justify-between gap-2 pb-3 border-b border-ledger-surface-muted">
         <div>
           <div className="text-[11px] text-ledger-ink-muted tabular-nums">
@@ -97,9 +95,7 @@ export const CoupleSpendingChart: React.FC<CoupleSpendingChartProps> = ({
         </div>
       </div>
 
-      {/* Stacked Columns */}
       <div className="relative mt-3.5 pt-2">
-        {/* Subtle Average Hairline */}
         <div
           className="pointer-events-none absolute left-0 right-0 flex items-center"
           style={{ bottom: `calc(24px + ${avgLineBottomPct * 0.92}px)` }}

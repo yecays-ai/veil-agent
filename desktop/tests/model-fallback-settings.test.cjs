@@ -228,7 +228,10 @@ if (require.main === module) {
           };
         else if (p === "/api/models/use")
           view = { ...view, use: { ...view.use, [b.role]: b.model } };
-        else view = { ...view, ...b };
+        else if (b.role_options) {
+          const {role, values} = b.role_options;
+          view = {...view, request_options: {...view.request_options, [role]: values}};
+        } else view = { ...view, ...b };
         return { models: view };
       },
       { mode },
@@ -264,16 +267,11 @@ if (require.main === module) {
     await f.act(f.button("发散"));
     assert.deepEqual(sent[0], [
       "/api/models",
-      {
-        request_options: {
-          autonomy: base().request_options.autonomy,
-          peter: { temperature: 1.1 },
-        },
-      },
+      {role_options: {role:"peter", model:"a", previous:{}, values:{temperature:1.1}}},
     ]);
     await f.act(f.button("恢复默认参数"));
     assert.deepEqual(sent.at(-1)[1], {
-      request_options: { autonomy: base().request_options.autonomy },
+      role_options: {role:"peter", model:"a", previous:{temperature:1.1}, values:{}},
     });
     await f.act(f.find((n) => n.props["aria-label"] === "删除预设 发散"));
     assert.deepEqual(sent.at(-1)[1], { presets: {} });
@@ -340,14 +338,14 @@ if (require.main === module) {
       }),
     );
     await f.act(f.button("保存参数"));
-    assert.deepEqual(sent[0][1].request_options.peter, {
+    assert.deepEqual(sent[0][1].role_options.values, {
       temperature: 0,
       top_p: 0.7,
       max_tokens: 42,
       reasoning_effort: "high",
     });
     await f.act(f.button("恢复默认参数"));
-    assert.ok(!("peter" in sent[1][1].request_options));
+    assert.deepEqual(sent[1][1].role_options.values, {});
   });
   test("config overview loads only on demand; displays configured/effective timing and redacts sensitive values", async () => {
     const reads = [];

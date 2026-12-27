@@ -126,7 +126,6 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
           </div>
         </div>
 
-        {/* Row 2: Member Filter + Type Filter + Search Toggle */}
         <div className="mt-3 pt-2.5 border-t border-ledger-surface-muted flex items-center justify-between gap-2">
           <Segmented label="按成员筛选" value={filter.member} options={[{id:'all',label:'两人'},{id:'lan',label:names.lan},{id:'peter',label:names.peter}]} onChange={(member)=>onChangeFilter({...filter,member})}/>
           <div className="flex items-center gap-1.5">
@@ -176,7 +175,6 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
         )}
       </div>
 
-      {/* 2. Dynamic Horizontal Category Filter Strip */}
       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 -mx-1 px-1">
         <button
           type="button"
@@ -234,7 +232,6 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
         </div>
       )}
 
-      {/* 3. Date-Grouped Transactions */}
       {groupedByDate.length === 0 ? (
         <div className="warm-card rounded-[22px] px-5 py-10 text-center">
           <div className="text-[13px] text-ledger-ink-muted">这一条件下还没有账单</div>

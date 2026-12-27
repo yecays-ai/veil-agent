@@ -1,9 +1,3 @@
-/*
- * VEIL Phone Shell — Phone-specific visual tokens
- * 核心主题色（--veil-ink / --veil-accent / --veil-shell-solid / --veil-glass 等）
- * 直接复用 desktop/ui/src/index.css，确保手机桌面与聊天/账本/生活记录 100% 同源无冲突。
- */
-
 :root,
 [data-theme="mist"] {
   --veil-imessage-blue: #007aff;

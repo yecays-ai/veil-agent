@@ -51,7 +51,6 @@
 .bookkeeping-sheet[open]{display:flex;align-items:flex-end;justify-content:center}
 .bookkeeping-sheet::backdrop{background:#231d1961;backdrop-filter:blur(2px);animation:fadeInBackdrop .18s ease-out forwards}
 
-/* Warm subtle paper card shadow */
 .warm-card {
   background-color: color-mix(in srgb,var(--veil-ledger-surface-strong,#fffdf9) calc(var(--bookkeeping-alpha,1)*100%), transparent);
   border: 1px solid var(--veil-ledger-border,rgba(226,217,203,.85));
@@ -83,7 +82,6 @@
   to { transform: rotateY(0); }
 }
 
-/* Modal / Bottom Sheet Transitions */
 @keyframes sheetSlideUp {
   from {
     opacity: 0;

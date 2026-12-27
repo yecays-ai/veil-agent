@@ -1,6 +1,5 @@
 import { draftField, selectField } from "./uiPrimitives";
 
-// Model catalog fields and serialization: shared between custom providers and built-ins.
 export type Model = {
   base_url?: string;
   max_output_tokens?: number;

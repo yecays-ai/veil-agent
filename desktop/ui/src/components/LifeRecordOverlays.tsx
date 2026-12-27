@@ -66,7 +66,7 @@ export function LifeRecordOverlays({
 
   if (overlay.kind === "detail")
     return (
-      <ModalShell open onClose={() => setOverlay(null)} ariaLabel="记录详情" maxWidth="max-w-md" panelClassName="rounded-[26px] p-5 max-h-[85vh] overflow-auto">
+      <ModalShell open onClose={() => setOverlay(null)} ariaLabel="记录详情" maxWidth="max-w-md" panelClassName="rounded-[26px] p-5">
         <div className="flex justify-end">
           <button type="button" aria-label="关闭记录" className="cursor-pointer" onClick={() => setOverlay(null)}>×</button>
         </div>
@@ -198,7 +198,7 @@ export function LifeRecordOverlays({
   const form = overlay.draft;
   const setForm = (draft: RecordDraft) => setOverlay({ kind: "form", draft });
   return (
-    <ModalShell open onClose={close} ariaLabel={form.editing ? "编辑记录" : "添加记录"} maxWidth="max-w-lg" panelClassName="rounded-[26px] p-6 max-h-[85vh] overflow-auto">
+    <ModalShell open onClose={close} ariaLabel={form.editing ? "编辑记录" : "添加记录"} maxWidth="max-w-lg" panelClassName="rounded-[26px] p-6">
       <form onSubmit={(e) => void saveForm(e, form)} className="space-y-4">
         <div className="flex justify-between items-center">
           <h2 className="text-lg">{form.editing ? "编辑记录" : "添加记录"}</h2>

@@ -70,7 +70,6 @@ export function PendingApprovalCards({
   );
 }
 
-// One approval owner for chat and activity, including notifications outside the active window.
 export function usePendingApprovals(enabled: boolean, notify: boolean) {
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [approvalError, setApprovalError] = useState("");

@@ -46,7 +46,9 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
   const effective = selected === "follow-chat" || (role === "delegate" && !selected) ? view.use.peter : selected;
   const plan = view.models.find((m) => m.id === effective)?.protocol === "chatgpt_plan";
   const background = view.models.find((m) => m.id === view.use.background);
-
+  const saveOptions = (values: Record<string, unknown>) => onSave({
+    role_options: { role, model: effective || null, previous: view.request_options?.[role] || {}, values },
+  });
   async function saveJsonOptions(asPreset = false) {
     try {
       const parsed = parseJsonObject(options);
@@ -56,10 +58,7 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
           onStateChange((prev) => ({ ...prev, presetName: "" }));
         }
       } else {
-        const request_options = { ...view.request_options };
-        if (Object.keys(parsed).length) request_options[role] = parsed;
-        else delete request_options[role];
-        await onSave({ request_options });
+        await saveOptions(parsed);
       }
     } catch (e) {
       onError(errorMessage(e));
@@ -171,11 +170,7 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
             className={VEIL_BUTTON}
             style={VEIL_PANEL_STYLE}
             disabled={busy}
-            onClick={() => {
-              const request_options = { ...view.request_options };
-              delete request_options[role];
-              void onSave({ request_options });
-            }}
+            onClick={() => void saveOptions({})}
           >
             恢复默认参数
           </button>
@@ -186,7 +181,7 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
                   type="button"
                   className="text-xs py-1"
                   disabled={busy}
-                  onClick={() => void onSave({ request_options: { ...view.request_options, [role]: preset } })}>
+                  onClick={() => void saveOptions(preset)}>
                   {name}
                 </button>
                 <button
