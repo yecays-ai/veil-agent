@@ -15,11 +15,21 @@ ACTIVITY_FILE = 'phone-activity.json'
 _lock = threading.Lock()
 _APPS = {'打开', '离开', '前台'}
 _NAMES = _APPS | {'专注开启', '专注关闭', '连上WiFi', '断开WiFi', '蓝牙连接', '蓝牙断开', '到达', '离开地点'}
-_FLAGS = {'开始充电', '停止充电', '已锁定', '未锁定', '低电量开启', '低电量关闭'}
+_LOCK_STATES = {'已锁定', '未锁定'}
+_FLAGS = _LOCK_STATES | {'开始充电', '停止充电', '低电量开启', '低电量关闭'}
 
 
 class PairingError(Exception):
     pass
+
+
+def _lock_state(value):
+    text = str(value).strip().lower()
+    if text in ('true', '1', 'yes', '是', '真', '已锁定'):
+        return '已锁定'
+    if text in ('false', '0', 'no', '否', '假', '未锁定'):
+        return '未锁定'
+    raise ValueError
 
 
 def _parse(line, now, yesterday):
@@ -34,6 +44,8 @@ def _parse(line, now, yesterday):
             raise ValueError
     kind, _, value = line.strip().partition(' ')
     value = value.strip()
+    if kind == '锁屏':
+        return stamp, _lock_state(value), ''
     if kind == '离开' and not value:
         value = '前台'
     if kind in _NAMES:
@@ -76,6 +88,19 @@ def _read(directory, now):
     return data['nonce'], rows, midnight.timestamp(), yesterday
 
 
+def _observations(events):
+    # Derive transitions in event order so late uploads cannot invent an unlock.
+    last_lock = None
+    for stamp, kind, value in events:
+        if kind in _LOCK_STATES:
+            if last_lock == kind:
+                continue
+            label = '已解锁' if last_lock == '已锁定' and kind == '未锁定' else kind
+            last_lock = kind
+            kind, value = '锁屏采样', '手机' + label
+        yield stamp, kind, value
+
+
 def _clock(stamp):
     return datetime.fromtimestamp(stamp).strftime('%H:%M:%S')
 
@@ -92,7 +117,10 @@ def _sessions(events):
     starts, exits = {}, {}
     current = previous = None
     for index, (stamp, kind, value) in enumerate(events):
-        if kind == '打开':
+        if kind == '锁屏采样' and value == '手机已锁定':
+            # Keep explicit app-name matches, but never infer a foreground exit across a lock.
+            current = previous = None
+        elif kind == '打开':
             previous, current = current, index
             starts[value] = index
         elif kind == '离开':
@@ -120,6 +148,7 @@ def _interval(events, start, stamp, inferred):
 
 
 def _timeline(events, midnight, *, yesterday=False, app=None):
+    events = list(_observations(events))
     starts, exits = _sessions(events)
     rows = {}
     last_app = next((i for i in reversed(range(len(events))) if events[i][1] in _APPS), None)
@@ -197,6 +226,7 @@ def phone_events(directory, after=0):
         _, events, midnight, _ = _read(directory, time.time())
     except (OSError, ValueError):
         return []
+    events = list(_observations(events))
     latest_app = next((e for e in reversed(events) if e[1] in _APPS), None)
     _, exits = _sessions(events)
     notices = []
@@ -216,7 +246,7 @@ def phone_events(directory, after=0):
     return notices
 
 
-def activity(directory, action, *, device, key='', report=''):
+def activity(directory, action, *, device, key='', report='', locked=None):
     path = directory / ACTIVITY_FILE
     with _lock:
         if action == 'disable':
@@ -244,7 +274,11 @@ def activity(directory, action, *, device, key='', report=''):
                 raise PairingError('X-Token 应为 43 个字符，请检查是否粘贴了完整配对码。')
             if not nonce or not hmac.compare_digest(key, token):
                 raise PairingError('配对码与当前设备不匹配或已停用。')
+            if isinstance(report, (bool, int)):
+                report = _lock_state(report)
             lines = report.splitlines() if isinstance(report, str) else []
+            if locked is not None and lines:
+                lines.append(_lock_state(locked))
             if not 1 <= len(lines) <= 128:
                 raise ValueError
             # Match earlier uploads without erasing distinct events in a single batch.

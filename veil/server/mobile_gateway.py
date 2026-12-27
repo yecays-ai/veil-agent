@@ -160,7 +160,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
                         raise ValueError
                     result = await anyio.to_thread.run_sync(
                         lambda: activity(server.data_dir / server.character, action, device=server.phone_token,
-                                         key=key, report=body.get('event')))
+                                         key=key, report=body.get('event'), locked=body.get('locked')))
                 except PairingError as exc:
                     return http_response(403, {'error': str(exc)})
                 except (ValueError, OverflowError):

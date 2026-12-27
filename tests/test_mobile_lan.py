@@ -192,6 +192,30 @@ class MobileLanTest(TestCase):
                 self.assertFalse(footprint_notices(chat))
                 self.assertNotIn('地图', str(events()))
 
+    def test_shortcuts_lock_samples_are_not_app_exits(self):
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
+            root = Path(folder) / 'fixture'
+            key = json.loads(self.request(port, '/api/mobile/activity', {'action': 'pair'})[2])['key']
+
+            def send(event, **extra):
+                return self.request(port, '/api/mobile/report', dict(event=event, **extra), key=key)[0]
+
+            self.assertEqual(send('打开 相册', locked=False), 200)
+            self.assertEqual(send('离开 前台'), 200)
+            self.assertEqual(send('锁屏 否'), 200)
+            self.assertFalse(any('已解锁' in item['text'] for item in phone_events(root)))
+            self.assertEqual(send('锁屏 True'), 200)
+            self.assertEqual(send(True), 200)
+            self.assertEqual(send('锁屏 未知'), 400)
+            self.assertEqual(send('打开 地图', locked='0'), 200)
+            self.assertEqual(send('锁屏 false'), 200)
+            notices = [row['text'] for row in phone_events(root)]
+            self.assertEqual([s for s in notices if s.startswith('锁屏采样')],
+                             ['锁屏采样 手机未锁定', '锁屏采样 手机已锁定', '锁屏采样 手机已解锁'])
+            self.assertIn('打开 地图', notices)
+            self.assertIn('手机已解锁', query_history(root, {})[0])
+            self.assertEqual(calls, [])
+
     def test_foreground_exit_before_and_after_a_new_launch(self):
         from veil.phone_activity import activity
 
