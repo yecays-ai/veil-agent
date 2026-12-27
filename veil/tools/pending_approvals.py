@@ -495,7 +495,7 @@ def request_screen_share(chat, args):
         item = pending.add('手机截图申请：' + reason.strip(),
                            getattr(chat.bg, 'run_id', '') if chat.bg else '',
                            kind='action', target={'screen_share': True}, scope={'op': 'phone_screen_share'})
-    return ('Screenshot requested; notification delivery is unconfirmed. Wait for the user to initiate and confirm one screenshot.' if item else 'Request unavailable.',
+    return ('Screenshot request pending; notification delivery unconfirmed.' if item else 'Request unavailable.',
             '成功' if item else '出错', name)
 
 
