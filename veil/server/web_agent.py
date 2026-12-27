@@ -17,9 +17,7 @@ from veil.autonomy.autonomy import AutonomyController, BackgroundRunState
 from veil.autonomy.glance import GlanceController
 from veil.chat import interactions as chat_interactions, tool_schemas as chat_tools
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles, media_ids as _media_ids
-from veil.chat.delivery import (
-    flush_autonomy_messages, latest_read_message_id, settle_submission,
-)
+from veil.chat.delivery import flush_autonomy_messages, latest_read_message_id
 from veil.chat.session import is_chat_command, run_chat
 from veil.core.agent_types import RequestNotSent, SavedBubble, UserError, external_chat_source, identity_names, now
 from veil.core.budget import ActivityState
@@ -103,6 +101,14 @@ class Hub:
             settings_notices.approval_decided(self, item, ChatAction)
         return item
 
+    def voice_transcribed(self, media_id):
+        # Early results travel with the user event. Deleted recordings have no live owner.
+        with self.cond:
+            if any(e['kind'] == 'user' and (e.get('media') or {}).get('id') == media_id and not e.get('delivery_rejected')
+                   for e in reversed(self.events)):
+                if media := self.media.info(media_id):
+                    self.push('voice_status', '', media=media)
+
     def retry_voice_transcription(self, media_id, timeout=50, *, interruptible=False):
         if not (finished := self.media.start_voice_transcription(self.config_root, media_id)):
             return None, (self.media.info(media_id) or {}).get('transcription_error') or '语音识别任务较多，请稍后重试。'
@@ -154,9 +160,6 @@ class Hub:
                 if preview:
                     return None
                 complete(False)
-                current = self.media.info(media['id']) or media
-                if err and not current.get('transcript') and not current.get('transcription_error'):
-                    self.push('voice_status', '', media={**current, 'transcription_error': err})
                 return None
             media = self.media.info(media['id']) or dict(media)
             queued = ChatInput(('[voice message] ' + transcript).rstrip(), media, complete, queued.message_id,
@@ -277,26 +280,58 @@ class Hub:
                 return
         self._publish_output(text)
 
+    def discard_voice(self, media_id, request_id=None):
+        result = '录音已删除。'
+        try:
+            with self.media.lock:
+                row = self.media.info(media_id)
+                if not row or row.get('kind') != 'voice' or row.get('request_id') != (request_id or 'voice-' + media_id):
+                    return None
+                if bool(row.get('delivery_pending')) != bool(request_id):
+                    return None
+                try:
+                    if self.chat:
+                        with self.chat.store.mutex:
+                            chat_interactions.retire_submissions(self.chat, voice_draft=media_id)
+                finally:
+                    self.media.discard(media_id)
+        except (OSError, UserError):
+            if not request_id and self.media.info(media_id):
+                raise
+            result = MEDIA_WARNING
+            self.push('error', result)
+        self.publish_removed([], draft_id=media_id)
+        return result
+
+    def _saved_user_row(self, request_id):
+        if self.chat is not None:
+            return next((r for r in reversed(self.chat.store.read_incremental(self.chat.path))
+                         if r.get('message_id') == request_id and r.get('role') == 'user'), None)
+
     def finish_media_submission(self, committed, text, media, request_id, source=None, received=None, reply_to=None):
-        outcome = settle_submission(
-            self.chat, request_id, committed, media, source,
-            media_files=self.media,
-        )
+        local = not external_chat_source(source)
+        voice = media and media.get('kind') == 'voice'
+        if not committed and local:
+            committed = self._saved_user_row(request_id) is not None
+        if committed:
+            if media:
+                with self.cond:
+                    self.push('user', text, media=self.media.finish_voice(media) if voice else media,
+                              request_id=request_id, message_id=request_id, source=source,
+                              **({'time': received} if received else {}), **({'reply_to': reply_to} if reply_to else {}))
+            return
+        if voice and local:
+            self.discard_voice(media['id'], request_id)
+            self.push('error', '语音未发送，请重新录制。', request_id=request_id)
+            return
+        if self.chat is not None and request_id:
+            self.chat.fail_incoming([request_id], reason='submission_uncommitted')
         with self.cond:
-            if not outcome.committed:
-                inputs = self.input_coordinator
-                if isinstance(media, dict) and media.get('kind') == 'voice':
-                    current = self.media.info(media['id']) or media
-                    self.push('voice_status', '', media={**current, 'delivery_pending': False, 'transcription_pending': False})
-                elif inputs.fail_submission(request_id) and not media and not external_chat_source(source):
+            if self.input_coordinator.fail_submission(request_id) and local:
+                if media:
+                    self.push('message_removed', '', message_id=request_id)
+                else:
                     self.push('message_updated', '', message_id=request_id, delivery_rejected='unsent')
-            if outcome.remove_preview:
-                self.push('message_removed', '', message_id=request_id)
-            elif outcome.media:
-                self.push(
-                    'user', text, media=outcome.media, request_id=request_id, message_id=request_id,
-                    source=source, **({'time': received} if received else {}), **({'reply_to': reply_to} if reply_to else {}),
-                )
 
     def _flush_outputs(self):
         with self.cond:
@@ -440,7 +475,7 @@ class Hub:
             chat, external = self.chat, external_chat_source(source)
             if reply_to and (command or not chat or not chat_interactions.quote_sources(chat, [{'reply_to': reply_to}])):
                 return SubmissionReceipt('quote')
-            media = None
+            media, blocked = None, False
             try:
                 media = self.media.commit_uploads(media_id, request_id, digest)
                 if media_id is not None and not media:
@@ -458,8 +493,16 @@ class Hub:
                         chat.persist_incoming(text, request_id, media, source, received=received,
                                               stopped=item.stopped, after_media=after_media, reply_to=reply_to)
             except (OSError, ValueError, UserError) as exc:
-                self.media.return_voice_to_draft(media, request_id)
-                return SubmissionReceipt('media_storage' if media_id else 'storage', str(exc) if isinstance(exc, UserError) else '消息没能写入本机记录。')
+                failure = SubmissionReceipt('media_storage' if media_id else 'storage', str(exc) if isinstance(exc, UserError) else '消息没能写入本机记录。')
+                if not (media and media.get('kind') == 'voice' and not external):
+                    return failure
+                try:
+                    row = self._saved_user_row(request_id) if blocked else None
+                except (OSError, UserError):
+                    return failure  # The recording may already belong to a saved chat row.
+                if row is None:
+                    self.discard_voice(media['id'], request_id)
+                    return failure
             if blocked:
                 if isinstance(media, dict) and media.get('kind') == 'voice':
                     self.media.finish_voice(media)
@@ -478,11 +521,12 @@ class Hub:
                     return SubmissionReceipt('accepted')
             if local:
                 try:
-                    chat.fail_incoming([request_id], reason='stopped')
+                    if media and media.get('kind') == 'voice':
+                        self.discard_voice(media['id'], request_id)
+                    else:
+                        chat.fail_incoming([request_id], reason='stopped')
                 except OSError:
                     return SubmissionReceipt('media_storage')
-            if not external:
-                self.media.return_voice_to_draft(media, request_id)
             return SubmissionReceipt('stopped')
 
     def _remove_unreferenced_media(self, media):
@@ -704,19 +748,23 @@ def start_server(hub, token, port):
     return server
 
 
-def _restore_submissions(chat, hub):
+def _restore_chat(chat, hub):
     history = chat.store.read_incremental(chat.path)
     inputs = hub.input_coordinator
     incoming, settled = chat.recover_uncommitted_incoming(history)
     inputs.restore_receipts(settled, hub.media.info)
+    unsent = [{**row, 'delivery_rejected': 'unsent'} for row, state in settled
+              if state == 'failed' and chat_interactions.local_text_submission(row)
+              and not is_chat_command(row['content']) and row.get('time', '') >= chat.history_window['cutoff']]
+    restore_chat_timeline(hub, chat, unsent=unsent)
     tracked_voice = {m['id'] for row in history if isinstance(m := row.get('media'), dict) and m.get('kind') == 'voice'}
     for row in incoming:
         mid, media, source = row['message_id'], row.get('media'), row.get('source')
         if media and media.get('kind') == 'voice':
             info = hub.media.info(media['id']) or {}
             native = row.get('native_audio') and not row.get('stopped') and chat.accepts_voice_audio(media)
-            if not external_chat_source(source) and (info.get('delivery_error') or (info.get('transcription_error') and not native)):
-                settle_submission(chat, mid, False, media, source, media_files=hub.media)
+            if not external_chat_source(source) and (info.get('delivery_error') or not (native or (info.get('transcript') or '').strip())):
+                hub.finish_media_submission(False, row['content'], media, mid, source)
                 inputs.accept(mid, chat_interactions.receipt_digest(row))
                 continue
             tracked_voice.add(media['id'])
@@ -751,8 +799,7 @@ def serve_chat(chat, hub, acceptance=False):
         chat.refresh_tool_inventory()
     settings_notices.connect_approval_timeline(hub, chat, hub.publish_removed)
     settings_notices.start_maintenance(hub)
-    restore_chat_timeline(hub, chat)
-    _restore_submissions(chat, hub)
+    _restore_chat(chat, hub)
     hub.autonomy, hub.glance = (None, None) if acceptance else (AutonomyController(chat, hub), GlanceController(chat, hub))
     if hub.autonomy is not None:
         hub.autonomy.glance = hub.glance

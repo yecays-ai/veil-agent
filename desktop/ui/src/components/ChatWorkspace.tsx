@@ -3,7 +3,7 @@ import type { ChatMessage, NavId, ReasoningEffort, StickerCatalog } from "../typ
 import type { MobilePushState } from "../mobileTransport";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 import type { TimelineSignals, useLiveTimeline } from "../useLiveTimeline";
-import { api, changesQuote, projectEvents, decorateChatMessage, previewChatText, fetchArchive } from "../liveChat";
+import { api, changesQuote, isConversationMessage, projectEvents, decorateChatMessage, previewChatText, fetchArchive } from "../liveChat";
 import { fetchStickerCatalog } from "../stickerCatalog";
 import { encodeFile, useChatDelivery, type SelectedQuote } from "../useChatDelivery";
 import { TopModelIsland } from "./TopModelIsland";
@@ -157,8 +157,8 @@ export function ChatWorkspace({
         return e.edited ? { ...old, content: previewChatText(e.text) } : null;
       });
     }
-    setArchiveContext((old) => old && projectEvents(old, events.filter((e) => e.message_id &&
-      old.some((m) => m.id === e.message_id || (m.quote?.id === e.message_id && changesQuote(e))))));
+    setArchiveContext((old) => old && projectEvents(old, events.filter((e) => e.kind === "voice_status" || (e.message_id &&
+      old.some((m) => m.id === e.message_id || (m.quote?.id === e.message_id && changesQuote(e)))))));
   } };
 
   useEffect(() => {
@@ -268,7 +268,7 @@ export function ChatWorkspace({
         const target = (archiveContext || messages).find((m) => m.id === id);
         if (!target?.pendingVoice) { persisted.push(id); continue; }
         if (target.media?.localUrl) delivery.discardLocal(id);
-        else if (target.media?.id) await api("/api/message/action", { action: "delete", media_id: target.media.id });
+        else if (target.media?.id) await delivery.discardRecording(target.media.id);
         removed.add(id);
       }
       if (persisted.length) {
@@ -294,7 +294,7 @@ export function ChatWorkspace({
   );
 
   const newConversationDisabled = !snapshot?.ready || snapshot.stopped || chatOccupied || sending;
-  const latestUser = messages.filter((m) => m.sender === "user").at(-1);
+  const latestUser = messages.filter((m) => m.sender === "user" && isConversationMessage(m)).at(-1);
   const typing =
     (replying || queuedReplies > 0) &&
     !snapshot?.stopped &&

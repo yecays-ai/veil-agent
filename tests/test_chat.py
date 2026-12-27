@@ -238,6 +238,35 @@ output_cny_per_million = "8"
                             for e in chat_interactions.read_interactions(self.chat)))
         self.assertEqual(next(r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'user'), card)
 
+    def test_host_followup_keeps_mixed_batch_whisper_sealed(self):
+        from veil.tools.host_turn import HostWork
+
+        card = '[悄悄话]{"secret":"private body","hint":"paper"}'
+        rows = [{'role': 'user', 'content': text, 'message_id': mid} for mid, text in [('task', 'do work'), ('note', card)]]
+        with (patch.object(self.chat.user_notices, 'host_jobs', Mock(active_context=lambda: ''), create=True),
+              patch('veil.tools.host_turn.HostWork', wraps=HostWork) as work):
+            self.chat.send('do work\n' + card, user_events=rows)
+        request = work.call_args.args[1]
+        self.assertIn('do work', request)
+        self.assertIn('chat:note', request)
+        self.assertNotIn('private body', request)
+        self.assertIn(card, [r['content'] for r in self.store.read(self.chat.path)])
+
+    def test_damaged_whispers_stay_sealed_in_edits_history_and_search(self):
+        from veil.chat.chat_search import query_chat_history
+        from veil.core.facts import wrap_untrusted_tool_data
+
+        bad = '[悄悄话]{"secret":"broken\nprivate word","hint":"paper"}'
+        self.store.append(self.chat.path, {'role': 'user', 'message_id': 'broken', 'content': bad})
+        self.chat.history, self.chat.rounds = self.chat.recent()
+        for content in (bad, 'private word'):
+            with self.assertRaises(UserError):
+                chat_interactions.edit_message(self.chat, 'broken', content)
+        self.chat.send('another message')
+        search, _ = query_chat_history(self.chat, {'message_id': 'broken'}, wrap_untrusted_tool_data)
+        self.assertNotIn('private word', str(self.model.call_args.args[0]) + search)
+        self.assertFalse(any(e['kind'] == 'whisper_opened' for e in chat_interactions.read_interactions(self.chat)))
+
     def test_legacy_qq_and_outgoing_whispers_are_sealed_in_history(self):
         from veil.chat.chat_search import query_chat_history
         from veil.core.agent_types import QQ_CHANNEL_TAG, message_id_for
@@ -578,10 +607,11 @@ output_cny_per_million = "8"
             self.assertIn(note, str(self.model.call_args.args[0]))
 
     def test_partial_natural_reply_retains_heart_on_last_saved_bubble(self):
-        for fail_at in (2, 3):
+        for fail_at, heart in ((2, False), (2, True), (3, True)):
             chat = Chat(self.cfg, self.store, self.budget, self.model)
             note = f'Fictional private thought for append {fail_at}.'
-            self.model.return_value = (f'First.\n\nSecond.\n\nThird.<heart>{note}</heart>', 100, 20, 0)
+            suffix = f'<heart>{note}</heart>' if heart else ''
+            self.model.return_value = (f'First.\n\nSecond.\n\nThird.{suffix}', 100, 20, 0)
             before = len(self.store.read(chat.path))
             real_append = chat_delivery.append_reply
             replies = []
@@ -593,11 +623,16 @@ output_cny_per_million = "8"
                 return real_append(chat, event)
 
             with patch.object(chat_delivery, 'append_reply', side_effect=lambda _chat, event: save(event)):
-                with self.assertRaises(OSError):
+                shown = []
+                chat.output = shown.append
+                with self.assertRaisesRegex(RequestFailed, '只保存了部分回复'):
                     chat.send('Please reply.')
+                self.assertTrue(chat.turn.delivered)
+                self.assertEqual(len(shown), fail_at - 1)
             rows = [r for r in self.store.read(chat.path)[before:] if r['role'] == 'assistant']
             self.assertEqual([r['message_id'] for r in rows], replies[:-1])
-            self.assertEqual(rows[-1]['heart_followup']['heart_note'], note)
+            if heart:
+                self.assertEqual(rows[-1]['heart_followup']['heart_note'], note)
             self.assertFalse(any('heart_followup' in r for r in rows[:-1]))
 
     def test_replaced_heart_does_not_follow_regeneration(self):
@@ -1302,7 +1337,7 @@ output_cny_per_million = "8"
                     return append(path, row)
                 with patch.object(self.store, 'append', side_effect=fail_row):
                     with self.assertRaises(UserError):
-                        run_chat(self.chat, Mock(return_value=ChatInput('hello', None, complete)),
+                        run_chat(self.chat, Mock(side_effect=[ChatInput('hello', None, complete), '/quit']),
                                  lambda _: None)
                 complete.assert_called_once_with(persisted)
 
@@ -1782,8 +1817,9 @@ output_cny_per_million = "8"
     def test_delivery_runs_without_chat(self):
         turn = chat_delivery.TurnState()
         turn.silent_chosen = True
-        self.assertEqual(turn.resolve_outcome('', message_ids=('m1',), stopped=False), ('silent', 'm1', ''))
-        self.assertEqual(turn.resolve_outcome('', message_ids=('m1',), stopped=True), ('silent', None, ''))
+        turn.input_message_ids = ('m1',)
+        self.assertEqual(turn.resolve_outcome(stopped=False), ('silent', 'm1', ''))
+        self.assertEqual(turn.resolve_outcome(stopped=True), ('silent', None, ''))
         receipts = []
         minimal = SimpleNamespace(
             cfg=SimpleNamespace(id='standalone'), store=self.store,
@@ -1801,7 +1837,7 @@ output_cny_per_million = "8"
         chat.send('turn 1')
         turn1 = chat.turn
         self.assertEqual(turn1.heart_note, 'private note one')
-        self.assertTrue(turn1.reply_row_saved)
+        self.assertTrue(turn1.delivered)
 
         self.model.side_effect = RequestFailed('simulated failure')
         with self.assertRaises(RequestFailed):
@@ -1809,7 +1845,7 @@ output_cny_per_million = "8"
         turn2 = chat.turn
         self.assertIsNot(turn2, turn1)
         self.assertIsNone(turn2.heart_note)
-        self.assertFalse(turn2.reply_row_saved)
+        self.assertFalse(turn2.delivered)
 
         self.model.side_effect = None
         self.model.return_value = ('Third reply.', 100, 20, 0)

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { ChevronDown, Check, CircleAlert, Info, Heart, Star } from "lucide-react";
 import { ChatMessage } from "../types/veil";
 import { LiveMedia, LiveAttachments, PhotoAlbum, photoGroup, useVoiceTranscripts } from "./LiveMedia";
-import { copyText, previewChatText, splitInlineQuote } from "../liveChat";
+import { copyText, isConversationMessage, previewChatText, splitInlineQuote } from "../liveChat";
 import { PeterAvatar, ProfileSoftIcon } from "./icons/VeilIcons";
 import { ChatHeader, type ChatHeaderProps } from "./ChatHeader";
 import {
@@ -18,6 +18,10 @@ import { useChatScroll } from "./useChatScroll";
 import { useReadReceipts } from "./useReadReceipts";
 import { isBubbleTranslationText, useBubbleTranslations } from "./useBubbleTranslations";
 import { VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
+
+function selectable(message: ChatMessage) {
+  return isConversationMessage(message) && !message.pending && !message.pendingVoice;
+}
 
 // Original bubble formatter: React escapes all text; only these three formats are supported.
 function formatBubble(text: string) {
@@ -117,7 +121,7 @@ export function ChatStage({
   onOpenPeterProfile,
   ...headerProps
 }: ChatStageProps) {
-  const latestUserId = findLastMessage(messages, (m) => m.sender === "user")?.id;
+  const latestUserId = findLastMessage(messages, (m) => m.sender === "user" && isConversationMessage(m))?.id;
   const [answering, setAnswering] = useState<number | null>(null);
   const [nudgedMsgId, setNudgedMsgId] = useState<string | null>(null);
   const [activePat, setActivePat] = useState<string | null>(null);
@@ -142,7 +146,7 @@ export function ChatStage({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   useEffect(() => {
     if (!selectMode || !selectedIds.length) return;
-    const remaining = selectedIds.filter((id) => messages.some((m) => m.id === id));
+    const remaining = selectedIds.filter((id) => messages.some((m) => m.id === id && selectable(m)));
     if (remaining.length !== selectedIds.length) {
       setSelectedIds(remaining);
       if (!remaining.length) setSelectMode(false);
@@ -227,7 +231,10 @@ export function ChatStage({
     if (!compactMobile && !(mainBubble && selectMode)) return;
     return (e: React.MouseEvent<HTMLElement>) => {
       if ((e.target as HTMLElement | null)?.closest(ignore)) return;
-      if (selectMode) return toggleSelectId(msg.id);
+      if (selectMode) {
+        if (selectable(msg)) toggleSelectId(msg.id);
+        return;
+      }
       if (mainBubble && window.getSelection?.()?.toString().trim()) return;
       openMenu(msg, e, e.currentTarget);
     };
@@ -254,10 +261,17 @@ export function ChatStage({
     );
   };
 
+  function copyMessage(msg: ChatMessage) {
+    void copyText(msg.whisper?.revealed ? msg.whisper.secret : previewChatText(msg.content))
+      .then(() => showToast("已复制到剪贴板")).catch(() => showToast("复制失败"));
+  }
+
   const liveMenuMsg = messages.find((m) => m.id === menuMessageId);
-  const latestTurn = findLastMessage(messages, (m) => m.sender !== "system" && !m.recalled && !m.transfer && !m.gift);
+  const latestTurn = findLastMessage(messages, (m) => isConversationMessage(m) && !m.recalled && !m.transfer && !m.gift);
   const canRegenerate = latestTurn?.sender === "peter" && liveMenuMsg?.sender === "peter" &&
     !!latestTurn.requestId && latestTurn.requestId === liveMenuMsg.requestId && !liveMenuMsg.recalled &&
+    latestTurn.inputMessageIds?.length === liveMenuMsg.inputMessageIds?.length &&
+    (latestTurn.inputMessageIds ?? []).every((id, i) => id === liveMenuMsg.inputMessageIds?.[i]) &&
     !liveMenuMsg.autonomous && !liveMenuMsg.deliveryRejected && !liveMenuMsg.transfer && !liveMenuMsg.gift &&
     messages.some((m) => m.sender === "user" && !m.recalled && !m.deliveryRejected &&
       (liveMenuMsg.inputMessageIds?.length ? m.id === liveMenuMsg.inputMessageIds[0] : m.requestId === liveMenuMsg.requestId));
@@ -284,7 +298,7 @@ export function ChatStage({
             <span>已选择 <span className="font-mono-num font-semibold">{selectedIds.length}</span> 条消息</span>
             <div className="flex items-center gap-3">
               <button type="button" onClick={() => {
-                const ids = messages.filter((m) => m.sender !== "system" && !m.pending).map((m) => m.id);
+                const ids = messages.filter(selectable).map((m) => m.id);
                 setSelectedIds(ids.slice(-100));
                 if (ids.length > 100) showToast("每次最多选择 100 条消息");
               }} className="cursor-pointer" style={VEIL_MUTED}>全选</button>
@@ -327,8 +341,12 @@ export function ChatStage({
             if (msg.deliveryRejected === "unsent")
               return (
                 <div key={msg.id} data-message-id={msg.id} className="self-end max-w-[85%] my-2 select-text whitespace-pre-wrap break-words">
-                  {previewChatText(msg.content)}
-                  <div className="text-[11px] mt-1" style={{ color: "var(--veil-danger)" }}>未发送，可复制后重发</div>
+                  {msg.whisper ? <ArchiveMedia message={msg} peterName={peterName} onReveal={() => onRevealWhisper(msg.id)} /> : previewChatText(msg.content)}
+                  <div className="flex gap-3 text-[12px] mt-1" style={{ color: "var(--veil-danger)" }}>
+                    未发送，可复制后重发
+                    {(!msg.whisper || msg.whisper.revealed) && <button type="button" onClick={() => copyMessage(msg)}>复制正文</button>}
+                    <button type="button" onClick={() => onDeleteMessage(msg.id)}>删除</button>
+                  </div>
                 </div>
               );
             if (msg.reasoningSteps?.length)
@@ -403,8 +421,8 @@ export function ChatStage({
 
             const prev = messages[index - 1], next = messages[end];
             const prevIsReasoning = Boolean(prev?.reasoningSteps?.length);
-            const isFirst = !prev || prev.sender !== msg.sender;
-            const isLast = !next || next.sender !== msg.sender;
+            const isFirst = !prev || prev.sender !== msg.sender || !isConversationMessage(prev);
+            const isLast = !next || next.sender !== msg.sender || !isConversationMessage(next);
             const isUser = msg.sender === "user";
             const isFreshLive = (arrivals.current?.get(msg.id) || 0) > Date.now();
             const isSelected = selectedIds.includes(msg.id);
@@ -412,7 +430,6 @@ export function ChatStage({
             const hasReactions = Boolean(msg.reactions?.length);
             const handleOpenMenu = (e: React.MouseEvent) => openMenu(msg, e, e.currentTarget as HTMLElement);
             const translated = !isUser && !msg.recalled && showTranslation ? translations.get(msg.content)?.text : undefined;
-            const isRead = receiptMessage.read || (isPeterTyping && receiptMessage.processing);
 
             const bubbleStyle = {
               backgroundColor: isUser ? "var(--veil-bubble-user)" : "var(--veil-bubble-ai)",
@@ -457,7 +474,7 @@ export function ChatStage({
                 style={isHighlighted ? { backgroundColor: "var(--veil-accent-soft)", boxShadow: "0 0 0 1.5px var(--veil-accent)" } : undefined}
               >
                 <div className={`flex items-start gap-3 max-w-[92%] sm:max-w-[80%] ${isUser ? "flex-row-reverse" : "flex-row"}`}>
-                  {selectMode && (
+                  {selectMode && selectable(msg) && (
                     <button
                       type="button"
                       onClick={() => toggleSelectId(msg.id)}
@@ -601,7 +618,7 @@ export function ChatStage({
                         {isUser && receiptMessage.timelineId && !receiptMessage.recalled && !receiptMessage.pending && !receiptMessage.deliveryRejected && receiptMessage.id === latestUserId && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span>{isRead ? "已读" : "已送达"}</span>
+                            <span>{receiptMessage.read ? "已读" : "已送达"}</span>
                           </>
                         )}
                       </div>
@@ -661,15 +678,13 @@ export function ChatStage({
           scrollRoot={scrollContainerRef.current}
           onClose={() => setMenuMessageId(null)}
           onReact={onReactMessage}
-          onCopy={(msg) => {
-            void copyText(msg.whisper?.revealed ? msg.whisper.secret : previewChatText(msg.content)).then(() => showToast("已复制到剪贴板")).catch(() => showToast("复制失败"));
-          }}
+          onCopy={copyMessage}
           onQuote={onQuoteMessage}
           onToggleBookmark={onToggleBookmark}
           onDelete={onDeleteMessage}
           onRecall={onRecallMessage}
           alreadyAnswered={messages.some((m) => m.sender === "peter" &&
-            (m.inputMessageIds?.includes(liveMenuMsg.id) || (!!liveMenuMsg.requestId && m.requestId === liveMenuMsg.requestId)))}
+            (m.inputMessageIds?.length ? m.inputMessageIds.includes(liveMenuMsg.id) : (!!liveMenuMsg.requestId && m.requestId === liveMenuMsg.requestId)))}
           onRegenerate={canRegenerate ? onRegenerateMessage : undefined}
           onToggleTranscript={(id) => void transcripts.toggle(id)}
           onToggleSelectMode={(id) => { setSelectMode(true); setSelectedIds([id]); }}

@@ -17,7 +17,7 @@ from tests.test_wake_control import write_wake_character
 
 from veil.autonomy.autonomy import AutonomyController, activity_command
 from veil.core.veil_agent import ActivityState, Budget, BudgetExceeded, Chat, RequestFailed, Store, UserError
-from veil.server.web_agent import Hub
+from veil.server.web_agent import ChatInput, Hub
 from veil.tools.tool_access import ToolBinding, ToolDirectory
 
 
@@ -1334,7 +1334,6 @@ daily_budget_cny = "2"
         self.assertIn('no natural wakes', self.controller.wake_count_text())
 
     def test_stopping_during_voice_wait_does_not_forward_transcript(self):
-        from veil.server.web_agent import ChatInput
         self.hub.chat = self.chat
         for shutdown in (False, True):
             with self.subTest(shutdown=shutdown):
@@ -1364,7 +1363,7 @@ daily_budget_cny = "2"
         self.hub.autonomy = self.controller
 
         def due_with_chat(*, allow_periodic=True):
-            self.hub.input_coordinator.enqueue('continue chat')
+            self.hub.input_coordinator.enqueue(ChatInput('continue chat', None))
             return True
         self.controller.due = due_with_chat
         self.assertEqual(self.hub.input_fn(), 'continue chat')
@@ -1784,8 +1783,8 @@ daily_budget_cny = "2"
         self.assertEqual(chat_delivery.send_message(self.chat, '{"text": "held"}', 'wake', 'tool')[1], '已暂缓')
         self.chat.turn.autonomy = False
 
-        self.hub.input_coordinator.enqueue('first')
-        self.hub.input_coordinator.enqueue('second')
+        self.hub.input_coordinator.enqueue(ChatInput('first', None))
+        self.hub.input_coordinator.enqueue(ChatInput('second', None))
         self.hub.input_coordinator.set_composing(False)
         user_input = self.hub.input_fn()
         self.assertEqual(str(user_input), 'first\nsecond')

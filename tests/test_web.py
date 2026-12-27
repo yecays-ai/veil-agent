@@ -2,7 +2,6 @@ from tests.file_tool_fixture import file_tool_options
 from veil.chat import delivery as chat_delivery
 from veil.chat import tool_schemas as chat_tools
 from veil.chat import interactions as chat_interactions
-from veil.server.chat_timeline import message_action
 from io import BytesIO
 import json
 import base64
@@ -166,6 +165,25 @@ output_cny_per_million = "8"
         self.assertIn('"remark": "Sunshine"', context)
         self.model.assert_not_called()
 
+    def test_blocked_request_keeps_deferred_reply_for_both_delivery_paths(self):
+        from tests.test_free_reply import _text_message, _tool_message
+        from veil.chat import reply_cadence
+
+        self.cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 32000}}})
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8})
+        chat = Chat(cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self._attach_chat(chat)
+        self.model.return_value = _tool_message(('wait', 'reply_later', {'minutes': 1, 'note': 'later'})), 10, 2, 0
+        chat.send('question', message_id='source')
+        self.assertEqual(self.call('/api/message/action', {'action': 'block', 'blocked': True})[0], 200)
+        for reply in (_text_message('plain'), _tool_message(('send', 'bubble_up', {'text': 'tool', 'done': True}))):
+            self.model.return_value = reply, 10, 2, 0
+            reply_cadence.request_reply(chat, {}, self.hub.output)
+            self.assertEqual(self.store.read(chat.path)[-1]['delivery_rejected'], 'blocked')
+            self.assertFalse(chat.turn.delivered)
+            self.assertIn('later', reply_cadence.pending_reply_later_context(chat))
+        self.assertFalse(any(e['kind'] in ('message_read', 'error') for e in self.hub.events))
+
     def test_bidirectional_block_preserves_rejected_attempts_but_does_not_queue_user(self):
         from veil.server.chat_timeline import restore_chat_timeline
         from veil.autonomy import phone_push
@@ -226,6 +244,43 @@ output_cny_per_million = "8"
         self.assertEqual(self.call('/api/send', {**body, 'text': 'earlier attempt'})[0], 409)
         self.assertTrue(fresh.input_coordinator.is_empty())
         self.assertFalse(self.store.read(chat.path))
+        self.model.assert_not_called()
+
+    def test_blocked_voice_append_failure_preserves_only_the_saved_recording(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat, self.hub.ready, self.hub.busy = chat, True, False
+        chat_interactions.execute_message_interact(chat, '{"action":"block","blocked":true}')
+        raw = b'\x1a\x45\xdf\xa3fictional audio'
+        append = self.store.append
+        for written in (False, True):
+            with self.subTest(written=written):
+                mid = f'voice-sync-{written}'
+                media = self.hub.media.save_voice('audio/webm', raw)
+
+                def fail(name, row):
+                    if name == chat.path and row.get('message_id') == mid:
+                        if not written:
+                            raise OSError('fictional write failed')
+                        with patch('os.fsync', side_effect=OSError('fictional sync failed')):
+                            return append(name, row)
+                    return append(name, row)
+
+                body = {'text': '[voice message]', 'request_id': mid, 'media': {'id': media['id']}}
+                with patch.object(self.store, 'append', side_effect=fail):
+                    status, response = self.call('/api/send', body)
+                self.assertEqual((self.hub.media.root / media['filename']).exists(), written)
+                self.assertEqual(bool(self.hub.media.info(media['id'])), written)
+                self.assertEqual(any(r['message_id'] == mid for r in self.store.read_incremental(chat.path)), written)
+                if written:
+                    self.assertEqual((status, response.get('delivery_rejected')), (200, 'blocked'))
+                    self.assertFalse(self.hub.media.info(media['id']).get('delivery_pending'))
+                    fresh = self._restart_hub()
+                    self.assertTrue(fresh.media.info(media['id']))
+                    self.assertEqual(self.call('/api/send', body), (200, {'ok': True, 'duplicate': True}))
+                    with urllib.request.urlopen(f'http://127.0.0.1:{self.port}/media/{media["filename"]}?t={TOKEN}') as reply:
+                        self.assertEqual(reply.read(), raw)
+                else:
+                    self.assertGreaterEqual(status, 400)
         self.model.assert_not_called()
 
     def test_rejected_content_cannot_be_recovered_via_search_or_interactions(self):
@@ -493,6 +548,16 @@ output_cny_per_million = "8"
         self.assertEqual(marked() + marked('Unread by Lan'), [])
         reopened.send('Next synthetic wake', autonomy=True, persist_user=False)
         self.assertFalse(any('New batch' in m for m in marked() + marked('Unread by Lan')))
+
+    def test_favorite_keeps_a_legacy_quote_target_deletable(self):
+        self.store.append('test/chat.jsonl', {'role': 'user', 'content': 'legacy target'})
+        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        mid = self.hub.chat.history_events[-1]['message_id']
+        self.hub.busy = False
+        self.assertEqual(self.call('/api/message/action', {'action': 'favorite', 'message_id': mid, 'favorite': True})[0], 200)
+        self.assertEqual(self.call('/api/chat/search?id=' + mid)[0], 200)
+        self.assertEqual(self.call('/api/message/action', {'action': 'delete', 'message_id': mid})[0], 200)
+        self.assertEqual(self.call('/api/chat/search?id=' + mid)[0], 404)
 
     def test_chat_archive_search_and_together_use_surviving_chat(self):
         from urllib.parse import urlencode
@@ -1187,10 +1252,12 @@ output_cny_per_million = "8"
         self.hub.busy = False
         self._attach_chat(chat)
         self.hub.busy = False
-        self.assertEqual(message_action(self.hub, 'edit', message_id='edit-message', content='Edited reply.'), '消息已更新。')
+        status, result = self.call('/api/message/action', {'action': 'edit', 'message_id': 'edit-message', 'content': 'Edited reply.'})
+        self.assertEqual((status, result['message']), (200, '消息已更新。'))
         event = [e for e in self.hub.events if e['kind'] == 'message_updated'][-1]
         self.assertEqual((event['message_id'], event['text'], event.get('edited')), ('edit-message', 'Edited reply.', True))
-        self.assertEqual(message_action(self.hub, 'favorite', message_id='edit-message', favorite=True), '已收藏消息。')
+        status, result = self.call('/api/message/action', {'action': 'favorite', 'message_id': 'edit-message', 'favorite': True})
+        self.assertEqual((status, result['message']), (200, '已收藏消息。'))
         favorite_event = [e for e in self.hub.events if e['kind'] == 'message_updated'][-1]
         self.assertNotIn('edited', favorite_event)
         row = next(r for r in self.store.read('test/chat.jsonl') if r.get('message_id') == 'edit-message')
@@ -1466,7 +1533,7 @@ output_cny_per_million = "8"
         self.assertIsNotNone(self.hub.media.info(media['id']))
         self.assertIsNone(self.hub.media.pending_media.get(media['id']))
 
-    def test_media_restart_preserves_completed_and_marked_voice_without_adopting_other_files(self):
+    def test_media_restart_discards_torn_recording_without_adopting_other_files(self):
         media_root = self.store.root / 'test' / 'torn-media'
         media_root.mkdir(parents=True)
         first = {'id': 'a' * 32, 'filename': ('a' * 32) + '.png', 'mime': 'image/png',
@@ -1487,11 +1554,10 @@ output_cny_per_million = "8"
         reopened = Hub('Test', ActivityState(media_root.parent / 'torn-state.json'), media_root=media_root)
         self.assertEqual(reopened.media.info(first['id'])['request_id'], 'first')
         rows = [json.loads(row) for row in (media_root / 'index.jsonl').read_text(encoding='utf-8').splitlines()]
-        self.assertEqual([row['id'] for row in rows], [first['id'], pending_id])
+        self.assertEqual([row['id'] for row in rows], [first['id']])
         self.assertFalse(orphan.exists())
-        recovered = reopened.media.info(pending_id)
-        self.assertEqual(recovered['request_id'], 'voice-' + pending_id)
-        self.assertIn('已恢复', recovered['transcription_error'])
+        self.assertFalse(pending.exists())
+        self.assertIsNone(reopened.media.info(pending_id))
         self.assertFalse(marker.exists())
         self.assertIsNone(reopened.media.info(unmarked_id))
         self.assertTrue(unmarked.exists())
@@ -1564,18 +1630,20 @@ output_cny_per_million = "8"
         self.hub.media.rewrite_index()
         self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
         queued = self.hub.media.save_voice('audio/wav', self._silent_wav())
+        interrupted = self.hub.media.save_voice('audio/wav', self._silent_wav())
+        self.assertEqual(self.call('/api/send', {'text': '[voice message]', 'media': {'id': interrupted['id']}})[0], 200)
         self.hub.media.record_voice_result(queued['id'], '', 'failed')
         self.assertEqual(self.call('/api/send', {'text': '[voice message]', 'media': {'id': queued['id']}})[0], 200)
         self.cfg = replace(self.cfg, provider={**self.cfg.provider, 'input_modalities': ['text', 'audio']})
         reopened = self._restart_hub()
         self.assertTrue(reopened.input_coordinator.is_empty())
         pushed = {event['media']['id'] for event in reopened.events if isinstance(event.get('media'), dict)}
-        for gone in (silent, failed, queued):
+        for gone in (silent, failed, queued, interrupted):
             self.assertNotIn(gone['id'], pushed)
             self.assertNotIn(gone['id'], reopened.media.index)
             self.assertFalse((reopened.media.root / gone['filename']).exists())
         self.assertNotIn(sending['id'], pushed)
-        self.assertIn(sending['id'], reopened.media.index)
+        self.assertNotIn(sending['id'], reopened.media.index)
 
     def test_voice_media_is_served_and_page_has_audio_with_expandable_text(self):
         media_id = 'c' * 32
@@ -1656,6 +1724,9 @@ output_cny_per_million = "8"
         self.assertLess(canonical['id'], processing['id'])
         sent = next(item for item in self.model.call_args.args[0] if item['role'] == 'user')
         self.assertEqual(without_time(sent['content']), '[from desktop] [voice message] hello Peter')
+        self.assertNotIn('voice_id', str(sent))
+        self.assertEqual([e['kind'] for e in chat_interactions.read_interactions(self.hub.chat)
+                          if e.get('message_id') == canonical['message_id']], ['voice_transcript_read'])
 
     @staticmethod
     def _silent_wav():
@@ -1684,12 +1755,36 @@ output_cny_per_million = "8"
             self.assertTrue(self.wait(lambda: any(e['kind'] == 'assistant' for e in self.hub.snapshot(0)['events'])))
             self.assertFalse(self.hub.snapshot(0)['transcribing_voice'])
             release.set()
-            self.assertTrue(self.wait(lambda: self.hub.media.info(media['id']).get('transcript') == 'fixture transcript'))
+            self.assertTrue(self.wait(lambda: any(e['kind'] == 'voice_status' and e['media']['id'] == media['id']
+                                                  and e['media'].get('transcript') == 'fixture transcript'
+                                                  for e in self.hub.snapshot(0)['events'])))
 
         self.run_loop(scenario)
         request.assert_called_once()
         saved, = [r for r in self.store.read('test/chat.jsonl') if r['role'] == 'user']
         self.assertEqual(saved['media']['mime'], 'audio/wav')
+
+    def test_native_audio_supplement_records_a_single_listen(self):
+        self.cfg.models.save({'builtin_overrides': {'fake': {'input_modalities': ['text', 'audio']}}})
+        media = self.hub.media.save_voice('audio/wav', self._silent_wav())
+
+        def model(messages, **kwargs):
+            if self.model.call_count == 1:
+                self.assertEqual(self.call('/api/send', {'text': '[voice message]', 'request_id': 'spoken',
+                                                         'media': {'id': media['id']}})[0], 200)
+                return 'obsolete', 10, 5, 0
+            self.assertIn('input_audio', str(messages))
+            return 'heard both', 10, 5, 0
+
+        def scenario(_):
+            self._wait_web_idle()
+            self.assertEqual(self.call('/api/send', {'text': 'first'})[0], 200)
+            self._wait_web_event(kind='assistant', text='heard both')
+
+        self.model.side_effect = model
+        self.run_loop(scenario)
+        self.assertEqual([e['message_id'] for e in chat_interactions.read_interactions(self.hub.chat)
+                          if e['kind'] == 'voice_listened'], ['spoken'])
 
     def _voice_wake_source_roundtrip(self, native):
         raw = self._silent_wav()
@@ -1802,7 +1897,7 @@ output_cny_per_million = "8"
         self.assertEqual(result['media']['transcript'], 'hello after retry')
         self.assertEqual(result['media']['transcription_error'], '')
 
-    def test_voice_wait_timeout_cannot_erase_completed_transcript(self):
+    def test_failed_voice_send_discards_even_a_late_transcript(self):
         media = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional audio', 'voice.webm')
 
         def completed_after_wait(*_args, **_kwargs):
@@ -1817,11 +1912,18 @@ output_cny_per_million = "8"
         with patch.object(self.hub, 'retry_voice_transcription', side_effect=completed_after_wait):
             self.run_loop(scenario)
         self.model.assert_not_called()
-        latest = [e['media'] for e in self.hub.events if e['kind'] == 'voice_status'][-1]
-        for row in (self.hub.media.info(media['id']), latest):
-            self.assertEqual(row['transcript'], 'finished just in time')
-            self.assertEqual(row['transcription_error'], '')
-            self.assertFalse(row.get('delivery_pending') or row.get('transcription_pending'))
+        self.assertIsNone(self.hub.media.info(media['id']))
+        self.assertNotIn('finished just in time', str(self.hub.events))
+        self.assertIn('重新录制', str(self.hub.events))
+
+    def test_search_and_details_use_late_voice_transcript_after_restart(self):
+        media = self.hub.media.save_voice('audio/wav', self._silent_wav())
+        self.store.append('test/chat.jsonl', {'role': 'user', 'message_id': 'spoken', 'content': '[voice message]', 'media': media})
+        self.hub.media.record_voice_result(media['id'], 'late transcript', '')
+        self._restart_hub()
+        for query in ('q=late', 'id=spoken'):
+            row, = self.call('/api/chat/search?' + query)[1]['items']
+            self.assertEqual(row['media']['transcript'], 'late transcript')
 
     def test_voice_retry_reuses_an_active_background_transcription(self):
         media = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional voice', 'voice.webm')
@@ -1872,7 +1974,17 @@ output_cny_per_million = "8"
             self.assertEqual(request.call_count, 4)
         self.assertIn('任务较多', self.hub.media.info(medias[4]['id'])['transcription_error'])
 
-    def test_failed_chat_save_leaves_a_deletable_voice_draft_without_claiming_delivery(self):
+    def test_voice_rejected_for_a_deleted_quote_drops_the_upload(self):
+        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        media = self.hub.media.save_voice('audio/wav', self._silent_wav())
+        status, body = self.call('/api/send', {'request_id': 'voice-send-' + media['id'], 'media': {'id': media['id']},
+                                               'text': '[voice message]', 'reply_to': 'gone'})
+        self.assertEqual((status, body['error']), (409, 'quote'))
+        self.assertIsNone(self.hub.media.info(media['id']))
+        self.assertFalse((self.hub.media.root / media['filename']).exists())
+        self.assertTrue(self.hub.input_coordinator.is_empty())
+
+    def test_failed_chat_save_discards_voice_and_keeps_only_its_receipt(self):
         raw = b'\x1a\x45\xdf\xa3fictional webm audio'
         media = self.hub.media.save_voice('audio/webm', raw, 'voice.webm')
         self.hub.media.record_voice_result(media['id'], 'hello Peter', '')
@@ -1880,14 +1992,10 @@ output_cny_per_million = "8"
         body = {'text': '[voice message]', 'request_id': 'fictional-request', 'media': {'id': media['id']}}
         self.assertEqual(self.call('/api/send', body)[0], 200)
         self.hub._chat_batch(self.hub.input_coordinator.take()).complete(False)
-        retained = self.hub.media.info(media['id'])
-        self.assertEqual(retained['request_id'], 'voice-' + media['id'])
-        self.assertNotIn('submission_digest', retained)
-        self.assertEqual(retained['delivery_error'], '语音未发送，可删除这条录音后重说。')
-        for changed in ('voice-resend', retained['request_id']):
-            self.assertEqual(self.call('/api/send', {**body, 'request_id': changed})[0], 400)
+        self.assertIsNone(self.hub.media.info(media['id']))
+        self.assertFalse((self.hub.media.root / media['filename']).exists())
+        self.assertEqual(self.call('/api/send', {**body, 'request_id': 'voice-resend'})[0], 400)
         self.assertFalse(any(event['kind'] == 'user' for event in self.hub.snapshot(0)['events']))
-        self.assertEqual(self.call('/api/message/action', {'action': 'delete', 'media_id': media['id']})[0], 200)
         self.assertNotIn('hello Peter', str(self.hub.snapshot(0)['events']))
         self.assertNotIn('hello Peter', str(self.store.read('test/incoming-submissions.jsonl')))
         fresh = self._restart_hub()
@@ -1929,7 +2037,7 @@ output_cny_per_million = "8"
         self.assertEqual(self.call('/api/send', {**body, 'request_id': 'voice-second'})[0], 400)
         self.assertTrue(self.hub.input_coordinator.is_empty())
 
-    def test_stop_after_persisting_voice_leaves_only_an_unsent_recording(self):
+    def test_stop_after_persisting_voice_discards_recording(self):
         chat = self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         media = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional audio', 'voice.webm')
         persist = chat.persist_incoming
@@ -1942,13 +2050,40 @@ output_cny_per_million = "8"
             status, response = self.call('/api/send', {'text': 'fixture', 'request_id': 'voice-stopped',
                                                        'media': {'id': media['id']}})
         self.assertEqual((status, response['error']), (409, 'stopped'))
-        saved = self.hub.media.info(media['id'])
-        self.assertEqual(saved['request_id'], 'voice-' + media['id'])
-        self.assertNotIn('delivery_pending', saved)
-        self.assertNotIn('submission_digest', saved)
-        states = [r['state'] for r in self.store.read('test/incoming-submissions.jsonl')]
-        self.assertEqual(states, ['received', 'failed'])
+        self.assertIsNone(self.hub.media.info(media['id']))
+        receipt, = self.store.read('test/incoming-submissions.jsonl')
+        self.assertEqual(receipt['state'], 'failed')
+        self.assertNotIn('content', receipt)
         self.assertTrue(self.hub.input_coordinator.is_empty())
+
+    def test_budget_blocked_text_stays_private_and_deletable_after_restart(self):
+        from decimal import Decimal
+
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self._attach_chat(chat)
+        chat.budget.bind_model_settings(None)
+        chat.budget.daily = Decimal('0.000001')
+        bodies = [{'text': '[悄悄话]{"secret":"hidden text","hint":"hint"}', 'request_id': 'whisper'},
+                  {'text': 'hidden text', 'request_id': 'plain'}]
+        for body in bodies:
+            self.assertEqual(self.call('/api/send', body)[0], 200)
+        self._run_one_chat_input(chat)
+        self.model.assert_not_called()
+        chat.budget.daily = Decimal('10')
+        self.assertEqual(self.call('/api/send', {'text': 'latest', 'request_id': 'latest'})[0], 200)
+        self._run_one_chat_input(chat)
+        fresh = self._restart_hub()
+        self.assertTrue(fresh.input_coordinator.is_empty())
+        self.assertNotIn('hidden text', str(fresh.chat.history_events))
+        self.assertEqual([e['message_id'] for e in fresh.events if e['kind'] == 'user'], ['whisper', 'plain', 'latest'])
+        self.assertEqual([e['message_id'] for e in fresh.events if e['kind'] == 'message_read'], ['latest'])
+        bubbles = [e['text'] for e in fresh.events if e.get('delivery_rejected') == 'unsent']
+        self.assertEqual(bubbles, [b['text'] for b in bodies])
+        fresh.busy = False  # The fixture replaces serve_chat's input loop.
+        for body in bodies:
+            self.assertEqual(self.call('/api/message/action', {'action': 'delete', 'message_id': body['request_id']})[0], 200)
+            self.assertTrue(self.call('/api/send', body)[1]['duplicate'])
+        self.assertNotIn('hidden text', str(fresh.events) + str(self.store.read('test/incoming-submissions.jsonl')))
 
     def test_boot_uses_chat_receipts_not_media_files_to_decide_duplicates(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
@@ -2024,7 +2159,8 @@ output_cny_per_million = "8"
             self.assertEqual(self.call('/api/send', {'text': 'after'})[0], 200)
             self._wait_web_event(kind='error', request='before')
             release.set()
-            self.assertTrue(self.wait(lambda: self.hub.media.info(voice['id']).get('transcript')))
+            self.assertTrue(self.wait(lambda: voice['id'] not in self.hub.media.voice_jobs))
+            self.assertIsNone(self.hub.media.info(voice['id']))
             self.assertTrue(self.call('/api/send', body)[1]['duplicate'])
             self._wait_web_event(kind='assistant')
 

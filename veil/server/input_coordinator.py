@@ -131,8 +131,6 @@ class InputCoordinator:
             return any(getattr(item, 'action', None) == action_name for item in self._queue)
 
     def enqueue(self, item):
-        if isinstance(item, str) and not isinstance(item, ChatInput):
-            item = ChatInput(item, None)
         with self.cond:
             source = getattr(item, 'source', None)
             if source in ('phone', 'desktop', 'voice_wake'):
