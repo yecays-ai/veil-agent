@@ -125,6 +125,7 @@ class MobileLanTest(TestCase):
             now = datetime.now(timezone.utc)
             lines = [f'{(now - timedelta(seconds=90)).isoformat()}|打开 相册', f'{now.isoformat()}|离开 相册']
             for event in ['电量 101', '位置 92,12', '不支持', '打开 相册\n电量 -1',
+                          '打开 相册\n电量 35 true unknown',
                           f'{(now - timedelta(days=2)).isoformat()}|前台 相册']:
                 self.assertEqual(self.request(port, report, {'event': event}, key=key)[0], 400)
             self.assertFalse(phone_events(root))
@@ -172,11 +173,16 @@ class MobileLanTest(TestCase):
                 send('打开 邮件')
                 first = events()[-1]
                 self.assertEqual(first['kind'], 'interaction_activity')
-                send('打开 地图\n电量 30')
+                send('打开 地图\n电量 30 true true')
                 updated = events(first['id'])
                 self.assertEqual(len(updated), 1)
                 self.assertEqual(first['footprint_group'], updated[0]['footprint_group'])
-                self.assertEqual(updated[0]['text'].splitlines(), ['12:00:00 · 打开 邮件', '12:00:00 · 打开 地图', '12:00:00 · 电量 30%'])
+                self.assertEqual(updated[0]['text'].splitlines(), ['12:00:00 · 打开 邮件',
+                    '12:00:00 · 打开 地图 · 电量 30% · 正在充电'])
+                rows = json.loads(self.request(port, admin)[2])['rows']
+                self.assertEqual(rows[0]['title'], '地图')
+                self.assertIn('电量 30% · 正在充电', rows[0]['detail'])
+                self.assertIn('电量 30% · 正在充电', query_history(chat.store.root / chat.cfg.id, {'app': '地图'})[0])
                 self.assertEqual(footprint_notices(chat)[0]['content'], updated[0]['text'])
                 self.assertFalse(events(updated[0]['id']))
                 revision = f.call('/api/events?compact=1')[1]['footprint_revision']
@@ -187,6 +193,13 @@ class MobileLanTest(TestCase):
                 self.assertEqual(len([e for e in events() if e.get('footprint_group')]), 1)
             with patch('veil.phone_activity.time', **{'time.return_value':noon.timestamp() + 601}):
                 send('开始充电')
+                send('打开 相册\n电量 80 false true')
+                send('打开 浏览器\n电量 81 false false')
+                send('打开 备忘录\n电量 82')
+                rows = json.loads(self.request(port, admin)[2])['rows']
+                self.assertIn('电量 80% · 已接入电源', next(row['detail'] for row in rows if row['title'] == '相册'))
+                self.assertEqual(next(row['detail'] for row in rows if row['title'] == '浏览器'), '电量 81% · 未收到离开记录')
+                self.assertEqual(next(row['detail'] for row in rows if row['title'] == '备忘录'), '电量 82% · 未收到离开记录')
                 groups = [e for e in events() if e.get('footprint_group')]
                 self.assertEqual(len(groups), 2)
                 self.assertEqual(chat.user_notices.claim_wake(), ('', ()))

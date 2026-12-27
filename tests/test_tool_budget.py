@@ -142,12 +142,14 @@ tool_groups = [{groups}]
         self.assertIn('footprints', call('expand_capability', groups=['self']).result)
         result = call('footprints', app='相册')
         self.assertEqual(result.state, '成功')
-        self.assertIn('打开 相册（未收到离开记录）', result.result)
-        self.assertNotIn('电量', result.result)
+        self.assertIn('打开 相册（电量 50% · 未收到离开记录）', result.result)
+        self.assertNotIn('开始充电', result.result)
         self.assertNotIn(key, result.result)
         self.assertEqual(call('footprints', limit=0).state, '被拒绝')
         activity(directory, 'report', device='demo', key=key, report='离开 相册')
-        self.assertIn('打开到离开间隔', call('footprints', limit=1).result)
+        closed = call('footprints', limit=1).result
+        self.assertIn('打开到离开间隔', closed)
+        self.assertIn('电量 50%', closed)
         activity(directory, 'disable', device='demo')
         self.assertEqual(call('footprints').state, '被拒绝')
 
