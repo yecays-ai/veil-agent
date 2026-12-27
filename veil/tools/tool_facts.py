@@ -7,11 +7,14 @@ import re
 from veil.brain.content_safety import resource_location, safe_tool_activity_detail
 from veil.core.agent_types import UserError, _ToolExecution, timeline_time
 from veil.autonomy.long_tasks import LongTaskStore
+from veil.chat.delivery import bubble_effect
 from veil.chat.stickers import sticker_write_requested
 from veil.core.facts import UNCONFIRMED_STATES, autonomy_tool_refs, queued_delivery, stable_hash, tool_arguments_hash
-from veil.tools.host_files import host_file_operation
+from veil.paths import path_key
+from veil.tools.host_files import host_file_operation, normalized_edits, resolve_host_path, workspace_relative_path
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 from veil.tools.tool_access import POLLING_TOOLS, SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has_side_effect
+from veil.tools.windows_file_scope import windows_path
 
 DEFAULT_RESULT_BYTES = 8192
 
@@ -290,6 +293,10 @@ def requires_replay_guard(name, arguments, side_effect):
     return replay_has_side_effect(name, side_effect)
 
 
+def is_file_overwrite(name, args):
+    return name == 'scribble' and isinstance(args, dict) and args.get('operation', 'write') == 'write'
+
+
 def _blocks_replay(row, orphaned, *, recovering):
     status = tool_fact_status(row, orphaned=orphaned)
     if status in ('verified_not_executed', 'failed', 'rejected'):
@@ -302,18 +309,56 @@ def _blocks_replay(row, orphaned, *, recovering):
     return status == 'succeeded' or state in ('成功', '已停止') or bool(row.get('queued_ids'))
 
 
-def replay_receipt(facts, names, *argument_hashes, recovering=False):
-    """Find durable evidence that blocks another dispatch of the same side effect."""
-    return next((row for row, orphaned in facts
-                 if recorded_tool_name(row) in names
-                 and row.get('arguments_hash') in argument_hashes
-                 and _blocks_replay(row, orphaned, recovering=recovering)), None)
+def receipt_hashes(name, args, *, workspace=None, tools=None):
+    """Preserve the supplied arguments for verification, match retries by what would run."""
+    hashes = {'arguments_hash': stable_hash(args)}
+    if not isinstance(args, dict):
+        return hashes
+    body = args.copy()
+    if name == 'bubble_up':
+        body = bubble_effect(args, tools)
+    elif name == 'generate_image':
+        if isinstance(body.get('prompt'), str):
+            body['prompt'] = body['prompt'].strip()
+        if body.get('include_self_reference') is False:
+            del body['include_self_reference']
+    elif workspace and name in ('scribble', 'shove_it'):
+        for key in ('path', 'source', 'destination'):
+            if key not in body:
+                continue
+            raw = body[key]
+            if windows_path(raw):
+                body[key] = ('windows', LongTaskStore.normalized_target(raw))
+                continue
+            try:
+                target = resolve_host_path(workspace, raw, follow_leaf=body.get('operation') != 'delete')
+            except ValueError:
+                return hashes
+            body[key] = path_key(workspace_relative_path(workspace, target))
+        if body.get('operation') == 'write':
+            del body['operation']
+        elif body.get('operation') == 'edit':
+            body['edits'] = normalized_edits(body.get('edits'))
+        if body.get('dryRun') is False:
+            del body['dryRun']
+    else:
+        return hashes
+    hashes['effect_hash'] = stable_hash(body)
+    return hashes
 
 
-def _recovery_hashes(name, args):
-    # The ledger keeps the original arguments. During recovery, match equivalent wire forms.
+def _same_action(row, arguments_hash, effect_hash=None):
+    if 'effect_hash' in row:
+        return row['effect_hash'] == effect_hash
+    # Older receipts only have the original arguments, often already workspace-relative.
+    previous = row.get('arguments_hash')
+    return previous == arguments_hash or (effect_hash is not None and previous == effect_hash)
+
+
+def _legacy_delivery_hashes(name, args):
+    # Old receipts saved only a digest, including optional controls that do not change delivery.
     if not isinstance(args, dict) or name not in ('bubble_up', 'generate_image'):
-        return (stable_hash(args),)
+        return ()
     body = args.copy()
     option = 'voice' if name == 'bubble_up' else 'include_self_reference'
     if body.get(option) is False:
@@ -322,21 +367,37 @@ def _recovery_hashes(name, args):
     if name == 'bubble_up':
         body.pop('done', None)
         variants.extend([dict(body, done=False), dict(body, done=True)])
+    elif isinstance(body.get('prompt'), str):
+        body['prompt'] = body['prompt'].strip()
     if option not in body:
         variants += [{**item, option: False} for item in variants]
-    return tuple(map(stable_hash, variants))
+    return map(stable_hash, variants)
+
+
+def replay_receipt(facts, names, arguments_hash, *, effect_hash=None, recovering=False, legacy_args=None):
+    """Find durable evidence that blocks another dispatch of the same side effect."""
+    for row, orphaned in facts:
+        name = recorded_tool_name(row)
+        if name not in names or not _blocks_replay(row, orphaned, recovering=recovering):
+            continue
+        if _same_action(row, arguments_hash, effect_hash):
+            return row
+        if 'effect_hash' not in row and row.get('arguments_hash') in _legacy_delivery_hashes(name, legacy_args):
+            return row
+    return None
 
 
 def _bubble_receipt(store, character, row):
-    if row.get('queued_ids'):
+    ids = tuple(row.get('queued_ids', ()))
+    if ids:
         row = queued_delivery(store, character)(row['autonomy_run_id'], row)
     if row.get('state') in ('成功', '已存在'):
         return _ToolExecution('This message was already sent and will not be sent again.', '已存在', 'bubble_up')
-    return _ToolExecution('The earlier delivery is unconfirmed. Check it before retrying.', '已暂缓', 'bubble_up')
+    return _ToolExecution('The earlier delivery is unconfirmed. Check it before retrying.', '已暂缓', 'bubble_up', queued_ids=ids)
 
 
 def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prior_request_id,
-                        parent_request_id, parent_message_id, current_rows, model_switched, resumed_receipts=()):
+                        parent_request_id, parent_message_id, current_rows, before_switch=(), resumed_receipts=()):
     """Use one interpretation of persisted receipts at retries, fallbacks and restarts."""
     ledger = f'{character}/tools.jsonl'
     prior = resumed_receipts
@@ -352,7 +413,7 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
     previous_finished = timeline_time(recent.get('finished_at'))
     autonomous_receipts = None
 
-    def guard(name, arguments, canonical_name, target):
+    def guard(name, arguments, canonical_name, target, *, hashes=None):
         nonlocal autonomous_receipts
         if long_tasks and target:
             try:
@@ -362,11 +423,11 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
             if refusal := long_tasks.legacy_replay_refusal(legacy_name, target):
                 return refusal
         names = (canonical_name, name)
-        switched = model_switched() if callable(model_switched) else model_switched
-        hashes = _recovery_hashes(canonical_name, arguments) if switched or prior else (stable_hash(arguments),)
-        current_hit = (switched or not autonomy) and replay_receipt(
-            tool_fact_rows(current_rows), names, *hashes, recovering=switched)
-        if row := current_hit or replay_receipt(prior, names, *hashes, recovering=True):
+        hashes = hashes or receipt_hashes(canonical_name, arguments)
+        current_hit = replay_receipt(before_switch, names, recovering=True, **hashes)
+        if not autonomy and not current_hit:
+            current_hit = replay_receipt(tool_fact_rows(current_rows), names, **hashes)
+        if row := current_hit or replay_receipt(prior, names, recovering=True, legacy_args=arguments, **hashes):
             if autonomy and canonical_name == 'bubble_up':
                 return _bubble_receipt(store, character, row)
             if current_hit:
@@ -387,7 +448,7 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
         for row, uncertain in reversed(autonomous_receipts + current):
             if recorded_tool_name(row) not in names:
                 continue
-            same_args = row.get('arguments_hash') in hashes
+            same_args = _same_action(row, **hashes)
             same_target = target_hash and row.get('target_hash') == target_hash
             in_task = task_id and row.get('task_id') == task_id
             in_request = row.get('request_id') in active_requests
@@ -398,6 +459,8 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
                                  and timeline_time(row.get('time')) > previous_finished)
             if uncertain:
                 blocked = (in_request or in_task or not row.get('task_id')) and (same_args or same_target)
+            elif in_request and is_file_overwrite(canonical_name, arguments):
+                continue
             else:
                 blocked = same_args and (in_task or from_interruption or in_request or recently_verified)
             if blocked:

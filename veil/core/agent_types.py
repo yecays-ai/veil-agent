@@ -201,6 +201,7 @@ class _ToolExecution:
     activity_detail: str = None
     failure_detail: str = None
     outcome_unknown: bool = False
+    queued_ids: tuple = ()
 
 
 class LifeNotice(str):

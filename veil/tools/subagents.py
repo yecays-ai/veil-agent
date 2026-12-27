@@ -13,10 +13,12 @@ from uuid import uuid4
 
 from veil import prompts
 from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool, tool_activity_metadata
-from veil.tools.tool_facts import record_tool_activity, replay_receipt, requires_replay_guard, tool_fact_rows
+from veil.tools.tool_facts import (
+    is_file_overwrite, receipt_hashes, record_tool_activity, replay_receipt, requires_replay_guard, tool_fact_rows,
+)
 from veil.chat.request_context import copy_reasoning, first_exchange_end, model_tool_result, reasoning_field_for
 from veil.core.agent_types import RequestNotSent, SubagentResult, TruncatedToolResult, UserError, identity_names, now
-from veil.core.facts import request_byte_size, stable_hash
+from veil.core.facts import request_byte_size
 from veil.core.model_routing import settle_model_call
 from veil.core.model_settings import SettingsError
 from veil.paths import atomic_write_bytes
@@ -416,7 +418,8 @@ class Subagents(JobRecords):
         else:
             side_effect = deps['tools'] is not None and requires_replay_guard(name, args, None)
 
-        store, arguments_hash = deps['store'], stable_hash(args)
+        store = deps['store']
+        hashes = receipt_hashes(name, args, workspace=deps.get('workspace'))
         private_browser = private_browser_tool(mcp, name)
 
         def record(state, summary, result=None, delivered=None):
@@ -431,13 +434,14 @@ class Subagents(JobRecords):
                 store, self.role, sub_id, name, str(summary)[:180], state,
                 call_id=_call_id(sub_id, step, index), detail=detail, stamp=now(),
                 metadata={**meta, 'execution_task_id': data['execution_task_id'], 'subagent_id': sub_id,
-                          'category': 'delegate', 'side_effect': side_effect, 'arguments_hash': arguments_hash})
+                          'category': 'delegate', 'side_effect': side_effect, **hashes})
 
         if side_effect:
             rows = (row for row in store.read_incremental(f'{self.role}/tools.jsonl')
                     if isinstance(row, dict) and row.get('request_id') == sub_id)
-            # An explicit rerun of a shell command can be intentional (e.g. retest after editing).
-            if replay_receipt(tool_fact_rows(rows), (name,), arguments_hash, recovering=name != 'shell'):
+            # Later steps can retest a command or restore a previous version of a file.
+            repeatable = name == 'shell' or is_file_overwrite(name, args)
+            if replay_receipt(tool_fact_rows(rows), (name,), recovering=not repeatable, **hashes):
                 result = 'The earlier side effect completed or is unconfirmed; check its receipt and do not replay.'
                 record('被拒绝', name, result)
                 return result, '被拒绝', name, [], False

@@ -1269,6 +1269,82 @@ class G202ModelRoutingTests(unittest.TestCase):
                                            retry_of_request_id=original['request_id']), 'Done.')
                 self.assertEqual(len(tools.invocations), 1)
 
+    def test_request_reply_only_reuses_the_matching_append(self):
+        def write(model, *entries):
+            calls = [_tool_call(f'write-{i}', 'scribble', dict(operation='append', path=path, content=text))
+                     for i, (path, text) in enumerate(entries)]
+            return httpx.Response(200, json=_completion_json(model, tool_calls=calls))
+
+        primary = iter([write('fake-primary', ('note.txt', 'A')),
+                        httpx.Response(503, json={'error': {'message': 'offline'}})])
+        backup = iter([write('fake-backup', ('./note.txt', 'A'), ('./note.txt', 'B'), ('other.txt', 'A')),
+                       _fixture_reply('fake-backup', 'Done.')])
+        harness = FakeProviderHarness({'fake-primary': lambda _: next(primary), 'fake-backup': lambda _: next(backup)})
+        cfg, _, _, chat, _ = self._make_chat(harness, real_files=True)
+        first, second = (chat.files.workspace / name for name in ('note.txt', 'other.txt'))
+        first.write_text('')
+        second.write_text('')
+        cfg.models.use('peter', 'builtin:primary')
+        with self.assertRaises(RequestFailed):
+            chat.send('Append A and B to note.txt, then A to other.txt.')
+        self.assertEqual(first.read_text(), 'A')
+        cfg.models.use('peter', 'builtin:backup')
+        inputs = iter([ChatAction('request_reply', {}), '/quit'])
+        run_chat(chat, input_fn=lambda _: next(inputs), output=lambda _: None, drop=lambda: False, start_notes=False)
+        self.assertEqual((first.read_text(), second.read_text()), ('AB', 'A'))
+
+    def test_backup_can_restore_a_file_but_cannot_replay_a_primary_append(self):
+        def endpoint(req):
+            step = len(harness.calls)
+            if step == 2:
+                return httpx.Response(503, json={'error': {'message': 'offline'}})
+            if step > 5:
+                return _ok_reply(req, 'Done.')
+            append = {'operation': 'append', 'path': 'log.txt', 'content': 'entry'}
+            calls = []
+            if step >= 3:
+                version = {'path': 'draft.txt', 'content': 'B' if step == 4 else 'A'}
+                calls.append(_tool_call(f'write-{step}', 'scribble', version))
+            if step in (1, 5):
+                calls.append(_tool_call(f'append-{step}', 'scribble', append))
+            return httpx.Response(200, json=_completion_json(req['model'], tool_calls=calls))
+
+        harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
+        _, _, _, chat, _ = self._make_chat(harness, real_files=True)
+        log = chat.files.workspace / 'log.txt'
+        log.write_text('')
+        with chat.background_turn(self.now_dt.isoformat(), run_budget=Decimal('1')):
+            chat.send('Log once. Write, revise, then restore the draft.', autonomy=True)
+        self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
+        self.assertEqual((chat.files.workspace / 'draft.txt').read_text(), 'A')
+        self.assertEqual(log.read_text(), 'entry')
+
+    def test_missing_file_can_be_created_and_edited_once_across_failover(self):
+        def edit(nl):
+            return {'operation': 'edit', 'path': 'note.txt',
+                    'edits': [{'oldText': 'top' + nl, 'newText': f'top{nl}item{nl}'}]}
+
+        def endpoint(req):
+            step = len(harness.calls)
+            if step == 3:
+                return httpx.Response(503, json={'error': {'message': 'offline'}})
+            if step > 4:
+                return _ok_reply(req, 'Done.')
+            writes = {1: [edit('\n'), {'operation': 'delete', 'path': 'note.txt'}],
+                      2: [{'path': 'note.txt', 'content': 'top\r\n'}, edit('\n')],
+                      4: [dict(edit('\r\n'), path='./note.txt')]}
+            calls = [_tool_call(f'write-{step}-{i}', 'scribble', args) for i, args in enumerate(writes[step])]
+            return httpx.Response(200, json=_completion_json(req['model'], tool_calls=calls))
+
+        harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
+        _, store, _, chat, _ = self._make_chat(harness, real_files=True)
+        with chat.background_turn(self.now_dt.isoformat(), run_budget=Decimal('1')):
+            chat.send('Create the missing file and add one item.', autonomy=True)
+        self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
+        states = [r['state'] for r in store.read('test/tools.jsonl') if r['state'] != '进行中']
+        self.assertEqual(states, ['被拒绝', '被拒绝', '成功', '成功', '被拒绝'])
+        self.assertEqual((chat.files.workspace / 'note.txt').read_bytes(), b'top\r\nitem\r\n')
+
     def test_autonomous_failover_reuses_sent_bubble_and_generated_image(self):
         def endpoint(req):
             step = len(harness.calls)
@@ -1316,25 +1392,79 @@ class G202ModelRoutingTests(unittest.TestCase):
                 states = [r['state'] for r in store.read('test/tools.jsonl') if r['state'] != '进行中']
                 self.assertEqual(states, [expected, '成功', expected if retry else '被拒绝', '已存在'])
 
-    def test_failover_does_not_queue_the_same_bubble_twice(self):
+    def test_failover_reuses_the_delivered_virtual_cards_and_caption(self):
+        from veil.chat.delivery import act_on_virtual_card
+        from veil.life import wallet
+
         def endpoint(req):
             step = len(harness.calls)
             if step == 2:
                 return httpx.Response(503, json={'error': {'message': 'offline'}})
             if step in (1, 3):
-                call = _tool_call(f'msg-{step}', 'bubble_up', {'text': 'First\nSecond', 'done': False})
+                gift = {'content': 'a boat'} if step == 1 else {'content': 'a boat', 'icon': '🎁'}
+                text = 'First\nSecond' if step == 1 else 'First\r\nSecond'
+                calls = [_tool_call('pay', 'bubble_up', {'transfer': {'amount': 2 if step == 1 else 2.0}}),
+                         _tool_call('gift', 'bubble_up', {'gift': gift, 'text': text})]
+                return httpx.Response(200, json=_completion_json(req['model'], tool_calls=calls))
+            return _ok_reply(req, 'Done.')
+
+        harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
+        _, store, _, chat, _ = self._make_chat(harness)
+        wallet.update(chat, {'action': 'reward', 'amount_cents': 600}, actor='user')
+        with chat.background_turn(self.now_dt.isoformat(), run_budget=Decimal('1')):
+            chat.send('Send a transfer and a gift.', autonomy=True)
+        self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
+        sent = [r for r in store.read(chat.path) if r.get('role') == 'assistant']
+        self.assertEqual([r.get('virtual_card', {}).get('type') or r['content'] for r in sent],
+                         ['transfer', 'gift', 'First', 'Second'])
+        act_on_virtual_card(chat, 'user', sent[0]['message_id'], 'receive')
+        self.assertEqual(wallet.snapshot(chat)['pocket_cents'], 400)
+
+    def test_failover_does_not_queue_the_same_bubble_twice(self):
+        from veil.autonomy.autonomy import AutonomyController
+
+        def endpoint(req):
+            step = len(harness.calls)
+            if step == 2:
+                return httpx.Response(503, json={'error': {'message': 'offline'}})
+            if step in (1, 3):
+                text = 'First\nSecond' if step == 1 else 'First\r\nSecond'
+                call = _tool_call(f'msg-{step}', 'bubble_up', {'text': text, 'done': False})
                 return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
             return _ok_reply(req, 'Done.')
 
         harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
         _, store, _, chat, _ = self._make_chat(harness)
-        with chat.background_turn(self.now_dt.isoformat(), run_budget=Decimal('1'), composing_active=lambda: True):
-            chat.send('Send a message.', autonomy=True)
+        activity = ActivityState(store.root / 'test' / 'resident-state.json')
+        activity.set(True)
+        hub = Hub('Test', activity)
+        hub.chat = chat
+        hub.input_coordinator.set_composing(True)
+        runner = AutonomyController(chat, hub)
+        runner.run()
+        self.assertEqual(runner.status()['last_activity']['result'], '搁置')
+        hub.input_coordinator.set_composing(False)
         self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
         self.assertFalse(any(r.get('role') == 'assistant' for r in store.read(chat.path)))
         flush_autonomy_messages(chat)
         sent = [r['content'] for r in store.read(chat.path) if r.get('role') == 'assistant']
         self.assertEqual(sent, ['First', 'Second'])
+        self.assertEqual(runner.status()['last_activity']['result'], '完成')
+
+        def history(req):
+            if req['messages'][-1]['role'] == 'tool':
+                record = req['messages'][-1]['content']
+                self.assertIn('Complete:', record)
+                self.assertNotIn('deferred', record)
+                return _ok_reply(req, 'Checked.')
+            self.assertIn('my_log', [t['function']['name'] for t in req['tools']])
+            call = _tool_call('log', 'my_log', {})
+            return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
+
+        self._advance(3600)
+        providers = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], history))
+        _, _, _, restarted, _ = self._make_chat(providers, authorized=None)
+        self.assertEqual(restarted.send('Check your activity.'), 'Checked.')
 
     def test_resume_reuses_remaining_steps_but_not_provider_call_ids(self):
         messages, wake = self._resume_bubble(['second', 'over limit'], limit=2)
@@ -1348,7 +1478,12 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(wake['result'], '完成')
         self.assertEqual(wake['tools'][-1]['state'], '已存在')
 
-    def _resume_bubble(self, remaining, *, limit):
+    def test_resume_recognizes_a_message_from_an_older_ledger(self):
+        messages, wake = self._resume_bubble(['first'], limit=3, legacy=True)
+        self.assertEqual(messages, ['first'])
+        self.assertEqual(wake['tools'][-1]['state'], '已存在')
+
+    def _resume_bubble(self, remaining, *, limit, legacy=False):
         from veil.autonomy.autonomy import AutonomyController
 
         self.now_dt = datetime.now().astimezone()
@@ -1371,6 +1506,10 @@ class G202ModelRoutingTests(unittest.TestCase):
         hub = Hub('Test', activity)
         hub.chat = chat
         AutonomyController(chat, hub).run()
+        if legacy:
+            ledger = 'test/tools.jsonl'
+            store.rewrite_records(ledger, range(len(store.read(ledger))),
+                                  lambda _, row: {k: v for k, v in row.items() if k != 'effect_hash'})
         recovering = True
         self._advance(3600)
         _, _, _, restarted, _ = self._make_chat(harness, authorized=None)
@@ -1416,7 +1555,8 @@ class G202ModelRoutingTests(unittest.TestCase):
                     self.assertIn('do not replay', req['messages'][-1]['content'])
                     return _ok_reply(req, 'Done.')
                 return httpx.Response(503, json={'error': {'message': 'offline'}})
-            call = _tool_call('append', 'scribble', dict(path='log.txt', operation='append', content='A'))
+            target = './log.txt' if recovering else 'log.txt'
+            call = _tool_call('append', 'scribble', dict(path=target, operation='append', content='A'))
             return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
 
         harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))

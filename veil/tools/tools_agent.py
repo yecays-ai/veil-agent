@@ -23,7 +23,7 @@ from veil.integrations.web_tools import WEB_TOOL_NAMES
 from veil.tools.host_execution import HOST_COMMAND_TOOL_NAME, HOST_TOOL_SCHEMAS, invoke_run_command
 from veil.tools.host_turn import current_subagent_id
 from veil.tools.host_files import (
-    GIFT_PREFIXES, HOST_FILE_TOOL_NAMES, _path_summary as _host_path_summary,
+    GIFT_PREFIXES, HOST_FILE_TOOL_NAMES, workspace_relative_path,
     file_tool_for_role, host_file_operation, invoke_host_file_tool, keep_previous_version, resolve_host_path,
 )
 from veil.windows.windows_observer import WINDOWS_OBSERVATION_TOOL_NAMES, WindowsObservationTools
@@ -816,12 +816,12 @@ class FilesystemTools:
         if name in HOST_FILE_TOOL_NAMES and isinstance(args, dict):
             try:
                 if name == 'read_notes' and 'paths' in args:
-                    return ', '.join(_host_path_summary(self.workspace, resolve_host_path(self.workspace, v)) for v in args.get('paths', ())) or name
+                    return ', '.join(workspace_relative_path(self.workspace, resolve_host_path(self.workspace, v)) for v in args.get('paths', ())) or name
                 raw_path = args.get('path', '.' if name == 'case_the_lab' else None)
                 if windows_path(raw_path):
                     return raw_path
                 if isinstance(raw_path, str):
-                    return _host_path_summary(self.workspace, resolve_host_path(self.workspace, raw_path))
+                    return workspace_relative_path(self.workspace, resolve_host_path(self.workspace, raw_path))
             except Exception:
                 pass
         try:

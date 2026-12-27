@@ -752,7 +752,7 @@ class RealHostFileToolsTests(unittest.TestCase):
     def test_file_errors_are_not_masked_as_success(self):
         missing = self.external / 'missing.py'
         self.assertEqual(invoke_host_file_tool(self.workspace, 'read_notes', {'path': str(missing)})[1], '出错')
-        self.assertEqual(invoke_host_file_tool(self.workspace, 'delete_file', {'path': str(missing)})[1], '出错')
+        self.assertEqual(invoke_host_file_tool(self.workspace, 'delete_file', {'path': str(missing)})[1], '被拒绝')
         self.assertEqual(invoke_host_file_tool(self.workspace, 'delete_file', {'path': str(self.external)})[1], '被拒绝')
         self.assertEqual(invoke_host_file_tool(self.workspace, 'case_the_lab', {'path': str(missing)})[1], '出错')
 

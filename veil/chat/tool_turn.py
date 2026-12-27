@@ -24,7 +24,7 @@ from veil.core.agent_types import (
     UserError, _ToolExecution, identity_text, now,
 )
 from veil.core.facts import (
-    autonomy_tool_refs, decode_tool_arguments, request_byte_size, stable_hash, tool_arguments_hash,
+    autonomy_tool_refs, decode_tool_arguments, request_byte_size, stable_hash,
 )
 from veil.persona.background import append_context_log
 from veil.system.request_snapshots import TurnSnapshots, record_relationship_selection, record_turn_step
@@ -34,7 +34,9 @@ from veil.tools.tool_access import SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has
 from veil.tools.tool_activity import (
     PRIVATE_BROWSER_RESULT, mcp_tool_fact_metadata, private_browser_tool, tool_activity_metadata, visible_tool_timeline,
 )
-from veil.tools.tool_facts import LOOP_DEDUP_TOOLS, autonomous_receipt_metadata, call_effect, record_tool_activity, tool_fact_rows
+from veil.tools.tool_facts import (
+    LOOP_DEDUP_TOOLS, autonomous_receipt_metadata, call_effect, receipt_hashes, record_tool_activity, tool_fact_rows,
+)
 
 LIMIT_MESSAGE = '本轮工具调用已达到步数上限。'
 LENGTH_STOP_MESSAGE = '模型回复达到输出上限，结果不完整。'
@@ -119,6 +121,7 @@ class TurnDeps:
     runtime_monitor: Any
     output: Any
     history_events: Any
+    workspace: Any
 
 
 @dataclass(frozen=True)
@@ -176,6 +179,7 @@ def start_tool_turn(chat, context, request_id, checkpoint_goal, retry_of_request
         long_tasks=chat.long_tasks, mcp_services=chat.mcp_services, user_notices=chat.user_notices,
         user_stop=chat.user_stop, runtime_monitor=chat.runtime_monitor,
         output=chat_delivery.turn_output(chat, autonomy), history_events=chat.history_events,
+        workspace=getattr(chat.files, 'workspace', None),
     )
     hooks = TurnHooks(
         schemas=partial(chat_tools.tool_schemas, chat),
@@ -219,6 +223,7 @@ class ToolTurn:
         self.context, self.turn, self.snapshots = context, turn, snapshots
         self.hooks = hooks
         self.cfg, self.store, self.budget = deps.cfg, deps.store, deps.budget
+        self.workspace = deps.workspace
         self.investigation, self.long_tasks, self.mcp_services = deps.investigation, deps.long_tasks, deps.mcp_services
         self.user_notices, self.user_stop, self.runtime_monitor = deps.user_notices, deps.user_stop, deps.runtime_monitor
         self.output = deps.output
@@ -249,7 +254,8 @@ class ToolTurn:
         self.turn.execution_task_id = (
             current_execution_task() or self.replay_task_id or self.retry_of_request_id or self.request_id
         )
-        self.replay_rows, self.summaries = [], turn.tool_summaries
+        self.replay_rows, self.before_switch = [], []
+        self.summaries = turn.tool_summaries
         self.checkpoint_resuming = (
             not self.autonomy and bool(self.retry_of_request_id)
             and self.investigation.resumes(self.retry_of_request_id)
@@ -264,7 +270,7 @@ class ToolTurn:
         self.replay_guard = self.investigation.tool_replay_guard(
             autonomy=self.autonomy, checkpoint_resuming=self.checkpoint_resuming, history_events=deps.history_events,
             regeneration_parent_message_id=parent, retry_of_request_id=self.retry_of_request_id,
-            task_id=self.replay_task_id, current_rows=self.replay_rows, model_switched=lambda: self.model_switched,
+            task_id=self.replay_task_id, current_rows=self.replay_rows, before_switch=self.before_switch,
             resumed_receipts=resumed,
         )
         turn.trace_request_id, turn.trace_started = self.request_id, time.monotonic()
@@ -276,7 +282,7 @@ class ToolTurn:
         self.run_cap, self.autonomy_tool_limit, self.max_steps = spec.step_limits
         self.offered = self.shown_thoughts = self.pending_steer = None
         self.active_cfg, self.final, self.continuation_prefix = context.cfg, '', ''
-        self.checkpoint_interrupted = self.output_recovered = self.force_text_only_reply = self.model_switched = False
+        self.checkpoint_interrupted = self.output_recovered = self.force_text_only_reply = False
         self.snapshot_step_no, self.autonomy_tool_steps = int(self.tools_enabled), len(resumed)
         self.no_progress_batches = self.no_progress_nudges = self.empty_memory_notices_omitted = 0
         self.mixed_sent_messages, self.loop_progress_seen, self.turn.next_reservation = [], set(), self.request_id
@@ -530,7 +536,8 @@ class ToolTurn:
             self.final = self._report_continuation_failure('回复续接已中断，已保留此前生成的内容。' if isinstance(exc, (KeyboardInterrupt, EOFError))
                                                            else '回复续接未发送，已保留此前生成的内容。' if isinstance(exc, RequestNotSent) else str(exc))
             return None
-        self.model_switched |= switched
+        if switched:
+            self.before_switch[:] = tool_fact_rows(self.replay_rows)
         self._confirm_delivery(model_messages)
         if step_cfg.provider != self.context.provider:
             self.context.set_provider(step_cfg.provider, self.budget.input_token_ratio(step_cfg))
@@ -753,9 +760,6 @@ class ToolTurn:
         call_tag = f'{step}:{call.id}'
         call_id = f'{self.request_id}:{call_tag}'
         args, summary, cp_name, classified = self._preview_call(call, canonical_name)
-        if cp_name == 'generate_image' and isinstance(args, dict) and isinstance(args.get('prompt'), str):
-            # Match the prompt actually sent, including on a later retry through another provider.
-            args['prompt'] = args['prompt'].strip()
         private_browser = private_browser_tool(self.mcp_services, cp_name)
         phone_lookup = cp_name == 'check_phone'
         if private_browser or phone_lookup:
@@ -776,15 +780,16 @@ class ToolTurn:
         side_effect = bool(classified if classified is not None else cp_name in SIDE_EFFECT_TOOLS)
         replay_se = replay_has_side_effect(cp_name, classified)
         target = self.long_tasks.checkpoint_target(cp_name, args, cp_name if cp_name in INDIVIDUAL_RECEIPT else summary)
-        replay_block = overflow if refused else self.replay_guard(call.function.name, args, cp_name, replay_se, target)
-        args_hash = stable_hash(args) if cp_name == 'generate_image' else tool_arguments_hash(call.function.arguments)
+        hashes = receipt_hashes(cp_name, args, workspace=self.workspace, tools=self.cfg.tools)
+        replay_block = overflow if refused else self.replay_guard(
+            call.function.name, args, cp_name, replay_se, target, hashes=hashes)
         if isinstance(replay_block, _ToolExecution):
             execution = replay_block
         elif replay_block:
             execution = _ToolExecution(replay_block, '被拒绝', summary)
         else:
             self.log_tool(
-                call.function.name, summary, '进行中', call_id=call_id, arguments_hash=args_hash,
+                call.function.name, summary, '进行中', call_id=call_id, **hashes,
                 side_effect=side_effect, task_id=self.replay_task_id,
                 **autonomous_receipt_metadata(cp_name, target, self.autonomy),
                 **mcp_tool_fact_metadata(canonical_name, {} if private_print or private_browser else args, None, ''),
@@ -807,7 +812,7 @@ class ToolTurn:
                     note = ('Private printer tool.' if private_print else PRIVATE_BROWSER_RESULT if private_browser
                             else self._internal_note(call.function.name, exc, args))
                 self.log_tool(call.function.name, summary, state, call_id=call_id, detail=note,
-                              arguments_hash=args_hash, side_effect=side_effect)
+                              **hashes, side_effect=side_effect)
                 if record_inv:
                     self._record_checkpoint(call.function.name, args, state, summary, note, replay_se, cp_name, call_id)
                 raise
@@ -824,7 +829,7 @@ class ToolTurn:
             self._record_checkpoint(call.function.name, args, execution.state, execution.summary, evidence, replay_se, cp_name, call_id)
         result_hash = stable_hash(execution.result)
         advances = tool_result_advances(
-            self.loop_progress_seen, (canonical_name or call.function.name, args_hash), result_hash,
+            self.loop_progress_seen, (canonical_name or call.function.name, hashes['arguments_hash']), result_hash,
             execution, canonical_name, args, replay_se, bounded=self.max_steps != float('inf'),
             github_read=(classified is False and cp_name.startswith('mcp__') and self.mcp_services.managed_provider(cp_name) == 'github'),
         )
@@ -847,7 +852,7 @@ class ToolTurn:
         self._record_tool_result(
             call, execution, result_state, display_detail, self.summaries,
             lambda n, p, st, **m: self.log_tool(
-                n, p, st, call_id=call_id, detail=log_detail, arguments_hash=args_hash,
+                n, p, st, call_id=call_id, detail=log_detail, **hashes,
                 result_hash=result_hash, side_effect=side_effect, **m, **meta,
             ),
             canonical_name=canonical_name)

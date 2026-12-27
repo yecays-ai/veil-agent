@@ -327,8 +327,7 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
                     activity_detail = result.detail
             elif chat.long_tasks.handles(canonical):
                 result, state, summary = chat.long_tasks.invoke(
-                    canonical, args, chat_delivery.turn_approval(chat, autonomy),
-                    jobs=chat.user_notices, owner=not autonomy and chat.host_turn.owner_job_controls(),
+                    canonical, args, jobs=chat.user_notices, owner=not autonomy and chat.host_turn.owner_job_controls(),
                 )
             elif chat.tools:
                 visual = canonical in WINDOWS_DESKTOP_TOOL_NAMES or canonical == 'test_drive'
@@ -403,7 +402,10 @@ def _record_tool_result(chat, call, execution, result_state, display_detail, sum
             detail = ' '.join(str(display_detail).split())[:400]
         _trace(chat, display_call(chat.cfg, name, execution.summary, execution.state, detail, result_state=result_state), 'tool')
     delivery = {'result_state': result_state} if result_state != execution.state else {}
-    if canonical == 'bubble_up' and chat.turn.queued_message_ids:
-        delivery['queued_ids'], chat.turn.queued_message_ids = chat.turn.queued_message_ids, []
+    if canonical == 'bubble_up':
+        ids = execution.queued_ids or chat.turn.queued_message_ids
+        chat.turn.queued_message_ids = []
+        if ids:
+            delivery['queued_ids'] = list(ids)
     summaries.append({'tool': name, 'path': execution.summary, 'state': execution.state, **delivery})
     log_tool(name, execution.summary, execution.state, **delivery)

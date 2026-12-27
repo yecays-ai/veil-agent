@@ -105,7 +105,7 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(view['operation_id'], reopened._operation_id(task_id, pending))
         guard = action_replay_guard(self.store, 'peter', reopened, autonomy=True, task_id=task_id,
                                     prior_request_id=None, parent_request_id=None, parent_message_id=None,
-                                    current_rows=(), model_switched=False)
+                                    current_rows=())
         args = {'path': 'lab/old.txt', 'content': 'fictional'}
         self.assertIn('unknown outcome', guard('scribble', args, 'scribble', args['path']))
         self.assertIsNone(guard('scribble', {**args, 'path': 'lab/new.txt'}, 'scribble', 'lab/new.txt'))

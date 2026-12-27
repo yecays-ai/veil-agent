@@ -371,6 +371,29 @@ class ParallelSubagentTests(unittest.TestCase):
                     self.assertNotIn('outside-secret', str(results))
                     self.assertIn('could not collect approval', results[-1])
 
+    def test_subagent_can_restore_an_earlier_version_in_a_later_step(self):
+        cfg, store = _make_role(self.root, host_execution=True)
+        files = FilesystemTools(self.root, cfg, store)
+        target = files.workspace / 'draft.txt'
+        versions = iter(('A', 'B', 'A'))
+
+        def model(messages, **kwargs):
+            if 'background subagent' in messages[0]['content']:
+                if content := next(versions, None):
+                    return _tool_msg([_call('scribble', {'path': target.name, 'content': content})]), 40, 10, 0
+            elif not any(row['role'] == 'tool' for row in messages):
+                return _tool_msg([_call('minime', {'action': 'start', 'task': 'Write, revise, then restore.'})]), 50, 10, 0
+            return _text_msg('Done.'), 40, 10, 0
+
+        chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
+        chat.send('Delegate a revision.')
+        _wait(lambda: not chat.user_notices.subagents.active)
+        writes = [r['state'] for r in store.read('test/tools.jsonl') if r['tool'] == 'scribble' and r['state'] != '进行中']
+        self.assertEqual(writes, ['成功'] * 3)
+        self.assertEqual(target.read_text(encoding='utf-8'), 'A')
+
     def test_subagent_checks_receipt_before_repeating_a_write_after_timeout(self):
         self._try_repeating_child_write(verified_absent=False)
 
@@ -419,7 +442,8 @@ class ParallelSubagentTests(unittest.TestCase):
                         prior['call_id'], 'not_executed', 'Temporary file is empty.')
                 if len(results) < 4:
                     step = len(results) // 2
-                    return _tool_msg([_call('scribble', action, f'append-{step}'),
+                    write = dict(action, path='./fixture.txt') if step else action
+                    return _tool_msg([_call('scribble', write, f'append-{step}'),
                                       _call('read_notes', read, f'read-{step}')]), 40, 10, 0
                 return _text_msg('Checked the temporary file.'), 40, 10, 0
             if not results:

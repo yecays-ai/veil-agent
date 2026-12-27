@@ -205,7 +205,7 @@ class LongTaskStore:
             result['state'] = labels[result['state']]
         return result
 
-    def invoke(self, name, args, approval=None, *, jobs=None, owner=False):
+    def invoke(self, name, args, *, jobs=None, owner=False):
         if name == 'quest_check':
             if 'job_id' in args or args.get('action') == 'list':
                 return job_control(jobs, args, owner=owner)

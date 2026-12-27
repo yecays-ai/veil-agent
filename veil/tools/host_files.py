@@ -171,7 +171,7 @@ def resolve_host_path(workspace, raw, *, follow_leaf=True):
         raise ValueError('path could not be resolved safely') from None
 
 
-def _path_summary(workspace, target):
+def workspace_relative_path(workspace, target):
     try:
         return str(Path(target).relative_to(Path(workspace).resolve(strict=False))) or '.'
     except (OSError, ValueError):
@@ -500,13 +500,19 @@ def _handle_append(target, summary, args):
     return f'Appended {len(data)} bytes to {target}.', '成功', summary
 
 
-def _handle_edit(target, summary, args, version_hook):
-    edits = args.get('edits')
+def normalized_edits(edits):
     if not isinstance(edits, list) or not edits or not all(
             isinstance(e, dict) and isinstance(e.get('oldText'), str) and isinstance(e.get('newText'), str) for e in edits):
+        return None
+    return [{key: e[key].replace('\r\n', '\n') for key in ('oldText', 'newText')} for e in edits]
+
+
+def _handle_edit(target, summary, args, version_hook):
+    edits = normalized_edits(args.get('edits'))
+    if not edits:
         return 'edit_file needs edits as [{oldText, newText}]. Nothing was changed.', '被拒绝', summary
     if not target.exists():
-        return f'File not found: {target}', '出错', summary
+        return f'File not found: {target}', '被拒绝', summary
     if not target.is_file():
         return f'Target is not a regular file: {target}', '被拒绝', summary
     expected, old_raw = target.lstat(), target.read_bytes()
@@ -515,7 +521,7 @@ def _handle_edit(target, summary, args, version_hook):
     except UnicodeDecodeError:
         return f'Only UTF-8 text files can be edited: {target}', '被拒绝', summary
     for edit in edits:
-        old = edit['oldText'].replace('\r\n', '\n')
+        old = edit['oldText']
         if not old:
             raise ValueError('Each oldText must match exactly one place in the file.')
         needle = re.compile(r'(?:\r\n|(?<!\r)\n)'.join(re.escape(part) for part in old.split('\n')))
@@ -523,7 +529,7 @@ def _handle_edit(target, summary, args, version_hook):
         if match is None or needle.search(updated, match.start() + 1) is not None:
             return 'Each oldText must match exactly one place in the file. Nothing was changed; read the file again and retry.', '被拒绝', summary
         nl = re.search(r'\r?\n', match[0]) or re.search(r'\r?\n', updated[match.end():]) or re.search(r'\r?\n', updated)
-        updated = updated[:match.start()] + edit['newText'].replace('\r\n', '\n').replace('\n', nl[0] if nl else '\n') + updated[match.end():]
+        updated = updated[:match.start()] + edit['newText'].replace('\n', nl[0] if nl else '\n') + updated[match.end():]
     if 'dryRun' in args and type(args['dryRun']) is not bool:
         raise ValueError('dryRun must be a boolean. Nothing was changed.')
     if args.get('dryRun') is True:
@@ -540,7 +546,7 @@ def _handle_edit(target, summary, args, version_hook):
 
 def _handle_delete(target, summary, version_hook):
     if not target.exists() and not target.is_symlink():
-        return f'File not found: {target}', '出错', summary
+        return f'File not found: {target}', '被拒绝', summary
     if target.is_dir() and not target.is_symlink():
         return f'Cannot delete a directory with delete_file: {target}', '被拒绝', summary
     expected = target.lstat()
@@ -571,7 +577,7 @@ def _handle_read_multiple(workspace, args, max_result_bytes, resolve_path, shoul
             try:
                 target = resolve_path(workspace, item)
                 content = _read_single_text(target)
-                summary, state = _path_summary(workspace, target), '成功'
+                summary, state = workspace_relative_path(workspace, target), '成功'
                 blocks.append(f'{target}:\n{content}')
             except (OSError, ValueError) as exc:
                 blocks.append(f'{item}: Error - {exc}')
@@ -610,7 +616,7 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
 
     def target(default=None, *, follow_leaf=True):
         t = resolve_path(workspace, args.get('path', default) if default is not None else args.get('path'), follow_leaf=follow_leaf)
-        return t, _path_summary(workspace, t)
+        return t, workspace_relative_path(workspace, t)
 
     try:
         if name == 'case_the_lab':

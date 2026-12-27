@@ -55,6 +55,37 @@ def split_bubbles(text):
     return bubbles if len(bubbles) >= 2 else [text]
 
 
+def _pop_card(args):
+    kind = 'transfer' if 'transfer' in args else 'gift'
+    return build_card(kind, args.pop(kind), 'assistant')
+
+
+def bubble_effect(args, tools):
+    body = args.copy()
+    body.pop('done', None)
+    if body.get('voice') is False:
+        del body['voice']
+    try:
+        card = _pop_card(body) if 'transfer' in body or 'gift' in body else None
+    except VirtualCardError:
+        return args
+    sticker = body.pop('sticker', None)
+    parts = _bubble_parts(body, tools)
+    if len(parts) > 1:
+        body['text'] = parts
+    if card:
+        body[card['type']] = card
+    if sticker is not None:
+        body['sticker'] = sticker
+    return body
+
+
+def _bubble_parts(args, tools):
+    if (tools or {}).get('split_bubbles', True) and not args.get('voice') and args.keys() <= {'text', 'done', 'voice'}:
+        return split_bubbles(args.get('text'))
+    return []
+
+
 def _filter_delivered_restatement(content, sent_messages):
     if not isinstance(content, str) or not (stripped := content.strip()):
         return ''
@@ -813,9 +844,8 @@ def send_message(chat, arguments, request_id, tool_call_id=None):
             return reject('Send a transfer or a gift, not both in one call. Nothing was sent.')
         if args.get('voice') is True or 'file' in args or 'sticker' in args:
             return reject('A virtual card cannot include voice, a file, or a sticker. Nothing was sent.')
-        kind = 'transfer' if 'transfer' in args else 'gift'
         try:
-            card = build_card(kind, args.pop(kind), 'assistant')
+            card = _pop_card(args)
         except VirtualCardError as exc:
             return reject(f'{exc.en} Nothing was sent.')
         if not isinstance(args.get('text'), str) or not args['text'].strip():
@@ -869,11 +899,7 @@ def send_message(chat, arguments, request_id, tool_call_id=None):
         saved = first[1] != '已存在'
         if tool_call_id:
             tool_call_id = f'{tool_call_id}:text'
-    can_split = (
-        (chat.cfg.tools or {}).get('split_bubbles', True)
-        and not args.get('voice') and args.keys() <= {'text', 'done', 'voice'}
-    )
-    parts = split_bubbles(args['text']) if can_split else []
+    parts = _bubble_parts(args, chat.cfg.tools)
     gate = autonomy_delivery_lock(chat) if len(parts) > 1 and chat.turn.autonomy and chat.bg else None
     with (gate if gate is not None else nullcontext()):
         try:
