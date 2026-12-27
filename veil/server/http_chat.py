@@ -64,6 +64,8 @@ class ChatRoutes:
         snapshot = self.hub.snapshot(after, compact=compact, context=context)
         chat = self.hub.chat
         if chat and getattr(chat, 'store', None):
+            if records := getattr(chat, 'life_records', None):
+                snapshot['life_revision'] = records.revision + chat.long_tasks.revision
             snapshot['footprint_revision'] = activity_revision(chat.store.root / chat.cfg.id)
         return http_response(200, snapshot)
 

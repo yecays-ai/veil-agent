@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Calendar, ChevronRight, Copy, FileText, Gift, Image as ImageIcon, Link2, Search, User, X } from "lucide-react";
-import { copyText, decorateChatMessage, fetchArchivePage, previewChatText } from "../liveChat";
+import { copyText, decorateChatMessage, fetchArchive, previewChatText } from "../liveChat";
 import { useStickerCatalog } from "../stickerCatalog";
 import type { ChatMessage } from "../types/veil";
 import { ArchiveMedia } from "./ChatRichCards";
@@ -61,6 +61,7 @@ export function ChatSearchModal({
   const [more, setMore] = useState(false);
   const [preview, setPreview] = useState<ChatMessage | null>(null);
   const request = useRef(0);
+  const loadedKey = useRef("");
   const input = useRef<HTMLInputElement>(null);
 
   const params = new URLSearchParams({ kind: tab === "date" ? "all" : tab, q: query });
@@ -73,10 +74,15 @@ export function ChatSearchModal({
     setLoading(true);
     setError("");
     try {
-      const page = await fetchArchivePage(new URLSearchParams(key), append ? rows.length : 0);
+      const count = !append && loadedKey.current === key ? rows.length : 1;
+      const page = await fetchArchive(new URLSearchParams(key), append ? rows.length : 0, count);
       if (generation !== request.current) return;
-      setRows((prior) => (append ? [...prior, ...page.items.filter((m) => !prior.some((p) => p.id === m.id))] : page.items));
-      setTotal(page.total ?? page.items.length);
+      loadedKey.current = key;
+      const merged = append ? [...rows, ...page.items] : page.items;
+      const unique = new Map(merged.map((item) => [item.id, item]));
+      setRows([...unique.values()]);
+      setPreview((old) => old ? unique.get(old.id) ?? null : null);
+      setTotal(page.total);
       setMore(page.more);
     } catch (e) {
       if (generation === request.current) setError(errorMessage(e));
@@ -86,11 +92,14 @@ export function ChatSearchModal({
   }
 
   useEffect(() => {
-    if (!open) return;
     setPreview(null);
     setRows([]);
     setTotal(0);
     setMore(false);
+  }, [open, key]);
+
+  useEffect(() => {
+    if (!open) return;
     setLoading(true);
     const timer = setTimeout(() => void load(), query ? 220 : 0);
     return () => {
@@ -100,7 +109,7 @@ export function ChatSearchModal({
   }, [open, key, revision]);
 
   useEffect(() => {
-    if (!open) return setPreview(null);
+    if (!open) return;
     if (initialDateKey) {
       setTab("date");
       setDay(initialDateKey);

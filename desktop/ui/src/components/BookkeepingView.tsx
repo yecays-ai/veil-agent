@@ -13,8 +13,10 @@ const paletteKeys = ["shell-solid", "surface-strong", "surface-muted", "ink", "i
 function bookkeepingRequest(path: unknown, body: unknown) {
   const only = (v: unknown, keys: string[]): v is Record<string, unknown> =>
     !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every((k) => keys.includes(k));
+  const limitKeys = ["daily_cny", "monthly_cny"];
   const budget =
-    (path === "/api/models" && only(body, ["limits"]) && only(body.limits, ["daily_cny", "monthly_cny"])) ||
+    (path === "/api/models" && only(body, ["limits", "previous_limits"]) &&
+      only(body.limits, limitKeys) && only(body.previous_limits, limitKeys)) ||
     (path === "/api/budget/category" &&
       only(body, ["limits"]) &&
       only(body.limits, ["autonomy", "daily_max_runs", "glance"])) ||
@@ -35,6 +37,7 @@ export function BookkeepingView({
   theme,
   userName,
   characterName,
+  revision,
   view = "home",
   member = "lan",
   onExit,
@@ -43,6 +46,7 @@ export function BookkeepingView({
   theme: ThemeId;
   userName: string;
   characterName: string;
+  revision: number;
   view?: "home" | "wallet" | "api_budget";
   member?: "lan" | "peter";
   onExit?: () => void;
@@ -119,6 +123,10 @@ export function BookkeepingView({
       sub.abort();
     };
   }, [theme, phoneShell, userName, characterName]);
+
+  useEffect(() => {
+    if (revision) frame.current?.contentWindow?.postMessage({ type: "bookkeepingRefresh" }, TARGET_ORIGIN);
+  }, [revision]);
 
   const params = new URLSearchParams({ view, member, ...(phoneShell ? { phone: "1" } : {}) });
   return (

@@ -121,6 +121,8 @@ def update(chat, args, *, actor, record_id=None):
             except (OSError, UserError) as exc:
                 logging.getLogger(__name__).warning('Wallet saved but notice failed (%s)', type(exc).__name__)
                 state['warning'] = '小票已保存，奖励通知未能同步。请勿重复记账。'
+    if callable(changed := getattr(chat, 'interaction_updated', None)):
+        changed({'kind': 'ledger_updated'})
     publish_event(chat, event)
     return state
 

@@ -189,10 +189,60 @@ class ChatSendUITests(unittest.TestCase):
             page.reload()
             expect(page.locator('.veil-quote-block').filter(has_text='原消息不可用')).to_have_count(2)
 
+    def test_live_search_when_desktop_message_is_committed(self):
+        from tests.test_free_reply import _text_message
+        fixture, token, request = self.paired_chat()
+        chat = fixture.hub.chat
+        fixture._attach_chat(chat)
+        fixture.model.return_value = (_text_message('Received'), 100, 20, 0)
+        with chat_browser(fixture, token) as (browser, port, expect):
+            desk = desktop_page(browser, request)
+            phone = browser.new_page(is_mobile=True, has_touch=True)
+            open_phone_chat(phone, port, token)
+            phone.get_by_role('button', name='查找聊天记录').click()
+            search = phone.get_by_role('dialog', name='查找聊天记录')
+            search.locator('input').first.fill('Mango')
+            expect(search).to_contain_text('没有找到匹配的记录')
+            draft = desk.locator('[data-chat-draft]')
+            draft.fill('Mango')
+            draft.press('Enter')
+            expect(desk.get_by_text('Mango', exact=True)).to_be_visible()
+            self.assertTrue(fixture.hub.busy)
+            fixture._run_one_chat_input(chat)
+            expect(search.get_by_text('Mango', exact=True)).to_be_visible()
+            search.get_by_text('Mango', exact=True).click()
+            expect(phone.get_by_text('Mango', exact=True)).to_be_visible()
+
+    def test_open_calendar_sees_character_writes_and_rejects_stale_form(self):
+        from datetime import date
+        fixture, token, request = self.paired_chat()
+        with chat_browser(fixture, token) as (browser, port, expect):
+            desk = desktop_page(browser, request, '?view=life')
+            phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+            phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=life')
+            expect(phone.get_by_role('button', name='自动入历')).to_be_enabled()
+            records = fixture.hub.chat.life_records
+            records.invoke({'action': 'create', 'kind': 'event', 'title': 'Shared outing', 'date': date.today().isoformat()})
+            for page in (desk, phone):
+                page.get_by_text('Shared outing', exact=True).first.click()
+                page.get_by_role('button', name='编辑', exact=True).click()
+            desk.get_by_placeholder('标题', exact=True).fill('New plan')
+            desk.get_by_role('button', name='保存', exact=True).click()
+            expect(desk.get_by_text('New plan', exact=True).first).to_be_visible()
+            form = phone.get_by_role('dialog', name='编辑记录')
+            form.get_by_placeholder('内容', exact=True).fill('Phone draft')
+            form.get_by_role('button', name='保存', exact=True).click()
+            expect(form.get_by_role('alert')).to_contain_text('记录已更新')
+            expect(form.get_by_placeholder('内容', exact=True)).to_have_value('Phone draft')
+            self.assertEqual(json.loads(records.invoke({'action': 'list', 'kind': 'event'})[0])[0]['title'], 'New plan')
+            phone.reload()
+            expect(phone.get_by_text('New plan', exact=True).first).to_be_visible()
+
     def test_wallet_on_phone_and_desktop(self):
         from veil.chat.delivery import create_virtual_card, act_on_virtual_card
 
         fixture, token, request = self.paired_chat(name="Mira", user_name="River")
+        fixture._attach_chat(fixture.hub.chat)
 
         def account_balance():
             return next(a['balance_cents'] for a in request('/api/bookkeeping')['data']['accounts']
@@ -228,11 +278,16 @@ class ChatSendUITests(unittest.TestCase):
             expect(page.locator('[data-app-id="bookkeeping"]').first).to_be_visible()
             page.locator('[data-app-id="bookkeeping"]').first.click()
             fr.get_by_text('钱包详情',exact=True).click()
+            other = desktop_page(browser, request, '?view=bookkeeping')
+            other_frame = other.frame_locator('iframe[title="我们的账本"]')
+            balance = other_frame.get_by_role('region', name='双人共享钱包卡')
+            expect(balance).to_contain_text('0.00')
             fr.get_by_role('button',name='新增',exact=True).click()
             fr.get_by_placeholder('账户名称（如：信用卡、外币卡）').fill('Test cash')
             fr.get_by_placeholder('0.00',exact=True).fill('100.50')
             fr.get_by_role('button',name='添加账户').click()
             expect(fr.get_by_text('Test cash',exact=True)).to_be_visible()
+            expect(balance).to_contain_text('100.50')
             account=next(a for a in request('/api/bookkeeping')['data']['accounts'] if a['name']=='Test cash')
             fr.get_by_role('button',name='记一笔').click()
             fr.get_by_placeholder('写一句备注或名称...').fill('Lunch fixture')
@@ -268,6 +323,8 @@ class ChatSendUITests(unittest.TestCase):
             fr.get_by_placeholder('比如：乖乖提醒喝水、哄睡满分...').fill('Reward fixture')
             fr.get_by_role('button',name='确认发奖励').click()
             expect(fr.get_by_text('Reward fixture',exact=True)).to_be_visible()
+            expect(other_frame.get_by_text('Reward fixture', exact=True)).to_be_visible()
+            other.close()
             self.assertEqual(request('/api/wallet')['data']['pocket_cents'],101)
             self.assertFalse(request('/api/bookkeeping')['data']['transactions'])
             card, _ = create_virtual_card(fixture.hub.chat,'user','transfer',{'amount':'1','note':'Transfer fixture'})

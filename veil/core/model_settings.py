@@ -697,6 +697,10 @@ class ModelSettings:
         lim = self.data['limits']
         return (Decimal(lim['daily_cny']), Decimal(lim['monthly_cny'])) if lim else (DEFAULT_DAILY, DEFAULT_MONTHLY)
 
+    def _public_limits(self):
+        daily, monthly = self.limits()
+        return {'daily_cny': format_cny(daily), 'monthly_cny': format_cny(monthly)}
+
     def public(self):
         with self.lock:
             env = self._env_values()
@@ -722,7 +726,6 @@ class ModelSettings:
             models.extend({**m, 'builtin': False, 'protocol': m.get('protocol', 'openai'),
                            'endpoint_name': ep_map.get(m['endpoint'], {}).get('name', ''),
                            'key_set': ep_map.get(m['endpoint'], {}).get('key_set', False)} for m in self.data['models'])
-            daily, monthly = self.limits()
             choice = self.startup_choice('peter')
             use = {r: self._selected(self.data, r) for r in ROLES}
             use.update(peter=choice[0] if choice else None, background=self.primary_id('background'))
@@ -737,7 +740,7 @@ class ModelSettings:
                     'builtin_overrides': self.data['builtin_overrides'], 'output_limits': self.effective_output_limits(),
                     'output_ceiling': MAX_OUTPUT_TOKENS, 'output_limit_overrides': dict(self.data['output_limits']),
                     'authorized_models': list(self.data['authorized_models']),
-                    'limits': {'daily_cny': format_cny(daily), 'monthly_cny': format_cny(monthly)}}
+                    'limits': self._public_limits()}
 
     def save(self, payload, *, busy=False):
         if not isinstance(payload, dict):
@@ -752,6 +755,8 @@ class ModelSettings:
             self._check_source()
             if 'revision' in payload and payload['revision'] != self._snapshot_id():
                 raise SettingsConflict('模型配置已更新，请核对后重试。')
+            if 'previous_limits' in payload and payload['previous_limits'] != self._public_limits():
+                raise SettingsConflict('预算上限已更新，请重新打开核对后再保存。')
             if 'fallback' in payload:
                 item = payload['fallback']
                 if set(payload) != {'fallback'} or not isinstance(item, dict) or set(item) != {'id', 'enabled'} or not isinstance(item['id'], str) or type(item['enabled']) is not bool:

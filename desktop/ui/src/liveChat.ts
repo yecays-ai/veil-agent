@@ -56,6 +56,7 @@ export type Snapshot = {
   events: TimelineEvent[];
   started_at: number;
   footprint_revision?: string;
+  life_revision?: number;
   activity_stats?: ActivityStats;
   busy: boolean;
   message_action_busy?: boolean;
@@ -522,17 +523,16 @@ function archiveMessages(items: ArchiveItem[]): ChatMessage[] {
   ).map((m) => ({ ...m, timelineId: undefined }));
 }
 
-export async function fetchArchivePage(query: URLSearchParams, offset = 0) {
-  query.set("offset", String(offset));
-  const page = await api<{ items: ArchiveItem[]; more?: boolean; total?: number }>("/api/chat/search?" + query);
-  return { items: archiveMessages(page.items), more: !!page.more, total: page.total };
-}
-
-export async function fetchArchive(query: URLSearchParams, all = false): Promise<ChatMessage[]> {
+export async function fetchArchive(query: URLSearchParams, offset = 0, count = 1) {
   const items: ChatMessage[] = [];
-  for (;;) {
-    const page = await fetchArchivePage(query, items.length);
-    items.push(...page.items);
-    if (!all || !page.more || !page.items.length) return items;
-  }
+  let more = false;
+  let total: number | undefined;
+  do {
+    query.set("offset", String(offset + items.length));
+    const page = await api<{ items: ArchiveItem[]; more?: boolean; total?: number }>("/api/chat/search?" + query);
+    items.push(...archiveMessages(page.items));
+    total = page.total;
+    more = !!page.more && page.items.length > 0;
+  } while (more && items.length < count);
+  return { items, more, total: total ?? items.length };
 }

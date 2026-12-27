@@ -97,12 +97,11 @@ export function LifeRecordDetails({
               className="mt-2 flex items-center gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
-                const progress = new FormData(e.currentTarget).get("evidence");
-                if (typeof progress === "string" && progress.trim())
-                  void action({ id: row.id, state: "completed", progress_update: progress });
+                const progress = String(new FormData(e.currentTarget).get("evidence") ?? "").trim();
+                void action({ id: row.id, state: "completed", progress_update: progress || undefined });
               }}
             >
-              <input name="evidence" required className={input} style={surface} placeholder="完成结果或证据" />
+              <input name="evidence" maxLength={500} className={input} style={surface} placeholder="完成结果（选填）" />
               <button type="submit" disabled={busy}>确认</button>
             </form>
           </details>

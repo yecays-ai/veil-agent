@@ -75,6 +75,7 @@ class LongTaskStore:
         self.store = store
         self.character_id = character_id
         self.path = Path(store.root) / character_id / 'long-task.json'
+        self.revision = 0
         self.tools = [HOST_TASK_STATUS_TOOL if host_jobs else TASK_STATUS_TOOL, TASK_UPDATE_TOOL]
 
     def offered_tools(self, *, owner):
@@ -163,6 +164,7 @@ class LongTaskStore:
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temporary, self.path)
+            self.revision += 1
         except OSError as exc:
             try:
                 temporary.unlink(missing_ok=True)
@@ -294,7 +296,7 @@ class LongTaskStore:
             self._save(task)
         return f"Long task created with ID {task['task_id']}.", '成功', task['title']
 
-    def edit_from_desktop(self, task_id, title, goal):
+    def edit_from_desktop(self, task_id, title, goal, *, expected_revision=None):
         """Lan edits the existing task in its owning store, retaining progress and checkpoints."""
         if (not isinstance(title, str) or not title.strip() or len(title.strip()) > 120 or
                 not isinstance(goal, str) or not goal.strip() or len(goal.strip()) > 2000):
@@ -303,6 +305,10 @@ class LongTaskStore:
             task = self._read_file()
             if not task or task['task_id'] != task_id or task['status'] == 'completed':
                 raise ValueError('long task is no longer editable')
+            revision = task.get('edit_revision', 0)
+            if expected_revision is not None and revision != expected_revision:
+                raise ValueError('任务内容已更新，请重新打开后再保存。')
+            task['edit_revision'] = revision + 1
             task['title'], task['goal'], task['updated_at'] = title.strip(), goal.strip(), now()
             task['updated_by'] = 'user'
             self._save(task)

@@ -6,6 +6,7 @@ export type Kind = "event" | "note" | "plan" | "deadline" | "sticky";
 export type OwnerFilter = "all" | "user" | "character";
 export type Row = {
   id: string;
+  revision?: number;
   kind: Kind;
   title: string;
   content: string;

@@ -284,8 +284,8 @@ class WorkspaceRoutes:
             if self.hub.chat is None:
                 return http_response(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
             status, result = life_records.edit_desktop_record(self.hub.chat, body)
-            if status == 200 and 'find' not in body:
-                self.hub.push('life_updated', '', undone=body.get('undo_auto'))
+            if status == 200 and 'undo_auto' in body:
+                self.hub.push('life_updated', '', undone=body['undo_auto'])
             return http_response(status, result)
         except (ValueError, TypeError, UnicodeError):
             return http_response(400, {'error': 'invalid life record'})

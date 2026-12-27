@@ -38,6 +38,16 @@ const params = new URLSearchParams(location.search);
 const detachedView = params.get("detached") === "1" ? params.get("view") : null;
 const detached = Boolean(detachedView);
 const chatScope = !detached || detachedView === "chat";
+const profileScope = chatScope || detachedView === "peter" || detachedView === "my-profile";
+
+const MEMORY_VIEWS = { memories: "memory", cognition: "brain-cognition", events: "workspace-events" } as const;
+type MemoryTab = keyof typeof MEMORY_VIEWS;
+
+function memoryTab(view: string | null): MemoryTab {
+  if (view === MEMORY_VIEWS.events) return "events";
+  if (view === MEMORY_VIEWS.cognition) return "cognition";
+  return "memories";
+}
 
 const NATIVE_VIEW: Partial<Record<NavId, string>> = {
   chat: "chat",
@@ -47,7 +57,7 @@ const NATIVE_VIEW: Partial<Record<NavId, string>> = {
   profile: "peter",
   "my-profile": "my-profile",
   ledger: "bookkeeping",
-  "memory-vault": "memory",
+  "memory-vault": MEMORY_VIEWS.memories,
   recall: "brain-home",
   diagnostics: "diagnostics",
   settings: "more",
@@ -58,7 +68,7 @@ function mapView(view: string | null): NavId {
   if (phone && (!view || view === "appearance" || view === "home")) return "home";
   if (view === "favorites") return "favorites";
   if (view === "me") return detached ? "ledger" : "my-profile";
-  if (view === "workspace-events" || view === "brain-cognition") return "memory-vault";
+  if (memoryTab(view) !== "memories") return "memory-vault";
   if (view === "brain-health" || view === "brain-recall") return "recall";
   if (view === "context" || view === "instructions") return "diagnostics";
   return (Object.keys(NATIVE_VIEW) as NavId[]).find((id) => NATIVE_VIEW[id] === view) ?? "chat";
@@ -112,11 +122,14 @@ export default function App() {
     instruction?: string;
     life?: string;
     ledger: "home" | "wallet" | "api_budget";
-    cognition: "memories" | "cognition" | "events";
-  }>({ review: false, ledger: detachedView === "me" ? "wallet" : "home", cognition: params.get("view") === "brain-cognition" ? "cognition" : params.get("view") === "workspace-events" ? "events" : "memories" });
+    cognition: MemoryTab;
+  }>({ review: false, ledger: detachedView === "me" ? "wallet" : "home", cognition: memoryTab(params.get("view")) });
   useEffect(() => {
     if (!phone) return;
-    const view = activeNav === "home" ? (initialPhoneAppearance ? "appearance" : undefined) : activeNav === "favorites" ? "favorites" : activeNav === "memory-vault" && navTarget.cognition !== "memories" ? (navTarget.cognition === "events" ? "workspace-events" : "brain-cognition") : NATIVE_VIEW[activeNav];
+    let view = NATIVE_VIEW[activeNav];
+    if (activeNav === "home" && initialPhoneAppearance) view = "appearance";
+    if (activeNav === "favorites") view = "favorites";
+    if (activeNav === "memory-vault") view = MEMORY_VIEWS[navTarget.cognition];
     const url = phoneUrl(view);
     if (url !== location.pathname + location.search) history.replaceState(history.state, "", url);
   }, [activeNav, initialPhoneAppearance, navTarget.cognition]);
@@ -171,7 +184,7 @@ export default function App() {
       startTransition(() => setActiveNav(mapView(view)));
       if (view === "chat" && target === "favorites") startTransition(() => setActiveNav("favorites"));
       if (view === "chat" && target?.startsWith("date:")) pushIntent({ type: "date", day: target.slice(5) });
-      if (mapView(view) === "memory-vault") setNavTarget((t) => ({ ...t, cognition: view === "brain-cognition" ? "cognition" : view === "workspace-events" ? "events" : "memories" }));
+      if (mapView(view) === "memory-vault") setNavTarget((t) => ({ ...t, cognition: memoryTab(view) }));
       if (view === "instructions") setNavTarget((t) => ({ ...t, instruction: target }));
       if (view === "bookkeeping") setNavTarget((t) => ({ ...t, ledger: target === "api_budget" ? "api_budget" : "home" }));
       return true;
@@ -217,12 +230,12 @@ export default function App() {
 
   const draft = useChatDraft();
   const signals = useRef<TimelineSignals>({ error: fail });
-  const timeline = useLiveTimeline(chatScope, signals, chatScope || detachedView === "life");
+  const timeline = useLiveTimeline(chatScope, signals, profileScope || detachedView === "life");
   const pendingApprovals = usePendingApprovals(chatScope || detachedView === "activity", !detached);
   const { approvals, approvalError, refreshApprovals, decideApproval } = pendingApprovals;
 
   useEffect(() => {
-    if (!timeline.snapshot || (detached && !["peter", "my-profile", "chat"].includes(detachedView || ""))) return;
+    if (!timeline.snapshot || !profileScope) return;
     let live = true;
     void api<{ relationship: NonNullable<typeof timeline.relationship> }>("/api/message/action", { action: "relationship_state" })
       .then((v) => { if (live) timeline.setRelationship(v.relationship); })
@@ -233,11 +246,11 @@ export default function App() {
   useEffect(() => {
     if (activeNav !== "favorites" && !(activeNav === "journal" && chatScope) && !(phone && activeNav === "home")) return;
     let alive = true;
-    void fetchArchive(new URLSearchParams({ favorites: "1" }), true)
-      .then((items) => { if (alive) setFavorites(items); })
+    void fetchArchive(new URLSearchParams({ favorites: "1" }), 0, Infinity)
+      .then(({ items }) => { if (alive) setFavorites(items); })
       .catch(fail);
     return () => { alive = false; };
-  }, [activeNav, timeline.archiveRevision]);
+  }, [activeNav, timeline.favoritesRevision]);
 
   const characterName = timeline.snapshot?.character_name || timeline.snapshot?.name || "角色";
   const displayName = timeline.relationship?.user.remark || characterName;
@@ -251,9 +264,9 @@ export default function App() {
     return favorites.map((m) => decorateChatMessage(m, allStickers, stickerCatalog.history));
   }, [favorites, stickerCatalog]);
 
-  const nav = (id: NavId, cognition: "memories" | "cognition" | "events" = "memories") => {
+  const nav = (id: NavId, cognition: MemoryTab = "memories") => {
     if (detached && id !== activeNav && !(detachedView === "chat" && ["chat", "favorites"].includes(id))) {
-      void window.veilDesktop.focusView?.(id === "memory-vault" && cognition === "cognition" ? "brain-cognition" : NATIVE_VIEW[id] || "chat", id === "favorites" ? "favorites" : undefined);
+      void window.veilDesktop.focusView?.(id === "memory-vault" ? MEMORY_VIEWS[cognition] : NATIVE_VIEW[id] || "chat", id === "favorites" ? "favorites" : undefined);
       return false;
     }
     if ((id !== activeNav || (id === "memory-vault" && cognition !== navTarget.cognition)) && !mayNavigate()) return false;
@@ -413,6 +426,7 @@ export default function App() {
         characterName={characterName}
         phoneShell={!!phone}
         view={navTarget.ledger}
+        revision={timeline.ledgerRevision}
         onExit={() => (phone ? home() : detached ? void window.veilDesktop.windowControl?.("close") : nav("chat"))}
       />
     ),

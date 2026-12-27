@@ -315,6 +315,8 @@ def execute(chat, body=None, *, actor='user', record_id=None):
                     if table == 'transactions':
                         notice = item
         result = get_state(db, wallet)
+    if callable(changed := getattr(chat, 'interaction_updated', None)):
+        changed({'kind': 'ledger_updated'})
     if notice:
         from veil.chat.interactions import _append_event
         try:

@@ -70,6 +70,7 @@ export function LiveLifeRecordsView({
   const [owner, setOwner] = useState<OwnerFilter>("all");
   const [located, setLocated] = useState<Row | null>(null);
   const [locatedError, setLocatedError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [mobileTab, setMobileTab] = useState<"sheet" | "board" | "notes">("sheet");
   const [addingSlip, setAddingSlip] = useState(false);
   const [slipDraft, setSlipDraft] = useState("");
@@ -82,9 +83,9 @@ export function LiveLifeRecordsView({
       const incoming = await api<Life>("/api/life");
       if (version !== reloadVersion.current) return;
       setData(incoming);
-      setError("");
+      setLoadError("");
     } catch (e) {
-      if (version === reloadVersion.current) setError(errorMessage(e));
+      if (version === reloadVersion.current) setLoadError(errorMessage(e));
     }
   }
   useEffect(() => { void reload(); }, [revision]);
@@ -159,12 +160,12 @@ export function LiveLifeRecordsView({
   async function saveForm(e: React.FormEvent, form: RecordDraft) {
     e.preventDefault();
     const { editing, createId, kind, title, content, date, time, repeat, remind, before } = form;
-    const idField = editing ? { id: editing.id } : { create_id: createId };
+    const idField = editing ? { id: editing.id, expected_revision: editing.revision ?? 0 } : { create_id: createId };
     const payload =
       kind === "sticky"
         ? { ...idField, kind, content }
         : editing?.source === "long_task_update"
-          ? { id: editing.id, title, content }
+          ? { ...idField, title, content }
           : {
               ...idField,
               kind,
@@ -246,9 +247,10 @@ export function LiveLifeRecordsView({
 
   const calendarNode = (
     <>
-      {(error || locatedError) && (
+      {(loadError || locatedError || (!overlay && error)) && (
         <p role="alert" style={{ color: "var(--veil-danger)" }}>
-          {error || locatedError} <button onClick={() => void reload()}>重试</button>
+          {loadError || locatedError || error}
+          {loadError && <button onClick={() => void reload()}>重试</button>}
         </p>
       )}
       <LifeStampCalendar
@@ -443,7 +445,7 @@ export function LiveLifeRecordsView({
     <LifeRecordOverlays
       overlay={overlay}
       detailRow={overlay?.kind === "detail" ? records.find(row => row.id === overlay.id) ?? (located?.id === overlay.id ? located : undefined) : undefined}
-      setOverlay={setOverlay}
+      setOverlay={(next) => { setError(""); setOverlay(next); }}
       data={data}
       selected={selected}
       mood={mood}

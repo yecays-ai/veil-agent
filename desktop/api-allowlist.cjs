@@ -44,7 +44,7 @@ const CHAT_GET = new Map([
   ]],
   ['/api/peter-page/versions', [noQuery, ['peter', 'my-profile', ...BRAIN_VIEWS]]],
   ['/api/pending-approvals', [noQuery, ['activity', ...CONFIG_VIEWS]]],
-  ['/api/chat/together', [noQuery, ['life']]],
+  ['/api/chat/together', [noQuery, ['life', 'peter', 'my-profile']]],
   ['/api/chat/search', [
     (p, keys) => onlyKeys('q', 'id', 'offset', 'day', 'favorites', 'favorite_owner', 'kind', 'sender')(p, keys)
       && optional(p, 'kind', /^(all|media|files|links|keepsakes)$/)

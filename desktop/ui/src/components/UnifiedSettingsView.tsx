@@ -65,13 +65,17 @@ export function UnifiedSettingsView({
   const overviewTask = useAsyncTask(true);
   const { busy, error } = task;
 
+  function resetCatalog(models: SettingsView) {
+    setView(models);
+    setModelsState((prev) => ({ selected: pickEndpoint(prev.selected, models.endpoints), form: null, fetched: [] }));
+  }
+
   async function load() {
     task.setError("");
     try {
       const data = await api<{ models: SettingsView }>("/api/events?after=999999999999&context=none");
       if (!data.models) throw Error("模型设置尚未就绪");
-      setView(data.models);
-      setModelsState((prev) => ({ ...prev, selected: pickEndpoint(prev.selected, data.models.endpoints) }));
+      resetCatalog(data.models);
     } catch (e) {
       task.setError(errorMessage(e));
     }
@@ -96,10 +100,7 @@ export function UnifiedSettingsView({
         } catch (e) {
           const conflict = e as { status?: number; data?: { models?: SettingsView } };
           const latest = conflict.data?.models;
-          if (conflict.status === 409 && latest) {
-            setView(latest);
-            setModelsState((prev) => ({ ...prev, selected: pickEndpoint(prev.selected, latest.endpoints), form: null }));
-          }
+          if (conflict.status === 409 && latest) resetCatalog(latest);
           throw e;
         }
       }),

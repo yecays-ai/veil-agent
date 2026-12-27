@@ -156,8 +156,11 @@ export function ChatWorkspace({
         return e.edited ? { ...old, content: previewChatText(e.text) } : null;
       });
     }
-    setArchiveContext((old) => old && projectEvents(old, events.filter((e) => e.kind === "voice_status" || (e.message_id &&
-      old.some((m) => m.id === e.message_id || (m.quote?.id === e.message_id && changesQuote(e)))))));
+    setArchiveContext((old) => {
+      if (!old) return null;
+      const updates = events.filter((e) => e.kind === "voice_status" || e.kind.startsWith("message_") || changesQuote(e));
+      return updates.length ? projectEvents(old, updates) : old;
+    });
   } };
 
   useEffect(() => {
@@ -183,7 +186,7 @@ export function ChatWorkspace({
   async function locateMessage(id: string) {
     const sequence = ++locateSeq.current;
     try {
-      const rows = messages.some((m) => m.id === id) ? null : await fetchArchive(new URLSearchParams({ id }));
+      const rows = messages.some((m) => m.id === id) ? null : (await fetchArchive(new URLSearchParams({ id }))).items;
       if (sequence !== locateSeq.current) return;
       if (rows && !rows.some((m) => m.id === id)) throw Error("找不到原消息");
       setArchiveContext(rows);

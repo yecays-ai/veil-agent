@@ -14,6 +14,22 @@ export type Approval = {
 
 const when = (s?: string | null) => formatShortTime(s || undefined, true);
 
+export function ApprovalButtons({ label, disabled, onAnswer }: {
+  label: string;
+  disabled: boolean;
+  onAnswer: (accept: boolean) => void;
+}) {
+  const style = "px-4 py-2 rounded-full text-xs cursor-pointer";
+  return (
+    <>
+      <button type="button" disabled={disabled} className={style} onClick={() => onAnswer(false)}
+        style={{ background: "var(--veil-surface-muted)", color: "var(--veil-ink)" }}>拒绝</button>
+      <button type="button" disabled={disabled} className={style} onClick={() => onAnswer(true)}
+        style={VEIL_ACCENT_STYLE}>{label}</button>
+    </>
+  );
+}
+
 export function PendingApprovalCards({
   approvals,
   error,
@@ -52,17 +68,11 @@ export function PendingApprovalCards({
           </div>
           <p className="text-sm mt-1 whitespace-pre-wrap">{approval.prompt}</p>
           <div className="flex justify-end gap-2 mt-2">
-            {(["denied", "approved"] as const).map((decision) => (
-              <button
-                key={decision}
-                disabled={decisionTask.busy}
-                className="px-3 py-1.5 rounded-full text-xs cursor-pointer"
-                style={decision === "approved" ? VEIL_ACCENT_STYLE : { background: "var(--veil-surface-muted)", color: "var(--veil-ink)" }}
-                onClick={() => void decisionTask.run(() => onDecide(approval.id, decision))}
-              >
-                {decision === "approved" ? (approval.kind === "enable" ? "同意开启" : "同意一次") : "拒绝"}
-              </button>
-            ))}
+            <ApprovalButtons
+              label={approval.kind === "enable" ? "同意开启" : "同意一次"}
+              disabled={decisionTask.busy}
+              onAnswer={(accept) => void decisionTask.run(() => onDecide(approval.id, accept ? "approved" : "denied"))}
+            />
           </div>
         </article>
       ))}
