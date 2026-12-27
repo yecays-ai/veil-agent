@@ -1,7 +1,7 @@
 """Authorized model selection, explicit modality/protocol checks, bounded failover, cooldowns, and output fitting."""
 from contextlib import nullcontext
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from inspect import getattr_static
 import json
@@ -232,8 +232,9 @@ def settle_model_call(budget, model, messages, cfg, role, reservation, **kwargs)
 class ModelRouter:
     """Durable cooldowns, explicit capability checks, bounded failover, and per-step dispatch."""
 
-    def __init__(self, store, character_id, *, clock=None):
+    def __init__(self, store, character_id, *, clock=None, models=None):
         self.store, self.character_id, self.clock = store, character_id, clock
+        self.models = models
         self.path, self.turn = store.root / character_id / 'model-routing.json', threading.local()
 
     def _now(self):
@@ -263,13 +264,23 @@ class ModelRouter:
         self.turn.primary = role, cfg
         return cfg
 
-    @staticmethod
-    def _health_entry(state, model_id, provider):
-        # Old files keyed health by editable candidate ID. Adopt the entry on first use.
+    def _health_entry(self, state, model_id, provider):
         rows = state['candidates']
-        key = billing_route_key(provider) if provider is not None else model_id
+        if provider is None:
+            return rows.setdefault(model_id, {})
+        key = billing_route_key(provider)
+        legacy = []
+        # Before route-keyed records, aliases could each have a separate cooldown.
+        data = self.models.data if self.models is not None else None
+        for old_id in tuple(rows):
+            if re.fullmatch(r'[a-f0-9]{64}', old_id):
+                continue
+            old = self.models._provider(data, old_id) if data is not None else None
+            if old_id == model_id or (old and billing_route_key(old) == key):
+                legacy.append(rows.pop(old_id))
         if key not in rows:
-            rows[key] = rows.pop(model_id, {})
+            floor = datetime.min.replace(tzinfo=timezone.utc)
+            rows[key] = max(legacy, key=lambda entry: _parse_iso(entry.get('cooldown_until')) or floor, default={})
         return rows[key]
 
     def candidate_health(self, model_id, provider, state=None):

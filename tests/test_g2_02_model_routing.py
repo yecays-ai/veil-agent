@@ -530,6 +530,31 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertTrue(restarted.model_router.all_routes_cooling(restarted, 'autonomy'))
         self.assertEqual(budget.totals(), (3, 3, 0))
 
+    def test_legacy_cooldown_blocks_alias_after_restart(self):
+        from veil.autonomy.autonomy import AutonomyController
+        from veil.core.model_client import ProviderHTTPError
+
+        def respond(req):
+            if req['model'] == 'standard':
+                return httpx.Response(503, json={'error': {'message': 'still down'}})
+            return _ok_reply(req, 'Backup recovered.')
+
+        hub, ids, calls = self._priced_chat(respond, alias=True)
+        hub.use_model('peter', ids['quota'])
+        hub.use_model('autonomy', ids['alias'])
+        hub.save_models({'authorized_models': [ids['standard'], ids['large']]})
+        # Pre-upgrade routing files stored cooldown by editable candidate ID.
+        hub.chat.model_router.record_failure(ids['standard'], 'rate_limit', ProviderHTTPError(429, 'legacy'), retry_after=120)
+        harness = FakeProviderHarness(dict.fromkeys(('standard', 'large', 'quota'), respond))
+        _, _, _, hub.chat, _ = self._make_chat(harness, authorized=None)
+        calls = harness.calls
+        hub.activity.set(True)
+        controller = AutonomyController(hub.chat, hub)
+        hub.activity.set_budget_limits({'autonomy': '12', 'daily_max_runs': 3})
+        controller.run()
+        self.assertEqual([r['model'] for r in calls], ['large'])
+        self.assertEqual(hub.chat.budget.totals(), (2, 2, 0))
+
     def test_automatic_steps_deliver_after_forty_real_tool_calls(self):
         import tomllib
         role_path = Path(__file__).resolve().parents[1] / 'characters' / 'peter' / 'character.toml'

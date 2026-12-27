@@ -76,7 +76,7 @@ class Chat:
 
         prompts.validate()
         self.cfg, self.store, self.budget, self.model, self.background_model = cfg, store, budget, model, background_model
-        self.turn, self.bg, self.model_router = TurnState(), None, ModelRouter(store, cfg.id)
+        self.turn, self.bg, self.model_router = TurnState(), None, ModelRouter(store, cfg.id, models=cfg.models)
         self.path, self.session_path = f'{cfg.id}/chat.jsonl', store.root / cfg.id / 'chat-session.json'
         self._photo_cache = OrderedDict()
         self.files, self.memory_tools = files, memory_tools
