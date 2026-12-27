@@ -178,11 +178,11 @@ class LearnedEvidence:
                 result['missing_origin'] = True
 
         owner = 'event_id' if kind == 'event' else 'memory_id'
-        fields = 'status,payload_json' if db.execute(
-            "SELECT 1 FROM pragma_table_info('events') WHERE name='payload_json'").fetchone() else 'NULL,NULL'
+        event_payload = bool(db.execute("SELECT 1 FROM pragma_table_info('events') WHERE name='payload_json'").fetchone())
+        fields = 'status,payload_json' if event_payload else 'NULL,NULL'
         events = db.execute(f"SELECT event_id,{fields} FROM events WHERE {owner}=?", (key,)).fetchall()
         cards = [memory_id] if memory_id and not events else []
-        revisions = chat_revisions(db, [r[0] for r in events], cards=cards)
+        revisions = chat_revisions(db, [r[0] for r in events], cards=cards, event_payload=event_payload)
         for revision in revisions.values():
             for mid in revision['source'].get('message_ids', []):
                 verify(mid, stamp=revision.get('at'))

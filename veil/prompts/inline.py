@@ -36,6 +36,7 @@ PROMPT_MODULES = (
     'veil/persona/background.py',
     'veil/life/calendar_agreements.py',
     'veil/brain/experience_memory.py',
+    'veil/brain/experience_batch.py',
     'veil/brain/learned_context.py',
     'veil/brain/learned_evidence.py',
     'veil/life/life_state.py',

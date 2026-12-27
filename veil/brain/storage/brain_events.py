@@ -152,18 +152,21 @@ def append_ledger(connection, kind, row, *, source_file='__live__', source_seq=N
          row.get('event_id'), stage_id, row.get('memory_id'), _as_json(payload)))
 
 
-def chat_revisions(connection, event_ids, *, cards=()):
+def chat_revisions(connection, event_ids, *, cards=(), event_payload=True):
     """A rephrasing retains the chat evidence boundary; rolling back to earlier prose removes later boundaries."""
-    rows = connection.execute("""
+    boundary = """
+            AND (json_extract(ev.payload_json,'$.revision_id') IS NOT NULL
+                OR (ev.story_source='tidy' AND json_extract(payload_json,'$.state')='done'))
+            AND id<=COALESCE((SELECT max(active.id) FROM event_ledger active WHERE active.event_id=e.value
+                AND active.kind='event-revision' AND json_extract(active.payload_json,'$.revision_id')=
+                    json_extract(ev.payload_json,'$.revision_id')),id)
+    """ if event_payload else ''
+    rows = connection.execute(f"""
         SELECT r.event_id,r.id,r.payload_json FROM json_each(?) e
         JOIN events ev ON ev.event_id=e.value JOIN event_ledger r ON r.id=(
             SELECT id FROM event_ledger WHERE event_id=e.value AND kind='event-revision'
             AND json_valid(payload_json) AND json_extract(payload_json,'$.state') IN ('done','superseded')
-            AND json_extract(payload_json,'$.source.kind')='chat'
-            AND (json_extract(payload_json,'$.state')='done' OR json_extract(ev.payload_json,'$.revision_id') IS NOT NULL)
-            AND id<=COALESCE((SELECT max(active.id) FROM event_ledger active WHERE active.event_id=e.value
-                AND active.kind='event-revision' AND json_extract(active.payload_json,'$.revision_id')=
-                    json_extract(ev.payload_json,'$.revision_id')),id)
+            AND json_extract(payload_json,'$.source.kind')='chat'{boundary}
             ORDER BY json_extract(payload_json,'$.state')='done' DESC,id DESC LIMIT 1)
     """, (_as_json(list(event_ids)),))
     revisions = {eid: dict(json.loads(raw), ledger_id=seq) for eid, seq, raw in rows}
@@ -266,24 +269,26 @@ def _revision_base(db, event, retired, affected):
         elif row['state'] == 'superseded' and (row.get('source_key') or '').startswith('chat:'):
             first = row
         elif prior is None and row['state'] == 'done' and (rid == current or current in retired):
-            prior = row
+            prior = dict(row, ledger_id=seq)
     if current in retired:
         event.pop('revision_id', None)
-    if not prior:
-        # All rewrites are gone. The original prose is valid only if its stages still belong here.
-        if not first or current not in retired:
-            return None, ''
-        changed = db.execute("""
-            SELECT 1 FROM event_stages WHERE event_id=?1 AND state='superseded'
-            UNION ALL SELECT 1 FROM event_ledger WHERE kind='event-op'
-              AND ?1 IN (json_extract(payload_json,'$.from'), json_extract(payload_json,'$.to'),
-                         json_extract(payload_json,'$.into')) LIMIT 1
-        """, (event['event_id'],)).fetchone()
-        if changed:
-            return None, ''
+    if not prior and (not first or current not in retired):
+        return None, ''
     stamp = event_clock_time((prior or first).get('at'))
     if prior and current not in retired and event.get('story_source') == 'tidy':
         return stamp, event['story']
+    # A snapshot predating a stage reassignment cannot safely restore that prose.
+    changed = db.execute("""
+        SELECT 1 FROM event_stages WHERE event_id=?1 AND state='superseded'
+          AND (?3 IS NULL OR julianday(json_extract(payload_json,'$.saved_at')) IS NULL
+                  OR julianday(json_extract(payload_json,'$.saved_at'))<=julianday(?3))
+        UNION ALL SELECT 1 FROM event_ledger WHERE kind='event-op' AND id>?2
+          AND ?1 IN (json_extract(payload_json,'$.from'), json_extract(payload_json,'$.to'),
+                     json_extract(payload_json,'$.into')) LIMIT 1
+    """, (event['event_id'], prior['ledger_id'] if prior else 0, prior.get('at') if prior else None)).fetchone()
+    if changed:
+        event.pop('revision_id', None)
+        return None, ''
     # Each rewrite saves what came before it. A surviving revision is in the NEXT snapshot.
     boundary = _revision_sequence(db, event, prior or first)
     comparison = '>' if prior else '='

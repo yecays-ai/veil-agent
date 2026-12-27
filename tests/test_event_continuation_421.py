@@ -1267,6 +1267,56 @@ class BackgroundFlowTests(Fixture):
         delete_messages(Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory), ['river'])
         self.assertEqual(self.events.event_row_for_memory(mid)['story'], original)
 
+    def test_revision_rollback_does_not_revive_a_stage_moved_to_another_event(self):
+        from veil.brain.storage.brain_read import read_dream_memories
+
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        self.chat_row('2026-11-20T09:00:00+08:00', 'Lantern built.', 'first')
+        self.model.entries = [{'title': 'Lantern', 'text': 'Lantern built.', 'messages': [1]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        mid, = self.rows()
+        eid = self.events.event_for_memory(mid)
+        self.native.invoke('recall', {'query': 'Lantern'})
+        self.assertEqual(self.save('Lantern visited the museum.', 'Lantern', link_to=mid)[1], '成功')
+        moved = next(s for s in self.events.stages(eid) if 'museum' in s['text'])
+        self.model.entries = []
+        for n, text in enumerate(('Lantern museum.', 'Lantern OldPort.')):
+            self.chat_row(f'2026-11-20T10:0{n}:00+08:00', text, 'revision' + str(n))
+            self.model.updates = [{'id': mid, 'messages': [1], 'text': text}]
+            self.assertEqual(feature.run_if_due(force=True), 'written')
+        target = self.events.split_event(eid, [moved['stage_id']], 'Museum')
+        self.assertTrue(target)
+        self.assertNotIn('museum', self.events.events()[eid]['story'])
+        delete_messages(Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory), ['revision1'])
+        self.open_memory(feature.budget)
+        restored, = read_dream_memories(self.memory.brain_authority.db_path, mid)
+        self.assertEqual(restored['chat_refs'], ['chat:first'])
+        self.assertIn('Lantern built', restored['event_story'])
+        self.assertNotRegex(restored['event_story'], 'museum|OldPort')
+        self.assertEqual([s['stage_id'] for s in self.events.stages(target)], [moved['stage_id']])
+
+    def test_chat_starts_if_profile_is_corrupt_after_recovering_withdrawn_draft(self):
+        self.cfg.profile = {'file': 'learned-context.json', 'learned': True}
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        self.chat_row('2026-11-20T10:00:00+08:00', 'Lantern.', 'first')
+        self.model.entries = [{'title': 'Lantern', 'text': 'Lantern.', 'messages': [1]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.store.remove_records('fake/chat.jsonl', [0])
+        self.open_memory(feature.budget)
+        self.assertTrue(self.memory.recovered_chat_changes)
+        path = self.store.root / 'fake' / 'learned-context.sqlite3'
+        raw = b'fictional invalid database'
+        path.write_bytes(raw)
+        output = Mock()
+        self.cfg.tools['enabled'] = False
+        self.cfg.tools['max_steps'] = 1
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(return_value=('Hello.', 1, 1, 0)),
+                    memory=self.memory, output=output)
+        self.assertIn('关系证据复核失败', str(output.call_args_list))
+        self.assertEqual(path.read_bytes(), raw)
+        chat.send('Hi.')
+        self.assertIn('Hello.', [r['content'] for r in self.store.read(chat.path) if r['role'] == 'assistant'])
+
     def test_reordered_batch_cannot_recreate_a_deleted_entry_after_checkpoint_loss(self):
         clock = ['2026-11-20T11:00:00+08:00']
         feature = self.make_feature(clock)
