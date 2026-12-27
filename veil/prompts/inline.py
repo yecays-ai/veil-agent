@@ -17,6 +17,7 @@ PROMPT_MODULES = (
     'veil/core/budget.py',
     'veil/core/budget_reporting.py',
     'veil/core/model_client.py',
+    'veil/core/model_request.py',
     'veil/core/model_routing.py',
     'veil/tools/pending_approvals.py',
     'veil/tools/user_notices.py',

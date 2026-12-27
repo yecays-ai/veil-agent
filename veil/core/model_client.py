@@ -269,6 +269,11 @@ def call_model(model, messages, cfg, role, *, stopped=None, **options):
     return future.result()
 
 
+def invalid_payload(exc):
+    return (getattr(exc, 'status_code', None) == 422
+            and 'failed to deserialize the json body into the target type' in str(getattr(exc, 'message', None) or exc).casefold())
+
+
 def complete_reserved_request(budget, model, messages, cfg, role, reservation, *, stopped=None, input_bytes=None,
                               accounting=None, category=None, previous_usage=(None, None), accept_unknown_usage=False,
                               unknown_accounting='request-usage-unknown', provider_failure=None, **options):
@@ -280,7 +285,7 @@ def complete_reserved_request(budget, model, messages, cfg, role, reservation, *
     except BaseException as exc:
         if provider_failure is not None and isinstance(exc, Exception) and not isinstance(exc, (UserError, EOFError)):
             return None, None, provider_failure(exc)
-        budget.settle_upper_bound(reservation, accounting=unknown_accounting)
+        budget.settle_failure(reservation, cfg, exc, unknown_accounting)
         raise
     if isinstance(response, Future):
         budget.settle_after_stop(response, reservation, cfg, provider_failure=provider_failure, input_bytes=input_bytes, accounting=accounting,
@@ -539,7 +544,6 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
         if not cap and provider['output_cny_per_million']:
             raise RequestNotSent('按 token 生图缺少供应商输出上限，无法核对预算。请获取模型上限或选择按次计费的生图模型。')
         img_cfg = replace(img_cfg, max_output_tokens=cap or 0)
-    res_id, _ = budget.reserve(img_cfg, category='image_gen', accounting='image-gen')
 
     def decode_image(encoded):
         try:
@@ -554,29 +558,42 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
             budget.settle_response(res_id, img_cfg, (None, prompt_tokens, output_tokens, cache),
                                    accounting='image-gen', category='image_gen', accept_unknown_usage=True)
 
-    budget.mark_dispatched(res_id)
-    client = http_client or connection_pool(MODEL_TIMEOUT_SECONDS)
+    gemini = provider.get('protocol') == 'gemini_native'
+    headers = {'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'}
+    if gemini:
+        url = gemini_endpoint_url(provider['base_url'], provider['model'])
+        headers['x-goog-api-key'] = key
+        parts = []
+        if reference_image:
+            ref_mime, ref_bytes = reference_image
+            parts.append({'inlineData': {'mimeType': ref_mime, 'data': base64.b64encode(ref_bytes).decode('ascii')}})
+        parts.append({'text': prompt})
+        gen_cfg = {'responseModalities': ['IMAGE', 'TEXT']}
+        if not per_call:
+            gen_cfg['maxOutputTokens'] = img_cfg.max_output_tokens
+        if aspect_ratio:
+            gen_cfg['imageConfig'] = {'aspectRatio': aspect_ratio}
+        body = {'contents': [{'role': 'user', 'parts': parts}], 'generationConfig': gen_cfg}
+    else:
+        url = f"{provider['base_url'].rstrip('/')}/images/generations"
+        body = {'model': provider['model'], 'prompt': prompt, 'n': 1, 'response_format': 'b64_json'}
+        sizes = {'1:1': '1024x1024', '3:4': '1024x1536', '4:3': '1536x1024', '9:16': '1024x1792', '16:9': '1792x1024'}
+        if aspect_ratio in sizes:
+            body['size'] = sizes[aspect_ratio]
+
+    res_id, _ = budget.reserve(img_cfg, category='image_gen', accounting='image-gen')
+    client, dispatched = http_client, False
     try:
-        if provider.get('protocol') == 'gemini_native':
-            parts = []
-            if reference_image:
-                ref_mime, ref_bytes = reference_image
-                parts.append({'inlineData': {'mimeType': ref_mime, 'data': base64.b64encode(ref_bytes).decode('ascii')}})
-            parts.append({'text': prompt})
-            gen_cfg = {'responseModalities': ['IMAGE', 'TEXT']}
-            if not per_call:
-                gen_cfg['maxOutputTokens'] = img_cfg.max_output_tokens
-            if aspect_ratio:
-                gen_cfg['imageConfig'] = {'aspectRatio': aspect_ratio}
-            resp = client.post(
-                gemini_endpoint_url(provider['base_url'], provider['model']),
-                json={'contents': [{'role': 'user', 'parts': parts}], 'generationConfig': gen_cfg},
-                headers={'Content-Type': 'application/json', 'x-goog-api-key': key, 'Authorization': f'Bearer {key}'},
-            )
-            if resp.status_code >= 400:
-                budget.settle_upper_bound(res_id, accounting='image-gen-failed')
-                raise ProviderHTTPError(resp.status_code, resp.text[:400], response=resp)
-            data = resp.json()
+        client = http_client or connection_pool(MODEL_TIMEOUT_SECONDS)
+        if stopped and stopped():
+            raise RequestNotSent('已停止，未发送生图请求。')
+        budget.mark_dispatched(res_id)
+        dispatched = True
+        resp = client.post(url, json=body, headers=headers)
+        if resp.status_code >= 400:
+            raise ProviderHTTPError(resp.status_code, resp.text[:400], response=resp)
+        data = resp.json()
+        if gemini:
             settle_image(*_parse_gemini_usage(data.get('usageMetadata')))
             raw_bytes, suffix, note_parts = None, None, []
             for part in ((data.get('candidates') or [{}])[0].get('content') or {}).get('parts') or ():
@@ -597,18 +614,6 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
                 raise UserError('生图接口未返回有效图片数据。')
             meta = inspect_attachment('generated' + suffix, raw_bytes)
             return raw_bytes, meta['suffix'], meta['mime'], '\n'.join(note_parts)
-        # OpenAI-compatible /images/generations
-        body = {'model': provider['model'], 'prompt': prompt, 'n': 1, 'response_format': 'b64_json'}
-        if aspect_ratio:
-            size = {'1:1': '1024x1024', '3:4': '1024x1536', '4:3': '1536x1024', '9:16': '1024x1792', '16:9': '1792x1024'}.get(aspect_ratio)
-            if size:
-                body['size'] = size
-        resp = client.post(f"{provider['base_url'].rstrip('/')}/images/generations", json=body,
-                           headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'})
-        if resp.status_code >= 400:
-            budget.settle_upper_bound(res_id, accounting='image-gen-failed')
-            raise ProviderHTTPError(resp.status_code, resp.text[:400], response=resp)
-        data = resp.json()
         usage = data.get('usage')
         if not isinstance(usage, dict):
             usage = {}
@@ -625,11 +630,14 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
         budget.release_not_sent(res_id)
         raise RequestNotSent('未能建立生图接口连接，本次未发送。') from exc
-    except BaseException:
-        budget.settle_upper_bound(res_id, accounting='image-gen-interrupted')
+    except BaseException as exc:
+        if dispatched:
+            budget.settle_upper_bound(res_id, accounting='image-gen-failed' if isinstance(exc, ProviderHTTPError) else 'image-gen-interrupted')
+        else:
+            budget.release_not_sent(res_id)
         raise
     finally:
-        if http_client is None:
+        if http_client is None and client is not None:
             client.close()
 
 

@@ -78,7 +78,7 @@ class TooLong(UserError):
 
 
 class RequestFailed(UserError):
-    """A provider request failed after being sent; its reservation stays pending."""
+    """The provider request failed. Its settlement is recorded separately in the cost ledger."""
 
 
 class BudgetExceeded(UserError):
@@ -139,6 +139,12 @@ def format_cny(value):
 
 class ModelStopped(RequestFailed):
     """Lan pressed stop while a model request was still in flight; the request was abandoned."""
+
+
+def url_request_not_sent(exc):
+    from socket import gaierror
+    from urllib.error import URLError
+    return isinstance(exc.reason if isinstance(exc, URLError) else exc, (gaierror, ConnectionRefusedError))
 
 
 class RequestNotSent(UserError):

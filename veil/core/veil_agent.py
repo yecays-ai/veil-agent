@@ -37,7 +37,8 @@ from veil.core.facts import (
     request_byte_size as request_byte_size,
 )
 from veil.core.model_client import make_model as make_model
-from veil.core.model_routing import ModelRouter, messages_have_images
+from veil.core.model_request import messages_have_images
+from veil.core.model_routing import ModelRouter
 from veil.core.model_settings import SettingsError
 from veil.paths import atomic_write_bytes
 from veil.persona import persona_versions
@@ -76,7 +77,7 @@ class Chat:
 
         prompts.validate()
         self.cfg, self.store, self.budget, self.model, self.background_model = cfg, store, budget, model, background_model
-        self.turn, self.bg, self.model_router = TurnState(), None, ModelRouter(store, cfg.id)
+        self.turn, self.bg, self.model_router = TurnState(), None, ModelRouter(store, cfg.id, models=cfg.models)
         self.path, self.session_path = f'{cfg.id}/chat.jsonl', store.root / cfg.id / 'chat-session.json'
         self._photo_cache = OrderedDict()
         self.files, self.memory_tools = files, memory_tools
@@ -669,7 +670,8 @@ class Chat:
             self.turn.heart_enabled = context.heart_enabled
             self.turn.projected_heart = context.projected_heart
             self.turn.thought_sources = context.thought_sources
-            request_id = self.model_router.reserve_for_turn(self, context)
+            request_id = self.model_router.reserve_for_turn(
+                self, context.role, context.messages, context.tool_schema, tool_turn=context.tool_schema is not None)
         except BaseException:
             self.expanded_groups, self._saved_chat_expanded_groups = previous_groups
             raise

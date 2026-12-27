@@ -479,9 +479,8 @@ class PausedTasks:
     def __init__(self, router, budget, character_id):
         self.router, self.store = router, budget.store
         self.budget, self.character_id = budget, character_id
-        self.path = self.store.root / character_id / 'model-routing.json'
+        self.path = router.path
         self._claimed_task_id = None
-        self.last_terminal_notice = None
 
     def paused_task(self, task_id=None):
         with self.store.mutex:
@@ -498,17 +497,11 @@ class PausedTasks:
         if task:
             return {**task, **self._charges(task.get('autonomy_run_id'))}
 
-    def _record_terminal_notice(self, task, text):
-        """Remember one user-visible terminal resume result so the scheduler can deliver it once."""
-        if task.get('autonomy') or task.get('role') == 'glance' or not task.get('request_id'):
-            return
-        self.last_terminal_notice = (str(task['request_id']), text)
-
     def _earliest_resume_after(self, chat, role, state):
         now_dt = self.router._now()
         earliest = None
         for item in self.router._candidates_for_role(chat.cfg, role):
-            health = self.router.candidate_health(item['id'], state)
+            health = self.router.candidate_health(item['id'], item['provider'], state)
             until = _parse_iso(health.get('cooldown_until'))
             if until and until > now_dt:
                 if earliest is None or until < earliest:
@@ -671,12 +664,10 @@ class PausedTasks:
                 task['status'] = 'exhausted'
                 task['updated_at'] = now_dt.isoformat()
                 self._save(state)
-                self._record_terminal_notice(task, '自动续跑失败，这条消息没有完成：'
-                                             + (task.get('failure_reason') or '多次自动恢复失败'))
                 return None
             if ledger_recovery.is_unverified(chat.store.root):
                 return None
-            role = task.get('role') or ('autonomy' if task.get('autonomy') else 'peter')
+            role = task.get('role') or 'autonomy'
             if activity_paused(chat.cfg, role):
                 return None
             candidates = self.router._candidates_for_role(chat.cfg, role)
@@ -687,9 +678,8 @@ class PausedTasks:
                 task['cancel_reason'] = 'authorization_or_key_revoked'
                 task['updated_at'] = now_dt.isoformat()
                 self._save(state)
-                self._record_terminal_notice(task, '自动续跑已停止，这条消息没有完成：模型授权或 API Key 已失效，请到模型设置检查。')
                 return None
-            ready = [c for c in eligible_any if not self.router.candidate_health(c['id'], state)['in_cooldown']]
+            ready = [c for c in eligible_any if not self.router.candidate_health(c['id'], c['provider'], state)['in_cooldown']]
             if not ready:
                 task['resume_after'] = self._earliest_resume_after(chat, role, state)
                 task['updated_at'] = now_dt.isoformat()

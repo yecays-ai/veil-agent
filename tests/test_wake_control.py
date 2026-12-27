@@ -120,16 +120,17 @@ class WakeControlTests(unittest.TestCase):
         self.controller._save_alarms(self.controller._read_alarms() + [alarm])
         router = self.chat.model_router
         now = router._now()
+        primary = {'id': 'primary', 'key_set': True, 'provider': self.chat.cfg.provider}
         with patch.object(router, '_now', return_value=now), patch.object(
                 router, '_candidates_for_role', return_value=[
-                    {'id': 'primary', 'key_set': True}, {'id': 'backup', 'key_set': False}]):
+                    primary, {'id': 'backup', 'key_set': False}]):
             router.record_failure('primary', 'timeout', TimeoutError())
             self.assertFalse(self.controller.due())
             self.assertFalse(self.controller.claim_due())
             self.assertEqual(self.controller._pending_alarms(), [alarm])
             self.assertEqual(self.controller._eligible_count(), 0)
         with patch.object(router, '_now', return_value=now + timedelta(minutes=3)), patch.object(
-                router, '_candidates_for_role', return_value=[{'id': 'primary', 'key_set': True}]):
+                router, '_candidates_for_role', return_value=[primary]):
             self.assertTrue(self.controller.due())
             self.assertTrue(self.controller.claim_due())
             self.assertEqual(self.controller.claimed_wake_reason, alarm['reason'])
@@ -140,7 +141,8 @@ class WakeControlTests(unittest.TestCase):
         router = self.chat.model_router
         router.path.parent.mkdir(parents=True, exist_ok=True)
         router.path.write_text('{', encoding='utf-8')
-        with patch.object(router, '_candidates_for_role', return_value=[{'id': 'primary', 'key_set': True}]):
+        primary = {'id': 'primary', 'key_set': True, 'provider': self.chat.cfg.provider}
+        with patch.object(router, '_candidates_for_role', return_value=[primary]):
             self.assertFalse(self.controller.due())
             self.assertFalse(self.controller.claim_due())
             self.assertEqual(self.controller._pending_alarms(), [alarm])
