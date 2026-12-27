@@ -612,13 +612,7 @@ class MCPServices:
             return text, state, name
 
         def approval_denied(reason):
-            if reason in ('timed_out', 'expired'):
-                return failure('审批等待超时，未发出 MCP 调用。', '已暂缓')
-            if reason in ('cancelled', 'revoked', 'stopped'):
-                return failure('审批已取消，未发出 MCP 调用。', '已停止')
-            return failure(approvals.refusal_text(
-                reason, self.cfg, denied_text='{user_name} 没有批准这次 MCP 调用。',
-                unavailable_text='当前无法审批，未发出 MCP 调用。', error_text='审批失败，未发出 MCP 调用。'))
+            return failure(*approvals.refusal(reason, self.cfg, '{user_name} 没有批准这次 MCP 调用。'))
 
         with self.lock:
             svc = self._service(sid)

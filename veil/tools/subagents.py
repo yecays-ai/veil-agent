@@ -252,7 +252,12 @@ class Subagents(JobRecords):
         try:
             with execution_task(data['execution_task_id']), host_work_scope(work), subagent_scope(sub_id):
                 status, result_text, error_text = self._run_loop(data, task, offered, deps, stopped)
-            data.update(status=status, result=result_text[:MAX_RESULT_CHARS],
+            if len(result_text) > MAX_RESULT_CHARS:
+                marker = '\n[truncated]\n'
+                head = (MAX_RESULT_CHARS - len(marker)) // 2
+                result_text = result_text[:head] + marker + result_text[-head:]
+                data['result_state'] = '已截断'
+            data.update(status=status, result=result_text,
                         summary=(error_text or result_text or status)[:300], error=error_text)
         except Exception:
             LOG.exception('Subagent %s failed unexpectedly', sub_id)
@@ -261,6 +266,7 @@ class Subagents(JobRecords):
             cleanup_ok = self.host_jobs is None or self.host_jobs.stop_for_subagent(sub_id, wait=True)
             with self.lock:
                 if stopped():
+                    data.pop('result_state', None)
                     data.update(status='stopped', result='', summary='Stopped.', error='Stopped.')
                 if not cleanup_ok:
                     data.update(status='unknown', summary='Command exit could not be confirmed.', error='Command exit could not be confirmed.')
@@ -426,8 +432,8 @@ class Subagents(JobRecords):
                 result, state, summary = (('Host jobs are unavailable.', '被拒绝', name) if self.host_jobs is None
                                           else self.host_jobs.control(args, owner=False, subagent_id=sub_id))
             elif name.startswith('mcp__'):
-                result, state, summary = (('MCP service is unavailable.', '被拒绝', name) if deps['mcp_services'] is None
-                                          else deps['mcp_services'].invoke(name, args, _refuse_approval, should_stop=stopped, host_task=host_access))
+                result, state, summary = mcp.invoke(
+                    name, args, _refuse_approval, should_stop=stopped, host_task=host_access)
             elif deps['tools'] is None:
                 result, state, summary = 'Tools are unavailable.', '被拒绝', name
             else:
@@ -525,4 +531,7 @@ class Subagents(JobRecords):
                     done.wait(0.25)
                 with self.lock:
                     data = self._record(sub_id) or data
-        return SubagentResult(json.dumps(data, ensure_ascii=False)), '成功', sub_id
+        result = SubagentResult(json.dumps(data, ensure_ascii=False))
+        if data.get('result_state'):
+            result.result_state = data['result_state']
+        return result, '成功', sub_id

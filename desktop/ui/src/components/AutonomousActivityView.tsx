@@ -65,6 +65,7 @@ type Snapshot = {
   glance_activity?: ActivityRun[];
   active_background_jobs?: number;
   active_subagents?: number;
+  has_paused_tasks?: boolean;
 };
 
 interface Props {
@@ -227,7 +228,7 @@ export function AutonomousActivityView({
   ] as const;
   const serviceStateText = snapshot?.stopped ? "服务已停止" : snapshot?.ready ? "服务运行中" : "连接中";
   const canStop = !detached && Boolean(
-    snapshot?.busy || snapshot?.autonomy_busy ||
+    snapshot?.busy || snapshot?.autonomy_busy || snapshot?.has_paused_tasks ||
     (snapshot?.active_background_jobs || 0) > 0 || (snapshot?.active_subagents || 0) > 0
   );
   const compact = mode === "mobile";

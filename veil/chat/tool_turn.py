@@ -52,8 +52,6 @@ def _activity_details(name, execution, display, result_state, private_detail, bg
         return 'Private printer tool.', 'Private printer tool.'
     if bg_job:
         return execution.summary, execution.summary
-    if name in ('footprints', 'dig_back'):
-        return None, None
     if name == 'thought' and execution.state == '成功':
         return 'Private thought updated or read.', 'Private thought updated or read.'
     desktop = name in WINDOWS_DESKTOP_TOOL_NAMES
@@ -219,7 +217,7 @@ class ToolTurn:
 
     def __init__(self, *, context, turn, snapshots, deps: TurnDeps, hooks: TurnHooks, spec: TurnRunSpec):
         self.context, self.turn, self.snapshots = context, turn, snapshots
-        self.deps, self.hooks, self.spec = deps, hooks, spec
+        self.hooks = hooks
         self.cfg, self.store, self.budget = deps.cfg, deps.store, deps.budget
         self.investigation, self.long_tasks, self.mcp_services = deps.investigation, deps.long_tasks, deps.mcp_services
         self.user_notices, self.user_stop, self.runtime_monitor = deps.user_notices, deps.user_stop, deps.runtime_monitor
@@ -263,6 +261,7 @@ class ToolTurn:
             autonomy=self.autonomy, checkpoint_resuming=self.checkpoint_resuming, history_events=deps.history_events,
             regeneration_parent_message_id=parent, retry_of_request_id=self.retry_of_request_id,
             task_id=self.replay_task_id, current_rows=self.replay_rows, model_switched=lambda: self.model_switched,
+            resumed_run_id=self.run_id if self.retry_of_request_id else None,
         )
         turn.trace_request_id, turn.trace_started = self.request_id, time.monotonic()
         context.bind_tool_loop(
@@ -289,8 +288,8 @@ class ToolTurn:
             retry_of_request_id=None if self.autonomy else self.retry_of_request_id,
             regeneration_parent=self.regeneration_parent, autonomy_run_id=self.run_id, autonomous=self.autonomy,
             call_id=call_id, detail=detail, stamp=now(), metadata=metadata, result_limit=(self.cfg.tools or {}).get('max_result_bytes', 8192))
-        if row.get('side_effect'):
-            self.replay_rows.append(row)
+        # A fallback also needs receipts for calls outside the long-task write set.
+        self.replay_rows.append(row)
         if name == 'mcp__printer__print_note' and callable(self.publish_timeline):
             for receipt in visible_tool_timeline([row], ''):
                 self.publish_timeline(receipt)
@@ -830,8 +829,11 @@ class ToolTurn:
         else:
             display_detail, result_state, unsent_reply = self._deliver_result(
                 call, canonical_name or call.function.name, execution, next_offered, private_browser, unsent_reply)
-        log_detail, display_detail = _activity_details(
-            cp_name, execution, display_detail, result_state, private_detail, bg_job)
+        if phone_lookup or cp_name == 'dig_back':
+            log_detail = display_detail = None
+        else:
+            log_detail, display_detail = _activity_details(
+                cp_name, execution, display_detail, result_state, private_detail, bg_job)
         meta = tool_activity_metadata(cp_name, args, raw_result, state, private=private_result or private_browser)
         self._record_tool_result(
             call, execution, result_state, display_detail, self.summaries,
@@ -841,6 +843,8 @@ class ToolTurn:
             ),
             canonical_name=canonical_name)
         self.summaries[-1].update(autonomy_tool_refs(meta))
+        if self.autonomy and cp_name == 'bubble_up' and state == '已暂缓':
+            self.summaries[-1]['queued_call_id'] = call_id
         if not overflow:
             self.context.results[id(self.messages[-1])] = self.summaries[-1], call_id
         if state == '成功' and (canonical_name in ('stay_silent', 'reply_later') or (canonical_name == 'bubble_up' and args.get('done') is True)):

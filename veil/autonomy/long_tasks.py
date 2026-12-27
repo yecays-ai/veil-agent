@@ -484,6 +484,8 @@ class PausedTasks:
         charges = self._charges(run_id)
         with self.store.mutex:
             state = read_routing_state(self.path)
+            if autonomy and chat.bg and chat.bg.stopped:
+                return None
             pending = self._records(state)
             existing = next((task for task in pending if task['request_id'] == str(request_id or '')
                              and task['status'] in ('waiting', 'resuming')), None)
@@ -557,15 +559,24 @@ class PausedTasks:
         return next((task for task in tasks if task['status'] == 'resuming'),
                     next((task for task in tasks if task['status'] == 'waiting'), tasks[-1] if tasks else None))
 
+    def has_paused_tasks(self):
+        try:
+            state = read_routing_state(self.path)
+        except UserError:
+            return False
+        return any(task['status'] in ('waiting', 'resuming') for task in self._records(state))
+
     def cancel_paused_task(self, reason='user_cancelled', task_id=None, request_id=None):
+        """Cancel all pending runs unless a particular task or request was selected."""
         with self.store.mutex:
             state = read_routing_state(self.path)
-            targets = (self._records(state) if reason == 'new_conversation' else
-                       [task for task in self._records(state) if task.get('request_id') == request_id]
-                       if request_id else [self._find(state, task_id)])
             changed = False
-            for task in targets:
-                if task and task['status'] in ('waiting', 'resuming'):
+            for task in self._records(state):
+                if task_id is not None and task['id'] != task_id:
+                    continue
+                if request_id is not None and task.get('request_id') != request_id:
+                    continue
+                if task['status'] in ('waiting', 'resuming'):
                     task.update(status='cancelled', cancel_reason=str(reason or 'user_cancelled')[:100],
                                 updated_at=self.router._now().isoformat())
                     changed = True
@@ -706,13 +717,20 @@ class PausedTasks:
             should_yield=runner.should_yield if runner else None,
             approval=getattr(runner, '_capture_approval', None),
             run_budget=run_budget,
-        ):
-            with chat.budget.granted(grant):
-                chat.send(text, autonomy=True, **send)
-            attempts = [row for row in chat.turn.tool_summaries if row.get('path') == 'bubble_up'
-                        and recorded_tool_name(row) == 'bubble_up']
-            if attempts and all(row.get('state') in ('被拒绝', '出错') for row in attempts) and not chat.turn.sent_messages:
-                raise UserError('续跑尝试发送消息，但都没有送达。')
+        ) as bg:
+            try:
+                with chat.budget.granted(grant):
+                    answer = chat.send(text, autonomy=True, **send)
+                attempts = [row for row in bg.turn.tool_summaries if row.get('path') == 'bubble_up'
+                            and recorded_tool_name(row) == 'bubble_up']
+                if attempts and all(row.get('state') in ('被拒绝', '出错') for row in attempts) and not bg.turn.sent_messages:
+                    raise UserError('续跑尝试发送消息，但都没有送达。')
+            except UserError as exc:
+                if runner:
+                    runner.finish_resumed_wake(run_id, bg.turn, failure=exc)
+                raise
+            if runner:
+                runner.finish_resumed_wake(run_id, bg.turn, answer)
 
     def resume_context(self, task):
         task = {**task, **self._charges(task.get('autonomy_run_id'))}

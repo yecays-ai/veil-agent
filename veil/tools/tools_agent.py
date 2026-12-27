@@ -537,7 +537,7 @@ class FilesystemTools:
         grant = approvals.ask_now(approval, kind='action', summary=summary, scope={'op': 'write_file', 'path': str(target)}, should_stop=should_stop,
                                   prompt=identity_text(f'{{character_name}} 想把内容写到 {summary}（新文件）。同意吗？y/N ', self.cfg))
         if grant.status != approvals.STATUS_APPROVED:
-            return approvals.refusal_text(grant.reason, self.cfg, denied_text=denied_msg), '被拒绝', summary
+            return *approvals.refusal(grant.reason, self.cfg, denied_msg), summary
         target = checked_path(self.workspace, str(target))
         if target.exists():
             return exists_msg, '被拒绝', summary
@@ -546,7 +546,7 @@ class FilesystemTools:
         try:
             approvals.consume(grant, expected_kind='action', expected_scope={'op': 'write_file', 'path': str(target)}, should_stop=should_stop)
         except approvals.ApprovalDenied as exc:
-            return approvals.refusal_text(exc.reason, self.cfg, denied_text=denied_msg), '被拒绝', summary
+            return *approvals.refusal(exc.reason, self.cfg, denied_msg), summary
         try:
             with target.open('x', encoding='utf-8', newline='') as handle:
                 handle.write(content)
@@ -775,7 +775,7 @@ class FilesystemTools:
         one_off = None if granted or direct else approvals.ask_now(approval, kind='action', summary=summary, scope=append_scope, should_stop=should_stop,
                                                                    prompt=identity_text(f'{{character_name}} 想追加内容到 {summary}。同意这一次吗？y/N ', self.cfg))
         if one_off is not None and one_off.status != approvals.STATUS_APPROVED:
-            return approvals.refusal_text(one_off.reason, self.cfg, denied_text=denied_msg), '被拒绝', summary
+            return *approvals.refusal(one_off.reason, self.cfg, denied_msg), summary
         try:
             flags = os.O_WRONLY | os.O_APPEND | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
             with os.fdopen(os.open(target, flags), 'ab', buffering=0) as handle:
@@ -787,7 +787,7 @@ class FilesystemTools:
                     try:
                         approvals.consume(one_off, expected_kind='action', expected_scope=append_scope, should_stop=should_stop)
                     except approvals.ApprovalDenied as exc:
-                        return approvals.refusal_text(exc.reason, self.cfg, denied_text=denied_msg), '被拒绝', summary
+                        return *approvals.refusal(exc.reason, self.cfg, denied_msg), summary
                 if should_stop and should_stop():
                     return 'Stopped before the file operation; nothing was changed.', '被拒绝', summary
                 if handle.write(data) != len(data):

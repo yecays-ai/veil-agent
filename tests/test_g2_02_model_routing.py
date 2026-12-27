@@ -1269,6 +1269,91 @@ class G202ModelRoutingTests(unittest.TestCase):
                                            retry_of_request_id=original['request_id']), 'Done.')
                 self.assertEqual(len(tools.invocations), 1)
 
+    def test_autonomous_failover_reuses_sent_bubble_and_generated_image(self):
+        def endpoint(req):
+            step = len(harness.calls)
+            if step == 2:
+                return httpx.Response(503, json={'error': {'message': 'offline'}})
+            if step in (1, 3):
+                calls = [_tool_call(f'pic-{step}', 'generate_image', {'prompt': 'boat'}),
+                         _tool_call(f'msg-{step}', 'bubble_up', {'text': 'A', 'done': False})]
+                return httpx.Response(200, json=_completion_json(req['model'], tool_calls=calls))
+            return _ok_reply(req, 'Done.')
+
+        harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
+        cfg, store, _, chat, _ = self._make_chat(harness, real_files=True)
+        chat.attachment_saver = lambda *_: None
+        cfg.models.use('image_gen', 'builtin:primary')
+        with patch('veil.core.model_client.generate_image', return_value=(b'fake', '.png', 'image/png', '')) as image:
+            with chat.background_turn(self.now_dt.isoformat(), run_budget=Decimal('1')):
+                chat.send('Send a message and draw a boat.', autonomy=True)
+        self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
+        self.assertEqual(image.call_count, 1)
+        self.assertEqual([r['content'] for r in store.read(chat.path) if r.get('role') == 'assistant'], ['A'])
+        self.assertEqual([r['state'] for r in store.read('test/tools.jsonl')][-2:], ['被拒绝', '被拒绝'])
+
+    def test_stop_all_before_final_provider_failure_does_not_schedule_a_wake(self):
+        from veil.autonomy.autonomy import AutonomyController
+        from veil.server.http_chat import ChatRoutes
+
+        def offline(req):
+            if len(harness.calls) == 2:
+                response = ChatRoutes._post_stop(SimpleNamespace(hub=hub), {'scope': 'all'})
+                self.assertEqual(response.status_code, 200)
+            return httpx.Response(503, json={'error': {'message': 'offline'}})
+
+        harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], offline))
+        _, store, _, chat, _ = self._make_chat(harness)
+        activity = ActivityState(store.root / 'test' / 'resident-state.json')
+        activity.set(True)
+        hub = Hub('Test', activity)
+        hub.chat, hub.busy = chat, True
+        controller = AutonomyController(chat, hub)
+        controller.run()
+        self.assertEqual(len(harness.calls), 2)
+        self.assertEqual(controller.rows[-1]['result'], '被打断')
+        self.assertIsNone(chat.paused_tasks.paused_task())
+
+    def test_resuming_an_older_wake_does_not_repeat_its_append(self):
+        from veil.autonomy.autonomy import AutonomyController
+
+        self.now_dt = datetime.now().astimezone()
+        recovering = False
+
+        def endpoint(req):
+            if req['messages'][-1]['role'] == 'tool':
+                if recovering:
+                    self.assertIn('do not replay', req['messages'][-1]['content'])
+                    return _ok_reply(req, 'Done.')
+                return httpx.Response(503, json={'error': {'message': 'offline'}})
+            call = _tool_call('append', 'scribble', dict(path='log.txt', operation='append', content='A'))
+            return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
+
+        harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
+        _, store, _, chat, _ = self._make_chat(harness, real_files=True)
+        path = chat.files.workspace / 'log.txt'
+        path.write_text('')
+        activity = ActivityState(store.root / 'test' / 'resident-state.json')
+        activity.set(True)
+        hub = Hub('Test', activity)
+        hub.chat = chat
+        runner = AutonomyController(chat, hub)
+        runner.run()
+        original = chat.paused_tasks.paused_task()
+        self.assertEqual(path.read_text(), 'A')
+        self._advance(15)
+        runner.run()
+        recovering = True
+        self._advance(3600)
+        _, _, _, restarted, _ = self._make_chat(harness, authorized=None, real_files=True)
+        hub.chat = restarted
+        restarted.activity_enabled = activity.enabled
+        task = restarted.paused_tasks.claim_due_paused_task(restarted)
+        self.assertEqual(task['autonomy_run_id'], original['autonomy_run_id'])
+        resume_claimed(restarted, task, hub.output, runner=AutonomyController(restarted, hub))
+        self.assertEqual(path.read_text(), 'A')
+        self.assertEqual(restarted.paused_tasks.paused_task(task['id'])['status'], 'completed')
+
     def test_failed_autonomy_resume_does_not_create_another_task(self):
         harness, _ = _offline_until_recovered('Never returned while offline.')
         _, _, budget, chat, _ = self._make_chat(harness)
@@ -1349,6 +1434,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         reopened_hub.input_coordinator.set_composing(True)
         resume_claimed(restarted, due, reopened_hub.output, runner=reopened)
         self.assertFalse(reopened_hub.autonomy_busy)
+        self.assertEqual(reopened.rows[0]['result'], '搁置')
+        self.assertEqual(reopened.rows[0]['tools'][0]['state'], '已暂缓')
         reopened_hub._flush_autonomy_messages()
         self.assertFalse(any(row.get('content') == 'A real resumed bubble.'
                              for row in store.read('test/chat.jsonl')))
@@ -1363,6 +1450,12 @@ class G202ModelRoutingTests(unittest.TestCase):
         found = [row for row in store.read('test/chat.jsonl') if row.get('content') == 'A real resumed bubble.']
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]['autonomy_run_id'], waiting['autonomy_run_id'])
+        history, = store.read('test/autonomy.jsonl')
+        self.assertEqual(history, reopened.rows[0])
+        self.assertEqual(history['result'], '完成')
+        self.assertEqual(history['cost_cny'], task['cost_cny'])
+        self.assertEqual([(t['tool'], t['state']) for t in history['tools']], [('bubble_up', '成功')])
+        self.assertEqual(store.read('test/tools.jsonl')[-1]['state'], '成功')
         self.assertTrue(any(event.get('kind') == 'assistant' and event.get('text') == 'A real resumed bubble.' for event in reopened_hub.events))
         self.assertEqual(restarted.turn.actual_model['model'], 'fake-backup')
         self.assertIsNone(restarted.bg)

@@ -311,11 +311,14 @@ def replay_receipt(facts, names, arguments_hash, *, recovering=False):
 
 
 def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prior_request_id,
-                        parent_request_id, parent_message_id, current_rows, model_switched):
+                        parent_request_id, parent_message_id, current_rows, model_switched, resumed_run_id=None):
     """Use one interpretation of persisted receipts at retries, fallbacks and restarts."""
     ledger = f'{character}/tools.jsonl'
     prior = []
-    if not autonomy and (prior_request_id or parent_message_id):
+    if autonomy and resumed_run_id:
+        prior = list(tool_fact_rows(row for row in store.read_incremental(ledger)
+                                    if isinstance(row, dict) and row.get('autonomy_run_id') == resumed_run_id))
+    elif not autonomy and (prior_request_id or parent_message_id):
         requests = {prior_request_id, parent_request_id} - {None, ''}
         rows = (row for row in store.read_incremental(ledger) if isinstance(row, dict) and row.get('call_id') and (
             row.get('request_id') in requests or row.get('retry_of_request_id') in requests
@@ -339,45 +342,44 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
         arguments_hash = tool_arguments_hash(json.dumps(arguments))
         names = (canonical_name, name)
 
-        def matches(row):
-            return recorded_tool_name(row) in names
-
-        if autonomy:
-            if autonomous_receipts is None:
-                autonomous_receipts = list(autonomous_action_receipts(store, character))
-            target_hash = _target_hash(target)
-            current = list(side_effect_receipts(current_rows))
-            active_requests = {row.get('request_id') for row, _ in current}
-            for row, uncertain in reversed(autonomous_receipts + current):
-                if not matches(row):
-                    continue
-                same_args = row.get('arguments_hash') == arguments_hash
-                same_target = target_hash and row.get('target_hash') == target_hash
-                in_task = task_id and row.get('task_id') == task_id
-                in_request = row.get('request_id') in active_requests
-                # Confirmed notification polling is safe in a fresh wake.
-                from_interruption = (interrupted and row.get('autonomy_run_id') == interrupted
-                                     and canonical_name not in POLLING_TOOLS)
-                recently_verified = (row.get('verified_by') in ('user', 'readback')
-                                     and timeline_time(row.get('time')) > previous_finished)
-                if uncertain:
-                    blocked = (in_request or in_task or not row.get('task_id')) and (same_args or same_target)
-                else:
-                    blocked = same_args and (in_task or from_interruption or in_request or recently_verified)
-                if blocked:
-                    evidence = safe_tool_activity_detail(row.get('tool_target') or row.get('path') or name)
-                    return f'An earlier autonomous operation on {evidence} was completed or is unverified. Check its receipt; do not replay.'
-            return None
-
         switched = model_switched() if callable(model_switched) else model_switched
-        if replay_receipt(tool_fact_rows(current_rows), names, arguments_hash, recovering=switched):
+        if (switched or not autonomy) and replay_receipt(
+                tool_fact_rows(current_rows), names, arguments_hash, recovering=switched):
             return ('This side effect already completed or has an unconfirmed outcome in this '
                     'turn; verify or reuse the recorded receipt instead of replaying it.')
         if row := replay_receipt(prior, names, arguments_hash, recovering=True):
+            detail = None if autonomy or tool_fact_status(row) == 'confirmation_required' else row.get('detail')
             return ('This side effect was already completed or has an unconfirmed outcome in an '
-                    'earlier attempt; check the recorded result before doing anything else. '
-                    + str((None if tool_fact_status(row) == 'confirmation_required' else row.get('detail'))
-                          or row.get('path') or '')[:600])
+                    'earlier attempt; check the recorded result and do not replay. '
+                    + str(detail or row.get('path') or '')[:600])
+
+        if not autonomy:
+            return None
+        if autonomous_receipts is None:
+            autonomous_receipts = list(autonomous_action_receipts(store, character))
+        target_hash = _target_hash(target)
+        current = list(side_effect_receipts(current_rows))
+        active_requests = {row.get('request_id') for row, _ in current}
+        for row, uncertain in reversed(autonomous_receipts + current):
+            if recorded_tool_name(row) not in names:
+                continue
+            same_args = row.get('arguments_hash') == arguments_hash
+            same_target = target_hash and row.get('target_hash') == target_hash
+            in_task = task_id and row.get('task_id') == task_id
+            same_run = resumed_run_id and row.get('autonomy_run_id') == resumed_run_id
+            in_request = same_run or row.get('request_id') in active_requests
+            # Confirmed notification polling is safe in a fresh wake.
+            from_interruption = (not resumed_run_id and interrupted and row.get('autonomy_run_id') == interrupted
+                                 and canonical_name not in POLLING_TOOLS)
+            recently_verified = (row.get('verified_by') in ('user', 'readback')
+                                 and timeline_time(row.get('time')) > previous_finished)
+            if uncertain:
+                blocked = (in_request or in_task or not row.get('task_id')) and (same_args or same_target)
+            else:
+                blocked = same_args and (in_task or from_interruption or in_request or recently_verified)
+            if blocked:
+                evidence = safe_tool_activity_detail(row.get('tool_target') or row.get('path') or name)
+                return f'An earlier autonomous operation on {evidence} was completed or is unverified. Check its receipt; do not replay.'
         return None
 
     return guard

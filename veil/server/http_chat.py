@@ -154,10 +154,11 @@ class ChatRoutes:
         scope = body.get('scope')
         if scope not in (None, 'reply', 'all'):
             return http_response(400, {'error': 'invalid stop scope'})
-        if self.hub.stop_turn(scope):
-            return http_response(200, {'ok': True})
-        else:
-            return http_response(409, {'error': 'not replying'})
+        try:
+            stopped = self.hub.stop_turn(scope)
+        except (OSError, UserError):
+            return http_response(503, {'error': '未能确认停止结果，请检查任务状态。'})
+        return http_response(200, {'ok': True}) if stopped else http_response(409, {'error': 'not replying'})
 
     def _get_pending_approvals(self):
         try:

@@ -880,7 +880,9 @@ max_result_bytes = 200
         tools = FilesystemTools(self.root, self.cfg, self.store)
         call = self.message([self.tool_call('scribble',
             '{"path":"growth-journal.md","content":"fictional entry"}', 'write')])
-        for approval, expected_state in [('n', '被拒绝'), ('y', '成功')]:
+        for approval, expected_state, reason in [('n', '被拒绝', 'Lan did not approve this write'),
+                                                  ('timeout', '已暂缓', 'timed out'),
+                                                  ('cancel', '已停止', 'cancelled'), ('y', '成功', '')]:
             with self.subTest(approval=approval):
                 model = Mock(side_effect=[(call, 100, 40, 0),
                                           (self.message(content='done'), 120, 20, 0)])
@@ -891,9 +893,10 @@ max_result_bytes = 200
                 self.assertTrue(any(expected_state in line for line in output))
                 self.assertEqual((tools.workspace / 'growth-journal.md').exists(), approval == 'y')
                 self.addCleanup(chat.mcp_services.close)
-                if approval == 'n':
+                self.assertEqual(self.store.read('test/tools.jsonl')[-1]['state'], expected_state)
+                if approval != 'y':
                     result = model.call_args_list[1].args[0][-1]['content']
-                    self.assertIn('Lan did not approve this write', result)
+                    self.assertIn(reason, result)
                     self.assertNotRegex(result, r'[\u3400-\u9fff]')
                     self.assertTrue(any(result in line for line in output))
                 else:

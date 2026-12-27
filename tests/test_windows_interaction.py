@@ -279,7 +279,7 @@ class WindowsInteractionTests(unittest.TestCase):
         self.assertIn('could not collect approval', result)
         self.assertEqual(backend.actions, [])
 
-    def test_revoked_grant_before_uia_write_is_denied(self):
+    def test_revoked_grant_before_uia_write_is_stopped(self):
         from veil.tools.approvals import ApprovalDenied
 
         tools, backend = self.make_tools()
@@ -288,8 +288,8 @@ class WindowsInteractionTests(unittest.TestCase):
                    side_effect=ApprovalDenied('revoked', 'revoked before write')):
             result, state, _ = self.invoke_notepad_control(tools, approval=lambda _prompt: 'y')
 
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('window was not changed', result)
+        self.assertEqual(state, '已停止')
+        self.assertIn('cancelled', result)
         self.assertEqual(backend.actions, [])
 
     def test_denial_and_high_risk_control_do_not_call_ui_automation(self):

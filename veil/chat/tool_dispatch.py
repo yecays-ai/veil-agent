@@ -103,7 +103,7 @@ def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy):
 def _approve_profile(chat, autonomy, op, section, preview, denied_text):
     approval = chat_delivery.turn_approval(chat, autonomy)
     if autonomy or approval is None:
-        return preview.get('approval_message') or "Nothing changed; night maintenance does not rewrite the user's text."
+        return preview.get('approval_message') or "Nothing changed; night maintenance does not rewrite the user's text.", '被拒绝'
     prompt = '\n'.join(p for p in (preview.get('approval_prompt') or '', preview.get('diff') or '', 'Allow this one change? y/N') if p)
     try:
         approvals.authorize_now(
@@ -111,10 +111,10 @@ def _approve_profile(chat, autonomy, op, section, preview, denied_text):
             scope={'op': op, 'section': section, 'change': (preview.get('base') or {}).get('fingerprint', '')},
             prompt=prompt, should_stop=lambda: bool(getattr(chat, 'user_stop', None) and chat.user_stop.is_set()))
         return None
-    except approvals.ApprovalDenied:
-        return denied_text
+    except approvals.ApprovalDenied as exc:
+        return approvals.refusal(exc.reason, chat.cfg, denied_text)
     except UserError as exc:
-        return str(exc)
+        return str(exc), '被拒绝'
 
 
 def execute_profile_tool(chat, call, *, autonomy, request_id, tool_call_id):
@@ -134,7 +134,7 @@ def execute_profile_tool(chat, call, *, autonomy, request_id, tool_call_id):
         approved = False
         if preview.get('needs_approval'):
             if refusal := _approve_profile(chat, autonomy, name, 'ongoing', preview, 'Nothing changed: the user did not approve changing her text.'):
-                return refusal, '被拒绝', name
+                return *refusal, name
             approved = True
         base = preview.get('base') or {}
         return chat.profile.invoke(name, args, operation_id=f'{request_id}:{tool_call_id}' if tool_call_id else None,
@@ -146,7 +146,7 @@ def execute_profile_tool(chat, call, *, autonomy, request_id, tool_call_id):
         'Nothing changed: the user did not approve replacing her text.',
     )
     if refusal:
-        return refusal, '被拒绝', 'jot_about_lan'
+        return *refusal, 'jot_about_lan'
     return chat.profile.profile_edit(args, approved_base=result['base'])
 
 
