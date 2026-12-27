@@ -55,7 +55,7 @@ export function ComposerDrawer({
   onSendGift, onSendWhisper, onSendDecision, onAddStickyNote,
 }: DrawerActions & {
   trayTab: TrayTab;
-  setTrayTab: (tab: TrayTab) => void;
+  setTrayTab: React.Dispatch<React.SetStateAction<TrayTab>>;
   onChooseFiles: (files: File[]) => void;
   compactMobile: boolean;
   peterName: string;
@@ -65,8 +65,8 @@ export function ComposerDrawer({
   modelPicker?: ModelPickerProps;
   onOpenChatSettings?: () => void;
 }) {
-  const [transferAmount, setTransferAmount] = useState("1.00");
-  const [transferNote, setTransferNote] = useState("今日零花钱");
+  const [transfer, setTransfer] = useState({amount: "1.00", note: "今日零花钱"});
+  const {amount: transferAmount, note: transferNote} = transfer;
   const [giftEmoji, setGiftEmoji] = useState("🎁");
   const [giftContent, setGiftContent] = useState("");
   const [whisperSecret, setWhisperSecret] = useState("");
@@ -88,26 +88,21 @@ export function ComposerDrawer({
           ? { title: "贴便签", value: stickyText, set: setStickyText, placeholder: "写一张便签，会同步贴进生活记录…", send: "贴上去", submit: () => onAddStickyNote(stickyText.trim()) }
           : null;
 
-  const submit =
-    trayTab === "transfer"
-      ? async (e: React.FormEvent) => {
-          e.preventDefault();
-          const parsed = parseFloat(transferAmount);
-          if (Number.isNaN(parsed) || parsed <= 0) return;
-          if ((await onSendTransfer(Number(parsed.toFixed(2)), transferNote.trim() || "零花钱")) === false) return;
-          setTransferAmount("");
-          setTransferNote("");
-          setTrayTab("main");
-        }
-      : notePanel
-        ? async (e: React.FormEvent) => {
-            e.preventDefault();
-            if (!notePanel.value.trim() || (await notePanel.submit()) === false) return;
-            if (trayTab !== "whisper") notePanel.set("");
-            setTrayTab("main");
-          }
-        : undefined;
-  const Panel = submit ? "form" : "div";
+  const finish = () => setTrayTab(active => active === trayTab ? "main" : active);
+  const Panel = trayTab === "transfer" || notePanel ? "form" : "div";
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (trayTab === "transfer") {
+      const amount = Number(transferAmount);
+      if (!Number.isFinite(amount) || amount <= 0) return;
+      if ((await onSendTransfer(amount, transferNote.trim() || "零花钱")) === false) return;
+      setTransfer(value => value === transfer ? {amount: "", note: ""} : value);
+    } else if (notePanel) {
+      if (!notePanel.value.trim() || (await notePanel.submit()) === false) return;
+      if (trayTab !== "whisper") notePanel.set(value => value === notePanel.value ? "" : value);
+    }
+    finish();
+  }
 
   return (
     <div className={`${compactMobile && trayTab === "main" ? "px-4 pt-3.5 pb-3" : "h-full px-4 py-3"} flex flex-col overflow-y-auto veil-scroll`}>
@@ -154,7 +149,7 @@ export function ComposerDrawer({
           </div>
         </div>
       ) : (
-        <Panel key={trayTab} className="flex-1 flex flex-col min-h-0" onSubmit={submit}>
+        <Panel key={trayTab} className="flex-1 flex flex-col min-h-0" onSubmit={Panel === "form" ? submit : undefined}>
           <div className="flex items-center justify-between mb-2 shrink-0">
             <button type="button" onClick={() => setTrayTab("main")} className="inline-flex items-center gap-0.5 text-[12px] font-medium cursor-pointer text-ink-secondary">
               <ChevronLeft className="w-4 h-4" />
@@ -213,7 +208,7 @@ export function ComposerDrawer({
                     step="0.01"
                     min="0.01"
                     value={transferAmount}
-                    onChange={(e) => setTransferAmount(e.target.value)}
+                    onChange={(e) => setTransfer({...transfer, amount: e.target.value})}
                     className="w-full bg-transparent font-mono-num text-[22px] font-semibold focus:outline-none min-w-0"
                     aria-label="转账金额"
                   />
@@ -223,7 +218,7 @@ export function ComposerDrawer({
                     <button
                       key={amt}
                       type="button"
-                      onClick={() => setTransferAmount(amt.toFixed(2))}
+                      onClick={() => setTransfer({...transfer, amount: amt.toFixed(2)})}
                       className="px-2 py-1.5 rounded-full font-mono-num text-[11px] cursor-pointer"
                       style={{
                         backgroundColor: Number(transferAmount) === amt ? "var(--veil-accent-soft)" : "var(--veil-surface-strong)",
@@ -237,7 +232,7 @@ export function ComposerDrawer({
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <input type="text" value={transferNote} onChange={(e) => setTransferNote(e.target.value)} placeholder="附言" className={`${FIELD} flex-1 px-3.5 py-2.5 rounded-[14px] text-[13px]`} />
+                <input type="text" value={transferNote} onChange={(e) => setTransfer({...transfer, note: e.target.value})} placeholder="附言" className={`${FIELD} flex-1 px-3.5 py-2.5 rounded-[14px] text-[13px]`} />
                 <button type="submit" className="h-10 px-5 rounded-full text-[13px] font-medium cursor-pointer shrink-0 transition-opacity hover:opacity-90" style={{ background: "linear-gradient(135deg, #D59852, #B47434)", color: "#FFFDF8" }}>
                   转账
                 </button>
@@ -339,7 +334,7 @@ export function ComposerDrawer({
                   <button
                     key={preset.question}
                     type="button"
-                    onClick={async () => { if ((await onSendDecision(preset.question, preset.options)) !== false) setTrayTab("main"); }}
+                    onClick={async () => { if ((await onSendDecision(preset.question, preset.options)) !== false) finish(); }}
                     className="veil-card-strong p-2.5 rounded-[14px] text-left cursor-pointer hover:bg-black/[0.03]"
                   >
                     <div className="text-[12px] font-medium">{preset.question}</div>
@@ -354,7 +349,7 @@ export function ComposerDrawer({
                   const clear = () => setCustomDecisionQ((value) => value === customDecisionQ ? "" : value);
                   const options = ["好呀，听你的", "再考虑五分钟", `交由 ${peterName} 买单`];
                   if ((await onSendDecision(customDecisionQ.trim(), options, clear)) === false) return;
-                  setTrayTab("main");
+                  finish();
                 }}
                 className="flex items-center gap-2 shrink-0"
               >

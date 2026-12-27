@@ -9,8 +9,7 @@ import threading
 import uuid
 
 from veil import prompts
-from veil.autonomy import wake_context
-from veil.autonomy.wake_record import finish_result
+from veil.autonomy import wake_context, wake_record
 from veil.chat import tool_schemas as chat_tools
 from veil.tools.tool_facts import interrupted_wake_tools, lab_files_changed
 from veil.core.agent_types import (
@@ -120,9 +119,6 @@ class BackgroundRunState:
         self.interrupted.set()
         if self._on_change:
             self._on_change()
-
-    def clear_interrupt(self):
-        self.interrupted.clear()
 
     def should_yield(self, *, stopping=False, enabled=True):
         return bool(stopping or self.interrupted.is_set() or not enabled)
@@ -653,9 +649,6 @@ class AutonomyController:
         bg = getattr(self.chat, 'bg', None)
         return approvals.capture_deferred_action(getattr(self.chat, 'pending_approvals', None), prompt, bg.run_id if bg else None)
 
-    def _request_budget_approval(self):
-        return approvals.request_autonomy_budget_shortfall(self)
-
     def _context(self, wake_reason=None):
         return wake_context.build_wake_context(
             self, stamp=datetime.now().astimezone(), wake_reason=wake_reason,
@@ -707,7 +700,8 @@ class AutonomyController:
         started_at, self.active = now(), True
         record = {'started_at': started_at, 'finished_at': None, 'note': '', 'decision': '', 'reason': '', 'tools': [],
                   'lab_files_changed': [], 'result': '失败', 'result_reason': '', 'current_focus': '', 'next_step': '', 'cost_cny': '0'}
-        delivery, grant, budget_exhausted, bg, turn = ExitStack(), Decimal(0), False, None, None
+        delivery, grant, bg = ExitStack(), Decimal(0), None
+        interrupted, budget_exhausted, answer = False, False, None
         try:
             bg = delivery.enter_context(self.chat.background_turn(
                 started_at,
@@ -728,37 +722,17 @@ class AutonomyController:
                 bg.run_budget = run_budget
             record['allocated_cny'] = str(run_budget)
             interrupted = self.should_yield()
-            answer = ''
-            if not interrupted:
+            if interrupted:
+                answer = ''
+            else:
                 answer = self.chat.send(self._context(wake_reason), autonomy=True,
                                         memory_query=self._recall_query(wake_reason=wake_reason))
                 self._mark_missed_reported()
-            turn = bg.turn if bg is not None else None
-            record['tools'] = [dict(i) for i in (turn.tool_summaries if turn else ())]
-            note = answer.strip()[:1000]
-            record.update(note=note, reason='', decision=note[:300] or ('本次安静结束。' if turn and turn.has_private_update else '本次没有留下想法。'))
-            if interrupted or (turn and turn.autonomy_interrupted):
-                record.update(result='被打断', result_reason='在当前工具步骤后让位给聊天、暂停或服务退出。')
-            elif turn and turn.autonomy_budget_limited:
-                budget_exhausted = True
-                record.update(result='搁置', result_reason=turn.autonomy_budget_reason or '后台预算池或程序总预算已到上限。')
-            elif turn and turn.autonomy_cost_limited and not turn.autonomy_step_limited:
-                record.update(result='搁置', result_reason=f'达到本次动态分配约 ¥{Decimal(record["allocated_cny"]):.6f} 的停止开工具阈值；可能另有收尾调用。')
-            elif turn and turn.autonomy_step_limited:
-                limit = self.activity.autonomy_settings(self.chat.cfg).get('max_tool_steps', (self.chat.cfg.tools or {}).get('max_steps', 1))
-                record.update(result='搁置', result_reason=f'达到每次 {limit} 个工具步骤的硬上限。')
-            elif self.should_yield() and not self.activity.enabled():
-                record.update(result='被打断', result_reason='自主活动已暂停。')
-            elif any(i.get('state') == '已暂缓' for i in record['tools']):
-                record.update(result='搁置', awaiting_delivery=True, result_reason='消息已排队，尚未确认送达。')
-            else:
-                record.update(result='完成' if any(i.get('state') == '成功' for i in record['tools']) else '搁置',
-                              result_reason=f'按 {self.chat.cfg.name} 本次决定结束。')
         except BudgetExceeded as exc:
             budget_exhausted = True
             record.update(result='搁置', result_reason=str(exc), decision='后台预算不足，本次没有继续调用。')
             if not grant and not self.should_yield() and not self.chat.budget.wake_cost(self.chat.cfg.id, started_at):
-                self._request_budget_approval()
+                approvals.request_autonomy_budget_shortfall(self)
         except (EmptyReplyError, RequestFailed, RequestNotSent, TooLong) as exc:
             record.update(result='失败', result_reason=str(exc), decision='本次自主请求未完成。')
         except UserError as exc:
@@ -766,23 +740,37 @@ class AutonomyController:
             raise
         finally:
             try:
-                turn = bg.turn if turn is None and bg is not None else turn
-                if not record['tools'] and turn is not None and turn.autonomy:
-                    record['tools'] = [dict(i) for i in turn.tool_summaries]
-                record['lab_files_changed'] = lab_files_changed(record['tools'])
-                finish_result(record, turn.tool_stop_reason if turn is not None else '', budget_exhausted)
-                record['finished_at'] = now()
-                record.update(self.chat.budget.wake_receipts(self.chat.cfg.id, [started_at]).get(started_at, {}))
+                self._finish_wake(record, bg, answer, interrupted=interrupted, budget_exhausted=budget_exhausted)
                 if grant and not self.chat.budget.wake_paid_dispatched(self.chat.cfg.id, started_at):
                     pending_approvals.release_unsent_budget_grant(started_at)
-                actual = (turn.actual_model or {}) if turn is not None else {}
-                record['model'] = str(actual.get('label') or actual.get('model') or '')
             finally:
                 delivery.close()
                 self.active = False
             if not self.rows or self.rows[-1].get('started_at') != started_at:
                 self._append(record)
             self.active_path.unlink(missing_ok=True)
+
+    def _finish_wake(self, record, bg, answer, *, interrupted=False, budget_exhausted=False):
+        started_at = record['started_at']
+        if bg and bg.stopped:
+            interrupted, answer = True, answer or ''
+        wake_record.finish_turn(record, bg.turn if bg else None, answer, self.chat.cfg, self.activity,
+                                interrupted=interrupted, budget_exhausted=budget_exhausted)
+        record['lab_files_changed'] = lab_files_changed(record['tools'])
+        record['finished_at'] = now()
+        record.update(self.chat.budget.wake_receipts(self.chat.cfg.id, [started_at]).get(started_at, {}))
+
+    def finish_resumed_wake(self, run_id, bg, answer=None, failure=None):
+        index = next((i for i in reversed(range(len(self.rows))) if self.rows[i].get('started_at') == run_id), None)
+        if index is None:
+            return
+        previous = self.rows[index]
+        record = {**previous, 'tools': list(previous['tools'])}
+        if failure is not None:
+            record.update(result='失败', result_reason=str(failure), decision='本次自主请求未完成。')
+        self._finish_wake(record, bg, answer, budget_exhausted=isinstance(failure, BudgetExceeded))
+        self.chat.store.rewrite_records(self.path, [index], lambda *_: record)
+        self.rows[index] = record
 
     def _append(self, record):
         self.chat.store.append(self.path, record)

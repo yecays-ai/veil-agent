@@ -8,14 +8,16 @@ export type Approval = {
   kind: string;
   prompt: string;
   created_at?: string;
+  decided_at?: string;
   expires_at?: string;
   amount_cny?: string;
 };
 
 const when = (s?: string | null) => formatShortTime(s || undefined, true);
 
-export function ApprovalButtons({ label, disabled, onAnswer }: {
+export function ApprovalButtons({ label, retry, disabled, onAnswer }: {
   label: string;
+  retry?: boolean;
   disabled: boolean;
   onAnswer: (accept: boolean) => void;
 }) {
@@ -23,9 +25,9 @@ export function ApprovalButtons({ label, disabled, onAnswer }: {
   return (
     <>
       <button type="button" disabled={disabled} className={style} onClick={() => onAnswer(false)}
-        style={{ background: "var(--veil-surface-muted)", color: "var(--veil-ink)" }}>拒绝</button>
+        style={{ background: "var(--veil-surface-muted)", color: "var(--veil-ink)" }}>{retry ? "停止重试" : "拒绝"}</button>
       <button type="button" disabled={disabled} className={style} onClick={() => onAnswer(true)}
-        style={VEIL_ACCENT_STYLE}>{label}</button>
+        style={VEIL_ACCENT_STYLE}>{retry ? "重试开启" : label}</button>
     </>
   );
 }
@@ -62,13 +64,14 @@ export function PendingApprovalCards({
             {approval.kind === "budget"
               ? `预算申请 ¥${approval.amount_cny || ""}`
               : approval.kind === "enable"
-                ? "申请开启"
+                ? (approval.decided_at ? "已同意，开启结果待确认" : "申请开启")
                 : "待你决定"}{" "}
             · {when(approval.expires_at)} 到期
           </div>
           <p className="text-sm mt-1 whitespace-pre-wrap">{approval.prompt}</p>
           <div className="flex justify-end gap-2 mt-2">
             <ApprovalButtons
+              retry={!!approval.decided_at}
               label={approval.kind === "enable" ? "同意开启" : "同意一次"}
               disabled={decisionTask.busy}
               onAnswer={(accept) => void decisionTask.run(() => onDecide(approval.id, accept ? "approved" : "denied"))}
@@ -117,9 +120,12 @@ export function usePendingApprovals(enabled: boolean, notify: boolean) {
   }, [enabled]);
 
   async function decideApproval(id: string, decision: "approved" | "denied") {
-    await api("/api/pending-approvals", { id, decision });
-    setApprovals((old) => old.filter((item) => item.id !== id));
-    void refreshApprovals();
+    try {
+      await api("/api/pending-approvals", { id, decision });
+      setApprovals((old) => old.filter((item) => item.id !== id));
+    } finally {
+      void refreshApprovals();
+    }
   }
 
   return { approvals, approvalError, refreshApprovals, decideApproval };

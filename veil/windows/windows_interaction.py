@@ -12,7 +12,7 @@ import time
 import tomllib
 from types import SimpleNamespace
 
-from veil.core.agent_types import NOT_ASKED_TEXT, UserError, identity_text
+from veil.core.agent_types import UserError, identity_text
 from veil.paths import atomic_write_bytes
 from veil.tools import approvals
 from veil.tools.host_turn import current_execution_task, current_host_work, current_subagent_id
@@ -191,13 +191,14 @@ def _approval_control_label(meta):
 
 
 def _approval_refusal(reason, summary, cfg, denied_msg, denied_detail):
-    if reason == 'error':
-        return WindowsToolResult('VEIL could not collect approval; the window was not changed.',
-                                 activity_detail=identity_text(f'{summary} 无法取得 {{user_name}} 批准；未操作。', cfg)), '被拒绝'
-    if reason == 'not_asked':
-        return WindowsToolResult(NOT_ASKED_TEXT + ' The window was not changed.',
-                                 activity_detail=identity_text(f'{summary} 自主活动时不询问 {{user_name}}；未操作。', cfg)), '被拒绝'
-    return WindowsToolResult(identity_text(denied_msg, cfg), activity_detail=identity_text(denied_detail, cfg)), '被拒绝'
+    text, state = approvals.refusal(reason, cfg, denied_msg)
+    if reason == 'denied':
+        detail = identity_text(denied_detail, cfg)
+    elif reason == 'not_asked':
+        detail = identity_text(f'{summary} 自主活动时不询问 {{user_name}}；未操作。', cfg)
+    else:
+        detail = f'{summary} {text}'
+    return WindowsToolResult(text, activity_detail=detail), state
 
 
 class WindowsInteractionTools:
@@ -412,13 +413,15 @@ class WindowsInteractionTools:
         return self._error(error, summary) if error is not None else (result, None)
 
     def _error(self, error, summary, side_effect=True):
+        if isinstance(error, approvals.ApprovalDenied):
+            return _approval_refusal(error.reason, summary, self.cfg,
+                                     '{user_name} did not approve this action; the window was not changed.',
+                                     f'{summary} {{user_name}} 未批准 UIA 动作；未操作。')
         table = (
             (DesktopIconsLayoutBlocked, lambda e: str(e), '自动排列阻止调整。', '被拒绝'),
             (DesktopIconsPaused, lambda e: 'Desktop icons operation was interrupted by user activity.', '用户操作打断。', '中断'),
             (DesktopIconsError, lambda e: str(e), '桌面图标操作失败。', '出错'),
             (DesktopBusy, lambda e: 'The shared Windows desktop is busy. No action was performed; retry after it is free.', '桌面互斥锁忙；未操作。', '被拒绝'),
-            (approvals.ApprovalDenied, lambda e: identity_text('{user_name} did not approve this action; the window was not changed.', self.cfg),
-             identity_text('{user_name} 未批准 UIA 动作；未操作。', self.cfg), '被拒绝'),
             (ApprovalInputBusy, lambda e: str(e), '已批准，但批准后鼠标键盘一直在动；未操作。', '中断'),
             ((InteractionPaused, ObservationPaused),
              lambda e: 'Recent human input or a pause request has priority. Windows interaction stopped before another action.',

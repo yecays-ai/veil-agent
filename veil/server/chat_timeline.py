@@ -286,11 +286,11 @@ def restore_chat_timeline(hub, chat, *, unsent=()):
             not row.get('autonomy_run_id') and row.get('source') != '自主活动' and row.get('request_id') in request_ids)
         if not linked or not row.get('call_id') or row.get('state') == '进行中':
             continue
-        state, name = row.get('result_state') or row['state'], recorded_tool_name(row)
+        state, name = row['state'], recorded_tool_name(row)
         if state == '成功' and name in ('bubble_up', 'stay_silent', 'reply_later', 'nudge'):
             continue
         summary = recorded_target(row, row.get('path')) or name
-        text = display_call(chat.cfg, name, safe_tool_activity_detail(summary), state)
+        text = display_call(chat.cfg, name, safe_tool_activity_detail(summary), state, result_state=row.get('result_state'))
         traces[row['call_id']] = {'role': 'trace', 'content': text, 'time': row['time'],
                                   'request_id': row['request_id'], 'elapsed': row.get('chat_elapsed')}
     timeline = [*chat.history_events, *activities, *unsent]

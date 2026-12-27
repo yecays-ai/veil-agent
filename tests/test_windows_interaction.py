@@ -279,7 +279,7 @@ class WindowsInteractionTests(unittest.TestCase):
         self.assertIn('could not collect approval', result)
         self.assertEqual(backend.actions, [])
 
-    def test_revoked_grant_before_uia_write_is_denied(self):
+    def test_revoked_grant_before_uia_write_is_stopped(self):
         from veil.tools.approvals import ApprovalDenied
 
         tools, backend = self.make_tools()
@@ -288,8 +288,8 @@ class WindowsInteractionTests(unittest.TestCase):
                    side_effect=ApprovalDenied('revoked', 'revoked before write')):
             result, state, _ = self.invoke_notepad_control(tools, approval=lambda _prompt: 'y')
 
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('window was not changed', result)
+        self.assertEqual(state, '已停止')
+        self.assertIn('cancelled', result)
         self.assertEqual(backend.actions, [])
 
     def test_denial_and_high_risk_control_do_not_call_ui_automation(self):
@@ -392,7 +392,7 @@ class WindowsInteractionTests(unittest.TestCase):
             'control_id': CONTROL_ID, 'action': 'set_text', 'text': 'one shot',
         }, approval=lambda _prompt: 'y')
 
-        from veil.autonomy.long_tasks import LongTaskStore
+        from veil.tools.tool_access import SIDE_EFFECT_TOOLS
         from veil.chat.chat_search import search_tool_history
         from veil.tools.tool_activity import recent_tool_facts_context
         from veil.tools.tool_facts import record_tool_activity, safe_tool_activity_detail, side_effect_receipts
@@ -400,8 +400,8 @@ class WindowsInteractionTests(unittest.TestCase):
 
         name = 'poke_control'
         self.assertEqual(state, '结果未确认')
-        self.assertTrue(LongTaskStore.is_side_effect(name))
-        self.assertFalse(LongTaskStore.is_side_effect('eye_window'))
+        self.assertIn(name, SIDE_EFFECT_TOOLS)
+        self.assertNotIn('eye_window', SIDE_EFFECT_TOOLS)
         for outcome, flag in ((state, True), ('结果未知', True), ('结果不确定', False)):
             with tempfile.TemporaryDirectory() as directory:
                 store = Store(Path(directory))

@@ -300,8 +300,8 @@ class NativeMemoryTools:
         prompt = f"{self.memory.cfg.name} 想删除记忆 #{memory_id}：{summary}\n理由：{str(reason or '未提供')[:WHY_LIMIT]}。同意吗？y/N "
         try:
             approvals.authorize_now(approval, kind='action', summary=summary, scope=scope, prompt=prompt, should_stop=should_stop)
-        except approvals.ApprovalDenied:
-            return identity_text('{user_name} did not approve the deletion; the memory remains.', self.memory.cfg), '被拒绝', summary
+        except approvals.ApprovalDenied as exc:
+            return *approvals.refusal(exc.reason, self.memory.cfg, '{user_name} did not approve the deletion; the memory remains.'), summary
         if callable(should_stop) and should_stop():
             return 'Stopped before deletion; the memory remains.', '被拒绝', summary
         if self._delete(memory_id):
@@ -374,7 +374,7 @@ class NativeMemoryTools:
             prompt = f"{self.memory.cfg.name} 的自主删除申请：记忆 #{memory_id}「{title}」\n理由：{row.get('reason') or '未提供'}。同意删除吗？y/N "
             scope = {'op': 'memory_pending_delete', 'request_id': str(row.get('request_id') or ''), 'memory_id': str(memory_id)}
             grant = approvals.ask_now(approval, kind='action', summary=str(title or memory_id), scope=scope, prompt=prompt, should_stop=should_stop)
-            if grant.reason in ('stopped', 'cancelled') or (callable(should_stop) and should_stop()):
+            if grant.reason not in ('approved', 'denied') or (callable(should_stop) and should_stop()):
                 break
             accepted = grant.status == approvals.STATUS_APPROVED
             if accepted:

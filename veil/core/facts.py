@@ -257,6 +257,12 @@ _AUTONOMY_ID_FIELD = re.compile(r'(?:thread_id|reply_id|bottle_id|post_id|note_i
 
 def autonomy_tool_refs(row):
     refs = {}
+    if isinstance(row.get('lab_outputs'), list):
+        refs['lab_outputs'] = [p for p in row['lab_outputs'] if isinstance(p, str)]
+    if isinstance(row.get('queued_ids'), list):
+        refs['queued_ids'] = row['queued_ids']
+    if isinstance(row.get('lab_removed'), str):
+        refs['lab_removed'] = row['lab_removed']
     canonical = row.get('canonical_tool')
     if isinstance(canonical, str) and re.fullmatch(r'mcp__[a-zA-Z0-9_-]{1,110}', canonical):
         refs['canonical_tool'] = canonical
@@ -278,11 +284,16 @@ def short_activity_text(value, limit=180):
 
 
 def tool_failed(item):
-    return item.get('state') not in ('成功', '已降级', '已停止', '已暂缓') or item.get('result_state') == '结果过长'
+    if item.get('state') == '已暂缓':
+        return not item.get('queued_ids')
+    return item.get('state') not in ('成功', '已存在', '已降级', '已停止') or item.get('result_state') == '结果过长'
 
 
 def tool_state(item):
-    return item['state'] + ('；结果过长，未提供给模型' if item.get('result_state') == '结果过长' else '')
+    delivery = item.get('result_state')
+    if delivery == '结果过长':
+        return item['state'] + '；结果过长，未提供给模型'
+    return item['state'] + ('；已截断' if delivery == '已截断' else '')
 
 
 def activity_note(row):
@@ -300,38 +311,51 @@ def unconfirmed_step(tools):
     return ''
 
 
+def queued_delivery(store, character):
+    receipts = {(m['autonomy_run_id'], m.get('message_id')): not m.get('delivery_rejected')
+                for m in store.read_incremental(f'{character}/chat.jsonl') if m.get('autonomy_run_id')}
+
+    def resolve(run_id, item):
+        if not item.get('queued_ids'):
+            return item
+        item = dict(item)
+        ids = item.pop('queued_ids')
+        if item.get('state') != '已暂缓':
+            return item
+        sent = [receipts.get((run_id, mid)) for mid in ids]
+        if all(sent):
+            item['state'] = '成功'
+            item.pop('failure_digest', None)
+        elif any(sent):
+            item['state'] = '部分完成'
+        elif False in sent:
+            item['state'] = '被拒绝'
+        if item['state'] != '已暂缓':
+            item.pop('detail', None)
+        return item
+
+    return resolve
+
+
 def activity_deliveries(store, cfg, rows):
     """A queued bubble is confirmed only by its own persisted chat receipts."""
-    receipts = None
+    resolve = None
     for row in rows:
         if not isinstance(row, dict) or not any(isinstance(t, dict) and t.get('queued_ids') for t in row.get('tools') or ()):
             yield row
             continue
-        if receipts is None:
-            receipts = {(m['autonomy_run_id'], m.get('message_id')): not m.get('delivery_rejected')
-                        for m in store.read_incremental(f'{cfg.id}/chat.jsonl') if m.get('autonomy_run_id')}
-        tools = [dict(t) for t in row['tools']]
-        for t in tools:
-            ids = t.pop('queued_ids', ())
-            if t.get('state') != '已暂缓' or not ids:
-                continue
-            sent = [receipts.get((row['started_at'], mid)) for mid in ids]
-            if all(sent):
-                t['state'] = '成功'
-                t.pop('failure_digest', None)
-            elif any(sent):
-                t['state'] = '部分完成'
-            elif False in sent:
-                t['state'] = '被拒绝'
+        if resolve is None:
+            resolve = queued_delivery(store, cfg.id)
+        tools = [resolve(row['started_at'], t) for t in row['tools']]
         row = dict(row, tools=tools)
         awaiting = row.pop('awaiting_delivery', False)
         confirmed = any(t['state'] in ('成功', '部分完成') for t in tools)
         if row['result'] == '失败' and confirmed:
             row['result'] = '部分完成'
         elif awaiting and row['result'] == '搁置':
-            if any(t['state'] in ('已暂缓', '部分完成') for t in tools):
+            if any(t['state'] in ('已暂缓', '部分完成') and t.get('tool') == 'bubble_up' for t in tools):
                 row.update(result='部分完成' if confirmed else '搁置', result_reason='此前的排队消息尚未确认送达。')
-            elif any(t['state'] == '被拒绝' for t in tools):
+            elif any(t['state'] == '被拒绝' and t.get('tool') == 'bubble_up' for t in tools):
                 row.update(result='部分完成' if confirmed else '失败', result_reason='排队消息被拒收。')
             else:
                 row.update(result='完成', result_reason='排队消息已送达。')
@@ -373,7 +397,7 @@ def _activity_summary(row):
         raise UserError('自主活动记录时间损坏，已停止；请保留 data 文件夹。') from exc
     row = activity_view(row)
     status_labels = {'成功': 'succeeded', '被拒绝': 'rejected', '出错': 'failed', '待选择': 'waiting for your choice',
-                     '已暂缓': 'queued, delivery unconfirmed', '已存在': 'already exists', '结果过长': 'result too long', '已降级': 'skipped (degraded)'}
+                     '已暂缓': 'deferred', '已存在': 'already exists', '结果过长': 'result too long', '已降级': 'skipped (degraded)'}
     shown = list(row['tools'][:2]) + [i for i in row['tools'][2:] if isinstance(i, dict) and i.get('state') in UNCONFIRMED_STATES][:6]
     actions = []
     for item in shown:

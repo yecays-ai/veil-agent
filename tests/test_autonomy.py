@@ -1652,6 +1652,15 @@ daily_budget_cny = "2"
         self.assertNotIn('lab/unrelated.md', text)
         self.model.assert_not_called()
 
+    def test_timed_out_write_does_not_complete_a_wake(self):
+        final = SimpleNamespace(tool_calls=[], content='Finished checking.')
+        controller, _, tools = self.progress_chat((final, 100, 20, 0))
+        tools.invoke.return_value = ('Approval timed out.', '已暂缓', 'lab/progress.md')
+        controller.run()
+        row = controller.status()['last_activity']
+        self.assertEqual(row['result'], '搁置')
+        self.assertIn('scribble（已暂缓）', row['result_reason'])
+
     def test_failed_tools_only_are_not_reported_as_a_completed_activity(self):
         final = SimpleNamespace(tool_calls=[], content='决定：结束\n原因：工具不可用')
         controller, model, tools = self.progress_chat((final, 100, 20, 0))
@@ -1726,7 +1735,7 @@ daily_budget_cny = "2"
 
     def test_an_interrupted_wake_keeps_its_own_tool_snapshot(self):
         self.activity.set(True)
-        own = {'tool': 'scribble', 'state': '成功', 'path': 'lab/a.txt'}
+        own = {'tool': 'scribble', 'state': '成功', 'path': 'lab/a.txt', 'lab_outputs': ['lab/a.txt']}
         other = {'tool': 'read_file', 'state': '成功', 'path': 'other.txt'}
 
         def send(*args, **kwargs):
@@ -1876,7 +1885,7 @@ daily_budget_cny = "2"
         self.chat.turn.autonomy = True
         self.chat.bg = BackgroundContext(run_id='wake-1', composing_active=self.hub.is_user_composing)
         self.assertEqual(chat_delivery.send_message(self.chat, '{"text": "queued"}', 'reply', 'tool')[1], '已暂缓')
-        self.assertTrue(self.hub.stop_turn())
+        self.assertTrue(self.hub.stop_turn('all'))
         self.hub.input_coordinator.set_composing(False)
         self.hub._flush_autonomy_messages()
         self.assertEqual(self.store.read(self.chat.path), [])

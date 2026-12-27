@@ -103,7 +103,7 @@ class Chat:
         if (cfg.tools or {}).get('enabled', True):
             self.mcp_services.start_healing()
         self.host_turn, self.paused_tasks = HostTurn(cfg.id), PausedTasks(self.model_router, budget, cfg.id)
-        self.long_tasks = LongTaskStore(store, cfg.id, host_jobs=hasattr(self.user_notices, 'host_jobs'))
+        self.long_tasks = LongTaskStore(store, cfg.id)
         self.investigation = InvestigationCheckpoint(store, cfg.id, self.long_tasks)
         self.life_records = LifeRecords(store, cfg.id, cfg)
         self.life_records.on_lan_record_changed = self._notify_lan_record_changed
@@ -544,9 +544,6 @@ class Chat:
         self.cfg.background_provider = bg[2] if bg else None
         view.update(background_running=bg_running, background_restart=False)
         return view, bg_running
-
-    def _request_approval(self, args):
-        return approval_requests.request(self, args)
 
     def send(self, text, *, autonomy=False, **kwargs):
         if self.wait_for_composer and not self.wait_for_composer():
