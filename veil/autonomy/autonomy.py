@@ -120,9 +120,6 @@ class BackgroundRunState:
         if self._on_change:
             self._on_change()
 
-    def clear_interrupt(self):
-        self.interrupted.clear()
-
     def should_yield(self, *, stopping=False, enabled=True):
         return bool(stopping or self.interrupted.is_set() or not enabled)
 

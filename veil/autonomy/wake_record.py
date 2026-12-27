@@ -52,7 +52,8 @@ def finish_result(record, stop, budget_exhausted):
     elif record['result'] == '失败' and successful:
         record['result'] = '部分完成'
     elif record['result'] in ('完成', '搁置') and failures:
-        record['result'] = '部分完成' if successful else '失败'
+        unfinished = '搁置' if all(i['state'] == '已暂缓' for i in failures) else '失败'
+        record['result'] = '部分完成' if successful else unfinished
         if not budget_exhausted:
             record['result_reason'] = '未成功或结果不可用的工具操作：' + '、'.join(
                 item['tool'] + '（' + tool_state(item) + '）' for item in failures)

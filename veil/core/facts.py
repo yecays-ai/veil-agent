@@ -284,7 +284,9 @@ def short_activity_text(value, limit=180):
 
 
 def tool_failed(item):
-    return item.get('state') not in ('成功', '已降级', '已停止', '已暂缓') or item.get('result_state') == '结果过长'
+    if item.get('state') == '已暂缓':
+        return not item.get('queued_ids')
+    return item.get('state') not in ('成功', '已存在', '已降级', '已停止') or item.get('result_state') == '结果过长'
 
 
 def tool_state(item):
@@ -309,9 +311,9 @@ def unconfirmed_step(tools):
     return ''
 
 
-def queued_delivery(store, cfg):
+def queued_delivery(store, character):
     receipts = {(m['autonomy_run_id'], m.get('message_id')): not m.get('delivery_rejected')
-                for m in store.read_incremental(f'{cfg.id}/chat.jsonl') if m.get('autonomy_run_id')}
+                for m in store.read_incremental(f'{character}/chat.jsonl') if m.get('autonomy_run_id')}
 
     def resolve(run_id, item):
         if not item.get('queued_ids'):
@@ -343,7 +345,7 @@ def activity_deliveries(store, cfg, rows):
             yield row
             continue
         if resolve is None:
-            resolve = queued_delivery(store, cfg)
+            resolve = queued_delivery(store, cfg.id)
         tools = [resolve(row['started_at'], t) for t in row['tools']]
         row = dict(row, tools=tools)
         awaiting = row.pop('awaiting_delivery', False)

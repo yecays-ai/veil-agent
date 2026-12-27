@@ -5,10 +5,10 @@ import json
 import re
 
 from veil.brain.content_safety import resource_location, safe_tool_activity_detail
-from veil.core.agent_types import UserError, timeline_time
+from veil.core.agent_types import UserError, _ToolExecution, timeline_time
 from veil.autonomy.long_tasks import LongTaskStore
 from veil.chat.stickers import sticker_write_requested
-from veil.core.facts import UNCONFIRMED_STATES, autonomy_tool_refs, stable_hash, tool_arguments_hash
+from veil.core.facts import UNCONFIRMED_STATES, autonomy_tool_refs, queued_delivery, stable_hash, tool_arguments_hash
 from veil.tools.host_files import host_file_operation
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 from veil.tools.tool_access import POLLING_TOOLS, SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has_side_effect
@@ -302,12 +302,20 @@ def _blocks_replay(row, orphaned, *, recovering):
     return status == 'succeeded' or state in ('成功', '已停止') or bool(row.get('queued_ids'))
 
 
-def replay_receipt(facts, names, arguments_hash, *, recovering=False):
+def replay_receipt(facts, names, *argument_hashes, recovering=False):
     """Find durable evidence that blocks another dispatch of the same side effect."""
     return next((row for row, orphaned in facts
                  if recorded_tool_name(row) in names
-                 and row.get('arguments_hash') == arguments_hash
+                 and row.get('arguments_hash') in argument_hashes
                  and _blocks_replay(row, orphaned, recovering=recovering)), None)
+
+
+def _bubble_receipt(store, character, row):
+    if row.get('queued_ids'):
+        row = queued_delivery(store, character)(row['autonomy_run_id'], row)
+    if row.get('state') in ('成功', '已存在'):
+        return _ToolExecution('This message was already sent and will not be sent again.', '已存在', 'bubble_up')
+    return _ToolExecution('The earlier delivery is unconfirmed. Check it before retrying.', '已暂缓', 'bubble_up')
 
 
 def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prior_request_id,
@@ -340,11 +348,19 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
         names = (canonical_name, name)
 
         switched = model_switched() if callable(model_switched) else model_switched
-        if (switched or not autonomy) and replay_receipt(
-                tool_fact_rows(current_rows), names, arguments_hash, recovering=switched):
-            return ('This side effect already completed or has an unconfirmed outcome in this '
-                    'turn; verify or reuse the recorded receipt instead of replaying it.')
-        if row := replay_receipt(prior, names, arguments_hash, recovering=True):
+        hashes = (arguments_hash,)
+        if canonical_name == 'bubble_up' and isinstance(arguments, dict) and (switched or prior):
+            # done ends a turn. Older receipts hashed it together with the message.
+            body = {key: value for key, value in arguments.items() if key != 'done'}
+            hashes = (stable_hash(body), stable_hash(dict(body, done=True)), stable_hash(dict(body, done=False)))
+        current_hit = (switched or not autonomy) and replay_receipt(
+            tool_fact_rows(current_rows), names, *hashes, recovering=switched)
+        if row := current_hit or replay_receipt(prior, names, *hashes, recovering=True):
+            if autonomy and canonical_name == 'bubble_up':
+                return _bubble_receipt(store, character, row)
+            if current_hit:
+                return ('This side effect already completed or has an unconfirmed outcome in this '
+                        'turn; verify or reuse the recorded receipt instead of replaying it.')
             detail = None if autonomy or tool_fact_status(row) == 'confirmation_required' else row.get('detail')
             return ('This side effect was already completed or has an unconfirmed outcome in an '
                     'earlier attempt; check the recorded result and do not replay. '

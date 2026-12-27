@@ -1309,7 +1309,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self.assertEqual(len(charges), 0 if retry else 1)
                 self.assertEqual([r['content'] for r in store.read(chat.path) if r.get('role') == 'assistant'], ['A'])
                 states = [r['state'] for r in store.read('test/tools.jsonl') if r['state'] != '进行中']
-                self.assertEqual(states, [expected, '成功', expected if retry else '被拒绝', '被拒绝'])
+                self.assertEqual(states, [expected, '成功', expected if retry else '被拒绝', '已存在'])
 
     def test_failover_does_not_queue_the_same_bubble_twice(self):
         def endpoint(req):
@@ -1332,10 +1332,22 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(sent, ['First', 'Second'])
 
     def test_resume_reuses_remaining_steps_but_not_provider_call_ids(self):
+        messages, wake = self._resume_bubble(['second', 'over limit'], limit=2)
+        self.assertEqual(messages, ['first', 'second'])
+        self.assertEqual(len(wake['tools']), 2)
+        self.assertIn('2 个工具步骤', wake['result_reason'])
+
+    def test_resume_does_not_repeat_a_delivered_message_when_done_changes(self):
+        messages, wake = self._resume_bubble(['first'], limit=3)
+        self.assertEqual(messages, ['first'])
+        self.assertEqual(wake['result'], '完成')
+        self.assertEqual(wake['tools'][-1]['state'], '已存在')
+
+    def _resume_bubble(self, remaining, *, limit):
         from veil.autonomy.autonomy import AutonomyController
 
         self.now_dt = datetime.now().astimezone()
-        self._write_character(CHARACTER_TOML + '\n[autonomy]\nmax_tool_steps = 2\n')
+        self._write_character(CHARACTER_TOML + f'\n[autonomy]\nmax_tool_steps = {limit}\n')
         recovering = False
 
         def endpoint(req):
@@ -1343,8 +1355,8 @@ class G202ModelRoutingTests(unittest.TestCase):
                 if not recovering:
                     return httpx.Response(503, json={'error': {'message': 'offline'}})
                 return _ok_reply(req, 'Done.')
-            parts = ['second', 'over limit'] if recovering else ['first']
-            calls = [_tool_call(f'call_{i}', 'bubble_up', {'text': text, 'done': False}) for i, text in enumerate(parts)]
+            parts = remaining if recovering else ['first']
+            calls = [_tool_call(f'call_{i}', 'bubble_up', {'text': text, 'done': recovering}) for i, text in enumerate(parts)]
             return httpx.Response(200, json=_completion_json(req['model'], tool_calls=calls))
 
         harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
@@ -1361,10 +1373,9 @@ class G202ModelRoutingTests(unittest.TestCase):
         restarted.activity_enabled = activity.enabled
         task = restarted.paused_tasks.claim_due_paused_task(restarted)
         resume_claimed(restarted, task, hub.output, runner=AutonomyController(restarted, hub))
-        self.assertEqual([r['content'] for r in store.read(chat.path) if r.get('role') == 'assistant'], ['first', 'second'])
+        self.assertEqual(restarted.paused_tasks.paused_task()['status'], 'completed')
         wake, = store.read('test/autonomy.jsonl')
-        self.assertEqual(len(wake['tools']), 2)
-        self.assertIn('2 个工具步骤', wake['result_reason'])
+        return [r['content'] for r in store.read(chat.path) if r.get('role') == 'assistant'], wake
 
     def test_stop_all_before_final_provider_failure_does_not_schedule_a_wake(self):
         from veil.autonomy.autonomy import AutonomyController

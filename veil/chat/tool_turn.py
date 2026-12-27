@@ -775,7 +775,9 @@ class ToolTurn:
         target = self.long_tasks.checkpoint_target(cp_name, args, cp_name if cp_name in INDIVIDUAL_RECEIPT else summary)
         replay_block = overflow if refused else self.replay_guard(call.function.name, args, cp_name, replay_se, target)
         args_hash = tool_arguments_hash(call.function.arguments)
-        if replay_block:
+        if isinstance(replay_block, _ToolExecution):
+            execution = replay_block
+        elif replay_block:
             execution = _ToolExecution(replay_block, '被拒绝', summary)
         else:
             self.log_tool(
