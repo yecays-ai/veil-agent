@@ -79,7 +79,6 @@ class TurnState:
     """Per-turn temporary state and delivery outcome; created fresh on every send()."""
     autonomy: bool = False
     force_reply: bool = False
-    requested_reply: bool = False
     reply_later_batch: Any = None
     regeneration_parent_message_id: Any = None
     regeneration_replaced_ids: frozenset = frozenset()

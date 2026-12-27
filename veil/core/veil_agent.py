@@ -573,8 +573,8 @@ class Chat:
             finally:
                 self._active_capability_schemas, self.turn.captures = None, {}
                 vars(self.model_router.turn).clear()
-                if self.turn.requested_reply and self.turn.delivered:
-                    chat_cadence.pending_reply_later_context(self, cancel=True)
+                if self.turn.force_reply and self.turn.reply_later_batch and self.turn.delivered:
+                    chat_cadence.cancel_reply_later(self, answered_batch=self.turn.reply_later_batch)
                 if self.memory is not None:
                     for name in ('confirm_delivery' if self.turn.delivered else 'rollback_recall', 'save_recall_debug'):
                         if cb := getattr(self.memory, name, None):
@@ -587,12 +587,12 @@ class Chat:
               regeneration_parent_message_id=None, replaced_replies=(), force_reply=False, reply_later_batch=None, user_events=None,
               memory_query=None, transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
-              reply_route=None, reply_origin=None, requested_reply=False, retry_batch=None):
+              reply_route=None, reply_origin=None, retry_batch=None):
         dropped = self._begin_send(
-            autonomy, force_reply or requested_reply, reply_later_batch, user_events,
+            autonomy, force_reply, reply_later_batch, user_events,
             regeneration_parent_message_id, replaced_replies, reaction_notice=reaction_notice,
         )
-        self.turn.requested_reply, self.turn.reply_origin = requested_reply, reply_origin or retry_of_request_id
+        self.turn.reply_origin = reply_origin or retry_of_request_id
         if retry_batch:
             self.turn.processing_batch = retry_batch['batch_id']
             self.turn.input_message_ids = tuple(retry_batch['message_ids'])

@@ -384,19 +384,21 @@ class QQBridgeTest(QQFixture):
 
     def test_request_now_addresses_the_deferred_qq_conversation(self):
         from tests.test_free_reply import _tool_message
-        from veil.chat.reply_cadence import request_reply
 
         self.script = lambda *_: _tool_message(('r', 'reply_later', {'minutes': 5, 'note': 'defer'}))
         self.endpoint.emit(1200, 115, 'Think about this?')
         path = self.store.root / 'test/reply-later.json'
-        eventually(path.exists)
+        eventually(lambda: path.exists() and not self.hub.busy)
         self.script = None
         self.hub.submit('Something else on desktop.', 'unrelated-desktop', source='desktop')
         eventually(lambda: any(r.get('content') == 'An ordinary reply.' for r in self.store.read(self.chat.path)))
         self.script = lambda *_: SimpleNamespace(content='Forced deferred reply.', tool_calls=[])
-        request_reply(self.chat, {}, self.hub.output)
-        sends = [p['message'][0]['data']['text'] for op, p in self.endpoint.calls if op == 'send_private_msg']
-        self.assertEqual(sends, ['Forced deferred reply.'])
+        self.assertTrue(self.hub.request_reply())
+        self.wait_for_reply()
+        eventually(lambda: not self.hub.busy)
+        self.assertEqual([p['message'][0]['data']['text'] for p in self.packets()], ['Forced deferred reply.'])
+        original = self.timeline('user')[0]['message_id']
+        self.assertEqual(self.timeline('assistant')[-1]['input_message_ids'], [original])
 
     def test_receipt_recovery_uses_the_prepared_local_event_not_the_public_qq_payload(self):
         from veil.core.agent_types import RequestFailed

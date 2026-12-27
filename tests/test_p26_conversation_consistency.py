@@ -400,6 +400,30 @@ class ConversationConsistencyTests(unittest.TestCase):
             chat.send('hello')
         self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read('test/chat.jsonl')))
 
+    def test_request_reply_after_another_turn_uses_the_deferred_tool_receipt(self):
+        from veil.chat.interactions import read_interactions
+
+        owe = {'action': 'owe', 'amount_cents': 150, 'reason': 'tea'}
+        model, prompts = _model_script(
+            _tool_message(('owe', 'pocket', owe)),
+            _tool_message(('later', 'reply_later', {'minutes': 5, 'note': 'confirm tea'})),
+            _text_message('different topic'),
+            _tool_message(('again', 'pocket', owe)),
+            _text_message('tea already recorded'),
+        )
+        chat, _, _ = self.make_chat(model)
+        chat.send('record tea', message_id='tea')
+        chat.send('other question', message_id='other')
+        reopened, _, shown = self.make_chat(model)
+        inputs = iter([ChatAction('request_reply', {}), '/quit'])
+        run_chat(reopened, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+        self.assertIn('already completed', str(prompts[-1][0]))
+        self.assertEqual([r['amount_cents'] for r in read_interactions(reopened) if r['kind'] == 'wallet'], [150])
+        answer = self.store.read(chat.path)[-1]
+        self.assertEqual(answer['input_message_ids'], ['tea'])
+        self.assertEqual(chat_delivery.prepare_regeneration(reopened, answer['message_id'])['text'], 'record tea')
+        self.assertEqual(chat_delivery.processing_batches(reopened)['tea']['state'], 'replied')
+
     def test_retry_resumes_checkpoint_without_replaying_confirmed_side_effect(self):
         from veil.core.agent_types import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))

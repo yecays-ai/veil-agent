@@ -323,6 +323,28 @@ class FreeReplyTests(unittest.TestCase):
         self.assertTrue(chat.turn.delivered)
         self.assertEqual(pending()['state'], 'cancelled_by_request_reply')
 
+    def test_request_reply_only_consumes_the_selected_reminder(self):
+        from datetime import datetime, timedelta
+
+        model, _ = _model_script(
+            _tool_message(('one', 'reply_later', {'minutes': 1, 'note': 'first'})),
+            _tool_message(('two', 'reply_later', {'minutes': 2, 'note': 'second'})),
+            _text_message('second answer'), _text_message('first answer'),
+        )
+        chat = Chat(self.cfg, self.store, Budget(self.store), model)
+        chat.send('first', message_id='first')
+        chat.send('second', message_id='second')
+        chat_cadence.request_reply(chat, {}, Mock())
+        reopened = Chat(self.cfg, self.store, Budget(self.store), model)
+        with patch.object(chat_cadence, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=3)
+            due = reopened.claim_due_reply_later()
+            self.assertEqual(due and due['batch_id'], 'first')
+            chat_cadence.reply_later_due(reopened, due, Mock())
+            self.assertIsNone(reopened.claim_due_reply_later())
+        answers = [r['input_message_ids'] for r in self.store.read(chat.path) if r['role'] == 'assistant']
+        self.assertEqual(answers, [['second'], ['first']])
+
     def test_reply_later_cap_does_not_starve_a_paused_turn(self):
         router = Mock()
         router.claim_due_paused_task.return_value = {'id': 'paused'}
