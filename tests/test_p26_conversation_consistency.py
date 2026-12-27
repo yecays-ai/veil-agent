@@ -327,6 +327,29 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'assistant'],
                          ['delivered', 'new answer'])
 
+    def test_regenerate_only_the_group_answered_after_interruption(self):
+        from veil.chat import interactions
+        from veil.core.agent_types import UserError
+
+        model, prompts = _model_script(_tool_message(('a', 'bubble_up', {'text': 'first answer', 'done': False})),
+                                       _text_message('second answer\nsecond part'), _text_message('replacement'))
+        chat, hub, _ = self.make_chat(model)
+        chat.output = lambda line: hub.submit('extra', 'extra') if str(line).startswith('Test: first answer') else None
+        chat.send('first', message_id='first')
+        reopened, _, _ = self.make_chat(model)
+        first, second, last = [r for r in reopened.history_events if r['role'] == 'assistant']
+        with self.assertRaises(UserError):
+            chat_delivery.prepare_regeneration(reopened, first['message_id'])
+        request = chat_delivery.prepare_regeneration(reopened, second['message_id'])
+        self.assertEqual([r['message_id'] for r in request['replaced_replies']], [second['message_id'], last['message_id']])
+        reopened.send(**request)
+        self.assertIn('first answer', str(prompts[-1]))
+        self.assertNotIn('second answer', str(prompts[-1]))
+        self.assertEqual([r['content'] for r in self.store.read(chat.path)], ['first', 'first answer', 'extra', 'replacement'])
+        interactions.delete_messages(reopened, ['first'])
+        latest = self.store.read(chat.path)[-1]
+        self.assertEqual(chat_delivery.prepare_regeneration(reopened, latest['message_id'])['text'], 'extra')
+
     def test_stop_after_earlier_bubble_leaves_only_the_supplement_unanswered(self):
         from veil.chat import interactions
         from veil.core.agent_types import UserError
@@ -653,13 +676,14 @@ class ConversationConsistencyTests(unittest.TestCase):
                 execute = Mock()
                 with patch.object(chat_dispatch, '_execute_tool_call', execute):
                     chat.send('save a fact')
+                request_id = self.store.read(chat.path)[-1]['request_id']
                 self.store.append('test/tools.jsonl', {
-                    'request_id': chat.turn.reply_request_id, 'call_id': 'uncertain',
+                    'request_id': request_id, 'call_id': 'uncertain',
                     'tool': 'jot_about_lan', 'state': '进行中',
                     'arguments_hash': tool_arguments_hash(json.dumps(arguments))})
                 if state != '进行中':
                     self.store.append('test/tools.jsonl', {
-                        'request_id': chat.turn.reply_request_id, 'call_id': 'uncertain',
+                        'request_id': request_id, 'call_id': 'uncertain',
                         'tool': 'jot_about_lan', 'state': state, 'detail': 'interrupted during execution'})
                 request = chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id)
                 inputs = iter([ChatAction('regenerate', request), '/quit'])

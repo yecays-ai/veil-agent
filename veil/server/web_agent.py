@@ -101,6 +101,14 @@ class Hub:
             settings_notices.approval_decided(self, item, ChatAction)
         return item
 
+    def voice_transcribed(self, media_id):
+        # Early results travel with the user event. Deleted recordings have no live owner.
+        with self.cond:
+            if any(e['kind'] == 'user' and (e.get('media') or {}).get('id') == media_id and not e.get('delivery_rejected')
+                   for e in reversed(self.events)):
+                if media := self.media.info(media_id):
+                    self.push('voice_status', '', media=media)
+
     def retry_voice_transcription(self, media_id, timeout=50, *, interruptible=False):
         if not (finished := self.media.start_voice_transcription(self.config_root, media_id)):
             return None, (self.media.info(media_id) or {}).get('transcription_error') or '语音识别任务较多，请稍后重试。'
@@ -303,9 +311,10 @@ class Hub:
                             for r in reversed(self.chat.store.read_incremental(self.chat.path)))
         if committed:
             if media:
-                self.push('user', text, media=self.media.finish_voice(media) if voice else media,
-                          request_id=request_id, message_id=request_id, source=source,
-                          **({'time': received} if received else {}), **({'reply_to': reply_to} if reply_to else {}))
+                with self.cond:
+                    self.push('user', text, media=self.media.finish_voice(media) if voice else media,
+                              request_id=request_id, message_id=request_id, source=source,
+                              **({'time': received} if received else {}), **({'reply_to': reply_to} if reply_to else {}))
             return
         if voice and local:
             self.discard_voice(media['id'], request_id)

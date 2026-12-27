@@ -165,6 +165,25 @@ output_cny_per_million = "8"
         self.assertIn('"remark": "Sunshine"', context)
         self.model.assert_not_called()
 
+    def test_blocked_request_keeps_deferred_reply_for_both_delivery_paths(self):
+        from tests.test_free_reply import _text_message, _tool_message
+        from veil.chat import reply_cadence
+
+        self.cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 32000}}})
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8})
+        chat = Chat(cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self._attach_chat(chat)
+        self.model.return_value = _tool_message(('wait', 'reply_later', {'minutes': 1, 'note': 'later'})), 10, 2, 0
+        chat.send('question', message_id='source')
+        self.assertEqual(self.call('/api/message/action', {'action': 'block', 'blocked': True})[0], 200)
+        for reply in (_text_message('plain'), _tool_message(('send', 'bubble_up', {'text': 'tool', 'done': True}))):
+            self.model.return_value = reply, 10, 2, 0
+            reply_cadence.request_reply(chat, {}, self.hub.output)
+            self.assertEqual(self.store.read(chat.path)[-1]['delivery_rejected'], 'blocked')
+            self.assertFalse(chat.turn.delivered)
+            self.assertIn('later', reply_cadence.pending_reply_later_context(chat))
+        self.assertFalse(any(e['kind'] in ('message_read', 'error') for e in self.hub.events))
+
     def test_bidirectional_block_preserves_rejected_attempts_but_does_not_queue_user(self):
         from veil.server.chat_timeline import restore_chat_timeline
         from veil.autonomy import phone_push
@@ -1668,6 +1687,9 @@ output_cny_per_million = "8"
         self.assertLess(canonical['id'], processing['id'])
         sent = next(item for item in self.model.call_args.args[0] if item['role'] == 'user')
         self.assertEqual(without_time(sent['content']), '[from desktop] [voice message] hello Peter')
+        self.assertNotIn('voice_id', str(sent))
+        self.assertEqual([e['kind'] for e in chat_interactions.read_interactions(self.hub.chat)
+                          if e.get('message_id') == canonical['message_id']], ['voice_transcript_read'])
 
     @staticmethod
     def _silent_wav():
@@ -1696,7 +1718,9 @@ output_cny_per_million = "8"
             self.assertTrue(self.wait(lambda: any(e['kind'] == 'assistant' for e in self.hub.snapshot(0)['events'])))
             self.assertFalse(self.hub.snapshot(0)['transcribing_voice'])
             release.set()
-            self.assertTrue(self.wait(lambda: self.hub.media.info(media['id']).get('transcript') == 'fixture transcript'))
+            self.assertTrue(self.wait(lambda: any(e['kind'] == 'voice_status' and e['media']['id'] == media['id']
+                                                  and e['media'].get('transcript') == 'fixture transcript'
+                                                  for e in self.hub.snapshot(0)['events'])))
 
         self.run_loop(scenario)
         request.assert_called_once()

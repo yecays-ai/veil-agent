@@ -154,6 +154,10 @@ def project_media(messages, *, protocol='openai', images=True, audio=True, files
         content, strip_voice, voice_audio_ids, voice_text_ids = [], False, [], []
         seen_urls = {p['file_uri'] for p in parts if isinstance(p, dict) and p.get('type') == 'video' and p.get('file_uri')}
         for part in parts:
+            if isinstance(part, dict) and part.get('type') == 'text' and part.get('voice_id'):
+                voice_text_ids.append(part['voice_id'])
+                strip_voice = True
+                part = {'type': 'text', 'text': part['text']}
             if isinstance(part, dict) and part.get('type') == 'image_url' and part.get('historical'):
                 part = {k: v for k, v in part.items() if k != 'historical'} if images else {'type': 'text', 'text': '[Photo omitted on this route]'}
             if not isinstance(part, dict) or part.get('type') != 'media_reference':
@@ -652,7 +656,7 @@ class MediaFiles:
                 raise
         return dict(row)
 
-    def start_voice_transcription(self, config_root, media_id):
+    def start_voice_transcription(self, config_root, media_id, on_complete=None):
         from veil.chat import voice_output
         with self.lock:
             if current := self.voice_jobs.get(media_id):
@@ -677,6 +681,8 @@ class MediaFiles:
                 else:
                     transcript, err = voice_output.transcribe_voice(config_root, raw, mime, name)
                 self.record_voice_result(media_id, transcript or '', err or '')
+                if on_complete:
+                    on_complete(media_id)
             finally:
                 with self.lock:
                     self.voice_jobs.pop(media_id, None)

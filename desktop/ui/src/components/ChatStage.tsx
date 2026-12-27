@@ -270,6 +270,8 @@ export function ChatStage({
   const latestTurn = findLastMessage(messages, (m) => isConversationMessage(m) && !m.recalled && !m.transfer && !m.gift);
   const canRegenerate = latestTurn?.sender === "peter" && liveMenuMsg?.sender === "peter" &&
     !!latestTurn.requestId && latestTurn.requestId === liveMenuMsg.requestId && !liveMenuMsg.recalled &&
+    latestTurn.inputMessageIds?.length === liveMenuMsg.inputMessageIds?.length &&
+    (latestTurn.inputMessageIds ?? []).every((id, i) => id === liveMenuMsg.inputMessageIds?.[i]) &&
     !liveMenuMsg.autonomous && !liveMenuMsg.deliveryRejected && !liveMenuMsg.transfer && !liveMenuMsg.gift &&
     messages.some((m) => m.sender === "user" && !m.recalled && !m.deliveryRejected &&
       (liveMenuMsg.inputMessageIds?.length ? m.id === liveMenuMsg.inputMessageIds[0] : m.requestId === liveMenuMsg.requestId));
@@ -403,8 +405,8 @@ export function ChatStage({
 
             const prev = messages[index - 1], next = messages[end];
             const prevIsReasoning = Boolean(prev?.reasoningSteps?.length);
-            const isFirst = !prev || prev.sender !== msg.sender;
-            const isLast = !next || next.sender !== msg.sender;
+            const isFirst = !prev || prev.sender !== msg.sender || !isConversationMessage(prev);
+            const isLast = !next || next.sender !== msg.sender || !isConversationMessage(next);
             const isUser = msg.sender === "user";
             const isFreshLive = (arrivals.current?.get(msg.id) || 0) > Date.now();
             const isSelected = selectedIds.includes(msg.id);

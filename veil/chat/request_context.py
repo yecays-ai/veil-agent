@@ -114,7 +114,9 @@ def user_message_content(chat, text, media, user_events=None):
         if content:
             marked = with_message_source(content, row, sources)
             parts.extend(marked if isinstance(marked, list) else [{'type': 'text', 'text': marked}])
-    return text if not parts else parts[0]['text'] if len(parts) == 1 and parts[0]['type'] == 'text' else parts
+    if len(parts) == 1 and parts[0]['type'] == 'text' and 'voice_id' not in parts[0]:
+        return parts[0]['text']
+    return parts or text
 
 
 def with_timeline(content, previous, current):

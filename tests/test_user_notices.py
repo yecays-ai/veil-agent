@@ -541,7 +541,6 @@ class UserNoticeTests(NoticeFixture):
 
         def stopped(*args, **kwargs):
             self.chat.user_stop.set()
-            self.chat.turn.reply_row_saved = False
             raise ModelStopped('stopped')
 
         with patch.object(self.chat, 'send', side_effect=stopped):

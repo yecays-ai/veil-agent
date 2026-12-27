@@ -68,7 +68,7 @@ def _bind_voice_delivery(messages, rows):
     for message in messages:
         if message.get('role') == 'user' and isinstance(content := message.get('content'), list):
             delivered = [(voices[mid], mid) for part in content if isinstance(part, dict)
-                         and part.get('type') == 'media_reference' and (mid := part.get('id')) in voices]
+                         and (mid := part.get('id') if part.get('type') == 'media_reference' else part.get('voice_id')) in voices]
             if delivered:
                 message['_voice_delivery'] = delivered
 
@@ -310,6 +310,8 @@ class ToolTurn:
         if self.mixed_sent_messages:
             self.turn.reply_displayed = True
             return self.mixed_sent_messages[-1]
+        if self.turn.delivery_rejected:
+            return ''
         if self.turn.steered_sent_count:
             raise RequestFailed('已停止，补充的消息尚未回复。')
         raise RequestFailed(identity_text('已停止：{character_name} 这一轮还没有发出消息。', self.cfg))

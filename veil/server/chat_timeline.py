@@ -101,7 +101,7 @@ def post_message_action(hub, body):
             if action == 'memory':
                 items, kinds = message_memory(hub, mid)
                 return 200, {'ok': True, 'items': items, 'kinds': kinds}
-            if hub.chat is None or not isinstance(mid, str):
+            if hub.chat is None:
                 raise UserError('当前消息不可用。')
             _, row = chat_interactions.message_record(hub.chat, mid, archive=True)
             if row.get('role') != 'assistant' or row.get('recalled') or chat_interactions.is_replaced_reply(hub.chat, row):

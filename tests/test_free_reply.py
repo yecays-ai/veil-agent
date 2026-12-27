@@ -388,19 +388,43 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual((saved['pending'][0]['state'], saved['pending'][0]['note']), ('cancelled', ''))
         self.assertEqual(model.call_count, 1)
 
+    def test_deferred_regeneration_replaces_only_after_delivery_across_restart(self):
+        from datetime import datetime, timedelta
+        model, prompts = _model_script(_text_message('initial wording'),
+                                       _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'finish later'})),
+                                       _text_message('revised wording'))
+        chat = Chat(self.cfg, self.store, Budget(self.store), model)
+        chat.send('question', message_id='source')
+        chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+        self.assertEqual(self.store.read(chat.path)[-1]['content'], 'initial wording')
+        reopened = Chat(self.cfg, self.store, Budget(self.store), model)
+        with patch.object(chat_cadence, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=2)
+            action, due = user_notices.claim_due_scheduled_work(reopened)
+        self.assertEqual(action, 'reply_later_due')
+        chat_cadence.reply_later_due(reopened, due, Mock())
+        self.assertIn('chat:source', str(prompts[-1]))
+        self.assertNotIn('initial wording', str(prompts[-1]))
+        source, latest = self.store.read(chat.path)
+        self.assertEqual(latest['input_message_ids'], [source['message_id']])
+        self.assertEqual(latest['content'], 'revised wording')
+        self.assertEqual(chat_delivery.prepare_regeneration(reopened, latest['message_id'])['text'], 'question')
+
     def test_regenerated_deferral_is_cancelled_with_its_source(self):
         from veil.chat.interactions import delete_messages
 
-        model, _ = _model_script(_text_message('initial'),
-                                 _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'discard this'})))
-        chat = Chat(self.cfg, self.store, Budget(self.store), model)
-        chat.send('question', message_id='source')
-        original = chat.turn.reply_message_id
-        chat.send(**chat_delivery.prepare_regeneration(chat, original))
-        self.assertIn('discard this', chat_cadence.pending_reply_later_context(chat))
-        delete_messages(chat, ['source', original])
-        reopened = Chat(self.cfg, self.store, Budget(self.store), model)
-        self.assertIsNone(chat_cadence.pending_reply_later_context(reopened))
+        for remove_answer in (True, False):
+            source = 'question-' + str(remove_answer)
+            model, _ = _model_script(_text_message('initial'),
+                                     _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'discard this'})))
+            chat = Chat(self.cfg, self.store, Budget(self.store), model)
+            chat.send('question', message_id=source)
+            original = chat.turn.reply_message_id
+            chat.send(**chat_delivery.prepare_regeneration(chat, original))
+            self.assertIn('discard this', chat_cadence.pending_reply_later_context(chat))
+            delete_messages(chat, [original if remove_answer else source])
+            reopened = Chat(self.cfg, self.store, Budget(self.store), model)
+            self.assertIsNone(chat_cadence.pending_reply_later_context(reopened))
 
     def test_second_postponement_succeeds_without_chat_error(self):
         model = Mock(side_effect=[

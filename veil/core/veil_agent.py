@@ -427,15 +427,17 @@ class Chat:
                 body = body or lookup(media.get('id')).get('transcript') or ''
             body = body or media.get('transcript') or ''
             label = f'{prefix} {body}' if body else prefix
-            if media.get('mime') != 'audio/wav':
-                return label
-            try:
-                recording = voice_recording(self.store.root / self.cfg.id / 'media', media)
-            except UserError:
-                if body:
-                    return label
-                raise
-            return [{'type': 'text', 'text': label}, {**recording, 'transcribed': bool(body), 'historical': historical}]
+            if media.get('mime') == 'audio/wav':
+                try:
+                    recording = voice_recording(self.store.root / self.cfg.id / 'media', media)
+                except UserError:
+                    if not body:
+                        raise
+                else:
+                    return [{'type': 'text', 'text': label}, {**recording, 'transcribed': bool(body), 'historical': historical}]
+            if body and not historical:
+                return [{'type': 'text', 'text': label, 'voice_id': media['id']}]
+            return label
         if media.get('kind') in ('file', 'video'):
             mid, mime = media.get('id'), media.get('mime')
             suffix = MEDIA_TYPES.get(mime, (None, None))[0]

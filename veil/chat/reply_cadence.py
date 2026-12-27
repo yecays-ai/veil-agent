@@ -20,22 +20,27 @@ def _read_reply_later(chat):
     except (OSError, ValueError) as exc:
         raise UserError('定时回复记录读不到，原记录未改动。') from exc
 
-    # Only a chat-bound reminder loses its purpose when all original inputs disappear.
+    # A replacement stays bound to the latest answer. Ordinary reminders survive partial input deletion.
     pending = [r for r in saved.get('pending', []) if isinstance(r, dict) and r.get('state') == 'pending' and r.get('reply_origin')]
     if not pending:
         return saved
     recent = {r.get('message_id') for r in chat.history_events if r.get('role') == 'user' and not r.get('recalled')}
-    if all(r.get('batch_id') in recent for r in pending):
-        return saved
-    batches = chat_delivery.processing_batches(chat)
-    visible = {r.get('message_id') for r in chat.store.read_incremental(chat.path)[chat.session_start:]
-               if r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')}
-    for row in pending:
-        batch = batches.get(row.get('batch_id'))
-        if not batch:  # Older reminders used a random batch ID.
-            batch = next((b for b in batches.values() if b.get('request_id') == row['reply_origin']), None)
-        if batch and (ids := batch.get('message_ids')) and visible.isdisjoint(ids):
-            row.update(state='cancelled', note='')
+    if any(r.get('regenerate') for r in pending):
+        latest = {r['message_id'] for r in chat_delivery.latest_reply_group(chat.history_events)}
+        for row in pending:
+            if (target := row.get('regenerate')) and (target not in latest or row['batch_id'] not in recent):
+                row.update(state='cancelled', note='')
+    missing = [r for r in pending if r['state'] == 'pending' and r.get('batch_id') not in recent]
+    if missing:
+        batches = chat_delivery.processing_batches(chat)
+        visible = {r.get('message_id') for r in chat.store.read_incremental(chat.path)[chat.session_start:]
+                   if r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')}
+        for row in missing:
+            batch = batches.get(row.get('batch_id'))
+            if not batch:  # Older reminders used a random batch ID.
+                batch = next((b for b in batches.values() if b.get('request_id') == row['reply_origin']), None)
+            if batch and (ids := batch.get('message_ids')) and visible.isdisjoint(ids):
+                row.update(state='cancelled', note='')
     if any(r['state'] == 'cancelled' for r in pending):
         _save_reply_later(chat, saved)
     return saved
@@ -119,6 +124,7 @@ def reply_later(chat, arguments):
         {
             'id': uuid.uuid4().hex,
             'batch_id': batch,
+            **({'regenerate': min(turn.regeneration_replaced_ids)} if turn.regeneration_replaced_ids else {}),
             'due': due.isoformat(),
             'note': args['note'].strip(),
             'created_at': current.isoformat(),
@@ -268,13 +274,15 @@ def request_reply(chat, queued, output):
         )
         retry_id = batch['request_id'] if batch else (current_req if resume else None)
         notice = identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg)
+        if deferred and deferred.get('regenerate'):
+            request = chat_delivery.prepare_regeneration(chat, deferred['regenerate'])
+        else:
+            request = dict(text=identity_text('{user_name} pressed Request Reply.', chat.cfg),
+                           persist_user=False, retry_batch=batch, retry_of_request_id=retry_id)
         chat.send(
-            identity_text('{user_name} pressed Request Reply.', chat.cfg),
-            persist_user=False,
-            requested_reply=True, retry_batch=batch,
+            **request, requested_reply=True,
             reply_route=reply_route,
             reply_origin=deferred.get('reply_origin') if deferred else current_req,
-            retry_of_request_id=retry_id,
             extra_context='\n\n'.join(filter(None, (notice, pending_later))),
         )
         chat_delivery.emit_reply_bubbles(chat, output)
@@ -285,7 +293,7 @@ def request_reply(chat, queued, output):
 
 
 def interrupted_wake(chat, reply, output, text, event_id):
-    if not (chat.user_stop.is_set() and not str(reply or '').strip() and not chat.turn.reply_row_saved):
+    if not (chat.user_stop.is_set() and not str(reply or '').strip() and not chat.turn.delivered):
         return False
     entry = chat.user_notices.record_timeline(text, kind='interrupted_wake', event_id=event_id)
     if entry:
@@ -301,19 +309,18 @@ def interrupted_wake(chat, reply, output, text, event_id):
 def reply_later_due(chat, due, output):
     batch_id = due.get('batch_id')
     origin = due.get('reply_origin')
-    batch = chat_delivery.unanswered_chat_batch(chat, origin, batch_id=batch_id) if origin else None
     extra = f'Your reply_later reminder is due now. Your note: {due.get("note")}\n' + (
         pending_reply_later_context(chat) or ''
     )
     try:
-        reply = chat.send(
-            'A reply_later reminder became due.',
-            persist_user=False,
-            reply_later_batch=batch_id,
-            reply_route=due.get('reply_route', [due.get('reply_source')]),
-            reply_origin=origin, retry_batch=batch, retry_of_request_id=batch['request_id'] if batch else None,
-            extra_context=extra,
-        )
+        if target := due.get('regenerate'):
+            request = chat_delivery.prepare_regeneration(chat, target)
+        else:
+            batch = chat_delivery.unanswered_chat_batch(chat, origin, batch_id=batch_id) if origin else None
+            request = dict(text='A reply_later reminder became due.', persist_user=False, retry_batch=batch,
+                           retry_of_request_id=batch['request_id'] if batch else None)
+        reply = chat.send(**request, reply_later_batch=batch_id, extra_context=extra, reply_origin=origin,
+                          reply_route=due.get('reply_route', [due.get('reply_source')]))
         failure = None
     except (TooLong, RequestFailed, UserError) as exc:
         reply, failure = None, exc
@@ -328,5 +335,4 @@ def reply_later_due(chat, due, output):
         rid = _finish_reply_later(chat, due, state, reason)
         if reason:
             output(ChatOutput(reason, request_id=rid, is_error=True))
-        elif state == 'replied':
-            chat_delivery.emit_reply_bubbles(chat, output)
+        chat_delivery.emit_reply_bubbles(chat, output)

@@ -607,10 +607,11 @@ output_cny_per_million = "8"
             self.assertIn(note, str(self.model.call_args.args[0]))
 
     def test_partial_natural_reply_retains_heart_on_last_saved_bubble(self):
-        for fail_at in (2, 3):
+        for fail_at, heart in ((2, False), (2, True), (3, True)):
             chat = Chat(self.cfg, self.store, self.budget, self.model)
             note = f'Fictional private thought for append {fail_at}.'
-            self.model.return_value = (f'First.\n\nSecond.\n\nThird.<heart>{note}</heart>', 100, 20, 0)
+            suffix = f'<heart>{note}</heart>' if heart else ''
+            self.model.return_value = (f'First.\n\nSecond.\n\nThird.{suffix}', 100, 20, 0)
             before = len(self.store.read(chat.path))
             real_append = chat_delivery.append_reply
             replies = []
@@ -622,11 +623,16 @@ output_cny_per_million = "8"
                 return real_append(chat, event)
 
             with patch.object(chat_delivery, 'append_reply', side_effect=lambda _chat, event: save(event)):
-                with self.assertRaises(OSError):
+                shown = []
+                chat.output = shown.append
+                with self.assertRaisesRegex(RequestFailed, '只保存了部分回复'):
                     chat.send('Please reply.')
+                self.assertTrue(chat.turn.delivered)
+                self.assertEqual(len(shown), fail_at - 1)
             rows = [r for r in self.store.read(chat.path)[before:] if r['role'] == 'assistant']
             self.assertEqual([r['message_id'] for r in rows], replies[:-1])
-            self.assertEqual(rows[-1]['heart_followup']['heart_note'], note)
+            if heart:
+                self.assertEqual(rows[-1]['heart_followup']['heart_note'], note)
             self.assertFalse(any('heart_followup' in r for r in rows[:-1]))
 
     def test_replaced_heart_does_not_follow_regeneration(self):
@@ -1316,7 +1322,7 @@ output_cny_per_million = "8"
                     return append(path, row)
                 with patch.object(self.store, 'append', side_effect=fail_row):
                     with self.assertRaises(UserError):
-                        run_chat(self.chat, Mock(return_value=ChatInput('hello', None, complete)),
+                        run_chat(self.chat, Mock(side_effect=[ChatInput('hello', None, complete), '/quit']),
                                  lambda _: None)
                 complete.assert_called_once_with(persisted)
 
@@ -1816,7 +1822,7 @@ output_cny_per_million = "8"
         chat.send('turn 1')
         turn1 = chat.turn
         self.assertEqual(turn1.heart_note, 'private note one')
-        self.assertTrue(turn1.reply_row_saved)
+        self.assertTrue(turn1.delivered)
 
         self.model.side_effect = RequestFailed('simulated failure')
         with self.assertRaises(RequestFailed):
@@ -1824,7 +1830,7 @@ output_cny_per_million = "8"
         turn2 = chat.turn
         self.assertIsNot(turn2, turn1)
         self.assertIsNone(turn2.heart_note)
-        self.assertFalse(turn2.reply_row_saved)
+        self.assertFalse(turn2.delivered)
 
         self.model.side_effect = None
         self.model.return_value = ('Third reply.', 100, 20, 0)

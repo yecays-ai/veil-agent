@@ -316,7 +316,7 @@ class ChatRoutes:
         if not voice:
             return http_response(201, {'ok': True, 'media': media})
         if body.get('send_first') is True:
-            self.hub.media.start_voice_transcription(self.hub.config_root, media['id'])
+            self.hub.media.start_voice_transcription(self.hub.config_root, media['id'], self.hub.voice_transcribed)
             media = self.hub.media.info(media['id'])
             return http_response(202, {'ok': True, 'media': media})
         else:

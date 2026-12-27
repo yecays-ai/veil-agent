@@ -364,7 +364,8 @@ def interaction_activity(chat, event, row=None, *, include_partial=False):
             owner = f' {chat.cfg.name} 的' if row and row.get('role') == 'assistant' else '自己的' if row else '一条'
             action = {'react': f'给{owner}消息贴了 {event.get("emoji", "")}', 'unreact': f'取消了在{owner}消息上的表情',
                       'favorite': f'收藏了{owner}消息', 'unfavorite': f'取消收藏了{owner}消息'}.get(kind, '')
-            quote = f'「{_snippet(character_chat_text(row["content"], row.get("message_id")))}」' if row and not row.get('recalled') and _snippet(character_chat_text(row['content'], row.get('message_id'))) else ''
+            preview = _snippet(character_chat_text(row['content'], row.get('message_id'))) if row and not row.get('recalled') else ''
+            quote = f'「{preview}」' if preview else ''
             when = local_time_label(row['time']) if row and row.get('time') else ''
             suffix = f'（原消息 {when}）' if when and when != local_time_label(event['at']) else ''
             text = f'{reader} {action}{quote}{suffix}' if action else ''
@@ -917,8 +918,6 @@ def autonomy_message_note(message, facts):
 
 
 def record_read_receipts(chat, message_ids):
-    if not isinstance(message_ids, list) or not 1 <= len(message_ids) <= 100 or any(not isinstance(m, str) or not 1 <= len(m) <= 100 for m in message_ids):
-        raise UserError('无效的已读消息。')
     # A tool bubble can already be on screen before the turn refreshes in-memory history.
     visible = {message_id_for(r) for r in chat.store.read_incremental(chat.path)[chat.session_start:]
                if r.get('role') == 'assistant' and r.get('origin', 'reply') == 'reply'

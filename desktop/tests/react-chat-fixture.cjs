@@ -34,7 +34,15 @@ contextBridge.exposeInMainWorld('fixtureChatActions',()=>{
   event('interaction_activity',{message_id:'action-u',optional_interaction:true,text:'Fixture optional interaction'});
   event('assistant',{message_id:'action-a',request_id:'model-action-req',input_message_ids:['action-u'],reply_to:'action-u',quote_text:'Fictional question',text:'Fictional **reply**',favorite:true,character_favorite:true,reactions:{user:'❤️',character:'❤️'}});
 });
-contextBridge.exposeInMainWorld('fixtureProcessing',active=>{busy=active;if(active){const latest=events.filter(e=>e.kind==='user').at(-1);if(latest)event('message_processing',{message_id:latest.message_id})}});
+function latestReceipt(kind) {
+  const latest = events.findLast(e => e.kind === 'user');
+  if (latest) event(kind, {message_id: latest.message_id});
+}
+contextBridge.exposeInMainWorld('fixtureProcessing', active => {
+  busy = active;
+  if (active) latestReceipt('message_processing');
+});
+contextBridge.exposeInMainWorld('fixtureRead', () => latestReceipt('message_read'));
 contextBridge.exposeInMainWorld('veilDesktop',{
   request:async(url,body)=>{
     const path=new URL(url,'https://fixture.invalid').pathname;
