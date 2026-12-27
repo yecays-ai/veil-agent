@@ -142,6 +142,54 @@ class ChatSendUITests(unittest.TestCase):
 
         return fixture, token, request
 
+    def test_phone_screen_request_is_notification_only_and_chat_gets_one_photo(self):
+        from PIL import Image
+
+        from veil.phone_activity import activity
+        from veil.tools.pending_approvals import request_screen_share
+
+        fixture, token, request = self.paired_chat()
+        chat = fixture.hub.chat
+        fixture._attach_chat(chat)
+        fixture.model.return_value = ('Photo received', 100, 20, 0)
+        key = activity(fixture.store.root / 'test', 'pair', device=token)['key']
+        with chat_browser(fixture, token) as (browser, port, expect):
+            phone = browser.new_page(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
+            phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}')
+            with patch('veil.autonomy.phone_push.has_subscription', return_value=True), patch('veil.server.settings_notices.phone_push.notify') as notify:
+                request_screen_share(chat, {'reason': 'Fictional screen request'})
+            notify.assert_called_once()
+            self.assertIn('想查看你的手机屏幕', notify.call_args.kwargs['body'])
+            self.assertEqual(notify.call_args.args[1], 'screen_share')
+            self.assertNotIn('approval', notify.call_args.kwargs)
+            self.assertNotIn('view', notify.call_args.kwargs)
+            request_id = chat.pending_approvals.screen_share_request()['id']
+            expect(phone.locator('[data-approval-id]')).to_have_count(0)
+            desktop = desktop_page(browser, request)
+            expect(desktop.locator('[data-approval-id]')).to_have_count(0)
+            probe = browser.new_page(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
+            with probe.expect_response(lambda response: '/api/pending-approvals' in response.url):
+                open_phone_chat(probe, port, token)
+            expect(probe.locator('[data-approval-id]')).to_have_count(0)
+            probe.close()
+            image = BytesIO()
+            Image.new('RGB', (24, 24), 'blue').save(image, 'JPEG')
+            url = f'http://127.0.0.1:{port}/api/mobile/screen-share'
+            headers = {'X-Token': key}
+            self.assertEqual(phone.request.get(url, headers=headers).json()['request_id'], request_id)
+            result = phone.request.post(url, headers=headers, data={
+                'request_id': request_id, 'data': base64.encodebytes(image.getvalue()).decode()})
+            self.assertEqual(result.status, 200)
+            fixture._run_one_chat_input(chat)
+            open_phone_chat(phone, port, token)
+            row = phone.locator(f'[data-message-id="phone-screen-{request_id}"]')
+            expect(row).to_have_count(1)
+            expect(row.locator('img')).to_be_visible()
+            expect(phone.get_by_text('Photo received', exact=True)).to_be_visible()
+            expect(phone.locator('[data-approval-id]')).to_have_count(0)
+            expect(phone.get_by_text('Fictional screen request', exact=False)).to_have_count(0)
+            expect(phone.get_by_text('我主动分享的图片', exact=False)).to_have_count(0)
+
     def test_live_answer_and_quote_follow_edit_and_deletion(self):
         from tests.test_free_reply import _text_message, _tool_message
         fixture, token, request = self.paired_chat(tools={'enabled': True, 'max_steps': 4})

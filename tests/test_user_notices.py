@@ -322,7 +322,7 @@ class UserNoticeTests(NoticeFixture):
             f"approval:{item['id']}:request", f"approval:{item['id']}:decision"])
 
         notify.assert_called_once_with(self.cfg, 'approval', store=self.chat.store, approval=item['id'],
-                                       view=(self.hub, self.hub.events[0]['id']), body=None)
+                                       view=(self.hub, self.hub.events[0]['id']))
 
     def test_decision_and_old_printer_original_roll_without_another_tool_call(self):
         settings_notices.connect_approval_timeline(self.hub, self.chat)

@@ -495,6 +495,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
         ...e.media,
         kind: e.media.kind || (e.media.mime?.startsWith("audio/") ? "voice" : e.media.mime?.startsWith("image/") ? "image" : "file"),
       };
+    if (id.startsWith("phone-screen-") && msg.media?.kind === "image") msg.content = "";
     applyCard(msg, e);
     rows.set(id, e.recalled ? recalledMessage(msg) : msg);
   }
