@@ -113,7 +113,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           return;
         }
       }
-      if (fromUser || e.history || e.footprint_group || immediates.has(e.kind)) {
+      if (fromUser || e.history || immediates.has(e.kind)) {
         applyEvents([e]);
         return;
       }
@@ -168,8 +168,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
             )
           )
             togetherDirty = true;
-          if (data.events.some(e => !e.footprint_group &&
-            (e.kind === "notice" || e.kind === "interaction_activity" || e.virtual_card)))
+          if (data.events.some(e => e.kind === "notice" || e.kind === "interaction_activity" || e.virtual_card))
             nextWallet = 0;
         }
         setSnapshot((old) => ({ ...old, ...data, events: [] }));

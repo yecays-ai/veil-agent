@@ -18,6 +18,7 @@ LEGACY_NAMES = {
     'edit_lan_notes': 'profile_replace',
     'field_trip': 'browser',
     'fingerprint_file': 'file_hash',
+    'footprints': 'check_phone',
     'ghost_mode': 'stay_silent',
     'inspect_the_specimen': 'get_file_info',
     'lab_file_digest': 'file_hash',
