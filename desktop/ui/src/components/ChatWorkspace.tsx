@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type Dispatch, type SetStateAction } from "react";
 import type { ChatMessage, NavId, ReasoningEffort, StickerCatalog } from "../types/veil";
 import type { MobilePushState } from "../mobileTransport";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
@@ -49,7 +49,7 @@ interface ChatWorkspaceProps {
   phonePush?: MobilePushState | null;
   onPhonePush?: (enabled: boolean) => void;
   fail: (e: unknown) => void;
-  setError: (v: string) => void;
+  setError: Dispatch<SetStateAction<string>>;
 }
 
 export function ChatWorkspace({
@@ -139,7 +139,6 @@ export function ChatWorkspace({
     quote,
     name: displayName,
     userName,
-    fail,
     setError,
     flushReplies,
     syncComposing,
@@ -228,18 +227,16 @@ export function ChatWorkspace({
     }
   }
 
-  const sendRich = (label: string, payload: Record<string, unknown>) => delivery.send("[" + label + "]" + JSON.stringify(payload), true);
-
   const replying = !!snapshot?.busy;
   const chatOccupied = replying || snapshot?.message_action_busy || queuedReplies > 0;
-  const reply = async () => {
+  const reply = async (action: "request-reply" | "stop") => {
     if (lock.current) return;
-    if (!replying && queuedReplies) return flushReplies.current();
+    if (action === "request-reply" && queuedReplies) return flushReplies.current();
     lock.current = true;
     setSending(true);
     try {
-      await api(replying ? "/api/stop" : "/api/request-reply", {});
-      if (replying) flushReplies.current();
+      await api("/api/" + action, {});
+      if (action === "stop") flushReplies.current();
     } catch (e) {
       fail(e);
     } finally {
@@ -371,7 +368,8 @@ export function ChatWorkspace({
       />
       {!archiveContext && (
         <ChatComposer
-          onSend={delivery.send}
+          onSend={delivery.sendText}
+          onDraftChange={delivery.editDraft}
           onSendSticker={delivery.sendSticker}
           stickerPacks={stickerCatalog.packs}
           onStickerCatalog={fetchStickerCatalog}
@@ -379,16 +377,11 @@ export function ChatWorkspace({
             fetchStickerCatalog({ pack, name: file.name.replace(/\.[^.]+$/, "").slice(0, 10) || "表情", data: await encodeFile(file) }, true)
           }
           stickers={stickers}
-          onSendFiles={delivery.sendFiles}
           onSendVoice={delivery.sendVoice}
           onSendTransfer={(amount, note) => sendCard("create_transfer", { amount: amount.toFixed(2), note })}
           onSendGift={(icon, content) => sendCard("create_gift", { icon, content })}
-          onSendWhisper={(secret, hint) => sendRich("悄悄话", { secret, hint })}
-          onSendDecision={(question, options) => {
-            if (!options.length) return Promise.resolve(false);
-            const value = crypto.getRandomValues(new Uint32Array(1))[0];
-            return sendRich("小决定", { question, options, result: options[value % options.length] });
-          }}
+          onSendWhisper={delivery.sendWhisper}
+          onSendDecision={delivery.sendDecision}
           onAddStickyNote={async (content) => {
             const id = stickyRequest.current.get(content) || crypto.randomUUID().replaceAll("-", "");
             stickyRequest.current.set(content, id);
@@ -402,7 +395,7 @@ export function ChatWorkspace({
               return false;
             }
           }}
-          onRequestReply={reply}
+          onReplyAction={reply}
           onTrayOpenChange={(open) => {
             tray.current = open;
             syncComposing(composerPresence(), true);
@@ -444,7 +437,7 @@ export function ChatWorkspace({
         <p className="mt-2 text-sm" style={{color:"var(--veil-ink-muted)"}}>历史聊天会保留，只重置当前对话上下文。</p>
         <div className="flex justify-end gap-2 mt-4">
           <button type="button" onClick={() => setConfirmNew(false)} className="px-4 py-2 rounded-full text-sm">取消</button>
-          <button type="button" disabled={newConversationDisabled} onClick={() => { if (newConversationDisabled || lock.current) return; setConfirmNew(false); setChatSettingsOpen(false); void delivery.send("/new", true); }} className="px-4 py-2 rounded-full text-sm" style={{background:"var(--veil-accent-soft)",color:"var(--veil-accent)"}}>开始</button>
+          <button type="button" disabled={newConversationDisabled} onClick={() => { if (newConversationDisabled || lock.current) return; setConfirmNew(false); setChatSettingsOpen(false); void delivery.send("/new"); }} className="px-4 py-2 rounded-full text-sm" style={{background:"var(--veil-accent-soft)",color:"var(--veil-accent)"}}>开始</button>
         </div>
       </ModalShell>
       <ChatSettingsDrawer

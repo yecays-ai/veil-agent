@@ -166,9 +166,10 @@ class Chat:
     def background_turn(self, run_id, **kwargs):
         return chat_delivery.background_turn(self, run_id, **kwargs)
 
-    def start_new_conversation(self):
+    def start_new_conversation(self, *, queued=False):
         self.paused_tasks.cancel_paused_task('new_conversation')
-        if (uncommitted := self.recover_uncommitted_incoming()[0]):
+        # A queued /new is a FIFO barrier. Any pending inputs now belong to the new session.
+        if not queued and (uncommitted := self.recover_uncommitted_incoming()[0]):
             self.cancel_incoming([r['message_id'] for r in uncommitted if r.get('message_id')], reason='new_conversation')
         payload = json.dumps({'start': len(self.store.read_incremental(self.path)), 'started_at': now()}) + '\n'
         atomic_write_bytes(self.session_path, payload.encode('utf-8'))
@@ -315,64 +316,92 @@ class Chat:
         channel.check_reply(self.turn.reply_route, self.turn.reply_origin)
         return channel
 
-    def persist_incoming(self, text, message_id, media=None, source=None, *, received=None):
+    def accepts_voice_audio(self, media):
+        modalities = self.cfg.provider.get('input_modalities')
+        return media.get('mime') == 'audio/wav' and isinstance(modalities, list) and 'audio' in modalities
+
+    def persist_incoming(self, text, message_id, media=None, source=None, *, received=None, stopped=False, after_media=None):
         event = {'role': 'user', 'content': text, 'request_id': message_id, 'message_id': message_id or uuid.uuid4().hex,
                  'time': received or now(), 'state': 'received', 'source': source,
                  **({'media': self._compact_media(media)} if isinstance(media, dict) else {})}
+        if after_media:
+            event['after_media'] = after_media
+        if stopped:
+            event['stopped'] = True
+        if media and self.accepts_voice_audio(media):
+            event['native_audio'] = True
         self.store.append(f'{self.cfg.id}/incoming-submissions.jsonl', event)
         return event['message_id']
 
-    def _write_incoming_state(self, message_ids, state, **detail):
+    def record_incoming_state(self, message_ids, state, **detail):
         for mid in dict.fromkeys(m for m in message_ids if isinstance(m, str) and m):
             self.store.append(f'{self.cfg.id}/incoming-submissions.jsonl', {'message_id': mid, 'state': state, 'time': now(), **detail})
 
     def mark_incoming_processing(self, message_ids):
-        self._write_incoming_state(message_ids, 'processing')
+        self.record_incoming_state(message_ids, 'processing')
 
     def commit_incoming(self, message_ids):
-        self._write_incoming_state(message_ids, 'committed')
+        self.record_incoming_state(message_ids, 'committed')
 
     def fail_incoming(self, message_ids, reason='failed'):
-        self._write_incoming_state(message_ids, 'failed', reason=str(reason))
+        self.record_incoming_state(message_ids, 'failed', reason=str(reason))
 
     def cancel_incoming(self, message_ids, reason='cancelled'):
-        self._write_incoming_state(message_ids, 'cancelled', reason=str(reason))
-
-    def mark_incoming_uncertain(self, message_ids, reason='uncertain'):
-        self._write_incoming_state(message_ids, 'uncertain', reason=str(reason))
+        self.record_incoming_state(message_ids, 'cancelled', reason=str(reason))
 
     def recover_uncommitted_incoming(self, history=None):
-        """Return queueable rows and IDs protected by canonical delivery or an uncertain outcome."""
-        rows = self.store.read_incremental(f'{self.cfg.id}/incoming-submissions.jsonl')
+        """Reconcile the submission journal with saved chat before deciding what can run."""
+        entries = {}
+        for event in self.store.read_incremental(f'{self.cfg.id}/incoming-submissions.jsonl'):
+            mid, state = event.get('message_id'), event.get('state')
+            if not mid:
+                continue
+            if (state == 'received' and 'content' in event) or event.get('submission_digest'):
+                entries.pop(mid, None)  # A retry joins the queue at its new position.
+                entries[mid] = (event, state)
+            elif mid in entries:
+                original, previous = entries[mid]
+                if state == 'user_stop':
+                    entries[mid] = ({**original, 'stopped': True}, previous)
+                elif state == 'failed' and event.get('reason') == 'stopped':
+                    if external_chat_source(original.get('source')):
+                        entries[mid] = (original, 'received')
+                    else:
+                        del entries[mid]  # Local submission rejected during exit.
+                else:
+                    entries[mid] = (original, state)
+
         if history is None:
             history = self.store.read_incremental(self.path)
-        committed = {r['message_id'] for r in history if r.get('message_id')}
-        defs, states = {}, {}
-        for row in rows:
-            if not (mid := row.get('message_id')):
+        for saved in history:
+            if saved.get('role') != 'user' or not (mid := saved.get('message_id')):
                 continue
-            st = row.get('state')
-            if st == 'received' and 'content' in row:
-                defs[mid] = row
-            if st == 'failed' and row.get('reason') == 'stopped' and external_chat_source(defs.get(mid, {}).get('source')):
-                st = 'received'
-            states[mid] = 'committed' if mid in committed else st
-        recover, uncertain = [], []
-        for mid, st in states.items():
-            if st == 'processing':
+            # The original request survives edits. A blocked bubble carries its own receipt.
+            original = entries[mid][0] if mid in entries and not saved.get('delivery_rejected') else saved
+            entries[mid] = (original, 'committed')
+
+        pending, settled, uncertain = [], [], []
+        for mid, (item, state) in entries.items():
+            if state == 'processing':
                 uncertain.append(mid)
-            elif st == 'received' and (defn := defs.get(mid)):
-                media = defn.get('media')
-                fname = media.get('filename') if isinstance(media, dict) else None
-                if fname and not (self.store.root / self.cfg.id / 'media' / fname).is_file():
+            if state == 'received':
+                media = item.get('media') or {}
+                local = not external_chat_source(item.get('source'))
+                if local and item['content'] == '/quit':
+                    state = 'cancelled'
+                elif (name := media.get('filename')) and not (self.store.root / self.cfg.id / 'media' / name).is_file():
                     self.fail_incoming([mid], reason='media_missing')
-                elif isinstance(media, dict) and media.get('kind') != 'voice' and not external_chat_source(defn.get('source')):
+                    state = 'failed'
+                elif local and media and media.get('kind') != 'voice' and not item.get('stopped'):
                     self.fail_incoming([mid], reason='interrupted_image_send')
+                    state = 'failed'
                 else:
-                    recover.append(defn)
+                    pending.append(item)
+                    continue
+            settled.append((item, state))
         if uncertain:
-            self.mark_incoming_uncertain(uncertain, reason='interrupted_during_processing')
-        return recover, committed | {mid for mid, state in states.items() if state in ('processing', 'uncertain')}
+            self.record_incoming_state(uncertain, 'uncertain', reason='interrupted_during_processing')
+        return pending, settled
 
     def _photo_content(self, text, media, *, historical=False):
         if not isinstance(media, dict):

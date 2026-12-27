@@ -2,17 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import { AudioRecorder, useAudioRecorder } from "./vendor/audio-recorder";
 import "./voice-recorder-theme.css";
 import { ChevronDown, Plus, Sparkles, Square, X } from "lucide-react";
-import type { ChatMessage, ReasoningEffort } from "../types/veil";
+import type { ChatMessage, ChatUploads, ReasoningEffort } from "../types/veil";
 import { RequestReplyStarIcon, SendSoftIcon, TranslateSoftIcon } from "./icons/VeilIcons";
 import { prepareChatFile } from "./LiveMedia";
 import { ComposerDrawer, type DrawerActions, type MobileModelPickerProps, type TrayTab } from "./ComposerDrawer";
 import { errorMessage, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
 
 interface ChatComposerProps extends DrawerActions {
-  onSend: (text: string) => Promise<boolean> | void;
-  onSendFiles?: (files: File[], caption: string) => Promise<boolean>;
+  onSend: (text: string, setText: React.Dispatch<React.SetStateAction<string>>, uploads?: ChatUploads) => Promise<void>;
+  onDraftChange: (text: string) => void;
   onSendVoice?: (blob: Blob, duration: number) => Promise<void>;
-  onRequestReply: () => void;
+  onReplyAction: (action: "request-reply" | "stop") => void;
   onTrayOpenChange: (open: boolean) => void;
   showTranslation: boolean;
   onToggleTranslation: () => void;
@@ -51,9 +51,9 @@ function FilePreview({ file, remove }: { file: File; remove: () => void }) {
 
 export function ChatComposer({
   onSend,
-  onSendFiles,
+  onDraftChange,
   onSendVoice,
-  onRequestReply,
+  onReplyAction,
   onTrayOpenChange,
   showTranslation,
   onToggleTranslation,
@@ -72,7 +72,6 @@ export function ChatComposer({
 }: ChatComposerProps) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
-  const [sendingFiles, setSendingFiles] = useState(false);
   const [preparingFiles, setPreparingFiles] = useState(false);
   const [fileError, setFileError] = useState("");
   const [keyboardVisible, setKeyboardVisible] = useState(false);
@@ -150,28 +149,12 @@ export function ChatComposer({
     return () => document.removeEventListener("pointerdown", handleOutside);
   }, [depthMenuOpen, trayOpen, onTrayOpenChange]);
 
-  const submit = async () => {
-    if (voiceActive) return;
-    const trimmed = text.trim();
-    if ((!trimmed && !files.length) || disabled || sendingFiles || preparingFiles) return;
-    if (files.length) {
-      if (!onSendFiles) return setFileError("文件发送暂不可用");
-      setSendingFiles(true);
-      setFileError("");
-      try {
-        if (!(await onSendFiles(files, trimmed))) return setFileError("发送失败，请重试");
-      } catch {
-        return setFileError("发送失败，请重试");
-      } finally {
-        setSendingFiles(false);
-      }
-      setFiles((current) => current.filter((file) => !files.includes(file)));
-      setText((prev) => (prev.trim() === trimmed ? "" : prev));
-    } else {
-      setText("");
-      if ((await onSend(trimmed)) === false) return setText((prev) => (prev ? trimmed + "\n" + prev : trimmed));
-    }
-    if (textareaRef.current) textareaRef.current.style.height = compactMobile ? "24px" : "44px";
+  const canSend = (!!text.trim() || files.length > 0) && !disabled && !voiceActive && !preparingFiles;
+  const submit = () => {
+    if (!canSend) return;
+    setFileError("");
+    const accepted = (file: File) => setFiles((current) => current.filter((item) => item !== file));
+    void onSend(text, setText, files.length ? { files, accepted } : undefined);
   };
 
   const chooseFiles = async (selected: File[]) => {
@@ -198,8 +181,6 @@ export function ChatComposer({
       setPreparingFiles(false);
     }
   };
-
-  const canSend = (!!text.trim() || files.length > 0) && !disabled && !voiceActive && !sendingFiles && !preparingFiles;
 
   const voiceRecorder = (
     <div
@@ -253,7 +234,7 @@ export function ChatComposer({
     <button
       type="button"
       {...focusGuard}
-      onClick={() => { if (trayOpen) setTrayState(false); onRequestReply(); }}
+      onClick={() => { if (trayOpen) setTrayState(false); onReplyAction("request-reply"); }}
       disabled={disabled}
       className="relative w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 transition-all active:scale-95 hover:bg-black/[0.04]"
       style={{ color: "var(--veil-ink-secondary)" }}
@@ -269,7 +250,7 @@ export function ChatComposer({
     <button
       type="button"
       {...focusGuard}
-      onClick={showStopMode ? onRequestReply : submit}
+      onClick={showStopMode ? () => onReplyAction("stop") : submit}
       disabled={!showStopMode && !canSend}
       data-mode={showStopMode ? "stop" : "send"}
       className="w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 transition-all duration-150 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed hover:brightness-105 active:scale-95"
@@ -345,7 +326,10 @@ export function ChatComposer({
       disabled={voiceActive}
       rows={compactMobile ? 1 : 2}
       value={text}
-      onChange={(e) => setText(e.target.value)}
+      onChange={(e) => {
+        onDraftChange(e.target.value);
+        setText(e.target.value);
+      }}
       onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
       placeholder={`和 ${peterName} 说点什么…`}
       className={

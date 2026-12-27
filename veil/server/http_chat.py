@@ -79,7 +79,10 @@ class ChatRoutes:
                 and isinstance(media_id, str)
                 and (self.hub.media.info(media_id) or {}).get('kind') == 'voice'):
             source = 'voice_wake'
-        result, message = self.hub.submit(text, request_id, media_id, source=source)
+        after_media = body.get('after_media')
+        if after_media is not None and (not isinstance(after_media, str) or not 0 < len(after_media) <= 100):
+            return http_response(400, {'error': 'after_media'})
+        result, message = self.hub.submit(text, request_id, media_id, source=source, after_media=after_media)
         if result == 'blocked':
             return http_response(200, {'ok': True, 'delivery_rejected': 'blocked'})
         if result in ('accepted', 'duplicate'):

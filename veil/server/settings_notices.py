@@ -419,6 +419,9 @@ def stop_turn(hub):
             hub.background_state.request_interrupt()
         elif active:
             hub.chat.user_stop.set()
+        if stopped := hub.input_coordinator.stop_pending(active):
+            chat.record_incoming_state(stopped, 'user_stop')
+            active = True
         hub.cond.notify_all()
         if host_jobs := getattr(getattr(hub.chat, 'user_notices', None), 'host_jobs', None):
             stopped_job = host_jobs.stop_all() or stopped_job

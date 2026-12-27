@@ -32,8 +32,8 @@ export interface DrawerActions {
   onSendSticker: (sticker: StickerPayload) => void;
   onSendTransfer: (amount: number, note: string) => Promise<boolean> | void;
   onSendGift: (emoji: string, content: string) => Promise<boolean> | void;
-  onSendWhisper: (secret: string, hint: string) => Promise<boolean> | void;
-  onSendDecision: (question: string, options: string[]) => Promise<boolean> | void;
+  onSendWhisper: (secret: string, hint: string, confirm: () => void) => Promise<boolean> | void;
+  onSendDecision: (question: string, options: string[], confirm?: () => void) => Promise<boolean> | void;
   onAddStickyNote: (content: string) => Promise<boolean> | void;
 }
 
@@ -100,11 +100,15 @@ export function ComposerDrawer({
   const [stickyText, setStickyText] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const clearWhisper = () => {
+    setWhisperSecret((value) => value === whisperSecret ? "" : value);
+    setWhisperHint((value) => value === whisperHint ? "" : value);
+  };
   const notePanel =
     trayTab === "gift"
       ? { title: "送一份礼物", value: giftContent, set: setGiftContent, placeholder: "写下礼物内容…", send: "送出礼物", submit: () => onSendGift(giftEmoji.trim() || "🎁", giftContent.trim()) }
       : trayTab === "whisper"
-        ? { title: "悄悄话", value: whisperSecret, set: setWhisperSecret, placeholder: "写下悄悄话…", send: "折好发送", submit: () => onSendWhisper(whisperSecret.trim(), whisperHint.trim()) }
+        ? { title: "悄悄话", value: whisperSecret, set: setWhisperSecret, placeholder: "写下悄悄话…", send: "折好发送", submit: () => onSendWhisper(whisperSecret.trim(), whisperHint.trim(), clearWhisper) }
         : trayTab === "sticky"
           ? { title: "贴便签", value: stickyText, set: setStickyText, placeholder: "写一张便签，会同步贴进生活记录…", send: "贴上去", submit: () => onAddStickyNote(stickyText.trim()) }
           : null;
@@ -124,8 +128,7 @@ export function ComposerDrawer({
         ? async (e: React.FormEvent) => {
             e.preventDefault();
             if (!notePanel.value.trim() || (await notePanel.submit()) === false) return;
-            notePanel.set("");
-            if (trayTab === "whisper") setWhisperHint("");
+            if (trayTab !== "whisper") notePanel.set("");
             setTrayTab("main");
           }
         : undefined;
@@ -442,8 +445,9 @@ export function ComposerDrawer({
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (!customDecisionQ.trim()) return;
-                  if ((await onSendDecision(customDecisionQ.trim(), ["好呀，听你的", "再考虑五分钟", `交由 ${peterName} 买单`])) === false) return;
-                  setCustomDecisionQ("");
+                  const clear = () => setCustomDecisionQ((value) => value === customDecisionQ ? "" : value);
+                  const options = ["好呀，听你的", "再考虑五分钟", `交由 ${peterName} 买单`];
+                  if ((await onSendDecision(customDecisionQ.trim(), options, clear)) === false) return;
                   setTrayTab("main");
                 }}
                 className="flex items-center gap-2 shrink-0"

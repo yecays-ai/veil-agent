@@ -1,6 +1,30 @@
 import { useRef, type Dispatch, type SetStateAction } from "react";
-import type { ChatMessage, ChatMedia, StickerPayload } from "./types/veil";
-import { api, projectEvents, messageStamp } from "./liveChat";
+import type { ChatMessage, ChatMedia, ChatUploads, StickerPayload } from "./types/veil";
+import { api, messageStamp } from "./liveChat";
+import { errorMessage } from "./components/uiPrimitives";
+
+type SendSource = "draft" | "action" | "file" | "decision" | "whisper";
+type Decision = { question: string; options: string[] };
+type Submission = { id: string; content: string; confirm: (late: boolean) => void; key?: string; afterMedia?: string };
+
+// Compare the submitted part as it goes over the wire. Preserve edits to the next draft verbatim.
+function remainingDraft(value: string, original: string) {
+  const text = value.trimStart();
+  const boundary = text.indexOf("\n", original.length);
+  const submitted = boundary < 0 ? text : text.slice(0, boundary);
+  if (submitted.trimEnd() === original) return boundary < 0 ? "" : text.slice(boundary + 1);
+}
+
+function deliveryUncertain(error: unknown) {
+  const status = (error as { status?: number })?.status;
+  return !status || status >= 500;
+}
+
+function draw(decision: Decision) {
+  const { options } = decision;
+  const value = crypto.getRandomValues(new Uint32Array(1))[0];
+  return "[小决定]" + JSON.stringify({ ...decision, result: options[value % options.length] });
+}
 
 type Owner = {
   lock: { current: boolean };
@@ -10,8 +34,7 @@ type Owner = {
   quote: ChatMessage | null;
   name: string;
   userName: string;
-  fail: (error: unknown) => void;
-  setError: (v: string) => void;
+  setError: Dispatch<SetStateAction<string>>;
   flushReplies: { current: () => void };
   syncComposing: (active: boolean, activity?: boolean, renew?: boolean) => void;
   composerPresence: () => boolean;
@@ -59,19 +82,20 @@ export function useChatDelivery({
   quote,
   name,
   userName,
-  fail,
   setError,
   flushReplies,
   syncComposing,
   composerPresence,
 }: Owner) {
-  const pending = useRef(new Map<string, string>()),
-    sendingRequests = useRef(new Map<string, boolean>()),
+  const currentQuote = useRef(quote);
+  currentQuote.current = quote;
+  const retries = useRef(new Map<SendSource, Submission>()),
+    sendError = useRef<{ id: string; text: string } | null>(null),
+    inFlight = useRef<{ id: string; resolve: () => void } | null>(null),
     localUrls = useRef(new Map<string, string>()),
     stickerTail = useRef<Promise<unknown> | null>(null);
-  const captionRequests = useRef(new Map<string, string>());
   const fileRequests = useRef(
-    new WeakMap<File, { uploadId: string; requestId: string; mediaId?: string; sent?: boolean }>(),
+    new WeakMap<File, { uploadId: string; requestId: string; mediaId?: string; afterMedia?: string }>(),
   );
   function releaseUrl(id: string, delay = 0) {
     const url = localUrls.current.get(id);
@@ -81,10 +105,20 @@ export function useChatDelivery({
     else URL.revokeObjectURL(url);
   }
   function acknowledge(id: string) {
-    if (sendingRequests.current.has(id)) sendingRequests.current.set(id, true);
+    if (inFlight.current?.id === id) inFlight.current.resolve();
+    const error = sendError.current;
+    if (error?.id === id) {
+      setError((current) => current === error.text ? "" : current);
+      sendError.current = null;
+    }
+    for (const [source, retry] of retries.current) {
+      if (retry.id !== id) continue;
+      retries.current.delete(source);
+      retry.confirm(true);
+    }
     releaseUrl(id, 250);
   }
-  function optimistic(id: string, content: string, media?: ChatMedia, pendingVoice = false) {
+  function optimistic(id: string, content: string, media?: ChatMedia) {
     const at = new Date();
     const message: ChatMessage = {
       id,
@@ -95,16 +129,21 @@ export function useChatDelivery({
       ...messageStamp(at),
       sentAt: at.toISOString(),
       pending: true,
-      pendingVoice,
+      pendingVoice: media?.kind === "voice",
       media,
     };
     setMessages((old) => (old.some((m) => m.id === id) ? old : [...old, message]));
   }
+  function preview(id: string, text: string, data: Blob, media: Pick<ChatMedia, "kind" | "name" | "duration">) {
+    const localUrl = URL.createObjectURL(data);
+    localUrls.current.set(id, localUrl);
+    optimistic(id, text, { ...media, id, localUrl, mime: data.type });
+  }
   function removeOptimistic(id: string) {
-    setMessages((old) => old.filter((m) => m.id !== id || !m.pending));
+    setMessages((old) => old.filter((m) => m.id !== id || !m.pending || (m.media && !m.media.localUrl)));
     releaseUrl(id);
   }
-  const quoted = (text: string) => {
+  const quoted = (text: string, quote: ChatMessage | null) => {
     if (!quote) return text;
     const author = quote.sender === "peter" ? name : userName;
     return `> ${author}：\n> ${quote.content.split("\n").join("\n> ")}\n\n${text}`;
@@ -112,6 +151,7 @@ export function useChatDelivery({
   function beginSend() {
     lock.current = true;
     setSending(true);
+    sendError.current = null;
     setError("");
     flushReplies.current();
   }
@@ -120,35 +160,134 @@ export function useChatDelivery({
     setSending(false);
     syncComposing(composerPresence());
   }
-  async function deliver(body: { text: string; request_id: string; media?: { id: string } }) {
-    sendingRequests.current.set(body.request_id, false);
+  async function deliver(body: { text: string; request_id: string; after_media?: string; media?: { id: string } }) {
+    const received = new Promise<void>((resolve) => {
+      inFlight.current = { id: body.request_id, resolve };
+    });
     try {
-      await api("/api/send", body);
-    } catch (error) {
-      if (!sendingRequests.current.get(body.request_id)) throw error;
+      await Promise.race([api("/api/send", body), received]);
     } finally {
-      sendingRequests.current.delete(body.request_id);
+      inFlight.current = null;
     }
   }
-  async function send(text: string, rich = false) {
+  async function sendFile(file: File, group: string, accepted: () => void, afterMedia?: string) {
+    const kind = file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video" : "file";
+    let row = fileRequests.current.get(file);
+    if (!row) {
+      row = {
+        uploadId: crypto.randomUUID().replaceAll("-", ""),
+        requestId: kind === "image" ? "photo-" + group + "_" + crypto.randomUUID() : crypto.randomUUID(),
+        afterMedia,
+      };
+      fileRequests.current.set(file, row);
+    }
+    const text = { image: "[图片]", video: "[视频]", file: "[PDF]" }[kind];
+    if (!row.mediaId) {
+      preview(row.requestId, text, file, { kind, name: file.name });
+      try {
+        const result = await api<{ media: { id: string } }>("/api/media", {
+          mime: file.type, name: file.name, upload_id: row.uploadId, data: await encodeFile(file),
+        });
+        row.mediaId = result.media.id;
+      } catch (e) {
+        removeOptimistic(row.requestId);
+        setError(errorMessage(e));
+        return false;
+      }
+    }
+    const message = { content: text, id: row.requestId, afterMedia: row.afterMedia, confirm: accepted };
+    return (await sendPart("file", message, row.mediaId)) && row.requestId;
+  }
+
+  async function send(
+    input: string | Decision, source: SendSource = "action", onConfirmed?: (late: boolean) => void, uploads?: ChatUploads,
+  ): Promise<boolean> {
     if (lock.current) return false;
-    beginSend();
-    const content = rich ? text : quoted(text);
-    const id = pending.current.get(content) || crypto.randomUUID();
-    pending.current.set(content, id);
-    if (!content.startsWith("/")) optimistic(id, content);
-    try {
-      await deliver({ text: content, request_id: id });
-      pending.current.delete(content);
-      setQuote(null);
-      return true;
-    } catch (e) {
-      removeOptimistic(id);
-      fail(e);
+    if (uploads && typeof input === "string" && input.trimStart().startsWith("/")) {
+      setError("带附件的消息不能执行命令");
       return false;
+    }
+    const selected = source === "draft" ? currentQuote.current : null;
+    const confirm = (late: boolean) => {
+      if (selected && currentQuote.current === selected) {
+        currentQuote.current = null;
+        setQuote(null);
+      }
+      onConfirmed?.(late);
+    };
+    beginSend();
+    try {
+      let afterMedia: string | undefined;
+      if (uploads) {
+        syncComposing(true);
+        const group = crypto.randomUUID();
+        for (const file of uploads.files) {
+          const accept = () => uploads.accepted(file);
+          const id = await sendFile(file, group, accept, afterMedia);
+          if (!id) return false;
+          afterMedia = id;
+        }
+      }
+      if (!input) {
+        confirm(false);
+        return true;
+      }
+      const retry = retries.current.get(source);
+      const key = typeof input === "string" ? input : JSON.stringify(input);
+      // A retry can belong to an older conversation. Only its server event may put it back here.
+      let message: Submission;
+      if (!uploads && retry?.key === key) message = onConfirmed ? { ...retry, confirm } : retry;
+      else {
+        const text = typeof input === "string" ? input : draw(input);
+        const content = quoted(text, selected);
+        message = { id: crypto.randomUUID(), key, afterMedia, content, confirm };
+        if (!content.startsWith("/")) optimistic(message.id, content);
+      }
+      return await sendPart(source, message);
     } finally {
       endSend();
     }
+  }
+
+  async function sendPart(source: SendSource, message: Submission, mediaId?: string): Promise<boolean> {
+    const { content, id } = message;
+    const awaitingOriginal = retries.current.get(source)?.id === id;
+    retries.current.delete(source);
+    try {
+      await deliver({ text: content, request_id: id, after_media: message.afterMedia, media: mediaId ? { id: mediaId } : undefined });
+    } catch (e) {
+      removeOptimistic(id);
+      sendError.current = { id, text: errorMessage(e) };
+      setError(sendError.current.text);
+      // Refusing a retry says nothing about the first request still being written.
+      if (awaitingOriginal || deliveryUncertain(e)) retries.current.set(source, message);
+      return false;
+    }
+    message.confirm(false);
+    return true;
+  }
+
+  function editDraft(text: string) {
+    const original = retries.current.get("draft")?.key;
+    if (original && remainingDraft(text, original) === undefined) retries.current.delete("draft");
+  }
+
+  async function sendText(value: string, setText: Dispatch<SetStateAction<string>>, uploads?: ChatUploads) {
+    if (lock.current) return;
+    const restore = (value: string) => setText((next) => next ? value + "\n" + next : value);
+    const pending = retries.current.get("draft")?.key;
+    const remaining = pending ? remainingDraft(value, pending) : undefined;
+    setText("");
+    if (pending && remaining !== undefined) {
+      const confirmed = await send(pending, "draft");
+      if (!confirmed) return restore(value.trim());
+    }
+    const text = (remaining ?? value).trim();
+    if (!text && !uploads) return;
+    const confirm = (late: boolean) => {
+      if (late) setText((current) => remainingDraft(current, text) ?? current);
+    };
+    if (!(await send(text, "draft", confirm, uploads)) && text) restore(text);
   }
 
   function sendSticker(sticker: StickerPayload) {
@@ -156,9 +295,7 @@ export function useChatDelivery({
       setError("正在发送上一条消息");
       return;
     }
-    const next = (stickerTail.current || Promise.resolve()).then(() =>
-      send(sticker.sendText || "", true),
-    );
+    const next = (stickerTail.current || Promise.resolve()).then(() => send(sticker.sendText || ""));
     stickerTail.current = next;
     syncComposing(true, true);
     void next.finally(() => {
@@ -168,94 +305,13 @@ export function useChatDelivery({
       }
     });
   }
-  function mediaKind(mime: string) {
-    return mime.startsWith("image/") ? "image" : mime.startsWith("video/") ? "video" : "file";
-  }
-  async function sendFiles(files: File[], caption: string) {
-    if (lock.current || !files.length) return false;
-    const trimmedCaption = caption.trim();
-    const captionText = trimmedCaption ? quoted(trimmedCaption) : "";
-    if (captionText.trimStart().startsWith("/")) {
-      setError("带附件的消息不能执行命令");
-      return false;
-    }
-    beginSend();
-    syncComposing(true);
-    const group = crypto.randomUUID();
-    const requests = files.map((file) => {
-      const kind = mediaKind(file.type);
-      let row = fileRequests.current.get(file);
-      if (!row) {
-        row = {
-          uploadId: crypto.randomUUID().replaceAll("-", ""),
-          requestId:
-            kind === "image" ? "photo-" + group + "_" + crypto.randomUUID() : crypto.randomUUID(),
-        };
-        fileRequests.current.set(file, row);
-      }
-      const text = { image: "[图片]", video: "[视频]", file: "[PDF]" }[kind];
-      return { file, row, kind, text };
-    });
-    for (const { file, row, kind, text } of requests)
-      if (!row.sent) {
-        const url = URL.createObjectURL(file);
-        localUrls.current.set(row.requestId, url);
-        optimistic(
-          row.requestId,
-          text,
-          { id: row.requestId, localUrl: url, mime: file.type, kind, name: file.name },
-        );
-      }
-    const captionKey = JSON.stringify([requests.map(({ row }) => row.requestId), captionText]);
-    const textRequestId = captionText ? captionRequests.current.get(captionKey) || crypto.randomUUID() : "";
-    if (captionText) {
-      captionRequests.current.set(captionKey, textRequestId);
-      optimistic(textRequestId, captionText);
-    }
-    try {
-      for (const { file, row, text } of requests) {
-        if (row.sent) continue;
-        if (!row.mediaId) {
-          const result = await api<{ media: { id: string } }>("/api/media", {
-            mime: file.type,
-            name: file.name,
-            upload_id: row.uploadId,
-            data: await encodeFile(file),
-          });
-          row.mediaId = result.media.id;
-        }
-        await deliver({ text, request_id: row.requestId, media: { id: row.mediaId } });
-        row.sent = true;
-      }
-      if (captionText) {
-        await deliver({ text: captionText, request_id: textRequestId });
-        captionRequests.current.delete(captionKey);
-      }
-      setQuote(null);
-      return true;
-    } catch (e) {
-      for (const { row } of requests) if (!row.sent) removeOptimistic(row.requestId);
-      if (captionText && textRequestId) removeOptimistic(textRequestId);
-      fail(e);
-      return false;
-    } finally {
-      endSend();
-    }
-  }
   async function sendVoice(file: Blob, duration: number) {
     if (lock.current) return;
     beginSend();
     syncComposing(true);
-    const temporary = crypto.randomUUID(),
-      url = URL.createObjectURL(file);
-    localUrls.current.set(temporary, url);
-    optimistic(
-      temporary,
-      "[voice message]",
-      { id: temporary, kind: "voice", mime: file.type, localUrl: url, duration },
-      true,
-    );
-    let draftId = temporary;
+    const temporary = crypto.randomUUID();
+    preview(temporary, "[voice message]", file, { kind: "voice", duration });
+    let requestId: string = temporary;
     try {
       const recording = await voiceWav(file);
       const res = await api<{ media: ChatMedia }>("/api/voice", {
@@ -265,38 +321,22 @@ export function useChatDelivery({
         send_first: true,
         duration,
       });
-      const requestId = "voice-send-" + res.media.id;
-      draftId = "voice-draft-" + res.media.id;
-      setMessages((old) =>
-        projectEvents(
-          old.filter((m) => m.id !== temporary),
-          [
-            {
-              id: 0,
-              kind: "voice_status",
-              time: new Date().toISOString(),
-              text: "",
-              request_id: requestId,
-              media: res.media,
-            },
-          ],
-        ),
-      );
+      requestId = "voice-send-" + res.media.id;
+      setMessages((old) => old.map((m) =>
+        m.id === temporary ? { ...m, id: requestId, requestId, media: res.media } : m,
+      ));
       releaseUrl(temporary);
       await deliver({ text: "[voice message]", request_id: requestId, media: { id: res.media.id } });
     } catch (e) {
-      setMessages((old) =>
-        old.map((message) =>
-          (message.id === temporary || message.id === draftId) && message.pending
-            ? {
-                ...message,
-                pending: false,
-                media: message.media && { ...message.media, delivery_error: "没能发送，可删除这条录音。" },
-              }
-            : message,
-        ),
-      );
-      fail(e);
+      const uncertain = requestId !== temporary && deliveryUncertain(e) &&
+        (e as { data?: { error?: string } })?.data?.error !== "media_storage";
+      const delivery_error = uncertain ? "语音发送结果尚未确认。" : "没能发送，可删除这条录音。";
+      setMessages((old) => old.map((message) =>
+        message.id === requestId && message.pending && message.media
+          ? { ...message, pending: false, media: { ...message.media, delivery_error } }
+          : message,
+      ));
+      if (!uncertain) setError(errorMessage(e));
     } finally {
       endSend();
     }
@@ -304,8 +344,13 @@ export function useChatDelivery({
 
   return {
     send,
+    sendText,
+    editDraft,
+    sendWhisper: (secret: string, hint: string, confirm: () => void) =>
+      send("[悄悄话]" + JSON.stringify({ secret, hint }), "whisper", confirm),
+    sendDecision: async (question: string, options: string[], confirm?: () => void) =>
+      options.length > 0 && send({ question, options }, "decision", confirm),
     sendSticker,
-    sendFiles,
     sendVoice,
     acknowledge,
     discardLocal: removeOptimistic,

@@ -5,7 +5,6 @@ import argparse
 import bisect
 from collections import OrderedDict
 from decimal import Decimal
-import hashlib
 import logging
 from pathlib import Path
 import secrets
@@ -21,7 +20,7 @@ from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles, media_ids a
 from veil.chat.delivery import (
     flush_autonomy_messages, settle_submission,
 )
-from veil.chat.session import run_chat
+from veil.chat.session import is_chat_command, run_chat
 from veil.core.agent_types import RequestNotSent, SavedBubble, UserError, external_chat_source, identity_names, now
 from veil.core.budget import ActivityState
 from veil.core.model_settings import SettingsConflict
@@ -48,10 +47,6 @@ MAX_LIVE_EVENTS, EVENT_TRIM_SLACK, APPROVAL_WAIT_SECONDS = 5000, 500, 600
 logger = logging.getLogger(__name__)
 
 
-def _submission_digest(text, media_ids):
-    return hashlib.sha256(text.encode('utf-8') + b'\0' + ','.join(media_ids).encode()).digest()
-
-
 class Hub:
     """Message list, single-lock input queue, and screen-pop bridge shared by the chat loop and HTTP handlers."""
 
@@ -74,8 +69,7 @@ class Hub:
         self.message_action_busy = False
         self.input_coordinator = InputCoordinator(
             is_stopping=lambda: self.stopping or self.stopped,
-            is_user_stop=self._interrupt_input_wait,
-            is_action=lambda item: isinstance(item, ChatAction), starting=starting,
+            is_user_stop=self._interrupt_input_wait, starting=starting,
         )
         self.cond = self.input_coordinator.cond
         self.background_state = BackgroundRunState(on_change=self.input_coordinator.notify_all)
@@ -139,19 +133,17 @@ class Hub:
         finally:
             self.input_coordinator.set_transcribing(False)
 
-    def _native_audio_input(self):
-        cfg = getattr(self.chat, 'cfg', None)
-        mod = cfg.provider.get('input_modalities') if cfg is not None else None
-        return isinstance(mod, list) and 'audio' in mod
-
     def _chat_input(self, queued, *, preview=False):
-        queued = queued if isinstance(queued, ChatInput) else ChatInput(str(queued), None)
         media, complete = queued.media, queued.complete
+        if queued.after_media in self.input_coordinator.retryable:
+            if not preview:
+                complete(False)
+            return None
         if isinstance(media, dict) and media.get('kind') == 'voice':
             media = self.media.info(media.get('id')) or media
             transcript, err = (media.get('transcript') or '').strip(), media.get('transcription_error')
-            native = media.get('mime') == 'audio/wav' and self._native_audio_input()
-            if not native and not transcript and not err:
+            native = not queued.stopped and self.chat is not None and self.chat.accepts_voice_audio(media)
+            if not native and not transcript and not err and not queued.stopped:
                 try:
                     transcript, err = self._wait_voice_input(media, preview=preview)
                 except EOFError:
@@ -162,16 +154,9 @@ class Hub:
                 if preview:
                     return None
                 complete(False)
-                with self.media.lock:
-                    if row := self.media.index.get(media.get('id')):
-                        if err or row.get('transcript'):
-                            row.pop('delivery_error', None)
-                        media = dict(row)
-                if err and not media.get('transcript') and not media.get('transcription_error'):
-                    media['transcription_error'] = err
-                self.push('voice_status', '', media={**media, 'transcription_pending': False})
-                with self.cond:
-                    self.busy = False
+                current = self.media.info(media['id']) or media
+                if err and not current.get('transcript') and not current.get('transcription_error'):
+                    self.push('voice_status', '', media={**current, 'transcription_error': err})
                 return None
             media = self.media.info(media['id']) or dict(media)
             queued = ChatInput(('[voice message] ' + transcript).rstrip(), media, complete, queued.message_id, persisted=queued.persisted, source=queued.source)
@@ -198,10 +183,12 @@ class Hub:
         bg_yield = bool(self.chat and self.chat.bg and self.chat.bg.should_yield and self.chat.bg.should_yield())
         return bool(self.chat is not None and (self.chat.user_stop.is_set() or bg_yield))
 
-    def _chat_batch(self, first, *, transcribe=True):
-        return first if isinstance(first, ChatAction) else self._assemble_chat_batch(self.input_coordinator.drain_batch(first), transcribe=transcribe)
+    def _chat_batch(self, first):
+        if self.input_coordinator.is_barrier(first):
+            return first
+        return self._assemble_chat_batch(self.input_coordinator.drain_batch(first))
 
-    def _assemble_chat_batch(self, rows, *, consume=None, transcribe=True):
+    def _assemble_chat_batch(self, rows, *, consume=None):
         converted = []
         for row in rows:
             if external_chat_source(source := getattr(row, 'source', None)):
@@ -212,13 +199,7 @@ class Hub:
                     self.chat.cancel_incoming([row.message_id], reason=f'{source}_disabled')
                     self.push('error', f'{source.upper()} 已关闭，这条排队消息未处理。', request_id=row.message_id)
                     continue
-                if InputCoordinator.is_command(row) and not channel.command_binding_matches(row.message_id):
-                    self.chat.cancel_incoming([row.message_id], reason=f'{source}_binding_changed')
-                    self.push('error', f'{source.upper()} 原绑定已变更，这条排队命令未执行。', request_id=row.message_id)
-                    continue
-            if not transcribe:
-                converted.append(row)
-            elif (item := self._chat_input(row, preview=consume is not None)) is not None:
+            if (item := self._chat_input(row, preview=consume is not None)) is not None:
                 converted.append(item)
             elif consume is not None:
                 return None
@@ -270,7 +251,8 @@ class Hub:
             }
             self.push('trace', body, trace=trace, **extra)
         elif getattr(text, 'reset', False):
-            self.push('reset', body)
+            with self.cond:
+                self.push('reset', body, queued_ids=self.input_coordinator.queued_message_ids())
         elif getattr(text, 'is_error', False):
             with self.cond:
                 if rid and rid in self.emitted_error_requests:
@@ -300,9 +282,12 @@ class Hub:
         )
         with self.cond:
             if not outcome.committed:
-                self.input_coordinator.forget_submission(request_id)
+                inputs = self.input_coordinator
                 if isinstance(media, dict) and media.get('kind') == 'voice':
-                    self.push('voice_status', '', media=self.media.info(media['id']) or media)
+                    current = self.media.info(media['id']) or media
+                    self.push('voice_status', '', media={**current, 'delivery_pending': False, 'transcription_pending': False})
+                elif inputs.fail_submission(request_id) and not media and not external_chat_source(source):
+                    self.push('message_updated', '', message_id=request_id, delivery_rejected='unsent')
             if outcome.remove_preview:
                 self.push('message_removed', '', message_id=request_id)
             elif outcome.media:
@@ -324,63 +309,58 @@ class Hub:
             ))
 
     def _take_chat_input(self, text):
-        composing = not (isinstance(text, ChatAction) or InputCoordinator.is_command(text))
+        composing = not self.input_coordinator.is_barrier(text)
         if not isinstance(text, ChatAction):
             self.last_interaction = time.monotonic()
         if composing:
+            if text.stopped and self.chat is not None:
+                self.chat.user_stop.set()
             self.input_coordinator.wait_for_complete_expression(interruptible=True)
         with self.cond:
             if self.stopping or self.stopped:
                 raise EOFError
             self.busy = True
-            stopped = self.chat is not None and self.chat.user_stop.is_set()
-        item = self._chat_batch(text, transcribe=not stopped)
+        item = self._chat_batch(text)
         if composing and item is not None:
             orig = item.complete
             item.complete = lambda committed: (orig(committed), committed and self._flush_autonomy_messages())
         return item
 
     def input_fn(self, _prompt=''):
-        with self.cond:
-            self.busy, self.ready = False, True
-            if self.chat is not None:
-                self.chat.user_stop.clear()
-        text = None
         while True:
-            if text is None:
+            with self.cond:
                 text = self.input_coordinator.take()
-            if text is not None:
-                item, text = self._take_chat_input(text), None
-                if item is not None:
-                    return item
+                self.busy, self.ready = text is not None, True
                 if self.chat is not None:
                     self.chat.user_stop.clear()
-                continue
-            if self.stopping or self.stopped:
-                raise EOFError
-            self._flush_autonomy_messages()
-            if self.chat is not None and not self.is_user_composing() and time.monotonic() >= self.next_calendar_poll:
-                self.next_calendar_poll = time.monotonic() + 5
-                calendar = user_notices.claim_calendar_work(self.chat, time.monotonic() - self.last_interaction >= 1200)
+            while text is None:
+                if self.stopping or self.stopped:
+                    raise EOFError
+                self._flush_autonomy_messages()
+                if self.chat is not None and not self.is_user_composing() and time.monotonic() >= self.next_calendar_poll:
+                    self.next_calendar_poll = time.monotonic() + 5
+                    calendar = user_notices.claim_calendar_work(self.chat, time.monotonic() - self.last_interaction >= 1200)
+                    with self.cond:
+                        if (scheduled := calendar or user_notices.claim_due_scheduled_work(self.chat)) is not None:
+                            self.busy = True
+                            return ChatAction(*scheduled)
                 with self.cond:
-                    if (scheduled := calendar or user_notices.claim_due_scheduled_work(self.chat)) is not None:
-                        self.busy = True
-                        return ChatAction(*scheduled)
-            with self.cond:
-                if self.chat is not None and not self.is_user_composing():
-                    notices = getattr(self.chat, 'user_notices', None)
-                    try:
-                        notice, ids = notices.claim_wake() if notices is not None else ('', ())
-                    except UserError:
-                        ids = ()
-                    if ids:
-                        self.busy = True
-                        return ChatAction('system_notice', (notice, ids))
-            if (wake := self.background_state.claim_due(
-                    self.input_coordinator, self.glance, self.autonomy, self.activity,
-                    stopping=lambda: self.stopping or self.stopped, on_claim=lambda: setattr(self, 'busy', True))) is not None:
-                return wake
-            text = self.input_coordinator.take(timeout=0.5)
+                    if self.chat is not None and not self.is_user_composing():
+                        notices = getattr(self.chat, 'user_notices', None)
+                        try:
+                            notice, ids = notices.claim_wake() if notices is not None else ('', ())
+                        except UserError:
+                            ids = ()
+                        if ids:
+                            self.busy = True
+                            return ChatAction('system_notice', (notice, ids))
+                if (wake := self.background_state.claim_due(
+                        self.input_coordinator, self.glance, self.autonomy, self.activity,
+                        stopping=lambda: self.stopping or self.stopped, on_claim=lambda: setattr(self, 'busy', True))) is not None:
+                    return wake
+                text = self.input_coordinator.take(timeout=0.5)
+            if (item := self._take_chat_input(text)) is not None:
+                return item
 
     def request_stop(self):
         with self.cond:
@@ -423,66 +403,70 @@ class Hub:
     def use_model(self, role, model_id):
         return self._change_models(lambda m: m.use(role, model_id))
 
-    def _enqueue(self, text, media, request_id, persisted, source, received, digest, mid=None):
-        complete = lambda committed: self.finish_media_submission(committed, text, media, request_id, source, received)
-        if not media:
-            self.push('user', text, request_id=request_id, message_id=mid or request_id, source=source, **({'time': received} if received else {}))
-        elif isinstance(media, dict) and media.get('kind') == 'voice':
-            self.push('voice_status', '', media=media, request_id=request_id, **({'time': received} if received else {}))
+    def _enqueue(self, item, media, received, digest):
+        text, request_id, source = str(item), item.message_id, item.source
+        item.media = media
+        stamp = received or now()
+        restored = item.stopped and media and media.get('kind') != 'voice'
+        if not restored:
+            item.complete = lambda committed: self.finish_media_submission(committed, text, media, request_id, source, stamp)
+        kind = 'media_pending' if media and not restored else 'user'
+        self.push(kind, text, request_id=request_id, message_id=request_id, source=source, time=stamp,
+                  **({'media': media} if media else {}))
         self.emitted_error_requests.pop(request_id, None)
-        self.input_coordinator.remember_submission(request_id, digest)
-        self.input_coordinator.enqueue(ChatInput(text, media, complete, request_id, persisted=persisted, source=source))
+        self.input_coordinator.accept(request_id, digest)
+        self.input_coordinator.enqueue(item)
 
-    def submit(self, text, request_id, media_id=None, *, source=None, received=None):
+    def submit(self, text, request_id, media_id=None, *, source=None, received=None, after_media=None):
         media_ids = media_id if isinstance(media_id, list) else [media_id] if media_id is not None else []
         if any(not isinstance(m, str) or not MEDIA_ID_PATTERN.fullmatch(m) for m in media_ids):
             return SubmissionReceipt('media')
-        command = InputCoordinator.is_command(text)
-        if command and media_id is not None:
+        command = is_chat_command(text)
+        if command and (media_id is not None or after_media is not None):
             return SubmissionReceipt('media_command')
         inputs = self.input_coordinator
-        digest = _submission_digest(text, media_ids)
-        with inputs.admission(request_id, digest) as rejected:
+        digest = chat_interactions.submission_digest(text, media_ids)
+        item = ChatInput(text, None, message_id=request_id, persisted=self.chat is not None, source=source, after_media=after_media)
+        with inputs.admission(item, digest) as rejected:
             if rejected:
                 return SubmissionReceipt(rejected)
+            chat, external = self.chat, external_chat_source(source)
+            media = None
             try:
                 media = self.media.commit_uploads(media_id, request_id, digest)
-            except OSError:
-                return SubmissionReceipt('media_storage', '图片或语音文件没能保存到本机。')
-            if media_id is not None and not media:
-                return SubmissionReceipt('media')
-            chat, external = self.chat, external_chat_source(source)
-            persisted = chat is not None and (external or not command)
-            rejected_row = None
-            try:
-                # Serialize block changes with admission, so a new block cannot race
-                # with saving a message as delivered.
-                with chat.store.mutex if persisted and not external else nullcontext():
-                    blocked = persisted and not external and chat_interactions.relationship_state(chat)['character']['blocked']
+                if media_id is not None and not media:
+                    return SubmissionReceipt('media')
+                local = item.persisted and not external
+                with chat.store.mutex if local else nullcontext():
+                    blocked = local and not command and chat_interactions.relationship_state(chat)['character']['blocked']
                     if blocked:
-                        receipt, rejected_row = self._store_blocked_input(chat, text, media, request_id, source, received)
-                    elif persisted:
-                        chat.persist_incoming(text, request_id, media, source, **({'received': received} if received else {}))
+                        row = {'role': 'user', 'content': text, 'message_id': request_id, 'request_id': request_id,
+                               'source': source, 'time': received or now(), 'delivery_rejected': 'blocked', 'submission_digest': digest.hex(),
+                               **({'media': chat._compact_media(media)} if media else {})}
+                        chat.store.append(chat.path, row)
+                    elif item.persisted:
+                        chat.persist_incoming(text, request_id, media, source, received=received,
+                                              stopped=item.stopped, after_media=after_media)
             except (OSError, ValueError, UserError) as exc:
                 self.media.return_voice_to_draft(media, request_id)
-                return SubmissionReceipt('media_storage' if media else 'storage', str(exc) if isinstance(exc, UserError) else '消息没能写入本机记录。')
+                return SubmissionReceipt('media_storage' if media_id else 'storage', str(exc) if isinstance(exc, UserError) else '消息没能写入本机记录。')
             if blocked:
-                if rejected_row:
-                    if isinstance(media, dict) and media.get('kind') == 'voice':
-                        self.media.finish_voice(media)
-                    self.input_coordinator.remember_submission(request_id, digest)
-                    self.push('user', text, time=rejected_row['time'], source=source, **bubble_fields(self, rejected_row))
-                return receipt
+                if isinstance(media, dict) and media.get('kind') == 'voice':
+                    self.media.finish_voice(media)
+                with self.cond:
+                    inputs.accept(request_id, digest)
+                self.push('user', text, time=row['time'], source=source, **bubble_fields(self, row))
+                return SubmissionReceipt('blocked')
 
             with self.cond:
                 if not self.stopping and not self.stopped:
-                    self._enqueue(text, media, request_id, persisted, source, received, digest)
+                    self._enqueue(item, media, received, digest)
                     if not self.autonomy_busy:
                         self.busy = True
                     elif command:
                         self.background_state.request_interrupt()
                     return SubmissionReceipt('accepted')
-            if persisted and not external:
+            if local:
                 try:
                     chat.fail_incoming([request_id], reason='stopped')
                 except OSError:
@@ -490,20 +474,6 @@ class Hub:
             if not external:
                 self.media.return_voice_to_draft(media, request_id)
             return SubmissionReceipt('stopped')
-
-    def _store_blocked_input(self, chat, text, media, request_id, source, received):
-        row = {'role': 'user', 'content': text, 'message_id': request_id, 'request_id': request_id,
-               'source': source, 'time': received or now(), 'delivery_rejected': 'blocked',
-               **({'media': chat._compact_media(media)} if media else {})}
-        existing = next((r for r in reversed(chat.store.read_incremental(chat.path)) if r.get('message_id') == request_id), None)
-        if existing is not None:
-            previous = existing.get('media') or {}
-            previous_ids = _media_ids(previous)
-            ids = _media_ids(row.get('media'))
-            status = 'duplicate' if _submission_digest(existing.get('content') or '', previous_ids) == _submission_digest(text, ids) else 'conflict'
-            return SubmissionReceipt(status), None
-        chat.store.append(chat.path, row)
-        return SubmissionReceipt('blocked'), row
 
     def _remove_unreferenced_media(self, media):
         if not (candidates := set(_media_ids(*(media if isinstance(media, list) else [media])))):
@@ -568,18 +538,13 @@ class Hub:
 
     def claim_steer(self, *, wait=True):
         coord = self.input_coordinator
-        if coord._is_barrier(coord.peek_head()):
+        if not coord.steer_pending():
             return None
         if not wait:
-            return coord.preview_steer(
-                assemble=lambda rows, consume: self._assemble_chat_batch(rows, consume=consume),
-                is_input=lambda item: isinstance(item, ChatInput),
-            )
-        if coord.is_composing():
-            self.input_coordinator.wait_for_complete_expression(interruptible=True)
-            if self._interrupt_input_wait():
-                return None
-        first = coord.pop_steer_head()
+            return coord.preview_steer(assemble=self._assemble_chat_batch)
+        if not coord.wait_for_complete_expression(interruptible=True):
+            return None
+        first = coord.take(steer=True)
         return None if first is None else self._chat_batch(first)
 
     # ── Screen-pop bridge ──
@@ -638,7 +603,8 @@ class Hub:
         notices = getattr(self.chat, 'user_notices', None)
         jobs, agents = getattr(notices, 'host_jobs', None), getattr(notices, 'subagents', None)
         with self.cond:
-            data = {'events': self.events_after(after), 'busy': self.busy and not self.autonomy_busy,
+            busy = isinstance(self.input_coordinator.peek_head(), ChatInput) if self.autonomy_busy else self.busy
+            data = {'events': self.events_after(after), 'busy': busy,
                     'message_action_busy': self.message_action_busy,
                     'transcribing_voice': self.input_coordinator.transcribing_voice, 'stopping': self.stopping and not self.stopped,
                     'stopped': self.stopped, 'started_at': self.started_at, 'pending': self.pending, 'ready': self.ready,
@@ -683,6 +649,29 @@ def start_server(hub, token, port):
     return server
 
 
+def _restore_submissions(chat, hub):
+    history = chat.store.read_incremental(chat.path)
+    inputs = hub.input_coordinator
+    incoming, settled = chat.recover_uncommitted_incoming(history)
+    inputs.restore_receipts(settled, hub.media.info)
+    tracked_voice = {m['id'] for row in history if isinstance(m := row.get('media'), dict) and m.get('kind') == 'voice'}
+    for row in incoming:
+        mid, media, source = row['message_id'], row.get('media'), row.get('source')
+        if media and media.get('kind') == 'voice':
+            info = hub.media.info(media['id']) or {}
+            native = row.get('native_audio') and not row.get('stopped') and chat.accepts_voice_audio(media)
+            if not external_chat_source(source) and (info.get('delivery_error') or (info.get('transcription_error') and not native)):
+                settle_submission(chat, mid, False, media, source, media_files=hub.media)
+                inputs.accept(mid, chat_interactions.receipt_digest(row))
+                continue
+            tracked_voice.add(media['id'])
+        item = ChatInput(row.get('content') or '', media, message_id=mid, persisted=True, source=source,
+                         after_media=row.get('after_media'))
+        item.stopped = row.get('stopped', False)
+        hub._enqueue(item, media, row.get('time'), chat_interactions.receipt_digest(row))
+    hub.media.discard_unsent_voice(tracked_voice)
+
+
 def serve_chat(chat, hub, acceptance=False):
     hub.chat = chat
     hub.activity.bind(chat)
@@ -708,31 +697,7 @@ def serve_chat(chat, hub, acceptance=False):
     settings_notices.connect_approval_timeline(hub, chat, hub.publish_removed)
     settings_notices.start_maintenance(hub)
     restore_chat_timeline(hub, chat)
-    history = chat.store.read_incremental(chat.path)
-    incoming, protected = chat.recover_uncommitted_incoming(history)
-    # Rejected messages are not queued, but retries after a restart must not
-    # re-send them when the block has since been lifted.
-    for row in history:
-        if row.get('role') == 'user' and row.get('delivery_rejected') and (request_id := row.get('request_id')):
-            media = row.get('media') or {}
-            ids = _media_ids(media)
-            hub.input_coordinator.remember_submission(request_id, _submission_digest(row.get('content') or '', ids))
-    completed_voice = {
-        m['media'].get('id') for m in history
-        if isinstance(m.get('media'), dict) and m['media'].get('kind') == 'voice'
-    }
-    hub.media.discard_unsent_voice(completed_voice)
-    tracked_voice = completed_voice | {r['media']['id'] for r in incoming if r.get('media')}
-    for media in hub.media.index.values():
-        if media['request_id'] in protected and (digest := media.get('submission_digest')):
-            hub.input_coordinator.remember_submission(media['request_id'], bytes.fromhex(digest))
-        if media.get('kind') == 'voice' and media['id'] not in tracked_voice and media.get('delivery_pending'):
-            hub.push('user', media.get('transcript') or '', time=now(), history=True, media=dict(media))
-    for row in incoming:
-        mid, text, media = row.get('message_id'), row.get('content') or '', row.get('media')
-        mids = _media_ids(media)
-        hub._enqueue(text, media, row.get('request_id') or mid, True, row.get('source'), row.get('time'), _submission_digest(text, mids), mid)
-        hub.busy = True
+    _restore_submissions(chat, hub)
     hub.autonomy, hub.glance = (None, None) if acceptance else (AutonomyController(chat, hub), GlanceController(chat, hub))
     if hub.autonomy is not None:
         hub.autonomy.glance = hub.glance
