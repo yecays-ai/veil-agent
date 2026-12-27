@@ -104,7 +104,7 @@ class InvestigationCheckpoint:
 
     def tool_replay_guard(self, *, autonomy, checkpoint_resuming, history_events,
                           regeneration_parent_message_id, retry_of_request_id, task_id=None,
-                          current_rows=(), model_switched=None, resumed_run_id=None):
+                          current_rows=(), model_switched=None, resumed_receipts=()):
         parent = None
         if not autonomy and regeneration_parent_message_id:
             parent = next((row for row in history_events
@@ -117,7 +117,7 @@ class InvestigationCheckpoint:
             self.store, self.character_id, self.long_tasks, autonomy=autonomy, task_id=task_id,
             prior_request_id=retry_of_request_id, parent_request_id=parent_request,
             parent_message_id=regeneration_parent_message_id if parent else None,
-            current_rows=current_rows, model_switched=model_switched, resumed_run_id=resumed_run_id)
+            current_rows=current_rows, model_switched=model_switched, resumed_receipts=resumed_receipts)
 
         def continuation(name, arguments, canonical_name, side_effect, target=None):
             if not requires_replay_guard(canonical_name, arguments, side_effect):

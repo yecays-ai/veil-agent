@@ -916,12 +916,12 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
             run_id = bg.run_id if bg else None
             if autonomy and (not isinstance(run_id, str) or not run_id or not isinstance(tool_call_id, str) or not tool_call_id):
                 return 'The current autonomous wake or tool-call identifier is missing; nothing was sent.', '被拒绝', 'bubble_up'
-            pending, key = getattr(chat, '_held_autonomy_messages', None), (run_id, tool_call_id)
+            pending, key = getattr(chat, '_held_autonomy_messages', None), (run_id, request_id, tool_call_id)
             queued = ('Message queued in memory; not saved or delivered yet.', '已暂缓', 'bubble_up')
             if autonomy and pending and key in pending:
                 return queued
         if autonomy and any(
-            r.get('autonomy_run_id') == run_id and r.get('autonomy_tool_call_id') == tool_call_id
+            (r.get('autonomy_run_id'), r.get('request_id'), r.get('autonomy_tool_call_id')) == key
             for r in chat.store.read_incremental(chat.path)
         ):
             chat.history, chat.rounds = chat.recent()

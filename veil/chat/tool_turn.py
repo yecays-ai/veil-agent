@@ -34,7 +34,7 @@ from veil.tools.tool_access import SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has
 from veil.tools.tool_activity import (
     PRIVATE_BROWSER_RESULT, mcp_tool_fact_metadata, private_browser_tool, tool_activity_metadata, visible_tool_timeline,
 )
-from veil.tools.tool_facts import LOOP_DEDUP_TOOLS, autonomous_receipt_metadata, call_effect, record_tool_activity
+from veil.tools.tool_facts import LOOP_DEDUP_TOOLS, autonomous_receipt_metadata, call_effect, record_tool_activity, tool_fact_rows
 
 LIMIT_MESSAGE = '本轮工具调用已达到步数上限。'
 LENGTH_STOP_MESSAGE = '模型回复达到输出上限，结果不完整。'
@@ -257,11 +257,15 @@ class ToolTurn:
         parent = self.regeneration_parent
         if self.retry_of_request_id and turn.input_message_ids:
             parent = turn.input_message_ids[0]
+        resumed = []
+        if self.autonomy and self.retry_of_request_id and self.run_id:
+            rows = self.store.read_incremental(f'{self.cfg.id}/tools.jsonl')
+            resumed = list(tool_fact_rows(r for r in rows if isinstance(r, dict) and r.get('autonomy_run_id') == self.run_id))
         self.replay_guard = self.investigation.tool_replay_guard(
             autonomy=self.autonomy, checkpoint_resuming=self.checkpoint_resuming, history_events=deps.history_events,
             regeneration_parent_message_id=parent, retry_of_request_id=self.retry_of_request_id,
             task_id=self.replay_task_id, current_rows=self.replay_rows, model_switched=lambda: self.model_switched,
-            resumed_run_id=self.run_id if self.retry_of_request_id else None,
+            resumed_receipts=resumed,
         )
         turn.trace_request_id, turn.trace_started = self.request_id, time.monotonic()
         context.bind_tool_loop(
@@ -273,7 +277,7 @@ class ToolTurn:
         self.offered = self.shown_thoughts = self.pending_steer = None
         self.active_cfg, self.final, self.continuation_prefix = context.cfg, '', ''
         self.checkpoint_interrupted = self.output_recovered = self.force_text_only_reply = self.model_switched = False
-        self.snapshot_step_no, self.autonomy_tool_steps = int(self.tools_enabled), 0
+        self.snapshot_step_no, self.autonomy_tool_steps = int(self.tools_enabled), len(resumed)
         self.no_progress_batches = self.no_progress_nudges = self.empty_memory_notices_omitted = 0
         self.mixed_sent_messages, self.loop_progress_seen, self.turn.next_reservation = [], set(), self.request_id
 
@@ -803,7 +807,7 @@ class ToolTurn:
                     self._record_checkpoint(call.function.name, args, state, summary, note, replay_se, cp_name, call_id)
                 raise
         unknown_side_effect = execution.outcome_unknown or (
-            self.autonomy and cp_name not in WINDOWS_WRITES | {'hold', 'trace_mem'}
+            self.autonomy and cp_name not in WINDOWS_WRITES | {'hold', 'trace_mem', 'generate_image'}
         )
         if side_effect and execution.state == '出错' and unknown_side_effect:
             execution = replace(execution, state='结果未确认')

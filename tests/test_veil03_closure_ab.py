@@ -264,8 +264,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
             params = set(inspect.signature(ToolTurn.__init__).parameters)
             self.assertFalse({'chat', 'session'} & params)
             self.assertLessEqual(len(params), 8)
-            for owner in (execution, execution.context, execution.snapshots,
-                          execution.deps, execution.hooks, execution.spec):
+            for owner in (execution, execution.turn, execution.context, execution.snapshots, execution.hooks):
                 self.assertFalse(any(value is chat for value in vars(owner).values()), type(owner).__name__)
             executions.append(execution)
             return run(execution)

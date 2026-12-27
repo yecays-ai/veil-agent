@@ -1280,17 +1280,58 @@ class G202ModelRoutingTests(unittest.TestCase):
                 return httpx.Response(200, json=_completion_json(req['model'], tool_calls=calls))
             return _ok_reply(req, 'Done.')
 
+        for outcome, expected in ((None, '成功'), (httpx.ReadTimeout('no response'), '结果未确认'),
+                                  (RequestNotSent('not dispatched'), '出错')):
+            with self.subTest(expected=expected):
+                harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
+                cfg, store, _, chat, _ = self._make_chat(harness, data_dir='data-' + expected)
+                chat.attachment_saver = lambda *_: None
+                cfg.models.use('image_gen', 'builtin:primary')
+                with patch('veil.core.model_client.generate_image', side_effect=outcome,
+                           return_value=(b'fake', '.png', 'image/png', '')) as image:
+                    with chat.background_turn(self.now_dt.isoformat(), run_budget=Decimal('1')):
+                        chat.send('Send a message and draw a boat.', autonomy=True)
+                self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
+                retry = isinstance(outcome, RequestNotSent)
+                self.assertEqual(image.call_count, 2 if retry else 1)
+                self.assertEqual([r['content'] for r in store.read(chat.path) if r.get('role') == 'assistant'], ['A'])
+                states = [r['state'] for r in store.read('test/tools.jsonl') if r['state'] != '进行中']
+                self.assertEqual(states, [expected, '成功', expected if retry else '被拒绝', '被拒绝'])
+
+    def test_resume_reuses_remaining_steps_but_not_provider_call_ids(self):
+        from veil.autonomy.autonomy import AutonomyController
+
+        self.now_dt = datetime.now().astimezone()
+        self._write_character(CHARACTER_TOML + '\n[autonomy]\nmax_tool_steps = 2\n')
+        recovering = False
+
+        def endpoint(req):
+            if req['messages'][-1]['role'] == 'tool':
+                if not recovering:
+                    return httpx.Response(503, json={'error': {'message': 'offline'}})
+                return _ok_reply(req, 'Done.')
+            parts = ['second', 'over limit'] if recovering else ['first']
+            calls = [_tool_call(f'call_{i}', 'bubble_up', {'text': text, 'done': False}) for i, text in enumerate(parts)]
+            return httpx.Response(200, json=_completion_json(req['model'], tool_calls=calls))
+
         harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
-        cfg, store, _, chat, _ = self._make_chat(harness, real_files=True)
-        chat.attachment_saver = lambda *_: None
-        cfg.models.use('image_gen', 'builtin:primary')
-        with patch('veil.core.model_client.generate_image', return_value=(b'fake', '.png', 'image/png', '')) as image:
-            with chat.background_turn(self.now_dt.isoformat(), run_budget=Decimal('1')):
-                chat.send('Send a message and draw a boat.', autonomy=True)
-        self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
-        self.assertEqual(image.call_count, 1)
-        self.assertEqual([r['content'] for r in store.read(chat.path) if r.get('role') == 'assistant'], ['A'])
-        self.assertEqual([r['state'] for r in store.read('test/tools.jsonl')][-2:], ['被拒绝', '被拒绝'])
+        _, store, _, chat, _ = self._make_chat(harness)
+        activity = ActivityState(store.root / 'test' / 'resident-state.json')
+        activity.set(True)
+        hub = Hub('Test', activity)
+        hub.chat = chat
+        AutonomyController(chat, hub).run()
+        recovering = True
+        self._advance(3600)
+        _, _, _, restarted, _ = self._make_chat(harness, authorized=None)
+        hub.chat = restarted
+        restarted.activity_enabled = activity.enabled
+        task = restarted.paused_tasks.claim_due_paused_task(restarted)
+        resume_claimed(restarted, task, hub.output, runner=AutonomyController(restarted, hub))
+        self.assertEqual([r['content'] for r in store.read(chat.path) if r.get('role') == 'assistant'], ['first', 'second'])
+        wake, = store.read('test/autonomy.jsonl')
+        self.assertEqual(len(wake['tools']), 2)
+        self.assertIn('2 个工具步骤', wake['result_reason'])
 
     def test_stop_all_before_final_provider_failure_does_not_schedule_a_wake(self):
         from veil.autonomy.autonomy import AutonomyController

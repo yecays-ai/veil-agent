@@ -270,7 +270,7 @@ def append_tool_receipt(store, character, row):
 def call_effect(name, arguments):
     if name == 'stickers':
         return sticker_write_requested(arguments)
-    if name in ('set_my_alarm', 'adjust_my_clock'):
+    if name in ('set_my_alarm', 'adjust_my_clock', 'generate_image'):
         return True
     if not isinstance(arguments, dict):
         return None
@@ -311,14 +311,11 @@ def replay_receipt(facts, names, arguments_hash, *, recovering=False):
 
 
 def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prior_request_id,
-                        parent_request_id, parent_message_id, current_rows, model_switched, resumed_run_id=None):
+                        parent_request_id, parent_message_id, current_rows, model_switched, resumed_receipts=()):
     """Use one interpretation of persisted receipts at retries, fallbacks and restarts."""
     ledger = f'{character}/tools.jsonl'
-    prior = []
-    if autonomy and resumed_run_id:
-        prior = list(tool_fact_rows(row for row in store.read_incremental(ledger)
-                                    if isinstance(row, dict) and row.get('autonomy_run_id') == resumed_run_id))
-    elif not autonomy and (prior_request_id or parent_message_id):
+    prior = resumed_receipts
+    if not autonomy and (prior_request_id or parent_message_id):
         requests = {prior_request_id, parent_request_id} - {None, ''}
         rows = (row for row in store.read_incremental(ledger) if isinstance(row, dict) and row.get('call_id') and (
             row.get('request_id') in requests or row.get('retry_of_request_id') in requests
@@ -366,10 +363,9 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
             same_args = row.get('arguments_hash') == arguments_hash
             same_target = target_hash and row.get('target_hash') == target_hash
             in_task = task_id and row.get('task_id') == task_id
-            same_run = resumed_run_id and row.get('autonomy_run_id') == resumed_run_id
-            in_request = same_run or row.get('request_id') in active_requests
+            in_request = row.get('request_id') in active_requests
             # Confirmed notification polling is safe in a fresh wake.
-            from_interruption = (not resumed_run_id and interrupted and row.get('autonomy_run_id') == interrupted
+            from_interruption = (not prior_request_id and interrupted and row.get('autonomy_run_id') == interrupted
                                  and canonical_name not in POLLING_TOOLS)
             recently_verified = (row.get('verified_by') in ('user', 'readback')
                                  and timeline_time(row.get('time')) > previous_finished)
