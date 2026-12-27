@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from zipfile import BadZipFile, ZipFile
 
 from veil.chat.attachment_utils import MAX_DOCUMENT_TEXT, extract_pdf
+from veil.core.agent_types import TruncatedToolResult
 from veil.paths import atomic_write_bytes, check_unchanged, file_identity, is_reparse_or_link
 from veil.tools.tool_failures import ArgumentError
 
@@ -177,6 +178,10 @@ def _path_summary(workspace, target):
         return str(target)
 
 
+def _limited_listing(text, limit):
+    return TruncatedToolResult(f'[已截断，仅返回前 {limit} 项，请缩小查找范围。]\n{text}')
+
+
 def _truncate_result(text, max_result_bytes, *, offset=None):
     if offset is not None:
         if type(offset) is not int or not 0 <= offset <= len(text):
@@ -187,13 +192,15 @@ def _truncate_result(text, max_result_bytes, *, offset=None):
         return text
     marker = f'已截断，共 {len(raw)} 字节'
     if offset is None:
-        return f"{raw[:max_result_bytes].decode('utf-8', errors='ignore')}\n[{marker}]"
+        suffix = f'\n[{marker}]'
+        space = max(0, max_result_bytes - len(suffix.encode('utf-8')))
+        return TruncatedToolResult(raw[:space].decode('utf-8', errors='ignore') + suffix)
     continuation = f'\n[{marker}; continue with offset='
     space = max_result_bytes - len(f'{continuation}{offset + len(text)}]'.encode('utf-8'))
     trimmed = raw[:max(0, space)].decode('utf-8', errors='ignore')
     if not trimmed:
         raise ValueError('The tool result budget is too small to return a page.')
-    return f'{trimmed}{continuation}{offset + len(trimmed)}]'
+    return TruncatedToolResult(f'{trimmed}{continuation}{offset + len(trimmed)}]')
 
 
 def _require_dir(target):
@@ -319,19 +326,26 @@ def _matches_any(rel_posix, name, patterns):
     return any(isinstance(p, str) and p and (fnmatch.fnmatch(name, p) or fnmatch.fnmatch(rel_posix, p)) for p in patterns or ())
 
 
+class _ScanStopped(Exception):
+    pass
+
+
+def _check_scan(should_stop):
+    if should_stop and should_stop():
+        raise _ScanStopped('Stopped the folder scan.')
+
+
 def _visible_size(path, visible, should_stop):
     total = 0
     for folder, dirs, files in os.walk(path):
-        if should_stop and should_stop():
-            raise ValueError('Stopped the Windows folder size scan.')
+        _check_scan(should_stop)
         base = Path(folder)
         if not _walk_entry(base, visible):
             dirs[:] = []
             continue
         dirs[:] = [name for name in dirs if _walk_entry(base / name, visible)]
         for name in files:
-            if should_stop and should_stop():
-                raise ValueError('Stopped the Windows folder size scan.')
+            _check_scan(should_stop)
             entry = base / name
             if _walk_entry(entry, visible):
                 total += entry.lstat().st_size
@@ -343,6 +357,7 @@ def _list_dir(target, *, with_sizes=False, sort_by='name', visible=None, should_
     entries = []
     with os.scandir(target) as it:
         for entry in it:
+            _check_scan(should_stop)
             ep = Path(entry.path)
             if visible and not _walk_entry(ep, visible):
                 continue
@@ -362,21 +377,23 @@ def _list_dir(target, *, with_sizes=False, sort_by='name', visible=None, should_
     )
 
 
-def _build_tree(root, exclude_patterns, visible, *, scoped=False):
+def _build_tree(root, exclude_patterns, visible, *, scoped=False, should_stop=None):
     _require_dir(root)
-    count = [0]
+    count = 0
 
     def walk(folder):
+        nonlocal count
         nodes = []
         with os.scandir(folder) as entries:
             items = sorted(entries, key=lambda e: e.name.casefold())
         for entry in items:
-            if count[0] >= MAX_TREE_ENTRIES:
-                break
+            _check_scan(should_stop)
             ep = Path(entry.path)
             if _matches_any(ep.relative_to(root).as_posix(), entry.name, exclude_patterns) or (scoped and not _walk_entry(ep, visible)):
                 continue
-            count[0] += 1
+            count += 1
+            if count > MAX_TREE_ENTRIES:
+                break
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
             except OSError:
@@ -385,23 +402,30 @@ def _build_tree(root, exclude_patterns, visible, *, scoped=False):
                          else {'name': entry.name, 'type': 'file'})
         return nodes
 
-    return json.dumps(walk(root), ensure_ascii=False, indent=2)
+    tree = json.dumps(walk(root), ensure_ascii=False, indent=2)
+    return _limited_listing(tree, MAX_TREE_ENTRIES) if count > MAX_TREE_ENTRIES else tree
 
 
-def _search_files(root, pattern, exclude_patterns, visible, *, scoped=False, prefix='', display_base=None):
+def _search_files(root, pattern, exclude_patterns, visible, *, scoped=False, prefix='', display_base=None, should_stop=None):
     _require_dir(root)
     if not isinstance(pattern, str) or not pattern.strip():
         raise ValueError('pattern must be a non-empty string.')
-    pat, matches = pattern.strip().replace('\\', '/'), []
-
-    def add(entry):
+    pat = pattern.strip().replace('\\', '/')
+    matches = []
+    for entry in _matching_entries(root, pat, exclude_patterns, visible, scoped, should_stop):
+        if len(matches) == MAX_SEARCH_RESULTS:
+            return _limited_listing('\n'.join(matches), MAX_SEARCH_RESULTS)
         matches.append(prefix + entry.relative_to(display_base or root).as_posix() if prefix else str(entry))
-        return len(matches) >= MAX_SEARCH_RESULTS
+    return '\n'.join(matches) if matches else 'No matches found.'
 
+
+def _matching_entries(root, pat, exclude_patterns, visible, scoped, should_stop):
     for current, dirnames, filenames in os.walk(root, onerror=lambda exc: (_ for _ in ()).throw(exc)):
+        _check_scan(should_stop)
         rel_dir = Path(current).relative_to(root)
         kept = []
         for d in sorted(dirnames, key=str.casefold):
+            _check_scan(should_stop)
             rel = d if str(rel_dir) == '.' else (rel_dir / d).as_posix()
             if _matches_any(rel, d, exclude_patterns):
                 continue
@@ -410,17 +434,17 @@ def _search_files(root, pattern, exclude_patterns, visible, *, scoped=False, pre
                 kept.append(d)
             elif scoped:
                 continue
-            if (fnmatch.fnmatch(d, pat) or fnmatch.fnmatch(rel, pat)) and add(entry):
-                return '\n'.join(matches)
+            if fnmatch.fnmatch(d, pat) or fnmatch.fnmatch(rel, pat):
+                yield entry
         dirnames[:] = kept
         for f in sorted(filenames, key=str.casefold):
+            _check_scan(should_stop)
             rel = f if str(rel_dir) == '.' else (rel_dir / f).as_posix()
             entry = Path(current) / f
             if _matches_any(rel, f, exclude_patterns) or (scoped and not _walk_entry(entry, visible)):
                 continue
-            if (fnmatch.fnmatch(f, pat) or fnmatch.fnmatch(rel, pat) or (pat.startswith('**/') and fnmatch.fnmatch(f, pat[3:]))) and add(entry):
-                return '\n'.join(matches)
-    return '\n'.join(matches) if matches else 'No matches found.'
+            if fnmatch.fnmatch(f, pat) or fnmatch.fnmatch(rel, pat) or (pat.startswith('**/') and fnmatch.fnmatch(f, pat[3:])):
+                yield entry
 
 
 def _file_info(target):
@@ -535,33 +559,36 @@ def _handle_read_multiple(workspace, args, max_result_bytes, resolve_path, shoul
     paths = args.get('paths')
     if not isinstance(paths, list) or not paths:
         return 'read_multiple_files requires a non-empty paths list.', '被拒绝', 'read_multiple_files'
-    blocks, summaries, states, stopped = [], [], set(), False
+    blocks, summaries, failures = [], [], []
     for item in paths:
         if should_stop and should_stop():
-            blocks.append('Stopped; the remaining files were not read.')
-            states.add('被拒绝')
-            stopped = True
-            break
+            blocks.insert(0, 'Stopped; the remaining files were not read.')
+            return _truncate_result('\n---\n'.join(blocks), max_result_bytes), '已停止', ', '.join(summaries)
         if read_item:
             content, state, summary = read_item(item)
             blocks.append(f'{item} ({state}):\n{content}')
-            if state == '成功':
-                summaries.append(summary)
-            states.add(state)
-            if state == '被拒绝' and should_stop and should_stop():
-                stopped = True
-                break
-            continue
-        try:
-            target = resolve_path(workspace, item)
-            content = _read_single_text(target)
-            summaries.append(_path_summary(workspace, target))
-            blocks.append(f'{target}:\n{content}')
-        except (OSError, ValueError) as exc:
-            blocks.append(f'{item}: Error - {exc}')
-            states.add('出错')
-    state = ('出错' if '出错' in states else '被拒绝') if stopped else ('成功' if summaries else '被拒绝' if states == {'被拒绝'} else '出错')
-    return _truncate_result('\n---\n'.join(blocks), max_result_bytes), state, ', '.join(summaries) or 'read_multiple_files'
+        else:
+            try:
+                target = resolve_path(workspace, item)
+                content = _read_single_text(target)
+                summary, state = _path_summary(workspace, target), '成功'
+                blocks.append(f'{target}:\n{content}')
+            except (OSError, ValueError) as exc:
+                blocks.append(f'{item}: Error - {exc}')
+                state = '出错'
+        if state == '成功':
+            summaries.append(summary)
+        else:
+            failures.append((item, state))
+
+    state, summary = '成功', ', '.join(summaries)
+    if failures:
+        state = '被拒绝' if all(s == '被拒绝' for _, s in failures) else '出错'
+        if summaries:
+            state = '部分完成'
+        summary = 'unread: ' + ', '.join(str(item) for item, _ in failures)
+        blocks.insert(0, f'{state} · {summary}')
+    return _truncate_result('\n---\n'.join(blocks), max_result_bytes), state, summary
 
 
 def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES,
@@ -588,7 +615,7 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
     try:
         if name == 'case_the_lab':
             t, s = target('.')
-            return _truncate_result(_list_dir(t, visible=visible if scoped else None), max_result_bytes), '成功', s
+            return _truncate_result(_list_dir(t, visible=visible if scoped else None, should_stop=should_stop), max_result_bytes), '成功', s
         if name == 'list_directory_with_sizes':
             t, s = target('.')
             sort_by = args.get('sortBy', 'name')
@@ -597,10 +624,13 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             return _truncate_result(_list_dir(t, with_sizes=True, sort_by=sort_by, visible=visible if scoped else None, should_stop=should_stop), max_result_bytes), '成功', s
         if name == 'directory_tree':
             t, s = target('.')
-            return _truncate_result(_build_tree(t, args.get('excludePatterns'), visible, scoped=scoped), max_result_bytes), '成功', s
+            tree = _build_tree(t, args.get('excludePatterns'), visible, scoped=scoped, should_stop=should_stop)
+            return _truncate_result(tree, max_result_bytes), '成功', s
         if name == 'search_files':
             t, s = target('.')
-            return _truncate_result(_search_files(t, args.get('pattern'), args.get('excludePatterns'), visible, scoped=scoped, prefix=search_prefix, display_base=workspace), max_result_bytes), '成功', s
+            matches = _search_files(t, args.get('pattern'), args.get('excludePatterns'), visible,
+                                    scoped=scoped, prefix=search_prefix, display_base=workspace, should_stop=should_stop)
+            return _truncate_result(matches, max_result_bytes), '成功', s
         if name == 'get_file_info':
             t, s = target()
             return _file_info(t), '成功', s
@@ -635,6 +665,8 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             t, s = target(follow_leaf=False)
             return _handle_delete(t, s, version_hook)
         return f'Unsupported host file tool: {name}', '被拒绝', name
+    except _ScanStopped as exc:
+        return str(exc), '已停止', str(args.get('path', name))
     except FileNotFoundError as exc:
         return str(exc), '出错', str(args.get('path', name))
     except PermissionError as exc:

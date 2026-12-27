@@ -119,7 +119,10 @@ class LongTaskTests(unittest.TestCase):
         }
         self.tasks.path.write_text(json.dumps(legacy), encoding='utf-8')
         reopened = LongTaskStore(self.store, 'peter')
-        update_properties = reopened.offered_tools(owner=True)[1].inputSchema['properties']
+        status, update = reopened.offered_tools(owner=True)
+        self.assertEqual(status.inputSchema['properties'], {})
+        self.assertEqual(reopened.invoke('quest_check', {'action': 'status'})[1], '成功')
+        update_properties = update.inputSchema['properties']
         self.assertTrue({'resolve_pending', 'pending_operation_id'}.isdisjoint(update_properties))
         pending = json.loads(reopened.status_text())['pending_action']
 

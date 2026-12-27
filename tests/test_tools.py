@@ -75,7 +75,7 @@ class ToolPolicyTests(unittest.TestCase):
         self.assertIn('paths', schemas[0]['function']['parameters']['properties'])
         args = {'paths': ['one.txt', str(outside)]}
         result, state, _ = manager.invoke('read_notes', args)
-        self.assertEqual(state, '成功')
+        self.assertEqual(state, '部分完成')
         self.assertIn('alpha', result)
         self.assertIn('outside workspace', result)
         self.assertNotIn('beta', result)
@@ -1110,6 +1110,24 @@ max_result_bytes = 200
         self.assertEqual(chat.send('write it'), 'Saved.')
         self.assertEqual(tools.invoke.call_count, 1)
         self.assertEqual(model.call_count, 2)
+
+    def test_trimming_matches_the_result_even_if_each_step_uses_call_zero(self):
+        self.cfg.provider['max_input_tokens'] = 7000
+        self.cfg.tools.update(max_steps=5, max_result_bytes=8192)
+        steps = [('read_notes', 'a.txt', 'x' * 7900), ('file_hash', 'a.txt', 'hash'), ('read_notes', 'b.txt', 'y' * 7900)]
+        tools = stub_tools('read_notes', 'file_hash')
+        tools.invoke.side_effect = [(content, '成功', path) for _, path, content in steps]
+        model = Mock(side_effect=[
+            *((self.message([self.tool_call(name, json.dumps({'path': path}), 'call_0')]), 50, 5, 0)
+              for name, path, _ in steps),
+            (self.message(content='Done.'), 50, 5, 0),
+        ])
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+        chat.send('check files')
+        forwarded = [m['content'] for m in model.call_args.args[0] if m['role'] == 'tool']
+        self.assertIn('较早的工具结果已缩短', forwarded[0])
+        self.assertEqual(forwarded[1], 'hash')
+        self.assertEqual([r.get('result_state') for r in chat.turn.tool_summaries], ['已截断', None, None])
 
     def test_real_result_over_limit_is_truncated_to_fit(self):
         self.cfg.provider['max_input_tokens'] = 8000

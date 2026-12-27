@@ -1,5 +1,6 @@
 """Read and write role-local tool receipts, including incomplete calls."""
 from collections import deque
+from pathlib import Path
 import json
 import re
 
@@ -120,15 +121,19 @@ def classify_tool_fact_row(row, *, orphaned=False):
 
 
 def lab_files_changed(tools):
-    direct = {'scribble', 'append_file', 'create_directory', 'shove_it', 'edit_file', 'delete_file'}
-    files = []
+    files = {}
     for item in tools:
-        name = recorded_tool_name(item)
-        if item.get('state') in ('成功', '部分完成'):
-            files.extend(path for path in item.get('lab_outputs', ()) if isinstance(path, str))
-        if name in direct and item.get('state') == '成功':
-            files.append(item['path'])
-    return list(dict.fromkeys(files))
+        if item.get('state') not in ('成功', '部分完成'):
+            continue
+        if removed := item.get('lab_removed'):
+            files.pop(Path(removed.replace('\\', '/')), None)
+        outputs = item.get('lab_outputs', ())
+        if item.get('tool') in ('append_file', 'edit_file') and item['state'] == '成功':
+            outputs = [item['path']]
+        for path in outputs:
+            if isinstance(path, str):
+                files[Path(path.replace('\\', '/'))] = path
+    return list(files.values())
 
 
 def tool_call_groups(rows, legacy_id=None):
@@ -150,7 +155,7 @@ def tool_call_outcome(rows):
         if state == '进行中':
             start = row
         elif state:
-            terminal = row
+            terminal = {**terminal, **row} if row.get('result_state') == '已截断' else row
     outcome = {**start, **terminal}
     if terminal and 'fact_status' not in terminal:
         outcome.pop('fact_status', None)
@@ -184,8 +189,6 @@ def interrupted_wake_tools(rows, wake_id):
             item['state'] = '结果未确认'
         if row.get('result_state') in ('结果过长', '已截断'):
             item['result_state'] = row['result_state']
-        if isinstance(row.get('lab_outputs'), list):
-            item['lab_outputs'] = row['lab_outputs']
         tools.append(item)
     return tools
 
@@ -244,13 +247,13 @@ def unresolved_autonomous_actions(store, character, active_run=None, *, recent_l
 def _foreground_receipts(store, character, active_subagents):
     rows = (row for row in store.read_incremental(f'{character}/tools.jsonl')
             if isinstance(row, dict) and row.get('side_effect') is True
-            and (row.get('foreground_unknown') is True or row.get('subagent_id')))
+            and not row.get('autonomy_run_id'))
     for row, orphaned in tool_fact_rows(rows):
         if not row.get('request_id') or not row.get('call_id'):
             continue
-        pending = (row.get('subagent_id') and row['subagent_id'] not in active_subagents if orphaned
-                   else row.get('foreground_unknown') is True and row['state'] in ('出错', '结果未确认', '部分完成'))
-        if pending:
+        if orphaned and row.get('subagent_id') not in active_subagents:
+            yield row
+        elif row.get('foreground_unknown') and row['state'] in ('出错', '结果未确认', '部分完成'):
             yield row
 
 
@@ -264,9 +267,26 @@ def append_tool_receipt(store, character, row):
     return row
 
 
-def requires_replay_guard(name, arguments, side_effect):
+def call_effect(name, arguments):
     if name == 'stickers':
         return sticker_write_requested(arguments)
+    if name in ('set_my_alarm', 'adjust_my_clock'):
+        return True
+    if not isinstance(arguments, dict):
+        return None
+    action = arguments.get('action')
+    if name in ('quest_check', 'minime'):
+        return action in ('start', 'stop')
+    if name in ('life_record', 'thought', 'pocket', 'ledger'):
+        return action not in ('list', 'view')
+    if name == 'scribble' and arguments.get('dryRun') is True:
+        return False
+    return None
+
+
+def requires_replay_guard(name, arguments, side_effect):
+    if side_effect is None:
+        side_effect = call_effect(name, arguments)
     return replay_has_side_effect(name, side_effect)
 
 

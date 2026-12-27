@@ -153,8 +153,17 @@ def tool_activity_metadata(canonical_name, args, result, state, *, private=False
     payload = _result_object(result) if state == '成功' and (canonical_name or '').startswith('mcp__') else result
     metadata = nowhere_activity_metadata(canonical_name, args, payload, state)
     metadata.update(mcp_tool_fact_metadata(canonical_name, args, payload, state))
-    if canonical_name == 'read_notes' and isinstance(args, dict) and 'paths' in args and state == '成功':
+    if canonical_name == 'read_notes' and isinstance(args, dict) and 'paths' in args:
         metadata['batch_read'] = True
+    if state == '成功' and isinstance(args, dict):
+        if canonical_name == 'scribble':
+            op = args.get('operation', 'write')
+            if op == 'delete':
+                metadata['lab_removed'] = args['path']
+            elif op in ('write', 'append', 'edit') and not args.get('dryRun'):
+                metadata['lab_outputs'] = [args['path']]
+        elif canonical_name == 'shove_it':
+            metadata.update(lab_outputs=[args['destination']], lab_removed=args['source'])
     receipt = getattr(result, 'memory_receipt', None) if state == '成功' else None
     if receipt:
         target_id, stage_count, edited = receipt
@@ -230,7 +239,8 @@ def recent_tool_facts_context(tool_rows, *, limit=12, max_chars=1800):
             bits.append(f'result: {result_id}')
         elif tool_input:
             bits.append(f'input: {tool_input[:80]}')
-        elif status in ('failed', 'stopped', 'unconfirmed', 'partial') and row.get('detail'):
+        elif (status in ('failed', 'stopped', 'unconfirmed', 'partial') and row.get('detail')
+              and row.get('state') != '成功' and not row.get('batch_read')):
             note = ' '.join(clean(str(row['detail'])).split())[:90]
             if note and note != action:
                 bits.append(f'note: {note}')

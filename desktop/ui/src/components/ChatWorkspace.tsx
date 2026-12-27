@@ -247,7 +247,7 @@ export function ChatWorkspace({
     lock.current = true;
     setSending(true);
     try {
-      await api("/api/" + action, {});
+      await api("/api/" + action, action === "stop" ? { scope: "reply" } : {});
       if (action === "stop") flushReplies.current();
     } catch (e) {
       fail(e);

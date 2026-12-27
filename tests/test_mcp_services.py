@@ -267,6 +267,26 @@ asyncio.run(run())
         self.assertTrue(self.manager.needs_checkpoint('mcp__echo__slow'))
         self.assertEqual(self.manager.permission_for('mcp__echo__echo'), 'ask')
 
+    def test_long_mcp_receipt_marks_what_the_model_could_not_read(self):
+        self.manager.save(self.config(permission='direct'))
+        self.await_status('connected')
+        text = 'a' * 16000
+        self.assertEqual(self.manager.invoke('mcp__echo__echo', {'text': text}, None)[0], text)
+        result, state, _ = self.manager.invoke('mcp__echo__echo', {'text': text + 'THE-END'}, None)
+        self.assertEqual(state, '成功')
+        self.assertIn('已截断', result)
+        self.assertEqual(result.result_state, '已截断')
+        self.assertLessEqual(len(result), len(text))
+
+    def test_disconnect_after_dispatch_is_not_a_confirmed_failure(self):
+        config = self.config(permission='direct')
+        config['services'][0]['args'][1] = '--write-and-exit'
+        self.manager.save(config)
+        self.await_status('connected')
+        _, state, _ = self.manager.invoke('mcp__echo__slow', {}, None)
+        self.assertEqual((Path(self.tmp.name) / 'started').read_text(), 'once\n')
+        self.assertEqual(state, '结果未知')
+
     def test_disconnection_is_visible(self):
         config = self.config()
         config['services'][0]['args'].append('--exit-after')

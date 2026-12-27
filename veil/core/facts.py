@@ -256,6 +256,10 @@ _AUTONOMY_ID_FIELD = re.compile(r'(?:thread_id|reply_id|bottle_id|post_id|note_i
 
 def autonomy_tool_refs(row):
     refs = {}
+    if isinstance(row.get('lab_outputs'), list):
+        refs['lab_outputs'] = [p for p in row['lab_outputs'] if isinstance(p, str)]
+    if isinstance(row.get('lab_removed'), str):
+        refs['lab_removed'] = row['lab_removed']
     canonical = row.get('canonical_tool')
     if isinstance(canonical, str) and re.fullmatch(r'mcp__[a-zA-Z0-9_-]{1,110}', canonical):
         refs['canonical_tool'] = canonical
@@ -281,7 +285,10 @@ def tool_failed(item):
 
 
 def tool_state(item):
-    return item['state'] + ('；结果过长，未提供给模型' if item.get('result_state') == '结果过长' else '')
+    delivery = item.get('result_state')
+    if delivery == '结果过长':
+        return item['state'] + '；结果过长，未提供给模型'
+    return item['state'] + ('；已截断' if delivery == '已截断' else '')
 
 
 def activity_view(row):

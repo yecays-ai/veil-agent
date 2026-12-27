@@ -18,7 +18,7 @@ from veil.autonomy.autonomy import AutonomyController
 from veil.core.agent_types import ModelStopped, UserError
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character, run_chat
 from veil.server.web_agent import ChatInput, Hub
-from veil.tools import user_notices
+from veil.tools import pending_approvals, user_notices
 from veil.server import settings_notices
 from veil.tools.approvals import read_items, write_items
 from veil.tools.pending_approvals import read_activity
@@ -96,6 +96,20 @@ class UserNoticeTests(NoticeFixture):
         self.assertFalse(notices._publishing)
         self.assertIn('Surprise allowance', notices.chat_context(self.chat))
         self.assertEqual(notices.claim_wake(), ('', ()))
+
+    def test_stop_all_between_claim_and_delivery_does_not_republish_a_finished_job(self):
+        notices = self.chat.user_notices
+        notices.add('first finished', 'host_job', execution_task_id='one', notice_id='host-first')
+        action = self.hub.input_fn()
+        notices.add('second finished', 'subagent', execution_task_id='two', notice_id='sub-second')
+        self.assertTrue(self.hub.stop_turn('all'))
+        user_notices.deliver(self.chat, action.payload, Mock())
+        self.model.assert_not_called()
+        reopened = UserNotices(self.store.root, self.cfg.id)
+        self.assertEqual(reopened.claim_wake(), ('', ()))
+        history = ' '.join(row['content'] for row in reopened.with_history([]))
+        self.assertEqual(history.count('first finished'), 1)
+        self.assertEqual(history.count('second finished'), 1)
 
     def test_background_notices_from_distinct_tasks_are_not_merged(self):
         notices = self.chat.user_notices
@@ -213,7 +227,7 @@ class UserNoticeTests(NoticeFixture):
         self.assertFalse(any(row.get('role') == 'user' for row in self.chat.history_events))
         for decision in ('denied', 'approved'):
             if decision == 'approved':
-                self.assertEqual(self.chat._request_approval(approval)[1], '成功')
+                self.assertEqual(pending_approvals.request(self.chat, approval)[1], '成功')
                 item = self.chat.pending_approvals.pending_for('enable')
             self.assertFalse(mcp.can_enable('missing'))
             self.assertTrue(mcp.can_enable('printer'))
@@ -368,7 +382,7 @@ class UserNoticeTests(NoticeFixture):
             self.store.append('test/autonomy.jsonl', row)
         self.assertEqual(self.activity.wake_budget(self.cfg, self.budget)['remaining_runs'], 0)
         before = self.activity.autonomy_settings(self.cfg)
-        self.assertEqual(self.chat._request_approval(args)[1], '成功')
+        self.assertEqual(pending_approvals.request(self.chat, args)[1], '成功')
         item = self.chat.pending_approvals.pending_for('extra_wake')
         self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
         self.assertEqual(self.controller.daily_max_runs, 6)
@@ -381,17 +395,17 @@ class UserNoticeTests(NoticeFixture):
         settings_notices.connect_approval_timeline(self.hub, self.chat)
         with patch('veil.server.settings_notices.phone_push.notify') as ping:
             with self.subTest(after='used approval'):
-                self.assertIn('submitted', self.chat._request_approval(args)[0])
+                self.assertIn('submitted', pending_approvals.request(self.chat, args)[0])
                 second = self.chat.pending_approvals.pending_for('extra_wake')
                 self.assertNotEqual(second['id'], item['id'])
                 self.assertIn(second['id'], {row['id'] for row in self.hub.pending_approvals()['items'] if row['status'] == 'pending'})
-                self.chat._request_approval({**args, 'reason': 'A different reason while still pending'})
+                pending_approvals.request(self.chat, {**args, 'reason': 'A different reason while still pending'})
                 self.assertEqual(self.chat.pending_approvals.pending_for('extra_wake')['id'], second['id'])
                 ping.assert_called_once()
                 self.assertEqual(self.activity.wake_budget(self.cfg, self.budget)['remaining_runs'], 0)
                 self.hub.decide_pending({'id': second['id'], 'decision': 'denied'})
             with self.subTest(after='denial'):
-                self.assertIn('submitted', self.chat._request_approval(args)[0])
+                self.assertIn('submitted', pending_approvals.request(self.chat, args)[0])
                 third = self.chat.pending_approvals.pending_for('extra_wake')
                 self.assertNotIn(third['id'], {item['id'], second['id']})
                 self.assertEqual(ping.call_count, 2)
@@ -414,9 +428,9 @@ class UserNoticeTests(NoticeFixture):
         self.assertEqual(approval(), [])
         self.chat.bg = None
         forbidden = {'kind': 'enable', 'summary': 'Open printer', 'reason': 'Test'}
-        self.assertEqual(self.chat._request_approval(forbidden)[1], '被拒绝')
+        self.assertEqual(pending_approvals.request(self.chat, forbidden)[1], '被拒绝')
         extra = {'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish the note'}
-        self.assertEqual(self.chat._request_approval(extra)[1], '成功')
+        self.assertEqual(pending_approvals.request(self.chat, extra)[1], '成功')
 
     def test_chat_sees_wake_status_without_auto_submitting_approval(self):
         self.chat.cfg = replace(self.chat.cfg, tools={'enabled': True, 'max_steps': 5})

@@ -5,8 +5,6 @@ from tests.file_tool_fixture import file_tool_options
 from veil.chat import tool_schemas as chat_tools
 import json
 import os
-import signal
-import subprocess
 import sys
 import tempfile
 import time
@@ -147,6 +145,15 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.assertIsNone(result.exit_code)
         self.assertIn('command was not run', result.error)
 
+    @unittest.skipUnless(os.name == 'nt', 'PowerShell cmdlet errors')
+    def test_unhandled_cmdlet_failure_cannot_be_hidden_by_a_final_message(self):
+        cmd = 'Get-Content missing-404.txt; Write-Output finished'
+        text, state, _ = invoke_run_command(self.root, {'command': cmd})
+        self.assertEqual(state, '出错')
+        self.assertIn('missing-404.txt', text)
+        recovered = 'try { Get-Content missing-404.txt } catch { Write-Output recovered }'
+        self.assertEqual(invoke_run_command(self.root, {'command': recovered})[1], '成功')
+
     def test_long_output_truncates_within_budget_and_keeps_tail_error(self):
         py = sys.executable
         cmd = (
@@ -158,10 +165,17 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0)
         text, state = format_command_result(result, max_result_bytes=1200)
         self.assertEqual(state, '成功')
-        self.assertLessEqual(len(text.encode('utf-8')), 1400)
+        self.assertLessEqual(len(text.encode('utf-8')), 1200)
         self.assertIn('HEAD-START', text)
         self.assertIn('TAIL-ERROR-SUMMARY', text)
+        self.assertEqual(text.result_state, '已截断')
         self.assertIn('truncated', text)
+
+        result.stderr = '错' * 400
+        result.exit_code = 7
+        text, state = format_command_result(result, max_result_bytes=256)
+        self.assertLessEqual(len(text.encode()), 256)
+        self.assertEqual((state, text.result_state), ('出错', '已截断'))
 
     def test_stopped_before_launch_does_not_report_terminating_a_process(self):
         text, state, _ = invoke_run_command(self.root, {'command': 'echo ok'}, should_stop=lambda: True)
@@ -169,13 +183,20 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.assertIn('command not started', text)
         self.assertNotIn('terminated', text)
 
+    def _child_script(self, name, ready):
+        writer = self.root / name
+        writer.write_text(
+            'import os, time\nfrom pathlib import Path\n'
+            f'ready = Path({str(ready)!r})\n'
+            'ready.write_text(str(os.getpid()), encoding="ascii")\n'
+            'end = time.monotonic() + 60\n'
+            'while time.monotonic() < end and not ready.with_suffix(".stop").exists(): time.sleep(.05)\n',
+            encoding='utf-8')
+        return writer
+
     def _child_command(self, *, wait=True):
         ready = self.root / 'child-ready'
-        writer = self.root / 'child.py'
-        writer.write_text(
-            f'import os, time\nfrom pathlib import Path\n'
-            f'Path({str(ready)!r}).write_text(str(os.getpid()), encoding="ascii")\n'
-            'time.sleep(60)\n', encoding='utf-8')
+        writer = self._child_script('child.py', ready)
         command = _spawn_grandchild_writer_command(writer)
         if not wait:
             command = command.replace('; p.wait()', '')
@@ -183,11 +204,7 @@ class HostCommandExecutionTests(unittest.TestCase):
 
     def _app_command(self):
         ready = self.root / 'app-ready'
-        writer = self.root / 'app with spaces.py'
-        writer.write_text(
-            f'import os, time\nfrom pathlib import Path\n'
-            f'Path({str(ready)!r}).write_text(str(os.getpid()), encoding="ascii")\n'
-            'time.sleep(60)\n', encoding='utf-8')
+        writer = self._child_script('app with spaces.py', ready)
         marker = str(ready).replace("'", "''")
         script = str(writer).replace("'", "''")
         working = str(self.root.parent).replace("'", "''")
@@ -259,15 +276,7 @@ class HostCommandExecutionTests(unittest.TestCase):
     def _stop_child(self, ready):
         if not ready.exists():
             return
-        pid = int(ready.read_text(encoding='ascii'))
-        if os.name == 'nt':
-            subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        else:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        ready.with_suffix('.stop').touch()
         self._assert_child_exited(ready)
 
     def _wait_ready(self, ready):
@@ -620,6 +629,25 @@ class RealHostFileToolsTests(unittest.TestCase):
         self.assertFalse(link.is_symlink())
         self.assertEqual(original.read_text(encoding='utf-8'), 'keep me')
 
+    def test_directory_limits_only_mark_an_incomplete_result(self):
+        folder = self.workspace / 'limit'
+        folder.mkdir()
+        for name in ('one', 'two'):
+            (folder / name).touch()
+        for operation, bound, args in [('search_files', 'MAX_SEARCH_RESULTS', {'pattern': '*'}),
+                                       ('directory_tree', 'MAX_TREE_ENTRIES', {})]:
+            with self.subTest(operation=operation), patch('veil.tools.host_files.' + bound, 2):
+                def listing():
+                    return invoke_host_file_tool(self.workspace, operation, dict(args, path='limit'))[0]
+                self.assertNotIn('已截断', listing())
+                third = folder / 'zzz'
+                third.touch()
+                result = listing()
+                self.assertEqual(result.result_state, '已截断')
+                self.assertIn('前 2 项', result)
+                self.assertNotIn('zzz', result)
+                third.unlink()
+
     def test_batch_read_with_no_files_read_returns_error(self):
         result = invoke_host_file_tool(self.workspace, 'read_multiple_files', {
             'paths': [str(self.external / 'missing.txt')],
@@ -747,6 +775,93 @@ enabled = true
         self.store = Store(self.root / 'data')
         self.tools = FilesystemTools(self.root, self.cfg, self.store)
 
+    def test_file_pages_keep_missing_paths_and_partial_delivery_visible(self):
+        (self.tools.workspace / 'long.txt').write_text('x' * 9200)
+        model = Mock(side_effect=[
+            (_tool_msg([_call('read_notes', {'paths': ['long.txt', 'missing.txt']})]), 10, 5, 0),
+            (_tool_msg([_call('read_notes', {'path': 'long.txt'})]), 10, 5, 0),
+            (_text_msg('done'), 10, 5, 0),
+        ])
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(self.tools), output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        chat.send('Read the documents.', autonomy=True, persist_user=False)
+        batch, page = [m['content'] for m in model.call_args.args[0] if m['role'] == 'tool']
+        self.assertIn('unread: missing.txt', batch)
+        self.assertLessEqual(len(batch.encode()), 8192)
+        self.assertIn('continue with offset=', page)
+        rows = [r for r in self.store.read('peter/tools.jsonl') if r['state'] != '进行中']
+        self.assertEqual(rows[0]['state'], '部分完成')
+        self.assertEqual([r['result_state'] for r in rows], ['已截断', '已截断'])
+        from veil.tools.tool_activity import recent_tool_facts_context
+        self.assertNotIn('x' * 20, recent_tool_facts_context(rows))
+
+    @unittest.skipUnless(os.name == 'nt', 'uses Windows folders')
+    def test_desktop_page_keeps_its_delivery_status_and_fits_the_result_limit(self):
+        desktop = self.root / 'fake-desktop'
+        desktop.mkdir()
+        (desktop / 'doc.txt').write_text('w' * 10000)
+        with patch('veil.tools.windows_file_scope.known_user_folder', return_value=desktop):
+            result, state, _ = self.tools.invoke('read_notes', {'path': '@desktop/doc.txt'})
+        self.assertEqual((state, result.result_state), ('成功', '已截断'))
+        self.assertIn('continue with offset=', result)
+        self.assertIn('</untrusted_desktop_file>', result)
+        self.assertLessEqual(len(result.encode()), 8192)
+
+    def test_same_batch_duplicate_ids_never_write_and_new_steps_can_reuse_ids(self):
+        from veil.core.agent_types import RequestFailed
+        path = self.tools.workspace / 'once.txt'
+        path.touch()
+        args = dict(path=path.name, operation='append', content='one')
+        write = _call('scribble', args, 'call_0')
+        model = Mock(side_effect=[
+            (_tool_msg([write, write]), 10, 5, 0),
+            (_tool_msg([write]), 10, 5, 0),
+            (_tool_msg([_call('read_notes', {'path': path.name}, 'call_0')]), 10, 5, 0),
+            (_text_msg('done'), 10, 5, 0),
+        ])
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(self.tools), output=lambda *_: None)
+        with self.assertRaisesRegex(RequestFailed, 'ID'):
+            chat.send('append')
+        self.assertEqual(path.read_text(), '')
+        chat.send('append and read back')
+        self.assertEqual(path.read_text(), 'one')
+        self.assertEqual(model.call_args_list[-1].args[0][-1]['content'], 'one')
+
+    def test_stop_reply_leaves_previous_work_running_and_stop_all_does_not_wake(self):
+        from veil.core.veil_agent import ActivityState
+        from veil.server.web_agent import Hub
+        from veil.tools.user_notices import UserNotices
+
+        hub = Hub(self.cfg.name, ActivityState(self.root / 'activity.json'), media_root=self.root / 'media')
+        command = f'"{sys.executable}" -c "import time; time.sleep(20)"'
+        if os.name == 'nt':
+            command = '& ' + command
+        launch = _tool_msg([_call('shell', dict(command=command, background=True))])
+        model = Mock(side_effect=[(launch, 10, 5, 0), (_text_msg('started'), 10, 5, 0)])
+        chat = hub.chat = Chat(self.cfg, self.store, Budget(self.store), model,
+                               **file_tool_options(self.tools), output=lambda *_: None)
+        jobs = chat.user_notices.host_jobs
+        try:
+            chat.send('start a background task')
+            first, = jobs.active.values()
+            self.assertTrue(hub.stop_turn('reply'))
+            self.assertFalse(first.cancel.is_set())
+            self.assertFalse(first.done.is_set())
+            chat.user_notices.add('Fast job done.', 'host_job', notice_id='host-fast')
+            chat.user_notices.add('setting changed')
+            self.assertTrue(hub.stop_turn('all'))
+            self.assertTrue(first.done.wait(8))
+            self.assertEqual(first.status, 'stopped')
+            reopened = UserNotices(self.store.root, self.cfg.id)
+            reopened.bind_background_jobs(True)
+            self.assertEqual(reopened.claim_wake(), ('', ()))
+            self.assertEqual([item['kind'] for item in reopened.pending()], ['setting'])
+            history = [row['content'] for row in reopened.with_history([])]
+            self.assertIn('Fast job done', history[0])
+            self.assertIn('stopped', history[1])
+        finally:
+            jobs.stop_all()
+
     def test_non_owner_turns_do_not_advertise_shell(self):
         seen = []
 
@@ -809,7 +924,7 @@ enabled = true
         self.assertNotIn('private desktop fixture', ''.join(results))
         self.assertNotIn('private outside fixture', ''.join(results))
         events = [row['state'] for row in self.store.read('peter/tools.jsonl') if row['state'] != '进行中']
-        self.assertEqual(events, ['成功', '成功', '被拒绝'])
+        self.assertEqual(events, ['部分完成', '部分完成', '被拒绝'])
 
     def test_stop_leaves_the_rest_of_the_file_batch_unread(self):
         from veil.tools import host_files
@@ -828,7 +943,7 @@ enabled = true
                       patch('veil.tools.windows_file_scope.known_user_folder', return_value=desktop)):
                     result, state, _ = self.tools.invoke('read_notes', {'paths': [first, 'lab/later.txt']},
                                                          should_stop=lambda: bool(calls))
-                self.assertEqual(state, '被拒绝')
+                self.assertEqual(state, '已停止')
                 self.assertIn('first.txt', result)
                 self.assertEqual(result.count('Stopped;'), 1)
                 self.assertIn('remaining files were not read', result)
@@ -1071,7 +1186,7 @@ enabled = true
             encoding='utf-8')
         notices = UserNotices(self.store.root, self.cfg.id)
         notices.bind_background_jobs(self.tools.host_execution_enabled)
-        tasks = LongTaskStore(self.store, self.cfg.id, host_jobs=True)
+        tasks = LongTaskStore(self.store, self.cfg.id)
 
         def read(job, offset):
             result, _, _ = tasks.invoke('quest_check', {'action': 'output', 'job_id': job, 'offset': offset, 'max_bytes': 1000},
@@ -1229,7 +1344,7 @@ enabled = true
             deliver(chat, (notice, ids), lambda *_: None)
             self.assertEqual(len(schemas), cursor)
             self.assertTrue(status_actions)
-            self.assertTrue(all('output' in actions and 'list' not in actions for actions in status_actions))
+            self.assertTrue(all(actions == ['status', 'output'] for actions in status_actions))
             self.assertEqual(chat.user_notices.claim_wake(), ('', ()))
             # Stop after the completion has claimed its work, just before chat startup
             # clears the prior turn's stop flag.

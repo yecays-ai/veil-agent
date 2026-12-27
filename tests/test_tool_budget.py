@@ -70,12 +70,11 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(ALWAYS_ON & set(grouped), set())
 
     def test_access_metadata_separates_readonly_and_side_effects(self):
-        from veil.autonomy import long_tasks
         from veil.tools.subagents import SUBAGENT_READONLY_NAMES
         from veil.tools.tool_access import READ_ONLY_TOOLS, tools_with
         self.assertIn('read_notes', READ_ONLY_TOOLS)
-        self.assertFalse(long_tasks.LongTaskStore.is_side_effect('read_notes'))
-        self.assertTrue(long_tasks.LongTaskStore.is_side_effect('scribble'))
+        self.assertNotIn('read_notes', tools_with('w'))
+        self.assertIn('scribble', tools_with('w'))
         self.assertTrue(SUBAGENT_READONLY_NAMES.isdisjoint(tools_with('w')))
         self.assertEqual(tools_with('r') & tools_with('w'), frozenset())
         self.assertEqual(tools_with('d') & tools_with('w'), frozenset())
@@ -255,6 +254,7 @@ tool_groups = [{groups}]
 
     def test_work_entry_points_are_visible_on_the_first_model_request(self):
         self.chat.tool_groups = tuple(g for g in PETER_GROUPS if g != 'web')
+        self.cfg.tools['host_execution'] = True
         self.cfg.provider['max_input_tokens'] = 65536
         direct = {'shell', 'case_the_lab', 'read_notes', 'scribble',
                   'eye_window', 'peek_screen', 'snooping_around', 'scout_icons',
@@ -279,6 +279,9 @@ tool_groups = [{groups}]
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web', 'lab', 'desktop_control']}))
         self.assertLessEqual(extra, self.names())
         self.assertNotIn('append_file', self.names())
+        self.cfg.tools['host_execution'] = False
+        self.chat.send('Check again')
+        self.assertNotIn('shell', seen[-1])
 
     def test_everyday_tools_stay_and_rare_ones_wait_behind_expand(self):
         names = self.names()

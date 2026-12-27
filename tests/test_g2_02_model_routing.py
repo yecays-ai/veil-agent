@@ -1392,11 +1392,13 @@ class G202ModelRoutingTests(unittest.TestCase):
             with budget.granted(grant):
                 chat.paused_tasks.save_paused_task(
                     chat, role='autonomy', autonomy=True, request_id='original-request',
-                    goal='Finish the note', input_text='Finish the note', completed_results=[],
+                    goal='Finish the note', input_text='Finish the note',
+                    completed_results=[dict(tool='read_notes', path='note', state='成功', result_state='已截断')],
                     failure_reason='retry after cooldown',
                 )
         self.assertIsNone(chat.bg)
         task = chat.paused_tasks.paused_task()
+        self.assertIn('成功；已截断', chat.paused_tasks.resume_context(task))
         self.assertEqual(Decimal(task['autonomy_base_budget']), 0)
         self.assertEqual(task['autonomy_run_id'], wake_id)
         resume_claimed(chat, task, lambda *_: None)

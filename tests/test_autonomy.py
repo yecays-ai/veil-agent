@@ -1651,7 +1651,7 @@ daily_budget_cny = "2"
 
     def test_an_interrupted_wake_keeps_its_own_tool_snapshot(self):
         self.activity.set(True)
-        own = {'tool': 'scribble', 'state': '成功', 'path': 'lab/a.txt'}
+        own = {'tool': 'scribble', 'state': '成功', 'path': 'lab/a.txt', 'lab_outputs': ['lab/a.txt']}
         other = {'tool': 'read_file', 'state': '成功', 'path': 'other.txt'}
 
         def send(*args, **kwargs):
@@ -1801,7 +1801,7 @@ daily_budget_cny = "2"
         self.chat.turn.autonomy = True
         self.chat.bg = BackgroundContext(run_id='wake-1', composing_active=self.hub.is_user_composing)
         self.assertEqual(chat_delivery.send_message(self.chat, '{"text": "queued"}', 'reply', 'tool')[1], '已暂缓')
-        self.assertTrue(self.hub.stop_turn())
+        self.assertTrue(self.hub.stop_turn('all'))
         self.hub.input_coordinator.set_composing(False)
         self.hub._flush_autonomy_messages()
         self.assertEqual(self.store.read(self.chat.path), [])

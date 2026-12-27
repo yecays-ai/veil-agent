@@ -150,8 +150,11 @@ class ChatRoutes:
         else:
             return http_response(409, {'error': 'stopping'})
 
-    def _post_stop(self, _body):
-        if self.hub.stop_turn():
+    def _post_stop(self, body):
+        scope = body.get('scope')
+        if scope not in (None, 'reply', 'all'):
+            return http_response(400, {'error': 'invalid stop scope'})
+        if self.hub.stop_turn(scope):
             return http_response(200, {'ok': True})
         else:
             return http_response(409, {'error': 'not replying'})

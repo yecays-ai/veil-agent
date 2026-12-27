@@ -2,7 +2,6 @@
 import base64
 from contextlib import nullcontext
 from dataclasses import replace
-import hashlib
 import json
 from pathlib import Path
 import sys
@@ -37,11 +36,9 @@ def preview_args(args, reader):
     return {**args, 'file': base64.b64encode(image['data']).decode('ascii')}
 
 
-def connection_tool(chat, function, autonomy):
+def local_mcp_tool(chat, function, autonomy):
     from veil.integrations.mcp_services import MCPConfigError
     services = chat.mcp_services
-    if function.name == 'mcp_status':
-        return services.status_tool(function.arguments)
     if autonomy or not chat_tools.can_manage_mcp(chat):
         return 'Only available in a user host task.', '被拒绝', function.name
     try:
@@ -285,8 +282,9 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
         'card_action': lambda: chat_delivery.card_action(chat, call.function.arguments),
         'nudge': lambda: execute_message_interact(chat, call.function.arguments),
         'expand_capability': lambda: chat_tools.expand_capability(chat, call.function.arguments),
-        'mcp_status': lambda: connection_tool(chat, call.function, autonomy),
-        'mcp_local': lambda: connection_tool(chat, call.function, autonomy),
+        'mcp_status': lambda: chat.mcp_services.status_tool(call.function.arguments, can_request=not autonomy and any(
+            s['function']['name'] == 'beg_lan' for s in offered)),
+        'mcp_local': lambda: local_mcp_tool(chat, call.function, autonomy),
         'swap_brain': lambda: chat.model_router.invoke_tool(
             chat.cfg, chat.budget, chat.model, jargs(),
             role='glance' if (chat.bg and chat.bg.is_glance) else 'autonomy' if autonomy else 'peter',
@@ -295,7 +293,7 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
         'patch_notes': lambda: (chat_tools.capability_history_record(chat) or 'No capability changes are recorded yet.', '成功', name),
         'my_log': lambda: approval_requests.read_activity(chat, chat_tools.tool_arguments(call.function.arguments)),
         'life_record': lambda: chat.life_records.invoke(jargs()),
-        'beg_lan': lambda: chat._request_approval(jargs()),
+        'beg_lan': lambda: approval_requests.request(chat, jargs()),
         'thought': lambda: chat_delivery.manage_thought(chat, jargs()),
         'minime': lambda: _invoke_subagent_tool(chat, jargs(), autonomy),
         'generate_image': lambda: _invoke_generate_image(chat, jargs(), autonomy),
@@ -398,9 +396,8 @@ def _record_tool_result(chat, call, execution, result_state, display_detail, sum
     canonical = chat_tools._resolve_tool_name(chat, name) if canonical_name is None else canonical_name
     if canonical not in ('bubble_up', 'stay_silent', 'reply_later', 'nudge') or result_state != '成功':
         detail = ' '.join(str(display_detail).split()) if result_state != '成功' else None
-        _trace(chat, display_call(chat.cfg, name, execution.summary, result_state, detail), 'tool')
+        label = result_state if result_state == execution.state else f'{execution.state} · {result_state}'
+        _trace(chat, display_call(chat.cfg, name, execution.summary, label, detail), 'tool')
     delivery = {'result_state': result_state} if result_state != execution.state else {}
-    summaries.append({'tool': name, 'path': execution.summary, 'state': execution.state, **delivery,
-                      **({'failure_digest': hashlib.sha256(str(execution.failure_detail or execution.result).encode('utf-8', 'replace')).hexdigest()[:12]}
-                         if result_state != '成功' else {})})
+    summaries.append({'tool': name, 'path': execution.summary, 'state': execution.state, **delivery})
     log_tool(name, execution.summary, execution.state, **delivery)

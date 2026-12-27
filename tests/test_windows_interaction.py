@@ -392,7 +392,7 @@ class WindowsInteractionTests(unittest.TestCase):
             'control_id': CONTROL_ID, 'action': 'set_text', 'text': 'one shot',
         }, approval=lambda _prompt: 'y')
 
-        from veil.autonomy.long_tasks import LongTaskStore
+        from veil.tools.tool_access import SIDE_EFFECT_TOOLS
         from veil.chat.chat_search import search_tool_history
         from veil.tools.tool_activity import recent_tool_facts_context
         from veil.tools.tool_facts import record_tool_activity, safe_tool_activity_detail, side_effect_receipts
@@ -400,8 +400,8 @@ class WindowsInteractionTests(unittest.TestCase):
 
         name = 'poke_control'
         self.assertEqual(state, '结果未确认')
-        self.assertTrue(LongTaskStore.is_side_effect(name))
-        self.assertFalse(LongTaskStore.is_side_effect('eye_window'))
+        self.assertIn(name, SIDE_EFFECT_TOOLS)
+        self.assertNotIn('eye_window', SIDE_EFFECT_TOOLS)
         for outcome, flag in ((state, True), ('结果未知', True), ('结果不确定', False)):
             with tempfile.TemporaryDirectory() as directory:
                 store = Store(Path(directory))

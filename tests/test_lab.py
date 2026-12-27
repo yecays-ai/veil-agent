@@ -310,7 +310,7 @@ persistent_append_file = "growth-journal.md"
                 patch.object(Path, 'stat', fail_verification):
             result, state, _ = self.move('lab/source.html', 'lab/target.html')
             monitor.observe_tool('shove_it', state, autonomy=True)
-        self.assertEqual(state, '出错', result)
+        self.assertEqual(state, '结果未知', result)
         self.assertEqual(target.read_bytes(), b'original')
         self.assertTrue(activity.enabled())
         self.assertEqual(monitor.current['code'], 'side_effect_result_unknown')

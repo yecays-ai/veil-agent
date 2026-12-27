@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 from veil.core.agent_types import NOT_ASKED, UserError
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
 from veil.server.web_agent import Hub
-from veil.tools import approvals
+from veil.tools import approvals, pending_approvals
 from veil.tools.host_turn import execution_task
 from veil.tools.pending_approvals import PendingApprovals
 
@@ -177,7 +177,7 @@ class UnifiedApprovalRulesTests(unittest.TestCase):
         with self.assertRaises(UserError):
             pending.decide(wake_req['id'], 'approved')
 
-    def test_switch_enable_stays_on_while_mcp_calls_keep_their_own_permission(self):
+    def _approval_hub(self):
         (self.root / 'characters' / 'test').mkdir(parents=True)
         (self.root / 'persona').mkdir()
         (self.root / 'persona' / 'test.md').write_text('Fictional persona', encoding='utf-8')
@@ -190,10 +190,35 @@ class UnifiedApprovalRulesTests(unittest.TestCase):
         hub = Hub('Test', activity)
         hub.chat = chat
 
-        mcp = chat.mcp_services
+        return hub
+
+    def test_cancelling_an_activation_retry_does_not_rewrite_consent_as_denial(self):
+        hub = self._approval_hub()
+        pending = hub.chat.pending_approvals
+        pending_approvals.request(hub.chat, dict(kind='enable', setting='autonomy', summary='test', reason='fixture'))
+        item = pending.pending_for('enable')
+        write = approvals.write_items
+
+        def fail_last(path, data):
+            if path == pending.path and data['items'][-1]['status'] == 'approved':
+                raise UserError('last write failed')
+            write(path, data)
+
+        with patch.object(approvals, 'write_items', side_effect=fail_last):
+            with self.assertRaisesRegex(UserError, 'last write failed'):
+                hub.decide_pending(dict(id=item['id'], decision='approved'))
+        self.assertTrue(hub.activity.enabled())
+        self.assertIn('activation not confirmed', pending.context())
+        self.assertEqual(hub.decide_pending(dict(id=item['id'], decision='denied'))['status'], 'revoked')
+        self.assertIn('current setting unchanged', pending.context())
+
+    def test_switch_enable_stays_on_while_mcp_calls_keep_their_own_permission(self):
+        hub = self._approval_hub()
+        chat = hub.chat
+        cfg, store, mcp = chat.cfg, chat.store, chat.mcp_services
         mcp.save({'enabled': True, 'services': [
             {'id': 'printer', 'enabled': False, 'command': 'fictional', 'permission': 'ask'}]})
-        res = chat._request_approval({
+        res = pending_approvals.request(chat, {
             'kind': 'enable', 'setting': 'mcp:printer', 'summary': '打开打印机', 'reason': '需要打印'})
         self.assertEqual(res[1], '成功')
         item = chat.pending_approvals.pending_for('enable')
@@ -203,6 +228,15 @@ class UnifiedApprovalRulesTests(unittest.TestCase):
                 hub.decide_pending({'id': item['id'], 'decision': 'approved'})
             enable.assert_not_called()
         self.assertEqual(chat.pending_approvals.pending_for('enable')['id'], item['id'])
+        disabled = {'enabled': False, 'services': [
+            {'id': 'printer', 'enabled': False, 'command': 'fictional', 'permission': 'ask'}]}
+        mcp.save(disabled)
+        with self.assertRaisesRegex(UserError, '总开关'):
+            hub.decide_pending({'id': item['id'], 'decision': 'approved'})
+        reopened = PendingApprovals(store.root, cfg.id, cfg=cfg)
+        self.assertFalse(reopened.pending_for('enable')['grant_used_at'])
+        self.assertIn('activation not confirmed', reopened.context())
+        mcp.save(dict(disabled, enabled=True))
         decided = hub.decide_pending({'id': item['id'], 'decision': 'approved'})
         self.assertTrue(decided['grant_used_at'])
         self.assertEqual(decided['uses_left'], 0)
@@ -222,6 +256,8 @@ class UnifiedApprovalRulesTests(unittest.TestCase):
         link.worker = fake_worker
         link.report()
         self.assertEqual(mcp.invoke('mcp__printer__submit_print', {'text': '0'}, lambda _: 'n')[1], '被拒绝')
+        for answer, expected in [('timeout', '已暂缓'), ('cancel', '已停止')]:
+            self.assertEqual(mcp.invoke('mcp__printer__submit_print', {'text': '0'}, lambda _: answer)[1], expected)
         fake_worker.call.assert_not_called()
         approve = Mock(return_value='y')
         self.assertEqual(mcp.invoke('mcp__printer__submit_print', {'text': '1'}, approve)[1], '成功')

@@ -8,6 +8,7 @@ export type Approval = {
   kind: string;
   prompt: string;
   created_at?: string;
+  decided_at?: string;
   expires_at?: string;
   amount_cny?: string;
 };
@@ -46,7 +47,7 @@ export function PendingApprovalCards({
             {approval.kind === "budget"
               ? `预算申请 ¥${approval.amount_cny || ""}`
               : approval.kind === "enable"
-                ? "申请开启"
+                ? (approval.decided_at ? "已同意，开启结果待确认" : "申请开启")
                 : "待你决定"}{" "}
             · {when(approval.expires_at)} 到期
           </div>
@@ -60,7 +61,9 @@ export function PendingApprovalCards({
                 style={decision === "approved" ? VEIL_ACCENT_STYLE : { background: "var(--veil-surface-muted)", color: "var(--veil-ink)" }}
                 onClick={() => void decisionTask.run(() => onDecide(approval.id, decision))}
               >
-                {decision === "approved" ? (approval.kind === "enable" ? "同意开启" : "同意一次") : "拒绝"}
+                {approval.decided_at
+                  ? (decision === "approved" ? "重试开启" : "停止重试")
+                  : decision === "approved" ? (approval.kind === "enable" ? "同意开启" : "同意一次") : "拒绝"}
               </button>
             ))}
           </div>
@@ -108,9 +111,12 @@ export function usePendingApprovals(enabled: boolean, notify: boolean) {
   }, [enabled]);
 
   async function decideApproval(id: string, decision: "approved" | "denied") {
-    await api("/api/pending-approvals", { id, decision });
-    setApprovals((old) => old.filter((item) => item.id !== id));
-    void refreshApprovals();
+    try {
+      await api("/api/pending-approvals", { id, decision });
+      setApprovals((old) => old.filter((item) => item.id !== id));
+    } finally {
+      void refreshApprovals();
+    }
   }
 
   return { approvals, approvalError, refreshApprovals, decideApproval };

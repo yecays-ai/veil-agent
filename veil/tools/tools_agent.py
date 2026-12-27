@@ -214,9 +214,7 @@ def mount_tools(files, native=None, *, bindings=(), lab_bindings=(), begin=(), j
     if native is not None:
         ordered.append(ToolBinding(lambda: native.tools, lambda n, a, p, stop, _: native.invoke(n, a, p, should_stop=stop),
                                    native.preview_summary))
-    description = describe_tools(files.cfg, [t.name for t in files.tools], lab=files.lab,
-                                 host_ready=files.host_ready) + (native.description if native else '')
-    return ToolDirectory(ordered, description=description, begin=start, startup_notice=getattr(files, 'startup_notice', None))
+    return ToolDirectory(ordered, begin=start, startup_notice=getattr(files, 'startup_notice', None))
 
 
 def open_tool_services(stack, files, native, web_factory, jobs, *, budget=None):
@@ -656,7 +654,7 @@ class FilesystemTools:
                 raise ValueError('destination parent changed')
 
     def _move_lab_file(self, args):
-        summary, source, destination, moved_identity, move_completed = 'shove_it', None, None, None, False
+        summary = 'shove_it'
         exists_msg = 'The destination already exists; nothing was overwritten or moved. Choose another destination.'
         try:
             if not isinstance(args, dict) or set(args) != {'source', 'destination'} or not all(isinstance(args[k], str) for k in ('source', 'destination')):
@@ -691,7 +689,17 @@ class FilesystemTools:
             if _file_sig(source.stat(follow_symlinks=False)) != _file_sig(before):
                 return 'The source changed before the move. No file was moved.', '被拒绝', summary
             _rename_noreplace(source, destination)
-            move_completed = True
+        except FileExistsError:
+            return exists_msg, '被拒绝', summary
+        except FileNotFoundError:
+            return 'The source or its folder is missing. No file was moved.', '被拒绝', summary
+        except ValueError:
+            return 'The move path is outside the workspace or crosses a link. No file was moved.', '被拒绝', summary
+        except (OSError, RuntimeError):
+            return 'The move could not be completed safely.', '出错', summary
+
+        moved_identity = None
+        try:
             moved = destination.stat(follow_symlinks=False)
             moved_identity = (moved.st_dev, moved.st_ino, moved.st_size)
             if not stat.S_ISREG(moved.st_mode) or moved_identity != (before.st_dev, before.st_ino, before.st_size):
@@ -700,21 +708,16 @@ class FilesystemTools:
             if verify is None or verify.digest() != digest.digest() or source.exists():
                 raise OSError('moved file verification failed')
             return f'File moved intact ({before.st_size} bytes, SHA-256 {verify.hexdigest()}).', '成功', summary
-        except FileExistsError:
-            return exists_msg, '被拒绝', summary
-        except ValueError:
-            return 'The move path is outside the workspace or crosses a link. No file was moved.', '被拒绝', summary
-        except (OSError, RuntimeError) as exc:
-            if isinstance(exc, FileNotFoundError) and not move_completed:
-                return 'The source or its folder is missing. No file was moved.', '被拒绝', summary
-            if move_completed and moved_identity and source is not None and destination is not None:
-                try:
-                    moved = destination.stat(follow_symlinks=False)
-                    if not source.exists() and stat.S_ISREG(moved.st_mode) and (moved.st_dev, moved.st_ino, moved.st_size) == moved_identity and not _redirected(destination):
-                        _rename_noreplace(destination, source)
-                except OSError:
-                    pass
-            return 'The move could not be completed safely. Check that the original file is still present before retrying; no file contents were intentionally changed.', '出错', summary
+        except (OSError, RuntimeError):
+            try:
+                moved = destination.stat(follow_symlinks=False)
+                if (not source.exists() and stat.S_ISREG(moved.st_mode)
+                        and (moved.st_dev, moved.st_ino, moved.st_size) == moved_identity and not _redirected(destination)):
+                    _rename_noreplace(destination, source)
+                    return 'Verification failed. The file was moved back to its source.', '出错', summary
+            except OSError:
+                pass
+            return 'The file was moved but verification failed. Check both paths before retrying.', '结果未知', summary
 
     def _lab_file_digest(self, args):
         summary = 'file_hash'

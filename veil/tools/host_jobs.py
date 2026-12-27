@@ -9,11 +9,11 @@ from dataclasses import dataclass, field
 from time import monotonic
 from uuid import uuid4
 
-from veil.autonomy.long_tasks import HOST_OUTPUT_PAGE_BYTES
 from veil.core.agent_types import UserError, now
 from veil.paths import atomic_write_bytes
 from veil.tools.host_execution import decode_host_output, run_host_command
 from veil.tools.host_turn import current_execution_task, current_host_work, current_subagent_id
+from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES
 
 ACTIVE = ('running', 'stopping')
 RESUME_STATES = ('done', 'failed', 'launch_failed', 'timed_out')
@@ -26,6 +26,7 @@ class ActiveJob:
     cancel: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
     status: str = 'running'
+    notify_only: bool = False
 
 
 class JobRecords:
@@ -54,6 +55,17 @@ class JobRecords:
             except (OSError, ValueError):
                 LOG.warning('Could not read persisted background job %s; not replayed', job, exc_info=True)
                 return None
+
+    def publish_result(self, data, text, kind):
+        job = data[self.id_field]
+        if data.get('notify_only'):
+            self.notices.record_timeline(text, kind=kind, event_id=job)
+        else:
+            self.notices.add(text, kind=kind, execution_task_id=data['execution_task_id'], notice_id=job)
+
+    def discard_resumes(self, task_id):
+        with self.lock:
+            self.resumable = {job: pair for job, pair in self.resumable.items() if pair[0] != task_id}
 
     def has_resume(self, job):
         with self.lock:
@@ -145,11 +157,13 @@ class HostJobs(JobRecords):
             if sub_id:
                 self.child_jobs.setdefault(sub_id, []).append(active)
             self.resumable = {key: pair for key, pair in self.resumable.items() if pair[1].valid(self.root.parent.name)}
-            if not sub_id and (work := current_host_work()) and work.valid(self.root.parent.name):
+            work = current_host_work()
+            if not sub_id and work and work.valid(self.role):
                 self.resumable[job] = (task, work)
+            if not sub_id:
+                should_stop = work.cancelled.is_set if work else None
             thread = threading.Thread(target=self._run,
-                                      args=(dict(data), command, cwd, timeout, active,
-                                            should_stop if sub_id else None, detach),
+                                      args=(dict(data), command, cwd, timeout, active, should_stop, detach),
                                       daemon=True, name=job)
             try:
                 thread.start()
@@ -207,7 +221,9 @@ class HostJobs(JobRecords):
         with self.lock:
             active.status = data['status']
             self.active.pop(job)
-            if data['status'] not in RESUME_STATES:
+            if active.notify_only or (should_stop and should_stop()):
+                data['notify_only'] = True
+            if data['status'] not in RESUME_STATES or data.get('notify_only'):
                 self.resumable.pop(job, None)
             data['ended_at'] = now()
             try:
@@ -216,27 +232,18 @@ class HostJobs(JobRecords):
                 data['record_error'] = True
                 self.last_results[job] = dict(data)
                 LOG.exception('Could not save host job %s; keeping result in memory', job)
-        try:
-            self._notify(data)
-        finally:
-            active.done.set()
+            try:
+                self._notify(data)
+            finally:
+                active.done.set()
 
     def _notify(self, data):
         job = data['job_id']
-        if data.get('subagent_id'):
-            with self.lock:
-                try:
-                    self._save(dict(data, notified=True))
-                    self.last_results.pop(job, None)
-                except OSError:
-                    LOG.exception('Could not finalize subagent child job %s', job)
-            return
         try:
-            self.notices.add(f"Host job {job} {data['status']}. Use quest_check with job_id for results.",
-                             kind='host_job', execution_task_id=data['execution_task_id'], notice_id=job)
-            with self.lock:
-                self._save(dict(data, notified=True))
-                self.last_results.pop(job, None)
+            if not data.get('subagent_id'):
+                self.publish_result(data, f"Host job {job} {data['status']}. Use quest_check with job_id for results.", 'host_job')
+            self._save(dict(data, notified=True))
+            self.last_results.pop(job, None)
         except (OSError, UserError):
             LOG.exception('Could not publish host job receipt: %s', job)
 
@@ -262,6 +269,7 @@ class HostJobs(JobRecords):
             stopped = bool(managed or self.resumable or self.claimed_resumes)
             self.resumable.clear()
             for job in managed:
+                job.notify_only = True
                 job.cancel.set()
             return stopped
 
@@ -286,9 +294,6 @@ class HostJobs(JobRecords):
 
     def control(self, args, *, owner, subagent_id=''):
         action, job = args.get('action', 'status'), args.get('job_id')
-        if action == 'list' and set(args) == {'action'} and owner:
-            return json.dumps([{k: row.get(k) for k in ('job_id', 'status', 'cwd', 'started_at')}
-                               for row in self.snapshot()], ensure_ascii=False), '成功', 'host jobs'
         if (not isinstance(job, str) or not re.fullmatch(r'host-[0-9a-f]{16}', job)
                 or action not in ('status', 'stop', 'output')
                 or set(args) - ({'action', 'job_id', 'stream', 'offset', 'max_bytes'} if action == 'output' else {'action', 'job_id'})):

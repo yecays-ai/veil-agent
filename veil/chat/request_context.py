@@ -614,8 +614,9 @@ class TurnContext:
             if len(shortened) >= len(content):
                 continue
             msg['content'] = shortened
-            if (call_id := msg.get('tool_call_id')) in self.results:
-                summary, log_id = self.results[call_id]
+            # Providers can reuse a call ID in each step. Track the exact result message.
+            if receipt := self.results.get(id(msg)):
+                summary, log_id = receipt
                 summary['result_state'] = '已截断'
                 self.log_tool(summary['tool'], summary['path'], summary['state'], call_id=log_id,
                               detail='本轮较早的工具结果已缩短，模型可按需重新获取。', result_state='已截断', _observe_runtime=False)
@@ -649,7 +650,8 @@ class TurnContext:
 
     def append_tool_result(self, call, execution, name, next_offered, *, reply_note='', private_browser=False):
         from veil.windows.windows_observer import observation_image_message
-        display, state = model_tool_result(name, execution.result, execution.state, private_browser=private_browser), execution.state
+        display = model_tool_result(name, execution.result, execution.state, private_browser=private_browser)
+        state = getattr(execution.result, 'result_state', execution.state)
         msg = {'role': 'tool', 'tool_call_id': call.id, 'content': display + reply_note if isinstance(display, str) else display}
         self.messages.append(msg)
         if image := observation_image_message(execution.result, identity_names(self.cfg)):

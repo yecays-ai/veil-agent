@@ -121,6 +121,7 @@ class TurnState:
     autonomy_budget_limited: bool = False
     autonomy_budget_reason: str = ''
     trace_request_id: Any = None
+    execution_task_id: str = ''
     trace_started: Any = None
     steered_message_ids: tuple = ()
     steered_sent_count: int = 0

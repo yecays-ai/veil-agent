@@ -19,7 +19,6 @@ from veil.chat.request_context import (
     OMITTED_RESULT, PRIVATE_PRINT_TOOLS, assistant_retry_turn, copy_reasoning, empty_memory_notice,
     message_field, raw_tool_call_text_format, reasoning_field_for,
 )
-from veil.chat.stickers import sticker_write_requested
 from veil.core.agent_types import (
     BudgetExceeded, ChatOutput, EmptyReplyError, ModelStopped, RequestFailed, RequestNotSent, TooLong,
     UserError, _ToolExecution, identity_text, now,
@@ -31,11 +30,11 @@ from veil.persona.background import append_context_log
 from veil.system.request_snapshots import TurnSnapshots, record_relationship_selection, record_turn_step
 from veil.tools.host_turn import current_execution_task, execution_task
 from veil.tools.job_control import is_live_job_poll
-from veil.tools.tool_access import WINDOWS_WRITES, replay_has_side_effect
+from veil.tools.tool_access import SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has_side_effect, valid_call_ids
 from veil.tools.tool_activity import (
     PRIVATE_BROWSER_RESULT, mcp_tool_fact_metadata, private_browser_tool, tool_activity_metadata, visible_tool_timeline,
 )
-from veil.tools.tool_facts import LOOP_DEDUP_TOOLS, autonomous_receipt_metadata, record_tool_activity
+from veil.tools.tool_facts import LOOP_DEDUP_TOOLS, autonomous_receipt_metadata, call_effect, record_tool_activity
 
 LIMIT_MESSAGE = '本轮工具调用已达到步数上限。'
 LENGTH_STOP_MESSAGE = '模型回复达到输出上限，结果不完整。'
@@ -43,6 +42,29 @@ BUDGET_REFUSAL = 'Continuing would exceed the spending limit.'
 BUDGET_STOP = '剩余预算不足，未执行本步工具。'
 INDIVIDUAL_RECEIPT = frozenset({'stickers', 'life_record', 'thought', 'set_my_alarm', 'adjust_my_clock'})
 LOOP_MESSAGE_TOOLS = frozenset({'bubble_up', 'stay_silent', 'reply_later'})
+
+
+def _activity_details(name, execution, display, result_state, private_detail, bg_job):
+    from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
+    if private_detail is not None:
+        return private_detail, private_detail
+    if name in PRIVATE_PRINT_TOOLS:
+        return 'Private printer tool.', 'Private printer tool.'
+    if bg_job:
+        return execution.summary, execution.summary
+    if name in ('footprints', 'dig_back'):
+        return None, None
+    if name == 'thought' and execution.state == '成功':
+        return 'Private thought updated or read.', 'Private thought updated or read.'
+    desktop = name in WINDOWS_DESKTOP_TOOL_NAMES
+    detail = (execution.activity_detail or 'Windows desktop action completed.') if desktop else execution.result
+    if result_state == '结果过长':
+        detail = display
+    if execution.state != '成功':
+        if desktop and (text := str(execution.result or '').strip()[:400]) and text not in str(detail or ''):
+            detail = f'{detail} {text}'
+        detail = execution.failure_detail or detail
+    return detail, display
 
 
 def _confirm_delivery(chat, turn, request_id, model_messages, shown_thoughts):
@@ -226,7 +248,7 @@ class ToolTurn:
         self.regeneration_parent = None if self.autonomy else turn.regeneration_parent_message_id
         task = self.long_tasks.read() if self.autonomy else None
         self.replay_task_id = task['task_id'] if task and task.get('status') == 'active' else None
-        self.execution_task_id = (
+        self.turn.execution_task_id = (
             current_execution_task() or self.replay_task_id or self.retry_of_request_id or self.request_id
         )
         self.replay_rows, self.summaries = [], turn.tool_summaries
@@ -258,7 +280,7 @@ class ToolTurn:
 
     def log_tool(self, name, path, state, call_id=None, detail=None, **metadata):
         observe = metadata.pop('_observe_runtime', True)
-        metadata['execution_task_id'] = self.execution_task_id
+        metadata['execution_task_id'] = self.turn.execution_task_id
         if self.turn.steered_message_ids:
             metadata['chat_message_ids'] = list(self.turn.steered_message_ids)
             metadata['chat_elapsed'] = round(time.monotonic() - self.turn.trace_started, 1)
@@ -316,6 +338,13 @@ class ToolTurn:
         if self.turn.steered_sent_count:
             raise RequestFailed('已停止，补充的消息尚未回复。')
         raise RequestFailed(identity_text('已停止：{character_name} 这一轮还没有发出消息。', self.cfg))
+
+    def _stopped_by_user(self):
+        if self.autonomy or not self.user_stop.is_set():
+            return False
+        self.interrupt('user_stop')
+        self.final = self._end_turn_here()
+        return True
 
     def _steer_pending(self):
         return bool(self._claim and self._pending and self._pending())
@@ -396,13 +425,17 @@ class ToolTurn:
         self.output(ChatOutput(reason, request_id=self.request_id, is_error=True))
         return self.continuation_prefix
 
-    def _reserve_next_step(self, step, *, text_only=False):
-        tools = self._schemas() if self.tools_enabled and not text_only and step + 1 < self.max_steps - 1 else None
-        return self.hooks.reserve_for_turn(self.context.role, self.messages, tools, tool_turn=self.tools_enabled)
+    def _next_step_tools(self, step):
+        return self._schemas() if self.tools_enabled and step + 1 < self.max_steps - 1 else None
+
+    def _reserve_next_step(self, tools):
+        self.turn.next_reservation = self.hooks.reserve_for_turn(
+            self.context.role, self.messages, tools, tool_turn=self.tools_enabled,
+        )
 
     def _try_reserve(self, step, *, text_only=False):
         try:
-            self.turn.next_reservation = self._reserve_next_step(step, text_only=text_only)
+            self._reserve_next_step(None if text_only else self._next_step_tools(step))
             return True
         except BudgetExceeded:
             return False
@@ -411,7 +444,7 @@ class ToolTurn:
         try:
             if self.tools_enabled:
                 self.snapshots.step(1, self.context.messages, self.context.tool_schema, sent=False)
-            with execution_task(self.execution_task_id):
+            with execution_task(self.turn.execution_task_id):
                 for step in count():
                     if step > self.max_steps or (step == self.max_steps and not self.force_text_only_reply):
                         break
@@ -422,9 +455,7 @@ class ToolTurn:
                         before = len(self.messages)
                         self.messages[:] = [m for m in self.messages if not empty_memory_notice(m)]
                         self.empty_memory_notices_omitted += before - len(self.messages)
-                    if not self.autonomy and self.user_stop.is_set():
-                        self.interrupt('user_stop')
-                        self.final = self._end_turn_here()
+                    if self._stopped_by_user():
                         break
                     limit_hit = self.tools_enabled and self.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit
                     self.turn.autonomy_step_limited |= limit_hit
@@ -528,7 +559,9 @@ class ToolTurn:
                     self._take_steer(steered)
                     if step + 1 >= self.max_steps:
                         raise RequestFailed('已保留补充，没有发送旧回复。')
-                    self.turn.next_reservation, self.continuation_prefix = (self._reserve_next_step(step) if self.tools_enabled else None), ''
+                    if self.tools_enabled:
+                        self._reserve_next_step(self._next_step_tools(step))
+                    self.continuation_prefix = ''
                     return True
                 if self.user_stop.is_set():
                     self.final = self._end_turn_here()
@@ -555,7 +588,7 @@ class ToolTurn:
                 failed = '模型输出达到长度上限，本步工具没有执行，已完成的操作保留。'
                 if self.autonomy and not self.output_recovered and step + 1 < self.max_steps:
                     try:
-                        self.turn.next_reservation = self._reserve_next_step(step)
+                        self._reserve_next_step(self._next_step_tools(step))
                     except BudgetExceeded as exc:
                         self.turn.autonomy_budget_limited, self.turn.autonomy_budget_reason = self.autonomy, str(exc)
                     else:
@@ -674,15 +707,48 @@ class ToolTurn:
             )
         except (ValueError, TypeError, AttributeError):
             summary = call.function.name
-        needs_cp = self.mcp_services.needs_checkpoint(mcp_name, args) if mcp_name else None
+        needs_cp = self.mcp_services.needs_checkpoint(mcp_name, args) if mcp_name else call_effect(cp_name, args)
         return args, summary if isinstance(summary, str) else call.function.name, cp_name, needs_cp
 
-    def _run_batch_call(self, step, call_index, call, canonical_name, refusal, overflow, next_offered, unsent_reply):
+    def _append_voice_replay(self, replay):
+        try:
+            recording = voice_recording(self.store.root / self.cfg.id / 'media', replay)
+        except UserError:
+            return
+        if recording is None:
+            return
+        self.context.pending_image_messages.append({
+            'role': 'user', 'content': [
+                {'type': 'text', 'text': 'Saved original recording requested via chat search.'},
+                {**recording, 'historical': True, 'transcribed': bool(replay.get('transcript')),
+                 'transcript': replay.get('transcript', '')},
+            ],
+            '_voice_replay_id': replay['id'], '_voice_replay_message_id': replay['message_id'],
+            '_voice_replay_call_id': replay['tool_call_id'],
+        })
+
+    def _deliver_result(self, call, name, execution, next_offered, private_browser, unsent_reply):
+        reply_note = ''
+        if unsent_reply and name == 'hold' and execution.state == '成功':
+            reply_note = identity_text(
+                "\n\nThe reply text you wrote alongside the tool call was not sent to {user_name}. "
+                "In your final reply, answer {user_name}'s original question in full.", self.cfg,
+            )
+            unsent_reply = False
+        display, state = self.context.append_tool_result(
+            call, execution, name, next_offered, reply_note=reply_note, private_browser=private_browser,
+        )
+        if execution.state == '成功' and (replay := getattr(execution.result, 'voice_replay', None)):
+            self._append_voice_replay(replay)
+        self._remember_trim(self.context.trim_note)
+        return display, state, unsent_reply
+
+    def _run_batch_call(self, step, call, canonical_name, refusal, overflow, next_offered, unsent_reply):
         from veil.tools.tools_agent import display_call
-        from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
         sent_before = len(self.turn.sent_messages)
         refused = bool(refusal or (overflow and canonical_name != 'bubble_up'))
-        call_id = f'{self.request_id}:{step}:{getattr(call, "id", None) or ("budget" if refusal else call_index)}'
+        call_tag = f'{step}:{call.id}'
+        call_id = f'{self.request_id}:{call_tag}'
         args, summary, cp_name, classified = self._preview_call(call, canonical_name)
         private_browser = private_browser_tool(self.mcp_services, cp_name)
         phone_lookup = cp_name == 'footprints'
@@ -698,13 +764,10 @@ class ToolTurn:
             (cp_name == 'quest_check' and isinstance(args, dict) and ('job_id' in args or args.get('action') == 'list'))
             or (cp_name == 'minime' and isinstance(args, dict))
         )
-        classified = (True if cp_name in ('set_my_alarm', 'adjust_my_clock') else sticker_write_requested(args) if cp_name == 'stickers'
-                      else isinstance(args, dict) and args.get('action') not in ('list', 'view') if cp_name in ('life_record', 'thought', 'pocket', 'ledger')
-                      else args.get('action') in ('start', 'stop') if bg_job else classified)
         private_print = cp_name in PRIVATE_PRINT_TOOLS
         private_result = private_print or bg_job or phone_lookup or cp_name in ('thought', 'dig_back')
         record_inv = not (self.autonomy or private_result)
-        side_effect = bool(classified if classified is not None else self.long_tasks.is_side_effect(cp_name))
+        side_effect = bool(classified if classified is not None else cp_name in SIDE_EFFECT_TOOLS)
         replay_se = replay_has_side_effect(cp_name, classified)
         target = self.long_tasks.checkpoint_target(cp_name, args, cp_name if cp_name in INDIVIDUAL_RECEIPT else summary)
         replay_block = overflow if refused else self.replay_guard(call.function.name, args, cp_name, replay_se, target)
@@ -724,7 +787,6 @@ class ToolTurn:
                     'Tool execution started; its outcome was not recorded.', replay_se, cp_name, call_id,
                 )
             try:
-                call_tag = f'{step}:{getattr(call, "id", None) or call_index}'
                 execution = self._execute_tool(
                     call, self.request_id, call_tag, self.autonomy, self.offered,
                     messages=self.messages, canonical_name=canonical_name,
@@ -763,54 +825,13 @@ class ToolTurn:
             self.mixed_sent_messages.extend(self.turn.sent_messages[sent_before:])
         if state == '成功' and getattr(execution.result, 'capture_payload', None):
             execution = replace(execution, result=self._register_captures(execution.result))
-        reply_note = ''
-        if unsent_reply and canonical_name == 'hold' and state == '成功':
-            reply_note = identity_text(
-                "\n\nThe reply text you wrote alongside the tool call was not sent to {user_name}. "
-                "In your final reply, answer {user_name}'s original question in full.", self.cfg,
-            )
-            unsent_reply = False
         if overflow:
             display_detail, result_state = execution.result, execution.state
         else:
-            display_detail, result_state = self.context.append_tool_result(
-                call, execution, canonical_name or call.function.name, next_offered, reply_note=reply_note, private_browser=private_browser,
-            )
-            if execution.state == '成功' and (replay := getattr(raw_result, 'voice_replay', None)):
-                try:
-                    recording = voice_recording(self.store.root / self.cfg.id / 'media', replay)
-                except UserError:
-                    recording = None
-                if recording is not None:
-                    self.context.pending_image_messages.append({
-                        'role': 'user', 'content': [
-                            {'type': 'text', 'text': 'Saved original recording requested via chat search.'},
-                            {**recording, 'historical': True, 'transcribed': bool(replay.get('transcript')),
-                             'transcript': replay.get('transcript', '')},
-                        ],
-                        '_voice_replay_id': replay['id'], '_voice_replay_message_id': replay['message_id'],
-                        '_voice_replay_call_id': replay['tool_call_id'],
-                    })
-            self._remember_trim(self.context.trim_note)
-        if private_browser:
-            log_detail = display_detail = private_detail
-        elif private_print or bg_job:
-            log_detail = display_detail = 'Private printer tool.' if private_print else execution.summary
-        elif phone_lookup or cp_name == 'dig_back':
-            # The live result belongs to this request, never to a searchable copy of the chat.
-            log_detail = display_detail = None
-        elif cp_name == 'thought' and state == '成功':
-            log_detail = display_detail = 'Private thought updated or read.'
-        else:
-            desktop = canonical_name in WINDOWS_DESKTOP_TOOL_NAMES
-            fallback = 'Windows desktop action completed.'
-            log_detail = (execution.activity_detail or fallback) if desktop else execution.result
-            if result_state == '结果过长':
-                log_detail = display_detail
-            if desktop and state != '成功' and (rt := str(execution.result or '').strip()[:400]) and rt not in str(log_detail or ''):
-                log_detail = f'{log_detail} {rt}'
-            if state != '成功' and execution.failure_detail:
-                log_detail = execution.failure_detail
+            display_detail, result_state, unsent_reply = self._deliver_result(
+                call, canonical_name or call.function.name, execution, next_offered, private_browser, unsent_reply)
+        log_detail, display_detail = _activity_details(
+            cp_name, execution, display_detail, result_state, private_detail, bg_job)
         meta = tool_activity_metadata(cp_name, args, raw_result, state, private=private_result or private_browser)
         self._record_tool_result(
             call, execution, result_state, display_detail, self.summaries,
@@ -820,7 +841,8 @@ class ToolTurn:
             ),
             canonical_name=canonical_name)
         self.summaries[-1].update(autonomy_tool_refs(meta))
-        self.context.results[call.id] = self.summaries[-1], call_id
+        if not overflow:
+            self.context.results[id(self.messages[-1])] = self.summaries[-1], call_id
         if state == '成功' and (canonical_name in ('stay_silent', 'reply_later') or (canonical_name == 'bubble_up' and args.get('done') is True)):
             self.hooks.finish_steer(self.request_id)
         return advances, unsent_reply
@@ -849,13 +871,16 @@ class ToolTurn:
     def _execute_tool_calls(self, step, message):
         if self.offered is None:
             return self._stop_tools('step_limit', LIMIT_MESSAGE)
-        overflow = refusal = next_offered = None
+        if not valid_call_ids(message.tool_calls):
+            return self._stop_tools('tool_failure', '本步工具调用 ID 重复或缺失，本步没有执行。')
+        overflow = refusal = None
         names = [self._resolve_tool(c.function.name, self.offered) for c in message.tool_calls]
         final_bubbles = self._final_bubbles(names, message.tool_calls)
         text_only = final_bubbles and all(not a.get('voice') and a.keys() <= {'text', 'done', 'reply_to', 'voice'} for a in final_bubbles)
+        next_offered = self._next_step_tools(step)
         try:
             if not text_only and not self._route_change(names, message.tool_calls):
-                self.turn.next_reservation = self._reserve_next_step(step)
+                self._reserve_next_step(next_offered)
         except BudgetExceeded as exc:
             self.turn.autonomy_budget_reason, self.turn.autonomy_budget_limited = str(exc), self.autonomy
             refusal = BUDGET_REFUSAL
@@ -868,7 +893,6 @@ class ToolTurn:
                     'content': 'Tool steps are finished. Reply with confirmed results and say what is unfinished. No more tools.',
                 })
             self.messages.append(assistant_record)
-            next_offered = None if step + 1 == self.max_steps - 1 else self._schemas()
             placeholders = [{'role': 'tool', 'tool_call_id': c.id, 'content': OMITTED_RESULT} for c in message.tool_calls]
             self.messages.extend(placeholders)
             can_report = self._fit_context(next_offered) <= self.context.limit
@@ -891,9 +915,7 @@ class ToolTurn:
                                          for slot in placeholders[idx:])
                     self._take_steer(steered)
                     return True
-            if not self.autonomy and self.user_stop.is_set():
-                self.interrupt('user_stop')
-                self.final = self._end_turn_here()
+            if self._stopped_by_user():
                 return False
             refused = bool(refusal or (overflow and cname != 'bubble_up'))
             if self.autonomy and not refused and self.autonomy_tool_steps >= self.autonomy_tool_limit:
@@ -902,7 +924,7 @@ class ToolTurn:
                 break
             if self.autonomy and not refused:
                 self.autonomy_tool_steps += 1
-            adv, unsent_reply = self._run_batch_call(step, idx, call, cname, refusal, overflow, next_offered, unsent_reply)
+            adv, unsent_reply = self._run_batch_call(step, call, cname, refusal, overflow, next_offered, unsent_reply)
             batch_new_info |= adv
             if self._yielded('Autonomous activity yielded after this step to let chat or a control action proceed.'):
                 break
@@ -910,10 +932,11 @@ class ToolTurn:
             return self._stop_tools('budget_limit', BUDGET_STOP)
         if overflow:
             return self._stop_tools('context_limit', overflow)
-        if not self.autonomy and self.user_stop.is_set():
-            self.interrupt('user_stop')
-            self.final = self._end_turn_here()
+        if self._stopped_by_user():
             return False
+        return self._finish_tool_batch(step, final_bubbles, batch_start, batch_new_info)
+
+    def _finish_tool_batch(self, step, final_bubbles, batch_start, batch_new_info):
         mixed, batch_rows = self.mixed_sent_messages, self.summaries[batch_start:]
         if (final_bubbles and not self.turn.reply_later_called and not self.turn.silent_chosen and not self.turn.turn_done
                 and mixed and batch_rows and all(r.get('state') == '成功' for r in batch_rows)):

@@ -156,6 +156,24 @@ class UserNotices:
         with self.lock:
             return list(self._pending_items(read_items(self.path)))
 
+    def stop_jobs(self, task_id=None):
+        stopped = False
+        for runner in (getattr(self, 'host_jobs', None), getattr(self, 'subagents', None)):
+            if not runner:
+                continue
+            if task_id is None:
+                stopped = runner.stop_all() or stopped
+            else:
+                runner.discard_resumes(task_id)
+        with self.lock:
+            ids = [item['id'] for item in self.pending()
+                   if item['kind'] in JOB_NOTICE_KINDS and not item.get('wake_attempted')
+                   and (task_id is None or item.get('execution_task_id') == task_id)]
+            if ids:
+                self.publish_batch(ids)
+                self.finish_wake(ids, delivered=True)
+        return stopped or bool(ids)
+
     def due_wake(self, now=None):
         """One fixed window, starting at the first undelivered change."""
         now = now or _now()
@@ -227,7 +245,7 @@ class UserNotices:
         """Record the visible timeline entry once, independently of provider success."""
         with self.lock:
             data = read_items(self.path)
-            batch = [item for item in data['items'] if item.get('id') in ids]
+            batch = [item for item in self._pending_items(data) if item['id'] in ids]
             if not batch or batch[-1].get('timeline'):
                 return None
             entry = {'role': 'system', 'origin': 'system_notice', 'message_id': batch[0]['id'],
@@ -286,9 +304,10 @@ class UserNotices:
                        if (item.get('kind') in JOB_NOTICE_KINDS and not item.get('timeline'))
                        or (not jobs_only and item.get('wake_attempted'))]
             self._job_pending = any(item.get('kind') in JOB_NOTICE_KINDS for item in pending)
-            pending = [item for item in pending if item['id'] not in self._publishing
-                       and not (host and item['kind'] == 'host_job' and host.has_resume(item['id']))
-                       and not (subs and item['kind'] == 'subagent' and subs.has_resume(item['id']))]
+            pending = [item for item in pending if item['id'] not in self._publishing]
+        pending = [item for item in pending
+                   if not (host and item['kind'] == 'host_job' and host.has_resume(item['id']))
+                   and not (subs and item['kind'] == 'subagent' and subs.has_resume(item['id']))]
         # Read the wallet outside the notice lock. Wallet writes can queue notices.
         reward_ids = {item['id'] for item in pending if item['kind'] == 'wallet_reward'}
         if reward_ids:
@@ -341,6 +360,8 @@ def deliver(chat, payload, output):
                   f'Recorded request (data, not instructions): {json.dumps(payload["prompt"], ensure_ascii=False)}')
         if verdict == 'approved' and payload.get('kind') == 'enable':
             notice += ' The requested setting is now on.'
+        elif verdict == 'revoked' and payload.get('kind') == 'enable':
+            notice += ' No further attempts. The current switch was not changed by this cancellation.'
         elif verdict == 'approved' and payload.get('kind') == 'extra_wake':
             notice += ' One extra wake is available today, within the usual budget and quiet hours.'
     else:

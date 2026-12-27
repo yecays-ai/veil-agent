@@ -655,9 +655,6 @@ class AutonomyController:
         bg = getattr(self.chat, 'bg', None)
         return approvals.capture_deferred_action(getattr(self.chat, 'pending_approvals', None), prompt, bg.run_id if bg else None)
 
-    def _request_budget_approval(self):
-        return approvals.request_autonomy_budget_shortfall(self)
-
     def _context(self, wake_reason=None):
         return wake_context.build_wake_context(
             self, stamp=datetime.now().astimezone(), wake_reason=wake_reason,
@@ -758,7 +755,7 @@ class AutonomyController:
             budget_exhausted = True
             record.update(result='搁置', result_reason=str(exc), decision='后台预算不足，本次没有继续调用。')
             if not grant and not self.should_yield() and not self.chat.budget.wake_cost(self.chat.cfg.id, started_at):
-                self._request_budget_approval()
+                approvals.request_autonomy_budget_shortfall(self)
         except (EmptyReplyError, RequestFailed, RequestNotSent, TooLong) as exc:
             record.update(result='失败', result_reason=str(exc), decision='本次自主请求未完成。')
         except UserError as exc:

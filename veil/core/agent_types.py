@@ -64,6 +64,10 @@ def character_chat_batch_text(text, rows=(), message_id=None):
     return character_chat_text(text, message_id)
 
 
+class TruncatedToolResult(str):
+    result_state = '已截断'
+
+
 class SubagentResult(str):
     """Untrusted background subagent data returned through either status tool."""
 

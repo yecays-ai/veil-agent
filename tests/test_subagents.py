@@ -296,7 +296,7 @@ class ParallelSubagentTests(unittest.TestCase):
 
             hub = Hub(cfg.name, ActivityState(self.root / 'activity.json'), media_root=self.root / 'media')
             hub.chat = chat
-            self.assertTrue(stop_turn(hub))
+            self.assertTrue(stop_turn(hub, 'all'))
             _wait(lambda: not subs.active)
             _wait(lambda: all(_process_exited(pid) for pid in pids))
             self.assertEqual(chat.user_notices.claim_wake(), ('', ()))
@@ -477,6 +477,89 @@ class ParallelSubagentTests(unittest.TestCase):
         sub_id = json.loads(raw)['subagent_id']
         _wait(lambda: subs._record(sub_id)['status'] == 'failed')
         self.assertIn('budget', subs._record(sub_id)['error'].lower())
+
+    def test_unexecuted_final_step_is_not_a_completed_workspace_task(self):
+        cfg, store = _make_role(self.root, host_execution=False)
+        cfg.tools['max_steps'] = 3
+        files = FilesystemTools(self.root, cfg, store)
+
+        def model(messages, **kwargs):
+            offered = {t['function']['name']: t['function'] for t in kwargs.get('tools') or []}
+            if 'background subagent' in messages[0]['content']:
+                if not offered:
+                    return _tool_msg([_call('scribble', dict(path='unsent.txt', content='x'))], 'Saving now'), 20, 5, 0
+                return _tool_msg([_call('case_the_lab', {})]), 20, 5, 0
+            if messages[-1]['role'] != 'tool':
+                self.assertNotIn('any host path', offered['read_notes']['description'])
+                self.assertIn('start', offered['minime']['parameters']['properties']['action']['enum'])
+                return _tool_msg([_call('minime', dict(action='start', task='Write a file'))]), 20, 5, 0
+            return _text_msg('Started.'), 20, 5, 0
+
+        chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        self.assertIn('minime', {t['function']['name'] for t in chat_tools.tool_schemas(chat, full=True)})
+        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
+        chat.send('Delegate writing.')
+        subs = chat.user_notices.subagents
+        _wait(lambda: not subs.active)
+        result, = subs.snapshot()
+        self.assertEqual(result['status'], 'failed')
+        self.assertIn('Step limit', result['error'])
+        self.assertFalse((files.workspace / 'unsent.txt').exists())
+        self.assertIn('failed', chat.user_notices.claim_wake()[0])
+
+    def test_subagent_logs_what_fit_in_its_own_tool_reply(self):
+        cfg, store = _make_role(self.root)
+        subs = Subagents(UserNotices(store.root, cfg.id))
+        tools = Mock()
+        tools.invoke.return_value = ('长' * 5000, '成功', 'notes')
+        deps = dict(parse_args=json.loads, mcp_services=None, tools=tools, store=store, step_cfg=cfg)
+        data = dict(cwd='', subagent_id='sub-fixture', execution_task_id='task')
+        result, *_ = subs._invoke_tool(_call('read_notes', {'path': 'notes'}), {'read_notes'},
+                                       deps, False, lambda: False, data, 1, 0)
+        self.assertIn('truncated', result)
+        row, = store.read('test/tools.jsonl')
+        self.assertEqual((row['state'], row.get('result_state')), ('成功', '已截断'))
+
+    def test_subagent_reads_hashes_and_moves_the_same_project_file(self):
+        cfg, store = _make_role(self.root, host_execution=True)
+        files = FilesystemTools(self.root, cfg, store)
+        project = files.workspace / 'lab' / 'proj'
+        project.mkdir(parents=True)
+        (files.workspace / 'a.txt').write_text('ROOT')
+        (project / 'a.txt').write_text('PROJECT')
+        desktop = self.root / 'fake-desktop'
+        desktop.mkdir()
+        receipts = []
+
+        def model(messages, **kwargs):
+            if 'background subagent' in messages[0]['content']:
+                if messages[-1]['role'] == 'tool':
+                    receipts.extend(m['content'] for m in messages if m['role'] == 'tool')
+                    return _text_msg('Done.'), 20, 5, 0
+                return _tool_msg([
+                    _call('read_notes', {'path': 'a.txt'}, 'read'),
+                    _call('file_hash', {'path': 'a.txt'}, 'hash'),
+                    _call('shove_it', {'source': 'a.txt', 'destination': 'b.txt'}, 'move'),
+                    _call('scribble', {'path': '@desktop/copy.txt', 'source': 'b.txt'}, 'copy'),
+                ]), 30, 10, 0
+            if messages[-1]['role'] != 'tool':
+                return _tool_msg([_call('minime', dict(action='start', cwd='lab/proj', task='Rename a.txt'))]), 30, 10, 0
+            return _text_msg('Started.'), 20, 5, 0
+
+        chat = Chat(cfg, store, Budget(store), model, **file_tool_options(files), output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        chat_tools.expand_capability(chat, '{"groups":["lab"]}')
+        with unittest.mock.patch('veil.tools.windows_file_scope.known_user_folder', return_value=desktop):
+            chat.send('Use the project directory.')
+            _wait(lambda: not chat.user_notices.subagents.active)
+        if os.name == 'nt':
+            self.assertEqual((desktop / 'copy.txt').read_text(), 'PROJECT')
+        self.assertFalse((project / '@desktop').exists())
+        self.assertIn('PROJECT', receipts[0])
+        self.assertIn('"byte_length":7', receipts[1])
+        self.assertEqual((project / 'b.txt').read_text(), 'PROJECT')
+        self.assertEqual((files.workspace / 'a.txt').read_text(), 'ROOT')
 
     def test_explicit_relative_working_directory_uses_the_subagent_project(self):
         cfg, store = _make_role(self.root, host_execution=True)
