@@ -356,7 +356,7 @@ export default function App() {
         }}
       />
     ),
-    footprints: phone && <PhoneActivity userName={userName} onBack={home} revision={timeline.footprintRevision} />,
+    footprints: phone && <PhoneActivity userName={userName} onBack={home} revision={timeline.snapshot?.footprint_revision} />,
     activity: (
       <AutonomousActivityView
         onFootprints={phone ? () => nav("footprints") : undefined}
@@ -500,8 +500,7 @@ export default function App() {
     }
 
     const isLedger = activeNav === "ledger";
-    const hasSecondaryHeader =
-      activeNav !== "chat" && activeNav !== "ledger" && activeNav !== "journal" && activeNav !== "activity" && activeNav !== "footprints";
+    const hasSecondaryHeader = !["chat", "ledger", "journal", "activity", "footprints"].includes(activeNav);
     const headerOwnsSafeTop = hasSecondaryHeader || activeNav === "journal" || isLedger;
     return (
       <main

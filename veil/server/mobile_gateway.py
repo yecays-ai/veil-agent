@@ -157,6 +157,8 @@ class MobileGateway(MobileAssets, HTTPTransport):
                 try:
                     body = await handler._read_json_body_async(32768) if post else {}
                     action = 'report' if reporting else body.get('action', 'list')
+                    if action == 'wifi_status':
+                        return http_response(200, server.iphone.status)
                     if action in ('wifi_on', 'wifi_off', 'disable', 'pair'):
                         result = await server.iphone.configure(action, handler.client_address[0])
                     elif reporting or action in ('list', 'clear'):

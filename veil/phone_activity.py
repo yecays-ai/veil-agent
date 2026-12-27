@@ -13,6 +13,7 @@ from veil.paths import atomic_write_bytes
 
 ACTIVITY_FILE = 'phone-activity.json'
 _lock = threading.Lock()
+_DEVICE_ID = re.compile(r'[a-zA-Z0-9-]{8,64}')
 _APPS = {'打开', '离开', '前台'}
 _NAMES = _APPS | {'专注开启', '专注关闭', '连上WiFi', '断开WiFi', '蓝牙连接', '蓝牙断开', '到达', '离开地点'}
 _LOCK_STATES = {'已锁定', '未锁定'}
@@ -68,6 +69,10 @@ def _parse(line, now, yesterday):
     return stamp, kind, value
 
 
+def _valid_target(target):
+    return isinstance(target, str) and _DEVICE_ID.fullmatch(target)
+
+
 def _read(directory, now):
     midnight = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
     yesterday = (midnight - timedelta(days=1)).timestamp()
@@ -76,7 +81,8 @@ def _read(directory, now):
     except FileNotFoundError:
         return {}, [], midnight.timestamp(), yesterday
     if (not isinstance(data, dict) or not isinstance(data.get('events'), list)
-            or not isinstance(data.get('nonce'), str) or not re.fullmatch('[0-9a-f]{32}', data['nonce'])):
+            or not isinstance(data.get('nonce'), str) or not re.fullmatch('[0-9a-f]{32}', data['nonce'])
+            or 'wifi' in data and not _valid_target(data['wifi'])):
         raise ValueError
     rows = []
     for row in data['events']:
@@ -149,38 +155,39 @@ def _interval(events, start, stamp, inferred):
     return f'{label} {_duration(stamp - events[start][0])}'
 
 
-def _timeline(events, midnight, *, yesterday=False, app=None):
+def _timeline(events, midnight, app=None):
+    """Fold each interval once, then project both local days from the same matched events."""
     events = list(_observations(events))
     starts, exits = _sessions(events)
-    rows = {}
-    last_app = next((i for i in reversed(range(len(events))) if events[i][1] in _APPS), None)
+    latest = next((i for i in reversed(range(len(events))) if events[i][1] in _APPS), None)
+    today, yesterday = {}, {}
     for index, (stamp, kind, value) in enumerate(events):
-        inferred = index in exits and value == '前台'
+        start = exits.get(index)
+        inferred = start is not None and value == '前台'
         if inferred:
-            value = events[exits[index]][2]
+            value = events[start][2]
         if app and (kind not in _APPS or value != app):
             continue
-        if index in exits:
-            start = exits[index]
-            opened = events[start][0]
-            if stamp < midnight or opened >= midnight:
-                rows.pop(start, None)
-            if (stamp < midnight) == yesterday:
-                prefix = '昨日 ' if opened < midnight <= stamp else ''
-                rows[index] = dict(title=value, time=f'{prefix}{_clock(opened)}–{_clock(stamp)}',
-                                   detail=_interval(events, start, stamp, inferred), kind='打开 → 离开')
-            elif yesterday and opened < midnight:
-                rows[start]['detail'] = f'次日 {_clock(stamp)} 离开'
+        day = yesterday if stamp < midnight else today
+        if start is None:
+            day[index] = dict(title=value or kind, time=_clock(stamp), kind=kind, detail='')
             continue
-        if (stamp < midnight) == yesterday:
-            rows[index] = dict(title=value or kind, time=_clock(stamp), kind=kind, detail='')
+        opened = events[start][0]
+        prefix = ''
+        if opened < midnight <= stamp:
+            yesterday[start]['detail'] = f'次日 {_clock(stamp)} 离开'
+            prefix = '昨日 '
+        else:
+            del day[start]
+        day[index] = dict(title=value, time=f'{prefix}{_clock(opened)}–{_clock(stamp)}',
+                          detail=_interval(events, start, stamp, inferred), kind='打开 → 离开')
     for start in starts.values():
-        if start in rows:
-            rows[start]['detail'] = '未收到离开记录'
-        elif not yesterday and start == last_app and (not app or events[start][2] == app):
-            stamp, _, value = events[start]
-            rows[start] = dict(title=value, time=f'昨日 {_clock(stamp)}', kind='打开', detail='未收到离开记录')
-    return [rows[i] for i in sorted(rows, reverse=True)]
+        row = today.get(start) or yesterday.get(start)
+        if row:
+            row['detail'] = '未收到离开记录'
+            if start == latest and start in yesterday:
+                today[start] = dict(row, time='昨日 ' + row['time'])
+    return {'today': [today[i] for i in sorted(today, reverse=True)], 'yesterday': list(reversed(yesterday.values()))}
 
 
 PHONE_TOOL = {'type': 'function', 'function': {
@@ -211,13 +218,15 @@ def query_history(directory, args):
         return '手机活动记录读取失败。', '出错', name
     if not data:
         return '手机活动感知未配对或已停用。', '被拒绝', name
-    rows = _timeline(events, midnight, yesterday=day == 'yesterday', app=app.strip())
+    rows = _timeline(events, midnight, app.strip())[day]
     header = ('昨天' if day == 'yesterday' else '今天') + f' · 倒序共 {len(rows)} 条，间隔不等于使用时长'
     if offset + limit < len(rows):
         header += f' · 下一页 offset={offset + limit}'
     lines = []
     for row in rows[offset:offset + limit]:
-        label = row['title'] if row['title'] == row['kind'] or row['kind'] == '打开 → 离开' else f"{row['kind']} {row['title']}"
+        label = row['title']
+        if label != row['kind'] and row['kind'] != '打开 → 离开':
+            label = f"{row['kind']} {label}"
         lines.append(f"{row['time']} {label}" + (f"（{row['detail']}）" if row['detail'] else ''))
     return wrap_untrusted_tool_data('phone_activity', header, '\n'.join(lines) or '没有符合条件的上报记录。'), '成功', name
 
@@ -253,13 +262,54 @@ def wifi_target(directory):
         data, *_ = _read(directory, time.time())
     except (OSError, ValueError):
         return None
-    target = data.get('wifi')
-    return target if isinstance(target, str) and re.fullmatch(r'[a-zA-Z0-9-]{8,64}', target) else None
+    return data.get('wifi')
 
 
-def activity(directory, action, *, device, key='', report='', locked=None, target=None, baseline=False):
-    path = directory / ACTIVITY_FILE
+def _merge_report(events, token, key, report, locked, now, yesterday):
+    if not key:
+        raise PairingError('没有收到 X-Token，请检查快捷指令的头部名称。')
+    if not re.fullmatch(r'[A-Za-z0-9_-]{43}', key):
+        raise PairingError('X-Token 应为 43 个字符，请检查是否粘贴了完整配对码。')
+    if not token or not hmac.compare_digest(key, token):
+        raise PairingError('配对码与当前设备不匹配或已停用。')
+    if isinstance(report, (bool, int)):
+        report = _lock_state(report)
+    lines = report.splitlines() if isinstance(report, str) else []
+    if locked is not None and lines:
+        lines.append(_lock_state(locked))
+    if not 1 <= len(lines) <= 128:
+        raise ValueError
+    # Match earlier uploads without erasing distinct events in a single batch.
+    existing = Counter(events)
+    for line in lines:
+        row = _parse(line, now, yesterday)
+        if existing[row]:
+            existing[row] -= 1
+        else:
+            events.append(row)
+
+
+def _save(directory, data, events):
+    data['events'] = sorted(events, key=lambda row: row[0])
+    atomic_write_bytes(directory / ACTIVITY_FILE, json.dumps(data, ensure_ascii=False).encode())
+
+
+def record_wifi_lock(directory, target, locked, *, baseline=False):
     with _lock:
+        now = time.time()
+        data, events, *_ = _read(directory, now)
+        if not target or data.get('wifi') != target or type(locked) is not bool:
+            raise PairingError('无线锁屏感知已停用。')
+        kind = _lock_state(locked)
+        if baseline and next((row[1] for row in reversed(events) if row[1] in _LOCK_STATES), None) == kind:
+            return
+        events.append((now, kind, 'baseline' if baseline else 'change'))
+        _save(directory, data, events)
+
+
+def activity(directory, action, *, device, key='', report='', locked=None, target=None):
+    with _lock:
+        path = directory / ACTIVITY_FILE
         if action == 'disable':
             path.unlink(missing_ok=True)
             return {'rows': []}
@@ -271,65 +321,32 @@ def activity(directory, action, *, device, key='', report='', locked=None, targe
                 return {'damaged': True, 'rows': []}
             if action not in ('clear', 'pair'):
                 raise
-            data, events = {}, []
-            midnight = now
+            data, events, midnight = {}, [], now
         if action == 'pair':
             data = {'nonce': secrets.token_hex(16)}
-        nonce = data.get('nonce', '')
-        # Only an authenticated phone can reproduce the reporting key. No plaintext key on disk.
-        scope = f'phone-report:{directory.name}:{nonce}'.encode()
-        token = base64.urlsafe_b64encode(hmac.digest(device.encode(), scope, 'sha256')).decode().rstrip('=')
-        if action == 'report':
-            if not key:
-                raise PairingError('没有收到 X-Token，请检查快捷指令的头部名称。')
-            if not re.fullmatch(r'[A-Za-z0-9_-]{43}', key):
-                raise PairingError('X-Token 应为 43 个字符，请检查是否粘贴了完整配对码。')
-            if not nonce or not hmac.compare_digest(key, token):
-                raise PairingError('配对码与当前设备不匹配或已停用。')
-            if isinstance(report, (bool, int)):
-                report = _lock_state(report)
-            lines = report.splitlines() if isinstance(report, str) else []
-            if locked is not None and lines:
-                lines.append(_lock_state(locked))
-            if not 1 <= len(lines) <= 128:
-                raise ValueError
-            # Match earlier uploads without erasing distinct events in a single batch.
-            existing = Counter(events)
-            for line in lines:
-                row = _parse(line, now, yesterday)
-                if existing[row]:
-                    existing[row] -= 1
-                else:
-                    events.append(row)
-            events.sort(key=lambda row: row[0])
-        elif action == 'wifi_sample':
-            if not target or data.get('wifi') != target or type(locked) is not bool:
-                raise PairingError('无线锁屏感知已停用。')
-            kind = _lock_state(locked)
-            last = next((e[1] for e in reversed(events) if e[1] in _LOCK_STATES), None)
-            if baseline and last == kind:
-                return {'ok': True}
-            events.append((now, kind, 'baseline' if baseline else 'change'))
-            events.sort(key=lambda row: row[0])
         elif action == 'wifi_on':
-            if not nonce or not target or not re.fullmatch(r'[a-zA-Z0-9-]{8,64}', target):
+            if not data or not _valid_target(target):
                 raise PairingError('请先配对这台 iPhone。')
             data['wifi'] = target
         elif action == 'wifi_off':
-            if not nonce:
-                return {'rows': []}
             data.pop('wifi', None)
         elif action == 'clear':
-            if not nonce:
+            if not data:
                 path.unlink(missing_ok=True)
-                return {'rows': []}
             events = []
-        elif action not in ('list', 'pair'):
+        elif action not in ('list', 'report'):
             raise ValueError
-        if action != 'list':
-            data['events'] = events
-            atomic_write_bytes(path, json.dumps(data, ensure_ascii=False).encode())
-        if action in ('report', 'wifi_sample'):
+
+        token = None
+        if data:
+            # Derive on demand. Only the authenticated phone sees the reporting key.
+            scope = f"phone-report:{directory.name}:{data['nonce']}".encode()
+            token = base64.urlsafe_b64encode(hmac.digest(device.encode(), scope, 'sha256')).decode().rstrip('=')
+        if action == 'report':
+            _merge_report(events, token, key, report, locked, now, yesterday)
+            _save(directory, data, events)
             return {'ok': True}
-        return {'key': token if nonce else None, 'wifi': bool(data.get('wifi')), 'rows': _timeline(events, midnight),
-                'yesterday': _timeline(events, midnight, yesterday=True)}
+        if action != 'list' and data:
+            _save(directory, data, events)
+        days = _timeline(events, midnight)
+        return {'key': token, 'wifi': bool(data.get('wifi')), 'rows': days['today'], 'yesterday': days['yesterday']}

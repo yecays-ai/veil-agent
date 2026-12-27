@@ -17,10 +17,14 @@ from veil.core.veil_agent import Budget, Chat, Store, load_character
 PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'lab', 'self',
                 'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'other')
 # Modules whose tool definitions are plain values in the repository (MCP services define theirs at run time).
-SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents', 'veil.life.life_records', 'veil.life.wallet', 'veil.phone_activity',
-                  'veil.tools.host_files', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
-                  'veil.chat.chat_search', 'veil.chat.interactions', 'veil.integrations.mcp_services', 'veil.life.virtual_cards',
-                  'veil.integrations.web_tools', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview', )
+SCHEMA_MODULES = (
+    'veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native',
+    'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents',
+    'veil.life.life_records', 'veil.life.wallet', 'veil.phone_activity', 'veil.tools.host_files',
+    'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
+    'veil.chat.chat_search', 'veil.chat.interactions', 'veil.integrations.mcp_services', 'veil.life.virtual_cards',
+    'veil.integrations.web_tools', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview',
+)
 
 
 def tool(name, text=''):

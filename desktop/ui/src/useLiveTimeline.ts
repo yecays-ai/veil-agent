@@ -13,7 +13,6 @@ export type TimelineSignals = { canonical?: (id: string) => void; error?: (e: un
 
 // A single owner for the server timeline, reveal queue and shared projections.
 export function useLiveTimeline(chatScope: boolean, signals: { current: TimelineSignals }, togetherScope = chatScope) {
-  const [footprintRevision, setFootprintRevision] = useState(0);
   const [lifeRevision, setLifeRevision] = useState(0);
   const [relationship, setRelationship] = useState<Relationship | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -162,7 +161,6 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
             .filter((e) => e.kind === "relationship_updated" && e.relationship)
             .at(-1)?.relationship;
           if (updatedRelationship) setRelationship(updatedRelationship);
-          if (data.events.some(e => e.footprint_group || e.message_id?.startsWith("footprint-"))) setFootprintRevision(v => v + 1);
           if (data.events.some((e) => e.kind === "life_updated")) setLifeRevision((v) => v + 1);
           if (
             data.events.some((e) =>
@@ -170,7 +168,8 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
             )
           )
             togetherDirty = true;
-          if (data.events.some((e) => e.kind === "notice" || e.kind === "interaction_activity" || e.virtual_card))
+          if (data.events.some(e => !e.footprint_group &&
+            (e.kind === "notice" || e.kind === "interaction_activity" || e.virtual_card)))
             nextWallet = 0;
         }
         setSnapshot((old) => ({ ...old, ...data, events: [] }));
@@ -231,7 +230,6 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
     queuedReplies,
     flushReplies,
     favoriteRevision,
-    footprintRevision,
     lifeRevision,
     setLifeRevision,
     relationship,

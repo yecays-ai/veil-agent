@@ -187,7 +187,8 @@ export function ChatSettingsDrawer({
           </section>
         )}
 
-        {phonePush && <button type="button" onClick={onFootprints} className="w-full flex items-center justify-between rounded-[20px] p-4 text-sm font-semibold" style={VEIL_CARD_STYLE}>
+        {phonePush && <button type="button" onClick={onFootprints}
+          className="w-full flex items-center justify-between rounded-[20px] p-4 text-sm font-semibold" style={VEIL_CARD_STYLE}>
           {userName}’s Footprints <span style={VEIL_MUTED}>›</span>
         </button>}
 

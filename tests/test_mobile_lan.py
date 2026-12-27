@@ -179,6 +179,11 @@ class MobileLanTest(TestCase):
                 self.assertEqual(updated[0]['text'].splitlines(), ['12:00:00 · 打开 邮件', '12:00:00 · 打开 地图', '12:00:00 · 电量 30%'])
                 self.assertEqual(footprint_notices(chat)[0]['content'], updated[0]['text'])
                 self.assertFalse(events(updated[0]['id']))
+                revision = f.call('/api/events?compact=1')[1]['footprint_revision']
+                send((noon - timedelta(days=1)).isoformat() + '|前台 昨日补传')
+                after = f.call('/api/events?compact=1&after=' + str(updated[0]['id']))[1]
+                self.assertNotEqual(revision, after['footprint_revision'])
+                self.assertFalse(after['events'])
                 self.assertEqual(len([e for e in events() if e.get('footprint_group')]), 1)
             with patch('veil.phone_activity.time', **{'time.return_value':noon.timestamp() + 601}):
                 send('开始充电')
@@ -188,7 +193,8 @@ class MobileLanTest(TestCase):
                 f.model.assert_not_called()
                 self.assertEqual(self.request(port, admin, {'action':'clear'})[0], 200)
                 cleared = events(groups[-1]['id'])
-                self.assertEqual({e['message_id'] for e in cleared}, {'footprint-' + g['footprint_group'] for g in groups})
+                self.assertEqual({e['kind'] for e in cleared}, {'footprint_removed'})
+                self.assertEqual({e['footprint_group'] for e in cleared}, {g['footprint_group'] for g in groups})
                 self.assertFalse(footprint_notices(chat))
                 self.assertNotIn('地图', str(events()))
 
@@ -246,6 +252,8 @@ class MobileLanTest(TestCase):
                 self.assertTrue(settings('list')['wifi'])
                 self.assertEqual(len(connections), 4)
                 self.assertFalse(settings('wifi_off')['wifi'])
+                status, _, body = self.request(port, admin, {'action':'wifi_status'})
+                self.assertEqual((status, json.loads(body)), (200, '已关闭'))
                 self.assertEqual(settings('list')['wifi_status'], '已关闭')
                 self.assertEqual(settings('list')['key'], key)
                 self.assertEqual(self.request(port, '/api/mobile/report', {'event':'打开 相册'}, key=key)[0], 200)

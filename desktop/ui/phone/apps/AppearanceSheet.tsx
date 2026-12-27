@@ -122,7 +122,8 @@ export function AppearanceSheet({
           </div>
         )}
 
-        <button type="button" className="widget-surface rounded-[22px] p-4 flex items-center gap-2.5" onClick={() => onOpenView("footprints")}>
+        <button type="button" className="widget-surface rounded-[22px] p-4 flex items-center gap-2.5"
+          onClick={() => onOpenView("footprints")}>
           <Footprints size={18} style={{ color: "var(--veil-accent)" }} />
           <span className="text-[14px] font-semibold">{userName}’s Footprints</span>
           <span className="ml-auto text-[12px]">iPhone 活动感知 ›</span>

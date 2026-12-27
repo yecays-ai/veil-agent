@@ -53,6 +53,8 @@ export function MobileActivityTimeline({ groups }: { groups: Day[] }) {
               const { key, failed, status, timeText, snippet, onClick } = row;
               const Item = onClick ? "button" : "div";
               const isFeatured = gIdx === 0 && rIdx === 0;
+              const press = onClick ? "cursor-pointer veil-press transition-all" : "";
+              const badge = isFeatured ? "rgba(255, 255, 255, 0.18)" : "var(--veil-accent-soft)";
               return (
                 <div key={key} className="relative">
                   <span
@@ -63,17 +65,20 @@ export function MobileActivityTimeline({ groups }: { groups: Day[] }) {
                   <Item
                     type={onClick ? "button" : undefined}
                     onClick={onClick}
-                    className={`w-full text-left rounded-[20px] px-4 py-3 ${onClick ? "cursor-pointer veil-press transition-all" : ""} ${isFeatured ? "veil-accent-hero" : ""}`}
-                    style={isFeatured ? undefined : { ...VEIL_PANEL_STYLE, boxShadow: "var(--veil-shadow-bubble)", color: "var(--veil-ink)" }}
+                    className={`w-full text-left rounded-[20px] px-4 py-3 ${press} ${isFeatured ? "veil-accent-hero" : ""}`}
+                    style={isFeatured ? undefined : {
+                      ...VEIL_PANEL_STYLE, boxShadow: "var(--veil-shadow-bubble)", color: "var(--veil-ink)",
+                    }}
                   >
                     <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className={`font-mono-num truncate ${isFeatured ? "opacity-80" : ""}`} style={isFeatured ? undefined : VEIL_MUTED}>
+                      <span className={`font-mono-num truncate ${isFeatured ? "opacity-80" : ""}`}
+                        style={isFeatured ? undefined : VEIL_MUTED}>
                         {timeText}{row.source ? ` · ${row.source}` : ""}
                       </span>
                       <span
                         className="px-2 py-0.5 rounded-full text-[10.5px] font-medium shrink-0"
                         style={{
-                          backgroundColor: failed ? "rgba(184, 75, 67, 0.16)" : isFeatured ? "rgba(255, 255, 255, 0.18)" : "var(--veil-accent-soft)",
+                          backgroundColor: failed ? "rgba(184, 75, 67, 0.16)" : badge,
                           color: failed ? "var(--veil-danger)" : isFeatured ? "inherit" : "var(--veil-accent)",
                         }}
                       >
@@ -82,7 +87,8 @@ export function MobileActivityTimeline({ groups }: { groups: Day[] }) {
                     </div>
                     <div className="mt-1 text-[14.5px] font-semibold truncate">{row.tool}</div>
                     {snippet && (
-                      <p className={`mt-1 text-[12px] line-clamp-2 leading-relaxed ${isFeatured ? "opacity-85" : ""}`} style={isFeatured ? undefined : { color: "var(--veil-ink-secondary)" }}>
+                      <p className={`mt-1 text-[12px] line-clamp-2 leading-relaxed ${isFeatured ? "opacity-85" : ""}`}
+                        style={isFeatured ? undefined : { color: "var(--veil-ink-secondary)" }}>
                         {snippet}
                       </p>
                     )}

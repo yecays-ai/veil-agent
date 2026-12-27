@@ -2,7 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager, suppress
 
-from veil.phone_activity import PairingError, activity, wifi_target
+from veil.phone_activity import PairingError, activity, record_wifi_lock, wifi_target
 
 POLL_SECONDS = 2
 RETRY_SECONDS = 15
@@ -84,8 +84,8 @@ class IPhoneLock:
                     while True:
                         locked = await read_lock(phone)
                         if locked is not previous:
-                            await asyncio.to_thread(activity, self.directory, 'wifi_sample', device=self.device,
-                                                    target=target, locked=locked, baseline=previous is None)
+                            await asyncio.to_thread(record_wifi_lock, self.directory, target, locked,
+                                                    baseline=previous is None)
                             previous = locked
                         self.status = '已连接 · 已锁定' if locked else '已连接 · 未锁定'
                         await asyncio.sleep(POLL_SECONDS)

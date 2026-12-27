@@ -60,8 +60,10 @@ class ChatRoutes:
                     if env_lock is not None:
                         env_lock.release()
         context = (query.get('context') or ['full'])[0]
-        chat_timeline.sync_footprints(self.hub)
+        revision = chat_timeline.sync_footprints(self.hub)
         snapshot = self.hub.snapshot(after, compact=compact, context=context)
+        if revision is not None:
+            snapshot['footprint_revision'] = revision
         return http_response(200, snapshot)
 
     def _post_send(self, body):
