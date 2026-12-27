@@ -9,10 +9,14 @@ function fixture(name,api,props,globals={}) {
   const f=baseFixture(name,api,props,{...globals,Event,window});
   return Object.assign(f,{navigate:()=>window.dispatchEvent(new Event("veil:before-navigate",{cancelable:true}))});
 }
-const full = () => ({
+const overview = (consolidation) => ({
   counts: { active: 12, archived: 3 },
-  layers: [],
+  layers: [{
+    id: "experience", name: "经历整理", enabled: true, toggle_key: "experience",
+    tone: "warn", status_text: "整理失败 · 等待重试",
+  }],
   growth: {},
+  consolidation,
 });
 async function engine(initialTab, handler) {
   const f = fixture("MemoryEngineView", handler, {
@@ -26,9 +30,8 @@ test("Brain overview shows authoritative consolidation state and manual run", as
   let calls = [];
   const f = await engine("overview", async (p, b) => {
     calls.push([p, b]);
-    if (p === "/api/brain/overview") return full();
-    if (p === "/api/brain/consolidation")
-      return {
+    if (p === "/api/brain/overview")
+      return overview({
         available: true,
         effective: {
           status_text: "fixture off",
@@ -36,24 +39,45 @@ test("Brain overview shows authoritative consolidation state and manual run", as
           max_runs_per_day: 2,
         },
         budget: { spent_cny: "0", daily_cap_cny: "2" },
-      };
+      });
     if (p === "/api/brain/consolidation/run")
-      return { status: "done", reason: "fixture complete" };
+      return { status: "completed" };
     throw Error(p);
   });
   assert.ok(f.text(f.tree).includes("fixture off"));
   assert.ok(f.text(f.tree).includes("上限 ¥2"));
+  assert.ok(f.text(f.tree).includes("整理失败 · 等待重试"));
   await f.act(f.button("整理一次"));
-  assert.equal(
-    calls.filter(([p]) => p === "/api/brain/consolidation/run").length,
-    1,
-  );
+  assert.ok(f.text(f.tree).includes("本次整理已完成"));
+  assert.deepEqual(calls.map(([p]) => p), [
+    "/api/brain/overview",
+    "/api/brain/consolidation/run",
+    "/api/brain/overview",
+  ]);
+});
+test("A truncated manual Dream refreshes its charge and reports the retry cooldown", async () => {
+  let runs = 0;
+  const f = await engine("overview", async (path) => {
+    if (path === "/api/brain/overview") return overview({
+      available: true,
+      effective: { runs_today: runs ? 1 : 0, max_runs_per_day: 2 },
+      budget: { spent_cny: runs ? "0.12" : "0", daily_cap_cny: "2" },
+    });
+    assert.equal(path, "/api/brain/consolidation/run");
+    const reason = ++runs === 1 ? "output_truncated" : "failure_backoff";
+    throw Object.assign(Error("请求没有成功"), { data: { ok: false, reason } });
+  });
+  await f.act(f.button("整理一次"));
+  assert.match(f.text(f.tree), /输出被截断/);
+  assert.match(f.text(f.tree), /今日 ¥0\.12/);
+  await f.act(f.button("整理一次"));
+  assert.match(f.text(f.tree), /稍后重试/);
+  assert.match(f.text(f.tree), /1\/2 次/);
 });
 test("Brain overview shows budget unavailable instead of zero or NaN when ledger is unreadable", async () => {
   const f = await engine("overview", async (p) => {
-    if (p === "/api/brain/overview") return full();
-    if (p === "/api/brain/consolidation")
-      return {
+    if (p === "/api/brain/overview")
+      return overview({
         available: true,
         effective: {
           code: "budget_unavailable",
@@ -62,7 +86,7 @@ test("Brain overview shows budget unavailable instead of zero or NaN when ledger
           max_runs_per_day: 2,
         },
         budget: { spent_cny: null, pending_cny: null, remaining_cny: null, daily_cap_cny: "2", unavailable: true },
-      };
+      });
     throw Error(p);
   });
   const text = f.text(f.tree);

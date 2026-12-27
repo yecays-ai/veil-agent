@@ -78,13 +78,18 @@ class DreamApplyMixin:
             verified.update(versions)
         return required <= verified
 
-    def _accept_story(self, shown, story, *, moved=0):
-        # Advance only the version we wrote. A concurrent edit remains new material.
+    def _accept_story(self, shown, story, *, moved_from=None):
+        # An event without a reason can inherit the first one from its new stage.
+        reasons = {shown['why_remembered']}
+        stages = shown['stage_count']
+        if moved_from:
+            stages += 1
+            if not shown['why_remembered']:
+                reasons.add(moved_from['why_remembered'])
         for current in self._read_db_memories(shown['id']):
             if (current['event_story'] == normalize_paragraphs(story)
-                    and current['stage_count'] == shown['stage_count'] + moved
-                    and all(current[k] == shown[k] for k in
-                            ('event_id', 'title', 'meaning', 'why_remembered', 'importance', 'pinned'))):
+                    and current['stage_count'] == stages and current['why_remembered'] in reasons
+                    and all(current[k] == shown[k] for k in ('event_id', 'title', 'meaning', 'importance', 'pinned'))):
                 shown.update(fingerprint=current['fingerprint'], revised=True)
 
     def _apply_outputs(self, parsed, batch, state):
@@ -187,15 +192,18 @@ class DreamApplyMixin:
                 continue
             story = op.get('story')
             src_at, tgt_at = (_parse_dt(m.get('event_first_at')) for m in (source, target))
-            outcome = (
-                'would_reverse_timeline' if (src_at and tgt_at and src_at < tgt_at)
-                else 'needs_full_revision' if (not story or not source.get('whole') or not target.get('whole') or _contains_secret(story))
-                else 'events_unavailable' if events is None
-                else events.attach_memory(source['id'], target['event_id'], why='梦境整理：' + op['reason'], story=story, snapshots=(source, target),
-                                          if_current=lambda op=op: self._evidence_current(shown, (op['memory_ref'], op['to_event_ref'])))
-            )
-            if outcome in ('moved', 'already'):
-                self._accept_story(target, story, moved=1)
+            if src_at and tgt_at and src_at < tgt_at:
+                outcome = 'would_reverse_timeline'
+            elif not story or not source.get('whole') or not target.get('whole') or _contains_secret(story):
+                outcome = 'needs_full_revision'
+            elif events is None:
+                outcome = 'events_unavailable'
+            else:
+                outcome = events.attach_memory(
+                    source['id'], target['event_id'], why='梦境整理：' + op['reason'], story=story, snapshots=(source, target),
+                    if_current=lambda op=op: self._evidence_current(shown, (op['memory_ref'], op['to_event_ref'])))
+                if outcome in ('moved', 'already'):
+                    self._accept_story(target, story, moved_from=source)
             summary['event_moves'].append({'memory_ref': op['memory_ref'], 'to_event_ref': op['to_event_ref'], 'outcome': outcome})
         for op in closures:
             ref, quote = op.get('evidence_ref'), op.get('evidence_quote')

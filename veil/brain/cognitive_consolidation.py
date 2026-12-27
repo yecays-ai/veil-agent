@@ -526,8 +526,11 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             if m['event_id']:
                 item.update(event_ref='event:' + m['event_id'], stage_count=m['stage_count'],
                             status=m.get('event_status'), locked=bool(m.get('locked')),
-                            **({'event_first_at': m['event_first_at']} if m.get('event_first_at') else {}),
-                            **({'ending_evidence': m['ending_evidence']} if m.get('ending_evidence') else {}))
+                            **({'event_first_at': m['event_first_at']} if m.get('event_first_at') else {}))
+                # A partial quote cannot prove that an event ended.
+                ending = m.get('ending_evidence')
+                if ending and all(len(quote) <= excerpt_chars for quote in ending.values()):
+                    item['ending_evidence'] = ending
             return item
 
         existing, source_chats = batch['existing_cognition'], batch.get('source_chats') or {}
@@ -615,8 +618,9 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         refs.update('ongoing:' + str(x['id']).strip() for x in payload['existing_cognition']['ongoing'] if str(x.get('id') or '').strip())
         receipt = {k: selected.get(k) or [] for k in ('autonomy_items', 'active_memory_ids', 'active_autonomy_ids')}
         for group, wire in (('new_memories', 'new_experiences'), ('anchor_memories', 'related_past_anchors')):
-            receipt[group] = [dict(m, whole=not shown['truncated']) for m, shown in zip(selected[group], payload[wire], strict=True)]
-            for shown in payload[wire]:
+            receipt[group] = []
+            for item, shown in zip(selected[group], payload[wire], strict=True):
+                receipt[group].append(dict(item, whole=not shown['truncated'], ending_evidence=shown.get('ending_evidence', {})))
                 refs.add(shown['ref'])
                 refs.update(shown.get('user_chat_refs', ()))
                 if 'event_ref' in shown:

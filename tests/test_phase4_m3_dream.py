@@ -616,7 +616,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                     for mid in short:
                         store.append(f'{cfg.id}/chat.jsonl', {**row, 'message_id': mid, 'content': '嗯。'})
                     saved = events.record('In Oslo we talked about a correction to a missing copper key.',
-                                          'Oslo key correction', at=when,
+                                          'Oslo key correction', at=when, why='I finally learned where it was.',
                                           interpretation='I was relieved and embarrassed.',
                                           source={'kind': 'chat', 'message_ids': ['z-key-source', *short]})
                     self.assertNotEqual(saved['event_id'], old)
@@ -661,7 +661,10 @@ class Phase4M3DreamTests(unittest.TestCase):
                         self.assertIn('I was relieved and embarrassed.', str(timeline))
                         self.assertIn('[chat:z-key-source]', str(timeline))
                         self.assertTrue(events.detail(old)['versions'])
-                        self.assertEqual(cons.select_batch(cons._load_state(), cons.settings())['new_count'], 0)
+                        now[0] = '2026-12-14T23:40:00+08:00'
+                        restarted = self.dream(memory, profile, model, now_fn=budget.clock)
+                        self.assertEqual(restarted.tick()['reason'], 'no_new_material')
+                        self.assertEqual(len(calls), 1)
                 finally:
                     memory.__exit__(None, None, None)
 
@@ -1314,6 +1317,29 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(profile.read()['relationship']['items'][0]['status'], 'confirmed')
         self.assertTrue(native.panel_delete(mid)[0])
         self.assertEqual(profile.read()['relationship']['items'][0]['status'], 'uncertain')
+
+    def test_long_closure_quote_cannot_stall_a_wake_or_close_from_an_unseen_quote(self):
+        now = ['2026-12-01T23:41:00+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
+        cfg.provider['max_input_tokens'] = 8192
+        self.hold(native, 'Ferry', 'We compared timetables.')
+        eid, = native.events.events()
+        quote = '我们刚才谈到的轮渡已经订好了。' * 500
+        store.append(f'{cfg.id}/chat.jsonl', dict(message_id='boat', role='user', content=quote))
+        store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=now[0], note='I sketched the boat.'))
+        closure = dict(event_ref='event:' + eid, evidence_ref='chat:boat', evidence_quote=quote, reason='Booked.')
+        model = Mock(return_value=(json.dumps(dict(cognition_updates=[], event_closures=[closure]), ensure_ascii=False),
+                                   200, 10, 0, 'stop'))
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        _record_user_evidence(cons, eid, 'boat', quote)
+        cons.update_settings({'enabled': True})
+        result = self.completed(cons)
+        payload = json.loads(model.call_args.args[0][-1]['content'])
+        item, = payload['new_experiences']
+        self.assertNotIn('ending_evidence', item)
+        self.assertEqual(len(payload['autonomous_experiences']), 1)
+        self.assertEqual(result['results']['rejected_ungrounded'], 1)
+        self.assertEqual(native.events.events()[eid]['status'], 'open')
 
     def test_closed_finished_event_is_cold_in_auto_recall_but_searchable_on_demand(self):
         store, cfg, budget, memory, profile, native = self.brain()
