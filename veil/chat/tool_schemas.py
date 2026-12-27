@@ -212,6 +212,7 @@ def tool_schemas(chat, inventory=False, full=False):
     from veil.life.wallet import WALLET_TOOL
     from veil.life.bookkeeping import BOOKKEEPING_TOOL
     from veil.phone_activity import ACTIVITY_FILE, PHONE_TOOL
+    from veil.tools.pending_approvals import SCREEN_SHARE_TOOL
     from veil.tools.tool_access import permitted_tools
 
     configurable, tcfg = inventory or full, chat.cfg.tools or {}
@@ -247,7 +248,7 @@ def tool_schemas(chat, inventory=False, full=False):
         *([{'type': 'function', 'function': {'name': LIFE_TOOL.name, 'description': LIFE_TOOL.description, 'parameters': LIFE_TOOL.inputSchema}}]
           if chat.task_tools_enabled and tools_on else []),
         *([WALLET_TOOL, BOOKKEEPING_TOOL] if chat.task_tools_enabled and tools_on else []),
-        *([PHONE_TOOL] if chat.task_tools_enabled and tools_on and (chat.store.root / chat.cfg.id / ACTIVITY_FILE).is_file() else []),
+        *([PHONE_TOOL, SCREEN_SHARE_TOOL] if chat.task_tools_enabled and tools_on and (chat.store.root / chat.cfg.id / ACTIVITY_FILE).is_file() else []),
         *connection_schemas(chat, configurable and host_on),
         *([{'type': 'function', 'function': dict(SUBAGENT_TOOL['function'])}]
           if (chat.tool_mode and not chat.turn.autonomy and not is_glance

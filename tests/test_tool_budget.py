@@ -139,7 +139,11 @@ tool_groups = [{groups}]
             return _execute_tool_call(self.chat, request, 'probe', name, False, offered=offered)
 
         self.assertNotIn('check_phone', self.names())
+        self.assertNotIn('ask_phone_screen', self.names())
         self.assertIn('check_phone', call('expand_capability', groups=['self']).result)
+        self.assertIn('ask_phone_screen', self.names())
+        self.assertEqual(call('ask_phone_screen', reason='May I see your screen?').state, '成功')
+        self.assertTrue(self.chat.pending_approvals.screen_share_request())
         result = call('check_phone', app='相册')
         self.assertEqual(result.state, '成功')
         self.assertIn('打开 相册（🔋 50% · 未收到离开记录）', result.result)

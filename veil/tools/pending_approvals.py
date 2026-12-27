@@ -16,6 +16,15 @@ MAX_PROMPT = 600
 MAX_ITEMS = 200
 _MODEL_GRANT_PROCESS = f"model:{uuid.uuid4().hex}:"
 _TERMINAL_DECISIONS = (approvals.STATUS_APPROVED, approvals.STATUS_DENIED, approvals.STATUS_REVOKED)
+SCREEN_SHARE_TOOL = {'type': 'function', 'function': {
+    'name': 'ask_phone_screen',
+    'description': 'Ask the user to share one phone screenshot voluntarily. No capture or viewing happens until they select and share an image.',
+    'parameters': {'type': 'object', 'properties': {'reason': {'type': 'string', 'maxLength': 200}}, 'required': ['reason']},
+}}
+
+
+def is_screen_share(item):
+    return (item.get('target') or {}).get('screen_share') is True
 
 
 def _now():
@@ -142,10 +151,12 @@ class PendingApprovals:
             now = _now()
             req_scope = approvals.canonical_scope(
                 scope if scope is not None else _derive_scope(kind, target, text), kind=kind, summary=text)
+            ttl = min(self.ttl, timedelta(minutes=10)) if (target or {}).get('screen_share') else self.ttl
             req = approvals.ApprovalRequest(
                 id=uuid.uuid4().hex[:12], kind=kind, summary=text[:200], scope=req_scope,
                 risk=str(risk or kind), amount_cny=str(amount_cny or ''), uses=1,
-                expires_at=(now + self.ttl).isoformat(timespec='seconds'), run_id=str(run_id or ''))
+                expires_at=(now + ttl).isoformat(timespec='seconds'),
+                run_id=str(run_id or ''))
             item = {
                 'id': req.id, 'prompt': text, 'run_id': req.run_id, 'status': approvals.STATUS_PENDING,
                 'created_at': now.isoformat(), 'expires_at': req.expires_at, 'decided_at': '',
@@ -159,7 +170,7 @@ class PendingApprovals:
             self.on_request(self.timeline_row(item))
         return item
 
-    def decide(self, item_id, decision, *, apply=None):
+    def decide(self, item_id, decision, *, apply=None, shared_screen=False):
         if decision not in (approvals.STATUS_APPROVED, approvals.STATUS_DENIED):
             raise UserError('只能同意或拒绝。')
         with self.lock:
@@ -172,9 +183,11 @@ class PendingApprovals:
                 raise UserError('这条请求已经处理过或过期了。')
             now = _now()
             approved = decision == approvals.STATUS_APPROVED
+            if approved and is_screen_share(item) and not shared_screen:
+                raise UserError('请主动分享图片完成截图申请。')
             if approved and item.get('kind') == 'extra_wake' and str(item.get('created_at', ''))[:10] != now.date().isoformat():
                 raise UserError('这条加醒申请只在提出当天有效。')
-            item.update(status=decision, decided_at=now.isoformat(), uses_left=int(approved))
+            item.update(status=decision, decided_at=now.isoformat(), uses_left=int(approved and not is_screen_share(item)))
             if item.get('kind') == 'budget' and (item.get('dedupe_key') or '').startswith('autonomy-budget-'):
                 if approved:
                     data.pop('autonomy_budget_denial', None)
@@ -257,6 +270,9 @@ class PendingApprovals:
             return next((r for r in data['items']
                          if r.get('status') == approvals.STATUS_PENDING and r.get('kind') == kind and not r.get('revoked')
                          and (not activity or str((r.get('target') or {}).get('activity') or '') == activity)), None)
+
+    def screen_share_request(self):
+        return next((row for row in self.list(include_decided=False)['items'] if is_screen_share(row)), None)
 
     def next_budget_grant(self, activity):
         with self.lock:
@@ -443,6 +459,25 @@ def read_activity(chat, args):
     if type(count) is not int or not 1 <= count <= AUTONOMY_HISTORY_LIMIT:
         return f'count must be an integer from 1 to {AUTONOMY_HISTORY_LIMIT}.', '被拒绝', name
     return activity_history(chat.store, chat.cfg, count), '成功', name
+
+
+def request_screen_share(chat, args):
+    from veil.phone_activity import ACTIVITY_FILE
+    name = 'ask_phone_screen'
+    if not (chat.store.root / chat.cfg.id / ACTIVITY_FILE).is_file():
+        return 'The phone is not paired.', '被拒绝', name
+    reason = args.get('reason') if isinstance(args, dict) else None
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
+        return 'Give a short reason for the request.', '被拒绝', name
+    pending = chat.pending_approvals
+    with pending.request_guard:
+        if pending.screen_share_request():
+            return 'A screenshot request is already waiting for the user.', '成功', name
+        item = pending.add('手机截图分享申请：' + reason.strip() + '。由你主动分享一张图片，或拒绝。',
+                           getattr(chat.bg, 'run_id', '') if chat.bg else '',
+                           kind='action', target={'screen_share': True}, scope={'op': 'phone_screen_share'})
+    return ('Screenshot request sent; wait for the user to choose and share an image.' if item else 'Request unavailable.',
+            '成功' if item else '出错', name)
 
 
 def request(chat, args):

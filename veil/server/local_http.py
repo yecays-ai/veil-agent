@@ -7,7 +7,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import Response
 
-from veil.chat.attachment_utils import MAX_VOICE_UPLOAD_BYTES
+from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MAX_VOICE_UPLOAD_BYTES
 from veil.server.http_routes import MEMORY_CHANGE_PATHS, ApiRoutes
 from veil.server.http_transport import (
     MAX_BODY,
@@ -43,6 +43,7 @@ def _raw_routes_get():
     return {
         '/api/health': lambda h, u, q, b: h._get_health(),
         '/api/events': lambda h, u, q, b: h._get_events(q),
+        '/api/mobile/screen-share': lambda h, u, q, b: h._phone_screen_share(),
         '/api/screen-pop/next': lambda h, u, q, b: h._get_screen_pop_next(q),
         '/api/chat/search': lambda h, u, q, b: h._get_chat_archive(u, q),
         '/api/chat/together': lambda h, u, q, b: h._get_chat_archive(u, q),
@@ -84,6 +85,7 @@ def _raw_routes_post():
         '/api/bookkeeping': (lambda h, u, b: h._bookkeeping(body=b), 'json_peter'),
         '/api/stickers/upload': (lambda h, u, b: h._post_sticker_upload(b), 'raw_sticker'),
         '/api/media': (lambda h, u, b: h._post_upload(b, voice=False), 'raw_media'),
+        '/api/mobile/screen-share': (lambda h, u, b: h._phone_screen_share(b), 'raw_screen_share'),
         '/api/voice': (lambda h, u, b: h._post_upload(b, voice=True), 'raw_voice'),
         '/api/chat/together': (lambda h, u, b: h._post_chat_archive(b), 'json'),
         '/api/chat/translate': (lambda h, u, b: h._post_translate(b), 'json'),
@@ -130,6 +132,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         'raw_life': (20_000, 'invalid life record'),
         'raw_sticker': (3_300_000, 'bad request'),
         'raw_media': (MAX_MEDIA_BYTES * 2, 'invalid image'),
+        'raw_screen_share': (MAX_PHOTO_BYTES * 2, 'invalid image'),
         'raw_voice': (MAX_VOICE_UPLOAD_BYTES * 2, 'invalid voice'),
     }
 

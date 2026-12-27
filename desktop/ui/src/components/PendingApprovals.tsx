@@ -10,6 +10,7 @@ export type Approval = {
   created_at?: string;
   expires_at?: string;
   amount_cny?: string;
+  target?: { screen_share?: boolean };
 };
 
 const when = (s?: string | null) => formatShortTime(s || undefined, true);
@@ -43,7 +44,7 @@ export function PendingApprovalCards({
       {approvals.map((approval) => (
         <article key={approval.id} data-approval-id={approval.id} className="p-3 rounded-2xl" style={{ ...VEIL_PANEL_STYLE, backgroundColor: "var(--veil-approval-surface, var(--veil-surface-strong))" }}>
           <div className="text-xs" style={VEIL_MUTED}>
-            {approval.kind === "budget"
+            {approval.target?.screen_share ? "手机截图申请" : approval.kind === "budget"
               ? `预算申请 ¥${approval.amount_cny || ""}`
               : approval.kind === "enable"
                 ? "申请开启"
@@ -52,7 +53,8 @@ export function PendingApprovalCards({
           </div>
           <p className="text-sm mt-1 whitespace-pre-wrap">{approval.prompt}</p>
           <div className="flex justify-end gap-2 mt-2">
-            {(["denied", "approved"] as const).map((decision) => (
+            {approval.target?.screen_share && <p className="text-xs my-auto mr-auto" style={VEIL_MUTED}>截图后在系统分享菜单选择 VEIL 截图分享</p>}
+            {(["denied", "approved"] as const).filter((decision) => decision === "denied" || !approval.target?.screen_share).map((decision) => (
               <button
                 key={decision}
                 disabled={decisionTask.busy}
