@@ -1,4 +1,4 @@
-"""Atomic stage moves, event closure and repair of duplicate event ownership."""
+"""Apply event ownership, source and visibility changes in the caller's Brain transaction."""
 from __future__ import annotations
 
 import json
@@ -87,6 +87,67 @@ def regroup_stages(db, stage_ids, why, *, source_id=None, target_id=None, title=
         **({'op': 'split', 'stages': stage_ids} if split else {'op': 'move', 'stage': stage_ids[0]}),
     })
     return target_id
+
+
+def withdraw_chat_drafts(db, story, drafts, *, retry):
+    affected, cards = {}, {}
+    for eid, sid, mid, seq, _ in drafts:
+        if eid:
+            stages, revisions = affected.setdefault(eid, (set(), set()))
+            if sid:
+                stages.add(sid)
+            else:
+                revisions.add(seq)
+        elif mid:
+            cards.setdefault(mid, []).append(seq)
+    for mid, removed in cards.items():
+        brain_writer.retire_card_revisions(db, mid, removed)
+    changed = bool(cards)
+    for event in brain_events.read_rows(db, 'events', event_ids=list(affected)):
+        if not (mid := event.get('memory_id')):
+            continue
+        if event.get('status') == 'merged':
+            # A restored copy may already have been rewritten independently.
+            if not db.execute('SELECT 1 FROM memories WHERE id=? AND body=?',
+                              (mid, story.projection(event.get('story') or ''))).fetchone():
+                continue
+        elif is_retired(event):
+            continue
+        if retry and edit_state(db, event, all_panel_edits=True):
+            continue
+        _withdraw_sources(db, story, event, *affected[event['event_id']])
+        changed = True
+    return changed
+
+
+def _withdraw_sources(db, story, event, removed, retired):
+    eid, mid = event['event_id'], event['memory_id']
+    remaining, base, tail, first = brain_events.retire_chat_sources(db, event, removed, retired)
+    event.update(brain_events.stage_summary(remaining))
+    # Source invalidation applies even to a locked/archived card. A hand-written body is independent.
+    manual = event.get('story_source') == 'panel'
+    if not manual and (guard := brain_read.memory_edit_guard(db, mid)) and guard['lan_edited']:
+        manual, titled = brain_events.legacy_panel_edits(db, event)
+        if titled:
+            event['title_source'] = 'panel'
+    if manual:
+        base, tail = event['story'], []
+    if not base and not tail:
+        event.update(status='closed', closed_reason='source_changed', story_pending=False, dirty=False,
+                     story_coverage=[], story_through_id=None)
+        brain_events.upsert_event(db, event, commit=False, ensure=False)
+        brain_writer.apply_set_state(db, mid, archived=True, reason='自动整理的原消息已变更')
+        return
+    old_story = event.get('story')
+    changes = story.restore_after_withdrawal(
+        event, remaining, base, tail, manual=manual,
+        replace_title=event.get('title_source', first) in (removed | retired),
+    )
+    saved = brain_writer.apply_update_memory(db, mid, changes, operation_reason='原消息已变更',
+                                             archive_body=old_story if event['story'] != old_story else None, event_id=eid)
+    if saved.get('changed'):
+        event['withdrawn_versions'].append(saved['version_seq'])
+    brain_events.upsert_event(db, event, commit=False, ensure=False)
 
 
 def close_event_tx(db, event_id, why, if_current):

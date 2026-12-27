@@ -73,6 +73,27 @@ def _verified_versions(visible, ids, versions, saved_at):
     return {mid: visible[mid]['version'] for mid in ids}
 
 
+def stale_chat_drafts(memory, drafts):
+    """After an interrupted edit, compare every draft with one snapshot of the chat."""
+    visible = None
+    for item in drafts:
+        *_, draft = item
+        source = draft.get('source') or {}
+        ids = source.get('message_ids')
+        if not ids:
+            continue
+        if visible is None:
+            rows = memory.store.read_incremental(f'{memory.cfg.id}/chat.jsonl')
+            visible = {r['id']: r for r in visible_chat(rows)}
+        if version := source.get('version'):
+            versions = {mid: visible[mid]['version'] for mid in ids if mid in visible}
+            if version != chat_source_version(versions, ids):
+                yield item
+        elif saved := draft.get('saved_at') or draft.get('at'):
+            if not _verified_versions(visible, ids, None, saved):
+                yield item
+
+
 def chat_source_guard(memory, versions, *, message_ids=(), saved_at=None):
     """Pin a legacy draft's verified inputs on first read, then compare at commit."""
     ids = versions or set(message_ids or ())

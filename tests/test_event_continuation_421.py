@@ -1295,6 +1295,56 @@ class BackgroundFlowTests(Fixture):
         self.assertNotRegex(restored['event_story'], 'museum|OldPort')
         self.assertEqual([s['stage_id'] for s in self.events.stages(target)], [moved['stage_id']])
 
+    def test_withdrawing_date_keeps_the_correction_before_an_unrelated_split(self):
+        from veil.brain.storage.brain_read import read_dream_memories
+
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        self.assertEqual(self.save('Meet at OldPort.', 'Trip')[1], '成功')
+        recall, status, _ = self.native.invoke('recall', {'query': 'OldPort'})
+        self.assertEqual(status, '成功', recall)
+        mid = recall.split('[Memory ID: ')[1].split(' |')[0]
+        eid = recall.split('memory_timeline event_id: ')[1].split(']')[0]
+        correction = 'Meet at NewPort.'
+        for minute, (message, text) in enumerate((('port', correction), ('day', 'Friday.'))):
+            self.chat_row(f'2026-11-20T10:0{minute}:00+08:00', text, message)
+            story = correction if message == 'port' else correction + ' Friday.'
+            self.model.updates = [{'id': mid, 'messages': [1], 'text': story}]
+            self.assertEqual(feature.run_if_due(force=True), 'written')
+
+        self.native.invoke('recall', {'query': 'NewPort'})
+        self.assertEqual(self.save('Shipping labels.', link_to=mid)[1], '成功')
+        moved = next(s for s in self.events.stages(eid) if 'Shipping' in s['text'])
+        target = self.events.split_event(eid, [moved['stage_id']], 'Shipping')
+        self.assertTrue(target)
+        edit_message(Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory), 'day', 'No date yet.')
+        self.open_memory(feature.budget)
+        body, status, _ = self.native.invoke('read_memory', {'memory_id': mid})
+        self.assertEqual(status, '成功', body)
+        self.assertIn(correction, json.loads(body)['text'])
+        restored, = read_dream_memories(self.memory.brain_authority.db_path, mid)
+        self.assertEqual(restored['event_story'], correction)
+        self.assertEqual(restored['chat_refs'], ['chat:port'])
+        self.assertIn('Shipping', self.events.detail(target)['story'])
+
+    def test_a_previously_withdrawn_stage_does_not_invalidate_later_corrections(self):
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        self.assertEqual(self.save('Meet at OldPort.', 'Trip')[1], '成功')
+        mid, = self.rows()
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        self.chat_row('2026-11-20T09:00:00+08:00', 'Bring a map.', 'map')
+        self.model.entries = [{'title': 'Trip', 'text': 'Bring a map.', 'messages': [1], 'continues': mid}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.assertIn('Bring a map.', self.memory.content_for(mid))
+        delete_messages(chat, ['map'])
+        self.model.entries = []
+        for i, place in enumerate(('NewPort', 'WestGate')):
+            self.chat_row(f'2026-11-20T10:0{i}:00+08:00', place, place)
+            self.model.updates = [{'id': mid, 'messages': [1], 'text': 'Meet at ' + place}]
+            self.assertEqual(feature.run_if_due(force=True), 'written')
+        delete_messages(chat, ['WestGate'])
+        self.open_memory(feature.budget)
+        self.assertEqual(self.memory.content_for(mid), 'Meet at NewPort')
+
     def test_chat_starts_if_profile_is_corrupt_after_recovering_withdrawn_draft(self):
         self.cfg.profile = {'file': 'learned-context.json', 'learned': True}
         feature = self.make_feature(['2026-11-20T11:00:00+08:00'])

@@ -15,14 +15,14 @@ import uuid
 from datetime import datetime, timedelta
 
 from veil import prompts
-from veil.brain.event_changes import close_event_tx, edit_state, regroup_stages, validate_attach
+from veil.brain.event_changes import close_event_tx, edit_state, regroup_stages, validate_attach, withdraw_chat_drafts
 from veil.brain.content_safety import contains_secret
 from veil.brain.event_story import (
-    EventRecovery, EventStory, event_snapshot, facts, narrative_fields, preview, render_stages,
+    EventRecovery, EventStory, event_snapshot, event_title, facts, narrative_fields, preview, render_stages,
 )
-from veil.brain.learned_evidence import LearnedEvidence, chat_unchanged_since, current_chat_evidence
-from veil.brain.recent_experiences import chat_source_guard, chat_source_version, visible_chat
-from veil.brain.storage import brain_events, brain_read, brain_writer
+from veil.brain.learned_evidence import LearnedEvidence, current_chat_evidence
+from veil.brain.recent_experiences import chat_source_guard, stale_chat_drafts
+from veil.brain.storage import brain_events, brain_read
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.brain.storage.brain_read import BrainRead, linked_events
 from veil.brain.storage.primitives import (
@@ -52,14 +52,6 @@ def _serialized(method):
         with _lock_for(self.cfg.id):
             return method(self, *args, **kwargs)
     return wrapper
-
-
-def _first_sentence(text, limit=140):
-    text = ' '.join((text or '').split())
-    for idx, ch in enumerate(text):
-        if ch in '。！？.!?' and idx >= 4:
-            return text[:idx + 1]
-    return text[:limit]
 
 
 def _rank_candidates(stage, events, hits):
@@ -134,7 +126,7 @@ def _decide_group(stage, title, candidates, evidence, model):
 def _new_event(stage, title, candidate_ids, status):
     when = record_time(stage.get('at')) or record_time(stage.get('saved_at')) or datetime.now().astimezone()
     eid = 'e-' + when.strftime('%Y%m%d') + '-' + hashlib.sha1(f'{stage["stage_id"]}|{title}'.encode('utf-8')).hexdigest()[:6]
-    return {'event_id': eid, 'title': (title or _first_sentence(stage['text'], 60) or 'Event')[:100], 'status': status,
+    return {'event_id': eid, 'title': (title or event_title(stage['text']) or 'Event')[:100], 'status': status,
             'first_at': stage['at'], 'last_at': stage['at'], 'first_saved_at': stage.get('saved_at'),
             'last_saved_at': stage.get('saved_at'), 'stage_count': 0, 'dirty': False, 'candidate_links': candidate_ids}
 
@@ -209,92 +201,15 @@ class EventMemory:
 
     def retire_chat_drafts(self, message_ids, *, retry_stage=None, save_chat=None):
         def retire(db):
-            live = None
-            affected, cards = {}, {}
-            for eid, sid, mid, seq, draft in brain_events.chat_drafts(db, message_ids, retry_stage):
-                if message_ids is None:
-                    # A crash may leave the new chat file and the old Brain transaction.
-                    source = draft.get('source') or {}
-                    if not (ids := source.get('message_ids')):
-                        continue
-                    if live is None:
-                        rows = self.store.read_incremental(f'{self.cfg.id}/chat.jsonl')
-                        live = {r['id']: r for r in visible_chat(rows)}
-                        versions = {k: r['version'] for k, r in live.items()}
-                    if version := source.get('version'):
-                        if version == chat_source_version(versions, ids):
-                            continue
-                    else:
-                        saved = draft.get('saved_at') or draft.get('at')
-                        if not saved or all(chat_unchanged_since(live.get(k), saved) for k in ids):
-                            continue
-                if eid:
-                    stages, revisions = affected.setdefault(eid, (set(), set()))
-                    if sid:
-                        stages.add(sid)
-                    else:
-                        revisions.add(seq)
-                elif mid:
-                    cards.setdefault(mid, []).append(seq)
-            for mid, removed in cards.items():
-                brain_writer.retire_card_revisions(db, mid, removed)
-            changed = bool(cards)
-            for event in brain_events.read_rows(db, 'events', event_ids=list(affected)):
-                if not (mid := event.get('memory_id')):
-                    continue
-                if event.get('status') == 'merged':
-                    # A restored copy may already have been rewritten independently.
-                    if not db.execute('SELECT 1 FROM memories WHERE id=? AND body=?',
-                                      (mid, self.story.projection(event.get('story') or ''))).fetchone():
-                        continue
-                elif is_retired(event):
-                    continue
-                if retry_stage and edit_state(db, event, all_panel_edits=True):
-                    continue
-                self._rebuild_chat_draft(db, event, *affected[event['event_id']])
-                changed = True
+            drafts = brain_events.chat_drafts(db, message_ids, retry_stage)
+            if message_ids is None:
+                drafts = stale_chat_drafts(self.memory, drafts)
+            changed = withdraw_chat_drafts(db, self.story, drafts, retry=retry_stage is not None)
             if save_chat:
                 save_chat()
             return changed
 
         return self.memory.brain_authority.write_event_rows(retire)
-
-    def _rebuild_chat_draft(self, db, event, removed, retired):
-        eid, mid = event['event_id'], event['memory_id']
-        remaining, current, base, first = brain_events.retire_chat_sources(db, event, removed, retired)
-        event.update(brain_events.stage_summary(remaining))
-        # Source invalidation applies even to a locked/archived card. A hand-written body is independent.
-        manual = event.get('story_source') == 'panel'
-        if not manual and (guard := brain_read.memory_edit_guard(db, mid)) and guard['lan_edited']:
-            manual, titled = brain_events.legacy_panel_edits(db, event)
-            if titled:
-                event['title_source'] = 'panel'
-        if manual:
-            base, current = event['story'], []
-        if not base and not current:
-            event.update(status='closed', closed_reason='source_changed', story_pending=False, dirty=False,
-                         story_coverage=[], story_through_id=None)
-            brain_events.upsert_event(db, event, commit=False, ensure=False)
-            brain_writer.apply_set_state(db, mid, archived=True, reason='自动整理的原消息已变更')
-            return
-        story = '\n\n'.join(filter(None, (base, render_stages(current))))
-        changes = {} if manual else {'body': self.story.projection(story)}
-        title_source = event.get('title_source', first)
-        if title_source in removed or title_source in retired:
-            event['title'] = changes['title'] = _first_sentence(base or current[0]['text'], 60)[:100]
-            event['title_source'] = 'panel' if manual else event.get('revision_id') or (remaining[0]['stage_id'] if remaining else None)
-        old_story = event.get('story')
-        saved = brain_writer.apply_update_memory(db, mid, changes, operation_reason='原消息已变更',
-                                                 archive_body=old_story if story != old_story else None, event_id=eid)
-        if saved.get('changed'):
-            event['withdrawn_versions'].append(saved['version_seq'])
-        if manual:
-            event.update(story_source='panel', story_coverage=[s['stage_id'] for s in remaining],
-                         story_through_id=None, story_pending=False, dirty=False)
-        else:
-            source = 'tidy' if event.get('revision_id') and not current else 'composed'
-            event.update(narrative_fields(story, source, False, remaining))
-        brain_events.upsert_event(db, event, commit=False, ensure=False)
 
     def _group(self, stage, title):
         events, ranked = self.visible_events(), []

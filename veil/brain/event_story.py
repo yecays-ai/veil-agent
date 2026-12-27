@@ -75,6 +75,14 @@ def format_timeline_evidence(proof):
     return f'  evidence ({kind}):{ref} {text[:300]}'
 
 
+def event_title(text):
+    text = ' '.join((text or '').split())
+    for idx, ch in enumerate(text):
+        if ch in '。！？.!?' and idx >= 4:
+            return text[:min(idx + 1, 100)]
+    return text[:60]
+
+
 def render_stages(stages):
     lines = []
     for stage in stages:
@@ -357,6 +365,22 @@ class EventStory:
         except Exception as exc:
             logging.getLogger(__name__).warning('Event story generation failed (%s)', type(exc).__name__)
             return '', None
+
+    def restore_after_withdrawal(self, event, remaining, base, tail, *, manual, replace_title):
+        if manual:
+            event.update(story_source='panel', story_coverage=[s['stage_id'] for s in remaining],
+                         story_through_id=None, story_pending=False, dirty=False)
+            changes = {}
+        else:
+            story = '\n\n'.join(filter(None, (base, render_stages(tail))))
+            source = 'tidy' if event.get('revision_id') and not tail else 'composed'
+            event.update(narrative_fields(story, source, False, remaining))
+            changes = {'body': self.projection(story)}
+        if replace_title:
+            event['title'] = changes['title'] = event_title(base or tail[0]['text'])
+            first_stage = remaining[0]['stage_id'] if remaining else None
+            event['title_source'] = 'panel' if manual else event.get('revision_id') or first_stage
+        return changes
 
     def projection(self, story):
         return story_projection(story, self.settings.get('summary_chars') or 0)

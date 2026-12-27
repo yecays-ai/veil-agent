@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime
 
 from veil.brain.storage.primitives import (
     current_event_sql,
@@ -249,11 +250,61 @@ def _revision_sequence(db, event, revision):
     return matches[0] if len(matches) == 1 else None
 
 
-def _revision_base(db, event, retired, affected):
-    """A withdrawn rewrite must not cut off the stages or independent story it replaced."""
+def _revision_snapshot(db, event, revision, *, before):
+    # Every rewrite archives its previous story. Its own text is in the next story snapshot.
+    boundary = _revision_sequence(db, event, revision)
+    comparison = '=' if before else '>'
+    snapshot = db.execute(f"""
+        SELECT old_content FROM versions WHERE memory_id=? AND seq{comparison}?
+          AND EXISTS (SELECT 1 FROM json_each(fields_json) WHERE value=?)
+          AND EXISTS (SELECT 1 FROM json_each(fields_json) WHERE value='story') ORDER BY seq LIMIT 1
+    """, (event['memory_id'], boundary, 'event:' + event['event_id'])).fetchone()
+    return parse_frontmatter(snapshot[0])[1] if snapshot else ''
+
+
+def _snapshot_tail(db, event_id, revision, remaining):
+    """Return stages to append, or None when the snapshot could include a missing stage."""
+    stamp = event_clock_time(revision.get('at'))
+    if not stamp:
+        return None
+    live = {s['stage_id'] for s in remaining}
+    owned = live.copy()
+    for sid, ended in db.execute("""
+            SELECT stage_id,json_extract(payload_json,'$.superseded_at') FROM event_stages
+            WHERE event_id=? AND state='superseded'""", (event_id,)):
+        if not (end := event_clock_time(ended)) or end > stamp:
+            owned.add(sid)
+    # Replay moves backwards. A stage may have been written before it joined this event.
+    for raw, in db.execute("""
+            SELECT payload_json FROM event_ledger WHERE kind='event-op' AND id>?
+            AND ? IN (json_extract(payload_json,'$.from'), json_extract(payload_json,'$.to'),
+                      json_extract(payload_json,'$.into')) ORDER BY id DESC
+            """, (revision['ledger_id'], event_id)):
+        op = json.loads(raw)
+        ids = [op['stage']] if op.get('stage') else op.get('stages')
+        if not isinstance(ids, list):
+            return None  # Merge records contain a count, not the individual stage IDs.
+        if op.get('from') == event_id:
+            owned.update(ids)
+        else:
+            owned.difference_update(ids)
+    # A later addition that has since left cannot have contributed to this snapshot.
+    missing = owned - live
+    if missing:
+        for saved, in db.execute("""
+                SELECT json_extract(s.payload_json,'$.saved_at') FROM json_each(?) ids
+                LEFT JOIN event_stages s ON s.stage_id=ids.value""", (_as_json(list(missing)),)):
+            if not (created := event_clock_time(saved)) or created <= stamp:
+                return None
+    return [s for s in remaining
+            if s['stage_id'] not in owned or (event_clock_time(s.get('saved_at')) or stamp) > stamp]
+
+
+def _revision_base(db, event, retired, affected, remaining):
+    """Find the surviving revision and any continuation not yet in its story."""
     current = event.get('revision_id')
     if not current and not retired:
-        return None, ''
+        return '', remaining
     rows = db.execute("""
         SELECT id,payload_json FROM event_ledger WHERE kind='event-revision' AND event_id=?
           AND json_extract(payload_json,'$.state') IN ('done','superseded') ORDER BY id DESC
@@ -261,6 +312,7 @@ def _revision_base(db, event, retired, affected):
     prior = first = None
     for seq, raw in rows:
         row = json.loads(raw)
+        row['ledger_id'] = seq
         rid = row.get('revision_id')
         if rid in retired:
             first = row
@@ -269,39 +321,23 @@ def _revision_base(db, event, retired, affected):
         elif row['state'] == 'superseded' and (row.get('source_key') or '').startswith('chat:'):
             first = row
         elif prior is None and row['state'] == 'done' and (rid == current or current in retired):
-            prior = dict(row, ledger_id=seq)
-    if current in retired:
-        event.pop('revision_id', None)
-    if not prior and (not first or current not in retired):
-        return None, ''
-    stamp = event_clock_time((prior or first).get('at'))
-    if prior and current not in retired and event.get('story_source') == 'tidy':
-        return stamp, event['story']
-    # A snapshot predating a stage reassignment cannot safely restore that prose.
-    changed = db.execute("""
-        SELECT 1 FROM event_stages WHERE event_id=?1 AND state='superseded'
-          AND (?3 IS NULL OR julianday(json_extract(payload_json,'$.saved_at')) IS NULL
-                  OR julianday(json_extract(payload_json,'$.saved_at'))<=julianday(?3))
-        UNION ALL SELECT 1 FROM event_ledger WHERE kind='event-op' AND id>?2
-          AND ?1 IN (json_extract(payload_json,'$.from'), json_extract(payload_json,'$.to'),
-                     json_extract(payload_json,'$.into')) LIMIT 1
-    """, (event['event_id'], prior['ledger_id'] if prior else 0, prior.get('at') if prior else None)).fetchone()
-    if changed:
-        event.pop('revision_id', None)
-        return None, ''
-    # Each rewrite saves what came before it. A surviving revision is in the NEXT snapshot.
-    boundary = _revision_sequence(db, event, prior or first)
-    comparison = '>' if prior else '='
-    snapshot = db.execute(f"""
-        SELECT old_content FROM versions WHERE memory_id=? AND seq{comparison}?
-          AND EXISTS (SELECT 1 FROM json_each(fields_json) WHERE value=?)
-          AND EXISTS (SELECT 1 FROM json_each(fields_json) WHERE value='story') ORDER BY seq LIMIT 1
-    """, (event['memory_id'], boundary, 'event:' + event['event_id'])).fetchone()
-    if not snapshot:
-        return None, ''
+            prior = row
+    live_story = prior is not None and current not in retired and event.get('story_source') == 'tidy'
+    if live_story and not event.get('story_pending'):
+        return event['story'], []
+    event.pop('revision_id', None)
+    revision = prior or (first if current in retired else None)
+    if not revision:
+        return '', remaining
+    tail = _snapshot_tail(db, event['event_id'], revision, remaining)
+    if tail is None:
+        return '', remaining
+    story = event['story'] if live_story else _revision_snapshot(db, event, revision, before=not prior)
+    if not story:
+        return '', remaining
     if prior:
         event['revision_id'] = prior['revision_id']
-    return stamp, parse_frontmatter(snapshot[0])[1]
+    return story, tail
 
 
 def retire_chat_sources(connection, event, removed, retired):
@@ -309,19 +345,21 @@ def retire_chat_sources(connection, event, removed, retired):
         stages = read_rows(connection, 'event-stages', stage_ids=event.get('story_coverage', []), stage_scope='committed')
     else:
         stages = read_rows(connection, 'event-stages', event['event_id'], stage_scope='committed')
-    connection.executemany("UPDATE event_stages SET state='superseded' WHERE stage_id=?", [(sid,) for sid in removed])
+    if removed:
+        connection.execute("""
+            UPDATE event_stages SET state='superseded',payload_json=json_set(payload_json,'$.superseded_at',?)
+            WHERE state='committed' AND stage_id IN (SELECT value FROM json_each(?))
+        """, (datetime.now().astimezone().isoformat(), _as_json(list(removed))))
     affected = [event_clock_time(s.get('saved_at')) for s in stages if s['stage_id'] in removed]
-    revision_at, base = _revision_base(connection, event, retired, affected)
+    remaining = ordered_stages(s for s in stages if s['stage_id'] not in removed)
+    base, tail = _revision_base(connection, event, retired, affected, remaining)
     since = min(affected).replace(microsecond=0) if affected and all(affected) else None
     hidden = set(event.get('withdrawn_versions', ()))
     for seq, stamp in connection.execute("SELECT seq,time FROM versions WHERE memory_id=?", (event['memory_id'],)):
         if not since or not (at := event_clock_time(stamp)) or at >= since:
             hidden.add(seq)
     event['withdrawn_versions'] = sorted(hidden)
-    remaining = ordered_stages(s for s in stages if s['stage_id'] not in removed)
-    # A revision replaces the story up to its save time. Earlier stages are history only.
-    current = [s for s in remaining if not revision_at or (event_clock_time(s.get('saved_at')) or revision_at) > revision_at]
-    return remaining, current, base, stages[0]['stage_id'] if stages else None
+    return remaining, base, tail, stages[0]['stage_id'] if stages else None
 
 
 def imported_row_count(connection, source_file, sha256):
@@ -490,9 +528,11 @@ def read_rows(connection, table, event_id=None, *, record_stage=None, stage_ids=
 
 
 def retire_pending(connection, stage_ids):
+    # A pending stage was never part of a saved story.
     connection.execute(
         "UPDATE event_stages SET state='superseded', "
-        "payload_json=json_remove(payload_json, '$.event_row', '$.state', '$.related_memory_id') "
+        "payload_json=json_set(json_remove(payload_json, '$.event_row', '$.state', '$.related_memory_id'), "
+        "'$.superseded_at',json_extract(payload_json,'$.saved_at')) "
         "WHERE stage_id IN (SELECT value FROM json_each(?)) AND " + _UNFINISHED_STAGES,
         (_as_json(list(stage_ids)),))
 
