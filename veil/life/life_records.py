@@ -72,6 +72,11 @@ def current_weekly_check(entry, at):
     return {key: value for key, value in entry.items() if key not in ('followup', 'snoozed_until')}
 
 
+def _check_revision(row, expected):
+    if expected is not None and (not row or row.get('revision', 0) != expected):
+        raise ValueError('这条记录已更新，请重新打开后再操作。')
+
+
 def effective(row, today=None):
     """Repeating to-dos show as unchecked once their completion day has passed."""
     if isinstance(row, dict) and row.get('kind') == 'sticky':
@@ -230,8 +235,7 @@ class LifeRecords:
             prior = next((r for r in rows if r.get('id') == key), None) if key else None
             if key and not prior:
                 raise ValueError('record not found')
-            if expected_revision is not None and (not prior or prior.get('revision', 0) != expected_revision):
-                raise ValueError('这条记录已更新，请重新打开后再保存。')
+            _check_revision(prior, expected_revision)
             original = prior
             recurring = body.get('repeat', (prior or {}).get('repeat')) in ('daily', 'weekly')
             record_id = key or creation
@@ -480,13 +484,14 @@ class LifeRecords:
             except Exception as exc:  # the edit is already saved
                 logging.getLogger(__name__).warning('Life record saved but its notice failed (%s)', type(exc).__name__)
 
-    def delete(self, key, actor='user'):
+    def delete(self, key, actor='user', *, expected_revision=None):
         actor=semantic_role(actor)
         with self.store.mutex:
             document=self._document()
             rows=[identity_fields(row) for row in document['records']]
             row=next((r for r in rows if r.get('id')==key),None)
             if not row: raise ValueError('record not found')
+            _check_revision(row, expected_revision)
             if actor=='character' and row.get('created_by')!='character':
                 raise ValueError(identity_text('{user_name} wrote this record, so you cannot delete it. You may edit it, or ask her to delete it.', self.cfg))
             deletable = ('event', 'note', 'sticky')
@@ -757,6 +762,7 @@ class LifeRecords:
                     if reply['id'] == reply_id and not reply.get('removed_at'):
                         reply['removed_at'] = now()
                         row['replies'] = replies
+                        row['revision'] = row.get('revision', 0) + 1
                         self._save(rows)
                         return
                 break
@@ -771,6 +777,7 @@ class LifeRecords:
                 if row.get('id') == key and row.get('kind') == 'sticky':
                     reply = {'id': secrets.token_hex(12), 'content': content.strip(), 'at': now()}
                     row['replies'] = [*row.get('replies', []), reply]
+                    row['revision'] = row.get('revision', 0) + 1
                     self._save(rows)
                     return reply
         raise ValueError('Sticky note not found.')
@@ -996,18 +1003,20 @@ def edit_desktop_record(chat, body):
                 current, record_id=source_id, read_only=current['status'] == 'completed')})
         except (ValueError,UserError) as exc:
             return (400,{'error':str(exc)})
+    body = dict(body)
+    expected_revision = body.pop('expected_revision', None)
     if body.get('delete') is True:
         try:
             if set(body)!={'id','delete'} or not isinstance(source_id,str):
                 raise ValueError('invalid delete')
-            chat.life_records.delete(source_id)
+            chat.life_records.delete(source_id, expected_revision=expected_revision)
             return (200, {'ok':True,'deleted':source_id})
         except (OSError,UnicodeError):
             return (500, {'error':'生活记录未能安全删除。'})
         except ValueError as exc:
             return (400, {'error':str(exc)})
     try:
-        row = chat.life_records.write(body, 'user', expected_revision=body.get('expected_revision'))
+        row = chat.life_records.write(body, 'user', expected_revision=expected_revision)
         return (200, {'ok':True,'record':effective(row) if row.get('kind') == 'sticky' else row})
     except (OSError,UnicodeError):
         return (500, {'error':'生活记录未能安全保存。'})

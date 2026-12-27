@@ -66,6 +66,7 @@ class ChatRoutes:
         if chat and getattr(chat, 'store', None):
             if records := getattr(chat, 'life_records', None):
                 snapshot['life_revision'] = records.revision + chat.long_tasks.revision
+            snapshot['ledger_revision'] = getattr(chat, 'ledger_revision', 0)
             snapshot['footprint_revision'] = activity_revision(chat.store.root / chat.cfg.id)
         return http_response(200, snapshot)
 

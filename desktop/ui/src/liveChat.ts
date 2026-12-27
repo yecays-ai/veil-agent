@@ -57,6 +57,7 @@ export type Snapshot = {
   started_at: number;
   footprint_revision?: string;
   life_revision?: number;
+  ledger_revision?: number;
   activity_stats?: ActivityStats;
   busy: boolean;
   message_action_busy?: boolean;

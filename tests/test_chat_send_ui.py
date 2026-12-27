@@ -234,6 +234,11 @@ class ChatSendUITests(unittest.TestCase):
             form.get_by_role('button', name='保存', exact=True).click()
             expect(form.get_by_role('alert')).to_contain_text('记录已更新')
             expect(form.get_by_placeholder('内容', exact=True)).to_have_value('Phone draft')
+            phone.once('dialog', lambda dialog: dialog.accept())
+            with phone.expect_response(lambda res: res.url.endswith('/api/life') and res.request.method == 'POST') as reply:
+                form.get_by_role('button', name='删除', exact=True).click()
+            self.assertEqual(reply.value.status, 400)
+            expect(form.get_by_role('alert')).to_contain_text('记录已更新')
             self.assertEqual(json.loads(records.invoke({'action': 'list', 'kind': 'event'})[0])[0]['title'], 'New plan')
             phone.reload()
             expect(phone.get_by_text('New plan', exact=True).first).to_be_visible()
@@ -564,6 +569,16 @@ class ChatSendUITests(unittest.TestCase):
                 expect(dialog.get_by_role('button', name='领取礼物')).to_have_count(0)
                 expect(dialog.get_by_role('button', name='退回')).to_have_count(0)
                 dialog.get_by_role('button', name='知道了').click()
+
+            for mid in (accepted, sent_transfer):
+                desktop.locator(f'[data-message-id="{mid}"] [data-message-bubble] button').click(button='right')
+                desktop.get_by_text('收藏', exact=True).last.click()
+                expect(desktop.locator(f'[data-message-id="{mid}"] [aria-label="已收藏"]')).to_be_visible()
+            mobile.get_by_role('button', name='打开收藏页面').click()
+            for term, mid in (('flower', accepted), ('fictional TRANSFER', sent_transfer)):
+                mobile.get_by_label('搜索收藏').fill(term)
+                expect(mobile.locator('[data-favorite-id]')).to_have_count(1)
+                expect(mobile.locator(f'[data-favorite-id="{mid}"]')).to_be_visible()
         fixture.model.assert_not_called()
 
     def test_calendar_receipt_opens_then_undo_updates_both_views(self):

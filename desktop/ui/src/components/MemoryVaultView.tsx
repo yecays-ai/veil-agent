@@ -463,7 +463,11 @@ export function MemoryVaultView({
                         <MemoryButton
                           style={{ ...surface, color: "var(--veil-danger)" }}
                           disabled={busy || (!!selected.delete_pending && !selected.confirmed_delete)}
-                          onClick={() => void write("delete", {}, "确定删除这条记忆？正文和历史版本也会删除。")}
+                          onClick={() => void write(
+                            "delete",
+                            { expected_sha256: selected.edit_revision || selected.sha256 },
+                            "确定删除这条记忆？正文和历史版本也会删除。",
+                          )}
                         >
                           <Trash2 size={14} className="inline mr-1" />删除
                         </MemoryButton>

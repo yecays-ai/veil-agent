@@ -17,6 +17,7 @@ import {
   getPeakChatDay,
   lifeCard,
   newCreateId,
+  recordTarget,
   recurring,
   selectLifeRows,
   today,
@@ -160,7 +161,7 @@ export function LiveLifeRecordsView({
   async function saveForm(e: React.FormEvent, form: RecordDraft) {
     e.preventDefault();
     const { editing, createId, kind, title, content, date, time, repeat, remind, before } = form;
-    const idField = editing ? { id: editing.id, expected_revision: editing.revision ?? 0 } : { create_id: createId };
+    const idField = editing ? recordTarget(editing) : { create_id: createId };
     const payload =
       kind === "sticky"
         ? { ...idField, kind, content }
@@ -417,7 +418,7 @@ export function LiveLifeRecordsView({
                   {editAllowed(note) && <button type="button" onClick={() => openForm(note)} className="text-[11px] cursor-pointer">编辑</button>}
                   <button
                     type="button"
-                    onClick={() => { if (!note.read_only && window.confirm("删除这条便签？")) void action({ id: note.id, delete: true }); }}
+                    onClick={() => { if (!note.read_only && window.confirm("删除这条便签？")) void action({ ...recordTarget(note), delete: true }); }}
                     className={`${isMobile ? "opacity-70 active:opacity-100 p-1.5" : "opacity-0 group-hover:opacity-100 focus:opacity-100 p-1"} rounded-full cursor-pointer transition-opacity`}
                     style={{ color: "var(--veil-ink-faint)" }}
                     disabled={note.read_only || busy}

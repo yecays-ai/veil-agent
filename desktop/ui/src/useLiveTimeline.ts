@@ -33,7 +33,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
   const cursor = useRef(0),
     started = useRef(0);
   useEffect(() => {
-    let lifeVersion: number | undefined;
+    let lifeVersion: number | undefined, ledgerVersion: number | undefined;
     let togetherDirty = true, today = new Date().toDateString(),
       nextWallet = 0;
     let stopped = false,
@@ -154,17 +154,21 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           lifeVersion = data.life_revision;
           setLifeRevision((v) => v + 1);
         }
+        if (data.ledger_revision !== ledgerVersion) {
+          ledgerVersion = data.ledger_revision;
+          nextWallet = 0;
+          setLedgerRevision((v) => v + 1);
+        }
         if (data.events.length) {
           if (chatScope) {
             if (!cursor.current) applyEvents(data.events);
             else data.events.forEach(receiveEvent);
           }
           cursor.current = data.events.at(-1)!.id;
-          let archiveChanged = false, favoritesChanged = false, ledgerChanged = false;
+          let archiveChanged = false, favoritesChanged = false;
           for (const event of data.events) {
             const { kind } = event;
             if (kind === "relationship_updated" && event.relationship) setRelationship(event.relationship);
-            if (kind === "ledger_updated") ledgerChanged = true;
             if (kind === "together_updated") togetherDirty = true;
             // User bubbles can arrive before their rows have been committed.
             if (["user", "assistant", "message_processing", "message_read"].includes(kind)) {
@@ -175,10 +179,6 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           }
           if (favoritesChanged) setFavoritesRevision((v) => v + 1);
           if (archiveChanged || favoritesChanged) setArchiveRevision((v) => v + 1);
-          if (ledgerChanged) {
-            nextWallet = 0;
-            setLedgerRevision((v) => v + 1);
-          }
         }
         setSnapshot((old) => ({ ...old, ...data, events: [] }));
         if (full) {

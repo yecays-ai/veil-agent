@@ -212,9 +212,6 @@ def _offer_reaction_reply(hub, payload):
 
 def publish_interaction_update(hub, chat, payload):
     kind, mid = payload.get('kind'), payload.get('message_id')
-    if kind == 'ledger_updated':
-        hub.push(kind, '')
-        return
     if kind == 'user_activity':
         hub.push('interaction_activity', payload['text'], time=payload['time'], message_id=mid, optional_interaction=payload.get('optional_interaction', False),
                  **({k: payload[k] for k in ('pat_actor', 'pat_body')} if payload.get('pat_actor') else {}))

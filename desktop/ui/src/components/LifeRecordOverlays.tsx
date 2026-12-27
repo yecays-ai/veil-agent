@@ -1,6 +1,6 @@
 import React from "react";
 import { X } from "lucide-react";
-import { dayDifference, input, labels, surface, type Kind, type Life, type PeriodDraft, type RecordDraft, type Row } from "./lifeRecordsModel";
+import { dayDifference, input, labels, recordTarget, surface, type Kind, type Life, type PeriodDraft, type RecordDraft, type Row } from "./lifeRecordsModel";
 import { formatChineseDate } from "./CalendarMonth";
 import { ModalShell } from "./OverlayShells";
 import { VEIL_ACCENT_STYLE } from "./uiPrimitives";
@@ -256,7 +256,7 @@ export function LifeRecordOverlays({
               style={{ color: "var(--veil-danger)" }}
               onClick={() => {
                 if (window.confirm("删除这条记录？"))
-                  void action({ id: form.editing!.id, delete: true }).then((ok) => { if (ok) setOverlay(null); });
+                  void action({ ...recordTarget(form.editing!), delete: true }).then((ok) => { if (ok) setOverlay(null); });
               }}
             >
               删除

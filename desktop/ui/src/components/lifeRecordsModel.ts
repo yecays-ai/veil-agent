@@ -101,8 +101,12 @@ export function todoCanToggle(row: Row, selected: string, current: string) {
       (selected === current || row.repeat === "weekly" && dayDifference(current, selected) === 1));
 }
 
+export function recordTarget(row: Row) {
+  return { id: row.id, expected_revision: row.revision ?? 0 };
+}
+
 export function todoToggleBody(row: Row, selected: string, done: boolean) {
-  return { id: row.id, state: done ? "active" : "completed",
+  return { ...recordTarget(row), state: done ? "active" : "completed",
     ...(row.repeat === "weekly" ? { occurrence_day: selected } : {}) };
 }
 
