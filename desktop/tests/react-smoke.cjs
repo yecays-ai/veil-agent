@@ -44,7 +44,9 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   const fixtureDay=new Date().toLocaleDateString('sv-SE');
   const yesterday=new Date();yesterday.setDate(yesterday.getDate()-1);
   const fixtureYesterday=yesterday.toLocaleDateString('sv-SE'),lifeWrites=[];
-  const weekly=(id,title,date)=>({id,kind:'note',title,content:'',date,state:'active',repeat:'weekly',created_by:'character'});
+  const weekly = (id, title, date) => ({
+    id, kind: 'note', title, content: '', date, state: 'active', repeat: 'weekly', created_by: 'character', revision: 3,
+  });
   const weeklyRecords=[weekly('weekly-yesterday','Fictional weekly check',fixtureYesterday),
     weekly('weekly-cancelled','Fictional cancelled weekly',fixtureDay),weekly('weekly-snoozed','Fictional snoozed weekly',fixtureDay),
     weekly('weekly-expired','Fictional expired weekly',fixtureDay)];
@@ -130,8 +132,10 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
       if(req.method==='POST'){
         let raw='';for await(const chunk of req)raw+=chunk;
         const change=JSON.parse(raw);
-        if(change.occurrence_day && weeklyRecords.some(row=>row.id===change.id)){
+        const weeklyRecord = weeklyRecords.find(row => row.id === change.id);
+        if (change.occurrence_day && weeklyRecord) {
           lifeWrites.push(change);
+          weeklyRecord.revision++;
           lifeChecks[change.occurrence_day][change.id]={state:change.state==='completed'?'completed':'unchecked',at:new Date().toISOString(),by:'user'};
         }
       }
@@ -467,7 +471,11 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
       await wait(()=>current.call('[...document.querySelectorAll("button")].some(b=>b.textContent==="撤回完成")'),'yesterday weekly detail missing undo');
       await current.call('[...document.querySelectorAll("button")].find(b=>b.textContent==="撤回完成").click()');
       await wait(()=>current.call(`(${check})?.getAttribute('aria-pressed')==='false'`),'yesterday weekly undo not rendered');
-      assert.deepEqual(lifeWrites,[{id:'weekly-cancelled',state:'active',occurrence_day:fixtureDay},{id:'weekly-yesterday',state:'completed',occurrence_day:fixtureYesterday},{id:'weekly-yesterday',state:'active',occurrence_day:fixtureYesterday}]);
+      assert.deepEqual(lifeWrites, [
+        { id: 'weekly-cancelled', state: 'active', occurrence_day: fixtureDay, expected_revision: 3 },
+        { id: 'weekly-yesterday', state: 'completed', occurrence_day: fixtureYesterday, expected_revision: 3 },
+        { id: 'weekly-yesterday', state: 'active', occurrence_day: fixtureYesterday, expected_revision: 4 },
+      ]);
       await current.call('document.querySelector("button[aria-label=关闭记录]").click()');
       await current.call('[...document.querySelectorAll("button")].find(b=>b.textContent==="回到今天").click()');
       assert.equal(await current.call('window.veilDesktop.request("/api/chat/together",{since:"2000-01-01"}).then(r=>r.status)'),200);

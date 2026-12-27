@@ -670,12 +670,14 @@ output_cny_per_million = "8"
             self.assertEqual(status, 200)
             key = body['record']['id']
             clock.return_value = '2026-12-26T10:00:00+08:00'
-            args = {'id': key, 'occurrence_day': '2026-12-25'}
+            args = {'id': key, 'occurrence_day': '2026-12-25', 'expected_revision': body['record']['revision']}
             self.assertEqual(self.call('/api/life', {**args, 'occurrence_day': '2026-12-26', 'state': 'completed'})[0], 400)
             self.assertEqual(self.call('/api/life', {**args, 'state': 'completed'})[0], 200)
             payload = self.call('/api/life')[1]
             self.assertEqual(payload['daily_checks']['days']['2026-12-25'][key]['state'], 'completed')
             self.assertEqual(payload['records'][0]['date'], '2026-12-25')
+            self.assertEqual(self.call('/api/life', {**args, 'state': 'active'})[0], 400)
+            args['expected_revision'] = payload['records'][0]['revision']
             self.assertEqual(self.call('/api/life', {**args, 'state': 'active'})[0], 200)
             self.assertEqual(chat.life_records.invoke({'action': 'followup', 'id': key, 'date': '2026-12-25', 'followup_status': 'completed'})[1], '成功')
             payload = self.call('/api/life')[1]
