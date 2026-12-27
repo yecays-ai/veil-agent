@@ -1,13 +1,13 @@
 """P2-A: transaction, three-state feedback, tombstones and versioning. Fictional data only."""
 import json
-from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
-from veil.brain.storage import brain_writer
-from veil.brain.storage import veil_brain
+from veil.brain.storage import brain_events, brain_writer, veil_brain
+from veil.brain.storage.brain_read import BrainRead
 
 
 def vector(value=0.1):
@@ -88,17 +88,9 @@ class WriterTests(unittest.TestCase):
             self.assertGreater(
                 connection.execute('SELECT COUNT(*) FROM sidecar_events').fetchone()[0], 0)
             brain_writer.hard_delete(connection, created['memory_id'], 'test reason')
-            self.assertEqual(connection.execute('SELECT COUNT(*) FROM memories').fetchone()[0], 0)
-            self.assertEqual(connection.execute('SELECT COUNT(*) FROM vectors').fetchone()[0], 0)
-            self.assertEqual(connection.execute('SELECT COUNT(*) FROM versions').fetchone()[0], 0)
-            self.assertEqual(connection.execute('SELECT COUNT(*) FROM sidecar_events').fetchone()[0], 0)
-            self.assertEqual(connection.execute('SELECT COUNT(*) FROM event_sources').fetchone()[0], 0)
-            self.assertEqual(connection.execute('SELECT COUNT(*) FROM events').fetchone()[0], 0)
-            self.assertEqual(connection.execute('SELECT COUNT(*) FROM event_stages').fetchone()[0], 0)
-            # P2-A review: sidecar_events must also be cleared.
-            self.assertEqual(
-                connection.execute('SELECT COUNT(*) FROM sidecar_events').fetchone()[0], 0,
-                'hard_delete must erase sidecar_events rows for the deleted memory')
+            for table in ('memories', 'vectors', 'versions', 'sidecar_events', 'event_sources', 'events', 'event_stages'):
+                with self.subTest(table=table):
+                    self.assertEqual(connection.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0], 0)
             row = connection.execute('SELECT memory_id,deleted_at,reason_hash FROM tombstones').fetchone()
             self.assertEqual(row[0], created['memory_id'])
             self.assertNotIn('secret', json.dumps(row, ensure_ascii=False))
@@ -113,21 +105,26 @@ class WriterTests(unittest.TestCase):
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM memories').fetchone()[0], 0)
 
     def test_hard_delete_keeps_shared_event_and_counts_real_sources(self):
-        from veil.brain.storage import brain_events
-
         with closing(self.connect()) as connection:
             brain_events.ensure_schema(connection)
             first = seed_memory(connection, {'body': 'one'}, embedder=None)
             second = seed_memory(connection, {'body': 'two'}, embedder=None)
-            connection.execute("INSERT INTO events(event_id,memory_id,source_count) VALUES('e1',?,2)",
+            connection.execute("INSERT INTO events(event_id,memory_id,source_count,story,story_source,payload_json) "
+                               """VALUES('e1',?,2,'Owner only','final-import','{"source_memory_ids":["frag"]}')""",
                                (first['memory_id'],))
             connection.execute("INSERT INTO event_sources(event_id,ord,memory_id) VALUES('e1',0,?)",
                                (first['memory_id'],))
             connection.execute("INSERT INTO event_sources(event_id,ord,memory_id) VALUES('e1',1,?)",
                                (second['memory_id'],))
+            brain_events.upsert_stage(connection, {'stage_id': 's1', 'event_id': 'e1', 'state': 'committed', 'text': 'Owner only'})
+            brain_events.append_ledger(connection, 'stage-evidence', {'stage_id': 's1', 'text': 'Owner only'})
             connection.commit()
             brain_writer.hard_delete(connection, first['memory_id'], 'shared')
-            self.assertEqual(brain_events.read_event(connection, 'e1')['source_count'], 1)
+            self.assertFalse(brain_events.read_ledger(connection, 'stage-evidence'))
+            kept = brain_events.read_event(connection, 'e1')
+            self.assertEqual(kept['source_count'], 1)
+            self.assertNotIn('Owner only', str(kept))
+            self.assertEqual(kept['payload']['closed_reason'], 'owner_deleted')
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM event_sources WHERE event_id="e1"').fetchone()[0], 1)
 
     def test_hard_delete_scrubs_delete_requests_and_event_ledger_text(self):
@@ -180,8 +177,6 @@ class WriterTests(unittest.TestCase):
                 self.assertIn('why_remembered: "Another\\nreason"', reader.raw(memory_id))
 
     def test_native_card_is_rendered_from_sqlite_only_at_the_read_and_version_boundary(self):
-        from veil.brain.storage.brain_read import BrainRead
-
         with closing(self.connect()) as db:
             with patch.object(brain_writer, '_with_metadata', side_effect=AssertionError('parsed native card')), \
                  patch.object(brain_writer, 'card_storage', side_effect=AssertionError('stored native card')):
@@ -198,8 +193,6 @@ class WriterTests(unittest.TestCase):
             self.assertTrue(veil_brain.check_db(self.db)['digest_ok'])
 
     def test_native_card_multiline_metadata_round_trips_in_saved_version(self):
-        from veil.brain.storage.brain_read import BrainRead
-
         title = 'First line\n---\nSecond line'
         why = '["First line",\n"Second line"]'
         with closing(self.connect()) as db:
@@ -211,10 +204,7 @@ class WriterTests(unittest.TestCase):
             self.assertEqual((title, why, 'original body'), (meta['title'], meta['why_remembered'], body))
 
     def test_compaction_preserves_bytes_history_and_exceptional_legacy_cards(self):
-        from veil.brain.storage import brain_events
         from veil.brain.storage.brain_migrate import compact_cards
-        from veil.brain.storage.brain_read import BrainRead
-
         body = '正文\r\n第二行\n\n'
         header = '\ufeff---\r\nid: sample\r\ncustom: 原文\ntitle: Old\r\n---\r\n'
         raw = header + body

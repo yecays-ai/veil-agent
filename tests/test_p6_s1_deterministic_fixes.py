@@ -12,10 +12,8 @@ import json
 import sqlite3
 from contextlib import contextmanager
 import tempfile
-import threading
 import time
 import unittest
-from concurrent.futures import Future
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -217,16 +215,13 @@ class SharedEmbeddingTests(BrainFixture):
     def test_one_turn_embeds_the_query_once_and_reuses_it(self):
         self.memory.call('hold', {'content': '蓝色风筝挂在墙上', 'title': '风筝'})
         self.memory._embedder.calls = 0
-        judge_embedder = CountingEmbedder([0.4] * 1024, 'fake-embedding')
-        judge = self.memory.attach_recall_judge(
+        self.memory.attach_recall_judge(
             self.cfg, FakeJudgeModel(),
             {**JUDGE_DEFAULTS, 'timeout_seconds': 1.0, 'enabled': True})
-        judge.make_embedder = lambda: judge_embedder
         with patch.object(brain_retrieval, 'cosine', wraps=brain_retrieval.cosine) as cosine:
             self.memory.context('风筝')
         self.assertEqual(cosine.call_count, 1)  # hybrid and judge share this row's score
-        self.assertEqual(judge_embedder.calls, 1)          # exactly one embedding for the turn
-        self.assertEqual(self.memory._embedder.calls, 0)   # the retrieval path reused it
+        self.assertEqual(self.memory._embedder.calls, 1)
         self.assertEqual(self.memory.last_recall_debug['retrieval'].get('embedding'), 'shared')
         self.assertIn(self.memory.last_recall_debug['judge']['status'], ('chosen', 'empty'))
         self.assertEqual(self.memory.last_recall_debug['judge']['embedding_seconds'] >= 0, True)
@@ -259,7 +254,7 @@ class JudgeTimerTests(unittest.TestCase):
         memory = SimpleNamespace(
             cfg=SimpleNamespace(id='fake', memory={'model': 'fake-embedding'}),
             budget=Budget(store),
-            _brain_read=lambda read, default=None: default,
+            visible_records=lambda ids: {k: {'body': 'body ' + k} for k in ids},
             store=store)
         judge = RecallJudge(memory, cfg, model, {'timeout_seconds': timeout, 'ombre_candidates': 8,
                             'vector_candidates': 8, 'enabled': True, 'breaker_failures': 3, 'breaker_seconds': 60})
@@ -271,18 +266,15 @@ class JudgeTimerTests(unittest.TestCase):
         judge._ask = fake_ask
         return judge
 
-    @staticmethod
-    def _prefetch(delay):
-        future = Future()
-        timer = threading.Timer(delay, lambda: future.set_result([0.0]))
-        timer.daemon = True
-        timer.start()
-        return future
-
     def test_a_slow_embedding_no_longer_eats_the_model_timeout(self):
         judge = self._judge(SimpleNamespace(delay=0.3), timeout=0.5)
         started = time.monotonic()
-        self.assertEqual(judge.choose('q', [('a', 'body a')], self._prefetch(0.8)), [])
+        def slow_embedding(query):
+            time.sleep(0.8)
+            return [0.0]
+
+        judge.embed_query = slow_embedding
+        self.assertEqual(judge.choose('q', [('a', 'body a')], judge.prepare('q')), [])
         elapsed = time.monotonic() - started
         self.assertLess(elapsed, 1.6)
         self.assertEqual(judge.last_choice['status'], 'empty')
@@ -292,7 +284,7 @@ class JudgeTimerTests(unittest.TestCase):
     def test_a_slow_model_fails_as_a_model_timeout(self):
         judge = self._judge(SimpleNamespace(delay=0.9), timeout=0.2)
         with self.assertRaises(JudgeFailed) as caught:
-            judge.choose('q', [('a', 'body a')], self._prefetch(0.0))
+            judge.choose('q', [('a', 'body a')], [0.0])
         self.assertEqual(caught.exception.reason, 'timeout')
         self.assertEqual(caught.exception.detail, 'model')
         self.assertEqual(judge.last_choice['status'], 'failed')

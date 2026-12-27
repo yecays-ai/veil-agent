@@ -1,14 +1,13 @@
 import { useEffect, useState } from "react";
 import { api } from "../liveChat";
 import {
-  errorText,
   fieldFull,
   format,
   MemoryButton,
   MemorySplitPane,
   muted,
   surface,
-  useLatestSeq,
+  useMemoryRequest,
   useMemoryDraftGuard,
   useMemoryRead,
 } from "./MemoryUi";
@@ -63,7 +62,7 @@ export function MemoryEventsPanel({
   const [stageIds, setStageIds] = useState<string[]>([]);
   const [stageTarget, setStageTarget] = useState("");
   const { busy, error, setError, run } = useAsyncTask(true);
-  const detailSeq = useLatestSeq();
+  const detail = useMemoryRequest<Story>(setStory, setError);
 
   const { loading, reload } = useMemoryRead(
     "/api/memory/events",
@@ -72,22 +71,16 @@ export function MemoryEventsPanel({
     setError,
   );
 
-  async function openStory(id: string) {
-    const seq = detailSeq.next();
-    setError("");
+  function openStory(id: string) {
     setStageIds([]);
     setStageTarget("");
-    try {
-      const data = await api<Story>("/api/memory/event?" + new URLSearchParams({ id }));
-      if (detailSeq.isCurrent(seq)) setStory(data);
-    } catch (e) {
-      if (detailSeq.isCurrent(seq)) setError(errorText(e));
-    }
+    setStory(null);
+    return detail.load("/api/memory/event?" + new URLSearchParams({ id }));
   }
 
   useEffect(() => {
     if (initialStoryId) void openStory(initialStoryId);
-    return () => detailSeq.invalidate();
+    else detail.cancel();
   }, [initialStoryId]);
 
   async function changeStages(move: boolean) {
@@ -127,7 +120,7 @@ export function MemoryEventsPanel({
         mobile={mode === "mobile"}
         selected={!!story}
         scroll
-        onBack={() => { if (canLeave()) { setStory(null); setStageIds([]); setStageTarget(""); } }}
+        onBack={() => { if (canLeave()) { detail.cancel(); setStory(null); setStageIds([]); setStageTarget(""); } }}
         emptyText="选择一段经历"
         list={
           <>

@@ -25,7 +25,7 @@ GLANCE_DEFAULT_MODEL = 'grok-4.6'
 PROTOCOLS = ('openai', 'gemini_native')
 INPUT_MODALITIES = ('text', 'image', 'audio', 'pdf', 'video')
 PROTOCOL_FIELDS = ('requires_user_wake', 'story_thinking')
-MODEL_CAPABILITIES = ('provider_output_tokens', 'reasoning_field', 'input_modalities', 'protocol', *PROTOCOL_FIELDS)
+MODEL_CAPABILITIES = ('provider_output_tokens', 'reasoning_field', 'input_modalities', *PROTOCOL_FIELDS)
 FOLLOW_CHAT = 'follow-chat'
 ROLE_LABELS = {'peter': '聊天', 'autonomy': '自主活动', 'background': '记忆后台',
                'glance': '瞄一眼', 'delegate': '委派任务', 'image_gen': '生图模型'}
@@ -192,6 +192,10 @@ def output_capacity(provider, data, role, tool_turn):
             provider.get('provider_output_tokens'), options.get('max_tokens'),
             options.get('extra_body', {}).get('max_completion_tokens'), native_out)
     return min(filter(None, caps), default=None), native_win
+
+
+def request_output_capacity(cfg, role, tool_turn):
+    return output_capacity(cfg.provider, cfg.models.data, role, tool_turn) if getattr(cfg, 'models', None) is not None else (None, None)
 
 
 def _provider_name(model_id, provider):
@@ -674,6 +678,17 @@ class ModelSettings:
                 items.append({'id': mid, 'name': _provider_name(mid, p), 'provider': p,
                               'is_default': mid == primary, 'authorized': True, 'key_set': self._key_available(p, env)})
             return items
+
+    def delegate_choice(self, preferred=None):
+        with _ENV_LOCK, self.lock:
+            candidates = self.authorized_candidates('delegate')
+            if not candidates:
+                raise SettingsError('请先为子 Agent 选择可用模型。')
+            if preferred and self.selected('delegate') is None:
+                for candidate in candidates:
+                    if candidate['id'] == preferred:
+                        return candidate
+            return candidates[0]
 
     def limits(self):
         lim = self.data['limits']

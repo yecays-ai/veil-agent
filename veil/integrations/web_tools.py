@@ -297,6 +297,7 @@ class WebTools:
 
     def _deepseek_results(self, query, key, proxy, timeout):
         """Search through DeepSeek and record its price in the shared cost ledger."""
+        from veil.core.agent_types import url_request_not_sent
         budget, reservation = self.budget, None
         if budget is not None:
             reservation = budget.reserve_amount(
@@ -304,9 +305,12 @@ class WebTools:
             budget.mark_dispatched(reservation[0])
         try:
             found = deepseek_search(query, key, proxy=proxy, timeout=timeout)
-        except BaseException:
+        except BaseException as exc:
             if reservation is not None:
-                budget.settle_upper_bound(reservation[0], accounting='deepseek-search-usage-unknown')
+                if url_request_not_sent(exc):
+                    budget.release_not_sent(reservation[0])
+                else:
+                    budget.settle_upper_bound(reservation[0], accounting='deepseek-search-usage-unknown')
             raise
         if reservation is not None:
             budget.settle_estimate(reservation, 'deepseek-search',

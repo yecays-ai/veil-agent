@@ -13,7 +13,7 @@ from veil.chat import delivery as chat_delivery, reply_cadence as chat_cadence, 
 from veil.chat.interactions import RecallRejected, execute_message_interact
 from veil.core.agent_types import ToolRejected, UserError, _ToolExecution, now
 from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
-from veil.core.model_settings import request_options_for
+from veil.core.model_settings import request_output_capacity
 from veil.integrations.mcp_local import change_local
 from veil.tools import approvals, pending_approvals as approval_requests, tool_failures
 from veil.tools.tool_activity import private_browser_tool
@@ -201,23 +201,17 @@ def _invoke_subagent_tool(chat, args, autonomy):
 
     def start_fn(start_args):
         models = chat.cfg.models
-        override = getattr(chat.model_router.turn, 'override', None)
-        with models.lock if models is not None else nullcontext():
-            if models is not None and (models.selected('delegate') is not None or not override):
-                route, pname, provider = models.chosen('delegate')
-            elif override:
-                route, pname, provider = override['id'], override.get('channel') or chat.cfg.provider_name, dict(override['provider'])
-            else:
-                route = pname = chat.cfg.provider_name
-                provider = dict(chat.cfg.provider)
-            if models is not None:
-                provider.setdefault('_settings_revision', models.revision)
-                provider['_request_options'] = request_options_for(provider, models.data, 'delegate')
-            selected = replace(chat.cfg, provider=provider, provider_name=pname)
-            tool_out, window = chat.model_router._output_capacity(selected, 'delegate', True)
-            step_cfg = replace(selected, max_output_tokens=tool_out or chat.cfg.tools.get('max_output_tokens', chat.cfg.max_output_tokens))
+        preferred = (getattr(chat.model_router.turn, 'override', None) or {}).get('id')
+        selected = chat.cfg
+        route = selected.provider_name
+        if models is not None:
+            candidate = models.delegate_choice(preferred)
+            route = candidate['id']
+            selected = replace(selected, provider=candidate['provider'], provider_name=candidate['name'])
+        tool_out, window = request_output_capacity(selected, 'delegate', True)
+        step_cfg = replace(selected, max_output_tokens=tool_out or chat.cfg.tools.get('max_output_tokens', chat.cfg.max_output_tokens))
         deps = {'model': chat.model, 'step_cfg': step_cfg, 'context_window': window, 'router': chat.model_router,
-                'route': route, 'budget': chat.budget, 'store': chat.store, 'tools': chat.tools,
+                'route': route, 'preferred': preferred, 'budget': chat.budget, 'store': chat.store, 'tools': chat.tools,
                 'mcp_services': chat.mcp_services if (chat.cfg.tools or {}).get('enabled') else None,
                 'mcp_visibility': (chat.tool_groups, frozenset(chat.expanded_groups)),
                 'workspace': getattr(chat.files, 'workspace', Path(chat.store.root) / chat.cfg.id / 'workspace'),
@@ -293,7 +287,8 @@ def _dispatch_builtin(chat, name, call, request_id, tool_call_id, autonomy, offe
         'swap_brain': lambda: chat.model_router.invoke_tool(
             chat.cfg, chat.budget, chat.model, jargs(),
             role='glance' if (chat.bg and chat.bg.is_glance) else 'autonomy' if autonomy else 'peter',
-            messages=messages, tools=offered, autonomy=chat.turn.autonomy, actual_model=chat.turn.actual_model, find_paused_task=chat.paused_tasks.find),
+            messages=messages, tools=offered, autonomy=chat.turn.autonomy, actual_model=chat.turn.actual_model,
+            find_paused_task=chat.paused_tasks.find, hold=chat.turn.next_reservation),
         'patch_notes': lambda: (chat_tools.capability_history_record(chat) or 'No capability changes are recorded yet.', '成功', name),
         'my_log': lambda: approval_requests.read_activity(chat, chat_tools.tool_arguments(call.function.arguments)),
         'life_record': lambda: chat.life_records.invoke(jargs()),

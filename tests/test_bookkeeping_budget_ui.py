@@ -152,6 +152,9 @@ class BookkeepingBudgetUiTest(TestCase):
                     exp.get_by_role('button',name='保存经历整理').click()
                     expect(exp.get_by_role('status')).to_contain_text('已保存')
                     self.assertEqual(fixture.call('/api/budget/summary')[1]['experience_memory']['daily_budget_cny'],'0.75')
+                    categories = frame.get_by_role('region', name='今日分类结算')
+                    expect(categories.get_by_text('经历整理')).to_contain_text('日上限 ¥0.75')
+                    expect(categories.get_by_text('认知巩固')).to_contain_text('日上限')
                     cons = modules.locator('form').filter(has_text='后台认知巩固')
                     revision = fixture.call('/api/budget/summary')[1]['cognitive_consolidation']['settings_revision']
                     cons.get_by_role('spinbutton',name='间隔').fill('48')

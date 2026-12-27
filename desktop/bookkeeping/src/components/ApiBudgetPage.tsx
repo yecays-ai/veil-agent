@@ -172,7 +172,7 @@ export function ApiBudgetPage({data,onRefresh}:{data:BudgetSummary|null;onRefres
           {autonomy!=null&&activity&&<ModuleEditor name="自主活动" base={{autonomy:String(autonomy),daily_max_runs:String(activity.daily_max_runs)}} fields={[quota('autonomy','日额度'),count('daily_max_runs','每日唤醒',1000)]} help={activity.wake_active?'本次结束后更新剩余次数与额度。':'今日还可醒来 '+activity.remaining_runs+' 次，下一轮工具预算约 ¥'+formatCost(activity.next_run_budget_cny)+'。'+(activity.max_tool_steps===0?'按预算运行':'最多 '+activity.max_tool_steps+' 步')} endpoint="/api/budget/category" body={limits=>({limits})} onRefresh={onRefresh}/>}
           {glance!=null&&<ModuleEditor name="瞄一眼" base={{glance:String(glance)}} fields={[quota('glance','日额度')]} help={activity?'最多 '+activity.glance_max_steps+' 步':''} endpoint="/api/budget/category" body={limits=>({limits})} onRefresh={onRefresh}/>}
           {exp&&<ModuleEditor name="经历整理" base={{daily_budget_cny:String(exp.daily_budget_cny)}} fields={[quota('daily_budget_cny','日额度')]} endpoint="/api/experience-memory" body={v=>v} onRefresh={onRefresh}/>}
-          <p className="text-[10.5px] text-ledger-ink-muted pt-3">自主活动、瞄一眼和经历整理有独立日上限。其余模块共用总预算，剩余额度按剩余次数分给下一次；并非单次扣费上限。</p>
+          <p className="text-[10.5px] text-ledger-ink-muted pt-3">所有调用共用总预算。自主活动、瞄一眼、经历整理和认知巩固另有日上限。自主活动按剩余次数分配额度，停止开工具后仍可能有收尾费用。</p>
         </div>
       </section>
       <section className="warm-card rounded-[20px] p-3 space-y-2" aria-label="今日分类结算">

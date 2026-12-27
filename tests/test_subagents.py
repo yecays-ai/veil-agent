@@ -604,15 +604,22 @@ class ParallelSubagentTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(seen[0].partition(',')[2]), image.read_bytes())
 
     def test_active_subscription_subagent_cannot_send_with_new_paid_key(self):
-        cfg, store = _make_role(self.root)
+        self._change_delegate_between_steps(reassign=False)
+
+    def test_active_paid_subagent_cannot_continue_after_switching_to_subscription(self):
+        self._change_delegate_between_steps(reassign=True)
+
+    def _change_delegate_between_steps(self, *, reassign):
+        cfg, store = _make_role(self.root, host_execution=False, web_enabled=False)
         image = self.root / 'sample.txt'
         image.write_text('fixture', encoding='utf-8')
         view = cfg.models.save({'endpoints': [{'name': 'quota', 'base_url': 'https://quota.invalid/v1', 'key': 'fixture-old'}], 'models': []})
         endpoint = view['endpoints'][0]
-        view = cfg.models.save({'endpoints': [endpoint], 'models': [{'endpoint': endpoint['id'], 'model': 'quota',
-                               'billing': 'subscription', 'max_input_tokens': 32768}]})
-        mid = next(m['id'] for m in view['models'] if not m['builtin'])
-        cfg.models.use('delegate', mid)
+        models = [dict(endpoint=endpoint['id'], model='quota', billing='subscription', max_input_tokens=32768),
+                  dict(endpoint=endpoint['id'], model='paid', billing='call', cny_per_call='1', max_input_tokens=32768)]
+        view = cfg.models.save({'endpoints': [endpoint], 'models': models})
+        ids = {m['model']: m['id'] for m in view['models'] if not m['builtin']}
+        cfg.models.use('delegate', ids['paid' if reassign else 'quota'])
         started, changed = threading.Event(), threading.Event()
         calls = []
 
@@ -636,17 +643,21 @@ class ParallelSubagentTests(unittest.TestCase):
         subs = chat.user_notices.subagents
         try:
             self.assertTrue(started.wait(10))
-            cfg.models.save({'endpoints': [{**endpoint, 'key': 'fixture-new'}],
-                             'models': [{'id': mid, 'endpoint': endpoint['id'], 'model': 'quota',
-                                         'billing': 'call', 'cny_per_call': '1', 'max_input_tokens': 32768}],
-                             'limits': {'daily_cny': '0.01', 'monthly_cny': '1'}})
+            if reassign:
+                hub = Hub('Test', ActivityState(store.root / 'test' / 'resident-state.json'))
+                hub.chat = chat
+                hub.use_model('delegate', ids['quota'])
+            else:
+                cfg.models.save({'endpoints': [{**endpoint, 'key': 'fixture-new'}],
+                                 'models': [{**models[1], 'id': ids['quota'], 'model': 'quota'}],
+                                 'limits': {'daily_cny': '0.01', 'monthly_cny': '1'}})
         finally:
             changed.set()
             _wait(lambda: not subs.active)
         self.assertEqual(calls, ['fixture-old'])
         self.assertEqual(subs.snapshot()[0]['status'], 'failed')
         self.assertIn('settings changed', subs.snapshot()[0]['error'])
-        self.assertEqual(budget.category_totals('test', category='delegate'), (Decimal(0), Decimal(0)))
+        self.assertEqual(budget.category_totals('test', category='delegate'), (1 if reassign else 0, 0))
 
     def start_workspace_budget_case(self, subs, cfg, store, budget, files, model):
         started = subs.start('Read a file', deps={

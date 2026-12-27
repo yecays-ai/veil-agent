@@ -499,8 +499,4 @@ def claim_due_scheduled_work(chat):
     chat._paused_claim_error = None
     if due_paused is not None:
         return 'paused_task_resume', due_paused
-    notice = getattr(tasks, 'last_terminal_notice', None) if tasks is not None else None
-    if notice:
-        tasks.last_terminal_notice = None
-        return 'scheduled_notice', ChatOutput(notice[1], request_id=notice[0] or None, is_error=True)
     return None

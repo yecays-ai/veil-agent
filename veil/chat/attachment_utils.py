@@ -234,6 +234,27 @@ def project_media(messages, *, protocol='openai', images=True, audio=True, files
     return messages if changed == messages else changed
 
 
+def outbound_voice_receipts(messages):
+    """Keep delivery metadata local and credit only audio or text present on this route."""
+    clean, receipts = [], []
+    for message in messages:
+        if not any(key.startswith('_voice_') for key in message):
+            clean.append(message)
+            continue
+        clean.append({k: v for k, v in message.items() if not k.startswith('_voice_')})
+        if message.get('role') != 'user':
+            continue
+        audio, text = message.get('_voice_audio_ids', ()), message.get('_voice_transcript_ids', ())
+        for mid, media_id in message.get('_voice_delivery', ()):
+            if media_id in audio or media_id in text:
+                receipts.append((mid, media_id, 'input', False, media_id not in audio))
+        replay = message.get('_voice_replay_id')
+        if replay and (replay in audio or replay in text):
+            receipts.append((message.get('_voice_replay_message_id'), replay, message.get('_voice_replay_call_id'),
+                             True, replay not in audio))
+    return clean, receipts
+
+
 def attachment_name(value):
     """Return a short display name without path components or header controls."""
     if not isinstance(value, str) or not value or '\x00' in value:

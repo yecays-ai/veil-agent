@@ -78,6 +78,9 @@ class _CountingEmbedder:
     def __init__(self):
         self.pings = 0
 
+    def embed(self, text):
+        return [1.0]
+
     def ping(self):
         self.pings += 1
 
@@ -109,15 +112,25 @@ class KeeperTests(unittest.TestCase):
         memory = SimpleNamespace(cfg=cfg, store=store, budget=Budget(store))
         judge = RecallJudge(memory, cfg, _CountingModel(), dict(DEFAULTS))
         self.addCleanup(judge.close)
-        judge._embedder = _CountingEmbedder()
+        memory._embedder = _CountingEmbedder()
+        memory.embedder = lambda: memory._embedder
         return judge
+
+    def test_a_burst_of_turns_shares_one_model_warmup(self):
+        judge = self.make_judge()
+        warmed = threading.Event()
+        with mock.patch.object(judge, '_warm_model', side_effect=warmed.set) as warm:
+            for _ in range(5):
+                judge.prepare('message')
+                self.assertTrue(warmed.wait(2))
+            warm.assert_called_once()
 
     def test_the_keeper_pings_both_sockets_only_while_the_conversation_is_active(self):
         judge = self.make_judge()
-        embedder, model = judge._embedder, judge.model
+        embedder, model = judge.memory._embedder, judge.model
         with mock.patch.object(recall_judge, 'KEEPALIVE_PING_SECONDS', 0.02), \
                 mock.patch.object(recall_judge, 'KEEPALIVE_WINDOW_SECONDS', 0.12):
-            judge.prefetch('a message')
+            judge.prepare('a message')
             time.sleep(0.08)
             self.assertGreaterEqual(embedder.pings, 2, 'the embedding socket must stay open')
             self.assertGreaterEqual(model.warms, 2, 'the judge socket must stay open')
@@ -147,10 +160,10 @@ class KeeperTests(unittest.TestCase):
                 keys = mock.patch.object(QueryEmbedder, '_key', return_value='test-key')
                 keys.start()
                 self.addCleanup(keys.stop)
-                judge._embedder = QueryEmbedder(judge.memory.cfg, judge.memory.budget)
-                self.addCleanup(judge._embedder.close)
+                judge.memory._embedder = QueryEmbedder(judge.memory.cfg, judge.memory.budget)
+                self.addCleanup(judge.memory._embedder.close)
                 ping_finished = threading.Event()
-                ping = judge._embedder.ping
+                ping = judge.memory._embedder.ping
 
                 def tracked_ping():
                     try:
@@ -158,33 +171,33 @@ class KeeperTests(unittest.TestCase):
                     finally:
                         ping_finished.set()
 
-                with mock.patch.object(judge._embedder, 'ping', side_effect=tracked_ping):
+                with mock.patch.object(judge.memory._embedder, 'ping', side_effect=tracked_ping):
                     judge.warm()
                     self.assertTrue(ping_finished.wait(2))
                 self.assertEqual(provider.requests, [('GET', '/v1/models')])
                 costs = judge.memory.store.root / 'costs.jsonl'
                 self.assertFalse(costs.exists())
-                self.assertEqual(tuple(judge.prefetch('real query').result(timeout=2)), (0.25, 0.75))
+                self.assertEqual(tuple(judge.prepare('real query')), (0.25, 0.75))
                 self.assertEqual(provider.requests, [('GET', '/v1/models'), ('POST', '/v1/embeddings')])
                 events = [json.loads(line) for line in costs.read_text(encoding='utf-8').splitlines()]
                 self.assertEqual(sum(event['type'] == 'reserve' for event in events), 1)
                 judge._ping_connections()
-                self.assertEqual(tuple(judge.prefetch('next query').result(timeout=2)), (0.25, 0.75))
+                self.assertEqual(tuple(judge.prepare('next query')), (0.25, 0.75))
                 self.assertEqual([method for method, _ in provider.requests], ['GET', 'POST', 'GET', 'POST'])
                 self.assertEqual(len(provider.connections), 1)
-                self.assertGreaterEqual(judge._embedder.keepalive_seconds, 60)
+                self.assertGreaterEqual(judge.memory._embedder.keepalive_seconds, 60)
                 deadline = time.monotonic() + 2
                 while judge.model.last_timeout is None and time.monotonic() < deadline:
                     time.sleep(0.01)
                 self.assertEqual(judge.model.last_timeout, recall_judge.CONNECTION_WARM_TIMEOUT_SECONDS)
 
-    def test_prefetch_after_close_returns_a_failed_future_instead_of_raising(self):
+    def test_prepare_after_close_reports_closed(self):
         judge = self.make_judge()
         judge.close()
-        future = judge.prefetch('after close')
-        self.assertIsNotNone(future)
-        with self.assertRaises(JudgeFailed):
-            future.result()
+        with self.assertRaises(JudgeFailed) as error:
+            judge.prepare('after close')
+        self.assertEqual(error.exception.reason, 'closed')
+        self.assertEqual(judge.last_choice['status'], 'failed')
 
 
 class MakeModelWarmTests(unittest.TestCase):

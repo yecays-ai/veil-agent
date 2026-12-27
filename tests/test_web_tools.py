@@ -155,6 +155,18 @@ class WebToolsTests(unittest.TestCase):
         tools.budget.settle_estimate.assert_called_once_with(
             ('rid', web_tools.DEEPSEEK_SEARCH_CNY), 'deepseek-search', settled_amount=web_tools.DEEPSEEK_SEARCH_CNY)
 
+    def test_dns_failure_releases_search_before_free_fallback(self):
+        from socket import gaierror
+        from urllib.error import URLError
+        tools = self.deepseek_tools()
+        with patch.object(web_tools, 'deepseek_search', side_effect=URLError(gaierror('offline'))), \
+                patch.object(web_tools, 'DDGS') as ddgs:
+            ddgs.return_value.text.return_value = [{'title': 'Hit', 'href': 'https://ok.example/b', 'body': 'x'}]
+            result, state, _ = tools.invoke('rabbit_hole', {'query': 'topic'})
+        self.assertEqual(state, '成功', result)
+        tools.budget.release_not_sent.assert_called_once_with('rid')
+        tools.budget.settle_upper_bound.assert_not_called()
+
     def test_timeout_keeps_search_estimate_and_falls_back_without_leaking_the_key(self):
         tools = self.deepseek_tools()
         ddgs = Mock()

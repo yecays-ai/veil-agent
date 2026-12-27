@@ -111,6 +111,7 @@ class TurnState:
     memory_kinds: dict = field(default_factory=dict)
     captures: dict = field(default_factory=dict)
     actual_model: Any = None
+    next_reservation: str | None = None
     transient_image_rejected: bool = False
     tool_summaries: list = field(default_factory=list)
     tool_stop_reason: str = ''

@@ -953,6 +953,21 @@ output_cny_per_million = "8"
         chat.attachment_discarder.assert_called_once_with(saved)
         self.assertEqual(self.store.read('test/chat.jsonl'), [])
 
+    def test_delete_rejects_a_stale_position_instead_of_removing_the_next_message(self):
+        self.chat.send('first')
+        self.chat.send('second')
+        selected = self.chat.history_events[1]['message_id']
+        change = chat_interactions._change_messages
+
+        def concurrent_delete(*args):
+            self.store.remove_records(self.chat.path, [0])
+            change(*args)
+
+        with patch.object(chat_interactions, '_change_messages', side_effect=concurrent_delete):
+            with self.assertRaisesRegex(UserError, '已变化'):
+                chat_interactions.delete_messages(self.chat, [selected])
+        self.assertEqual(len(self.store.read(self.chat.path)), 3)
+
     def test_delete_archived_messages_preserves_session_cursor_and_erases_payload(self):
         for current in (False, True):
             with self.subTest(current=current):

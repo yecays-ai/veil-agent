@@ -1,22 +1,26 @@
 import json
 import sqlite3
-import struct
-from decimal import Decimal
-from pathlib import Path
 import tempfile
 import threading
 import unittest
+from contextlib import closing
+from decimal import Decimal
+from pathlib import Path
 from unittest.mock import Mock, patch
 
+from test_recall_rotation import seed_brain_rows
+
 from veil.brain.memory_agent import Memory, memory_dir
-from veil.brain.storage import brain_events, brain_writer, veil_brain
+from veil.brain.memory_native import NativeMemoryTools
+from veil.brain.storage import brain_writer
+from veil.brain.storage.brain_migrate import migrate_experience_reviews, migrate_role
 from veil.core.veil_agent import Budget, Character, Chat, Store, UserError
 
 
 def seed_brain_memory(memory, memory_id, content, *, title='Fictional memory',
                       created='2026-10-20T10:00:00', importance=5, pinned=False,
                       bucket='dynamic', mtype=None, is_deleted=0, is_tombstone=0,
-                      why_remembered='', vector=None):
+                      why_remembered='', vector=None, dont_surface=False):
     """Insert or replace one memory row directly in Brain SQLite for tests."""
     mtype = mtype or ('archived' if bucket == 'archive' else bucket)
     raw = (
@@ -24,31 +28,11 @@ def seed_brain_memory(memory, memory_id, content, *, title='Fictional memory',
         f'importance: {importance}\npinned: {str(bool(pinned)).lower()}\n'
         f'type: {mtype}\n---\n{content}'
     )
-    conn = sqlite3.connect(str(memory.brain_authority.db_path), timeout=30)
-    try:
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").fetchone():
-            conn.executescript(veil_brain.SCHEMA)
-        brain_writer.ensure_schema(conn)
-        brain_events.ensure_schema(conn)
-        conn.execute(
-            'INSERT OR REPLACE INTO memories(id,bucket,file_rel,title,name,body,body_sha256,'
-            'raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,pinned,'
-            'why_remembered,type,is_hidden,is_tombstone,is_deleted,extra_json) '
-            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-            (memory_id, bucket, f'{bucket}/{memory_id}.md', title, title, content,
-             brain_writer._sha(content), raw, brain_writer._sha(raw), '', '{}',
-             created, importance, int(bool(pinned)), why_remembered, mtype, 0,
-             int(bool(is_tombstone)), int(bool(is_deleted)), '{}'))
-        if vector is not None:
-            blob = struct.pack(f'<{len(vector)}f', *vector)
-            conn.execute(
-                'INSERT OR REPLACE INTO vectors(memory_id,dim,vector,vector_sha256,updated_at,content_hash) '
-                'VALUES(?,?,?,?,?,?)',
-                (memory_id, len(vector), blob, brain_writer._sha(blob),
-                 created, brain_writer._sha(content)))
-        brain_writer.refresh_digest(conn)
-    finally:
-        conn.close()
+    seed_brain_rows(memory.brain_authority.db_path, {memory_id: {
+        'bucket': bucket, 'type': mtype, 'title': title, 'content': content, 'raw': raw, 'created': created,
+        'importance': importance, 'pinned': pinned, 'why_remembered': why_remembered, 'vector': vector,
+        'deleted': is_deleted, 'tombstone': is_tombstone, 'dont_surface': dont_surface,
+    }})
 
 
 class MemoryToolError(RuntimeError):
@@ -82,20 +66,13 @@ class MemoryTests(unittest.TestCase):
         return self.memory.created_id(text)
 
     def _brain_row(self, memory, memory_id):
-        conn = sqlite3.connect(str(memory.brain_authority.db_path), timeout=30)
-        try:
-            return conn.execute(
-                'SELECT id, is_deleted, bucket FROM memories WHERE id = ?',
-                (memory_id,)).fetchone()
-        finally:
-            conn.close()
+        with closing(sqlite3.connect(memory.brain_authority.db_path)) as db:
+            return db.execute('SELECT id, is_deleted, bucket FROM memories WHERE id=?', (memory_id,)).fetchone()
 
     def test_continuations_survive_upgrade_and_reopen_with_one_authority(self):
-        from contextlib import closing
         from types import SimpleNamespace
+
         from veil.brain.brain_p4_api import library
-        from veil.brain.memory_native import NativeMemoryTools
-        from veil.brain.storage.brain_migrate import migrate_role
         before, note, after, newest = [self.save(title) for title in ('before','note','after','newest')]
         db_path = self.memory.brain_authority.db_path
         with closing(sqlite3.connect(db_path)) as db, db:
@@ -124,8 +101,6 @@ class MemoryTests(unittest.TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM relations WHERE memory_id=? OR target_id=?", (newest,newest)).fetchone())
 
     def test_permanent_deletion_leaves_no_derived_search_terms_in_sqlite_backup(self):
-        from contextlib import closing
-        from veil.brain.memory_native import NativeMemoryTools
         target, control = self.save('qvx'), self.save('bbb')
         path = self.memory.brain_authority.db_path
         with closing(sqlite3.connect(path)) as db:
@@ -154,14 +129,12 @@ class MemoryTests(unittest.TestCase):
         self.assertIsNotNone(self._brain_row(self.memory, other))
         self.assertTrue(self.memory.deleted_for(key))
         self.assertNotIn(key, self.memory.command('/memory'))
-        self.assertEqual(self.memory.visible([(key, 'x')]), [])
+        self.assertEqual(self.memory.context_visible([(key, 'x')]), [])
         self.assertIn('没有这个记忆编号', self.memory.command(f'/delete {key} 确认'))
         self.assertFalse((self.store.root / 'fake/memory/_agent/state.jsonl').exists())
 
     def test_panel_delete_erases_migrated_drafts_without_losing_other_reviews(self):
-        from veil.brain.memory_native import NativeMemoryTools
         from veil.brain.recent_experiences import legacy_failure_ref
-        from veil.brain.storage.brain_migrate import migrate_experience_reviews
         key, other = self.save('private marker'), self.save('keep this')
         ledger, failures = 'fake/experience-memory.jsonl', 'fake/experience-memory-failures.jsonl'
         self.store.append(ledger, dict(kind='deferred-update', deferred_key='x', memory_id=key,
@@ -212,8 +185,6 @@ class MemoryTests(unittest.TestCase):
 
     def test_memories_deleted_before_erase_existed_are_erased_once_on_start(self):
         key = self.save('old secret')
-        from contextlib import closing
-        from veil.brain.storage import brain_writer
         with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
             db.execute("UPDATE memories SET is_deleted=1 WHERE id=?", (key,))
             brain_writer.refresh_digest(db)
@@ -228,7 +199,6 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(self.open().notices(), [])
 
     def test_replayed_legacy_delete_does_not_resurrect_the_pending_marker(self):
-        from veil.brain.memory_native import NativeMemoryTools
         key = self.save('fictional already erased')
         self.assertTrue(NativeMemoryTools(self.memory).panel_delete(key)[0])
         self.store.replace('fake/memory/_agent/state.jsonl',
@@ -239,7 +209,6 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(reopened.notices(), [])
 
     def test_torn_optional_failure_ledger_does_not_block_memory_and_can_be_retried(self):
-        from contextlib import closing
         ledger = self.store.root / 'fake/experience-memory-failures.jsonl'
         torn = b'{"kind":'
         ledger.write_bytes(torn)
@@ -267,14 +236,14 @@ class MemoryTests(unittest.TestCase):
                 self.memory.command(f'/delete {key}')
                 self.assertIn('没能确认', self.memory.command(f'/delete {key} 确认'))
                 self.assertIsNotNone(self._brain_row(self.memory, key))
-                self.assertEqual(self.memory.visible([(key, 'x')]), [])
+                self.assertEqual(self.memory.context_visible([(key, 'x')]), [])
                 self.assertNotIn(key, self.memory.command('/memory'))
         self.assertIn('已删除', self.memory.command(f'/delete {immediate}'))
         self.assertIn('没有这个记忆编号', self.memory.command(f'/delete {immediate} 确认'))
 
         reopened = self.open()
         self.assertIsNotNone(self._brain_row(reopened, later))
-        self.assertEqual(reopened.visible([(kept, 'x'), (later, 'y')]), [(kept, 'x')])
+        self.assertEqual(reopened.context_visible([(kept, 'x'), (later, 'y')]), [(kept, 'x')])
         self.assertNotIn(later, reopened.command('/memory'))
         reopened.command(f'/delete {later} 确认')
         self.assertIsNone(self._brain_row(reopened, later))
@@ -285,7 +254,7 @@ class MemoryTests(unittest.TestCase):
             self.assertIn('隐藏功能已取消', self.memory.command(command))
         self.assertIn(key, self.memory.command('/memory'))
         self.assertNotIn('/forget', self.memory.command('/memory'))
-        self.assertEqual(self.memory.visible([(key, 'x')]), [(key, 'x')])
+        self.assertEqual(self.memory.context_visible([(key, 'x')]), [(key, 'x')])
 
     def test_legacy_shadow_is_not_rebuilt_after_restart_or_new_save(self):
         key = self.save()
@@ -345,7 +314,7 @@ class MemoryTests(unittest.TestCase):
     def test_memory_tool_diagnostic_keeps_only_the_safe_error_code(self):
         with patch('veil.brain.recall.brain_retrieval.active_search', side_effect=MemoryToolError('unknown')):
             with self.assertRaises(MemoryToolError):
-                self.memory.call('recall', {'query': 'FICTIONAL_QUERY'})
+                self.memory.search('FICTIONAL_QUERY')
         row = json.loads(self.diagnostics_text().splitlines()[-1])
         self.assertEqual(row, {
             'time': row['time'], 'code': 'memory_tool_failed', 'tool': 'recall',

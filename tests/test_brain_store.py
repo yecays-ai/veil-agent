@@ -1,13 +1,16 @@
 """P2-A: legacy version/sidecar ledgers are redirected to Brain while the API stays intact."""
-from test_brain_writer import seed_memory
 import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
-from veil.brain.storage import brain_writer
-from veil.brain.storage import veil_brain
+from test_brain_writer import seed_memory
+
+from veil.brain.storage import brain_writer, veil_brain
+from veil.brain.storage.brain_authority import Sidecar
+from veil.brain.storage.brain_migrate import reconcile_sidecar_state
 
 
 class FakeStore:
@@ -40,14 +43,12 @@ class BrainStoreTests(unittest.TestCase):
         self.store = self.base
 
     def save_sidecar(self, row):
-        from contextlib import closing
         with closing(sqlite3.connect(self.db)) as connection:
             brain_writer.save_sidecar(connection, row)
 
     def test_sidecar_link_and_lock_are_folded(self):
         self.save_sidecar( {'memory_id': 'm1', 'kind': 'link', 'to': 'm2'})
         self.save_sidecar( {'memory_id': 'm1', 'kind': 'locked'})
-        from veil.brain.storage.brain_authority import Sidecar
         sidecar = Sidecar(self.store, 'fake', lambda: 't')
         self.assertEqual(sidecar.get('m1')['links'], ['m2'])
         self.assertTrue(sidecar.locked('m1'))
@@ -57,8 +58,6 @@ class BrainStoreTests(unittest.TestCase):
         self.assertFalse(sidecar.locked('m1'))
 
     def test_unlink_on_first_write_to_a_legacy_sidecar_does_not_resurrect_it(self):
-        from contextlib import closing
-        from veil.brain.storage.brain_authority import Sidecar
         side = Sidecar(self.store, 'fake', lambda: 't')
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("INSERT INTO sidecar_state(memory_id,links_json,sources_json) VALUES('m1',?, '[]')",
@@ -107,7 +106,6 @@ class BrainStoreTests(unittest.TestCase):
         self.assertIsNone(self.state(memory_id)[2])
 
     def test_a_legacy_merge_event_is_still_folded(self):
-        from veil.brain.storage.brain_authority import Sidecar
         raw = json.dumps({'memory_id': 'a', 'kind': 'merged', 'merged_into': 'b'})
         connection = sqlite3.connect(self.db)
         try:
@@ -122,9 +120,6 @@ class BrainStoreTests(unittest.TestCase):
 
 
     def test_sidecar_migration_never_rebases_unrelated_tampering(self):
-        from contextlib import closing
-        from veil.brain.storage.brain_migrate import reconcile_sidecar_state
-
         with closing(sqlite3.connect(self.db)) as connection:
             memory = seed_memory(connection, {'body': 'original'})['memory_id']
             connection.execute(

@@ -104,7 +104,7 @@ class Phase4M1BudgetTests(unittest.TestCase):
         exp_not_sent = ExperienceMemory(self.cfg, self.store, self.budget, raise_not_sent,
                                         'peter/chat.jsonl', None, exp_settings)
         with self.assertRaises(RequestNotSent):
-            exp_not_sent._request(messages, 'test')
+            exp_not_sent._request(messages, {})
         day_after_not_sent, _, pending = self.budget.totals()
         self.assertEqual((day_after_not_sent, pending), (Decimal('0'), Decimal('0')))
 
@@ -115,7 +115,7 @@ class Phase4M1BudgetTests(unittest.TestCase):
         exp_failed = ExperienceMemory(self.cfg, self.store, self.budget, raise_timeout,
                                       'peter/chat.jsonl', None, exp_settings)
         with self.assertRaises(RequestFailed):
-            exp_failed._request(messages, 'test')
+            exp_failed._request(messages, {})
         day_after_fail, _, pending = self.budget.totals()
         self.assertGreater(day_after_fail, Decimal('0'))
         self.assertLess(day_after_fail, Decimal('0.1'))
@@ -127,7 +127,7 @@ class Phase4M1BudgetTests(unittest.TestCase):
 
         exp_ok = ExperienceMemory(self.cfg, self.store, self.budget, ok_model,
                                   'peter/chat.jsonl', None, exp_settings)
-        exp_ok._request(messages, 'test')
+        exp_ok._request(messages, {})
         day_after_ok, _, pending = self.budget.totals()
         self.assertEqual(pending, Decimal('0'))
         expected_ok_cost = (Decimal(50) * Decimal('2') + Decimal(20) * Decimal('8')) / Decimal(1_000_000)
@@ -240,6 +240,22 @@ class Phase4M1BudgetTests(unittest.TestCase):
             self.budget.reserve(self.cfg, hold=req_id, messages=large_msgs)
         day, _, pending = self.budget.totals()
         self.assertEqual((day, pending), (Decimal('0'), Decimal('0')))
+
+    def test_dream_rejected_payload_uses_the_settlement_in_its_receipt(self):
+        from veil.core.model_client import ProviderHTTPError
+
+        def rejected(*args, **kwargs):
+            raise ProviderHTTPError(422, 'Failed to deserialize the JSON body into the target type: fixture')
+
+        self.cfg.provider.update(base_url='https://api.deepseek.com/v1', model='deepseek-test')
+        dream = CognitiveConsolidator(self.cfg, self.store, self.budget, rejected, now_fn=lambda: self.now)
+        dream.update_settings({'enabled': True, 'daily_budget_cny': 1, 'min_new_items': 1})
+        dream.select_batch = self.dream_batch
+        result = dream.run_once(trigger='scheduled')
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['cost_cny'], 0)
+        self.assertEqual(dream.recent_runs()[0]['cost_cny'], 0)
+        self.assertEqual(self.budget.totals(), (0, 0, 0))
 
     def test_consolidation_provider_error_includes_redacted_root_cause(self):
         def boom(*_a, **_kw):

@@ -635,36 +635,64 @@ def message_record(chat, message_id, *, archive=False):
     raise MessageNotFound('找不到这条消息，请重新打开菜单后再试。')
 
 
-def _evidence_lock(chat):
-    # Chat changes and Dream commits share the role's write lock.
-    return chat.profile.lock if getattr(chat, 'profile', None) else nullcontext()
+def _change_messages(chat, selected, save):
+    # The role lock precedes the store mutex. Verify the positions again under both before writing.
+    rows = [row for _, row in selected]
+    saved = False
 
+    def save_chat():
+        nonlocal saved
+        with chat.store.mutex:
+            current = chat.store.read_incremental(chat.path)
+            for i, row in selected:
+                if i >= len(current) or {**current[i], 'message_id': message_id_for(current[i])} != row:
+                    raise RecallRejected('这条消息已变化，请刷新后重试。')
+            retire_submissions(chat, rows)
+            save()
+            saved = True
 
-def _refresh_after_change(chat, rows):
-    chat.history, chat.rounds = chat.recent()
-    retire_changed_sources(chat, rows)
-
-
-def retire_changed_sources(chat, rows=(), *, replaced=()):
-    drafts_changed = False
-    if event_memory := getattr(getattr(chat, 'memory', None), 'event_memory', None):
+    changed = False
+    sync_error = None
+    event_memory = getattr(getattr(chat, 'memory', None), 'event_memory', None)
+    if event_memory and (events := event_memory()):
         try:
-            # Replaying a settled replacement on startup must not reopen a write transaction.
-            if (events := event_memory()) and (rows or events.chat_draft_ids(replaced)):
-                drafts_changed = events.retire_chat_drafts(set(replaced).union(message_id_for(row) for row in rows))
-            if replaced:
-                chat.pending_replacements.difference_update(replaced)
-        except (OSError, sqlite3.Error, UserError):
-            if replaced:
-                chat.pending_replacements.update(replaced)
-            chat.output('消息已更新，自动整理的经历未能同步。请保留现有数据并检查。')
+            # The Brain transaction already owns the same role lock as the profile.
+            changed = events.retire_chat_drafts({message_id_for(row) for row in rows}, save_chat=save_chat)
+        except (OSError, sqlite3.Error, UserError) as exc:
+            if not saved:
+                if isinstance(exc, sqlite3.Error):
+                    raise UserError('消息和记忆未能同步保存，请刷新后重试。') from exc
+                raise
+            sync_error = exc
+    else:
+        with chat.profile.lock if getattr(chat, 'profile', None) else nullcontext():
+            save_chat()
+    chat.history, chat.rounds = chat.recent()
+    _recheck_evidence(chat, rows, changed)
+    if sync_error:
+        raise UserError('消息已更新，但记忆同步失败。请重新打开以复核，不必重复操作。') from sync_error
+
+
+def retire_changed_sources(chat, *, replaced):
+    try:
+        event_memory = getattr(getattr(chat, "memory", None), "event_memory", None)
+        events = event_memory and event_memory()
+        if events and chat.memory.chat_draft_ids(replaced) and events.retire_chat_drafts(replaced):
+            _recheck_evidence(chat, (), True)
+        chat.pending_replacements.difference_update(replaced)
+    except (OSError, sqlite3.Error, UserError):
+        chat.pending_replacements.update(replaced)
+        chat.output('消息已更新，自动整理的经历未能同步。请保留现有数据并检查。')
+
+
+def _recheck_evidence(chat, rows, changed):
     users = [r for r in rows if r.get('role') == 'user']
     if users and (checkpoint := getattr(chat, 'investigation', None)):
         try:
             checkpoint.forget_request_goals({r['request_id'] for r in users if r.get('request_id')})
         except (OSError, UserError):
             chat.output('消息已更新，任务检查点清理失败。请保留现有数据并检查。')
-    if (users or drafts_changed) and (profile := getattr(chat, 'profile', None)):
+    if (users or changed) and (profile := getattr(chat, 'profile', None)):
         try:
             profile.reverify_relationship_evidence()
         except (OSError, sqlite3.Error, UserError):
@@ -736,11 +764,11 @@ def delete_messages(chat, message_ids):
         raise UserError('所选消息不在当前对话中，请刷新后重试。')
     if any(r.get('role') not in ('user', 'assistant') for _, r in selected):
         raise UserError('这类消息不能删除。')
-    with _evidence_lock(chat), chat.store.mutex:
-        retire_submissions(chat, [row for _, row in selected])
-        removed = chat.store.remove_records(chat.path, [i for i, _ in selected], preserve_before=chat.session_start)
-    _refresh_after_change(chat, removed)
-    return [{**r, 'message_id': message_id_for(r)} for r in removed]
+    def remove():
+        chat.store.remove_records(chat.path, [i for i, _ in selected], preserve_before=chat.session_start)
+
+    _change_messages(chat, selected, remove)
+    return [row for _, row in selected]
 
 
 def edit_message(chat, message_id, content):
@@ -760,10 +788,7 @@ def edit_message(chat, message_id, content):
     if content == row['content']:
         return row
     changes = {'message_id': message_id, 'content': content, 'edited_at': now()}
-    with _evidence_lock(chat), chat.store.mutex:
-        retire_submissions(chat, [row])
-        chat.store.update_record(chat.path, idx, changes)
-    _refresh_after_change(chat, [row])
+    _change_messages(chat, [(idx, row)], lambda: chat.store.update_record(chat.path, idx, changes))
     return {**row, **changes}
 
 
@@ -826,20 +851,17 @@ def recall_message(chat, message_id, role='user'):
 
 
 def finish_message_recall(chat, message_id, role, *, qq_message_id=None):
-    with _evidence_lock(chat), chat.store.mutex:
-        match = next(((i, r) for i, r in enumerate(chat_rows(chat))
-                      if r.get('message_id') == message_id and r.get('role') == role and not r.get('recalled')
-                      and (qq_message_id is None or (r.get('source') == 'qq' and r.get('qq_message_id') == qq_message_id))), None)
-        if match is None:
-            return None
-        idx, row = match
-        retire_submissions(chat, [row])
-        chat.store.update_record(chat.path, idx, {
-            'message_id': message_id, 'content': '[Message recalled]', 'recalled': True, 'media': None,
-            'attachments': [], 'capture_source': None, 'virtual_card': None, 'virtual_card_event': None, 'reply_to': None,
-        })
-    _refresh_after_change(chat, [row])
-    return row
+    original = next(((i, r) for i, r in enumerate(chat_rows(chat))
+                     if r.get('message_id') == message_id and r.get('role') == role and not r.get('recalled')
+                     and (qq_message_id is None or (r.get('source') == 'qq' and r.get('qq_message_id') == qq_message_id))), None)
+    if not original:
+        return None
+    changes = {
+        'message_id': message_id, 'content': '[Message recalled]', 'recalled': True, 'media': None,
+        'attachments': [], 'capture_source': None, 'virtual_card': None, 'virtual_card_event': None, 'reply_to': None,
+    }
+    _change_messages(chat, [original], lambda: chat.store.update_record(chat.path, original[0], changes))
+    return original[1]
 
 
 def recall_context(chat):

@@ -93,35 +93,38 @@ export function useMemoryDraftGuard(busy: boolean, dirty: boolean, prompt: strin
 export function useLatestSeq() {
   const ref = useRef(0);
   useEffect(() => () => { ref.current++; }, []);
-  return {
-    next: () => ++ref.current,
-    current: () => ref.current,
-    isCurrent: (seq: number) => seq === ref.current,
-    invalidate: () => { ref.current++; },
-  };
+  return ref;
 }
 
-export function useMemoryRead<T>(
-  url: string | null,
-  receive: (response: T) => void,
-  setError: (error: string) => void,
-  extraDep?: unknown,
-) {
-  const sequence = useRef(0);
+export function useMemoryRequest<T>(receive: (data: T) => void, setError: (message: string) => void) {
+  const sequence = useLatestSeq();
   const [loading, setLoading] = useState(false);
-  const [revision, setRevision] = useState(0);
-  useEffect(() => {
-    if (!url) return;
+  const cancel = () => { sequence.current++; setLoading(false); };
+
+  async function load(url: string) {
     const id = ++sequence.current;
     setLoading(true);
     setError("");
-    api<T>(url)
-      .then((data) => { if (id === sequence.current) receive(data); })
-      .catch((e) => { if (id === sequence.current) setError(errorText(e)); })
-      .finally(() => { if (id === sequence.current) setLoading(false); });
-    return () => { sequence.current++; };
+    try {
+      const data = await api<T>(url);
+      if (id === sequence.current) receive(data);
+    } catch (e) {
+      if (id === sequence.current) setError(errorText(e));
+    } finally {
+      if (id === sequence.current) setLoading(false);
+    }
+  }
+  return { sequence, loading, load, cancel };
+}
+
+export function useMemoryRead<T>(url: string | null, receive: (data: T) => void, setError: (message: string) => void, extraDep?: unknown) {
+  const request = useMemoryRequest(receive, setError);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    if (url) void request.load(url);
+    else request.cancel();
   }, [url, revision, extraDep]);
-  return { sequence, loading, revision, reload: () => setRevision((value) => value + 1) };
+  return { ...request, revision, reload: () => setRevision((value) => value + 1) };
 }
 
 export function MemoryViewHeader<T extends string>({

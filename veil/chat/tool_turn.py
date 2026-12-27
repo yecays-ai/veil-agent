@@ -97,7 +97,6 @@ class TurnDeps:
     user_notices: Any
     user_stop: Any
     runtime_monitor: Any
-    model_router: Any
     output: Any
     history_events: Any
 
@@ -120,6 +119,7 @@ class TurnHooks:
     confirm_delivery: Any
     record_voice_listen: Any
     remember_trim: Any
+    reserve_for_turn: Any
     dispatch_step: Any
     wake_tool_route_fits: Any
     degrade_photo: Any
@@ -154,7 +154,7 @@ def start_tool_turn(chat, context, request_id, checkpoint_goal, retry_of_request
     deps = TurnDeps(
         cfg=chat.cfg, store=chat.store, budget=chat.budget, investigation=chat.investigation,
         long_tasks=chat.long_tasks, mcp_services=chat.mcp_services, user_notices=chat.user_notices,
-        user_stop=chat.user_stop, runtime_monitor=chat.runtime_monitor, model_router=chat.model_router,
+        user_stop=chat.user_stop, runtime_monitor=chat.runtime_monitor,
         output=chat_delivery.turn_output(chat, autonomy), history_events=chat.history_events,
     )
     hooks = TurnHooks(
@@ -173,6 +173,7 @@ def start_tool_turn(chat, context, request_id, checkpoint_goal, retry_of_request
         confirm_delivery=partial(_confirm_delivery, chat, chat.turn, request_id),
         record_voice_listen=partial(chat_interactions.record_character_voice_listen, chat),
         remember_trim=partial(_remember_trim, chat),
+        reserve_for_turn=partial(chat.model_router.reserve_for_turn, chat),
         dispatch_step=partial(chat.model_router.dispatch_step, chat),
         wake_tool_route_fits=partial(chat.model_router.wake_tool_route_fits, chat),
         degrade_photo=chat._degrade_oldest_history_photo,
@@ -200,7 +201,7 @@ class ToolTurn:
         self.cfg, self.store, self.budget = deps.cfg, deps.store, deps.budget
         self.investigation, self.long_tasks, self.mcp_services = deps.investigation, deps.long_tasks, deps.mcp_services
         self.user_notices, self.user_stop, self.runtime_monitor = deps.user_notices, deps.user_stop, deps.runtime_monitor
-        self.model_router, self.output = deps.model_router, deps.output
+        self.output = deps.output
         self.autonomy, self.tools_enabled = turn.autonomy, spec.tools_enabled
         self.run_id = spec.run_id
         self.request_id, self.checkpoint_goal, self.retry_of_request_id = (
@@ -253,7 +254,7 @@ class ToolTurn:
         self.checkpoint_interrupted = self.output_recovered = self.force_text_only_reply = self.model_switched = False
         self.snapshot_step_no, self.autonomy_tool_steps = int(self.tools_enabled), 0
         self.no_progress_batches = self.no_progress_nudges = self.empty_memory_notices_omitted = 0
-        self.mixed_sent_messages, self.loop_progress_seen, self.next_reservation = [], set(), self.request_id
+        self.mixed_sent_messages, self.loop_progress_seen, self.turn.next_reservation = [], set(), self.request_id
 
     def log_tool(self, name, path, state, call_id=None, detail=None, **metadata):
         observe = metadata.pop('_observe_runtime', True)
@@ -397,16 +398,11 @@ class ToolTurn:
 
     def _reserve_next_step(self, step, *, text_only=False):
         tools = self._schemas() if self.tools_enabled and not text_only and step + 1 < self.max_steps - 1 else None
-        base = self.active_cfg
-        if isinstance(ov := getattr(self.model_router.turn, 'override', None), dict) and isinstance(ov.get('provider'), dict):
-            base = replace(base, provider=dict(ov['provider']), provider_name=ov.get('channel') or base.provider_name)
-        cfg = replace(base, max_output_tokens=base.tools.get('max_output_tokens', base.max_output_tokens)) if tools is not None else base
-        planned = self.model_router.planning_output(cfg, self.context.role, tool_turn=self.tools_enabled)
-        return self.budget.reserve(planned, messages=self.messages, tools=tools)[0]
+        return self.hooks.reserve_for_turn(self.context.role, self.messages, tools, tool_turn=self.tools_enabled)
 
     def _try_reserve(self, step, *, text_only=False):
         try:
-            self.next_reservation = self._reserve_next_step(step, text_only=text_only)
+            self.turn.next_reservation = self._reserve_next_step(step, text_only=text_only)
             return True
         except BudgetExceeded:
             return False
@@ -451,8 +447,8 @@ class ToolTurn:
                     self.investigation.complete(self.request_id, self.checkpoint_resuming)
                 return self.final
         finally:
-            if self.next_reservation:
-                self.budget.release_not_sent(self.next_reservation)
+            if self.turn.next_reservation:
+                self.budget.release_not_sent(self.turn.next_reservation)
             if self.tools_enabled:
                 self.snapshots.save_relationship()
             self.hooks.finish_steer(self.request_id, failed=sys.exc_info()[0] is not None or self.turn.autonomy_interrupted)
@@ -471,7 +467,7 @@ class ToolTurn:
                 self._refresh_capabilities(self.messages, None)
                 estimated = self.context.request_size(None)
         try:
-            hold, self.next_reservation = self.next_reservation, None
+            hold, self.turn.next_reservation = self.turn.next_reservation, None
             response, step_cfg, sent_bytes, latency, model_messages, switched = self._dispatch_step(
                 role=self.context.role, messages=self.messages, tools=self.offered, request_id=self.request_id,
                 autonomy=self.autonomy, tool_turn=self.tools_enabled, precomputed_tokens=estimated, reservation=hold,
@@ -532,7 +528,7 @@ class ToolTurn:
                     self._take_steer(steered)
                     if step + 1 >= self.max_steps:
                         raise RequestFailed('已保留补充，没有发送旧回复。')
-                    self.next_reservation, self.continuation_prefix = (self._reserve_next_step(step) if self.tools_enabled else None), ''
+                    self.turn.next_reservation, self.continuation_prefix = (self._reserve_next_step(step) if self.tools_enabled else None), ''
                     return True
                 if self.user_stop.is_set():
                     self.final = self._end_turn_here()
@@ -559,7 +555,7 @@ class ToolTurn:
                 failed = '模型输出达到长度上限，本步工具没有执行，已完成的操作保留。'
                 if self.autonomy and not self.output_recovered and step + 1 < self.max_steps:
                     try:
-                        self.next_reservation = self._reserve_next_step(step)
+                        self.turn.next_reservation = self._reserve_next_step(step)
                     except BudgetExceeded as exc:
                         self.turn.autonomy_budget_limited, self.turn.autonomy_budget_reason = self.autonomy, str(exc)
                     else:
@@ -696,8 +692,7 @@ class ToolTurn:
             self.log_tool(call.function.name, summary, '被拒绝', call_id=call_id, detail=refusal)
             if not self.autonomy:
                 self._record_checkpoint(call.function.name, args if isinstance(args, dict) else {}, '被拒绝', summary, refusal, classified, cp_name, call_id)
-            return False, False, unsent_reply
-        explicit_continue = canonical_name == 'bubble_up' and isinstance(args, dict) and args.get('done') is False
+            return False, unsent_reply
         bg_job = (
             (cp_name == 'quest_check' and isinstance(args, dict) and ('job_id' in args or args.get('action') == 'list'))
             or (cp_name == 'minime' and isinstance(args, dict))
@@ -827,14 +822,39 @@ class ToolTurn:
         self.context.results[call.id] = self.summaries[-1], call_id
         if state == '成功' and (canonical_name in ('stay_silent', 'reply_later') or (canonical_name == 'bubble_up' and args.get('done') is True)):
             self.hooks.finish_steer(self.request_id)
-        return advances, explicit_continue, unsent_reply
+        return advances, unsent_reply
+
+    def _final_bubbles(self, names, calls):
+        if self.autonomy or any(name != 'bubble_up' for name in names):
+            return []
+        try:
+            bubbles = [decode_tool_arguments(call.function.arguments) for call in calls]
+        except (ValueError, TypeError):
+            return []
+        if any(not isinstance(args, dict) or args.get('done') is False for args in bubbles):
+            return []
+        return bubbles
+
+    @staticmethod
+    def _route_change(names, calls):
+        if names != ['swap_brain']:
+            return False
+        try:
+            args = chat_tools.tool_arguments(calls[0].function.arguments)
+        except ValueError:
+            return False
+        return isinstance(args, dict) and args.get('action') in ('select', 'reset')
 
     def _execute_tool_calls(self, step, message):
         if self.offered is None:
             return self._stop_tools('step_limit', LIMIT_MESSAGE)
         overflow = refusal = next_offered = None
+        names = [self._resolve_tool(c.function.name, self.offered) for c in message.tool_calls]
+        final_bubbles = self._final_bubbles(names, message.tool_calls)
+        text_only = final_bubbles and all(not a.get('voice') and a.keys() <= {'text', 'done', 'reply_to', 'voice'} for a in final_bubbles)
         try:
-            self.next_reservation = self._reserve_next_step(step)
+            if not text_only and not self._route_change(names, message.tool_calls):
+                self.turn.next_reservation = self._reserve_next_step(step)
         except BudgetExceeded as exc:
             self.turn.autonomy_budget_reason, self.turn.autonomy_budget_limited = str(exc), self.autonomy
             refusal = BUDGET_REFUSAL
@@ -855,8 +875,8 @@ class ToolTurn:
             if not can_report:
                 overflow = '本轮工具结果仍超过输入长度上限；未执行的工具已停止。'
                 next_offered = None
-        batch_new_info = step_explicit_continue = False
-        batch_start, names = len(self.summaries), [self._resolve_tool(c.function.name, self.offered) for c in message.tool_calls]
+        batch_new_info = False
+        batch_start = len(self.summaries)
         unsent_reply = (
             not (self.autonomy or self.context.role == 'glance' or self.mixed_sent_messages)
             and bool((message.content or '').strip()) and 'bubble_up' not in names
@@ -881,8 +901,8 @@ class ToolTurn:
                 break
             if self.autonomy and not refused:
                 self.autonomy_tool_steps += 1
-            adv, cont, unsent_reply = self._run_batch_call(step, idx, call, cname, refusal, overflow, next_offered, unsent_reply)
-            batch_new_info, step_explicit_continue = batch_new_info | adv, step_explicit_continue | cont
+            adv, unsent_reply = self._run_batch_call(step, idx, call, cname, refusal, overflow, next_offered, unsent_reply)
+            batch_new_info |= adv
             if self._yielded('Autonomous activity yielded after this step to let chat or a control action proceed.'):
                 break
         if refusal:
@@ -894,9 +914,8 @@ class ToolTurn:
             self.final = self._end_turn_here()
             return False
         mixed, batch_rows = self.mixed_sent_messages, self.summaries[batch_start:]
-        if (not self.autonomy and not self.turn.reply_later_called and not self.turn.silent_chosen and not self.turn.turn_done
-                and all(n == 'bubble_up' for n in names) and batch_rows
-                and all(r.get('state') == '成功' for r in batch_rows) and not step_explicit_continue and mixed):
+        if (final_bubbles and not self.turn.reply_later_called and not self.turn.silent_chosen and not self.turn.turn_done
+                and mixed and batch_rows and all(r.get('state') == '成功' for r in batch_rows)):
             self.turn.turn_done = self.turn.message_turn_done = True
         self.no_progress_batches = 0 if batch_new_info else self.no_progress_batches + 1
         stop_reason = '工具结果反复没有变化，已暂停；已有进度保留。'

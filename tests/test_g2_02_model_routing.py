@@ -261,6 +261,300 @@ class G202ModelRoutingTests(unittest.TestCase):
         chat.model_router.clock = self._clock
         return cfg, store, budget, chat, clients
 
+    def _priced_chat(self, respond, *, cap='10', alias=False):
+        harness = FakeProviderHarness(dict.fromkeys(('standard', 'large', 'quota'), respond))
+        _, store, budget, chat, _ = self._make_chat(harness, authorized=(), daily=Decimal(cap))
+        hub = Hub('Test', ActivityState(store.root / 'test' / 'resident-state.json'))
+        hub.chat = chat
+        ep = hub.save_models({'endpoints': [{'name': 'fixture', 'base_url': 'https://fixture.invalid/v1',
+                                             'key': 'fixture'}], 'models': []})['endpoints'][0]
+        models = [dict(endpoint=ep['id'], model=name, label=name, max_input_tokens=64000,
+                       billing='call' if price else 'subscription', cny_per_call=str(price))
+                  for name, price in [('standard', 1), ('large', 2), ('quota', 0)]]
+        if alias:
+            models.append(dict(models[0], label='alias'))
+        saved = hub.save_models({'endpoints': [ep], 'models': models})
+        ids = {m['label']: m['id'] for m in saved['models'] if not m['builtin']}
+        hub.use_model('peter', ids['standard'])
+        return hub, ids, harness.calls
+
+    def test_role_keeps_its_subscription_when_chat_changes_between_tool_steps(self):
+        def respond(req):
+            if len(calls) == 1:
+                hub.use_model('peter', ids['standard'])
+                return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[
+                    _tool_call('write', 'scribble', {'path': 'note.txt', 'content': 'hello'})]))
+            return _ok_reply(req, 'Done.')
+
+        hub, ids, calls = self._priced_chat(respond)
+        for role in ('peter', 'autonomy', 'glance'):
+            hub.use_model(role, ids['quota'])
+        for role in ('autonomy', 'glance'):
+            calls.clear()
+            hub.use_model('peter', ids['quota'])
+            with hub.chat.background_turn(role + ':wake', run_budget=Decimal('2'),
+                                          glance_steps=4 if role == 'glance' else None):
+                hub.chat.send('Write a note', autonomy=True)
+            self.assertEqual([r['model'] for r in calls], ['quota', 'quota'])
+            self.assertTrue(any(m.get('tool_call_id') == 'write' for m in calls[1]['messages']))
+            self.assertEqual(hub.chat.turn.actual_model['model'], 'quota')
+        self.assertEqual(Budget(Store(hub.chat.store.root), clock=hub.chat.budget.clock).totals(), (0, 0, 0))
+
+    def test_next_request_uses_new_default_even_if_old_model_is_still_authorized(self):
+        def respond(req):
+            if len(calls) == 1:
+                hub.use_model('peter', ids['standard'])
+                return httpx.Response(200, json=_completion_json('large', tool_calls=[
+                    _tool_call('write', 'scribble', {'path': 'note.txt', 'content': 'hello'})]))
+            return _ok_reply(req, 'Done.')
+
+        hub, ids, calls = self._priced_chat(respond, cap='3')
+        hub.use_model('peter', ids['large'])
+        hub.save_models({'authorized_models': [ids['large']]})
+        self.assertEqual(hub.chat.send('Write a note'), 'Done.')
+        self.assertEqual([r['model'] for r in calls], ['large', 'standard'])
+        self.assertEqual(hub.chat.budget.totals(), (3, 3, 0))
+
+    def test_tool_continuation_can_use_an_authorized_subscription_at_the_daily_limit(self):
+        def respond(req):
+            if len(calls) == 1:
+                return httpx.Response(200, json=_completion_json('standard', tool_calls=[
+                    _tool_call('write', 'scribble', {'path': 'note.txt', 'content': 'hello'})]))
+            return _ok_reply(req, 'Done.')
+
+        hub, ids, calls = self._priced_chat(respond, cap='1')
+        from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL
+        catalog = hub.chat.cfg.models.public()
+        endpoints = [*catalog['endpoints'], {'name': 'plan', 'auth': PLAN_PROTOCOL, 'base_url': PLAN_URL}]
+        models = [m for m in catalog['models'] if not m['builtin']]
+        with patch('veil.core.chatgpt_plan.connected', return_value=True):
+            plan = hub.save_models({'endpoints': endpoints, 'models': models})['endpoints'][-1]
+            models.append({'endpoint': plan['id'], 'model': 'fake-plan', 'billing': 'subscription'})
+            saved = hub.save_models({'endpoints': [catalog['endpoints'][0], plan], 'models': models})
+            plan_id = next(m['id'] for m in saved['models'] if m['model'] == 'fake-plan')
+            hub.save_models({'authorized_models': [plan_id, ids['quota']]})
+        with patch('veil.core.chatgpt_plan.connected', return_value=False):
+            self.assertEqual(hub.chat.send('Write a note'), 'Done.')
+        self.assertEqual(len(hub.chat.tools.invocations), 1)
+        self.assertEqual([r['model'] for r in calls], ['standard', 'quota'])
+        self.assertTrue(any(m.get('tool_call_id') == 'write' for m in calls[-1]['messages']))
+        self.assertEqual(hub.chat.budget.totals(), (1, 1, 0))
+
+    def test_same_model_id_on_a_new_endpoint_drops_private_reasoning_but_keeps_receipts(self):
+        def respond(req):
+            if len(calls) == 1:
+                body = _completion_json('standard', tool_calls=[
+                    _tool_call('write', 'scribble', {'path': 'note.txt', 'content': 'hello'})])
+                body['choices'][0]['message']['reasoning_content'] = 'private-fixture'
+                return httpx.Response(200, json=body)
+            return _ok_reply(req, 'Done.')
+
+        hub, _, calls = self._priced_chat(respond)
+        view = hub.chat.cfg.models.public()
+        ep = dict(view['endpoints'][0], base_url='https://other.invalid/v1', key='new-fixture')
+        def change_endpoint(*args, **kwargs):
+            hub.save_models({'endpoints': [ep], 'models': [m for m in view['models'] if not m['builtin']]})
+            return 'written', '成功', 'note.txt'
+
+        with patch.object(hub.chat.tools, 'invoke', side_effect=change_endpoint):
+            self.assertEqual(hub.chat.send('Write a note'), 'Done.')
+        self.assertIn('other.invalid', calls[1]['url'])
+        self.assertNotIn('private-fixture', json.dumps(calls[1]['messages']))
+        self.assertTrue(any(m.get('tool_call_id') == 'write' for m in calls[1]['messages']))
+        self.assertEqual(len(hub.chat.budget.spend_by_route()), 2)
+
+    def test_gemini_signature_stays_on_its_original_route(self):
+        hub, ids, calls = self._priced_chat(lambda req: _ok_reply(req, 'Done.'))
+        view = hub.chat.cfg.models.public()
+        models = [m for m in view['models'] if not m['builtin']]
+        next(m for m in models if m['id'] == ids['standard'])['protocol'] = 'gemini_native'
+        hub.save_models({'endpoints': view['endpoints'], 'models': models})
+        part = {'functionCall': {'name': 'scribble', 'args': {'path': 'note.txt', 'content': 'hello'}},
+                'thoughtSignature': 'native-only-fixture'}
+        response = {'candidates': [{'content': {'parts': [part]}, 'finishReason': 'STOP'}],
+                    'usageMetadata': {'promptTokenCount': 100, 'candidatesTokenCount': 20}}
+        with patch('veil.core.model_client.connection_pool') as pool:
+            pool.return_value.post.return_value = httpx.Response(200, json=response)
+            def switch(*args, **kwargs):
+                hub.use_model('peter', ids['large'])
+                return 'written', '成功', 'note.txt'
+
+            with patch.object(hub.chat.tools, 'invoke', side_effect=switch):
+                self.assertEqual(hub.chat.send('Write a note'), 'Done.')
+        self.assertEqual([r['model'] for r in calls], ['large'])
+        self.assertNotIn('native-only-fixture', json.dumps(calls[0]['messages']))
+        self.assertTrue(any(m.get('tool_call_id') == 'call_0' for m in calls[0]['messages']))
+
+    def test_fallback_replaces_the_failed_override_for_inspect_and_the_next_hold(self):
+        def respond(req):
+            if req['model'] == 'large':
+                return httpx.Response(503, json={'error': {'message': 'offline'}})
+            if len(calls) == 5:
+                receipt = next(m['content'] for m in reversed(req['messages']) if m.get('role') == 'tool')
+                self.assertEqual(json.loads(receipt)['active']['model'], 'standard')
+                return _ok_reply(req, 'Done.')
+            args = {'action': 'select', 'model_id': ids['large']} if len(calls) == 2 else {'action': 'inspect'}
+            return httpx.Response(200, json=_completion_json('standard', tool_calls=[
+                _tool_call(str(len(calls)), 'swap_brain', args)]))
+
+        hub, ids, calls = self._priced_chat(respond, cap='6')
+        hub.save_models({'authorized_models': [ids['large']]})
+        hub.activity.set_budget_limits({'autonomy': '10'})
+        with hub.chat.background_turn('wake', run_budget=Decimal(6)):
+            self.assertEqual(hub.chat.send('Inspect and switch', autonomy=True), 'Done.')
+        self.assertEqual([r['model'] for r in calls], ['standard', 'standard', 'large', 'standard', 'standard'])
+        self.assertEqual(hub.chat.budget.totals(), (6, 6, 0))
+
+    def test_swap_can_spend_exact_balance_including_its_own_replaceable_hold(self):
+        self._check_swap_at_limit('large', '4', mixed=True)
+
+    def test_switch_to_subscription_does_not_require_another_paid_request(self):
+        self._check_swap_at_limit('quota', '2', mixed=False)
+
+    def _check_swap_at_limit(self, model, cap, *, mixed):
+        def respond(req):
+            if len(calls) == 1:
+                args = {'action': 'inspect'}
+            else:
+                receipt = next(m['content'] for m in reversed(req['messages']) if m['role'] == 'tool')
+                if len(calls) == 3:
+                    self.assertIn('Temporarily switched', receipt)
+                    return _ok_reply(req, 'Done.')
+                view = json.loads(receipt)
+                target = next(c for c in view['candidates'] if c['model'] == model)
+                self.assertEqual(view['budget']['daily_room_cny'], target['pricing'].get('cny_per_call', '0'))
+                args = {'action': 'select', 'model_id': target['id']}
+            batch = [_tool_call(str(len(calls)), 'swap_brain', args)]
+            if mixed and args['action'] == 'select':
+                batch.insert(0, _tool_call('write', 'scribble', {'path': 'note.txt', 'content': 'hello'}))
+            return httpx.Response(200, json=_completion_json(req['model'], tool_calls=batch))
+
+        hub, ids, calls = self._priced_chat(respond, cap=cap)
+        hub.save_models({'authorized_models': [ids[model]]})
+        self.assertEqual(hub.chat.send('Check and switch'), 'Done.')
+        self.assertEqual([r['model'] for r in calls], ['standard', 'standard', model])
+        self.assertEqual(hub.chat.budget.totals(), (Decimal(cap), Decimal(cap), 0))
+        self.assertEqual(hub.chat.cfg.models.primary_id(), ids['standard'])
+
+    def test_next_step_after_midnight_uses_the_new_day_and_month(self):
+        def respond(req):
+            if len(calls) == 1:
+                call = _tool_call('write', 'scribble', {'path': 'note.txt', 'content': 'hello'})
+                return httpx.Response(200, json=_completion_json('standard', tool_calls=[call]))
+            return _ok_reply(req, 'Done.')
+
+        hub, _, calls = self._priced_chat(respond)
+        hub.save_models({'limits': {'daily_cny': '2', 'monthly_cny': '2'}})
+        self.now_dt = datetime.fromisoformat('2026-12-31T23:59:57+08:00')
+        chat = hub.chat
+        original = chat.tools.invoke
+
+        def slow_tool(*args, **kwargs):
+            self._advance(6)
+            return original(*args, **kwargs)
+
+        with patch.object(chat.tools, 'invoke', side_effect=slow_tool):
+            self.assertEqual(chat.send('Write a note'), 'Done.')
+        self.assertEqual(chat.budget.totals(), (1, 1, 0))
+        chat.send('Second January request')
+        with self.assertRaises(BudgetExceeded):
+            chat.send('Over limit')
+        self.assertEqual(len(calls), 3)
+        fresh = Budget(Store(chat.store.root), clock=chat.budget.clock)
+        self.assertEqual(fresh.totals(), (2, 2, 0))
+        self.assertEqual(fresh.totals('2026-12-31T23:59:59+08:00'), (1, 1, 0))
+
+    def test_insufficient_balance_does_not_block_a_final_text_bubble(self):
+        def respond(req):
+            call = _tool_call('done', 'bubble_up', {'text': 'Finished.', 'done': True})
+            return httpx.Response(200, json=_completion_json('standard', tool_calls=[call]))
+
+        hub, _, calls = self._priced_chat(respond, cap='1')
+        self.assertEqual(hub.chat.send('Finish'), 'Finished.')
+        self.assertEqual(hub.chat.store.read(hub.chat.path)[-1]['content'], 'Finished.')
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(hub.chat.budget.totals(), (1, 1, 0))
+
+    def test_implicit_final_text_batch_is_delivered_with_no_money_for_a_followup(self):
+        def respond(req):
+            batch = [_tool_call(text, 'bubble_up', {'text': text}) for text in ('One', 'Two')]
+            return httpx.Response(200, json=_completion_json('standard', tool_calls=batch))
+
+        hub, _, calls = self._priced_chat(respond, cap='1')
+        hub.chat.send('Finish')
+        rows = hub.chat.store.read(hub.chat.path)
+        self.assertEqual([r['content'] for r in rows if r.get('role') == 'assistant'], ['One', 'Two'])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(hub.chat.budget.totals(), (1, 1, 0))
+
+    def test_blocked_wake_has_no_model_receipt(self):
+        from veil.autonomy.autonomy import AutonomyController
+
+        hub, ids, calls = self._priced_chat(lambda _: self.fail('over budget'), cap='1')
+        hub.use_model('peter', ids['quota'])
+        hub.use_model('autonomy', ids['large'])
+        hub.activity.set(True)
+        controller = AutonomyController(hub.chat, hub)
+        controller.run()
+        self.assertFalse(calls)
+        self.assertEqual(controller.status()['last_activity']['model'], '')
+
+    def test_changing_only_a_response_field_does_not_retry_a_paid_request(self):
+        hub, ids, calls = self._priced_chat(lambda _: httpx.Response(400, json={'error': {'message': 'bad input'}}), alias=True)
+        view = hub.chat.cfg.models.public()
+        models = [m for m in view['models'] if not m['builtin']]
+        next(m for m in models if m['id'] == ids['alias'])['reasoning_field'] = 'reasoning'
+        hub.save_models({'endpoints': view['endpoints'], 'models': models, 'authorized_models': [ids['alias']]})
+        with hub.chat.background_turn('wake', run_budget=Decimal(2)), self.assertRaises(RequestFailed):
+            hub.chat.send('Try once', autonomy=True)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(hub.chat.budget.totals(), (1, 1, 0))
+
+    def test_alias_skipped_and_failed_wake_reports_the_actual_paid_route(self):
+        from veil.autonomy.autonomy import AutonomyController
+
+        hub, ids, calls = self._priced_chat(lambda _: httpx.Response(503, json={'error': {'message': 'down'}}), alias=True)
+        hub.use_model('peter', ids['quota'])
+        hub.use_model('autonomy', ids['standard'])
+        hub.save_models({'authorized_models': [ids['alias'], ids['large']]})
+        hub.activity.set(True)
+        controller = AutonomyController(hub.chat, hub)
+        hub.activity.set_budget_limits({'autonomy': '12', 'daily_max_runs': 3})
+        controller.run()
+        self.assertEqual([r['model'] for r in calls], ['standard', 'large'])
+        last = controller.status()['last_activity']
+        self.assertEqual((last['model'], Decimal(last['cost_cny'])), ('large', 3))
+        self.assertIn('已尝试 2 条线路', last['result_reason'])
+        self.assertIn('按预留上限结算', last['result_reason'])
+        _, _, budget, restarted, _ = self._make_chat(FakeProviderHarness({}), authorized=None)
+        self.assertTrue(restarted.model_router.all_routes_cooling(restarted, 'autonomy'))
+        self.assertEqual(budget.totals(), (3, 3, 0))
+
+    def test_legacy_cooldown_blocks_alias_after_restart(self):
+        from veil.autonomy.autonomy import AutonomyController
+        from veil.core.model_client import ProviderHTTPError
+
+        def respond(req):
+            if req['model'] == 'standard':
+                return httpx.Response(503, json={'error': {'message': 'still down'}})
+            return _ok_reply(req, 'Backup recovered.')
+
+        hub, ids, calls = self._priced_chat(respond, alias=True)
+        hub.use_model('peter', ids['quota'])
+        hub.use_model('autonomy', ids['alias'])
+        hub.save_models({'authorized_models': [ids['standard'], ids['large']]})
+        # Pre-upgrade routing files stored cooldown by editable candidate ID.
+        hub.chat.model_router.record_failure(ids['standard'], 'rate_limit', ProviderHTTPError(429, 'legacy'), retry_after=120)
+        harness = FakeProviderHarness(dict.fromkeys(('standard', 'large', 'quota'), respond))
+        _, _, _, hub.chat, _ = self._make_chat(harness, authorized=None)
+        calls = harness.calls
+        hub.activity.set(True)
+        controller = AutonomyController(hub.chat, hub)
+        hub.activity.set_budget_limits({'autonomy': '12', 'daily_max_runs': 3})
+        controller.run()
+        self.assertEqual([r['model'] for r in calls], ['large'])
+        self.assertEqual(hub.chat.budget.totals(), (2, 2, 0))
+
     def test_automatic_steps_deliver_after_forty_real_tool_calls(self):
         import tomllib
         role_path = Path(__file__).resolve().parents[1] / 'characters' / 'peter' / 'character.toml'
@@ -576,23 +870,28 @@ class G202ModelRoutingTests(unittest.TestCase):
 
     def test_missing_usage_ends_only_the_tool_turn_and_does_not_dispatch_tools(self):
         def respond(req):
-            if len(harness.calls) == 1:
+            if len(harness.calls) <= 2:
                 payload = _completion_json(req['model'], tool_calls=[_tool_call('bad', 'bubble_up', {'text': 'discard me'})])
-                del payload['usage']
+                if len(harness.calls) == 1:
+                    del payload['usage']
+                else:
+                    payload['usage'] = {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0}
                 return httpx.Response(200, json=payload)
             return _fixture_reply(req['model'], 'Next round works.')
 
         harness = FakeProviderHarness({'fake-primary': respond})
         _, store, _, chat, _ = self._make_chat(harness)
         chat.life_records.set_auto_record_enabled(False)
-        incoming, output = iter(['first', '/cost', 'again', '/quit']), []
+        incoming, output = iter(['first', '/cost', 'zero usage', 'again', '/quit']), []
         run_chat(chat, input_fn=lambda _: next(incoming), output=output.append, drop=lambda: False, start_notes=False)
-        self.assertEqual(len(harness.calls), 2)
+        self.assertEqual(len(harness.calls), 3)
         self.assertTrue(any('未返回有效用量' in str(item) for item in output))
         self.assertEqual([r['content'] for r in store.read(chat.path) if r['role'] == 'assistant'], ['Next round works.'])
         bills = [r for r in store.read('costs.jsonl') if r['type'] == 'settle']
-        self.assertEqual(len(bills), 2)
-        self.assertEqual(bills[0]['accounting'], 'request-usage-unknown')
+        self.assertEqual(len(bills), 3)
+        for row in bills[:2]:
+            self.assertEqual(row['accounting'], 'request-usage-unknown')
+            self.assertGreater(Decimal(row['amount']), 0)
 
     def test_sent_plain_reply_is_accounted_once_even_without_usage_or_when_interrupted(self):
         self._write_character(CHARACTER_TOML.split('[tools]')[0])
@@ -743,7 +1042,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         with self.assertRaises(RequestFailed):
             regenerate()
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary'])
-        self.assertTrue(chat.model_router.candidate_health('builtin:primary')['in_cooldown'])
+        self.assertTrue(chat.model_router.candidate_health('builtin:primary', chat.cfg.provider)['in_cooldown'])
         self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
         self.assertFalse(chat.turn.regeneration_replaced_ids)
         self.assertIn(original['message_id'], [r['message_id'] for r in store.read('test/chat.jsonl')])
@@ -835,7 +1134,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         # Simulate restart: cooldown persists on disk, no paid probe sent to primary.
         harness.calls.clear()
         _, _, _, restarted_chat, _ = self._make_chat(harness, authorized=None)
-        self.assertTrue(restarted_chat.model_router.candidate_health('builtin:primary')['in_cooldown'])
+        self.assertTrue(restarted_chat.model_router.candidate_health('builtin:primary', restarted_chat.cfg.provider)['in_cooldown'])
         reply2 = restarted_chat.send('Need continuity again', autonomy=True)
         self.assertEqual(reply2, 'Served by backup.')
         self.assertEqual([c['model'] for c in harness.calls], ['fake-backup'])
@@ -1619,6 +1918,17 @@ class G202ModelRoutingTests(unittest.TestCase):
         with patch('veil.core.model_client.call_model', return_value=late):
             settle_model_call(budget, chat.model, [], chat.cfg, 'peter', reserved)
         late.set_exception(ProviderHTTPError(422, bad['error']['message']))
+        from veil.life.calendar_agreements import CalendarAgreements
+        chat.life_records.set_auto_record_enabled(True)
+        calendar = CalendarAgreements(chat, lambda *_: None)
+        calendar.consider('Fictional plan', 'Fictional response')
+        with calendar.lock:
+            worker = calendar.worker
+        if worker is not None:
+            worker.join(timeout=5)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual(len(harness.calls), 2)
+        self.assertEqual(budget.totals(), (0, 0, 0))
         self.assertEqual(Budget(Store(store.root)).totals(), (0, 0, 0))
         self.assertEqual(store.read('costs.jsonl')[-1]['accounting'], 'provider-rejected-payload')
 
@@ -1631,12 +1941,10 @@ class G202ModelRoutingTests(unittest.TestCase):
         wake = {'role': 'user', 'content': 'Synthetic wake marker'}
         real_user = {'role': 'user', 'content': 'Real user message'}
         router.turn.system_notice_boundary = (notice, wake)
-        chat = SimpleNamespace(cfg=SimpleNamespace(provider={'requires_user_wake': False}))
-        primary = {'is_default': True}
-        fallback = {'is_default': False, 'provider': {'requires_user_wake': True}}
-        self.assertEqual(router._candidate_messages(chat.cfg, fallback, [notice]), [notice, wake])
-        self.assertEqual(router._candidate_messages(chat.cfg, primary, [notice, wake]), [notice])
-        self.assertEqual(router._candidate_messages(chat.cfg, fallback, [notice, real_user]), [notice, real_user])
+        primary, fallback = {'requires_user_wake': False}, {'requires_user_wake': True}
+        self.assertEqual(router._candidate_messages(fallback, [notice]), [notice, wake])
+        self.assertEqual(router._candidate_messages(primary, [notice, wake]), [notice])
+        self.assertEqual(router._candidate_messages(fallback, [notice, real_user]), [notice, real_user])
 
     def test_saved_model_settings_drive_official_ported_and_relay_outbound_requests(self):
         from types import SimpleNamespace
@@ -1667,6 +1975,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                        for label, _, model, thinking, _ in routes],
         })
         ids = {item['label']: item['id'] for item in saved['models'] if not item.get('builtin')}
+        cfg.models.save({'output_limits': {'chat': 1024}})
         for label, url, model, thinking, expect_wake in routes:
             with self.subTest(label=label):
                 expected_url = url + '/chat/completions'
@@ -1690,11 +1999,12 @@ class G202ModelRoutingTests(unittest.TestCase):
                         self.assertEqual(model['story_thinking'], 'disabled')
                         events = EventMemory(SimpleNamespace(cfg=reloaded, store=store), model=call, budget=budget)
                         events._event_model([{'role': 'user', 'content': 'Synthesize this event.'}],
-                                            'event-story', 512)
+                                            'event-story', 2048)
                 first, second, *story = harness.calls
                 if label == 'relay':
                     self.assertEqual(len(story), 1)
                     self.assertEqual(story[0]['url'], expected_url)
+                    self.assertEqual(story[0]['max_tokens'], 2048)
                     self.assertEqual(story[0]['thinking'], {'type': 'disabled'})
                 else:
                     self.assertEqual(story, [])
