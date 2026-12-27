@@ -7,7 +7,7 @@ so the cached prefix is untouched); the autonomous wake uses the same task/life 
 from datetime import date as calendar_date, datetime, timedelta
 
 from veil import prompts
-from veil.core.agent_types import identity_fields, identity_text, semantic_role
+from veil.core.agent_types import identity_fields, identity_text, is_shared_chat_message, semantic_role
 from veil.life.life_records import current_weekly_check, effective, weekly_occurrence
 
 # Ticket 597: model history and the chat window share this timeline separator.
@@ -51,22 +51,17 @@ def gap_text(rows, stamp, cfg=None):
         return ''
     last_lan = None
     proactive = {}
-    for index in range(len(rows) - 1, -1, -1):
-        row = rows[index]
-        if not isinstance(row, dict):
+    for row in reversed(rows):
+        if not is_shared_chat_message(row):
             continue
         row_time = _time(row.get('time'))
-        if row_time is not None and row_time > current:
+        if row_time is None or row_time > current:
             continue
-        if row.get('role') == 'user' and not row.get('recalled'):
-            last_lan = _time(row.get('time'))
-            if last_lan is not None:
-                break
-        elif row.get('role') == 'assistant' and row.get('autonomy_run_id'):
-            sent = _time(row.get('time'))
-            if sent is not None:
-                run = row['autonomy_run_id']
-                proactive[run] = max(sent, proactive.get(run, sent))
+        if row.get('role') == 'user':
+            last_lan = row_time
+            break
+        if row.get('role') == 'assistant' and (run := row.get('autonomy_run_id')):
+            proactive[run] = max(row_time, proactive.get(run, row_time))
     if last_lan is None:
         return ''
     minutes = (current - last_lan).total_seconds() / 60

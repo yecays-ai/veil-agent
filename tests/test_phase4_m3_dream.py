@@ -81,6 +81,30 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(status, '成功', text)
         return text
 
+    def test_dream_honors_settings_changed_while_preparing_the_request(self):
+        _, _, budget, memory, profile, native = self.brain(['2026-12-04T23:45:00+08:00'])
+        self.hold(native, 'Monday', 'A shared fictional work session.')
+        model = Mock(return_value=('{"cognition_updates":[],"event_moves":[],"event_closures":[]}', 100, 10, 0, 'stop'))
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        fit = cons._fit_messages
+
+        def prepare(*args, **kwargs):
+            messages = fit(*args, **kwargs)
+            cons.update_settings(change)
+            return messages
+
+        with patch.object(cons, '_fit_messages', side_effect=prepare):
+            for change, reason in [({'daily_budget_cny': 0}, 'budget_cap_zero'),
+                                   ({'daily_budget_cny': 0.00001}, 'budget_exhausted'),
+                                   ({'enabled': False}, 'disabled')]:
+                cons.update_settings({'enabled': True, 'min_new_items': 1, 'daily_budget_cny': 1})
+                self.assertEqual(cons.tick()['reason'], reason)
+        model.assert_not_called()
+        self.assertEqual(cons.status()['budget']['pending_cny'], '0')
+        restarted = self.dream(memory, profile, model, now_fn=budget.clock)
+        self.assertTrue(restarted.run_once()['ok'])
+        model.assert_called_once()
+
     def test_free_dream_runs_at_zero_money_cap(self):
         now = ['2026-12-04T23:45:00+08:00']
         _, cfg, budget, memory, profile, native = self.brain(now)
@@ -95,6 +119,69 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertTrue(result['ok'], result)
         model.assert_called_once()
         self.assertEqual(Decimal(cons.status()['budget']['spent_cny']), Decimal(0))
+
+    def test_dream_recovery_counts_only_requests_the_ledger_confirms_were_sent(self):
+        for dispatched in (False, True):
+            for restart in (False, True):
+                with self.subTest(dispatched=dispatched, restart=restart):
+                    store, cfg, budget, memory, profile, _ = self.brain(['2026-12-04T23:45:00+08:00'])
+                    cons = self.dream(memory, profile, now_fn=budget.clock)
+                    request, amount = budget.reserve(cfg, category='cognitive_consolidation',
+                                                     accounting='cognitive_consolidation')
+                    state = cons._load_state()
+                    state['in_flight'] = {'phase': 'dispatched', 'request_id': request}
+                    cons._save_state(state)
+                    if dispatched:
+                        budget.mark_dispatched(request)
+                    if restart:
+                        memory.budget = Budget(store, clock=budget.clock)
+                        cons = self.dream(memory, profile, now_fn=budget.clock)
+                    else:
+                        cons.tick()
+                    self.assertEqual(cons._load_state()['runs_today'], int(dispatched))
+                    self.assertEqual(memory.budget.category_totals(cfg.id, category='cognitive_consolidation'),
+                                     (amount if dispatched else 0, 0))
+
+    def test_dream_recovers_after_multiple_billing_writes_fail(self):
+        cases = ((False, False), (False, True), (True, True))
+        for (sent, dispatch_written), restart in ((case, restart) for case in cases for restart in (False, True)):
+            with self.subTest(sent=sent, dispatch_written=dispatch_written, restart=restart):
+                store, cfg, budget, memory, profile, native = self.brain(['2026-12-04T23:45:00+08:00'])
+                self.hold(native, 'Monday', 'A shared fictional work session.')
+                model = Mock(return_value=('{"cognition_updates":[],"event_moves":[],"event_closures":[]}', 100, 10, 0, 'stop'))
+                cons = self.dream(memory, profile, model, now_fn=budget.clock)
+                append = budget._append
+
+                def fail(kind, *args, **kwargs):
+                    if kind == 'dispatch' and not sent:
+                        if dispatch_written:
+                            append(kind, *args, **kwargs)
+                        raise OSError('dispatch failed')
+                    if kind == 'settle':
+                        raise OSError('settlement failed')
+                    return append(kind, *args, **kwargs)
+
+                with patch.object(budget, '_append', side_effect=fail), self.assertRaises(OSError):
+                    cons.run_once(force=True)
+                self.assertIsInstance(cons._load_state()['in_flight'], dict)
+                pending = Decimal(cons.status()['budget']['pending_cny'])
+                self.assertGreater(pending, 0)
+                if restart:
+                    from veil.core.veil_agent import load_chat_profile
+                    clock = budget.clock
+                    cfg.autonomy = {'daily_budget_cny': Decimal('2')}
+                    with patch('veil.core.veil_agent.load_character', return_value=cfg):
+                        _, budget = load_chat_profile(store.root, store, cfg.id)
+                    budget.clock = clock
+                    memory.budget = budget
+                    cons = self.dream(memory, profile, model, now_fn=budget.clock)
+                else:
+                    cons.tick()
+                self.assertIsNone(cons._load_state()['in_flight'])
+                self.assertEqual(cons._load_state()['runs_today'], int(sent))
+                self.assertEqual(budget.category_totals(cfg.id, category='cognitive_consolidation'),
+                                 (pending if sent else 0, 0))
+                self.assertEqual(model.call_count, int(sent))
 
     def test_unreadable_billing_leaves_interrupted_dream_pending_without_dispatch(self):
         _, _, budget, memory, profile, _ = self.brain(['2026-12-04T23:45:00+08:00'])
@@ -1294,6 +1381,20 @@ class Phase4M3DreamTests(unittest.TestCase):
             res2 = cons.run_once(trigger='manual', force=True)
         self.assertFalse(res2['ok'])
         self.assertEqual(res2['reason'], 'ledger_unavailable')
+        self.assertEqual(dispatched, [])
+
+        append = budget._append
+
+        def fail_dispatch(kind, *args, **kwargs):
+            if kind == 'dispatch':
+                raise OSError('cannot record dispatch')
+            return append(kind, *args, **kwargs)
+
+        with patch.object(budget, '_append', side_effect=fail_dispatch):
+            result = cons.run_once(force=True)
+        self.assertEqual((result['reason'], result['cost_cny']), ('request_not_sent', 0))
+        self.assertEqual(cons._load_state()['runs_today'], 0)
+        self.assertEqual(cons.status()['budget']['pending_cny'], '0')
         self.assertEqual(dispatched, [])
 
         snap_state = {'budget_exhausted_snapshot': {'day': '2026-12-03', 'cap': '1.0', 'shared_daily': '5'}}

@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 from veil import prompts
-from veil.core.agent_types import UserError, identity_text
+from veil.core.agent_types import UserError, identity_text, is_shared_chat_message
 from veil.core.facts import UNCONFIRMED_STATES, activity_view, short_activity_text as _short_context_value
 from veil.core.model_settings import SettingsError
 from veil.tools.recorded_tools import recorded_tool_name
@@ -197,7 +197,7 @@ def desktop_unlocked():
 
 def _last_user_source(chat_rows, stamp):
     for row in reversed(chat_rows or ()):
-        if not isinstance(row, dict) or row.get('role') != 'user' or row.get('recalled'):
+        if not is_shared_chat_message(row) or row.get('role') != 'user':
             continue
         source = row.get('source')
         if source not in ('phone', 'desktop', 'qq', 'voice_wake'):
