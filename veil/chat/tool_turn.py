@@ -333,6 +333,10 @@ class ToolTurn:
             if not self.turn.reply_later_batch:
                 self.messages.append({'role': 'system', 'content': identity_text(prompts.text('autonomy.incoming_chat'), self.cfg)})
             self.turn.reply_later_batch, self.turn.reply_later_called, self.pending_steer = steered.message_id, False, steered
+        else:
+            self.turn.turn_done = self.turn.message_turn_done = self.turn.silent_chosen = False
+            self.messages.extend(self.context.pending_image_messages)
+            self.context.pending_image_messages.clear()
         incoming = self._accept_steer(steered, self.request_id, defer=self.autonomy)
         if self.messages[-1].get('role') == 'user':
             prior, extra = self.messages[-1]['content'], incoming['content']
@@ -730,11 +734,16 @@ class ToolTurn:
                     messages=self.messages, canonical_name=canonical_name,
                 )
             except BaseException as exc:
-                note = ('Private printer tool.' if private_print else PRIVATE_BROWSER_RESULT if private_browser
-                        else self._internal_note(call.function.name, exc, args))
-                self.log_tool(call.function.name, summary, '结果未知' if side_effect else '出错', call_id=call_id, detail=note, side_effect=side_effect)
+                state = '结果未知' if side_effect else '出错'
+                if canonical_name == 'bubble_up' and (sent := self.turn.sent_message_ids[sent_before:]):
+                    state, note = '部分完成', 'Sent before interruption: ' + ','.join(sent)
+                else:
+                    note = ('Private printer tool.' if private_print else PRIVATE_BROWSER_RESULT if private_browser
+                            else self._internal_note(call.function.name, exc, args))
+                self.log_tool(call.function.name, summary, state, call_id=call_id, detail=note,
+                              arguments_hash=args_hash, side_effect=side_effect)
                 if record_inv:
-                    self._record_checkpoint(call.function.name, args, '结果未知', summary, note, replay_se, cp_name, call_id)
+                    self._record_checkpoint(call.function.name, args, state, summary, note, replay_se, cp_name, call_id)
                 raise
         unknown_side_effect = execution.outcome_unknown or (
             self.autonomy and cp_name not in WINDOWS_WRITES | {'hold', 'trace_mem'}
@@ -853,6 +862,14 @@ class ToolTurn:
             and bool((message.content or '').strip()) and 'bubble_up' not in names
         )
         for idx, (call, cname) in enumerate(zip(message.tool_calls, names)):
+            if idx and not refusal and self._lan_wrote_meanwhile(step):
+                if overflow or self.turn.reply_later_called:
+                    break
+                if (steered := self._claim_steer()) is not None:
+                    self.messages.extend({**slot, 'content': 'Not run: a new user message arrived.'}
+                                         for slot in placeholders[idx:])
+                    self._take_steer(steered)
+                    return True
             if not self.autonomy and self.user_stop.is_set():
                 self.interrupt('user_stop')
                 self.final = self._end_turn_here()
@@ -895,13 +912,8 @@ class ToolTurn:
         if self.autonomy and self.context.role == 'glance' and self.turn.turn_done and mixed:
             self.final = self._end_turn_here()
             return False
-        if (
-            not self.autonomy and self.turn.turn_done and not self.turn.reply_later_called
-            and self._lan_wrote_meanwhile(step) and (steered := self._claim_steer()) is not None
-        ):
-            self.turn.turn_done = self.turn.message_turn_done = self.turn.silent_chosen = False
-            self.messages.extend(self.context.pending_image_messages)
-            self.context.pending_image_messages.clear()
+        if (not self.autonomy and not self.turn.reply_later_called and step + 1 < self.max_steps
+                and (steered := self._claim_steer()) is not None):
             self._take_steer(steered)
             return True
         if not self.autonomy and self.turn.turn_done:
@@ -912,8 +924,6 @@ class ToolTurn:
             return False
         self.messages.extend(self.context.pending_image_messages)
         self.context.pending_image_messages.clear()
-        if not self.autonomy and step + 1 < self.max_steps and (steered := self._claim_steer()) is not None:
-            self._take_steer(steered)
         return True
 
 

@@ -436,6 +436,13 @@ def _append_local_reply(chat, event):
         removed([rows[i] for i in indexes])
 
 
+def _reply_save_failure(turn, exc):
+    partial = len(turn.sent_messages) > turn.steered_sent_count
+    if isinstance(exc, UserError):
+        return ('只保存了部分回复。' if partial else '') + str(exc)
+    return ('只保存了部分回复。' if partial else '回复未能保存。') + '请检查本机存储。'
+
+
 def _save_prepared_message(chat, event, output, *, track=True):
     with saving():
         projected = False
@@ -444,9 +451,11 @@ def _save_prepared_message(chat, event, output, *, track=True):
                 projected = append_reply(chat, event)
             else:
                 _append_local_reply(chat, event)
-        except BaseException:
+        except BaseException as exc:
             if not external_chat_source(event.get('source')):
                 _discard_prepared_message(chat, event)
+            if track and not chat.turn.autonomy and isinstance(exc, (OSError, UserError)):
+                raise RequestFailed(_reply_save_failure(chat.turn, exc)) from exc
             raise
         if 'autonomy_run_id' in event or 'virtual_card' in event:
             chat.history, chat.rounds = chat.recent()
@@ -641,7 +650,7 @@ def _publish_send_reply(chat, reply, request_id, autonomy, opening_turn):
                         raise
                     emit_reply_bubbles(chat, turn_output(chat))
                     _commit_private_note(chat, request_id, False, message_ids)
-                    reason = '只保存了部分回复。' + (str(exc) if isinstance(exc, UserError) else '请检查本机存储。')
+                    reason = _reply_save_failure(turn, exc)
                     _refresh_history(chat)
                     finish_processing(chat, failure=reason)
                     raise RequestFailed(reason) from exc

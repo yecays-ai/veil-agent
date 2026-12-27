@@ -306,26 +306,22 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual(len(set(dispatched)), 3)
         self.assertEqual([row['id'] for row in charges if row['type'] == 'settle'], dispatched)
 
-    def test_interruption_after_delivered_bubble_preserves_it(self):
-        prompts = []
-
-        def model(messages, **kwargs):
-            prompts.append(copy.deepcopy(messages))
-            return ((_tool_message(('first', 'bubble_up', {'text': 'delivered', 'done': False}))
-                     if len(prompts) == 1 else _text_message('new answer')), 10, 2, 0)
-
-        chat, hub, shown = self.make_chat(model)
-
-        def output(value):
-            shown.append(value)
-            if str(value).startswith('Test: delivered'):
-                hub.submit('my interruption', 'interrupt')
-
-        chat.output = output
+    def test_interruption_in_a_tool_batch_preserves_only_finished_calls(self):
+        planned = _tool_message(('first', 'bubble_up', {'text': 'delivered', 'done': False}),
+                                ('save', 'pocket', {'action': 'owe', 'amount_cents': 150, 'reason': 'fictional'}),
+                                ('last', 'bubble_up', {'text': 'old answer', 'done': True}))
+        model, prompts = _model_script(planned, _text_message('new answer'))
+        chat, hub, _ = self.make_chat(model)
+        chat.output = lambda line: hub.submit('my interruption', 'interrupt') if str(line).startswith('Test: delivered') else None
         self.assertEqual(chat.send('hello'), 'new answer')
-        self.assertIn('delivered', str(prompts[1]))
-        self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'assistant'],
-                         ['delivered', 'new answer'])
+        messages, _ = prompts[1]
+        results = {r['tool_call_id']: r['content'] for r in messages if r['role'] == 'tool'}
+        self.assertIn('Sent', results['first'])
+        self.assertIn('Not run', results['save'])
+        self.assertIn('Not run', results['last'])
+        self.assertIn('my interruption', str(messages[-1]['content']))
+        self.assertFalse(any(r['tool'] == 'pocket' for r in self.store.read('test/tools.jsonl')))
+        self.assertEqual([r['content'] for r in self.store.read(chat.path)], ['hello', 'delivered', 'my interruption', 'new answer'])
 
     def test_supplement_during_second_request_stops_old_tools_but_keeps_first_bubble(self):
         def model(messages, **kwargs):
@@ -612,6 +608,35 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual(self.store.read(chat.path), original)
         reopened, _, _ = self.make_chat(model)
         self.assertEqual(reopened.history_events[-1]['content'], 'original')
+
+    def test_split_tool_reply_stops_on_partial_save_without_resending(self):
+        from veil.core.agent_types import UserError
+
+        append = self.store.append
+        for error in (OSError, UserError):
+            question = error.__name__
+            first = f'first for {question}'
+            model, prompts = _model_script(_tool_message(('send', 'bubble_up', {'text': first + '\ntwo', 'done': True})))
+            chat, _, shown = self.make_chat(model)
+            before = len(self.store.read(chat.path))
+
+            def fail_second(path, row, *args, **kwargs):
+                if path == chat.path and row.get('content') == 'two':
+                    raise error('interrupted write')
+                return append(path, row, *args, **kwargs)
+
+            inputs = iter([ChatInput(question, None, message_id=question), '/quit'])
+            with patch.object(self.store, 'append', side_effect=fail_second):
+                run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+            self.assertEqual(len(prompts), 1)
+            self.assertTrue(any('只保存了部分回复' in str(line) for line in shown))
+            reopened, _, _ = self.make_chat(model)
+            self.assertEqual(chat_delivery.latest_read_message_id(reopened), question)
+            rows = self.store.read(chat.path)[before:]
+            self.assertEqual([r['content'] for r in rows], [question, first])
+            receipt = self.store.read('test/tools.jsonl')[-1]
+            self.assertEqual(receipt['state'], '部分完成')
+            self.assertIn(rows[-1]['message_id'], receipt['detail'])
 
     def test_stop_during_synthesis_does_not_replace_the_original(self):
         voice = Mock()
