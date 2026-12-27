@@ -809,7 +809,7 @@ daily_budget_cny = "2"
         self.assertEqual(recovered.rows[-1]['result'], '失败')
         model.assert_not_called()
 
-    def test_phone_activity_reaches_chat_and_wake_until_revoked(self):
+    def test_phone_activity_is_not_injected_into_chat_or_wake(self):
         from veil.phone_activity import activity, record_wifi_lock
         directory = self.store.root / 'test'
         key = activity(directory, 'pair', device='demo')['key']
@@ -820,14 +820,14 @@ daily_budget_cny = "2"
         self.model.assert_not_called()
         self.activity.set(True)
         self.controller.run()
-        self.assertIn('打开 测试相册', str(self.model.call_args.args[0]))
-        self.assertIn('手机已锁定', str(self.model.call_args.args[0]))
+        self.assertNotIn('打开 测试相册', str(self.model.call_args.args[0]))
+        self.assertNotIn('手机已锁定', str(self.model.call_args.args[0]))
         record_wifi_lock(directory, target, False)
         self.chat.send('现在呢？')
         messages = str(self.model.call_args.args[0])
-        self.assertIn('Private notification · Interaction: Lan’s Footprints', messages)
-        self.assertIn('专注开启 休息', messages)
-        self.assertIn('手机已解锁', messages)
+        self.assertNotIn('测试相册', messages)
+        self.assertNotIn('专注开启 休息', messages)
+        self.assertNotIn('手机已解锁', messages)
         self.assertNotIn(target, messages)
         self.assertNotIn(key, messages)
         activity(directory, 'disable', device='demo')

@@ -251,42 +251,6 @@ def _heart_ids(chat, rows):
     return heart_ids
 
 
-def sync_footprints(hub):
-    # The phone gateway writes in another process. Reuse the shared chat event poll.
-    from veil.phone_activity import ACTIVITY_FILE
-    chat = hub.chat
-    if not chat or not getattr(chat, 'store', None):
-        return
-    path = chat.store.root / chat.cfg.id / ACTIVITY_FILE
-    previous = getattr(hub, 'footprint_version', None)
-    try:
-        revision = f'{path.stat().st_mtime_ns}-{date.today()}'
-    except FileNotFoundError:
-        revision = ''
-    except OSError:
-        return
-    cutoff = (getattr(chat, 'history_window', None) or {}).get('cutoff')
-    version = (path, revision, cutoff)
-    if version == previous:
-        return revision
-    groups = {g['bucket']: g for g in chat_interactions.footprint_notices(chat)} if revision else {}
-    with hub.cond:
-        if chat is not hub.chat or previous != getattr(hub, 'footprint_version', None):
-            return
-        old = {e['footprint_group']: e for e in hub.events
-               if e['kind'] == 'interaction_activity' and e.get('footprint_group')}
-        changed = {k for k in old.keys() | groups.keys() if old.get(k, {}).get('text') != groups.get(k, {}).get('content')}
-        hub.events[:] = [e for e in hub.events if e.get('footprint_group') not in changed]
-        for key in changed - groups.keys():
-            hub.push('footprint_removed', '', footprint_group=key)
-        for key, group in groups.items():
-            if key in changed:
-                hub.push('interaction_activity', group['content'], time=group['time'],
-                         footprint_group=key)
-        hub.footprint_version = version
-    return revision
-
-
 def restore_chat_timeline(hub, chat, *, unsent=()):
     from veil.tools.tools_agent import display_call
 

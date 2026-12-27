@@ -386,21 +386,6 @@ export function ChatStage({
               );
             }
 
-            if (msg.footprints) {
-              const lines = msg.content.split("\n");
-              const title = <span className="font-editorial font-semibold">{userName}’s Footprints</span>;
-              return (
-                <div key={msg.id} data-message-id={msg.id}
-                  className="my-4 mx-auto w-fit max-w-full text-[12px] veil-card-strong rounded-2xl px-3.5 py-2 break-words">
-                  {lines.length === 1 ? <>{title} · {msg.content}</> : (
-                    <details>
-                      <summary className="cursor-pointer">{title} · {lines.length} 条动态 · {lines.at(-1)}</summary>
-                      <div className="mt-2 whitespace-pre-line leading-6 tabular-nums">{msg.content}</div>
-                    </details>
-                  )}
-                </div>
-              );
-            }
 
             if (msg.sender === "system" || msg.kind === "system") {
               return (

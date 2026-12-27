@@ -203,7 +203,7 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
             name = (call.get('function') or {}).get('name')
             if name == 'thought':
                 private_results[call.get('id')] = '[Private thought result omitted]'
-            elif name == 'footprints':
+            elif name in ('footprints', 'check_phone'):
                 private_results[call.get('id')] = '[手机活动已隐藏]'
             elif private_browser and private_browser(name):
                 private_results[call.get('id')] = PRIVATE_BROWSER_RESULT

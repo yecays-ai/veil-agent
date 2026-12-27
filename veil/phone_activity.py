@@ -168,9 +168,13 @@ def _interval(events, start, stamp, inferred):
     return f'{label} {_duration(stamp - events[start][0])}'
 
 
+def _battery_display(value):
+    return '🔋 ' + value.replace(' · 正在充电', ' ⚡ 正在充电').replace(' · 已接入电源', ' 🔌 已接入电源')
+
+
 def _app_battery(events):
     # The App and its battery sample are adjacent lines of one timed report.
-    return {i: '电量 ' + events[i + 1][2] for i, (stamp, kind, _) in enumerate(events[:-1])
+    return {i: _battery_display(events[i + 1][2]) for i, (stamp, kind, _) in enumerate(events[:-1])
             if kind == '打开' and events[i + 1][:2] == (stamp, '电量')}
 
 
@@ -192,7 +196,8 @@ def _timeline(events, midnight, app=None):
             continue
         day = yesterday if stamp < midnight else today
         if start is None:
-            day[index] = dict(title=value or kind, time=_clock(stamp), kind=kind, detail=battery.get(index, ''))
+            day[index] = dict(title=_battery_display(value) if kind == '电量' else value or kind,
+                              time=_clock(stamp), kind=kind, detail=battery.get(index, ''))
             continue
         opened = events[start][0]
         prefix = ''
@@ -214,8 +219,8 @@ def _timeline(events, midnight, app=None):
 
 
 PHONE_TOOL = {'type': 'function', 'function': {
-    'name': 'footprints',
-    'description': '{user_name}’s Footprints。今天最新6条，昨天传 yesterday。',
+    'name': 'check_phone',
+    'description': '查看 {user_name} 手机最近上报的 App、电量/充电、锁屏等活动，不是实时屏幕。默认今天最新3条，昨天传 yesterday。',
     'parameters': {'type': 'object', 'properties': {
         'day': {'type': 'string'},
         'app': {'type': 'string'},
@@ -227,11 +232,11 @@ PHONE_TOOL = {'type': 'function', 'function': {
 
 def query_history(directory, args):
     from veil.core.facts import wrap_untrusted_tool_data
-    name = 'footprints'
+    name = 'check_phone'
     if not isinstance(args, dict) or not args.keys() <= PHONE_TOOL['function']['parameters']['properties'].keys():
         return '只支持 day、app、offset、limit。', '被拒绝', name
     day, app = args.get('day', 'today'), args.get('app', '')
-    offset, limit = args.get('offset', 0), args.get('limit', 6)
+    offset, limit = args.get('offset', 0), args.get('limit', 3)
     if (day not in ('today', 'yesterday') or not isinstance(app, str) or type(offset) is not int
             or offset < 0 or type(limit) is not int or not 1 <= limit <= 20):
         return '请选择今天或昨天、应用名、非负偏移量和 1–20 条记录。', '被拒绝', name
@@ -254,33 +259,13 @@ def query_history(directory, args):
     return wrap_untrusted_tool_data('phone_activity', header, '\n'.join(lines) or '没有符合条件的上报记录。'), '成功', name
 
 
-def phone_events(directory, after=0):
-    """Keep each observation for interaction notices, even when the day view joins a session."""
+def activity_revision(directory):
     try:
-        _, events, midnight, _ = _read(directory, time.time())
-    except (OSError, ValueError):
-        return []
-    events = list(_observations(events))
-    latest_app = next((e for e in reversed(events) if e[1] in _APPS), None)
-    _, exits = _sessions(events)
-    battery = _app_battery(events)
-    notices = []
-    for index, (stamp, kind, value) in enumerate(events):
-        if stamp <= after or index - 1 in battery:
-            continue
-        if stamp < midnight:
-            if kind != '打开' or (stamp, kind, value) != latest_app:
-                continue
-            value += '（昨日打开，未收到离开记录）'
-        if index in exits:
-            start = exits[index]
-            detail = _interval(events, start, stamp, value == '前台')
-            value = f'{events[start][2]}（{detail}）'
-        if index in battery:
-            value += ' · ' + battery[index]
-        notices.append({'time': datetime.fromtimestamp(stamp).astimezone().isoformat(),
-                        'text': f'{kind} {value}'.strip()})
-    return notices
+        return f'{(directory / ACTIVITY_FILE).stat().st_mtime_ns}-{datetime.now().date()}'
+    except FileNotFoundError:
+        return ''
+    except OSError:
+        return None
 
 
 def wifi_target(directory):

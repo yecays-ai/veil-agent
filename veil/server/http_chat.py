@@ -19,6 +19,7 @@ from veil.chat.interactions import record_typing_cancelled
 from veil.chat.stickers import StickerError, parse_sticker_text
 from veil.core.agent_types import UserError, whisper_payload
 from veil.core.model_settings import SettingsError
+from veil.phone_activity import activity_revision
 from veil.server import chat_timeline
 from veil.server.chat_translation import translate_bubble
 from veil.server.http_transport import (
@@ -60,10 +61,10 @@ class ChatRoutes:
                     if env_lock is not None:
                         env_lock.release()
         context = (query.get('context') or ['full'])[0]
-        revision = chat_timeline.sync_footprints(self.hub)
         snapshot = self.hub.snapshot(after, compact=compact, context=context)
-        if revision is not None:
-            snapshot['footprint_revision'] = revision
+        chat = self.hub.chat
+        if chat and getattr(chat, 'store', None):
+            snapshot['footprint_revision'] = activity_revision(chat.store.root / chat.cfg.id)
         return http_response(200, snapshot)
 
     def _post_send(self, body):

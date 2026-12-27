@@ -152,7 +152,7 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
           <section className={panel}>
             <h2 className="font-semibold text-[16px]">连接快捷指令</h2>
             {state.damaged ? <p role="alert">记录损坏，请重新配对或停用并清空。</p> :
-              <p>打开 App、充电等动态会出现在交互通知中，每 10 分钟折成一组。角色正常醒来或聊天时可见，不额外唤醒。</p>}
+              <p>打开 App、充电等动态保留在这里。角色主动使用 check_phone 时可查看，不自动推送、不唤醒。</p>}
             {!paired && <button type="button" className={action} style={VEIL_ACCENT_STYLE}
               disabled={busy} onClick={() => update("pair")}>配对快捷指令</button>}
             {key && <>

@@ -409,23 +409,12 @@ def private_interaction_notices(chat, *, after='', exclude=None, chat_events=Non
     return _interaction_notices(items)
 
 
-def footprint_notices(chat):
-    from veil.phone_activity import phone_events
-    cutoff = _parse_iso((getattr(chat, 'history_window', None) or {}).get('cutoff'))
-    events = phone_events(chat.store.root / chat.cfg.id, cutoff.timestamp() if cutoff else 0)
-    return _interaction_notices(events, footprints=True)
-
-
-def _interaction_notices(items, *, footprints=False):
+def _interaction_notices(items):
     buckets = OrderedDict()
     for item in items:
         dt = _parse_iso(item['time'])
         key = dt.astimezone().strftime(f'%Y-%m-%d %H:{(dt.astimezone().minute // 10) * 10:02d}') if dt else ''
         buckets.setdefault(key, []).append(item)
-    if footprints:
-        return [{'time': group[-1]['time'], 'bucket': key,
-                 'content': '\n'.join(f"{item['time'][11:19]} · {item['text']}" for item in group)}
-                for key, group in buckets.items()]
     return [{'role': 'system', 'origin': 'private_interaction_notice', 'private_notice': True,
              'time': items[-1]['time'], 'content': '\n'.join(
                  f"{local_time_label(i['time'])} · {i['text']}" + (f" [chat:{i['message_id']}]" if i['message_id'] else '')

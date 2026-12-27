@@ -128,7 +128,6 @@ export interface ChatMessage {
   sentAt?: string;
   hasHeart?: boolean;
   optionalInteraction?: boolean;
-  footprints?: boolean;
   pat?: { actor: "user" | "character"; body: string; history: boolean };
   quote?: {
     id?: string;
