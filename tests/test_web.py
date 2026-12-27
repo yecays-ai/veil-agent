@@ -670,12 +670,14 @@ output_cny_per_million = "8"
             self.assertEqual(status, 200)
             key = body['record']['id']
             clock.return_value = '2026-12-26T10:00:00+08:00'
-            args = {'id': key, 'occurrence_day': '2026-12-25'}
+            args = {'id': key, 'occurrence_day': '2026-12-25', 'expected_revision': body['record']['revision']}
             self.assertEqual(self.call('/api/life', {**args, 'occurrence_day': '2026-12-26', 'state': 'completed'})[0], 400)
             self.assertEqual(self.call('/api/life', {**args, 'state': 'completed'})[0], 200)
             payload = self.call('/api/life')[1]
             self.assertEqual(payload['daily_checks']['days']['2026-12-25'][key]['state'], 'completed')
             self.assertEqual(payload['records'][0]['date'], '2026-12-25')
+            self.assertEqual(self.call('/api/life', {**args, 'state': 'active'})[0], 400)
+            args['expected_revision'] = payload['records'][0]['revision']
             self.assertEqual(self.call('/api/life', {**args, 'state': 'active'})[0], 200)
             self.assertEqual(chat.life_records.invoke({'action': 'followup', 'id': key, 'date': '2026-12-25', 'followup_status': 'completed'})[1], '成功')
             payload = self.call('/api/life')[1]
@@ -749,6 +751,7 @@ output_cny_per_million = "8"
         payload = self.call('/api/life')[1]
         self.assertEqual(payload['periods'], [period])
         self.assertEqual(payload['records'][0]['content'], 'A message on the fridge')
+        opened_revision = payload['records'][0]['revision']
 
         def call(args, key):
             return fixture.tool_call('life_record', json.dumps(args), key)
@@ -780,6 +783,8 @@ output_cny_per_million = "8"
         payload = self.call('/api/life')[1]
         sticky, = payload['records']
         self.assertEqual(sticky['replies'][0]['content'], 'I found your note.')
+        self.assertEqual(self.call('/api/life', {
+            'id': sticky['id'], 'delete': True, 'expected_revision': opened_revision})[0], 400)
         self.assertEqual(payload['periods'], [period])
         self.assertFalse(any(e['kind'] == 'notice' for e in self.hub.events))
         self.assertEqual(self.call('/api/life', {'period': {'previous': period['start'], 'delete': True}}),
@@ -813,6 +818,7 @@ output_cny_per_million = "8"
         visible, = self.call('/api/life')[1]['records']
         self.assertEqual(visible['content'], 'A message on the fridge')
         self.assertEqual(visible['replies'], [{**archived, 'id': 'legacy-0'}])
+        self.assertGreater(visible['revision'], sticky['revision'])
         kept = chat.life_records.read()[0]['replies']
         self.assertEqual(kept[1]['content'], 'I found your note.')
         self.assertTrue(kept[1]['removed_at'])
@@ -1396,8 +1402,8 @@ output_cny_per_million = "8"
                 calls.append(('edit', memory_id, changes))
                 return True, 'saved'
 
-            def panel_delete(self, memory_id):
-                calls.append(('delete', memory_id))
+            def panel_delete(self, memory_id, *, expected_sha256):
+                calls.append(('delete', memory_id, expected_sha256))
                 return False, 'not confirmed'
 
         self.hub.memory_tools = FixtureMemoryTools()
@@ -1408,9 +1414,10 @@ output_cny_per_million = "8"
             self.assertEqual(self.call('/api/memory/edit', {'id': 'fixture-id', 'changes': {'title': 'New'},
                                                            'expected_sha256': 'a' * 64}),
                              (200, {'ok': True, 'message': 'saved'}))
-        self.assertEqual(self.call('/api/memory/delete', {'id': 'fixture-id'})[0], 409)
+        self.assertEqual(self.call('/api/memory/delete', {'id': 'fixture-id'})[0], 400)
+        self.assertEqual(self.call('/api/memory/delete', {'id': 'fixture-id', 'expected_sha256': 'v2:old'})[0], 409)
         self.assertEqual(self.call('/api/memory/delete', {'nope': 1})[0], 400)
-        self.assertEqual(calls, [('edit', 'fixture-id', {'title': 'New'}), ('delete', 'fixture-id')])
+        self.assertEqual(calls, [('edit', 'fixture-id', {'title': 'New'}), ('delete', 'fixture-id', 'v2:old')])
 
     def test_image_upload_is_token_bound_persisted_and_shown_as_one_chat_event(self):
         png = b'\x89PNG\r\n\x1a\nfictional'

@@ -33,16 +33,15 @@
   }
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
-
 .font-serif-num {
   font-family: var(--font-serif-num);
   font-variant-numeric: tabular-nums;
 }
 
-/* The parent shell sends its view alpha so VEIL theme atmosphere & wallpaper shine through. */
+html[data-theme] {
+  --bookkeeping-alpha: 0.78;
+  --bookkeeping-page-alpha: 0;
+}
 .bookkeeping-page{background:color-mix(in srgb,var(--veil-ledger-shell-solid,#f9f6f0) calc(var(--bookkeeping-page-alpha,var(--bookkeeping-alpha,1))*100%), transparent)}
 @media(min-width:640px){.bookkeeping-preview{background:color-mix(in srgb,var(--veil-ledger-surface-muted,#efeae1) calc(var(--bookkeeping-alpha,1)*100%), transparent)}}
 .bookkeeping-top{background:color-mix(in srgb,var(--veil-ledger-shell-solid,#f9f6f0) calc(var(--bookkeeping-alpha,1)*72%), transparent)}
@@ -51,7 +50,6 @@
 .bookkeeping-sheet[open]{display:flex;align-items:flex-end;justify-content:center}
 .bookkeeping-sheet::backdrop{background:#231d1961;backdrop-filter:blur(2px);animation:fadeInBackdrop .18s ease-out forwards}
 
-/* Warm subtle paper card shadow */
 .warm-card {
   background-color: color-mix(in srgb,var(--veil-ledger-surface-strong,#fffdf9) calc(var(--bookkeeping-alpha,1)*100%), transparent);
   border: 1px solid var(--veil-ledger-border,rgba(226,217,203,.85));
@@ -83,7 +81,6 @@
   to { transform: rotateY(0); }
 }
 
-/* Modal / Bottom Sheet Transitions */
 @keyframes sheetSlideUp {
   from {
     opacity: 0;

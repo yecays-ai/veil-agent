@@ -96,7 +96,7 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
         try:
             tools = self.hub.memory_tools
             extra = {}
-            if url.path in ('/api/memory/edit', '/api/memory/restore-version'):
+            if url.path in ('/api/memory/edit', '/api/memory/restore-version', '/api/memory/delete'):
                 expected_sha = body.get('expected_sha256')
                 if not isinstance(expected_sha, str) or not expected_sha:
                     return http_response(400, {'error': '缺少内容校验值，请刷新记忆页后重试。'})
@@ -117,7 +117,7 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                                                if isinstance(body.get('changes'), dict) else {},
                                                expected_sha256=expected_sha)
             elif url.path == '/api/memory/delete':
-                ok, message = tools.panel_delete(body['id'])
+                ok, message = tools.panel_delete(body['id'], expected_sha256=expected_sha)
             elif url.path == '/api/memory/versions':
                 versions = tools.panel_versions(body['id'], compare=True)
                 extra = {'versions': versions or []}
@@ -166,7 +166,9 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
         else:
             try:
                 if 'daily_budget_cny' in body:
-                    experience.set_daily_budget(body['daily_budget_cny'])
+                    cap = experience.set_daily_budget(body['daily_budget_cny'], previous=body.get('previous_daily_budget_cny'))
+                    if cap is None:
+                        return http_response(409, {'error': '预算已在另一端修改，请核对后再保存。'})
                 elif isinstance(enabled, bool):
                     experience.set_enabled(enabled)
                 else:

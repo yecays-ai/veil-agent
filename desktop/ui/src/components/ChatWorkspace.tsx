@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type ComponentProps, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { ChatMessage, NavId, ReasoningEffort, StickerCatalog } from "../types/veil";
 import type { MobilePushState } from "../mobileTransport";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 import type { TimelineSignals, useLiveTimeline } from "../useLiveTimeline";
-import { api, changesQuote, isConversationMessage, projectEvents, decorateChatMessage, previewChatText, fetchArchive } from "../liveChat";
+import { api, createRecord, changesQuote, isConversationMessage, projectEvents, decorateChatMessage, previewChatText, fetchArchive } from "../liveChat";
 import { fetchStickerCatalog } from "../stickerCatalog";
-import { encodeFile, useChatDelivery, type SelectedQuote } from "../useChatDelivery";
-import { TopModelIsland } from "./TopModelIsland";
+import { encodeFile, useChatDelivery, type useChatDraft } from "../useChatDelivery";
+import type { ModelPickerProps } from "./TopModelIsland";
 import { ChatStage } from "./ChatStage";
 import { ChatComposer } from "./ChatComposer";
 import { ChatSettingsDrawer } from "./ChatSettingsDrawer";
@@ -17,11 +17,12 @@ import { useStoredString } from "./uiPrimitives";
 export type ChatIntentPayload =
   | { type: "date"; day: string }
   | { type: "message"; id: string }
-  | { type: "approval"; id: string }
+  | { type: "notification"; id?: string }
   | { type: "clearArchive" };
 export type ChatIntent = (ChatIntentPayload & { seq: number }) | null;
 
 interface ChatWorkspaceProps {
+  draft: ReturnType<typeof useChatDraft>;
   chatScope: boolean;
   mobile: boolean;
   onBackMobile?: () => void;
@@ -30,7 +31,7 @@ interface ChatWorkspaceProps {
   stickerCatalog: StickerCatalog;
   signals: { current: TimelineSignals };
   pendingApprovals: ReturnType<typeof usePendingApprovals>;
-  modelIsland: ComponentProps<typeof TopModelIsland>;
+  modelIsland: ModelPickerProps;
   reasoningEffort: ReasoningEffort;
   effortOptions: ReasoningEffort[];
   onChangeEffort: (next: ReasoningEffort) => void;
@@ -44,8 +45,8 @@ interface ChatWorkspaceProps {
   onChangeChatWallpaper: (url: string | null) => void;
   intent: ChatIntent;
   onNavigate: (id: NavId) => void;
-  onOpenMemoryReview: () => void;
-  onToggleFavorite: (id: string, favorite?: boolean) => void;
+  onOpenLifeRecord: (id: string) => void;
+  onToggleFavorite: (id: string, favorite: boolean) => Promise<boolean>;
   phonePush?: MobilePushState | null;
   onPhonePush?: (enabled: boolean) => void;
   fail: (e: unknown) => void;
@@ -53,6 +54,7 @@ interface ChatWorkspaceProps {
 }
 
 export function ChatWorkspace({
+  draft,
   chatScope,
   mobile,
   onBackMobile,
@@ -75,7 +77,7 @@ export function ChatWorkspace({
   onChangeChatWallpaper,
   intent,
   onNavigate,
-  onOpenMemoryReview,
+  onOpenLifeRecord,
   onToggleFavorite,
   phonePush,
   onPhonePush,
@@ -83,18 +85,17 @@ export function ChatWorkspace({
   setError,
 }: ChatWorkspaceProps) {
   const { messages, setMessages, snapshot, setSnapshot, together, balance, queuedReplies,
-    flushReplies, setLifeRevision, relationship, setRelationship } = timeline;
+    flushReplies, relationship, setRelationship } = timeline;
   const { approvals, approvalError, decideApproval } = pendingApprovals;
   const [revealedWhispers, setRevealedWhispers] = useState<Set<string>>(() => new Set());
   const [searchDate, setSearchDate] = useState<string | null>(null);
   const [archiveContext, setArchiveContext] = useState<ChatMessage[] | null>(null);
   const [jumpTo, setJumpTo] = useState<string | null>(null);
   const [approvalTarget, setApprovalTarget] = useState<string | null>(null);
-  const [quote, setQuote] = useState<SelectedQuote | null>(null);
+  const { quote, setQuote, lock, sending, setSending } = draft;
   const [translationRaw, setTranslationRaw] = useStoredString("veil.chat.translation");
   const translation = translationRaw === "1";
   const toggleTranslation = () => setTranslationRaw(translation ? "0" : "1");
-  const [sending, setSending] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<string[] | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
@@ -103,11 +104,7 @@ export function ChatWorkspace({
   const showInteraction = showInteractionRaw === "true";
 
   const tray = useRef(false);
-  const lock = useRef(false);
   const locateSeq = useRef(0);
-  const stickyRequest = useRef(new Map<string, string>());
-  const cardRequests = useRef(new Map<string, string>());
-  const cardInFlight = useRef(new Set<string>());
   const client = useRef(crypto.randomUUID());
   const seq = useRef(0);
   const composing = useRef<boolean | undefined>(false);
@@ -132,11 +129,8 @@ export function ChatWorkspace({
   }
 
   const delivery = useChatDelivery({
-    lock,
-    setSending,
+    draft,
     setMessages,
-    setQuote,
-    quote,
     supportsReplyTo: snapshot?.supports_reply_to,
     setError,
     flushReplies,
@@ -157,8 +151,11 @@ export function ChatWorkspace({
         return e.edited ? { ...old, content: previewChatText(e.text) } : null;
       });
     }
-    setArchiveContext((old) => old && projectEvents(old, events.filter((e) => e.kind === "voice_status" || (e.message_id &&
-      old.some((m) => m.id === e.message_id || (m.quote?.id === e.message_id && changesQuote(e)))))));
+    setArchiveContext((old) => {
+      if (!old) return null;
+      const updates = events.filter((e) => e.kind === "voice_status" || e.kind.startsWith("message_") || changesQuote(e));
+      return updates.length ? projectEvents(old, updates) : old;
+    });
   } };
 
   useEffect(() => {
@@ -184,7 +181,7 @@ export function ChatWorkspace({
   async function locateMessage(id: string) {
     const sequence = ++locateSeq.current;
     try {
-      const rows = messages.some((m) => m.id === id) ? null : await fetchArchive(new URLSearchParams({ id }));
+      const rows = messages.some((m) => m.id === id) ? null : (await fetchArchive(new URLSearchParams({ id }))).items;
       if (sequence !== locateSeq.current) return;
       if (rows && !rows.some((m) => m.id === id)) throw Error("找不到原消息");
       setArchiveContext(rows);
@@ -196,47 +193,23 @@ export function ChatWorkspace({
 
   useEffect(() => {
     if (!intent) return;
-    if (intent.type === "clearArchive") {
-      ++locateSeq.current;
-      setArchiveContext(null);
-    } else if (intent.type === "date") {
-      ++locateSeq.current;
-      setArchiveContext(null);
-      setSearchDate(intent.day);
-    } else if (intent.type === "approval") {
-      if (intent.id.startsWith("live-")) setJumpTo("event-" + intent.id.slice(5));
-      else setApprovalTarget(intent.id);
-    } else if (intent.type === "message") {
-      void locateMessage(intent.id);
-    }
+    ++locateSeq.current;
+    setArchiveContext(null);
+    setChatSettingsOpen(false);
+    setSearchDate(intent.type === "date" ? intent.day : null);
+    const id = intent.type === "notification" ? intent.id : undefined;
+    const live = id && id.startsWith("live-");
+    setApprovalTarget(id && !live ? id : null);
+    setJumpTo(live ? "event-" + id.slice(5) : null);
+    if (intent.type === "message") void locateMessage(intent.id);
   }, [intent?.seq]);
 
-  async function action(act: string, id: string, extra: Record<string, unknown> = {}) {
-    try {
-      await api("/api/message/action", { action: act, message_id: id, ...extra });
-      return true;
-    } catch (e) {
-      fail(e);
-      return false;
-    }
+  function failed(error: unknown) {
+    fail(error);
+    return false;
   }
-
-  async function sendCard(act: string, payload: Record<string, string>) {
-    const key = JSON.stringify([act, payload]);
-    if (cardInFlight.current.has(key)) return false;
-    const client_id = cardRequests.current.get(key) || crypto.randomUUID();
-    cardRequests.current.set(key, client_id);
-    cardInFlight.current.add(key);
-    try {
-      await api("/api/message/action", { action: act, card: { ...payload, client_id } });
-      cardRequests.current.delete(key);
-      return true;
-    } catch (e) {
-      fail(e);
-      return false;
-    } finally {
-      cardInFlight.current.delete(key);
-    }
+  function action(action: string, message_id?: string, emoji?: string) {
+    return api("/api/message/action", {action, message_id, emoji}).then(() => true, failed);
   }
 
   const replying = !!snapshot?.busy;
@@ -312,8 +285,7 @@ export function ChatWorkspace({
       {archiveContext && (
         <button
           type="button"
-          className="text-xs self-center rounded-full px-3 py-1 cursor-pointer"
-          style={{ color: "var(--veil-accent)", background: "var(--veil-accent-soft)" }}
+          className="text-xs self-center rounded-full px-3 py-1 cursor-pointer text-accent bg-accent-soft"
           onClick={() => { ++locateSeq.current; setArchiveContext(null); setJumpTo(null); }}
         >
           返回当前聊天
@@ -323,7 +295,8 @@ export function ChatWorkspace({
         onBackMobile={onBackMobile}
         messages={visibleMessages}
         arrivalReady={!!snapshot && !archiveContext}
-        onOpenMemoryReview={onOpenMemoryReview}
+        onOpenLifeRecord={onOpenLifeRecord}
+        onUndoCalendar={(id) => void api("/api/life", { undo_auto: id }).catch(fail)}
         approvalSlot={
           !archiveContext ? (
             <PendingApprovalCards approvals={approvals} error={approvalError} onDecide={decideApproval} target={approvalTarget} />
@@ -342,27 +315,24 @@ export function ChatWorkspace({
         searchOpen={searchDate !== null}
         searchInitialDateKey={searchDate || null}
         onToggleSearch={() => setSearchDate((v) => (v === null ? "" : null))}
-        onToggleBookmark={(id, favorite) => archiveContext ? void action("favorite", id, { favorite: favorite ?? !archiveContext.find((m) => m.id === id)?.bookmarkedByUser }) : onToggleFavorite(id, favorite)}
+        onToggleBookmark={onToggleFavorite}
+        archiveRevision={timeline.archiveRevision}
         pendingApprovalId={snapshot?.pending}
         onAnswerApproval={async (id, answer) => {
           try {
             await api("/api/approve", { id, answer });
-            setSnapshot((old) => old && { ...old, pending: null });
+            setSnapshot(old => old?.pending === id ? {...old, pending: null} : old);
           } catch (e) {
             fail(e);
           }
         }}
         onQuoteMessage={(message) => { ++locateSeq.current; setQuote({ ...message, selection: Symbol(), content: previewChatText(message.content) }); setArchiveContext(null); setJumpTo(null); }}
-        onReactMessage={(id, emoji) => void action("react", id, { emoji })}
-        onEditMessage={(id, content) => action("edit", id, { content })}
+        onReactMessage={(id, emoji) => void action("react", id, emoji)}
         onDeleteMessage={(ids) => setDeleteTarget(Array.isArray(ids) ? ids : [ids])}
         onRecallMessage={(id) => void action("recall", id)}
         onRegenerateMessage={archiveContext || chatOccupied ? undefined : (id) => void action("regenerate", id)}
-        onAcceptTransfer={(id) => void action("card_receive", id)}
-        onOpenGift={(id) => void action("card_accept", id)}
-        onDeclineCard={(id) => void action("card_decline", id)}
         onRevealWhisper={(id) => setRevealedWhispers((old) => new Set(old.has(id) ? [...old].filter((value) => value !== id) : [...old, id]))}
-        onNudgePeter={() => api("/api/message/action", { action: "pat" }).then(() => true).catch((e) => { fail(e); return false; })}
+        onNudgePeter={() => action("pat")}
         onOpenLedger={() => onNavigate("ledger")}
         onOpenFavorites={() => onNavigate("favorites")}
         onOpenJournal={() => onNavigate("journal")}
@@ -380,6 +350,7 @@ export function ChatWorkspace({
       />
       {!archiveContext && (
         <ChatComposer
+          draft={draft}
           onSend={delivery.sendText}
           onDraftChange={delivery.editDraft}
           onSendSticker={delivery.sendSticker}
@@ -388,25 +359,12 @@ export function ChatWorkspace({
           onStickerUpload={async (file, pack) =>
             fetchStickerCatalog({ pack, name: file.name.replace(/\.[^.]+$/, "").slice(0, 10) || "表情", data: await encodeFile(file) }, true)
           }
-          stickers={stickers}
           onSendVoice={delivery.sendVoice}
-          onSendTransfer={(amount, note) => sendCard("create_transfer", { amount: amount.toFixed(2), note })}
-          onSendGift={(icon, content) => sendCard("create_gift", { icon, content })}
+          onSendTransfer={(amount, note) => createRecord("create_transfer", {amount: amount.toFixed(2), note}).catch(failed)}
+          onSendGift={(icon, content) => createRecord("create_gift", {icon, content}).catch(failed)}
           onSendWhisper={delivery.sendWhisper}
           onSendDecision={delivery.sendDecision}
-          onAddStickyNote={async (content) => {
-            const id = stickyRequest.current.get(content) || crypto.randomUUID().replaceAll("-", "");
-            stickyRequest.current.set(content, id);
-            try {
-              await api("/api/life", { create_id: id, kind: "sticky", content });
-              stickyRequest.current.delete(content);
-              setLifeRevision((v) => v + 1);
-              return true;
-            } catch (e) {
-              fail(e);
-              return false;
-            }
-          }}
+          onAddStickyNote={(content) => createRecord("life", {kind: "sticky", content}).catch(failed)}
           onReplyAction={reply}
           onTrayOpenChange={(open) => {
             tray.current = open;
@@ -435,8 +393,7 @@ export function ChatWorkspace({
           </button>
           <button
             type="button"
-            className="px-4 py-2 rounded-full text-sm cursor-pointer"
-            style={{ color: "var(--veil-danger)", background: "var(--veil-surface-muted)" }}
+            className="px-4 py-2 rounded-full text-sm cursor-pointer text-danger bg-surface-muted"
             disabled={deleting}
             onClick={deleteMessage}
           >
@@ -446,10 +403,10 @@ export function ChatWorkspace({
       </ModalShell>
       <ModalShell open={confirmNew} onClose={() => setConfirmNew(false)} ariaLabel="新对话" maxWidth="max-w-[320px]" zIndex="z-[90]" role="alertdialog">
         <h2 className="text-base font-medium">开启新对话？</h2>
-        <p className="mt-2 text-sm" style={{color:"var(--veil-ink-muted)"}}>历史聊天会保留，只重置当前对话上下文。</p>
+        <p className="mt-2 text-sm text-ink-muted">历史聊天会保留，只重置当前对话上下文。</p>
         <div className="flex justify-end gap-2 mt-4">
           <button type="button" onClick={() => setConfirmNew(false)} className="px-4 py-2 rounded-full text-sm">取消</button>
-          <button type="button" disabled={newConversationDisabled} onClick={() => { if (newConversationDisabled || lock.current) return; setConfirmNew(false); setChatSettingsOpen(false); void delivery.send("/new"); }} className="px-4 py-2 rounded-full text-sm" style={{background:"var(--veil-accent-soft)",color:"var(--veil-accent)"}}>开始</button>
+          <button type="button" disabled={newConversationDisabled} onClick={() => { if (newConversationDisabled || lock.current) return; setConfirmNew(false); setChatSettingsOpen(false); void delivery.send("/new"); }} className="px-4 py-2 rounded-full text-sm bg-accent-soft text-accent">开始</button>
         </div>
       </ModalShell>
       <ChatSettingsDrawer

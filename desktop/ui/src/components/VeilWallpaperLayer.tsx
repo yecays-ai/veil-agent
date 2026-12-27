@@ -1,6 +1,5 @@
 import type { ThemeId } from "../types/veil";
 
-// Single source of truth for VEIL's four visual themes across desktop rail, settings cards, and phone shell.
 export const THEME_OPTIONS: {
   id: ThemeId; native: string; name: string; cardName: string; phoneName: string; desc: string;
   swatch: string; accent: string; bg: string; ai: string; user: string; userInk: string; ink: string;

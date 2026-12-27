@@ -159,7 +159,7 @@ export function HairlineSwitch({
 export function Field({ label, children, plain = false }: { label: string; children: ReactNode; plain?: boolean }) {
   return (
     <label className="block text-xs space-y-1">
-      {plain ? label : <span style={VEIL_MUTED}>{label}</span>}
+      {plain ? label : <span className="text-ink-muted">{label}</span>}
       {children}
     </label>
   );
@@ -283,8 +283,7 @@ export function UnderlineTabs<T extends string>({
             {label}
             {selected && (
               <span
-                className="absolute left-0 right-0 bottom-0 h-[2px] rounded-full"
-                style={{ backgroundColor: "var(--veil-accent)" }}
+                className="absolute left-0 right-0 bottom-0 h-[2px] rounded-full bg-accent"
               />
             )}
           </button>
@@ -296,7 +295,6 @@ export function UnderlineTabs<T extends string>({
 
 export function WallpaperPickerCard({
   title,
-  description,
   imageUrl,
   onChange,
   uploadLabel = "上传图片",
@@ -310,7 +308,6 @@ export function WallpaperPickerCard({
   onBlur,
 }: {
   title: string;
-  description: string;
   imageUrl: string | null;
   onChange: (dataUrl: string | null) => void;
   uploadLabel?: string;
@@ -328,16 +325,10 @@ export function WallpaperPickerCard({
     <section className={className} style={strong ? VEIL_PANEL_STYLE : VEIL_CARD_STYLE}>
       {crop.dialog}
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div>
-          <h3 className={strong ? "text-[14.5px] font-semibold" : "text-[13.5px] font-semibold"}>{title}</h3>
-          <p className="text-[11.5px] mt-0.5" style={VEIL_MUTED}>
-            {description}
-          </p>
-        </div>
+        <h3 className={strong ? "text-[14.5px] font-semibold" : "text-[13.5px] font-semibold"}>{title}</h3>
         <div className="flex items-center gap-1.5 shrink-0">
           <ImageFilePicker
-            className="px-3 py-1.5 rounded-full text-[12px] font-medium cursor-pointer"
-            style={VEIL_ACCENT_STYLE}
+            className="px-3 py-1.5 rounded-full text-[12px] font-medium cursor-pointer bg-accent text-accent-ink"
             label={imageUrl ? replaceLabel : uploadLabel}
             accept="image/*"
             onChoose={(file) => void crop.choose(file, {
@@ -354,8 +345,7 @@ export function WallpaperPickerCard({
             <button
               type="button"
               onClick={() => onChange(null)}
-              className="px-2.5 py-1.5 rounded-full text-[12px] cursor-pointer"
-              style={VEIL_PANEL_STYLE}
+              className="px-2.5 py-1.5 rounded-full text-[12px] cursor-pointer veil-card-strong"
             >
               {clearLabel}
             </button>
@@ -420,7 +410,6 @@ export function RangeSliders({
 
 export function CustomCssSection({
   title,
-  description,
   value,
   onChange,
   presets,
@@ -428,7 +417,6 @@ export function CustomCssSection({
   className = "rounded-[20px] p-4 space-y-3",
 }: {
   title: string;
-  description: string;
   value: string;
   onChange: (next: string) => void;
   presets: readonly (readonly [string, string])[];
@@ -438,12 +426,7 @@ export function CustomCssSection({
   return (
     <section className={className} style={VEIL_CARD_STYLE}>
       <div className="flex items-start justify-between gap-2 flex-wrap">
-        <div>
-          <h3 className="text-[14px] font-semibold">{title}</h3>
-          <p className="text-[11.5px] mt-0.5" style={VEIL_MUTED}>
-            {description}
-          </p>
-        </div>
+        <h3 className="text-[14px] font-semibold">{title}</h3>
         {value && (
           <button
             type="button"
@@ -462,8 +445,7 @@ export function CustomCssSection({
             key={label}
             type="button"
             onClick={() => onChange(value ? `${value.trimEnd()}\n\n${snippet}` : snippet)}
-            className="px-2.5 py-1 rounded-full text-[11.5px] cursor-pointer transition-colors hover:brightness-95"
-            style={{ backgroundColor: "var(--veil-surface-muted)", color: "var(--veil-ink-secondary)" }}
+            className="px-2.5 py-1 rounded-full text-[11.5px] cursor-pointer transition-colors hover:brightness-95 bg-surface-muted text-ink-secondary"
           >
             + {label}
           </button>

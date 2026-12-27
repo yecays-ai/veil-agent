@@ -155,7 +155,7 @@ export function WidgetCard({ kind, summary }: { kind: WidgetKind; summary: LiveP
             <span className="w-avatar-dot !w-7 !h-7 !text-[11px]" aria-label={summary.lastMessageAuthor}>
               {Array.from(summary.lastMessageAuthor)[0]?.toUpperCase()}
             </span>
-            <div className="w-msg-bubble line-clamp-2">{summary.lastMessageText || "点这里打开对话，随时聊聊今天发生了什么。"}</div>
+            <div className="w-msg-bubble line-clamp-2">{summary.lastMessageText || "暂无消息"}</div>
           </div>
           <div className="flex justify-between items-center">
             <Equalizer playing />

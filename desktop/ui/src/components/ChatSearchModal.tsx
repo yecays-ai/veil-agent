@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Calendar, ChevronRight, Copy, FileText, Gift, Image as ImageIcon, Link2, Search, User, X } from "lucide-react";
-import { copyText, decorateChatMessage, fetchArchivePage, previewChatText } from "../liveChat";
+import { copyText, decorateChatMessage, fetchArchive, previewChatText } from "../liveChat";
 import { useStickerCatalog } from "../stickerCatalog";
 import type { ChatMessage } from "../types/veil";
 import { ArchiveMedia } from "./ChatRichCards";
@@ -31,6 +31,7 @@ function cardSummary(msg: ChatMessage) {
 
 export function ChatSearchModal({
   open,
+  revision,
   mode,
   initialDateKey,
   onClose,
@@ -40,6 +41,7 @@ export function ChatSearchModal({
   activity = {},
 }: {
   open: boolean;
+  revision: number;
   mode: "desktop" | "mobile";
   initialDateKey?: string | null;
   onClose: () => void;
@@ -59,6 +61,7 @@ export function ChatSearchModal({
   const [more, setMore] = useState(false);
   const [preview, setPreview] = useState<ChatMessage | null>(null);
   const request = useRef(0);
+  const loadedKey = useRef("");
   const input = useRef<HTMLInputElement>(null);
 
   const params = new URLSearchParams({ kind: tab === "date" ? "all" : tab, q: query });
@@ -71,10 +74,15 @@ export function ChatSearchModal({
     setLoading(true);
     setError("");
     try {
-      const page = await fetchArchivePage(new URLSearchParams(key), append ? rows.length : 0);
+      const count = !append && loadedKey.current === key ? rows.length : 1;
+      const page = await fetchArchive(new URLSearchParams(key), append ? rows.length : 0, count);
       if (generation !== request.current) return;
-      setRows((prior) => (append ? [...prior, ...page.items.filter((m) => !prior.some((p) => p.id === m.id))] : page.items));
-      setTotal(page.total ?? page.items.length);
+      loadedKey.current = key;
+      const merged = append ? [...rows, ...page.items] : page.items;
+      const unique = new Map(merged.map((item) => [item.id, item]));
+      setRows([...unique.values()]);
+      setPreview((old) => old ? unique.get(old.id) ?? null : null);
+      setTotal(page.total);
       setMore(page.more);
     } catch (e) {
       if (generation === request.current) setError(errorMessage(e));
@@ -84,20 +92,24 @@ export function ChatSearchModal({
   }
 
   useEffect(() => {
-    if (!open) return;
+    setPreview(null);
     setRows([]);
     setTotal(0);
     setMore(false);
+  }, [open, key]);
+
+  useEffect(() => {
+    if (!open) return;
     setLoading(true);
     const timer = setTimeout(() => void load(), query ? 220 : 0);
     return () => {
       clearTimeout(timer);
       request.current++;
     };
-  }, [open, key]);
+  }, [open, key, revision]);
 
   useEffect(() => {
-    if (!open) return setPreview(null);
+    if (!open) return;
     if (initialDateKey) {
       setTab("date");
       setDay(initialDateKey);
@@ -113,7 +125,7 @@ export function ChatSearchModal({
   const displayRows = rows.map((m) => decorateChatMessage(m, stickers, catalog.history));
   const locate = (id: string) => { onJumpToMessage(id); onClose(); };
   const meta = (msg: ChatMessage) => (
-    <span className="text-[11px]" style={VEIL_MUTED}>
+    <span className="text-[11px] text-ink-muted">
       {msg.sender === "user" ? userName : peterName} · {msg.dateKey?.slice(5)} {msg.timestamp}
     </span>
   );
@@ -123,6 +135,7 @@ export function ChatSearchModal({
       {!mobile && <div className="absolute inset-0 bg-black/25 backdrop-blur-[3px]" onClick={onClose} />}
       <div
         role="dialog"
+        aria-modal="true"
         aria-label="查找聊天记录"
         className={`relative z-10 flex flex-col overflow-hidden w-full ${mobile ? "h-full" : "max-w-[740px] h-[min(640px,84vh)] rounded-[28px]"}`}
         style={{
@@ -198,13 +211,13 @@ export function ChatSearchModal({
               <CalendarMonth selected={day} onSelect={setDay} activity={activity} />
             </div>
           )}
-          {error && <p role="alert" className="text-sm py-4" style={{ color: "var(--veil-danger)" }}>{error}</p>}
-          {!error && !loading && !displayRows.length && <p className="py-10 text-center text-sm" style={VEIL_MUTED}>没有找到匹配的记录</p>}
+          {error && <p role="alert" className="text-sm py-4 text-danger">{error}</p>}
+          {!error && !loading && !displayRows.length && <p className="py-10 text-center text-sm text-ink-muted">没有找到匹配的记录</p>}
           <div className={tab === "media" ? "grid grid-cols-2 sm:grid-cols-3 gap-3" : "space-y-2.5"}>
             {displayRows.map((msg) =>
               tab === "media" ? (
                 <article key={msg.id} className="veil-card-strong rounded-[18px] overflow-hidden">
-                  <div className="h-28 flex items-center justify-center relative overflow-hidden" style={{ background: "var(--veil-surface-muted)" }}>
+                  <div className="h-28 flex items-center justify-center relative overflow-hidden bg-surface-muted">
                     <ArchiveMedia message={msg} />
                     {(msg.media?.kind === "image" || msg.sticker) && (
                       <button className="absolute inset-0 cursor-pointer" aria-label="查看原图" onClick={() => setPreview(msg)} />
@@ -213,7 +226,7 @@ export function ChatSearchModal({
                   <div className="p-2.5 flex flex-col gap-1">
                     <span className="text-[13px] truncate">{msg.sticker?.label || msg.media?.name || (msg.media?.kind === "voice" ? "语音" : msg.content)}</span>
                     {meta(msg)}
-                    <button className="text-[11px] text-right cursor-pointer" style={{ color: "var(--veil-accent)" }} onClick={() => locate(msg.id)}>
+                    <button className="text-[11px] text-right cursor-pointer text-accent" onClick={() => locate(msg.id)}>
                       定位原消息
                     </button>
                   </div>
@@ -222,7 +235,7 @@ export function ChatSearchModal({
                 <article key={msg.id} className="veil-card-strong rounded-[18px] p-3.5 flex flex-col gap-1.5">
                   <div className="flex items-center justify-between">
                     {meta(msg)}
-                    <button className="flex items-center gap-1 text-xs cursor-pointer" style={{ color: "var(--veil-accent)" }} onClick={() => locate(msg.id)}>
+                    <button className="flex items-center gap-1 text-xs cursor-pointer text-accent" onClick={() => locate(msg.id)}>
                       定位 <ChevronRight size={13} />
                     </button>
                   </div>
@@ -235,8 +248,7 @@ export function ChatSearchModal({
                   )}
                   {tab === "links" && (
                     <button
-                      className="self-end flex items-center gap-1 text-xs cursor-pointer"
-                      style={VEIL_MUTED}
+                      className="self-end flex items-center gap-1 text-xs cursor-pointer text-ink-muted"
                       onClick={() => void copyText(msg.content.match(/https?:\/\/[^\s<>]+/)?.[0] || msg.content)}
                     >
                       <Copy size={12} />复制链接
@@ -246,7 +258,7 @@ export function ChatSearchModal({
               ),
             )}
           </div>
-          {loading && <p className="py-4 text-center text-xs" style={VEIL_MUTED}>读取中…</p>}
+          {loading && <p className="py-4 text-center text-xs text-ink-muted">读取中…</p>}
           {more && !loading && (
             <button className="block mx-auto px-4 py-2 rounded-full text-xs cursor-pointer" style={buttonStyle} onClick={() => void load(true)}>
               加载更多

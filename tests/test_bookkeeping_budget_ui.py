@@ -61,8 +61,10 @@ class BookkeepingBudgetUiTest(TestCase):
                     frame = page.frame_locator('iframe[title="我们的账本"]')
                     self.assertEqual(fixture.call('/api/bookkeeping', {'action':'save_account','data':{
                         'id':'alipay','name':'支付宝','kind':'alipay','balance_cents':4100}})[0], 200)
+                    card = frame.get_by_role('region', name='双人共享钱包卡')
+                    expect(card).to_contain_text('41.00', timeout=10000)
                     page.reload()
-                    expect(frame.get_by_role('region',name='双人共享钱包卡')).to_contain_text('41.00')
+                    expect(card).to_contain_text('41.00')
                     host = page.locator('iframe[title="我们的账本"]')
                     self.assertLessEqual(abs(host.evaluate('el=>el.clientWidth-el.parentElement.clientWidth')), 2)
                     frame.get_by_role("button", name="调整本月预算").first.click()
@@ -119,6 +121,17 @@ class BookkeepingBudgetUiTest(TestCase):
                         sheet.get_by_role('button', name='保存上限').scroll_into_view_if_needed()
                         expect(sheet.get_by_role('button', name='保存上限')).to_be_visible()
                         page.set_viewport_size({'width':width,'height':height})
+                    if width < 500:
+                        fixture.call('/api/models', {'limits': {'daily_cny': '8', 'monthly_cny': '25'}})
+                        monthly.fill('30')
+                        sheet.get_by_role('button', name='保存上限').click()
+                        expect(sheet.get_by_role('status')).to_contain_text('上限已更新')
+                        self.assertEqual(fixture.call('/api/budget/summary')[1]['daily']['base_limit_cny'], '8')
+                        sheet.get_by_role('button', name='关闭').click()
+                        fixture.call('/api/models', {'limits': {'daily_cny': '10', 'monthly_cny': '25'}})
+                        frame.get_by_role('button', name='刷新数据').click()
+                        expect(overview).to_contain_text('11.00')
+                        frame.get_by_role('button', name='调上限').click()
                     monthly.fill('30')
                     sheet.get_by_role('button', name='保存上限').click()
                     expect(sheet).not_to_be_visible()
@@ -157,7 +170,17 @@ class BookkeepingBudgetUiTest(TestCase):
                     expect(categories.get_by_text('认知巩固')).to_contain_text('日上限')
                     cons = modules.locator('form').filter(has_text='后台认知巩固')
                     revision = fixture.call('/api/budget/summary')[1]['cognitive_consolidation']['settings_revision']
-                    cons.get_by_role('spinbutton',name='间隔').fill('48')
+                    interval = cons.get_by_role('spinbutton',name='间隔')
+                    interval.fill('48')
+                    if width < 500:
+                        fixture.call('/api/brain/consolidation/settings', {'values': {'interval_hours': 36}})
+                        frame.get_by_role('button', name='刷新数据').click()
+                        expect(cons.get_by_role('button', name='保存后台认知巩固')).to_be_disabled()
+                        expect(interval).to_have_value('48')
+                        cons.get_by_text('载入最新值', exact=False).click()
+                        expect(interval).to_have_value('36')
+                        revision = fixture.call('/api/budget/summary')[1]['cognitive_consolidation']['settings_revision']
+                        interval.fill('48')
                     with page.expect_request(lambda request: request.url.endswith('/api/brain/consolidation/settings') and request.method=='POST') as sent:
                         cons.get_by_role('button',name='保存后台认知巩固').click()
                     self.assertEqual(sent.value.post_data_json['expected_revision'], revision)

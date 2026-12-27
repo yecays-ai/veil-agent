@@ -777,7 +777,7 @@ def delete_messages(chat, message_ids):
     return [row for _, row in selected]
 
 
-def edit_message(chat, message_id, content):
+def edit_message(chat, message_id, content, previous_content=None):
     idx, row = message_record(chat, message_id, archive=True)
     if row.get('role') not in ('user', 'assistant') or row.get('recalled'):
         raise UserError('这条消息不能编辑。')
@@ -793,6 +793,8 @@ def edit_message(chat, message_id, content):
         raise UserError('悄悄话格式无效，未保存修改。')
     if content == row['content']:
         return row
+    if previous_content is not None and row['content'] != previous_content:
+        raise UserError('消息已在另一端修改，请重新打开核对。')
     changes = {'message_id': message_id, 'content': content, 'edited_at': now()}
     _change_messages(chat, [(idx, row)], lambda: chat.store.update_record(chat.path, idx, changes))
     return {**row, **changes}

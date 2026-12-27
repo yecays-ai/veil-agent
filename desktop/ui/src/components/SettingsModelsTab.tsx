@@ -37,6 +37,7 @@ function authStatus(endpoint: SettingsEndpoint) {
 }
 
 export type SettingsView = {
+  revision: string;
   presets?: Record<string, Record<string, unknown>>;
   endpoints: SettingsEndpoint[];
   models: Model[];
@@ -74,11 +75,11 @@ function ProviderButton({ active, title, subtitle, onClick }: { active: boolean;
     >
       <div className="min-w-0">
         <div className="text-[13.5px] font-medium truncate">{title}</div>
-        <div className="hidden md:block font-mono-num text-[11px] mt-0.5 truncate" style={{ color: "var(--veil-ink-faint)" }}>
+        <div className="hidden md:block font-mono-num text-[11px] mt-0.5 truncate text-ink-faint">
           {subtitle}
         </div>
       </div>
-      {active && <ChevronRight className="hidden md:block w-3.5 h-3.5 shrink-0" style={{ color: "var(--veil-accent)" }} />}
+      {active && <ChevronRight className="hidden md:block w-3.5 h-3.5 shrink-0 text-accent" />}
     </button>
   );
 }
@@ -285,7 +286,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
                 )}
                 {draftField("名称", endpointForm, setEndpointForm, "name", { required: true })}
                 {endpointForm.auth === "chatgpt_plan" ? (
-                  <p className="text-xs" style={VEIL_MUTED}>使用订阅额度，支持文本模型场景。请在 VEIL 目录运行 <code>python -m veil.core.chatgpt_plan login</code> 授权。</p>
+                  <p className="text-xs text-ink-muted">使用订阅额度，支持文本模型场景。请在 VEIL 目录运行 <code>python -m veil.core.chatgpt_plan login</code> 授权。</p>
                 ) : (
                   <>
                     {draftField("API 地址", endpointForm, setEndpointForm, "base_url", { required: true, type: "url" })}
@@ -341,7 +342,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <h2 className="font-medium">{endpoint.name}</h2>
-                  <p className="truncate text-xs mt-1" style={VEIL_MUTED}>
+                  <p className="truncate text-xs mt-1 text-ink-muted">
                     {endpoint.base_url} · {authStatus(endpoint)}
                   </p>
                 </div>
@@ -396,7 +397,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
             ))}
           </>
         ) : (
-          <p className="text-sm" style={VEIL_MUTED}>选择一个中转站</p>
+          <p className="text-sm text-ink-muted">选择一个中转站</p>
         )}
       </div>
     </div>

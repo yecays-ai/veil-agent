@@ -92,9 +92,7 @@ export function AppearanceSheet({
                 <Bell size={18} className="shrink-0" style={{ color: "var(--veil-accent)" }} />
                 <div>
                   <div className="text-[14px] font-semibold">手机消息通知</div>
-                  <div className="text-[11.5px] mt-0.5" style={{ color: "var(--veil-ink-secondary)" }}>
-                    {phonePush.message || (phonePush.enabled ? "已开启推送，新消息和审批会通知你" : "开启后可在锁屏收到消息通知")}
-                  </div>
+                  {phonePush.message && <div className="text-xs">{phonePush.message}</div>}
                 </div>
               </div>
               <button
@@ -166,7 +164,6 @@ export function AppearanceSheet({
             </div>
             <div>
               <div className="text-[13.5px] font-semibold">拍立得小组件照片</div>
-              <div className="text-[11.5px]" style={{ color: "var(--veil-ink-secondary)" }}>也可直接在桌面拍立得右下角点相机更换</div>
             </div>
           </div>
           <div className="flex gap-1.5 shrink-0">
@@ -200,13 +197,13 @@ export function AppearanceSheet({
         </div>
 
         <div className="widget-surface rounded-[22px] p-4">
-          <div className="preview-section-label">桌面风格预设（随时可自由拖改）</div>
+          <div className="preview-section-label">桌面风格预设</div>
           <PhonePresetButtons preset={preset} onSelect={onSelectPreset} />
           <NamedThemePresets state={desktopState} onApply={onApplyTheme} />
         </div>
 
         <div className="widget-surface rounded-[22px] p-4">
-          <div className="preview-section-label">主题色（与聊天页双向同步）</div>
+          <div className="preview-section-label">主题色</div>
           <PhoneThemeButtons theme={theme} onSelect={onSelectTheme} />
         </div>
 
@@ -215,7 +212,7 @@ export function AppearanceSheet({
           className="preview-pill active w-full !py-[13px] !px-4 !rounded-[18px]"
           onClick={() => { onClose(); onOpenWidgetPicker(); }}
         >
-          返回桌面并管理小组件
+          管理小组件
         </button>
 
         <button
@@ -223,13 +220,12 @@ export function AppearanceSheet({
           className="preview-pill w-full !py-3 !px-4 !rounded-[18px]"
           onClick={() => onOpenView("more")}
         >
-          前往 VEIL 统一配置（推送 / 模型 / 聊天全局壁纸）
+          统一配置
         </button>
       </div>
     </div>
   );
 }
-
 
 function NamedThemePresets({ state, onApply }: { state: DesktopState; onApply: (snapshot: ThemeSnapshot) => Promise<void> }) {
   const [presets, setPresets] = useState<NamedPreset[]>([]);

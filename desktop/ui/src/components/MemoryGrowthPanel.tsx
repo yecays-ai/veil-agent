@@ -2,7 +2,6 @@ import { useState } from "react";
 import {
   field,
   format as stamp,
-  hairlineBottom,
   MemoryButton,
   MemoryMarkdownReport,
   muted,
@@ -28,7 +27,7 @@ type DayChanges = {
 
 const RANGE_LABELS = { today: "今天", "7d": "7 天", "30d": "30 天", custom: "自定义" } as const;
 
-export function MemoryGrowthPanel({ initialGrowth, restricted = false }: { initialGrowth?: Growth | null; restricted?: boolean }) {
+export function MemoryGrowthPanel({ initialGrowth }: { initialGrowth?: Growth | null }) {
   const [range, setRange] = useState<"today" | "7d" | "30d" | "custom">("7d");
   const [growth, setGrowth] = useState<Growth | null | undefined>(undefined);
   const [dayDetails, setDayDetails] = useState<DayChanges | null>(null);
@@ -42,7 +41,6 @@ export function MemoryGrowthPanel({ initialGrowth, restricted = false }: { initi
   const reportRequest = useMemoryRequest<{ markdown: string }>(data => setGrowthReport(data.markdown || ""), setError);
 
   function loadGrowth(key: typeof range) {
-    if (restricted) return;
     setRange(key);
     reportRequest.cancel();
     dayRequest.cancel();
@@ -59,14 +57,13 @@ export function MemoryGrowthPanel({ initialGrowth, restricted = false }: { initi
   }
 
   function openDay(date: string) {
-    if (restricted) return;
     setDayDetails(null);
     return dayRequest.load("/api/brain/day-changes?" + new URLSearchParams({ date }));
   }
 
   function makeGrowthReport(fmt = "full") {
     const period = currentGrowth?.summary;
-    if (restricted || !period?.from_date || !period.to_date) return;
+    if (!period?.from_date || !period.to_date) return;
     setGrowthReport("");
     return reportRequest.load("/api/brain/growth-report?" + new URLSearchParams({
       from_date: period.from_date, to_date: period.to_date, format: fmt, include_content: "1", include_health: "0",
@@ -81,17 +78,17 @@ export function MemoryGrowthPanel({ initialGrowth, restricted = false }: { initi
 
   return (
     <section>
-      {(error || notice) && <p className="text-xs" style={muted} role={error ? "alert" : "status"}>{error || notice}</p>}
+      {(error || notice) && <p className="text-xs text-ink-muted" role={error ? "alert" : "status"}>{error || notice}</p>}
       <div className="flex items-center justify-between">
         <h2 className="font-editorial text-[20px]">记忆变化</h2>
         <div className="flex gap-1">
-          {(restricted ? (["7d"] as const) : (["today", "7d", "30d", "custom"] as const)).map((r) => (
+          {(["today", "7d", "30d", "custom"] as const).map((r) => (
             <MemoryButton key={r} active={range === r} onClick={() => void loadGrowth(r)}>{RANGE_LABELS[r]}</MemoryButton>
           ))}
         </div>
       </div>
 
-      {!restricted && range === "custom" && (
+      {range === "custom" && (
         <div className="flex flex-wrap gap-2 mt-3">
           <input type="date" aria-label="增长开始日期" className={field} style={surface} value={growthFrom} onChange={(e) => setGrowthFrom(e.target.value)} />
           <input type="date" aria-label="增长结束日期" className={field} style={surface} value={growthTo} onChange={(e) => setGrowthTo(e.target.value)} />
@@ -104,7 +101,7 @@ export function MemoryGrowthPanel({ initialGrowth, restricted = false }: { initi
           历史记录不完整：{currentGrowth.summary.history_incomplete_reason || "部分变化无法精确重建"}
         </p>
       )}
-      <p className="text-xs mt-2" style={muted}>
+      <p className="text-xs mt-2 text-ink-muted">
         {growthLoading
           ? "读取更新记录中…"
           : !currentGrowth
@@ -115,7 +112,7 @@ export function MemoryGrowthPanel({ initialGrowth, restricted = false }: { initi
       </p>
 
       {growthLoading ? null : !currentGrowth ? (
-        <p className="text-xs py-4" style={muted}>无法读取记忆增长数据</p>
+        <p className="text-xs py-4 text-ink-muted">无法读取记忆增长数据</p>
       ) : shown.length ? (
         <div className="mt-5 flex items-end gap-1.5 h-24" aria-label="记忆变化图">
           {shown.map((day) => {
@@ -123,7 +120,6 @@ export function MemoryGrowthPanel({ initialGrowth, restricted = false }: { initi
             return (
               <button
                 type="button"
-                disabled={restricted}
                 onClick={() => void openDay(day.date)}
                 key={day.date}
                 title={`${day.date} 新增 ${day.added ?? "未知"} 修订 ${day.updated ?? "未知"}`}
@@ -138,81 +134,79 @@ export function MemoryGrowthPanel({ initialGrowth, restricted = false }: { initi
           })}
         </div>
       ) : (
-        <p className="text-xs py-4" style={muted}>暂无记录</p>
+        <p className="text-xs py-4 text-ink-muted">暂无记录</p>
       )}
 
-      {!restricted && (
-        <div className="mt-4 space-y-2">
-          {([
-            ["full", "生成增长报告"],
-            ["summary", "生成摘要报告"],
-          ] as const).map(([fmt, label]) => (
-            <MemoryButton
-              key={fmt}
-              className={fmt === "summary" ? "ml-2" : ""}
-              disabled={growthLoading || !currentGrowth?.summary?.from_date || !currentGrowth?.summary?.to_date}
-              onClick={() => void makeGrowthReport(fmt)}
-            >
-              {label}
-            </MemoryButton>
-          ))}
-          {growthReport && (
-            <MemoryMarkdownReport
-              title="增长报告"
-              markdown={growthReport}
-              defaultOpen
-              surfaceWrap={false}
-              onNotice={setNotice}
-              onError={setError}
-            />
-          )}
-          {dayDetails && (
-            <div className="mt-3 rounded-[20px] p-4 sm:p-5 space-y-3" style={surface}>
-              <div className="flex items-center justify-between gap-2 pb-2.5" style={hairlineBottom}>
-                <div className="flex items-baseline gap-2">
-                  <span className="font-mono-num text-[13.5px] font-semibold">{dayDetails.date}</span>
-                  <span className="text-[12px]" style={muted}>实际变更{dayDetails.changes?.length ? ` · ${dayDetails.changes.length} 条` : ""}</span>
-                </div>
-                <button type="button" onClick={() => setDayDetails(null)} className="px-2.5 py-1 rounded-full text-[11.5px] cursor-pointer hover:bg-black/[0.04]" style={muted}>
-                  收起
-                </button>
+      <div className="mt-4 space-y-2">
+        {([
+          ["full", "生成增长报告"],
+          ["summary", "生成摘要报告"],
+        ] as const).map(([fmt, label]) => (
+          <MemoryButton
+            key={fmt}
+            className={fmt === "summary" ? "ml-2" : ""}
+            disabled={growthLoading || !currentGrowth?.summary?.from_date || !currentGrowth?.summary?.to_date}
+            onClick={() => void makeGrowthReport(fmt)}
+          >
+            {label}
+          </MemoryButton>
+        ))}
+        {growthReport && (
+          <MemoryMarkdownReport
+            title="增长报告"
+            markdown={growthReport}
+            defaultOpen
+            surfaceWrap={false}
+            onNotice={setNotice}
+            onError={setError}
+          />
+        )}
+        {dayDetails && (
+          <div className="mt-3 rounded-[20px] p-4 sm:p-5 space-y-3 veil-card-strong text-ink">
+            <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-hairline">
+              <div className="flex items-baseline gap-2">
+                <span className="font-mono-num text-[13.5px] font-semibold">{dayDetails.date}</span>
+                <span className="text-[12px] text-ink-muted">实际变更{dayDetails.changes?.length ? ` · ${dayDetails.changes.length} 条` : ""}</span>
               </div>
-              {dayDetails.changes?.length ? (
-                <div className="divide-y max-h-[300px] overflow-y-auto veil-scroll pr-1" style={{ borderColor: "var(--veil-hairline)" }}>
-                  {dayDetails.changes.map((ch, i) => (
-                    <div key={i} className="py-2.5 first:pt-0 last:pb-0 space-y-1">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-2 min-w-0">
-                          {ch.kind_label && (
-                            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0" style={{ backgroundColor: "var(--veil-accent-soft)", color: "var(--veil-accent)" }}>
-                              {ch.kind_label}
-                            </span>
-                          )}
-                          <span className="text-[13px] font-medium break-words min-w-0">{ch.title || ch.memory_id || "记忆记录"}</span>
-                        </div>
-                        {ch.time && <span className="font-mono-num text-[11px] shrink-0" style={muted}>{stamp(ch.time)}</span>}
+              <button type="button" onClick={() => setDayDetails(null)} className="px-2.5 py-1 rounded-full text-[11.5px] cursor-pointer hover:bg-black/[0.04]" style={muted}>
+                收起
+              </button>
+            </div>
+            {dayDetails.changes?.length ? (
+              <div className="divide-y max-h-[300px] overflow-y-auto veil-scroll pr-1 border-hairline">
+                {dayDetails.changes.map((ch, i) => (
+                  <div key={i} className="py-2.5 first:pt-0 last:pb-0 space-y-1">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {ch.kind_label && (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0 bg-accent-soft text-accent">
+                            {ch.kind_label}
+                          </span>
+                        )}
+                        <span className="text-[13px] font-medium break-words min-w-0">{ch.title || ch.memory_id || "记忆记录"}</span>
                       </div>
-                      {ch.summary && <p className="text-[12px] leading-relaxed break-words pl-0.5" style={{ color: "var(--veil-ink-secondary)" }}>{ch.summary}</p>}
+                      {ch.time && <span className="font-mono-num text-[11px] shrink-0 text-ink-muted">{stamp(ch.time)}</span>}
                     </div>
+                    {ch.summary && <p className="text-[12px] leading-relaxed break-words pl-0.5 text-ink-secondary">{ch.summary}</p>}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[12.5px] text-ink-muted">当天没有记忆变更记录</p>
+            )}
+            {!!dayDetails.maintenance_logs?.length && (
+              <details className="pt-2 border-t border-hairline">
+                <summary className="text-[12px] cursor-pointer select-none text-ink-muted">系统维护日志（{dayDetails.maintenance_logs.length}）</summary>
+                <div className="mt-2 space-y-1 text-[11.5px] text-ink-muted">
+                  {dayDetails.maintenance_logs.map((m, i) => (
+                    <p key={i} className="break-words">{[stamp(m.time), m.operation, m.status].filter(Boolean).join(" · ")}</p>
                   ))}
                 </div>
-              ) : (
-                <p className="text-[12.5px]" style={muted}>当天没有记忆变更记录</p>
-              )}
-              {!!dayDetails.maintenance_logs?.length && (
-                <details className="pt-2" style={{ borderTop: "1px solid var(--veil-hairline)" }}>
-                  <summary className="text-[12px] cursor-pointer select-none" style={muted}>系统维护日志（{dayDetails.maintenance_logs.length}）</summary>
-                  <div className="mt-2 space-y-1 text-[11.5px]" style={muted}>
-                    {dayDetails.maintenance_logs.map((m, i) => (
-                      <p key={i} className="break-words">{[stamp(m.time), m.operation, m.status].filter(Boolean).join(" · ")}</p>
-                    ))}
-                  </div>
-                </details>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+              </details>
+            )}
+          </div>
+        )}
+      </div>
     </section>
   );
 }

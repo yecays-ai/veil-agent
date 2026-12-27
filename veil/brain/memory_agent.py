@@ -20,7 +20,7 @@ from veil.brain.storage import brain_events, brain_writer
 from veil.brain.storage.brain_authority import Sidecar, attach_authority, prepare_write_receipts
 from veil.brain.storage.brain_lock import event_write_lock, write_lock
 from veil.brain.storage.brain_migrate import migrate_role
-from veil.brain.storage.brain_read import BrainRead
+from veil.brain.storage.brain_read import BrainRead, memory_story
 from veil.brain.storage.primitives import recall_visible
 from veil.core.agent_types import RequestNotSent, UserError
 
@@ -344,13 +344,16 @@ class Memory(RecallLifecycle):
 
     # ---------- Erasure & slash commands ----------
 
-    def erase(self, memory_id):
+    def erase(self, memory_id, *, expected_sha256=''):
         from veil.brain.recent_experiences import erase_experience_drafts
         with (
             event_write_lock(self.cfg.id),
             write_lock(self.store, self.cfg.id),
             closing(brain_writer.connect_write(self.brain_authority.db_path)) as conn,
         ):
+            if expected_sha256:
+                event = memory_story(conn, memory_id)
+                brain_writer._check_expected_sha(conn, memory_id, expected_sha256, story=event[1] if event else None)
             if not brain_writer.confirm_delete_pending(conn, memory_id):
                 return False
             erase_experience_drafts(self.store, self.cfg.id, memory_id, conn)

@@ -270,6 +270,9 @@ class ModelSettings:
         self.data = self._clean(self._read())
         self._source_bytes = self._current_bytes()
 
+    def _snapshot_id(self):
+        return hashlib.sha256(self._source_bytes or b'').hexdigest()
+
     def _check_source(self):
         if self._current_bytes() != self._source_bytes:
             raise SettingsConflict('模型配置已被另一个进程修改；请核对最新设置后重试。')
@@ -694,6 +697,10 @@ class ModelSettings:
         lim = self.data['limits']
         return (Decimal(lim['daily_cny']), Decimal(lim['monthly_cny'])) if lim else (DEFAULT_DAILY, DEFAULT_MONTHLY)
 
+    def _public_limits(self):
+        daily, monthly = self.limits()
+        return {'daily_cny': format_cny(daily), 'monthly_cny': format_cny(monthly)}
+
     def public(self):
         with self.lock:
             env = self._env_values()
@@ -719,7 +726,6 @@ class ModelSettings:
             models.extend({**m, 'builtin': False, 'protocol': m.get('protocol', 'openai'),
                            'endpoint_name': ep_map.get(m['endpoint'], {}).get('name', ''),
                            'key_set': ep_map.get(m['endpoint'], {}).get('key_set', False)} for m in self.data['models'])
-            daily, monthly = self.limits()
             choice = self.startup_choice('peter')
             use = {r: self._selected(self.data, r) for r in ROLES}
             use.update(peter=choice[0] if choice else None, background=self.primary_id('background'))
@@ -728,13 +734,13 @@ class ModelSettings:
                 notice = '还没有可用的聊天模型；请在模型设置里添加接口和模型。'
             elif not self._key_available(choice[2]):
                 notice = PLAN_LOGIN if choice[2]['protocol'] == PLAN_PROTOCOL else '当前聊天模型缺少 API Key；请填写 Key 或在模型设置里重新选择。'
-            return {'endpoints': endpoints, 'models': models, 'use': use,
+            return {'revision': self._snapshot_id(), 'endpoints': endpoints, 'models': models, 'use': use,
                     'use_explicit': {r: r in self.data['use'] for r in ROLES}, 'migration_notice': notice,
                     'request_options': self._public_options(self.data), 'presets': self.data['presets'],
                     'builtin_overrides': self.data['builtin_overrides'], 'output_limits': self.effective_output_limits(),
                     'output_ceiling': MAX_OUTPUT_TOKENS, 'output_limit_overrides': dict(self.data['output_limits']),
                     'authorized_models': list(self.data['authorized_models']),
-                    'limits': {'daily_cny': format_cny(daily), 'monthly_cny': format_cny(monthly)}}
+                    'limits': self._public_limits()}
 
     def save(self, payload, *, busy=False):
         if not isinstance(payload, dict):
@@ -747,6 +753,10 @@ class ModelSettings:
                 self._recover()
                 self._source_bytes = self._current_bytes()
             self._check_source()
+            if 'revision' in payload and payload['revision'] != self._snapshot_id():
+                raise SettingsConflict('模型配置已更新，请核对后重试。')
+            if 'previous_limits' in payload and payload['previous_limits'] != self._public_limits():
+                raise SettingsConflict('预算上限已更新，请重新打开核对后再保存。')
             if 'fallback' in payload:
                 item = payload['fallback']
                 if set(payload) != {'fallback'} or not isinstance(item, dict) or set(item) != {'id', 'enabled'} or not isinstance(item['id'], str) or type(item['enabled']) is not bool:
@@ -763,6 +773,15 @@ class ModelSettings:
                 endpoints, models, new_keys = self.data['endpoints'], self.data['models'], {}
             limits = self._limits(payload.get('limits') or {}) if 'limits' in payload else dict(self.data['limits'])
             req_opts = payload.get('request_options', self._public_options(self.data))
+            if 'role_options' in payload:
+                item = payload['role_options']
+                if (set(payload) != {'role_options'} or not isinstance(item, dict)
+                        or set(item) != {'role', 'model', 'previous', 'values'} or item['role'] not in ROLES):
+                    raise SettingsError('场景参数格式无效。')
+                role = item['role']
+                if item['previous'] != req_opts.get(role, {}) or item['model'] != self._effective_id(self.data, role):
+                    raise SettingsConflict('该场景的模型或参数已变更，请核对后重试。')
+                req_opts = {**req_opts, role: item['values']}
             if 'request_parameters' in payload:
                 role, values = basic_request_update(payload)
                 req_opts = {**req_opts, role: {**{k: v for k, v in req_opts.get(role, {}).items() if k not in BASIC_REQUEST_FIELDS}, **values}}
@@ -794,7 +813,7 @@ class ModelSettings:
                         and (fallback := self._active_provider(data, role)) and fallback.get('billing') != 'subscription'
                         and (role not in data['use'] or self._selected(data, role) == self._selected(self.data, role))):
                     raise SettingsError(f'请先在场景分配中切换{ROLE_LABELS[role]}模型，再删除当前订阅，以免自动切到按量付费接口。')
-            if 'request_options' in payload or 'request_parameters' in payload:
+            if payload.keys() & {'request_options', 'request_parameters', 'role_options'}:
                 self._store_options(data, options['request_options'], previous=self.data)
             ep_ids = {e['id'] for e in endpoints}
             removed = [e['key_env'] for e in self.data['endpoints'] if e['id'] not in ep_ids and e.get('auth') != PLAN_PROTOCOL]

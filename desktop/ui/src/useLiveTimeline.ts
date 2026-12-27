@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Relationship, ChatMessage } from "./types/veil";
-import type { Together } from "./components/LifeRecordsView";
+import type { Together } from "./components/lifeRecordsModel";
 import type { LiveContext } from "./components/ContextOverview";
 import { api, changesQuote, isSubmission, projectEvents, type Snapshot, type TimelineEvent } from "./liveChat";
 
@@ -11,12 +11,13 @@ const immediates = new Set([
 
 export type TimelineSignals = { canonical?: (id: string) => void; error?: (e: unknown) => void; archive?: (events: TimelineEvent[]) => void };
 
-// A single owner for the server timeline, reveal queue and shared projections.
 export function useLiveTimeline(chatScope: boolean, signals: { current: TimelineSignals }, togetherScope = chatScope) {
   const [lifeRevision, setLifeRevision] = useState(0);
   const [relationship, setRelationship] = useState<Relationship | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [favoriteRevision, setFavoriteRevision] = useState(0);
+  const [archiveRevision, setArchiveRevision] = useState(0);
+  const [favoritesRevision, setFavoritesRevision] = useState(0);
+  const [ledgerRevision, setLedgerRevision] = useState(0);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [together, setTogether] = useState<Together>({
     since: "",
@@ -32,19 +33,18 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
   const cursor = useRef(0),
     started = useRef(0);
   useEffect(() => {
-    let togetherDirty = true,
+    let lifeVersion: number | undefined, ledgerVersion: number | undefined;
+    let togetherDirty = true, today = new Date().toDateString(),
       nextWallet = 0;
     let stopped = false,
       polling = false,
       timer: ReturnType<typeof setTimeout>,
       nextFull = 0;
-    // Existing chat-bubbles.js reveal cadence: immediate user messages, delayed assistant bubbles.
     let revealTimer: ReturnType<typeof setTimeout> | undefined,
       roundStartedAt = 0,
       roundHasReply = false;
     const revealQueue: TimelineEvent[] = [];
     function applyEvents(events: TimelineEvent[]) {
-      // History and flushed queues can contain hundreds of rows. Project the ordered batch once.
       if (!events.length) return;
       for (const e of events) {
         if (isSubmission(e)) {
@@ -139,41 +139,56 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           cursor.current = 0;
           started.current = data.started_at;
           setMessages([]);
+          setLifeRevision((v) => v + 1);
+          setArchiveRevision((v) => v + 1);
+          setFavoritesRevision((v) => v + 1);
+          setLedgerRevision((v) => v + 1);
+          setRelationship(null);
           nextFull = 0;
           togetherDirty = true;
           nextWallet = 0;
           return;
         }
         started.current = data.started_at;
+        if (data.life_revision !== lifeVersion) {
+          lifeVersion = data.life_revision;
+          setLifeRevision((v) => v + 1);
+        }
+        if (data.ledger_revision !== ledgerVersion) {
+          ledgerVersion = data.ledger_revision;
+          nextWallet = 0;
+          setLedgerRevision((v) => v + 1);
+        }
         if (data.events.length) {
           if (chatScope) {
             if (!cursor.current) applyEvents(data.events);
             else data.events.forEach(receiveEvent);
           }
           cursor.current = data.events.at(-1)!.id;
-          if (
-            data.events.some(
-              (e) => e.favorite !== undefined || e.character_favorite !== undefined || ["message_removed", "message_recalled"].includes(e.kind) || e.edited || e.reactions,
-            )
-          )
-            setFavoriteRevision((v) => v + 1);
-          const updatedRelationship = data.events
-            .filter((e) => e.kind === "relationship_updated" && e.relationship)
-            .at(-1)?.relationship;
-          if (updatedRelationship) setRelationship(updatedRelationship);
-          if (data.events.some((e) => e.kind === "life_updated")) setLifeRevision((v) => v + 1);
-          if (
-            data.events.some((e) =>
-              ["user", "assistant", "message_removed", "message_recalled", "reset"].includes(e.kind),
-            )
-          )
-            togetherDirty = true;
-          if (data.events.some(e => e.kind === "notice" || e.kind === "interaction_activity" || e.virtual_card))
-            nextWallet = 0;
+          let archiveChanged = false, favoritesChanged = false;
+          for (const event of data.events) {
+            const { kind } = event;
+            if (kind === "relationship_updated" && event.relationship) setRelationship(event.relationship);
+            if (kind === "together_updated") togetherDirty = true;
+            // User bubbles can arrive before their rows have been committed.
+            if (["user", "assistant", "message_processing", "message_read"].includes(kind)) {
+              togetherDirty = archiveChanged = true;
+            }
+            if (kind === "reset" || changesQuote(event)) togetherDirty = favoritesChanged = true;
+            if (kind === "message_updated" || kind === "voice_status") favoritesChanged = true;
+          }
+          if (favoritesChanged) setFavoritesRevision((v) => v + 1);
+          if (archiveChanged || favoritesChanged) setArchiveRevision((v) => v + 1);
         }
         setSnapshot((old) => ({ ...old, ...data, events: [] }));
         if (full) {
           nextFull = Date.now() + 5000;
+          const day = new Date().toDateString();
+          if (today !== day) {
+            today = day;
+            togetherDirty = true;
+            setLifeRevision((v) => v + 1);
+          }
           if (togetherScope && togetherDirty) {
             togetherDirty = false;
             void api<Together>("/api/chat/together")
@@ -228,9 +243,10 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
     balance,
     queuedReplies,
     flushReplies,
-    favoriteRevision,
+    archiveRevision,
+    favoritesRevision,
     lifeRevision,
-    setLifeRevision,
+    ledgerRevision,
     relationship,
     setRelationship,
   };

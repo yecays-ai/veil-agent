@@ -170,7 +170,7 @@ export function MemoryViewHeader<T extends string>({
                   onClick={() => onSelectTab(key)}
                 >
                   {label}
-                  {active && <span className="absolute left-0 right-0 -bottom-[17px] h-[2px] rounded-full" style={{ backgroundColor: "var(--veil-accent)" }} />}
+                  {active && <span className="absolute left-0 right-0 -bottom-[17px] h-[2px] rounded-full bg-accent" />}
                 </button>
               );
             })}
@@ -201,7 +201,7 @@ export function MemoryPagination({
   label: ReactNode;
 }) {
   return (
-    <div className="flex justify-between items-center text-xs py-2" style={muted}>
+    <div className="flex justify-between items-center text-xs py-2 text-ink-muted">
       <button disabled={!canPrev} onClick={onPrev}><ChevronLeft size={18} /></button>
       <span>{label}</span>
       <button disabled={!canNext} onClick={onNext}><ChevronRight size={18} /></button>
@@ -287,7 +287,7 @@ export function MemorySplitPane({
             {children}
           </>
         ) : emptyText ? (
-          <div className="h-full grid place-items-center text-sm" style={muted}>{emptyText}</div>
+          <div className="h-full grid place-items-center text-sm text-ink-muted">{emptyText}</div>
         ) : (
           children
         )}

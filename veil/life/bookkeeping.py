@@ -8,7 +8,7 @@ from datetime import date, datetime
 from uuid import uuid4
 
 from veil.core.agent_types import ToolRejected, UserError
-from veil.life.wallet import snapshot
+from veil.life.wallet import mark_ledger_changed, snapshot
 
 DEFAULT_CATEGORIES = [
     dict(id=i, label=l, type=t, iconId=icon, barColor=color, tintBg=f'bg-[{bg}]')
@@ -315,6 +315,8 @@ def execute(chat, body=None, *, actor='user', record_id=None):
                     if table == 'transactions':
                         notice = item
         result = get_state(db, wallet)
+    if result != state:
+        mark_ledger_changed(chat)
     if notice:
         from veil.chat.interactions import _append_event
         try:

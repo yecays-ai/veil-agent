@@ -252,7 +252,7 @@ export function AutonomousActivityView({
   const rhythm = !compact && (
     <section aria-label="自主活动设置">
       {toggleList}
-      <div className="pt-3 flex items-center justify-between text-[12px]" style={VEIL_MUTED}>
+      <div className="pt-3 flex items-center justify-between text-[12px] text-ink-muted">
         <span>
           {serviceStateText}
           {snapshot?.wakes_today != null && snapshot.daily_max_runs != null && ` · ${snapshot.wakes_today}/${snapshot.daily_max_runs}`}
@@ -274,7 +274,7 @@ export function AutonomousActivityView({
   );
 
   const terminal = (!compact || mobileTab === "terminal") && (
-    <section className="veil-terminal rounded-[22px] flex flex-col overflow-hidden flex-1 min-h-[290px]" aria-label="工具执行记录">
+    <section className="veil-terminal rounded-[22px] flex flex-col overflow-hidden flex-1 min-h-0" aria-label="工具执行记录">
       <div className="veil-terminal-head px-4 py-2.5 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="flex gap-1.5" aria-hidden="true">
@@ -293,7 +293,7 @@ export function AutonomousActivityView({
           </button>
         </div>
       </div>
-      <div className="flex-1 overflow-y-auto veil-scroll px-4 py-4 font-mono-num text-[11.5px] leading-[1.78] select-text" role="log">
+      <div className="flex-1 min-w-0 overflow-y-auto [overflow-wrap:anywhere] veil-scroll px-4 py-4 font-mono-num text-[11.5px] leading-[1.78] select-text" role="log">
         {terminalRows.length === 0 ? (
           <span style={{ color: "#8B8177" }}>暂无工具记录</span>
         ) : (
@@ -362,7 +362,7 @@ export function AutonomousActivityView({
 
   const timeline = !compact && (
     <section className="flex flex-col min-h-0 flex-1" aria-label="近期轨迹">
-      <div className="flex items-center justify-between gap-4 pb-3 shrink-0" style={{ borderBottom: "1px solid var(--veil-hairline)" }}>
+      <div className="flex items-center justify-between gap-4 pb-3 shrink-0 border-b border-hairline">
         <div className="flex gap-4 overflow-x-auto veil-no-scrollbar">
           {FILTERS.map(([key, label]) => (
             <button
@@ -379,11 +379,11 @@ export function AutonomousActivityView({
             </button>
           ))}
         </div>
-        <span className="text-[12px] shrink-0" style={{ color: "var(--veil-ink-faint)" }}>{visible.length}</span>
+        <span className="text-[12px] shrink-0 text-ink-faint">{visible.length}</span>
       </div>
       <div className="flex-1 overflow-y-auto veil-scroll pt-2 pr-1">
         {!visible.length ? (
-          <p className="py-16 text-center text-[13px]" style={VEIL_MUTED}>暂无记录</p>
+          <p className="py-16 text-center text-[13px] text-ink-muted">暂无记录</p>
         ) : (
           visible.map((row) => {
             const key = activityKey(row);
@@ -399,13 +399,13 @@ export function AutonomousActivityView({
                 }}
               >
                 <div className="flex items-baseline justify-between gap-3">
-                  <span className="text-[11.5px] shrink-0" style={{ color: "var(--veil-ink-faint)" }}>{when(row.started_at)}</span>
-                  <strong className="text-[14px] min-w-0 flex-1 truncate" style={{ color: "var(--veil-ink)" }}>{row.tool}</strong>
+                  <span className="text-[11.5px] shrink-0 text-ink-faint">{when(row.started_at)}</span>
+                  <strong className="text-[14px] min-w-0 flex-1 truncate text-ink">{row.tool}</strong>
                   <span className="text-[11.5px]" style={{ color: activityFailed(row) ? "var(--veil-danger)" : "var(--veil-accent)" }}>
                     {activityStatus(row)}
                   </span>
                 </div>
-                <div className="text-[12px] mt-1" style={VEIL_MUTED}>{row.source}</div>
+                <div className="text-[12px] mt-1 text-ink-muted">{row.source}</div>
               </button>
             );
           })
@@ -439,10 +439,9 @@ export function AutonomousActivityView({
 
   const mobileTimeline = compact && mobileTab === "timeline" && (
     <div
-      className="flex-1 min-h-0 overflow-y-auto veil-scroll space-y-4 pt-1"
+      className="flex-1 min-h-0 min-w-0 overflow-y-auto [overflow-wrap:anywhere] veil-scroll space-y-4 pt-1"
       style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)" }}
     >
-      {/* Editorial Hero Summary Card (deepened theme accent across all 4 themes) */}
       <section className="veil-accent-hero rounded-[24px] px-5 py-4.5 flex items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-1.5 text-[11px] opacity-80">
@@ -461,7 +460,7 @@ export function AutonomousActivityView({
               : snapshot?.activity_enabled ? "自主陪伴已开启" : "静默陪伴中"}
           </div>
           <div className="text-[11px] opacity-72">
-            {snapshot?.next_wake_at ? `下次 ${when(snapshot.next_wake_at)}` : "点击轨迹卡片查看详情"}
+            {snapshot?.next_wake_at && `下次 ${when(snapshot.next_wake_at)}`}
           </div>
           {canStop && (
             <button
@@ -478,13 +477,11 @@ export function AutonomousActivityView({
         </div>
       </section>
 
-      {/* Compact Grouped Switch Card */}
-      <section className="veil-card-strong rounded-[20px] px-4 divide-y" style={{ borderColor: "var(--veil-hairline)" }} aria-label="自主活动设置">
+      <section className="veil-card-strong rounded-[20px] px-4 divide-y border-hairline" aria-label="自主活动设置">
         {toggleList}
       </section>
 
-      {/* Filter Pills */}
-      <div className="flex items-center gap-1.5 overflow-x-auto veil-no-scrollbar pb-0.5">
+      <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
         {FILTERS.map(([key, label]) => {
           const active = filter === key;
           return (
@@ -492,7 +489,7 @@ export function AutonomousActivityView({
               type="button"
               key={key}
               onClick={() => setFilter(key)}
-              className="px-3 h-7 rounded-full text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              className="flex-1 min-w-fit px-1 h-7 rounded-full text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors"
               style={{
                 backgroundColor: active ? "var(--veil-accent)" : "var(--veil-surface-strong)",
                 color: active ? "var(--veil-accent-ink)" : "var(--veil-ink-secondary)",
@@ -505,9 +502,8 @@ export function AutonomousActivityView({
         })}
       </div>
 
-      {/* Editorial Vertical Timeline */}
       {!mobileGroups.length ? (
-        <p className="py-14 text-center text-[13px]" style={VEIL_MUTED}>暂无轨迹记录</p>
+        <p className="py-14 text-center text-[13px] text-ink-muted">暂无轨迹记录</p>
       ) : (
         <MobileActivityTimeline groups={mobileGroups.map(group => ({
           ...group,
@@ -525,7 +521,7 @@ export function AutonomousActivityView({
     <div
       className={
         compact
-          ? "flex-1 flex flex-col min-h-0 px-4 pt-1.5 pb-2"
+          ? "flex-1 flex flex-col min-h-0 min-w-0 w-full px-4 pt-1.5 pb-2"
           : "flex-1 min-h-0 flex flex-col px-8 lg:px-12 pt-4 pb-8 max-w-[1320px] w-full mx-auto overflow-hidden"
       }
     >
@@ -536,8 +532,7 @@ export function AutonomousActivityView({
               type="button"
               onClick={onBackMobile}
               aria-label="返回主页"
-              className="w-8 h-8 -ml-1.5 rounded-full inline-flex items-center justify-center cursor-pointer veil-press"
-              style={{ color: "var(--veil-accent)" }}
+              className="w-8 h-8 -ml-1.5 rounded-full inline-flex items-center justify-center cursor-pointer veil-press text-accent"
             >
               <ChevronLeft size={21} strokeWidth={2.1} />
             </button>
@@ -548,7 +543,7 @@ export function AutonomousActivityView({
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           {compact && (
-            <div className="inline-flex items-center p-0.5 rounded-full" style={{ backgroundColor: "var(--veil-surface-muted)", border: "1px solid var(--veil-hairline)" }}>
+            <div className="inline-flex items-center p-0.5 rounded-full bg-surface-muted border border-hairline">
               {([["timeline", "时间线"], ["terminal", "终端"]] as const).map(([id, label]) => (
                 <button
                   key={id}
@@ -567,15 +562,14 @@ export function AutonomousActivityView({
             type="button"
             onClick={refresh}
             aria-label="刷新申请列表"
-            className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer veil-press"
-            style={{ backgroundColor: "var(--veil-surface-strong)", border: "1px solid var(--veil-border)", color: "var(--veil-ink-secondary)" }}
+            className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer veil-press bg-surface-strong border border-border text-ink-secondary"
           >
             <RefreshCw size={14} />
           </button>
         </div>
       </header>
       {task.error && (
-        <div role="alert" className="text-sm py-2" style={{ color: "var(--veil-danger)" }}>
+        <div role="alert" className="text-sm py-2 text-danger">
           读取或操作失败：{task.error}
         </div>
       )}
@@ -596,12 +590,12 @@ export function AutonomousActivityView({
           </div>
         )
       ) : (
-        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-10">
-          <div className="lg:col-span-5 flex flex-col gap-6 min-h-0">
+        <div className="flex-1 min-h-0 grid grid-rows-1 grid-cols-12 gap-10">
+          <div className="col-span-5 min-w-0 flex flex-col gap-6 min-h-0">
             {rhythm}
             {terminal}
           </div>
-          <div className="lg:col-span-7 flex flex-col min-h-0">{timeline}</div>
+          <div className="col-span-7 flex flex-col min-w-0 min-h-0 [overflow-wrap:anywhere]">{timeline}</div>
         </div>
       )}
     </div>

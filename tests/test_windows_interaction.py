@@ -153,10 +153,12 @@ class WindowsInteractionTests(unittest.TestCase):
             },
         })
         backend = backend or FakeInteractionBackend(monitor)
+        discovery = Mock()
+        discovery.discover_applications.return_value = []
         tools = WindowsInteractionTools(
             True, applications, backend=backend, platform_enabled=True,
             idle_seconds=3, timeout_seconds=timeout_seconds,
-            input_monitor=monitor or FakeInputMonitor(),
+            input_monitor=monitor or FakeInputMonitor(), discovery=discovery,
         )
         return tools, backend
 
@@ -804,41 +806,12 @@ idle_seconds = 3
                 approval.assert_not_called()
 
     def test_windows_discover_apps_lists_and_filters_applications(self):
-        backend = FakeInteractionBackend()
-        tools = WindowsInteractionTools(True, {'notepad': {
-            'app_id': 'notepad', 'label': 'Notepad', 'launch_path': NOTEPAD_PATH,
-            'process_paths': (NOTEPAD_PATH,), 'actions': frozenset({'activate'}),
-        }}, backend=backend, platform_enabled=True, input_monitor=FakeInputMonitor())
-
-        # Mock discovery results
-        mock_discovery = Mock()
-        mock_discovery.discover_applications.return_value = [
-            {
-                'app_id': 'app_paint',
-                'label': 'Paint',
-                'launch_path': 'C:\\WindowsApps\\mspaint.exe',
-                'launch_args': None,
-                'process_paths': ('c:\\windowsapps\\mspaint.exe', '*\\paintapp.exe'),
-                'actions': frozenset({'activate', 'minimize', 'restore', 'invoke', 'select', 'toggle', 'set_text'}),
-                'discovered': True,
-                'can_launch': True,
-                'can_observe': True,
-                'can_interact': True,
-            },
-            {
-                'app_id': 'app_calc',
-                'label': 'Calculator',
-                'launch_path': 'C:\\Windows\\System32\\calc.exe',
-                'launch_args': None,
-                'process_paths': ('c:\\windows\\system32\\calc.exe', '*\\calculator.exe'),
-                'actions': frozenset({'activate', 'invoke'}),
-                'discovered': True,
-                'can_launch': True,
-                'can_observe': True,
-                'can_interact': True,
-            },
+        tools, _ = self.make_tools()
+        capabilities = {'can_launch': True, 'can_observe': True, 'can_interact': True}
+        tools.discovery.discover_applications.return_value = [
+            {'app_id': 'app_paint', 'label': 'Paint', **capabilities},
+            {'app_id': 'app_calc', 'label': 'Calculator', **capabilities},
         ]
-        tools.discovery = mock_discovery
 
         result, state, summary = tools.invoke('scout_apps', {})
         self.assertEqual(state, '成功')
@@ -902,9 +875,7 @@ idle_seconds = 3
         self.assertEqual(backend.actions, [('activate', None)])
 
     def test_windows_launch_refuses_disallowed_or_unlaunchable_discovered_app(self):
-        backend = FakeInteractionBackend()
-        tools = WindowsInteractionTools(True, {}, backend=backend, platform_enabled=True,
-                                        input_monitor=FakeInputMonitor())
+        tools, backend = self.make_tools()
 
         # Non-existent app_id
         res, state, _ = tools.invoke('open_app', {'app_id': 'app_unknown'})
@@ -926,6 +897,7 @@ idle_seconds = 3
         res2, state2, _ = tools.invoke('open_app', {'app_id': 'app_unlaunchable'})
         self.assertEqual(state2, '被拒绝')
         self.assertIn('安全规则拒绝启动', res2.activity_detail)
+        self.assertEqual(backend.launches, 0)
 
     def test_discovered_app_controls_only_perform_the_safe_toolbar_action(self):
         backend = FakeInteractionBackend()

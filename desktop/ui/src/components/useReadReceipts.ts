@@ -1,6 +1,7 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { api } from "../liveChat";
 import type { ChatMessage } from "../types/veil";
+import { chatCovered } from "../mobileTransport";
 
 export function useReadReceipts(scrollContainerRef: RefObject<HTMLDivElement | null>, messages: ChatMessage[]) {
   const viewed = useRef(new Set<string>());
@@ -36,10 +37,10 @@ export function useReadReceipts(scrollContainerRef: RefObject<HTMLDivElement | n
       if (queued.size) timer = setTimeout(flush, 80);
     };
     const observer = new IntersectionObserver((entries) => {
-      if (!active) return;
+      if (!active || document.hidden || !document.hasFocus() || chatCovered()) return;
       for (const { target, isIntersecting } of entries) {
         const id = (target as HTMLElement).dataset.readMessage;
-        if (!id || !isIntersecting || document.hidden || !document.hasFocus() || viewed.current.has(id)) continue;
+        if (!id || !isIntersecting || viewed.current.has(id)) continue;
         viewed.current.add(id);
         queued.add(id);
         observer.unobserve(target);
@@ -52,11 +53,16 @@ export function useReadReceipts(scrollContainerRef: RefObject<HTMLDivElement | n
         observer.observe(node);
       });
     };
+    const overlays = new MutationObserver(() => {
+      if (!chatCovered()) refresh();
+    });
+    overlays.observe(document.body, { childList: true });
     refresh();
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       active = false;
+      overlays.disconnect();
       observer.disconnect();
       clearTimeout(timer);
       queued.forEach((id) => viewed.current.delete(id));

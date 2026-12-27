@@ -45,7 +45,7 @@ export function useChatScroll(
   }, [jumpToMessageId]);
 
   const handleJumpToMessage = (messageId: string) => {
-    const node = scrollContainerRef.current?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`)?.closest("div[data-message-id]");
+    const node = scrollContainerRef.current?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
     if (!node) return false;
     followBottom.current = false;
     node.scrollIntoView({ behavior: "auto", block: "center" });
@@ -59,5 +59,5 @@ export function useChatScroll(
     if (jumpToMessageId && handleJumpToMessage(jumpToMessageId)) onClearJumpToMessage?.();
   }, [jumpToMessageId, messages]);
 
-  return { scrollContainerRef, onScroll, scrollToBottom, showScrollBottom, highlightedMsgId, handleJumpToMessage };
+  return { scrollContainerRef, onScroll, scrollToBottom, showScrollBottom, highlightedMsgId };
 }

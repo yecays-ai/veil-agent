@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../liveChat";
-import { VEIL_ACCENT_STYLE, VEIL_MUTED, VEIL_PANEL_STYLE, formatShortTime, useAsyncTask } from "./uiPrimitives";
+import { VEIL_ACCENT_STYLE, VEIL_PANEL_STYLE, formatShortTime, useAsyncTask } from "./uiPrimitives";
 
 export type Approval = {
   id: string;
@@ -14,6 +14,23 @@ export type Approval = {
 };
 
 const when = (s?: string | null) => formatShortTime(s || undefined, true);
+
+export function ApprovalButtons({ label, retry, disabled, onAnswer }: {
+  label: string;
+  retry?: boolean;
+  disabled: boolean;
+  onAnswer: (accept: boolean) => void;
+}) {
+  const style = "px-4 py-2 rounded-full text-xs cursor-pointer";
+  return (
+    <>
+      <button type="button" disabled={disabled} className={style} onClick={() => onAnswer(false)}
+        style={{ background: "var(--veil-surface-muted)", color: "var(--veil-ink)" }}>{retry ? "停止重试" : "拒绝"}</button>
+      <button type="button" disabled={disabled} className={style} onClick={() => onAnswer(true)}
+        style={VEIL_ACCENT_STYLE}>{retry ? "重试开启" : label}</button>
+    </>
+  );
+}
 
 export function PendingApprovalCards({
   approvals,
@@ -39,11 +56,11 @@ export function PendingApprovalCards({
   return (
     <div className="shrink-0 max-h-[35vh] overflow-y-auto veil-scroll space-y-2 px-2">
       {(error || decisionTask.error) && (
-        <p className="text-xs" style={{ color: "var(--veil-danger)" }}>{decisionTask.error || error}</p>
+        <p className="text-xs text-danger">{decisionTask.error || error}</p>
       )}
       {approvals.map((approval) => (
         <article key={approval.id} data-approval-id={approval.id} className="p-3 rounded-2xl" style={{ ...VEIL_PANEL_STYLE, backgroundColor: "var(--veil-approval-surface, var(--veil-surface-strong))" }}>
-          <div className="text-xs" style={VEIL_MUTED}>
+          <div className="text-xs text-ink-muted">
             {approval.kind === "budget"
               ? `预算申请 ¥${approval.amount_cny || ""}`
               : approval.kind === "enable"
@@ -53,19 +70,12 @@ export function PendingApprovalCards({
           </div>
           <p className="text-sm mt-1 whitespace-pre-wrap">{approval.prompt}</p>
           <div className="flex justify-end gap-2 mt-2">
-            {(["denied", "approved"] as const).map((decision) => (
-              <button
-                key={decision}
-                disabled={decisionTask.busy}
-                className="px-3 py-1.5 rounded-full text-xs cursor-pointer"
-                style={decision === "approved" ? VEIL_ACCENT_STYLE : { background: "var(--veil-surface-muted)", color: "var(--veil-ink)" }}
-                onClick={() => void decisionTask.run(() => onDecide(approval.id, decision))}
-              >
-                {approval.decided_at
-                  ? (decision === "approved" ? "重试开启" : "停止重试")
-                  : decision === "approved" ? (approval.kind === "enable" ? "同意开启" : "同意一次") : "拒绝"}
-              </button>
-            ))}
+            <ApprovalButtons
+              retry={!!approval.decided_at}
+              label={approval.kind === "enable" ? "同意开启" : "同意一次"}
+              disabled={decisionTask.busy}
+              onAnswer={(accept) => void decisionTask.run(() => onDecide(approval.id, accept ? "approved" : "denied"))}
+            />
           </div>
         </article>
       ))}
@@ -73,7 +83,6 @@ export function PendingApprovalCards({
   );
 }
 
-// One approval owner for chat and activity, including notifications outside the active window.
 export function usePendingApprovals(enabled: boolean, notify: boolean) {
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [approvalError, setApprovalError] = useState("");

@@ -35,7 +35,6 @@ async function loadImage(file: File, maxMB: number) {
 
 type CropOptions = { shape?: CropShape; title?: string; alt?: string; outputSize?: number; jpeg?: boolean; png?: boolean; maxMB?: number; blur?: number; onBlur?: (value: number) => void; useOriginal?: boolean; onSave: (value: string) => void | Promise<void> };
 
-// Original VEIL image processing, with the existing shared loader's file and pixel checks.
 export function useImageCrop() {
   const [draft, setDraft] = useState<(CropOptions & {source: string}) | null>(null);
   const [error, setError] = useState("");

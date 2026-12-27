@@ -2,13 +2,15 @@ import { useMemberNames } from '../ledger/memberNames';
 import {Segmented} from './Segmented';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, ChevronLeft, ChevronRight, X } from 'lucide-react';
+import {BottomSheet, sheetPanelClass} from './BottomSheet';
+import {SpendingBars} from './CoupleSpendingChart';
 import {
   currentMonthKey, shiftMonth, periodMatches, totals,
   formatCurrency,
   getCategoryMeta, categoryTotals,
 } from '../ledger/ledger';
 import {
-  CategoryMeta,
+  CategoryMeta, ChartPoint,
   TransactionCategory,
   TransactionItem,
 } from '../types/ledger';
@@ -23,14 +25,6 @@ interface ReportsPageProps {
     type: 'expense' | 'income'
   ) => void;
   onSelectTransaction: (item: TransactionItem) => void;
-}
-
-interface BarBucket {
-  key: string;
-  shortLabel: string;
-  fullLabel: string;
-  lan: number;
-  peter: number;
 }
 
 type ReportPeriod = {mode: 'month' | 'year'; year: number; month: number};
@@ -63,13 +57,166 @@ function WheelColumn({items,selectedValue,onChange,ariaLabel}:WheelColumnProps){
    {items.map((item,i)=>(
      <button type="button" key={item.value} aria-pressed={item.value===selectedValue}
        onClick={()=>{scroll.current?.scrollTo({top:i*WHEEL_ITEM_HEIGHT,behavior:'instant'});onChange(item.value)}}
-       className={'h-[44px] w-full snap-center flex items-center justify-center tabular-nums transition-all duration-150 select-none '+(i===index?'text-[20px] font-semibold text-ledger-ink':Math.abs(i-index)===1?'text-[16px] font-medium text-ledger-ink-secondary opacity-75':'text-[13.5px] text-[#A89E94] opacity-55')}>
+       className={'h-[44px] w-full snap-center flex items-center justify-center tabular-nums transition-all duration-150 select-none ' +
+         (i === index ? 'text-[20px] font-semibold text-ledger-ink' : Math.abs(i - index) === 1
+           ? 'text-[16px] font-medium text-ledger-ink-secondary opacity-75' : 'text-[13.5px] text-[#A89E94] opacity-55')}>
        {item.label}
      </button>
    ))}
    <div className="h-[88px]"/>
   </div>
  );
+}
+
+function PeriodPicker({period, onSelect, onClose}: {
+  period: ReportPeriod;
+  onSelect: (period: ReportPeriod) => void;
+  onClose: () => void;
+}) {
+  const [draft, setDraft] = useState(period);
+  return (
+    <BottomSheet label="选择时间" onClose={onClose}>
+      <div className={sheetPanelClass}>
+        <div className="relative flex items-center justify-center pb-4">
+          <h3 className="text-[16px] font-semibold text-ledger-ink">选择时间</h3>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭选择时间"
+            className="absolute right-0 w-8 h-8 rounded-full flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-surface-muted transition-colors"
+          >
+            <X className="w-4.5 h-4.5 stroke-[1.9]" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 px-4 mb-4">
+          {(['month', 'year'] as const).map(mode => (
+            <button type="button" key={mode} onClick={() => setDraft({...draft, mode})} aria-pressed={draft.mode === mode}
+              className="h-10 rounded-[11px] text-[13.5px] font-medium bg-[#F5F0E8] text-ledger-ink-muted
+                aria-pressed:bg-[#FBF1E6] aria-pressed:text-[#C87D44] aria-pressed:font-semibold aria-pressed:ring-1 aria-pressed:ring-[#F1DAC2]">
+              {mode === 'month' ? '月' : '年'}
+            </button>
+          ))}
+        </div>
+        <div className="relative my-2 px-2">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-[44px] rounded-[12px] bg-ledger-shell-solid border-y border-[#EFE6DA]"
+          />
+
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-[76px] z-20 bg-gradient-to-b from-ledger-surface-strong via-ledger-surface-strong/85 to-transparent"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-[76px] z-20 bg-gradient-to-t from-ledger-surface-strong via-ledger-surface-strong/85 to-transparent"
+          />
+
+          <div className="relative flex items-center justify-center gap-2">
+            <WheelColumn items={yearWheelItems} ariaLabel="选择年份" selectedValue={draft.year}
+              onChange={year => setDraft(prev => ({...prev, year}))} />
+            {draft.mode === 'month' && (
+              <WheelColumn items={monthWheelItems} ariaLabel="选择月份" selectedValue={draft.month}
+                onChange={month => setDraft(prev => ({...prev, month}))} />
+            )}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onSelect(draft)}
+          className="mt-5 w-full h-12 rounded-full bg-[#DE9B5C] hover:bg-[#D18B4A] active:scale-[0.98] text-[#FFFDF9] text-[15px] font-semibold shadow-[0_8px_20px_-6px_rgba(222,155,92,0.55)] transition-all"
+        >
+          确定
+        </button>
+      </div>
+    </BottomSheet>
+  );
+}
+
+function CategoryBreakdown({slices, reportType, onDrill}: {
+  slices: ReturnType<typeof categoryTotals>;
+  reportType: 'expense' | 'income';
+  onDrill: (id: TransactionCategory) => void;
+}) {
+  const names = useMemberNames();
+  const [selected, select] = useState<TransactionCategory>();
+  const activeSlice = slices.find(slice => slice.id === selected) ?? slices[0];
+  if (!activeSlice) return null;
+  const circle = {cx: 70, cy: 70, r: 54, fill: 'none'};
+  const circumference = 2 * Math.PI * circle.r;
+  let offset = 0;
+  return (
+    <section aria-label="分类占比环图" className="warm-card rounded-[22px] px-4 py-4">
+      <div className="flex items-center justify-between mb-3">
+        <h2 className="text-[13.5px] font-semibold text-ledger-ink">
+          {reportType === 'expense' ? '支出分类统计' : '收入分类统计'}
+        </h2>
+        <button type="button" onClick={() => onDrill(activeSlice.id)}
+          className="text-[11px] font-medium text-ledger-ink-secondary hover:text-ledger-ink inline-flex items-center gap-0.5"
+        >
+          <span>看{activeSlice.label}明细</span>
+          <ChevronRight className="w-3 h-3 stroke-[2]" />
+        </button>
+      </div>
+
+      <div className="flex items-center justify-center py-1">
+        <div className="relative w-[148px] h-[148px]">
+          <svg viewBox="0 0 140 140" className="w-full h-full -rotate-90">
+            <circle {...circle} stroke="#F2ECE3" strokeWidth="14" />
+            {slices.map(slice => {
+              const length = slice.percent / 100 * circumference;
+              const dashOffset = -offset;
+              offset += length;
+              const active = slice.id === activeSlice.id;
+              const arc = Math.max(0, length - (slices.length > 1 ? 3 : 0));
+              return (
+                <circle key={slice.id} {...circle} stroke={slice.barColor} strokeWidth={active ? 17 : 13}
+                  strokeDasharray={`${arc} ${circumference}`} strokeDashoffset={dashOffset}
+                  onClick={() => select(slice.id)} opacity={active ? 1 : .62} className="cursor-pointer transition-all duration-200" />
+              );
+            })}
+          </svg>
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-3">
+            <span className="text-[11px] text-ledger-ink-muted truncate max-w-[92px]">
+              {activeSlice.label}
+            </span>
+            <span className="mt-0.5 font-serif-num text-[17px] font-semibold text-ledger-ink">
+              {activeSlice.percent.toFixed(1)}%
+            </span>
+            <span className="text-[10.5px] text-ledger-ink-muted tabular-nums">
+              ¥{formatCurrency(activeSlice.amount)}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-3 divide-y divide-ledger-surface-muted">
+        {slices.map(slice => (
+          <button key={slice.id} type="button" onClick={() => select(slice.id)} aria-pressed={slice === activeSlice}
+            className="w-full py-2.5 px-2 -mx-2 rounded-[13px] flex items-center justify-between gap-2 text-left
+              transition-colors hover:bg-ledger-shell-solid aria-pressed:bg-ledger-shell-solid">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="size-2.5 rounded-full shrink-0" style={{backgroundColor: slice.barColor}} />
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-medium truncate">
+                  {slice.label}<span className="ml-1.5 text-[10.5px] font-normal text-ledger-ink-muted">{slice.count}笔</span>
+                </div>
+                <div className="text-[10.5px] text-ledger-ink-muted tabular-nums">
+                  {names.lan} ¥{formatCurrency(slice.lanAmount)} · {names.peter} ¥{formatCurrency(slice.peterAmount)}
+                </div>
+              </div>
+            </div>
+            <div className="text-right shrink-0 tabular-nums">
+              <div className="font-serif-num text-[13.5px] font-semibold">¥{formatCurrency(slice.amount)}</div>
+              <div className="text-[10.5px] text-ledger-ink-muted">{slice.percent.toFixed(1)}%</div>
+            </div>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 export const ReportsPage: React.FC<ReportsPageProps> = ({
@@ -83,10 +230,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   const names = useMemberNames();
   const {mode:periodMode,year:selectedYear,month:selectedMonth} = period;
   const [reportType, setReportType] = useState<'expense' | 'income'>('expense');
-  const [selectedSliceIndex, setSelectedSliceIndex] = useState<number>(0);
-  const [selectedBarIndex, setSelectedBarIndex] = useState<number>(-1);
-
-  const [draftPeriod,setDraftPeriod] = useState<ReportPeriod | null>(null);
+  const [picking, setPicking] = useState(false);
 
   const pad2 = (n: number) => String(n).padStart(2, '0');
   const activeMonthKey = `${selectedYear}-${pad2(selectedMonth)}`;
@@ -94,22 +238,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   const periodLabel =
     periodMode === 'month' ? `${selectedYear}年${selectedMonth}月` : `${selectedYear}年`;
 
-  const minYear = PICKER_YEARS[0];
-  const maxYear = PICKER_YEARS[PICKER_YEARS.length - 1];
-
-  const canPrev =
-    periodMode === 'year'
-      ? selectedYear > minYear
-      : selectedYear > minYear || selectedMonth > 1;
-  const canNext =
-    periodMode === 'year'
-      ? selectedYear < maxYear
-      : selectedYear < maxYear || selectedMonth < 12;
-
+  const canPrev = selectedYear > PICKER_YEARS[0] || (periodMode === 'month' && selectedMonth > 1);
+  const canNext = selectedYear < PICKER_YEARS[PICKER_YEARS.length - 1] || (periodMode === 'month' && selectedMonth < 12);
   const selectPeriod = (next: ReportPeriod | null) => {
     setSelection(next);
-    setSelectedSliceIndex(0);
-    setSelectedBarIndex(-1);
+    setPicking(false);
   };
 
   const handleStepPeriod = (delta: -1 | 1) => {
@@ -121,41 +254,23 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     }
   };
 
-  const {
-    totalAmount,
-    txCount,
-    lanTotal,
-    peterTotal,
-    sharedTotal,
-    slices,
-    barBuckets,
-    topItems,
-  } = useMemo(() => {
+  const {totalAmount, txCount, lanTotal, peterTotal, sharedTotal, slices, barBuckets, topItems} = useMemo(() => {
     const list = transactions.filter(tx => tx.type === reportType && periodMatches(tx, drillKey));
-    const bucketMap = new Map<string, BarBucket>();
+    const bucketMap = new Map<string, ChartPoint>();
 
     for (const tx of list) {
       const monthly = periodMode === 'month';
       const key = monthly ? tx.dateKey : tx.monthKey;
       const month = Number(tx.monthKey.slice(5,7));
       const b = bucketMap.get(key) ?? {
-        key,
+        id: key,
         shortLabel: monthly ? `${Number(tx.dateKey.slice(8))}日` : `${month}月`,
         fullLabel: monthly ? tx.dateGroupLabel : `${selectedYear}年${month}月`,
-        lan: 0,
-        peter: 0,
+        lanAmount: 0, peterAmount: 0,
       };
-      b[tx.memberId] += tx.amount;
+      b[tx.memberId === 'lan' ? 'lanAmount' : 'peterAmount'] += tx.amount;
       bucketMap.set(key, b);
     }
-
-    const sortedSlices=categoryTotals(categories,list);
-
-    const sortedBuckets = Array.from(bucketMap.values()).sort((a, b) =>
-      a.key.localeCompare(b.key)
-    );
-
-    const top3 = [...list].sort((a, b) => b.amount - a.amount).slice(0, 3);
 
     return {
       totalAmount: totals(list)[reportType],
@@ -163,74 +278,51 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       lanTotal: totals(list.filter(tx => tx.memberId === 'lan'))[reportType],
       peterTotal: totals(list.filter(tx => tx.memberId === 'peter'))[reportType],
       sharedTotal: totals(list.filter(tx => tx.isShared))[reportType],
-      slices: sortedSlices,
-      barBuckets: sortedBuckets,
-      topItems: top3,
+      slices: categoryTotals(categories, list),
+      barBuckets: Array.from(bucketMap.values()).sort((a, b) => a.id.localeCompare(b.id)),
+      topItems: list.sort((a, b) => b.amount - a.amount).slice(0, 3),
     };
   }, [categories, transactions, periodMode, drillKey, selectedYear, reportType]);
-
-  const safeSliceIdx = slices.length > 0 ? Math.min(selectedSliceIndex, slices.length - 1) : 0;
-  const activeSlice = slices[safeSliceIdx] ?? null;
-
-  const activeBarIdx =
-    barBuckets.length === 0
-      ? -1
-      : selectedBarIndex >= 0 && selectedBarIndex < barBuckets.length
-      ? selectedBarIndex
-      : barBuckets.length - 1;
-  const activeBar = activeBarIdx >= 0 ? barBuckets[activeBarIdx] : null;
 
   const lanPct = totalAmount > 0 ? Math.round((lanTotal / totalAmount) * 100) : 0;
   const peterPct = totalAmount > 0 ? 100 - lanPct : 0;
   const sharedPct = totalAmount > 0 ? Math.round((sharedTotal / totalAmount) * 100) : 0;
 
-  const radius = 54;
-  const circumference = 2 * Math.PI * radius;
-  let cumulativeFraction = 0;
-
-  const maxBarTotal = Math.max(...barBuckets.map((d) => d.lan + d.peter), 1);
+  const chartKey = drillKey + reportType;
+  function step(delta: -1 | 1) {
+    const Icon = delta < 0 ? ChevronLeft : ChevronRight;
+    const label = (delta < 0 ? '上一' : '下一') + (periodMode === 'year' ? '年' : '个月');
+    return (
+      <button type="button" aria-label={label} disabled={delta < 0 ? !canPrev : !canNext}
+        onClick={() => handleStepPeriod(delta)}
+        className="w-7 h-7 rounded-full flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-surface-muted disabled:opacity-30 transition-colors"
+      >
+        <Icon className="size-4 stroke-[1.9]" />
+      </button>
+    );
+  }
 
   return (
     <div className="px-4 pt-1.5 pb-6 space-y-3.5">
-      {/* Top Bar: < [Calendar] 月份 / 年份 >  +  支出|收入 */}
       <div className="flex items-center justify-between gap-2">
         <div className="inline-flex items-center gap-0.5">
+          {step(-1)}
           <button
             type="button"
-            disabled={!canPrev}
-            onClick={() => handleStepPeriod(-1)}
-            aria-label={periodMode === 'year' ? '上一年' : '上一个月'}
-            className="w-7 h-7 rounded-full flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-surface-muted disabled:opacity-30 transition-colors"
-          >
-            <ChevronLeft className="w-4 h-4 stroke-[1.9]" />
-          </button>
-
-          <button
-            type="button"
-            onClick={()=>setDraftPeriod(period)}
+            onClick={() => setPicking(true)}
             aria-label="选择报表时间"
             className="h-8 px-2.5 rounded-[10px] inline-flex items-center gap-1.5 text-[14px] font-semibold text-ledger-ink tabular-nums hover:bg-ledger-surface-muted/80 active:scale-[0.98] transition-all"
           >
             <Calendar className="w-[15px] h-[15px] text-ledger-ink-secondary stroke-[1.8]" />
             <span>{periodLabel}</span>
           </button>
-
-          <button
-            type="button"
-            disabled={!canNext}
-            onClick={() => handleStepPeriod(1)}
-            aria-label={periodMode === 'year' ? '下一年' : '下一个月'}
-            className="w-7 h-7 rounded-full flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-surface-muted disabled:opacity-30 transition-colors"
-          >
-            <ChevronRight className="w-4 h-4 stroke-[1.9]" />
-          </button>
+          {step(1)}
         </div>
 
         <Segmented label="收支类型" className="inline-flex items-center p-0.5 rounded-[10px] bg-ledger-surface-muted" buttonClass="px-3 py-1 text-[11.5px] rounded-[8px]" value={reportType}
-          options={[{id:'expense',label:'支出'},{id:'income',label:'收入'}]} onChange={type=>{setReportType(type);setSelectedSliceIndex(0);setSelectedBarIndex(-1)}}/>
+          options={[{id:'expense',label:'支出'},{id:'income',label:'收入'}]} onChange={setReportType}/>
       </div>
 
-      {/* Card 1: Period Total + Dual Person Proportion Bar */}
       <section aria-label="双人收支占比" className="warm-card rounded-[22px] px-4 py-4">
         <div className="flex items-baseline justify-between gap-2">
           <div>
@@ -258,18 +350,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
         <div className="mt-4 pt-3.5 border-t border-ledger-surface-muted">
           <div className="h-[7px] w-full rounded-full bg-ledger-surface-muted overflow-hidden flex gap-[2px]">
-            {lanPct > 0 && (
-              <div
-                className="h-full bg-[#C8645E] rounded-l-full transition-all duration-300"
-                style={{ width: `${lanPct}%` }}
-              />
-            )}
-            {peterPct > 0 && (
-              <div
-                className="h-full bg-[#537391] rounded-r-full transition-all duration-300"
-                style={{ width: `${peterPct}%` }}
-              />
-            )}
+            {lanPct > 0 && <div className="bg-[#C8645E] rounded-l-full transition-all" style={{width: lanPct + '%'}} />}
+            {peterPct > 0 && <div className="bg-[#537391] rounded-r-full transition-all" style={{width: peterPct + '%'}} />}
           </div>
 
           <div className="mt-2 flex items-center justify-between text-[11.5px] tabular-nums">
@@ -290,14 +372,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
       </section>
 
-      {/* Empty State for Selected Period */}
       {txCount === 0 && (
         <section className="warm-card rounded-[22px] px-5 py-10 text-center">
           <div className="text-[13.5px] font-medium text-ledger-ink-secondary">
             {periodLabel} 还没有{reportType === 'expense' ? '支出' : '收入'}记录
-          </div>
-          <div className="mt-1 text-[11.5px] text-[#9A8F85]">
-            点上方日期可以切换到其它年份或月份看看
           </div>
           <button
             type="button"
@@ -309,211 +387,14 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </section>
       )}
 
-      {/* Card 2: Interactive Donut Chart + Category Split */}
-      {slices.length > 0 && (
-        <section aria-label="分类占比环图" className="warm-card rounded-[22px] px-4 py-4">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-[13.5px] font-semibold text-ledger-ink">
-              {reportType === 'expense' ? '支出分类统计' : '收入分类统计'}
-            </h2>
-            {activeSlice && (
-              <button
-                type="button"
-                onClick={() =>
-                  onDrillDownCategory(drillKey, activeSlice.id, reportType)
-                }
-                className="text-[11px] font-medium text-ledger-ink-secondary hover:text-ledger-ink inline-flex items-center gap-0.5"
-              >
-                <span>看{activeSlice.label}明细</span>
-                <ChevronRight className="w-3 h-3 stroke-[2]" />
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center justify-center py-1">
-            <div className="relative w-[148px] h-[148px]">
-              <svg viewBox="0 0 140 140" className="w-full h-full -rotate-90">
-                <circle
-                  cx="70"
-                  cy="70"
-                  r={radius}
-                  fill="none"
-                  stroke="#F2ECE3"
-                  strokeWidth="14"
-                />
-                {slices.map((slice, idx) => {
-                  const frac = slice.percent / 100;
-                  const segLength = Math.max(
-                    0,
-                    frac * circumference - (slices.length > 1 ? 3 : 0)
-                  );
-                  const dashOffset = -cumulativeFraction * circumference;
-                  cumulativeFraction += frac;
-                  const isActive = idx === safeSliceIdx;
-
-                  return (
-                    <circle
-                      key={slice.id}
-                      cx="70"
-                      cy="70"
-                      r={radius}
-                      fill="none"
-                      stroke={slice.barColor}
-                      strokeWidth={isActive ? '17' : '13'}
-                      strokeDasharray={`${segLength} ${circumference}`}
-                      strokeDashoffset={dashOffset}
-                      strokeLinecap="butt"
-                      onClick={() => setSelectedSliceIndex(idx)}
-                      className="cursor-pointer transition-all duration-200"
-                      opacity={isActive ? 1 : 0.62}
-                    />
-                  );
-                })}
-              </svg>
-
-              {activeSlice && (
-                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-3">
-                  <span className="text-[11px] text-ledger-ink-muted truncate max-w-[92px]">
-                    {activeSlice.label}
-                  </span>
-                  <span className="mt-0.5 font-serif-num text-[17px] font-semibold text-ledger-ink">
-                    {activeSlice.percent.toFixed(1)}%
-                  </span>
-                  <span className="text-[10.5px] text-ledger-ink-muted tabular-nums">
-                    ¥{formatCurrency(activeSlice.amount)}
-                  </span>
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="mt-3 divide-y divide-ledger-surface-muted">
-            {slices.map((slice, idx) => {
-              const isActive = idx === safeSliceIdx;
-              return (
-                <button
-                  key={slice.id}
-                  type="button"
-                  onClick={() => setSelectedSliceIndex(idx)}
-                  className={`w-full py-2.5 px-2 -mx-2 rounded-[13px] flex items-center justify-between gap-2 text-left transition-colors ${
-                    isActive ? 'bg-ledger-shell-solid' : 'hover:bg-ledger-shell-solid'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: slice.barColor }}
-                    />
-                    <div className="min-w-0">
-                      <div className="text-[12.5px] font-medium text-ledger-ink truncate">
-                        {slice.label}
-                        <span className="ml-1.5 text-[10.5px] font-normal text-ledger-ink-muted tabular-nums">
-                          {slice.count}笔
-                        </span>
-                      </div>
-                      <div className="text-[10.5px] text-ledger-ink-muted tabular-nums">
-                        {names.lan} ¥{formatCurrency(slice.lanAmount)} · {names.peter} ¥
-                        {formatCurrency(slice.peterAmount)}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="text-right shrink-0 tabular-nums">
-                    <div className="font-serif-num text-[13.5px] font-semibold text-ledger-ink">
-                      ¥{formatCurrency(slice.amount)}
-                    </div>
-                    <div className="text-[10.5px] text-ledger-ink-muted">
-                      {slice.percent.toFixed(1)}%
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+      <CategoryBreakdown key={chartKey} slices={slices} reportType={reportType}
+        onDrill={id => onDrillDownCategory(drillKey, id, reportType)} />
+      {barBuckets.length > 0 && (
+        <section aria-label={periodMode === 'year' ? '年度各月柱状图' : '当月每日柱状图'} className="warm-card rounded-[22px] p-4">
+          <SpendingBars key={chartKey} series={barBuckets} />
         </section>
       )}
 
-      {/* Card 3: Daily (Month Mode) or Monthly (Year Mode) Stacked Bar Chart */}
-      {barBuckets.length > 0 && activeBar && (
-        <section
-          aria-label={periodMode === 'year' ? '年度各月柱状图' : '当月每日柱状图'}
-          className="warm-card rounded-[22px] px-4 py-4"
-        >
-          <div className="flex items-end justify-between gap-2 pb-3 border-b border-ledger-surface-muted">
-            <div>
-              <div className="text-[11px] text-ledger-ink-muted">{activeBar.fullLabel}</div>
-              <div className="mt-0.5 font-serif-num text-[19px] font-semibold text-ledger-ink">
-                ¥{formatCurrency(activeBar.lan + activeBar.peter)}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3 text-[11px] tabular-nums text-ledger-ink-secondary pb-0.5">
-              <span className="inline-flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#C8645E]" />
-                {names.lan} ¥{formatCurrency(activeBar.lan)}
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#537391]" />
-                {names.peter} ¥{formatCurrency(activeBar.peter)}
-              </span>
-            </div>
-          </div>
-
-          <div className="mt-3.5 flex items-end gap-1.5 overflow-x-auto no-scrollbar h-[112px] pt-2">
-            {barBuckets.map((b, idx) => {
-              const total = b.lan + b.peter;
-              const isSelected = idx === activeBarIdx;
-              const h = Math.max(12, Math.round((total / maxBarTotal) * 80));
-              const lanH = b.lan > 0 ? Math.max(5, Math.round((b.lan / total) * h)) : 0;
-              const peterH = b.peter > 0 ? Math.max(5, h - lanH) : 0;
-
-              return (
-                <button
-                  key={b.key}
-                  type="button"
-                  onClick={() => setSelectedBarIndex(idx)}
-                  aria-label={`${b.fullLabel} ${formatCurrency(total)}元`}
-                  className={`flex-1 min-w-[34px] h-full flex flex-col items-center justify-end pt-1 pb-0.5 rounded-[10px] transition-colors ${
-                    isSelected ? 'bg-ledger-surface-muted' : 'hover:bg-ledger-shell-solid'
-                  }`}
-                >
-                  <div
-                    className={`flex flex-col items-center justify-end gap-[2px] transition-opacity ${
-                      isSelected ? 'opacity-100' : 'opacity-52'
-                    }`}
-                  >
-                    {lanH > 0 && (
-                      <div
-                        className={`w-[12px] bg-[#C8645E] ${
-                          peterH > 0 ? 'rounded-t-[4px] rounded-b-[1.5px]' : 'rounded-[4px]'
-                        }`}
-                        style={{ height: `${lanH}px` }}
-                      />
-                    )}
-                    {peterH > 0 && (
-                      <div
-                        className={`w-[12px] bg-[#537391] ${
-                          lanH > 0 ? 'rounded-b-[4px] rounded-t-[1.5px]' : 'rounded-[4px]'
-                        }`}
-                        style={{ height: `${peterH}px` }}
-                      />
-                    )}
-                  </div>
-                  <span
-                    className={`mt-1.5 text-[10px] tabular-nums whitespace-nowrap ${
-                      isSelected ? 'text-ledger-ink font-semibold' : 'text-ledger-ink-muted'
-                    }`}
-                  >
-                    {b.shortLabel}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* Card 4: Top 3 Largest Records */}
       {topItems.length > 0 && (
         <section aria-label="大额排行" className="warm-card rounded-[22px] px-4 pt-3.5 pb-2">
           <div className="pb-2 border-b border-ledger-surface-muted text-[13.5px] font-semibold text-ledger-ink">
@@ -563,106 +444,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </section>
       )}
 
-      {/* === iOS-Style Month / Year Time Picker Bottom Sheet === */}
-      {draftPeriod && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center"
-          role="dialog"
-          aria-modal="true"
-          aria-label="选择时间"
-        >
-          <div
-            className="absolute inset-0 bg-[#231D19]/35 backdrop-blur-[2px] animate-backdrop"
-            onClick={() => setDraftPeriod(null)}
-          />
-
-          <div className="relative z-10 w-full max-w-[460px] bg-ledger-surface-strong rounded-t-[28px] px-5 pt-4 pb-5 shadow-[0_-18px_48px_-14px_rgba(35,29,25,0.22)] animate-sheet-up">
-            {/* Sheet Title + Close */}
-            <div className="relative flex items-center justify-center pb-4">
-              <h3 className="text-[16px] font-semibold text-ledger-ink">选择时间</h3>
-              <button
-                type="button"
-                onClick={() => setDraftPeriod(null)}
-                aria-label="关闭选择时间"
-                className="absolute right-0 w-8 h-8 rounded-full flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-surface-muted transition-colors"
-              >
-                <X className="w-4.5 h-4.5 stroke-[1.9]" />
-              </button>
-            </div>
-
-            {/* Segmented Mode Switch: 月 | 年 */}
-            <div className="grid grid-cols-2 gap-3 px-4 mb-4">
-              {(
-                [
-                  { id: 'month', label: '月' },
-                  { id: 'year', label: '年' },
-                ] as const
-              ).map((tab) => {
-                const active = draftPeriod.mode === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setDraftPeriod(draft=>draft&&{...draft,mode:tab.id})}
-                    className={`h-10 rounded-[11px] text-[13.5px] font-medium transition-all ${
-                      active
-                        ? 'bg-[#FBF1E6] text-[#C87D44] font-semibold ring-1 ring-[#F1DAC2]'
-                        : 'bg-[#F5F0E8] text-ledger-ink-muted hover:text-ledger-ink-secondary'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* iOS Wheel Picker Area */}
-            <div className="relative my-2 px-2">
-              {/* Highlighted Center Selection Band */}
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-[44px] rounded-[12px] bg-ledger-shell-solid border-y border-[#EFE6DA]"
-              />
-
-              {/* Top & Bottom Soft Fade Masks */}
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 top-0 h-[76px] z-20 bg-gradient-to-b from-ledger-surface-strong via-ledger-surface-strong/85 to-transparent"
-              />
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-[76px] z-20 bg-gradient-to-t from-ledger-surface-strong via-ledger-surface-strong/85 to-transparent"
-              />
-
-              <div className="relative flex items-center justify-center gap-2">
-                <WheelColumn
-                  items={yearWheelItems}
-                  selectedValue={draftPeriod.year}
-                  onChange={year=>setDraftPeriod(draft=>draft&&{...draft,year})}
-                  ariaLabel="选择年份"
-                />
-                {draftPeriod.mode === 'month' && (
-                  <WheelColumn
-                    items={monthWheelItems}
-                    selectedValue={draftPeriod.month}
-                    onChange={month=>setDraftPeriod(draft=>draft&&{...draft,month})}
-                    ariaLabel="选择月份"
-                  />
-                )}
-              </div>
-            </div>
-
-            {/* Confirm CTA */}
-            <button
-              type="button"
-              onClick={()=>{selectPeriod(draftPeriod);setDraftPeriod(null)}}
-              className="mt-5 w-full h-12 rounded-full bg-[#DE9B5C] hover:bg-[#D18B4A] active:scale-[0.98] text-[#FFFDF9] text-[15px] font-semibold shadow-[0_8px_20px_-6px_rgba(222,155,92,0.55)] transition-all"
-            >
-              确定
-            </button>
-          </div>
-        </div>
-      )}
+      {picking && <PeriodPicker period={period} onSelect={selectPeriod} onClose={() => setPicking(false)} />}
     </div>
   );
 };
