@@ -1,5 +1,5 @@
 import {
-  Activity, BookOpen, Brain, Cpu, Heart, MessageCircle, Palette, Plug, Settings, Sparkles, Terminal, User, Wallet,
+  Activity, Footprints, BookOpen, Brain, Cpu, Heart, MessageCircle, Palette, Plug, Settings, Sparkles, Terminal, User, Wallet,
   type LucideIcon,
 } from "lucide-react";
 import type { BuiltinAppId } from "./types";
@@ -15,6 +15,7 @@ interface AppDefinition {
 export const APP_REGISTRY: Record<BuiltinAppId, AppDefinition> = {
   messages: { icon: MessageCircle, name: "信息", view: "chat" },
   life: { icon: BookOpen, name: "生活记录", view: "life", tone: "alt" },
+  footprints: { icon: Footprints, name: "Footprints", view: "footprints", tone: "alt" },
   activity: { icon: Activity, name: "自主活动", view: "activity" },
   profile: { icon: User, name: "我的主页", view: "me", tone: "alt" },
   characters: { icon: Sparkles, name: "角色档案", view: "peter" },

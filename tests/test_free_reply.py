@@ -323,6 +323,28 @@ class FreeReplyTests(unittest.TestCase):
         self.assertTrue(chat.turn.delivered)
         self.assertEqual(pending()['state'], 'cancelled_by_request_reply')
 
+    def test_request_reply_only_consumes_the_selected_reminder(self):
+        from datetime import datetime, timedelta
+
+        model, _ = _model_script(
+            _tool_message(('one', 'reply_later', {'minutes': 1, 'note': 'first'})),
+            _tool_message(('two', 'reply_later', {'minutes': 2, 'note': 'second'})),
+            _text_message('second answer'), _text_message('first answer'),
+        )
+        chat = Chat(self.cfg, self.store, Budget(self.store), model)
+        chat.send('first', message_id='first')
+        chat.send('second', message_id='second')
+        chat_cadence.request_reply(chat, {}, Mock())
+        reopened = Chat(self.cfg, self.store, Budget(self.store), model)
+        with patch.object(chat_cadence, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=3)
+            due = reopened.claim_due_reply_later()
+            self.assertEqual(due and due['batch_id'], 'first')
+            chat_cadence.reply_later_due(reopened, due, Mock())
+            self.assertIsNone(reopened.claim_due_reply_later())
+        answers = [r['input_message_ids'] for r in self.store.read(chat.path) if r['role'] == 'assistant']
+        self.assertEqual(answers, [['second'], ['first']])
+
     def test_reply_later_cap_does_not_starve_a_paused_turn(self):
         router = Mock()
         router.claim_due_paused_task.return_value = {'id': 'paused'}
@@ -340,7 +362,8 @@ class FreeReplyTests(unittest.TestCase):
         pending = self.store.read('test/message-processing.jsonl')[-1]
         self.assertEqual((pending['batch_id'], pending['request_id'], pending['state']),
                          ('reply_later:rl-2', 'reply_later:rl-2', 'pending'))
-        with patch.object(chat, 'send', return_value='好的'), patch.object(chat_delivery, 'emit_reply_bubbles'):
+        chat.model.return_value = _text_message('好的'), 10, 2, 0
+        with patch.object(chat_delivery, 'emit_reply_bubbles'):
             chat_cadence.reply_later_due(chat, due, lambda *_: None)
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['pending'][0]['state'], 'replied')
@@ -386,6 +409,44 @@ class FreeReplyTests(unittest.TestCase):
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
         self.assertEqual((saved['pending'][0]['state'], saved['pending'][0]['note']), ('cancelled', ''))
         self.assertEqual(model.call_count, 1)
+
+    def test_deferred_regeneration_replaces_only_after_delivery_across_restart(self):
+        from datetime import datetime, timedelta
+        model, prompts = _model_script(_text_message('initial wording'),
+                                       _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'finish later'})),
+                                       _text_message('revised wording'))
+        chat = Chat(self.cfg, self.store, Budget(self.store), model)
+        chat.send('question', message_id='source')
+        chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+        self.assertEqual(self.store.read(chat.path)[-1]['content'], 'initial wording')
+        reopened = Chat(self.cfg, self.store, Budget(self.store), model)
+        with patch.object(chat_cadence, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=2)
+            action, due = user_notices.claim_due_scheduled_work(reopened)
+        self.assertEqual(action, 'reply_later_due')
+        chat_cadence.reply_later_due(reopened, due, Mock())
+        self.assertIn('chat:source', str(prompts[-1]))
+        self.assertNotIn('initial wording', str(prompts[-1]))
+        source, latest = self.store.read(chat.path)
+        self.assertEqual(latest['input_message_ids'], [source['message_id']])
+        self.assertEqual(latest['content'], 'revised wording')
+        self.assertEqual(chat_delivery.prepare_regeneration(reopened, latest['message_id'])['text'], 'question')
+
+    def test_regenerated_deferral_is_cancelled_with_its_source(self):
+        from veil.chat.interactions import delete_messages
+
+        for remove_answer in (True, False):
+            source = 'question-' + str(remove_answer)
+            model, _ = _model_script(_text_message('initial'),
+                                     _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'discard this'})))
+            chat = Chat(self.cfg, self.store, Budget(self.store), model)
+            chat.send('question', message_id=source)
+            original = chat.turn.reply_message_id
+            chat.send(**chat_delivery.prepare_regeneration(chat, original))
+            self.assertIn('discard this', chat_cadence.pending_reply_later_context(chat))
+            delete_messages(chat, [original if remove_answer else source])
+            reopened = Chat(self.cfg, self.store, Budget(self.store), model)
+            self.assertIsNone(chat_cadence.pending_reply_later_context(reopened))
 
     def test_second_postponement_succeeds_without_chat_error(self):
         model = Mock(side_effect=[

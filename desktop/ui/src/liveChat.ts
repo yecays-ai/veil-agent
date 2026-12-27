@@ -50,6 +50,7 @@ export type TimelineEvent = {
 export type Snapshot = {
   events: TimelineEvent[];
   started_at: number;
+  footprint_revision?: string;
   busy: boolean;
   message_action_busy?: boolean;
   supports_reply_to?: boolean;
@@ -177,6 +178,11 @@ export function messageStamp(date: Date) {
 }
 
 const WHISPER_PREFIX = /^(?:\[Lan sent this on QQ; she is away from the computer\.\]\r?\n)?\[悄悄话\]\s*(?=\{)/;
+export function encodeWhisper(secret: string, hint: string, original = "") {
+  const prefix = WHISPER_PREFIX.exec(original)?.[0] ?? "[悄悄话]";
+  return prefix + JSON.stringify({ secret, hint });
+}
+
 function whisperCard(text: string) {
   const prefix = WHISPER_PREFIX.exec(text);
   if (!prefix) return null;
@@ -225,7 +231,10 @@ function sealQuotedText(text: string): string {
   return preview === quote.preview ? text : "> " + quote.author + "：\n> " + preview.split("\n").join("\n> ") + "\n\n" + body;
 }
 
-// Single authoritative message decorator for live chat, search archives, and favorites.
+export function isConversationMessage(message: ChatMessage) {
+  return message.sender !== "system" && message.deliveryRejected !== "unsent";
+}
+
 export function decorateChatMessage(
   message: ChatMessage,
   stickers: StickerPayload[],
@@ -306,7 +315,8 @@ export const changesQuote = (e: TimelineEvent) => e.edited || e.kind === "messag
 export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]): ChatMessage[] {
   const rows = new Map(previous.map((m) => [m.id, m]));
   for (const e of events) {
-    const id = e.kind === "interaction_activity" || e.kind === "interaction_notice" ? "event-" + e.id : e.message_id || "event-" + e.id;
+    const interaction = e.kind === "interaction_activity" || e.kind === "interaction_notice";
+    const id = (!interaction && e.message_id) || "event-" + e.id;
     if (e.kind === "trace" && e.trace) {
       let block: ChatMessage | undefined;
       for (const row of Array.from(rows.values()).reverse()) {

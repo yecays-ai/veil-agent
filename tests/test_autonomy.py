@@ -17,7 +17,7 @@ from tests.test_wake_control import write_wake_character
 
 from veil.autonomy.autonomy import AutonomyController, activity_command
 from veil.core.veil_agent import ActivityState, Budget, BudgetExceeded, Chat, RequestFailed, Store, UserError
-from veil.server.web_agent import Hub
+from veil.server.web_agent import ChatInput, Hub
 from veil.tools.tool_access import ToolBinding, ToolDirectory
 
 
@@ -882,6 +882,31 @@ daily_budget_cny = "2"
         self.assertEqual(recovered.rows[-1]['result'], '失败')
         model.assert_not_called()
 
+    def test_phone_activity_is_not_injected_into_chat_or_wake(self):
+        from veil.phone_activity import activity, record_wifi_lock
+        directory = self.store.root / 'test'
+        key = activity(directory, 'pair', device='demo')['key']
+        activity(directory, 'report', device='demo', key=key, report='打开 测试相册\n专注开启 休息')
+        target = 'fixture-iphone'
+        activity(directory, 'wifi_on', device='demo', target=target)
+        record_wifi_lock(directory, target, True)
+        self.model.assert_not_called()
+        self.activity.set(True)
+        self.controller.run()
+        self.assertNotIn('打开 测试相册', str(self.model.call_args.args[0]))
+        self.assertNotIn('手机已锁定', str(self.model.call_args.args[0]))
+        record_wifi_lock(directory, target, False)
+        self.chat.send('现在呢？')
+        messages = str(self.model.call_args.args[0])
+        self.assertNotIn('测试相册', messages)
+        self.assertNotIn('专注开启 休息', messages)
+        self.assertNotIn('手机已解锁', messages)
+        self.assertNotIn(target, messages)
+        self.assertNotIn(key, messages)
+        activity(directory, 'disable', device='demo')
+        self.chat.send('再看一次')
+        self.assertNotIn('测试相册', str(self.model.call_args.args[0]))
+
     def test_autonomous_wake_is_logged_without_changing_chat_history(self):
         self.activity.set(True)
         enabled_at = datetime.fromisoformat(self.activity.snapshot()['enabled_at']) - timedelta(minutes=4)
@@ -1382,7 +1407,6 @@ daily_budget_cny = "2"
         self.assertIn('no natural wakes', self.controller.wake_count_text())
 
     def test_stopping_during_voice_wait_does_not_forward_transcript(self):
-        from veil.server.web_agent import ChatInput
         self.hub.chat = self.chat
         for shutdown in (False, True):
             with self.subTest(shutdown=shutdown):
@@ -1412,7 +1436,7 @@ daily_budget_cny = "2"
         self.hub.autonomy = self.controller
 
         def due_with_chat(*, allow_periodic=True):
-            self.hub.input_coordinator.enqueue('continue chat')
+            self.hub.input_coordinator.enqueue(ChatInput('continue chat', None))
             return True
         self.controller.due = due_with_chat
         self.assertEqual(self.hub.input_fn(), 'continue chat')
@@ -1834,8 +1858,8 @@ daily_budget_cny = "2"
         self.assertEqual(chat_delivery.send_message(self.chat, '{"text": "held"}', 'wake', 'tool')[1], '已暂缓')
         self.chat.turn.autonomy = False
 
-        self.hub.input_coordinator.enqueue('first')
-        self.hub.input_coordinator.enqueue('second')
+        self.hub.input_coordinator.enqueue(ChatInput('first', None))
+        self.hub.input_coordinator.enqueue(ChatInput('second', None))
         self.hub.input_coordinator.set_composing(False)
         user_input = self.hub.input_fn()
         self.assertEqual(str(user_input), 'first\nsecond')

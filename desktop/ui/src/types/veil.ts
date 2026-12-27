@@ -6,6 +6,7 @@ export type NavId =
   | "favorites"
   | "journal"
   | "activity"
+  | "footprints"
   | "memory-vault"
   | "recall"
   | "profile"
@@ -89,7 +90,6 @@ export interface ChatMedia {
   transcription_pending?: boolean;
   transcription_error?: string;
   delivery_error?: string;
-  recording_missing?: boolean;
 }
 export interface ChatAttachment {
   id: string;

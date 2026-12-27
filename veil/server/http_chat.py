@@ -17,8 +17,9 @@ from veil.chat.attachment_utils import (
 )
 from veil.chat.interactions import record_typing_cancelled
 from veil.chat.stickers import StickerError, parse_sticker_text
-from veil.core.agent_types import UserError
+from veil.core.agent_types import UserError, whisper_payload
 from veil.core.model_settings import SettingsError
+from veil.phone_activity import activity_revision
 from veil.server import chat_timeline
 from veil.server.chat_translation import translate_bubble
 from veil.server.http_transport import (
@@ -61,6 +62,9 @@ class ChatRoutes:
                         env_lock.release()
         context = (query.get('context') or ['full'])[0]
         snapshot = self.hub.snapshot(after, compact=compact, context=context)
+        chat = self.hub.chat
+        if chat and getattr(chat, 'store', None):
+            snapshot['footprint_revision'] = activity_revision(chat.store.root / chat.cfg.id)
         return http_response(200, snapshot)
 
     def _post_send(self, body):
@@ -74,6 +78,8 @@ class ChatRoutes:
             return http_response(400, {'error': 'invalid media'})
         media_id = supplied_media['id'] if supplied_media is not None else None
         text = text.strip()
+        if (card := whisper_payload(text)) and card['secret'] is None:
+            return http_response(400, {'error': 'whisper', 'message': '悄悄话格式无效，未发送。'})
         source = self.chat_device()
         if (source == 'desktop' and self.headers.get('X-Veil-Voice-Wake') == '1'
                 and isinstance(media_id, str)
@@ -92,16 +98,17 @@ class ChatRoutes:
             if result == 'accepted' and text == '/quit':
                 self.hub.push('notice', '正在保存并退出，稍等几秒，然后可以关掉这个页面。')
             return http_response(200, {'ok': True, 'duplicate': result == 'duplicate'})
+        if isinstance(media_id, str) and request_id == 'voice-send-' + media_id:
+            try:
+                self.hub.discard_voice(media_id)
+            except (OSError, UserError):
+                self.hub.push('error', chat_timeline.MEDIA_WARNING)
         if result == 'quote':
             return http_response(409, {'error': 'quote', 'message': '引用已失效，请取消引用后重试。'})
         if result in ('media', 'media_command'):
             return http_response(400, {'error': 'invalid media' if result == 'media' else 'media cannot be sent with a command'})
         storage = result in ('storage', 'media_storage')
         response = {'error': result, **({'message': message} if storage else {})}
-        if result != 'storage' and isinstance(media_id, str) and (info := self.hub.media.info(media_id)) and info.get('kind') == 'voice':
-            if not storage:
-                info['delivery_error'] = '语音未发送，可删除这条录音后重说。'
-            response['media'] = info
         return http_response(500 if storage else 409, response)
 
     def _post_voice_retry(self, body):
@@ -313,7 +320,7 @@ class ChatRoutes:
         if not voice:
             return http_response(201, {'ok': True, 'media': media})
         if body.get('send_first') is True:
-            self.hub.media.start_voice_transcription(self.hub.config_root, media['id'])
+            self.hub.media.start_voice_transcription(self.hub.config_root, media['id'], self.hub.voice_transcribed)
             media = self.hub.media.info(media['id'])
             return http_response(202, {'ok': True, 'media': media})
         else:

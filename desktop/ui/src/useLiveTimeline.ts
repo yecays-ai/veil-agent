@@ -97,7 +97,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
         roundHasReply = false;
       }
       if (!e.history && fromUser) flushRevealQueue();
-      if (immediates.has(e.kind) && e.kind !== "reset" && !fromUser) {
+      if (immediates.has(e.kind) && e.kind !== "reset") {
         if (e.message_id && changesQuote(e)) {
           for (const queued of revealQueue) {
             if (queued.reply_to === e.message_id) queued.quote_text = e.edited ? e.text : undefined;
@@ -168,7 +168,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
             )
           )
             togetherDirty = true;
-          if (data.events.some((e) => e.kind === "notice" || e.kind === "interaction_activity" || e.virtual_card))
+          if (data.events.some(e => e.kind === "notice" || e.kind === "interaction_activity" || e.virtual_card))
             nextWallet = 0;
         }
         setSnapshot((old) => ({ ...old, ...data, events: [] }));

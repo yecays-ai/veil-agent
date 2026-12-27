@@ -266,7 +266,8 @@ def query_chat_history(chat, args, wrap_untrusted_tool_data, *, tool_call_id='')
     target_id = str(args.get('message_id', '')).strip().removeprefix('chat:')
     target_row = next((r for r in rows if r.get('message_id') == target_id), None) if target_id else None
     for row in rows:
-        if row is target_row and _visible(row) and (card := whisper_payload(row['content'])):
+        card = whisper_payload(row['content']) if row is target_row and _visible(row) else None
+        if card and card['secret'] is not None:
             if row.get('role') == 'user':
                 record_whisper_opened(chat, row)
             row['content'] = card['secret']
