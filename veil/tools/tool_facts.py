@@ -299,7 +299,7 @@ def _blocks_replay(row, orphaned, *, recovering):
         return True
     if not recovering:
         return False
-    return status == 'succeeded' or state in ('成功', '已停止')
+    return status == 'succeeded' or state in ('成功', '已停止') or bool(row.get('queued_ids'))
 
 
 def replay_receipt(facts, names, arguments_hash, *, recovering=False):

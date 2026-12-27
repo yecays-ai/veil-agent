@@ -1,5 +1,5 @@
 from tests.file_tool_fixture import file_tool_options
-from veil.chat.delivery import BackgroundContext
+from veil.chat.delivery import BackgroundContext, flush_autonomy_messages
 """G2-02 end-to-end tests: real make_model + OpenAI SDK + isolated fake providers (zero network/paid API)."""
 from veil.chat import tool_schemas as chat_tools
 from veil.server.chat_timeline import post_message_action
@@ -1297,6 +1297,26 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self.assertEqual([r['content'] for r in store.read(chat.path) if r.get('role') == 'assistant'], ['A'])
                 states = [r['state'] for r in store.read('test/tools.jsonl') if r['state'] != '进行中']
                 self.assertEqual(states, [expected, '成功', expected if retry else '被拒绝', '被拒绝'])
+
+    def test_failover_does_not_queue_the_same_bubble_twice(self):
+        def endpoint(req):
+            step = len(harness.calls)
+            if step == 2:
+                return httpx.Response(503, json={'error': {'message': 'offline'}})
+            if step in (1, 3):
+                call = _tool_call(f'msg-{step}', 'bubble_up', {'text': 'First\nSecond', 'done': False})
+                return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
+            return _ok_reply(req, 'Done.')
+
+        harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
+        _, store, _, chat, _ = self._make_chat(harness)
+        with chat.background_turn(self.now_dt.isoformat(), run_budget=Decimal('1'), composing_active=lambda: True):
+            chat.send('Send a message.', autonomy=True)
+        self.assertEqual(harness.calls[-1]['model'], 'fake-backup')
+        self.assertFalse(any(r.get('role') == 'assistant' for r in store.read(chat.path)))
+        flush_autonomy_messages(chat)
+        sent = [r['content'] for r in store.read(chat.path) if r.get('role') == 'assistant']
+        self.assertEqual(sent, ['First', 'Second'])
 
     def test_resume_reuses_remaining_steps_but_not_provider_call_ids(self):
         from veil.autonomy.autonomy import AutonomyController
