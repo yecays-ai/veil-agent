@@ -85,22 +85,26 @@ def _duration(seconds):
     return (f'{hours} 小时' if hours else '') + (f'{minutes} 分' if minutes else '')
 
 
-def _timeline(events, midnight, *, yesterday=False, app=None):
-    """Match by app before splitting days. A delayed exit can follow a different app's launch."""
-    starts, rows = {}, {}
-    last_app = None
-    for index, (stamp, kind, value) in enumerate(events):
-        if kind in _APPS:
-            if kind != '离开' or last_app == starts.get(value):
-                last_app = index
-        elif app:
-            continue
-        if app and value != app:
-            continue
+def _sessions(events):
+    """Match by app before filtering. An exit can arrive after the next launch."""
+    starts, exits = {}, {}
+    for index, (_, kind, value) in enumerate(events):
         if kind == '打开':
             starts[value] = index
-        if kind == '离开' and value in starts:
-            start = starts.pop(value)
+        elif kind == '离开' and value in starts:
+            exits[index] = starts.pop(value)
+    return starts, exits
+
+
+def _timeline(events, midnight, *, yesterday=False, app=None):
+    starts, exits = _sessions(events)
+    rows = {}
+    last_app = next((i for i in reversed(range(len(events))) if events[i][1] in _APPS), None)
+    for index, (stamp, kind, value) in enumerate(events):
+        if app and (kind not in _APPS or value != app):
+            continue
+        if index in exits:
+            start = exits[index]
             opened = events[start][0]
             if stamp < midnight or opened >= midnight:
                 rows.pop(start, None)
@@ -116,7 +120,7 @@ def _timeline(events, midnight, *, yesterday=False, app=None):
     for start in starts.values():
         if start in rows:
             rows[start]['detail'] = '未收到离开记录'
-        elif not yesterday and start == last_app:
+        elif not yesterday and start == last_app and (not app or events[start][2] == app):
             stamp, _, value = events[start]
             rows[start] = dict(title=value, time=f'昨日 {_clock(stamp)}', kind='打开', detail='未收到离开记录')
     return [rows[i] for i in sorted(rows, reverse=True)]
@@ -168,14 +172,18 @@ def phone_events(directory, after=0):
     except (OSError, ValueError):
         return []
     latest_app = next((e for e in reversed(events) if e[1] in _APPS), None)
+    _, exits = _sessions(events)
     notices = []
-    for stamp, kind, value in events:
+    for index, (stamp, kind, value) in enumerate(events):
         if stamp <= after:
             continue
         if stamp < midnight:
             if kind != '打开' or (stamp, kind, value) != latest_app:
                 continue
             value += '（昨日打开，未收到离开记录）'
+        if index in exits:
+            opened = events[exits[index]][0]
+            value += f'（打开到离开间隔 {_duration(stamp - opened)}）'
         notices.append({'time': datetime.fromtimestamp(stamp).astimezone().isoformat(),
                         'text': f'{kind} {value}'.strip()})
     return notices

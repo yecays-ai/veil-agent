@@ -214,11 +214,14 @@ class MobileLanTest(TestCase):
             send(event(50000, '打开 昨天专属'), event(46800, '打开 相册'))
             self.assertIn('昨日 23:00:00 打开 相册（未收到离开记录）', query_history(root, {})[0])
             self.assertEqual([row['text'] for row in phone_events(root)], ['打开 相册（昨日打开，未收到离开记录）'])
+            self.assertNotIn('相册', query_history(root, {'app': '地图'})[0])
             send(event(32401, '打开 地图'), event(32400, '离开 相册'), event(32341, '离开 地图'))
             today = query_history(root, {})[0]
             self.assertNotIn('昨天专属', today)
             self.assertIn('昨日 23:00:00–03:00:00', today)
             self.assertIn('4 小时', today)
+            notices = [row['text'] for row in phone_events(root)]
+            self.assertEqual(notices, ['打开 地图', '离开 相册（打开到离开间隔 4 小时）', '离开 地图（打开到离开间隔 60 秒）'])
             self.assertIn('60 秒', today)
             self.assertIn('次日 03:00:00 离开', query_history(root, {'day':'yesterday', 'app':'相册'})[0])
             send(*(event(200-i, f'前台 应用{i}') for i in range(128)))
