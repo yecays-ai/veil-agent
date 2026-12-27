@@ -11,9 +11,13 @@ REQUEST_CHARS = 12000
 MAX_OUTPUT_TOKENS = 8000
 
 
+def has_cursor(event):
+    return event.get('kind') in ('checkpoint', 'start')
+
+
 def cursor(rows, events, now):
     for event in reversed(events):
-        if event.get('kind') not in ('checkpoint', 'start'):
+        if not has_cursor(event):
             continue
         mid = event.get('through_message_id')
         next_id = event.get('next_message_id')
@@ -67,17 +71,19 @@ def chunk_progress(events):
     for event in reversed(events):
         if event.get('kind') == 'chunk-progress':
             return event
-        if event.get('kind') in ('checkpoint', 'start'):
+        if has_cursor(event):
             return event.get('progress')
     return None
 
 
 def batch_resume(events):
     return next((e for e in reversed(events)
-                 if e.get('kind') in ('checkpoint', 'start') or 'next_batch_limit' in e), {})
+                 if has_cursor(e) or 'next_batch_limit' in e), {})
 
 
 def next_batch(pending, resume, cap):
+    if (end := resume.get('retry_through')) and not any(item['id'] == end for item in pending):
+        resume = {}
     continuation = resume.get('next_batch_limit')
     char_limit = min(resume.get('next_batch_chars', REQUEST_CHARS),
                      max(1, REQUEST_CHARS * cap // MAX_OUTPUT_TOKENS))
@@ -91,11 +97,10 @@ def next_batch(pending, resume, cap):
             break
         batch.append(dict(item))
         used += len(item['text'])
-    more = len(batch) < len(pending) or batch[-1].get('partial')
-    return batch, {'next_batch_limit': limit, 'next_batch_chars': char_limit} if more else {}
+    return batch
 
 
-def checkpoint(batch, reason):
+def checkpoint(batch, reason, *, more, resume):
     last = batch[-1]
     complete = [it for it in batch if not it.get('partial') and it['chunk'] == it['chunks'] - 1]
     mark = ({'through_message_id': complete[-1]['id'], 'through_position': complete[-1]['position'] + 1,
@@ -110,6 +115,12 @@ def checkpoint(batch, reason):
                     'offset': last.get('offset', 0) + len(last['text'])}
     if progress:
         mark['progress'] = dict(progress, version=last['version'])
+    if more:
+        # Only the truncated span needs the smaller request. Later chat uses the current capacity.
+        mark['next_batch_limit'] = MAX_OUTPUT_TOKENS // 64
+        if (end := resume.get('retry_through')) and not any(it['id'] == end for it in complete):
+            mark.update(retry_through=end, next_batch_limit=resume['next_batch_limit'],
+                        next_batch_chars=resume['next_batch_chars'])
     return mark
 
 
@@ -129,11 +140,14 @@ def source_key(batch, ids):
     for row in batch:
         if row['id'] not in ids:
             continue
-        # The first fragment keeps its identity when an edit makes the message fit in one piece.
+        # Distinguish prefixes that start at the same offset but cover different amounts of text.
         key = row['id']
         if row['chunk']:
             key += f"#{row['chunk']}"
-        if row.get('offset'):
-            key += f"@{row['offset']}"
+        if row.get('offset') or row.get('partial'):
+            offset = row.get('offset', 0)
+            key += f'@{offset}'
+            if row.get('partial'):
+                key += f"-{offset + len(row['text'])}"
         parts.append(key)
     return 'chat:' + '|'.join(parts)

@@ -128,6 +128,22 @@ daily_budget_cny = "2"
         first = self.controller.rows[-1]['started_at']
         self.assertEqual(self.budget.wake_cost('test', first), Decimal(0))
         self.assertFalse(self.budget.wake_paid_dispatched('test', first))
+        from veil.brain.cognitive_consolidation import CognitiveConsolidator
+        from veil.core.facts import activity_history
+
+        dream = CognitiveConsolidator(self.cfg, self.store, self.budget, self.model)
+        self.assertEqual(dream._read_autonomy_experiences()[0], [])
+        restarted = AutonomyController(self.chat, self.hub)
+        self.assertNotIn(restarted.rows[-1]['decision'], restarted._context())
+        history = json.loads(activity_history(self.store, self.cfg).splitlines()[-1])
+        self.assertEqual((history['decision'], history['next_step']), ('', ''))
+        self.assertIn('Failed', history['result'])
+        later = (datetime.fromisoformat(first) + timedelta(minutes=1)).isoformat()
+        restarted.active_path.write_text(json.dumps({'started_at': later}), encoding='utf-8')
+        recovered = AutonomyController(self.chat, self.hub)
+        self.assertEqual(recovered.rows[-1]['result'], '失败')
+        self.assertEqual(recovered.rows[-1]['next_step'], '')
+        self.assertEqual(dream._read_autonomy_experiences()[0], [])
         self.assertEqual(approvals.next_budget_grant('autonomy')['id'], grant['id'])
         self.assertTrue(self.activity.enabled())
 
@@ -290,6 +306,63 @@ daily_budget_cny = "2"
             self.model.return_value = (_text_message('Welcome back.'), 100, 20, 0)
             self.chat.send(f'New subject {inline}.')
             self.assertNotIn(note, str(self.model.call_args.args[0]))
+
+    def test_queued_wake_uses_chat_delivery_after_restart(self):
+        self.check_queued_delivery(interrupted=False)
+
+    def test_queued_message_delivered_before_wake_ledger_interruption(self):
+        self.check_queued_delivery(interrupted=True)
+
+    def check_queued_delivery(self, *, interrupted):
+        from test_free_reply import _text_message, _tool_message
+
+        from veil.core.facts import activity_deliveries, activity_history
+
+        cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 15000}, tools={'enabled': True, 'max_steps': 5})
+        self.activity.set(True)
+        self.hub.chat = chat = Chat(cfg, self.store, self.budget, self.model, output=self.hub.output)
+        controller = AutonomyController(chat, self.hub)
+        self.hub.input_coordinator.set_composing(True)
+        self.model.side_effect = [
+            (_tool_message(('held', 'bubble_up', {'text': 'I got an apple.', 'done': True})), 100, 20, 0),
+            (_text_message('<heart>Late bus. I miss home.</heart>'), 100, 20, 0),
+        ]
+        append = self.store.append
+
+        def interrupt(path, row):
+            if path == controller.path:
+                self.hub.input_coordinator.set_composing(False)
+                self.hub._flush_autonomy_messages()
+                raise OSError('interrupted after delivery')
+            append(path, row)
+
+        if interrupted:
+            with patch.object(self.store, 'append', side_effect=interrupt), self.assertRaises(OSError):
+                controller.run()
+        else:
+            controller.run()
+            self.assertFalse(self.store.read(chat.path))
+            self.assertEqual(controller.status()['last_activity']['result'], '搁置')
+            self.hub.input_coordinator.set_composing(False)
+            self.hub._flush_autonomy_messages()
+        self.hub._flush_autonomy_messages()
+        store = Store(self.store.root)
+        self.assertEqual(len(store.read(chat.path)), 1)
+        restarted = AutonomyController(Chat(cfg, store, self.budget, self.model), self.hub)
+        last = restarted.status()['last_activity']
+        self.assertEqual(last['tools'][0]['state'], '成功')
+        self.assertEqual(last['result'], '部分完成' if interrupted else '完成')
+        self.assertNotIn('awaiting_delivery', last)
+        self.assertFalse({'queued_ids', 'failure_digest'} & last['tools'][0].keys())
+        self.assertIn('succeeded', activity_history(store, cfg, 1))
+        self.model.side_effect = [(_text_message('A quiet moment.'), 100, 20, 0)]
+        restarted.run()
+        self.assertNotIn('Message queued in memory', str(self.model.call_args.args[0]))
+
+        mixed = dict(restarted.rows[0], result='失败', result_reason='alarm rejected')
+        mixed['tools'] = [*mixed['tools'], {'tool': 'set_my_alarm', 'state': '被拒绝'}]
+        projected, = activity_deliveries(store, cfg, [mixed])
+        self.assertEqual((projected['result'], projected['result_reason']), ('部分完成', 'alarm rejected'))
 
     def test_queued_wake_heart_survives_cancel_flush_failure_and_restart(self):
         from veil.brain.recent_experiences import latest_heart_note
@@ -1458,6 +1531,8 @@ daily_budget_cny = "2"
         self.model.return_value = ('Felt quiet tonight, just rested.', 100, 20, 0)
         self.controller.run()
         self.assertEqual(self.controller.rows[-1]['note'], 'Felt quiet tonight, just rested.')
+        restarted = AutonomyController(self.chat, self.hub)
+        self.assertIn('Felt quiet tonight, just rested.', restarted._recall_query())
         self.assertEqual(self.controller.rows[-1]['next_step'], '')
 
 

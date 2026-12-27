@@ -7,7 +7,7 @@ import re
 from datetime import datetime, timedelta
 
 from veil import prompts
-from veil.brain.consolidation_state import _sha, record_failure
+from veil.brain.consolidation_state import record_failure
 from veil.tools.recorded_tools import recorded_tool_name
 from veil.brain.content_safety import redact_event_evidence_text
 from veil.brain.event_changes import repair_duplicate_events
@@ -18,7 +18,7 @@ from veil.brain.storage import brain_events
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.storage.primitives import (
-    is_finished, is_retired, narrative_parts, parse_json_object,
+    is_finished, is_retired, json_fingerprint, narrative_parts, parse_json_object,
     event_clock_time, record_time, reopened, story_projection,
 )
 from veil.core.agent_types import character_can_read_chat, character_chat_text, message_id_for, whisper_payload
@@ -584,7 +584,7 @@ class EventRecovery:
                 eid = event['event_id']
                 if event.get('story_pending') and retries is not None:
                     retry = retries.get(eid, {})
-                    if retry.get('version') != (version := _sha(event)):
+                    if retry.get('version') != (version := json_fingerprint(event)):
                         retry = {'version': version}
                     elif (until := record_time(retry.get('cooldown_until'))) and datetime.now().astimezone() < until:
                         continue

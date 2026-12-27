@@ -6,7 +6,6 @@ Depends only on storage/primitives, storage/brain_events, and content_safety.
 from __future__ import annotations
 
 from collections import Counter
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -16,7 +15,7 @@ from veil.brain.content_safety import contains_secret
 from veil.brain.storage.brain_events import STAGE_EVIDENCE, chat_revisions, event_columns, read_event, read_ledger
 from veil.brain.storage.primitives import (
     ACTIVE_BUCKETS, ACTIVE_MEMORY_SQL, LOOKUP_TYPES, SOURCE_REF, aware_record_time, created_key,
-    current_event_sql, json_load as _json, memory_edit_revision, parse_frontmatter,
+    current_event_sql, json_fingerprint, json_load as _json, memory_edit_revision, parse_frontmatter,
     public_memory_visible, recall_visible, sha256_hex, table_fingerprints,
 )
 
@@ -607,7 +606,6 @@ def query_overview_snapshot(conn, *, journal_limit=12, event_limit=6):
 # ---------- Dream read snapshot ----------
 
 def read_dream_memories(db, memory_id=None, *, select=None):
-    fp_hash = lambda fields: hashlib.sha256(json.dumps(fields, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode('ascii')).hexdigest()
     empty = lambda: select([], lambda *a, **kw: None) if select else []
     if db is None or not db.is_file():
         return empty()
@@ -649,7 +647,7 @@ def read_dream_memories(db, memory_id=None, *, select=None):
             revision = revisions.get(ev_id or ('memory', mid), {})
             quotes = ({} if revision else user_chat_refs.get(mid, {})) | user_chat_refs.get('ev:' + ev_id, {})
             why = str(row['why_remembered'] or reasons.get(ev_id) or '')
-            fp = fp_hash([mid, str(row['title'] or ''), row['body_sha256'] or sha256_hex(row['unhashed'] or '')[:16],
+            fp = json_fingerprint([mid, str(row['title'] or ''), row['body_sha256'] or sha256_hex(row['unhashed'] or '')[:16],
                           str(row['meaning'] or ''), why, int(row['importance'] or 5), int(bool(row['pinned'])),
                           ev_id, sc, (row['event_updated_at'] or '') if ev_id else ''])[:16]
             through = payload.get('story_through_id')

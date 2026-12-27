@@ -427,7 +427,7 @@ class EventMemory:
         }
 
     @_serialized
-    def apply_dream_revision(self, mem, op, *, if_current=None):
+    def apply_dream_revision(self, mem, op, *, if_current=None, source_key=''):
         story = normalize_paragraphs(op.get('story', ''))
         if not mem.get('whole') or not story or contains_secret(story):
             return 'needs_full_revision'
@@ -437,7 +437,8 @@ class EventMemory:
             return 'conflict'
         if story == normalize_paragraphs(mem['event_story']):
             return 'unchanged'
-        status = self.revise(mem['event_id'], story, why=op['reason'], seen=mem['body'], seen_story=mem['event_story'], if_current=if_current)
+        status = self.revise(mem['event_id'], story, why=op['reason'], seen=mem['body'],
+                             seen_story=mem['event_story'], if_current=if_current, source_key=source_key)
         if status == 'write_failed':
             raise RuntimeError('event_revision_write_failed')
         return status

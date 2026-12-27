@@ -7,7 +7,7 @@ Optional actions:
 
 Rules:
 1. Start with existing_cognition.facts. If separate experiences show the user making the same choice or following the same routine, and the profile does not yet say it, save a short facts rewrite with those sources. The user does not need to call it a habit. For example, choosing a quiet table on several outings suggests they tend to prefer quieter places. A single action or unrelated actions are not a pattern, and your own guess is not evidence. If you would learn nothing useful about the user, leave facts unchanged. A routine is not the user's state right now.
-2. Every item MUST cite at least one exact evidence_ref from the provided input universe (memory:<id>, event:<id>, chat:<id>, autonomy:<id>, tool:<id>, or ongoing:<id>) and explain the concrete reason in 1-2 sentences. Never invent IDs or facts.
+2. Every item MUST cite at least one exact evidence_ref from the provided input universe (memory:<id>, event:<id>, chat:<id>, autonomy:<id>, or ongoing:<id>) and explain the concrete reason in 1-2 sentences. Never invent IDs or facts.
 3. For cognition_updates:
    - section must be "relationship" (shared agreements, boundaries, relationship understanding), "growth" (your own lessons, how your responses worked, or what you learned in your independent life), or "facts" (personal details, preferences and routines).
    - For facts, keep durable details the user states and patterns evidenced by the same behavior in separate experiences. Cite the supporting experiences for each inferred pattern. Leave one-off actions in their event; leave the companion’s guesses or advice out of the profile even with a caveat. Keep one short note per topic, with relevant context and exceptions. Prefer later corrections.

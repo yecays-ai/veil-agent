@@ -6,7 +6,7 @@ from pathlib import Path
 
 from veil import prompts
 from veil.core.agent_types import UserError, identity_text, is_shared_chat_message
-from veil.core.facts import UNCONFIRMED_STATES, activity_view, short_activity_text as _short_context_value
+from veil.core.facts import UNCONFIRMED_STATES, activity_deliveries, activity_note, activity_view, short_activity_text as _short_context_value
 from veil.core.model_settings import SettingsError
 from veil.tools.recorded_tools import recorded_tool_name
 
@@ -258,7 +258,10 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     rows = controller.chat.store.read(controller.chat.path)
     from veil.life.life_state import gap_text
     elapsed = gap_text(rows, stamp.isoformat(), cfg=controller.chat.cfg) or 'No previous visible user message is recorded.'
-    previous = activity_view(controller.rows[-1]) if controller.rows else None
+    threads_enabled = controller.chat.cfg.autonomy.get('threads', True) and len(controller.rows) >= 2
+    count = max(1 + earlier_activity_count, THREAD_WAKES if threads_enabled else 0)
+    recent = list(activity_deliveries(controller.chat.store, controller.chat.cfg, controller.rows[-count:]))
+    previous = activity_view(recent[-1]) if recent else None
     unconfirmed = []
     auto_day, auto_pending = controller.chat.budget.category_totals(controller.chat.cfg.id)
     remaining = max(controller.daily_budget - auto_day - auto_pending, 0)
@@ -268,7 +271,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
         tools = previous.get('tools', [])
         unconfirmed = [item for item in tools if item.get('state') in UNCONFIRMED_STATES]
         prev_payload = {
-            'note_then': previous.get('note') or previous.get('decision') or '',
+            'note_then': activity_note(previous),
             'result': previous.get('result'), 'result_reason': previous.get('result_reason'),
             'successful_tools': [{**item, 'state': 'succeeded'} for item in tools
                                  if item.get('state') == '成功'][-previous_tool_limit:],
@@ -287,13 +290,13 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
                          {'started_at': previous.get('started_at', 'unknown')}) + '\n'
             + json.dumps(prev_payload, ensure_ascii=False))
     earlier_text = ''
-    if len(controller.rows) > 1:
+    if len(recent) > 1:
         earlier = []
-        for row in reversed(controller.rows[-1 - earlier_activity_count:-1]):
+        for row in reversed(recent[-1 - earlier_activity_count:-1]):
             row = activity_view(row)
             item = {
                 'started_at': _short_context_value(row.get('started_at'), 40),
-                'note_then': _short_context_value(row.get('note') or row.get('decision'), 120),
+                'note_then': _short_context_value(activity_note(row), 120),
                 'result': _short_context_value(row.get('result'), 20),
             }
             if row.get('current_focus'):
@@ -305,7 +308,6 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     if task and task['status'] != 'completed' and not controller._task_is_stale(task, stamp):
         task_text = ('\nCurrent long-task state: ' + controller.chat.long_tasks.context_text(task) + '\n')
     lab_context = controller._lab_context()
-    threads_text = controller._threads_text()
     reads_text = controller._reads_text()
     life_text = ''
     try:
@@ -338,7 +340,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
         'lab': lab_context + '\n',
         'previous': previous_text + '\n',
         'earlier': earlier_text,
-        'threads': threads_text,
+        'threads': threads_text(*thread_lines(recent)) if threads_enabled else '',
         'reads': reads_text,
         'travel': travel_option,
         'end': (prompts.fill(prompts.text('autonomy.budget.line'), {

@@ -47,6 +47,10 @@ def sha256_hex(value):
     return hashlib.sha256(data).hexdigest()
 
 
+def json_fingerprint(payload):
+    return sha256_hex(json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode('ascii'))
+
+
 def memory_edit_revision(body, title, why_remembered):
     return 'v2:' + sha256_hex(json.dumps([body or '', title or '', why_remembered or ''],
                                          ensure_ascii=False))

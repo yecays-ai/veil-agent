@@ -461,6 +461,11 @@ class Budget:
         return reserve, request_id in ledger.settles
 
     @synchronized
+    def reservation_period(self, request_id):
+        row, _ = self._lookup_reservation(request_id)
+        return row['period']
+
+    @synchronized
     def matching_hold(self, request_id, cfg=None):
         if request_id:
             row, settled = self._lookup_reservation(request_id)

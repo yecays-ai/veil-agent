@@ -397,6 +397,8 @@ def _record_tool_result(chat, call, execution, result_state, display_detail, sum
         detail = ' '.join(str(display_detail).split()) if result_state != '成功' else None
         _trace(chat, display_call(chat.cfg, name, execution.summary, result_state, detail), 'tool')
     delivery = {'result_state': result_state} if result_state != execution.state else {}
+    if canonical == 'bubble_up' and chat.turn.queued_message_ids:
+        delivery['queued_ids'], chat.turn.queued_message_ids = chat.turn.queued_message_ids, []
     summaries.append({'tool': name, 'path': execution.summary, 'state': execution.state, **delivery,
                       **({'failure_digest': hashlib.sha256(str(execution.failure_detail or execution.result).encode('utf-8', 'replace')).hexdigest()[:12]}
                          if result_state != '成功' else {})})

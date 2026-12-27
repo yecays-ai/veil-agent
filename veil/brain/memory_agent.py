@@ -349,7 +349,7 @@ class Memory(RecallLifecycle):
         with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.brain_authority.db_path)) as conn:
             if not brain_writer.confirm_delete_pending(conn, memory_id):
                 return False
-            erase_experience_drafts(self.store, self.cfg.id, memory_id)
+            erase_experience_drafts(self.store, self.cfg.id, memory_id, conn)
             brain_writer.hard_delete(conn, memory_id, 'erase after confirmed delete')
         self.release_recall((memory_id,))
         if self.reverify_relationship_evidence:

@@ -578,15 +578,40 @@ class WritingTests(Fixture):
         self.assertEqual(self.feature.retry_at().isoformat(), f'{DAY1}T12:30:00+08:00')
         self.assertEqual(self.ombre.items, {})
 
+    def test_input_window_drains_in_order_after_restart_and_never_reports_false_budget(self):
+        self.cfg.provider['max_input_tokens'] = 16000
+        talk = [row(DAY1, '10:00', 'user', str(i) + '虚构的画展' * 23, i) for i in range(100)]
+        self.add(talk)
+        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        for _ in range(12):
+            if not self.feature.pending():
+                break
+            self.tidy('skipped')
+            self.feature = self.make()
+        self.assertGreater(len(self.requests), 1)
+        self.assertFalse(self.feature.pending())
+        self.assertEqual([m['text'] for i in range(len(self.requests)) for m in self.sent(i)['messages']],
+                         [r['content'] for r in talk])
+
+    def test_invalid_decisions_preserve_input_and_an_explicit_skip_consumes_it(self):
+        self.due_conversation()
+        self.replies.extend(['{"entries":{}}', '{"updates":[{"id":"bad","content":"missing text"}]}'])
+        with self.assertRaises(UserError):
+            self.feature.run_if_due()
+        self.feature = self.make()
+        self.assertTrue(self.feature.pending())
+        self.assertEqual(self.feature.status()['last']['kind'], 'error')
+        self.tidy('skipped', force=True)
+        self.assertFalse(self.feature.pending())
+
     def test_generic_context_leaves_output_room_for_experience_digest(self):
         self.cfg.provider['max_input_tokens'] = 32768
-        build = lambda items: [{'role': 'user', 'content': json.dumps(items)}]
-        fitted = self.feature._fit_candidates([{'text': 'a' * 100000, 'whole': True}], build)
-        self.assertFalse(fitted[0]['whole'])
-        messages = build(fitted)
-        self.assertLessEqual(self.budget.input_tokens(self.feature._request_cfg(), messages), 24768)
-        self.reply()
-        self.feature._request(messages, {})
+        self.ombre.items['long'] = {'title': 'Earlier', 'content': 'a' * 100000}
+        self.ombre.found = ['long']
+        self.due_conversation()
+        self.tidy('skipped')
+        self.assertFalse(self.sent()['earlier_entries'][0]['whole'])
+        self.assertLessEqual(self.budget.input_tokens(self.feature._request_cfg(), self.requests[-1]), 24768)
         self.assertEqual(self.kwargs[-1]['max_tokens'], 8000)
 
     def test_format_repair_drops_the_invalid_reply_if_it_would_exceed_the_model_limit(self):
@@ -692,6 +717,22 @@ class WritingTests(Fixture):
         self.tidy('skipped')
         self.assertLess(len(self.sent()['messages']), count)
         self.assertTrue(self.feature.pending())
+
+    def test_cutoff_limit_expires_before_new_chat(self):
+        self.cfg.provider['max_output_tokens'] = 256
+        self.add([row(DAY1, '10:00', 'user', 'a' * 200, 'short')])
+        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.replies += [('', 'length'), ('', 'length')]
+        with self.assertRaises(UserError):
+            self.feature.run_if_due(force=True)
+        self.cfg.provider['max_output_tokens'] = 8000
+        self.add([row(DAY1, '13:00', 'user', 'b' * 100, i) for i in range(30)])
+        self.clock[0] = '2026-11-13T00:20:00+08:00'
+        self.feature = self.make()
+        for count in (1, 1, 30):
+            self.tidy('skipped')
+            self.assertEqual(len(self.sent()['messages']), count)
+        self.assertFalse(self.feature.pending())
 
     def test_one_message_below_normal_chunk_size_can_shrink_and_resume_exactly(self):
         self.cfg.provider['max_output_tokens'] = 256
@@ -823,7 +864,7 @@ class ControlTests(Fixture):
             events.story._call_story_model(requests, 400)
             return 1
 
-        with mock.patch.object(EventMemory, 'dream_pass', autospec=True, side_effect=tidy) as dream:
+        with mock.patch.object(EventMemory, 'dream_pass', autospec=True, side_effect=tidy):
             self.assertEqual(feature._event_maintenance(), 1)
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(sum(row.get('type') == 'reserve' for row in self.store.read('costs.jsonl')), 1)

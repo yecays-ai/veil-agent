@@ -936,6 +936,105 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(stage['stage_id'], identity)
         self.assertEqual(self.events.pending_stages(), [])
 
+    def test_two_entries_resume_in_original_slots_without_rebuying_the_prefix(self):
+        self.check_interrupted_entries(erase=False)
+
+    def test_erasure_between_commit_and_receipt_keeps_only_the_other_draft(self):
+        self.check_interrupted_entries(erase=True)
+
+    def check_interrupted_entries(self, *, erase):
+        clock = ['2026-11-20T23:43:00+08:00']
+        self.cfg.provider['max_output_tokens'] = 256
+        feature = self.make_feature(clock)
+        original = 'Lamp and guitar. ' + 'rain ' * 125
+        self.chat_row('2026-11-20T22:30:00+08:00', original, 'trip')
+        entries = [dict(title=t, text=f'I found the {t}.', messages=[1]) for t in ('Lamp', 'Guitar')]
+        feature.model = mock.Mock(return_value=(json.dumps(dict(entries=entries)), 5, 10, 0, 'stop'))
+        self.model.merge = False
+        append = self.store.append
+
+        def interrupt(path, row):
+            if path == feature.path and row['kind'] == 'entry':
+                if not erase:
+                    append(path, row)
+                raise OSError('power loss')
+            append(path, row)
+
+        with patch.object(self.store, 'append', side_effect=interrupt), self.assertRaises(OSError):
+            feature.run_if_due()
+        if erase:
+            mid, = self.rows()
+            self.assertTrue(self.native.panel_delete(mid)[0])
+            self.assertNotIn('Lamp', feature._unfinished.read_text(encoding='utf-8'))
+
+        self.cfg.provider['max_output_tokens'] = 8000
+        clock[0] = '2026-11-21T00:20:00+08:00'
+        resumed = self.make_feature(clock)
+        resumed.model = mock.Mock(return_value=('{"entries":[]}', 5, 10, 0, 'stop'))
+        self.assertEqual(resumed.run_if_due(), 'written')
+        self.assertFalse(resumed.pending())
+        self.assertEqual(resumed.model.call_count, 1)
+        sent = json.loads(resumed.model.call_args.args[0][-1]['content'])['messages']
+        self.assertEqual(sent[0]['text'], original.strip()[384:])
+        self.assertFalse(resumed._unfinished.exists())
+        if erase:
+            self.assertNotIn('Lamp', str(resumed.context()))
+            stage, = self.events.stages()
+            self.assertTrue(stage['source_key'].endswith(':entry:1'))
+            self.assertEqual(stage['text'], 'I found the Guitar.')
+        else:
+            self.assertCountEqual([s['text'] for s in self.events.stages()], [e['text'] for e in entries])
+
+    def test_partial_receipt_preserves_the_unseen_suffix_across_window_change(self):
+        self.check_fragment_recovery(256, 115, 'checkpoint')
+
+    def test_whole_chunk_recovers_from_sqlite_before_entry_receipt(self):
+        self.check_fragment_recovery(1024, 320, 'entry')
+
+    def test_partial_update_receipt_resumes_after_checkpoint_failure(self):
+        self.check_fragment_recovery(256, 115, 'checkpoint', update=True)
+
+    def check_fragment_recovery(self, cap, count, interrupted_at, *, update=False):
+        clock = ['2026-11-20T23:43:00+08:00']
+        self.cfg.provider['max_output_tokens'] = cap
+        feature = self.make_feature(clock)
+        if update:
+            self.save('A lamp at the station.', 'Lamp')
+        original = 'lamp ' * count + 'train ticket'
+        self.chat_row('2026-11-20T22:30:00+08:00', original, 'trip')
+        sent = []
+        append = self.store.append
+
+        def interrupt(path, record):
+            if record.get('kind') == interrupted_at:
+                raise OSError('power loss')
+            append(path, record)
+
+        def model(messages, **kwargs):
+            data = json.loads(messages[-1]['content'])
+            item, = data['messages']
+            sent.append(item['text'])
+            topic = 'Train' if 'train ticket' in item['text'] else 'Lamp'
+            if update:
+                entry = dict(id=data['earlier_entries'][0]['id'], messages=[item['n']], text=topic + ' at the station.')
+                return json.dumps({'updates': [entry]}), 5, 10, 0, 'stop'
+            entry = dict(title=topic, messages=[item['n']], text=topic + ' on the platform.')
+            return json.dumps({'entries': [entry]}), 5, 10, 0, 'stop'
+
+        feature.model = model
+        with patch.object(self.store, 'append', side_effect=interrupt), self.assertRaises(OSError):
+            feature.run_if_due()
+        self.cfg.provider['max_output_tokens'] = 4096
+        clock[0] = '2026-11-21T00:20:00+08:00'
+        feature = self.make_feature(clock)
+        feature.model = model
+        self.assertEqual(feature.run_if_due(), 'written')
+        self.assertFalse(feature.pending())
+        self.assertEqual(''.join(sent).replace(' ', ''), original.replace(' ', ''))
+        if not update:
+            self.assertCountEqual([s['text'] for s in self.events.stages()], ['Lamp on the platform.', 'Train on the platform.'])
+        self.assertIn('Train', str(feature.context()))
+
     def test_a_chunked_chat_message_reports_one_source_message(self):
         clock = ['2026-11-20T09:00:00+08:00']
         feature = self.make_feature(clock)

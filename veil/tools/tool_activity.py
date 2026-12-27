@@ -209,8 +209,10 @@ def recent_tool_facts_context(tool_rows, *, limit=12, max_chars=1800):
         if not action or action in _TOOL_FACTS_ALWAYS_SKIP:
             continue
         confirmed_tag, status = classify_tool_fact_row(row, orphaned=orphaned)
-        if status == 'succeeded' and (action == 'bubble_up' or row.get('path') == 'bubble_up'):
-            continue
+        if action == 'bubble_up' or row.get('path') == 'bubble_up':
+            # Chat and the wake record own delivery. A queued receipt describes only the instant of the call.
+            if status == 'succeeded' or row.get('state') == '已暂缓':
+                continue
         stamp = local_time_label(row.get('time'), include_seconds=True)
         clean = strip_link_credentials if action.startswith('mcp__') else str
         target = clean(str(recorded_target(row, row.get('tool_target') or row.get('path') or ''))).strip()

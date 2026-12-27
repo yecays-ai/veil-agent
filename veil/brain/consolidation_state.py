@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from veil.brain.storage.primitives import event_clock_time as _parse_dt, load_json_dict, sha256_hex
+from veil.brain.storage.primitives import event_clock_time as _parse_dt, load_json_dict
 
 EXPERIENCE_DEFAULTS = {'enabled': False, 'min_chars': 3000, 'floor_chars': 200, 'idle_minutes': 30,
             'day_end': '23:30', 'day_end_idle_minutes': 10, 'daily_budget_cny': Decimal('1'),
@@ -109,7 +109,7 @@ def update_settings(store, role, values, expected_revision):
     current, revision = settings_snapshot(store, role)
     if expected_revision is not None and int(expected_revision) != revision:
         return {'ok': False, 'error': '配置已在其他窗口被更新，请刷新后再保存。',
-                'status_code': 409, 'settings_revision': revision, 'settings': settings_from(current)}, None
+                'status_code': 409, 'settings_revision': revision, 'settings': {**DEFAULTS, **current}}, None
     updates, rejected = {}, {}
     for key, value in (values or {}).items():
         if key not in DEFAULTS:
@@ -122,7 +122,7 @@ def update_settings(store, role, values, expected_revision):
     merged = {**current, **updates}
     path = f'{role}/cognitive-consolidation.json'
     store.replace(path, {**merged, '_revision': revision})
-    return {'ok': True, 'settings': settings_from(merged), 'settings_revision': revision,
+    return {'ok': True, 'settings': {**DEFAULTS, **merged}, 'settings_revision': revision,
             'updated': updates, 'rejected': rejected, 'persistence_path': path}, current.get('daily_budget_cny', DEFAULTS['daily_budget_cny'])
 
 
@@ -132,7 +132,7 @@ def _empty_state():
         'in_flight': None, 'pending_commit': None, 'last_run_at': '', 'last_success_at': '',
         'last_run_id': '', 'last_status': 'never', 'last_reason': '', 'day': '', 'runs_today': 0,
         'consecutive_failures': 0, 'cooldown_until': '', 'budget_backoff_streak': 0,
-        'budget_exhausted_snapshot': None, 'experience_candidates': [],
+        'budget_exhausted_snapshot': None, 'experience_candidates': [], 'batch_retry': {},
         'totals': dict.fromkeys(('runs', 'completed', 'skipped', 'failed', 'budget_exhausted',
                                  'cognition_written', 'cognition_revised', 'cognition_blocked'), 0),
     }
@@ -154,6 +154,28 @@ def count_dispatch(state, day):
     state.update(day=day, runs_today=(int(state['runs_today'] or 0) if state['day'] == day else 0) + 1)
 
 
+def record_processed(state, batch, finished_at):
+    revised_anchors = [m for m in batch['anchor_memories'] if m.get('revised')]
+    for item in batch['new_memories'] + revised_anchors:
+        state['processed_memories'][item['id']] = item['fingerprint']
+    for wake in batch['autonomy_items']:
+        state['processed_autonomy'][wake['started_at']] = wake['fingerprint']
+    state['processed_batches'][batch['batch_key']] = finished_at
+    inputs = batch['inputs_summary']
+    trimmed = inputs.get('trimmed_new_count') or inputs.get('trimmed_auto_count')
+    retry = state['batch_retry']
+    continuing = retry.pop('limit', None) or retry.get('continuation')
+    if trimmed or (continuing and batch.get('more')):
+        retry['continuation'] = True
+    else:
+        retry.pop('continuation', None)
+    if blocked := retry.get('blocked'):
+        for item in batch['new_memories'] + batch['autonomy_items']:
+            blocked.pop(item['id'], None)
+        if not blocked:
+            del retry['blocked']
+
+
 def record_failure(state, streak, stamp, *, backoff=True):
     state[streak] = int(state.get(streak) or 0) + 1
     if backoff and (now := _parse_dt(stamp)) is not None:
@@ -172,11 +194,11 @@ def _unique_object(pairs):
 def _parse_updates(raw_updates):
     updates = []
     for row in raw_updates[:MAX_COGNITION_UPDATES]:
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or not isinstance(row.get('text'), str):
             continue
         kind = str(row.get('kind') or 'new').strip()
         section = str(row.get('section') or '').strip()
-        body = str(row.get('text') or '').strip()
+        body = row['text'].strip()
         reason = str(row.get('reason') or '').strip()
         refs = row.get('evidence_refs')
         if (section not in _VALID_SECTIONS
@@ -297,11 +319,7 @@ def _redact_run_for_log(record):
         policy_version=record.get('policy_version', POLICY_VERSION),
         inputs=dict(record.get('inputs') or {}), results=redacted_res,
         cost_cny=record.get('cost_cny', 0.0),
-        **{k: record.get(k) for k in ('prompt_tokens', 'completion_tokens', 'cached_tokens',
-                                      'cache_status', 'duration_ms')},
+        **{k: record[k] for k in ('original_cost_cny', 'resumed_from_pending_commit', 'prompt_tokens',
+                                  'completion_tokens', 'cached_tokens', 'cache_status', 'duration_ms') if k in record},
     )
     return out
-
-
-def _sha(payload):
-    return sha256_hex(json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode('ascii'))
