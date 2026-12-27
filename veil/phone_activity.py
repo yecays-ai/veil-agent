@@ -1,29 +1,36 @@
-"""Shortcuts reports are observations for one character, never chat commands."""
-from datetime import datetime
-import hashlib
+"""Role-local iPhone reports. Only the paired gateway can issue reporting keys."""
+import base64
 import hmac
 import json
 import re
 import secrets
 import threading
 import time
+from collections import Counter
+from datetime import datetime, timedelta
 
 from veil.paths import atomic_write_bytes
 
+ACTIVITY_FILE = 'phone-activity.json'
 _lock = threading.Lock()
-_NAMES = {'打开', '离开', '前台', '专注开启', '专注关闭', '连上WiFi', '断开WiFi', '蓝牙连接', '蓝牙断开', '到达', '离开地点'}
+_APPS = {'打开', '离开', '前台'}
+_NAMES = _APPS | {'专注开启', '专注关闭', '连上WiFi', '断开WiFi', '蓝牙连接', '蓝牙断开', '到达', '离开地点'}
 _FLAGS = {'开始充电', '停止充电', '已锁定', '未锁定', '低电量开启', '低电量关闭'}
 
 
-def _parse(line, now):
+class PairingError(Exception):
+    pass
+
+
+def _parse(line, now, yesterday):
     stamp = now
     if '|' in line:
         date, line = line.split('|', 1)
         moment = datetime.fromisoformat(date.strip())
         if moment.tzinfo is None:
             raise ValueError
-        stamp = int(moment.timestamp())
-        if not now - 86400 <= stamp <= now + 60:
+        stamp = moment.timestamp()
+        if not yesterday <= stamp <= now + 60:
             raise ValueError
     kind, _, value = line.strip().partition(' ')
     value = value.strip()
@@ -31,7 +38,7 @@ def _parse(line, now):
         if not value or len(value) > 48 or not value.isprintable() or '|' in value:
             raise ValueError
     elif kind == '电量':
-        value = value.rstrip('%')
+        value = value.removesuffix('%')
         if not re.fullmatch(r'[0-9]{1,3}', value) or int(value) > 100:
             raise ValueError
         value += '%'
@@ -44,129 +51,176 @@ def _parse(line, now):
         value = f'{lat:.6f}, {lon:.6f}'
     elif kind not in _FLAGS or value:
         raise ValueError
-    return [stamp, kind, value]
+    return stamp, kind, value
 
 
-def _read(path):
+def _read(directory, now):
+    midnight = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    yesterday = (midnight - timedelta(days=1)).timestamp()
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = json.loads((directory / ACTIVITY_FILE).read_text(encoding='utf-8'))
     except FileNotFoundError:
-        return {'digest': '', 'events': []}
-    if not isinstance(data, dict) or not isinstance(data.get('digest'), str) or not isinstance(data.get('events'), list):
+        return '', [], midnight.timestamp(), yesterday
+    if (not isinstance(data, dict) or not isinstance(data.get('events'), list)
+            or not isinstance(data.get('nonce'), str) or not re.fullmatch('[0-9a-f]{32}', data['nonce'])):
         raise ValueError
-    return data
-
-
-def _recent(data, now):
-    return [row for row in data['events'] if isinstance(row, list) and len(row) == 3
-            and type(row[0]) is int and now - 86400 <= row[0] <= now + 60
-            and isinstance(row[1], str) and isinstance(row[2], str)]
-
-
-def _display(events, *, summary=False):
-    active = None
     rows = []
-    for stamp, kind, value in events:
-        text = (kind + ' ' + value).strip()
+    for row in data['events']:
+        if not (isinstance(row, list) and len(row) == 3 and type(row[0]) in (int, float)
+                and isinstance(row[1], str) and isinstance(row[2], str)):
+            raise ValueError
+        if yesterday <= row[0] <= now + 60:
+            rows.append(tuple(row))
+    return data['nonce'], rows, midnight.timestamp(), yesterday
+
+
+def _clock(stamp):
+    return datetime.fromtimestamp(stamp).strftime('%H:%M:%S')
+
+
+def _duration(seconds):
+    if seconds < 120:
+        return f'{int(seconds)} 秒'
+    hours, minutes = divmod(int(seconds) // 60, 60)
+    return (f'{hours} 小时' if hours else '') + (f'{minutes} 分' if minutes else '')
+
+
+def _timeline(events, midnight, *, yesterday=False, app=None, summary=False):
+    """Match by app before splitting days. A delayed exit can follow a different app's launch."""
+    starts, rows = {}, {}
+    last_app = None
+    for index, (stamp, kind, value) in enumerate(events):
+        if kind in _APPS:
+            if kind != '离开' or last_app == starts.get(value):
+                last_app = index
+        elif app:
+            continue
+        if app and value != app:
+            continue
         if kind == '打开':
-            active = (stamp, value, len(rows))
-        elif kind == '离开' and active and active[1] == value:
-            text += f'（打开到离开间隔 {stamp - active[0]} 秒）'
-            active = None
-        elif kind == '前台' and active and active[1] != value:
-            active = None
-        rows.append(datetime.fromtimestamp(stamp).strftime('%m-%d %H:%M:%S ') + text)
-    if active:
-        rows[active[2]] += '（未收到离开记录）'
-    if summary:
-        recent = rows[-3:]
-        if active and active[2] < len(rows) - 3:
-            recent.insert(0, rows[active[2]])
-        return recent
-    return rows
+            starts[value] = index
+        if kind == '离开' and value in starts:
+            start = starts.pop(value)
+            opened = events[start][0]
+            if stamp < midnight or opened >= midnight:
+                rows.pop(start, None)
+            if (stamp < midnight) == yesterday:
+                prefix = '昨日 ' if opened < midnight <= stamp else ''
+                rows[index] = f'{value} {prefix}{_clock(opened)}–{_clock(stamp)}（打开到离开间隔 {_duration(stamp - opened)}）'
+            elif yesterday and opened < midnight:
+                rows[start] += f'（次日 {_clock(stamp)} 离开）'
+            continue
+        if (stamp < midnight) == yesterday:
+            rows[index] = f'{_clock(stamp)} {kind} {value}'.rstrip()
+    for start in starts.values():
+        if start in rows:
+            rows[start] += '（未收到离开记录）'
+        elif not yesterday and start == last_app:
+            stamp, _, value = events[start]
+            rows[start] = f'昨日 {_clock(stamp)} 打开 {value}（未收到离开记录）'
+    if summary and rows:
+        latest = max(rows)
+        if last_app in rows and last_app != latest:
+            return [rows[last_app] + ' · ' + rows[latest]]
+        return [rows[latest]]
+    return [rows[i] for i in sorted(rows, reverse=True)]
 
 
 PHONE_TOOL = {'type': 'function', 'function': {
-    'name': 'phone_history',
-    'description': 'Read reported phone activity from the last 24 hours, latest first. Optional exact app name. Missing exit events do not imply continued use. No live device access.',
-    'parameters': {'type': 'object', 'additionalProperties': False, 'properties': {
-        'app': {'type': 'string', 'description': 'App name as reported, e.g. 小红书'},
-        'limit': {'type': 'integer', 'minimum': 1, 'maximum': 128, 'default': 20},
+    'name': 'pocket_trail',
+    'description': '口袋脚印。今天最新6条，昨天传 yesterday。',
+    'parameters': {'type': 'object', 'properties': {
+        'day': {'type': 'string'},
+        'app': {'type': 'string'},
+        'offset': {'type': 'integer'},
+        'limit': {'type': 'integer'},
     }},
 }}
 
 
 def query_history(directory, args):
     from veil.core.facts import wrap_untrusted_tool_data
-    name = 'phone_history'
-    if not isinstance(args, dict) or args.keys() - {'app', 'limit'}:
-        return '只支持 app 和 limit。', '被拒绝', name
-    app, limit = args.get('app'), args.get('limit', 20)
-    if type(limit) is not int or not 1 <= limit <= 128 or ('app' in args and not (isinstance(app, str) and app.strip())):
-        return 'app 应为应用名，limit 为 1 到 128 的整数。', '被拒绝', name
+    name = 'pocket_trail'
+    if not isinstance(args, dict) or not args.keys() <= PHONE_TOOL['function']['parameters']['properties'].keys():
+        return '只支持 day、app、offset、limit。', '被拒绝', name
+    day, app = args.get('day', 'today'), args.get('app', '')
+    offset, limit = args.get('offset', 0), args.get('limit', 6)
+    if (day not in ('today', 'yesterday') or not isinstance(app, str) or type(offset) is not int
+            or offset < 0 or type(limit) is not int or not 1 <= limit <= 20):
+        return '请选择今天或昨天、应用名、非负偏移量和 1–20 条记录。', '被拒绝', name
     try:
-        data = _read(directory / 'phone-activity.json')
+        nonce, events, midnight, _ = _read(directory, time.time())
     except (OSError, ValueError):
         return '手机活动记录读取失败。', '出错', name
-    if not data['digest']:
+    if not nonce:
         return '手机活动感知未配对或已停用。', '被拒绝', name
-    events = _recent(data, int(time.time()))
-    rows = [line for (_, kind, value), line in zip(events, _display(events))
-            if not app or (kind in ('打开', '离开', '前台') and value == app.strip())]
-    result = '\n'.join(reversed(rows[-limit:])) or '没有符合条件的上报记录。'
-    return wrap_untrusted_tool_data('phone_activity', f'最近 24 小时共匹配 {len(rows)} 条，按本地时间倒序，仅为历史采样。', result), '成功', name
+    rows = _timeline(events, midnight, yesterday=day == 'yesterday', app=app.strip())
+    header = ('昨天' if day == 'yesterday' else '今天') + f' · 倒序共 {len(rows)} 条，间隔不等于使用时长'
+    if offset + limit < len(rows):
+        header += f' · 下一页 offset={offset + limit}'
+    result = '\n'.join(rows[offset:offset + limit]) or '没有符合条件的上报记录。'
+    return wrap_untrusted_tool_data('phone_activity', header, result), '成功', name
 
 
 def phone_context(directory):
     try:
-        events = _recent(_read(directory / 'phone-activity.json'), int(time.time()))
+        _, events, midnight, _ = _read(directory, time.time())
     except (OSError, ValueError):
         return ''
-    if not events:
-        return ''
-    return '手机动态（历史采样，未收到离开记录不代表仍在使用，详情可查 phone_history）：\n' + '\n'.join(_display(events, summary=True))
+    rows = _timeline(events, midnight, summary=True)
+    return '口袋脚印（采样） ' + rows[0] if rows else ''
 
 
-class PairingError(Exception):
-    pass
-
-
-def activity(directory, action, *, key='', report=''):
-    path = directory / 'phone-activity.json'
+def activity(directory, action, *, device, key='', report=''):
+    path = directory / ACTIVITY_FILE
     with _lock:
-        now = int(time.time())
-        data = _read(path)
-        events = _recent(data, now)
-        result = {}
+        if action == 'disable':
+            path.unlink(missing_ok=True)
+            return {'rows': []}
+        now = time.time()
+        try:
+            nonce, events, midnight, yesterday = _read(directory, now)
+        except ValueError:
+            if action == 'list':
+                return {'damaged': True, 'rows': []}
+            if action not in ('clear', 'pair'):
+                raise
+            nonce, events = '', []
+            midnight = now
+        if action == 'pair':
+            nonce = secrets.token_hex(16)
+        # Only an authenticated phone can reproduce the reporting key. No plaintext key on disk.
+        scope = f'phone-report:{directory.name}:{nonce}'.encode()
+        token = base64.urlsafe_b64encode(hmac.digest(device.encode(), scope, 'sha256')).decode().rstrip('=')
         if action == 'report':
             if not key:
                 raise PairingError('没有收到 X-Token，请检查快捷指令的头部名称。')
             if not re.fullmatch(r'[A-Za-z0-9_-]{43}', key):
                 raise PairingError('X-Token 应为 43 个字符，请检查是否粘贴了完整配对码。')
-            if not data['digest'] or not hmac.compare_digest(data['digest'], hashlib.sha256(key.encode()).hexdigest()):
+            if not nonce or not hmac.compare_digest(key, token):
                 raise PairingError('配对码与当前设备不匹配或已停用。')
             lines = report.splitlines() if isinstance(report, str) else []
             if not 1 <= len(lines) <= 128:
                 raise ValueError
+            # Match earlier uploads without erasing distinct events in a single batch.
+            existing = Counter(events)
             for line in lines:
-                row = _parse(line, now)
-                if row not in events:
+                row = _parse(line, now, yesterday)
+                if existing[row]:
+                    existing[row] -= 1
+                else:
                     events.append(row)
             events.sort(key=lambda row: row[0])
-            events = events[-128:]
-        elif action == 'pair':
-            result['key'] = secrets.token_urlsafe(32)
-            data['digest'] = hashlib.sha256(result['key'].encode()).hexdigest()
         elif action == 'clear':
+            if not nonce:
+                path.unlink(missing_ok=True)
+                return {'rows': []}
             events = []
-        elif action == 'disable':
-            path.unlink(missing_ok=True)
-            return {'enabled': False, 'rows': []}
-        elif action != 'list':
+        elif action not in ('list', 'pair'):
             raise ValueError
         if action != 'list':
-            data['events'] = events
-            atomic_write_bytes(path, json.dumps(data, ensure_ascii=False).encode())
+            atomic_write_bytes(path, json.dumps({'nonce': nonce, 'events': events}, ensure_ascii=False).encode())
         if action == 'report':
             return {'ok': True}
-        return {**result, 'enabled': bool(data['digest']), 'rows': _display(events)[::-1]}
+        return {'key': token if nonce else None, 'rows': _timeline(events, midnight),
+                'yesterday': _timeline(events, midnight, yesterday=True)}

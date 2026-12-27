@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 from veil import prompts
+from veil.phone_activity import phone_context
 from veil.brain.recent_experiences import heart_context, recent_experience_context
 from veil.brain.recall.recall_budget import protected_recent_tokens, reading_tools
 from veil.brain.relationship_base import build as build_relationship_base, message as relationship_message
@@ -793,6 +794,10 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
         request.labels[id(note)] = 'interaction_states'
         request.auxiliary_context.append(note)
     project_recent_print(chat, history, events, wrap_untrusted_tool_data, request.labels)
+    if phone := phone_context(chat.store.root / cfg.id):
+        # Drop the optional sample before any conversation rounds when context is tight.
+        notice = wrap_untrusted_tool_data('timeline_receipt', 'Private notification · Interaction:', phone)
+        request.add(request.auxiliary_context, ('private_phone', notice))
     try:
         request.fit(history, events, hist_events, search_evidence=search_ev, degrade_photo=chat._degrade_oldest_history_photo,
                     wider_route=lambda msgs: any(

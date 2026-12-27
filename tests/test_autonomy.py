@@ -812,8 +812,8 @@ daily_budget_cny = "2"
     def test_phone_activity_reaches_chat_and_wake_until_revoked(self):
         from veil.phone_activity import activity
         directory = self.store.root / 'test'
-        key = activity(directory, 'pair')['key']
-        activity(directory, 'report', key=key, report='打开 测试相册\n专注开启 休息')
+        key = activity(directory, 'pair', device='demo')['key']
+        activity(directory, 'report', device='demo', key=key, report='打开 测试相册\n专注开启 休息')
         self.activity.set(True)
         self.controller.run()
         self.assertIn('打开 测试相册', str(self.model.call_args.args[0]))
@@ -822,7 +822,7 @@ daily_budget_cny = "2"
         self.assertIn('Private notification · Interaction:', messages)
         self.assertIn('专注开启 休息', messages)
         self.assertNotIn(key, messages)
-        activity(directory, 'disable')
+        activity(directory, 'disable', device='demo')
         self.chat.send('再看一次')
         self.assertNotIn('测试相册', str(self.model.call_args.args[0]))
 

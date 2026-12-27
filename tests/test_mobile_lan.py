@@ -133,7 +133,9 @@ class MobileLanTest(TestCase):
                 self.assertEqual((status, json.loads(body)), (200, {'ok': True}))
             self.assertIn('90 秒', phone_context(root))
             self.assertFalse(phone_context(root.parent / 'other'))
-            self.assertEqual(len(json.loads(self.request(port, admin)[2])['rows']), 2)
+            refreshed = json.loads(self.request(port, admin)[2])
+            self.assertEqual(refreshed['key'], key)
+            self.assertEqual(len(refreshed['rows']), 1)  # One interval, even after replaying the batch.
             events = '前台 相册\n专注开启 工作\n电量 33\n已锁定\n开始充电\n蓝牙连接 耳机\n到达 家\n连上WiFi 家\n位置 31.2,121.3'
             self.assertEqual(self.request(port, report, {'event': events}, key=key)[0], 200)
             self.assertIn('31.200000', phone_context(root))
@@ -143,6 +145,73 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, admin, {'action': 'disable'})[0], 200)
             self.assertEqual(self.request(port, report, {'event': '已锁定'}, key=key)[0], 403)
             self.assertEqual(calls, [])
+
+    def test_phone_days_switches_backfill_and_recovery(self):
+        from datetime import datetime, timedelta
+        from veil.phone_activity import phone_context, query_history
+        now = datetime(2026, 12, 27, 12)
+        admin, report = '/api/mobile/activity', '/api/mobile/report'
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, _), patch(
+                'veil.phone_activity.time', **{'time.return_value': now.timestamp()}):
+            root = Path(folder) / 'fixture'
+
+            def manage(action):
+                status, _, raw = self.request(port, admin, {'action': action})
+                self.assertEqual(status, 200)
+                return json.loads(raw)
+
+            def event(seconds, text):
+                return (now - timedelta(seconds=seconds)).astimezone().isoformat() + '|' + text
+
+            def send(*rows):
+                self.assertEqual(self.request(port, report, {'event': '\n'.join(rows)}, key=key)[0], 200)
+
+            key = manage('pair')['key']
+            send(event(50000, '打开 昨天专属'), event(46800, '打开 相册'))
+            self.assertIn('昨日 23:00:00 打开 相册（未收到离开记录）', phone_context(root))
+            send(event(32401, '打开 地图'), event(32400, '离开 相册'), event(32341, '离开 地图'))
+            today = query_history(root, {})[0]
+            self.assertNotIn('昨天专属', today)
+            self.assertIn('昨日 23:00:00–03:00:00', today)
+            self.assertIn('4 小时', today)
+            self.assertIn('60 秒', today)
+            self.assertIn('次日 03:00:00 离开', query_history(root, {'day':'yesterday', 'app':'相册'})[0])
+            send(*(event(200-i, f'前台 应用{i}') for i in range(128)))
+            send(event(300, '打开 补传相册'))
+            self.assertIn('补传相册', query_history(root, {'app': '补传相册'})[0])
+            self.assertIn('下一页 offset=6', query_history(root, {})[0])
+            self.assertIn('应用121', query_history(root, {'offset': 6, 'limit': 1})[0])
+            self.assertNotIn('补传相册', phone_context(root))
+            self.assertEqual(len(phone_context(root).splitlines()), 1)
+            self.assertNotEqual(manage('pair')['key'], key)
+            self.assertEqual(self.request(port, report, {'event':'开始充电'}, key=key)[0], 403)
+            path = root / 'phone-activity.json'
+            path.write_text('{', encoding='utf8')
+            self.assertTrue(manage('list')['damaged'])
+            self.assertFalse(phone_context(root))
+            key = manage('pair')['key']
+            send('打开 邮件', '离开 邮件', '打开 邮件')
+            self.assertIn('未收到离开记录', phone_context(root))
+            path.write_text('{', encoding='utf8')
+            manage('disable')
+            self.assertFalse(path.exists())
+
+    @skipUnless(os.environ.get('VEIL_REQUIRE_CHAT_UI') == '1', 'requires a local browser')
+    def test_phone_pairing_survives_page_reload(self):
+        from playwright.sync_api import sync_playwright
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, _), sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None)
+            page = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+            page.goto(f'http://127.0.0.1:{port}/mobile/?view=appearance&t={KEY}')
+            page.get_by_text('iPhone 活动感知', exact=False).click()
+            page.get_by_text('配对快捷指令', exact=True).click()
+            page.get_by_text('复制配对码', exact=True).wait_for()
+            page.reload()
+            page.get_by_text('iPhone 活动感知', exact=False).click()
+            page.get_by_text('复制配对码', exact=True).wait_for()
+            page.get_by_text('测试连接 · 上报当前页面').click()
+            page.get_by_text('前台 VEIL', exact=False).wait_for()
+            browser.close()
 
     def test_phone_install_and_push_share_notification_icon_without_changing_chat_avatar(self):
         with (TemporaryDirectory() as folder,

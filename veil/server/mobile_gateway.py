@@ -159,11 +159,12 @@ class MobileGateway(MobileAssets, HTTPTransport):
                     if not reporting and action not in ('list', 'pair', 'clear', 'disable'):
                         raise ValueError
                     result = await anyio.to_thread.run_sync(
-                        lambda: activity(server.data_dir / server.character, action, key=key, report=body.get('event')))
+                        lambda: activity(server.data_dir / server.character, action, device=server.phone_token,
+                                         key=key, report=body.get('event')))
                 except PairingError as exc:
                     return http_response(403, {'error': str(exc)})
                 except (ValueError, OverflowError):
-                    return http_response(400, {'error': '请检查活动名称、数值或时间'})
+                    return http_response(400, {'error': '请检查活动格式和时间。仅接受今天和昨天的记录，每批最多 128 条。'})
                 except OSError:
                     return http_response(500, {'error': '无法读写手机活动'})
                 return http_response(200, result)
