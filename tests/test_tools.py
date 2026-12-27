@@ -781,10 +781,13 @@ max_result_bytes = 200
         tools = stub_tools('scribble')
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
-        self.assertIn('output limit', chat.send('create journal.md'))
+        with self.assertRaisesRegex(RequestFailed, '输出达到长度上限'):
+            chat.send('create journal.md')
+        self.assertEqual([r['role'] for r in self.store.read(chat.path)], ['user'])
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
         tools.invoke.assert_not_called()
         model.assert_called_once()
-        self.assertTrue(any('output limit' in line for line in output))
+        self.assertFalse(any('输出达到长度上限' in line for line in output))
 
     def test_chat_truncation_keeps_confirmed_write_and_discards_truncated_json(self):
         self.cfg.tools.update(max_steps=5, max_output_tokens=1024, host_execution=False)
@@ -802,7 +805,8 @@ max_result_bytes = 200
         approval = Mock(side_effect=AssertionError('owned workspace append should not ask'))
         chat = Chat(self.cfg, self.store, self.budget, model, **file_tool_options(tools), approval=approval, output=lambda _: None)
         self.addCleanup(chat.mcp_services.close)
-        self.assertIn('output limit', chat.send('continue'))
+        with self.assertRaisesRegex(RequestFailed, '输出达到长度上限'):
+            chat.send('continue')
         self.assertEqual((tools.workspace / 'one').read_bytes(), b'original:kept')
         self.assertEqual((tools.workspace / 'two').read_bytes(), b'original:')
         approval.assert_not_called()
@@ -816,7 +820,8 @@ max_result_bytes = 200
         model = Mock(return_value=(partial, 100, 50, 0, 'length'))
         tools = stub_tools('scribble')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
-        self.assertIn('this step did not run', chat.send('continue'))
+        with self.assertRaisesRegex(RequestFailed, '本步工具没有执行'):
+            chat.send('continue')
         model.assert_called_once()
         tools.invoke.assert_not_called()
         self.assertEqual(self.budget.totals()[2], 0)
@@ -910,7 +915,7 @@ max_result_bytes = 200
     def test_final_tool_step_accepts_the_answer_but_never_executes_another_tool(self):
         self.cfg.tools['max_steps'] = 2
         first = self.message([self.tool_call('read_notes', '{"path":"one.txt"}', 'one')])
-        limit = 'The tool-step limit for this request has been reached.'
+        limit = '本轮工具调用已达到步数上限。'
         for suffix, final, expected in (
             ('text', self.message(content='The file says hello.'), 'The file says hello.'),
             ('structured', self.message([self.tool_call('read_notes', '{"path":"two.txt"}', 'two')]), limit),
@@ -929,12 +934,17 @@ max_result_bytes = 200
                     chat.investigation.record('Investigate A.', 'previous', 'read_notes',
                                               {'path': 'old.txt'}, '成功', 'old.txt', 'confirmed fact')
                     chat.investigation.interrupt('step_limit', 'previous')
-                self.assertEqual(chat.send('继续' if suffix == 'structured' else 'read it'), expected)
+                if expected == limit:
+                    with self.assertRaisesRegex(RequestFailed, '步数上限'):
+                        chat.send('继续' if suffix == 'structured' else 'read it')
+                    self.assertEqual([r['role'] for r in store.read(chat.path)], ['user'])
+                else:
+                    self.assertEqual(chat.send('read it'), expected)
+                    self.assertIn(limit, output)
                 tools.invoke.assert_called_once()
                 self.assertEqual(model.call_count, 2)
                 self.assertIsNotNone(model.call_args_list[0].kwargs['tools'])
                 self.assertIsNone(model.call_args_list[1].kwargs['tools'])
-                self.assertIn(limit, output)
                 if expected == limit:
                     checkpoint = chat.investigation.read()
                     self.assertEqual((checkpoint['status'], checkpoint['reason']), ('interrupted', 'step_limit'))
@@ -958,7 +968,8 @@ max_result_bytes = 200
         tools.preview_summary.return_value = 'one.txt'
         tools.invoke.return_value = ('contents', '成功', 'one.txt')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda *_: None)
-        chat.send('read it')
+        with self.assertRaisesRegex(RequestFailed, '步数上限'):
+            chat.send('read it')
 
         saved = chat.investigation.read()
         self.assertEqual(saved['status'], 'interrupted')
@@ -993,7 +1004,8 @@ max_result_bytes = 200
         tools.invoke.return_value = ('hello', '成功', 'one.txt')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
 
-        self.assertIn('this step did not run', chat.send('Read then write.'))
+        with self.assertRaisesRegex(RequestFailed, '本步工具没有执行'):
+            chat.send('Read then write.')
         checkpoint = chat.investigation.read()
         self.assertEqual((checkpoint['status'], checkpoint['reason']), ('interrupted', 'output_limit'))
         self.assertIn('hello', checkpoint['evidence'][0]['evidence'])
@@ -1027,7 +1039,10 @@ max_result_bytes = 200
         tools.preview_summary.return_value = 'summary.txt'
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
-        self.assertEqual(chat.send('write it'), 'The spending limit for this request has been reached; no further tools ran.')
+        with self.assertRaisesRegex(RequestFailed, '剩余预算不足'):
+            chat.send('write it')
+        self.assertEqual([r['role'] for r in self.store.read(chat.path)], ['user'])
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
         tools.invoke.assert_not_called()
         self.assertEqual(model.call_count, 1)
         self.assertTrue(any(str(line).startswith('🔧 Mira 用了 scribble：summary.txt（被拒绝）')
@@ -1278,12 +1293,9 @@ max_result_bytes = 200
         chat.mcp_services = Mock()
         chat.mcp_services.schemas.return_value = [social_schema]
 
-        reply = chat.send('Read the source.')
-
-        self.assertEqual(reply, '')
-        self.assertTrue(chat.turn.reply_displayed)
-        self.assertEqual([str(item) for item in output if getattr(item, 'is_error', False)],
-                         ['本轮上下文达到长度上限，已停止后续步骤。'])
+        with self.assertRaisesRegex(RequestFailed, '本轮上下文达到长度上限'):
+            chat.send('Read the source.')
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
         assistant_rows = [row for row in self.store.read('test/chat.jsonl')
                           if row.get('role') == 'assistant']
         self.assertEqual(assistant_rows, [])
@@ -1493,7 +1505,8 @@ class MultiMessageTests(unittest.TestCase):
                 (self.message(content='retrying in words'), 120, 20, 0)])
             chat = Chat(self.cfg, self.store, self.budget, model, output=lambda _: None)
             self.assertEqual(chat.send('hello'), 'retrying in words')
-            self.assertEqual(chat.turn.sent_messages, [])
+            self.assertEqual(chat.turn.sent_messages, ['retrying in words'])
+            self.assertEqual([r['content'] for r in self.store.read(chat.path)[-2:]], ['hello', 'retrying in words'])
             self.assertIn('bubble_up requires non-empty text', model.call_args.args[0][-1]['content'])
 
     def test_assistant_first_old_history_is_read_without_rewriting(self):

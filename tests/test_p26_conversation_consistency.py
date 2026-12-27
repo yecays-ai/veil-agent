@@ -306,26 +306,85 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual(len(set(dispatched)), 3)
         self.assertEqual([row['id'] for row in charges if row['type'] == 'settle'], dispatched)
 
-    def test_interruption_after_delivered_bubble_preserves_it(self):
-        prompts = []
-
-        def model(messages, **kwargs):
-            prompts.append(copy.deepcopy(messages))
-            return ((_tool_message(('first', 'bubble_up', {'text': 'delivered', 'done': False}))
-                     if len(prompts) == 1 else _text_message('new answer')), 10, 2, 0)
-
-        chat, hub, shown = self.make_chat(model)
-
-        def output(value):
-            shown.append(value)
-            if str(value).startswith('Test: delivered'):
-                hub.submit('my interruption', 'interrupt')
-
-        chat.output = output
+    def test_interruption_in_a_tool_batch_preserves_only_finished_calls(self):
+        planned = _tool_message(('first', 'bubble_up', {'text': 'delivered', 'done': False}),
+                                ('save', 'pocket', {'action': 'owe', 'amount_cents': 150, 'reason': 'fictional'}),
+                                ('last', 'bubble_up', {'text': 'old answer', 'done': True}))
+        model, prompts = _model_script(planned, _text_message('new answer'))
+        chat, hub, _ = self.make_chat(model)
+        chat.output = lambda line: hub.submit('my interruption', 'interrupt') if str(line).startswith('Test: delivered') else None
         self.assertEqual(chat.send('hello'), 'new answer')
-        self.assertIn('delivered', str(prompts[1]))
-        self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'assistant'],
-                         ['delivered', 'new answer'])
+        messages, _ = prompts[1]
+        results = {r['tool_call_id']: r['content'] for r in messages if r['role'] == 'tool'}
+        self.assertIn('Sent', results['first'])
+        self.assertIn('Not run', results['save'])
+        self.assertIn('Not run', results['last'])
+        self.assertIn('my interruption', str(messages[-1]['content']))
+        self.assertFalse(any(r['tool'] == 'pocket' for r in self.store.read('test/tools.jsonl')))
+        self.assertEqual([r['content'] for r in self.store.read(chat.path)], ['hello', 'delivered', 'my interruption', 'new answer'])
+
+    def test_supplement_during_second_request_stops_old_tools_but_keeps_first_bubble(self):
+        def model(messages, **kwargs):
+            if not chat.turn.sent_messages:
+                return _tool_message(('first', 'bubble_up', {'text': 'sent', 'done': False})), 10, 2, 0
+            if 'chat:extra' not in str(messages):
+                hub.submit('changed my mind', 'extra')
+                return _tool_message(('fav', 'nudge', {'action': 'favorite', 'favorite': True, 'message_id': 'chat:first'}),
+                                     ('old', 'bubble_up', {'text': 'obsolete', 'done': True})), 10, 2, 0
+            self.assertNotIn('obsolete', str(messages))
+            return _text_message('updated'), 10, 2, 0
+
+        chat, hub, _ = self.make_chat(model)
+        chat.send('first', message_id='first')
+        replies = [r for r in self.store.read(chat.path) if r['role'] == 'assistant']
+        self.assertEqual([(r['content'], r['input_message_ids']) for r in replies], [('sent', ['first']), ('updated', ['extra'])])
+        self.assertEqual({r['tool'] for r in self.store.read('test/tools.jsonl')}, {'bubble_up'})
+
+    def test_regenerate_only_the_group_answered_after_interruption(self):
+        from veil.chat import interactions
+        from veil.core.agent_types import UserError
+
+        model, prompts = _model_script(_tool_message(('a', 'bubble_up', {'text': 'first answer', 'done': False})),
+                                       _text_message('second answer\nsecond part'), _text_message('replacement'))
+        chat, hub, _ = self.make_chat(model)
+        chat.output = lambda line: hub.submit('extra', 'extra') if str(line).startswith('Test: first answer') else None
+        chat.send('first', message_id='first')
+        reopened, _, _ = self.make_chat(model)
+        first, second, last = [r for r in reopened.history_events if r['role'] == 'assistant']
+        with self.assertRaises(UserError):
+            chat_delivery.prepare_regeneration(reopened, first['message_id'])
+        request = chat_delivery.prepare_regeneration(reopened, second['message_id'])
+        self.assertEqual([r['message_id'] for r in request['replaced_replies']], [second['message_id'], last['message_id']])
+        reopened.send(**request)
+        self.assertIn('first answer', str(prompts[-1]))
+        self.assertNotIn('second answer', str(prompts[-1]))
+        self.assertEqual([r['content'] for r in self.store.read(chat.path)], ['first', 'first answer', 'extra', 'replacement'])
+        interactions.delete_messages(reopened, ['first'])
+        latest = self.store.read(chat.path)[-1]
+        self.assertEqual(chat_delivery.prepare_regeneration(reopened, latest['message_id'])['text'], 'extra')
+
+    def test_stop_after_earlier_bubble_leaves_only_the_supplement_unanswered(self):
+        from veil.chat import interactions
+        from veil.core.agent_types import UserError
+
+        def model(*args, **kwargs):
+            if chat.turn.sent_messages:
+                chat.user_stop.set()
+                return _text_message('discard'), 10, 2, 0
+            return _tool_message(('first', 'bubble_up', {'text': 'delivered', 'done': False})), 10, 2, 0
+
+        chat, hub, _ = self.make_chat(model)
+        chat.output = lambda value: hub.submit('extra', 'extra') if str(value).startswith('Test: delivered') else None
+        with self.assertRaisesRegex(RequestFailed, '补充'):
+            chat.send('first', message_id='first')
+        reopened, _, _ = self.make_chat(model)
+        reply = next(r for r in reopened.history_events if r['role'] == 'assistant')
+        self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'first')
+        self.assertEqual(chat_delivery.reply_input_batch(reopened, reply['request_id'])['message_ids'], ['extra'])
+        with self.assertRaises(UserError):
+            chat_delivery.prepare_regeneration(reopened, reply['message_id'])
+        interactions.recall_message(reopened, 'extra')
+        self.assertEqual(chat_delivery.prepare_regeneration(reopened, reply['message_id'])['text'], 'first')
 
     def test_stop_while_waiting_for_supplement_does_not_publish_old_draft(self):
         chat, hub, shown = self.make_chat(lambda *a, **k: (_text_message('obsolete'), 10, 2, 0))
@@ -340,6 +399,31 @@ class ConversationConsistencyTests(unittest.TestCase):
         with self.assertRaises(RequestFailed):
             chat.send('hello')
         self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read('test/chat.jsonl')))
+
+    def test_request_reply_after_a_first_bubble_and_another_turn_keeps_the_deferred_tool_receipt(self):
+        from veil.chat.interactions import read_interactions
+
+        owe = {'action': 'owe', 'amount_cents': 150, 'reason': 'tea'}
+        model, prompts = _model_script(
+            _tool_message(('owe', 'pocket', owe), ('first', 'bubble_up', {'text': 'checking tea', 'done': False})),
+            _tool_message(('later', 'reply_later', {'minutes': 5, 'note': 'confirm tea'})),
+            _text_message('different topic'),
+            _tool_message(('again', 'pocket', owe)),
+            _text_message('tea already recorded'),
+        )
+        chat, _, _ = self.make_chat(model)
+        chat.send('record tea', message_id='tea')
+        self.assertEqual(chat_delivery.processing_batches(chat)['tea']['state'], 'replied')
+        chat.send('other question', message_id='other')
+        reopened, _, shown = self.make_chat(model)
+        inputs = iter([ChatAction('request_reply', {}), '/quit'])
+        run_chat(reopened, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+        self.assertIn('already completed', str(prompts[-1][0]))
+        self.assertEqual([r['amount_cents'] for r in read_interactions(reopened) if r['kind'] == 'wallet'], [150])
+        answer = self.store.read(chat.path)[-1]
+        self.assertEqual(answer['input_message_ids'], ['tea'])
+        self.assertEqual(chat_delivery.prepare_regeneration(reopened, answer['message_id'])['text'], 'record tea')
+        self.assertEqual(chat_delivery.processing_batches(reopened)['tea']['state'], 'replied')
 
     def test_retry_resumes_checkpoint_without_replaying_confirmed_side_effect(self):
         from veil.core.agent_types import _ToolExecution
@@ -505,6 +589,107 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertIn('chat:original, chat:extra', str(prompts[-1]))
         self.assertEqual(sum('later supplement' in str(m) for m in prompts[-1] if m['role'] == 'user'), 1)
 
+    def test_deferred_regeneration_reopens_with_its_supplement_only_once(self):
+        from datetime import datetime, timedelta
+
+        from veil.chat import reply_cadence
+
+        def model(messages, **kwargs):
+            if not chat.turn.regeneration_parent_message_id:
+                return _text_message('initial wording'), 10, 2, 0
+            if 'chat:extra' not in str(messages):
+                hub.submit('a detail', 'extra')
+                return _text_message('obsolete'), 10, 2, 0
+            return _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'finish later'})), 10, 2, 0
+
+        chat, hub, _ = self.make_chat(model)
+        chat.send('question', message_id='source')
+        chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+        reply, prompts = _model_script(_text_message('revised'))
+        reopened, _, shown = self.make_chat(reply)
+        with patch.object(reply_cadence, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=2)
+            due = reopened.claim_due_reply_later()
+            self.assertIsNotNone(due)
+            reply_cadence.reply_later_due(reopened, due, shown.append)
+            self.assertIsNone(reopened.claim_due_reply_later())
+        self.assertNotIn('initial wording', str(prompts))
+        self.assertIn('chat:source, chat:extra', str(prompts))
+        self.assertEqual([r['content'] for r in self.store.read(chat.path)], ['question', 'a detail', 'revised'])
+        self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'extra')
+        self.assertEqual(chat_delivery.processing_batches(reopened)['extra']['state'], 'replied')
+
+    def test_budget_refusal_during_regeneration_keeps_original_across_restart(self):
+        from veil.chat.tool_turn import ToolTurn
+        from veil.core.veil_agent import BudgetExceeded
+
+        model, _ = _model_script(_text_message('original'), _tool_message(('status', 'nudge', {'action': 'relationship_state'})))
+        chat, _, _ = self.make_chat(model)
+        chat.send('question', message_id='source')
+        original = self.store.read(chat.path)
+        with patch.object(ToolTurn, '_reserve_next_step', side_effect=BudgetExceeded('test limit')):
+            with self.assertRaisesRegex(RequestFailed, '剩余预算不足'):
+                chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+        self.assertEqual(self.store.read(chat.path), original)
+        reopened, _, _ = self.make_chat(model)
+        self.assertEqual(reopened.history_events[-1]['content'], 'original')
+
+    def test_partial_save_after_tool_bubble_stops_without_resending(self):
+        from veil.core.agent_types import UserError
+
+        append = self.store.append
+        for error, mixed in ((OSError, False), (UserError, False), (OSError, True), (UserError, True)):
+            question = f'{error.__name__}-{mixed}'
+            first = f'first for {question}'
+            call = _tool_message(('send', 'bubble_up', {'text': first if mixed else first + '\ntwo', 'done': not mixed}))
+            model, prompts = _model_script(call, _text_message('two')) if mixed else _model_script(call)
+            chat, _, shown = self.make_chat(model)
+            before = len(self.store.read(chat.path))
+
+            def fail_second(path, row, *args, **kwargs):
+                if path == chat.path and row.get('content') == 'two':
+                    raise error('interrupted write')
+                return append(path, row, *args, **kwargs)
+
+            inputs = iter([ChatInput(question, None, message_id=question), '/quit'])
+            with patch.object(self.store, 'append', side_effect=fail_second):
+                run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+            self.assertEqual(len(prompts), 2 if mixed else 1)
+            self.assertTrue(any('只保存了部分回复' in str(line) for line in shown))
+            reopened, _, _ = self.make_chat(model)
+            self.assertEqual(chat_delivery.latest_read_message_id(reopened), question)
+            rows = self.store.read(chat.path)[before:]
+            self.assertEqual([r['content'] for r in rows], [question, first])
+            receipt = self.store.read('test/tools.jsonl')[-1]
+            self.assertEqual(receipt['state'], '成功' if mixed else '部分完成')
+            self.assertIn(rows[-1]['message_id'], receipt['detail'])
+
+    def test_stop_during_synthesis_does_not_replace_the_original(self):
+        voice = Mock()
+        model, _ = _model_script(_text_message('original'),
+                                 _tool_message(('one', 'bubble_up', {'text': 'new', 'voice': True, 'done': True})))
+        chat, hub, _ = self.make_chat(model, voice=voice)
+        chat.send('hello', message_id='hello')
+        before = self.store.read(chat.path)
+        hub.busy = True
+        voice.synthesize.side_effect = lambda _: hub.stop_turn() and {'id': 'synthesized'}
+        with self.assertRaises(RequestFailed):
+            chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+        voice.discard.assert_called_once_with({'id': 'synthesized'})
+        self.assertEqual(self.store.read(chat.path), before)
+
+    def test_truncated_regeneration_reports_the_version_actually_saved(self):
+        model = Mock(side_effect=[
+            (_text_message('original'), 10, 2, 0),
+            (_tool_message(('one', 'bubble_up', {'text': 'replacement', 'done': False})), 10, 2, 0),
+            (_text_message('cut off'), 10, 2, 0, 'length'),
+        ])
+        chat, _, _ = self.make_chat(model)
+        chat.send('hello', message_id='hello')
+        with self.assertRaisesRegex(RequestFailed, '部分新回复'):
+            chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+        self.assertEqual([r['content'] for r in self.store.read(chat.path) if r['role'] == 'assistant'], ['replacement'])
+
     def test_repeated_regeneration_checks_all_versions_even_after_restart(self):
         from veil.core.agent_types import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
@@ -535,6 +720,7 @@ class ConversationConsistencyTests(unittest.TestCase):
 
     def test_regeneration_keeps_photo_blocks_after_a_print_proof_and_read_receipt(self):
         from pathlib import Path
+
         from veil.core.agent_types import now
         from veil.tools.tools_agent import FilesystemTools
 
@@ -604,13 +790,14 @@ class ConversationConsistencyTests(unittest.TestCase):
                 execute = Mock()
                 with patch.object(chat_dispatch, '_execute_tool_call', execute):
                     chat.send('save a fact')
+                request_id = self.store.read(chat.path)[-1]['request_id']
                 self.store.append('test/tools.jsonl', {
-                    'request_id': chat.turn.reply_request_id, 'call_id': 'uncertain',
+                    'request_id': request_id, 'call_id': 'uncertain',
                     'tool': 'jot_about_lan', 'state': '进行中',
                     'arguments_hash': tool_arguments_hash(json.dumps(arguments))})
                 if state != '进行中':
                     self.store.append('test/tools.jsonl', {
-                        'request_id': chat.turn.reply_request_id, 'call_id': 'uncertain',
+                        'request_id': request_id, 'call_id': 'uncertain',
                         'tool': 'jot_about_lan', 'state': state, 'detail': 'interrupted during execution'})
                 request = chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id)
                 inputs = iter([ChatAction('regenerate', request), '/quit'])

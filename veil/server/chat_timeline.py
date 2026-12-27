@@ -20,11 +20,6 @@ MEMORY_KIND_LABELS = {
     'random': '随机想起', 'association': '自然浮现', 'relevant': '相关记忆', 'followup': '追问延续',
 }
 MEDIA_WARNING = '消息已移除，但部分媒体文件或索引未能清理，请检查本机存储。'
-OK_ACTION_RESULTS = frozenset({
-    MEDIA_WARNING,
-    '已开始重新生成。', '消息已删除。', '已删除所选消息。', '消息已撤回。', '消息已更新。',
-    '已收藏消息。', '已取消收藏。', '虚拟卡片已发送。', '虚拟卡片状态已更新。',
-})
 
 
 class ChatAction:
@@ -78,22 +73,11 @@ def post_message_action(hub, body):
             return 400, {'ok': False, 'error': str(exc)}
     if action == 'delete' and (media_id := body.get('media_id')):
         try:
-            with hub.media.lock:
-                row = hub.media.info(media_id)
-                if not row or row.get('kind') != 'voice' or row.get('request_id') != 'voice-' + media_id or row.get('delivery_pending'):
-                    return 409, {'ok': False, 'message': '录音不是可删除的未发送草稿。'}
-                if hub.chat:
-                    with hub.chat.store.mutex:
-                        chat_interactions.retire_submissions(hub.chat, voice_draft=media_id)
-                hub.media.discard(media_id)
+            result = hub.discard_voice(media_id)
         except (OSError, UserError):
-            if hub.media.info(media_id):
-                return 503, {'ok': False, 'message': '录音没有删除，请稍后重试。'}
-            hub.push('error', MEDIA_WARNING)
-            result = MEDIA_WARNING
-        else:
-            result = '录音已删除。'
-        hub.publish_removed([], draft_id=media_id)
+            return 503, {'ok': False, 'message': '录音没有删除，请稍后重试。'}
+        if not result:
+            return 409, {'ok': False, 'message': '录音不是可删除的未发送草稿。'}
         return 200, {'ok': True, 'message': result, 'action': action}
     if action in ('read', 'react', 'voice_state'):
         if hub.chat is None:
@@ -117,7 +101,7 @@ def post_message_action(hub, body):
             if action == 'memory':
                 items, kinds = message_memory(hub, mid)
                 return 200, {'ok': True, 'items': items, 'kinds': kinds}
-            if hub.chat is None or not isinstance(mid, str):
+            if hub.chat is None:
                 raise UserError('当前消息不可用。')
             _, row = chat_interactions.message_record(hub.chat, mid, archive=True)
             if row.get('role') != 'assistant' or row.get('recalled') or chat_interactions.is_replaced_reply(hub.chat, row):
@@ -134,18 +118,17 @@ def post_message_action(hub, body):
             return 200, res
         except UserError as exc:
             return 409, {'ok': False, 'message': str(exc)}
-    result = message_action(
-        hub, action, mid, message_ids=body.get('message_ids'), content=body.get('content'),
-        favorite=body.get('favorite'), card=body.get('card'),
-    )
-    accepted = result in OK_ACTION_RESULTS
-    if accepted and action == 'favorite' and hub.chat is not None:
+    try:
+        result = _apply_message_action(hub, body)
+    except UserError as exc:
+        return 409, {'ok': False, 'message': str(exc), 'action': None}
+    if action == 'favorite':
         try:
             with hub.cond:
                 chat_interactions.record_user_favorite_event(hub.chat, mid, body.get('favorite'))
         except OSError:
             pass
-    return (200 if accepted else 409), {'ok': accepted, 'message': result, 'action': action if accepted else None}
+    return 200, {'ok': True, 'message': result, 'action': action}
 
 
 def queue_request_reply(hub):
@@ -164,6 +147,12 @@ def queue_request_reply(hub):
 
 def timeline_attachments(hub, attachments):
     return [info for item in attachments or [] if isinstance(item, dict) if (info := hub.media.attachment_info(item.get('id')))]
+
+
+def _voice_status(media, lookup):
+    if media and media.get('kind') == 'voice' and lookup and (updated := lookup(media.get('id'))):
+        return {**media, **{k: updated[k] for k in ('transcript', 'transcription_error') if k in updated}}
+    return media
 
 
 def bubble_fields(hub, row):
@@ -189,8 +178,7 @@ def bubble_fields(hub, row):
         mid = fields.get('message_id')
         if not media and not row.get('recalled') and (not mid or mid.startswith('legacy-')) and row.get('request_id'):
             media = hub.media.media_for_request(row['request_id'])
-        if media and media.get('kind') == 'voice' and (updated := hub.media.info(media.get('id'))):
-            media = {**media, **{k: updated[k] for k in ('transcript', 'transcription_error') if k in updated}}
+        media = _voice_status(media, hub.media.info)
     elif isinstance(media, dict):
         media = hub.media.register_voice_media(media)
     return {**fields, 'media': media} if media else fields
@@ -263,7 +251,7 @@ def _heart_ids(chat, rows):
     return heart_ids
 
 
-def restore_chat_timeline(hub, chat):
+def restore_chat_timeline(hub, chat, *, unsent=()):
     from veil.tools.tools_agent import display_call
 
     chat.interaction_updated = lambda payload: publish_interaction_update(hub, chat, payload)
@@ -303,7 +291,7 @@ def restore_chat_timeline(hub, chat):
         text = display_call(chat.cfg, name, safe_tool_activity_detail(summary), state)
         traces[row['call_id']] = {'role': 'trace', 'content': text, 'time': row['time'],
                                   'request_id': row['request_id'], 'elapsed': row.get('chat_elapsed')}
-    timeline = [*chat.history_events, *activities]
+    timeline = [*chat.history_events, *activities, *unsent]
     for trace in traces.values():
         # Preserve existing ordering even when a tool result and its reply share one timestamp.
         before = next((i for i, row in enumerate(timeline) if row['role'] == 'assistant'
@@ -331,30 +319,23 @@ def restore_chat_timeline(hub, chat):
     reconcile_reply_later(chat, records)
 
 
-def message_action(hub, action, message_id=None, *, message_ids=None, content=None, favorite=None, card=None):
+def _apply_message_action(hub, body):
+    action, message_id = body['action'], body.get('message_id')
     is_card = action in CARD_ACTIONS
     if hub.chat is None:
-        return '当前聊天不可用。' if is_card else '无效的消息操作。'
-    if not is_card:
-        ids = message_ids if action == 'delete' and message_ids is not None else [message_id]
-        if (
-            action not in ('delete', 'recall', 'regenerate', 'edit', 'favorite')
-            or not isinstance(ids, list) or not 1 <= len(ids) <= 100 or not all(_valid_id(i) for i in ids)
-        ):
-            return '无效的消息操作。'
+        raise UserError('当前聊天不可用。' if is_card else '无效的消息操作。')
     with hub.cond:
         if hub.stopping or hub.stopped:
-            return 'Agent 服务已退出。'
+            raise UserError('Agent 服务已退出。')
         if hub.chat_occupied or hub.input_coordinator.submission_pending or hub.autonomy_busy:
-            return identity_text('{character_name} 正在处理消息，请稍后再试。', getattr(hub.chat, 'cfg', None))
+            raise UserError(identity_text('{character_name} 正在处理消息，请稍后再试。', hub.chat.cfg))
         hub.message_action_busy = True
     try:
         if is_card:
             from veil.life.virtual_cards import VirtualCardError, client_action_id
             try:
                 if action in ('create_transfer', 'create_gift'):
-                    if not isinstance(card, dict):
-                        raise UserError('卡片内容无效。')
+                    card = body['card']
                     fields = {k: card[k] for k in ('amount', 'note', 'icon', 'content') if k in card}
                     row, created = chat_delivery.create_virtual_card(
                         hub.chat, 'user', CARD_ACTIONS[action], fields,
@@ -363,14 +344,12 @@ def message_action(hub, action, message_id=None, *, message_ids=None, content=No
                     if created:
                         hub.push('user', row['content'], **bubble_fields(hub, row))
                     return '虚拟卡片已发送。'
-                if not _valid_id(message_id):
-                    return '无效的消息操作。'
                 updated, event, text = chat_delivery.act_on_virtual_card(hub.chat, 'user', message_id, CARD_ACTIONS[action])
                 hub.publish_virtual_card(message_id, updated, text)
                 hub.push(event['role'], event['content'], message_id=event['message_id'], virtual_card_event=event['virtual_card_event'])
                 return '虚拟卡片状态已更新。'
             except VirtualCardError as exc:
-                return exc.zh
+                raise UserError(exc.zh) from exc
         if action == 'regenerate':
             request = chat_delivery.prepare_regeneration(hub.chat, message_id)
             with hub.cond:
@@ -378,23 +357,33 @@ def message_action(hub, action, message_id=None, *, message_ids=None, content=No
                 hub.busy = True
             return '已开始重新生成。'
         if action == 'delete':
-            rows = chat_interactions.delete_messages(hub.chat, ids)
+            ids = body.get('message_ids', [message_id])
+            inputs = hub.input_coordinator
+            if len(ids) == 1 and (mid := ids[0]) in inputs.retryable:
+                with hub.cond, hub.chat.store.mutex:
+                    if inputs.submission_pending or mid not in inputs.retryable:
+                        raise UserError('消息正在发送，请稍后再试。')
+                    rows = chat_interactions.retire_submissions(hub.chat, unsent_id=mid)
+                    inputs.accept(mid, inputs.retryable[mid])
+            else:
+                rows = chat_interactions.delete_messages(hub.chat, ids)
             warning = (getattr(hub.chat, 'message_removed', None) or hub.publish_removed)(rows)
             return warning or ('已删除所选消息。' if len(rows) > 1 else '消息已删除。')
         if action == 'edit':
-            row = chat_interactions.edit_message(hub.chat, message_id, content)
+            row = chat_interactions.edit_message(hub.chat, message_id, body['content'])
             hub.publish_edit(row)
             return '消息已更新。'
         if action == 'favorite':
+            favorite = body['favorite']
             row = chat_interactions.favorite_message(hub.chat, message_id, favorite)
             hub.push('message_updated', '', message_id=message_id, favorite=row['favorite'])
             return '已收藏消息。' if favorite else '已取消收藏。'
-        row = chat_interactions.recall_message(hub.chat, message_id)
-        return (getattr(hub.chat, 'message_recalled', None) or hub.publish_recalled)(row) or '消息已撤回。'
-    except UserError as exc:
-        return str(exc)
-    except OSError:
-        return '虚拟卡片未能安全保存，请保留数据后重试。' if is_card else '消息记录未能安全更新，请保留数据后重试。'
+        if action == 'recall':
+            row = chat_interactions.recall_message(hub.chat, message_id)
+            return (getattr(hub.chat, 'message_recalled', None) or hub.publish_recalled)(row) or '消息已撤回。'
+        raise UserError('无效的消息操作。')
+    except OSError as exc:
+        raise UserError('虚拟卡片未能安全保存，请保留数据后重试。' if is_card else '消息记录未能安全更新，请保留数据后重试。') from exc
     finally:
         # A reply can start during a save. Release only the lock owned by this action.
         with hub.cond:
@@ -417,7 +406,12 @@ def message_memory(hub, message_id):
 # ── Archive search & together summary ──
 
 def _archive_rows(chat):
-    return [r for r in chat_interactions.chat_rows(chat) if r.get('role') in ('user', 'assistant') and not r.get('recalled')]
+    rows = [r for r in chat_interactions.chat_rows(chat) if r.get('role') in ('user', 'assistant') and not r.get('recalled')]
+    if lookup := getattr(chat, 'voice_info', None):
+        for row in rows:
+            if row['role'] == 'user' and row.get('media'):
+                row['media'] = _voice_status(row['media'], lookup)
+    return rows
 
 
 def _row_day(row):

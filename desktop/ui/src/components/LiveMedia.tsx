@@ -42,7 +42,7 @@ export function useVoiceTranscripts(messages: ChatMessage[]) {
     }
     setOpen((old) => new Set(old).add(id));
     if (media.transcription_pending || pending.current.has(media.id)) return;
-    if (media.recording_missing || message.pendingVoice || !media.id) {
+    if (message.pendingVoice || !media.id) {
       setStatus((old) => ({ ...old, [id]: "原录音不可用" }));
       return;
     }

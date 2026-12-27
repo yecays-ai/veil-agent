@@ -179,7 +179,8 @@ class ChatSendUITests(unittest.TestCase):
             fixture._run_one_chat_input(chat)
             sent = fixture.store.read(chat.path)[-2]
             self.assertEqual((sent['content'], sent['reply_to']), ('my comment', 'source'))
-            self.assertIn('[Quoted user chat:source]', str(fixture.model.call_args))
+            quoted = [m['role'] for m in fixture.model.call_args.args[0] if '[Quoted user chat:source]' in str(m['content'])]
+            self.assertEqual(quoted, ['assistant', 'user'])
             action = {'message_id': 'source'}
             self.assertTrue(request('/api/message/action', dict(action, action='edit', content='changed source'))['ok'])
             expect(page.locator('.veil-quote-block').filter(has_text='changed source')).to_have_count(2)
@@ -688,8 +689,10 @@ class ChatSendUITests(unittest.TestCase):
                     parts=[part for msg in fixture.model.call_args.args[0] if msg['role']=='user' and isinstance(msg['content'], list)
                            for part in msg['content'] if part.get('type')=='input_audio']
                     self.assertEqual([base64.b64decode(part['input_audio']['data']) for part in parts],[raw])
-                    expect(page.locator('[data-message-id]').filter(has=page.locator('[data-voice-clock]')).last.get_by_text('已读',exact=True)).to_be_visible()
+                    balloon = page.locator('[data-message-id]').filter(has=page.locator('[data-voice-clock]')).last
+                    expect(balloon.get_by_text('已送达', exact=True)).to_be_visible()
                     release.set()
+                    expect(balloon.get_by_text('已读', exact=True)).to_be_visible()
                     expect(page.locator('.typing-indicator')).to_have_count(0)
             finally:
                 release.set()
@@ -697,7 +700,7 @@ class ChatSendUITests(unittest.TestCase):
         with web._mock_transcription(return_value=BytesIO(b'{"text":"fixture transcript"}')):
             fixture.run_loop(scenario)
 
-    def test_voice_upload_success_send_failure_marks_retained_draft(self):
+    def test_voice_upload_success_send_failure_discards_draft(self):
         fixture, token, _ = self.paired_chat()
         with chat_browser(fixture, token) as (browser, port, expect):
             page = browser.new_page(viewport={'width':430,'height':932}, has_touch=True, is_mobile=True)
@@ -718,11 +721,8 @@ class ChatSendUITests(unittest.TestCase):
                 mic.click()
             media = upload.value.json()['media']
             draft = page.locator(f'[data-message-id="voice-send-{media["id"]}"]')
-            self.assertGreater((fixture.hub.media.root / media['filename']).stat().st_size, 44)
-            expect(draft.locator('audio')).to_have_count(1)
-            draft.get_by_text('没能发送，可删除这条录音。', exact=True).click(button='right')
-            page.get_by_text('删除', exact=True).first.click()
-            page.get_by_role('alertdialog').get_by_role('button', name='删除', exact=True).click()
+            expect(page.get_by_role('button', name=re.compile('语音未发送，请重新录制。'))).to_be_visible()
+            self.assertTrue(fixture.wait(lambda: not (fixture.hub.media.root / media['filename']).exists()))
             expect(draft).to_have_count(0)
             self.assertIsNone(fixture.hub.media.info(media['id']))
             self.assertEqual(fixture.store.read('test/chat.jsonl'), [])
