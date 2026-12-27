@@ -1,6 +1,5 @@
 import type { Row, Life } from "./lifeRecordsModel";
 import { labels, recurring, dayDifference, today, stateLabels, surface, input, followupLabel, todoDone, todoCanToggle, todoToggleBody } from "./lifeRecordsModel";
-import { VEIL_MUTED } from "./uiPrimitives";
 
 export function LifeRecordDetails({
   row,
@@ -55,30 +54,30 @@ export function LifeRecordDetails({
   return (
     <article className="min-w-0 text-[13px]">
       <div className="flex justify-between gap-3">
-        <span className="text-xs" style={{ color: "var(--veil-accent)" }}>
+        <span className="text-xs text-accent">
           {labels[row.kind]} · {writer(row.created_by || row.owner)}
         </span>
         {editAllowed(row) && <button className="text-xs cursor-pointer" onClick={() => open(row)}>编辑</button>}
       </div>
       <h3 className="mt-1 text-[13px] font-medium">{row.title}</h3>
-      <p className="mt-1 text-xs" style={VEIL_MUTED}>
+      <p className="mt-1 text-xs text-ink-muted">
         {row.date}
         {row.time ? ` · ${row.time}` : ""} · {selectedStatus}
         {isRec ? ` · ${row.repeat === "daily" ? "每天" : "每周"}` : ""}
         {diff !== null ? ` · ${diff === 0 ? "今天截止" : diff > 0 ? `还剩 ${diff} 天` : `已过 ${-diff} 天`}` : ""}
       </p>
-      {!!metaNotes.length && <p className="mt-2 text-xs" style={VEIL_MUTED}>{metaNotes.join(" · ")}</p>}
-      {row.content && <p className="mt-1 text-sm whitespace-pre-wrap" style={{ color: "var(--veil-ink-secondary)" }}>{row.content}</p>}
+      {!!metaNotes.length && <p className="mt-2 text-xs text-ink-muted">{metaNotes.join(" · ")}</p>}
+      {row.content && <p className="mt-1 text-sm whitespace-pre-wrap text-ink-secondary">{row.content}</p>}
 
       {row.replies?.map((reply, i) => (
-        <div key={reply.id || i} className="mt-3 pt-2" style={{ borderTop: "1px solid var(--veil-hairline)" }}>
-          <span className="text-xs" style={VEIL_MUTED}>{peterName} · {reply.at?.slice(0, 16).replace("T", " ")}</span>
+        <div key={reply.id || i} className="mt-3 pt-2 border-t border-hairline">
+          <span className="text-xs text-ink-muted">{peterName} · {reply.at?.slice(0, 16).replace("T", " ")}</span>
           <p className="text-sm whitespace-pre-wrap mt-1">{reply.content}</p>
         </div>
       ))}
 
       {isRec && selected !== todayKey && filter === "all" && !weekly ? (
-        <p className="mt-3 text-xs" style={VEIL_MUTED}>
+        <p className="mt-3 text-xs text-ink-muted">
           {selected > todayKey
             ? "还没到这一天"
             : dayChecks[row.id]?.state === "completed"
@@ -113,7 +112,7 @@ export function LifeRecordDetails({
       )}
 
       {weekly && selected < todayKey && done && (
-        <p className="mt-3 text-xs" style={VEIL_MUTED}>已完成 · {check?.at?.slice(11, 16) || ""}</p>
+        <p className="mt-3 text-xs text-ink-muted">已完成 · {check?.at?.slice(11, 16) || ""}</p>
       )}
       {row.kind === "note" && done && toggleable && (
         <button type="button" className="mt-3 text-xs cursor-pointer" disabled={busy} onClick={() => void action(todoToggleBody(row, selected, true))}>

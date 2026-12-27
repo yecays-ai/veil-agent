@@ -246,7 +246,7 @@ export function AutonomousActivityView({
   const rhythm = !compact && (
     <section aria-label="自主活动设置">
       {toggleList}
-      <div className="pt-3 flex items-center justify-between text-[12px]" style={VEIL_MUTED}>
+      <div className="pt-3 flex items-center justify-between text-[12px] text-ink-muted">
         <span>
           {serviceStateText}
           {snapshot?.wakes_today != null && snapshot.daily_max_runs != null && ` · ${snapshot.wakes_today}/${snapshot.daily_max_runs}`}
@@ -356,7 +356,7 @@ export function AutonomousActivityView({
 
   const timeline = !compact && (
     <section className="flex flex-col min-h-0 flex-1" aria-label="近期轨迹">
-      <div className="flex items-center justify-between gap-4 pb-3 shrink-0" style={{ borderBottom: "1px solid var(--veil-hairline)" }}>
+      <div className="flex items-center justify-between gap-4 pb-3 shrink-0 border-b border-hairline">
         <div className="flex gap-4 overflow-x-auto veil-no-scrollbar">
           {FILTERS.map(([key, label]) => (
             <button
@@ -373,11 +373,11 @@ export function AutonomousActivityView({
             </button>
           ))}
         </div>
-        <span className="text-[12px] shrink-0" style={{ color: "var(--veil-ink-faint)" }}>{visible.length}</span>
+        <span className="text-[12px] shrink-0 text-ink-faint">{visible.length}</span>
       </div>
       <div className="flex-1 overflow-y-auto veil-scroll pt-2 pr-1">
         {!visible.length ? (
-          <p className="py-16 text-center text-[13px]" style={VEIL_MUTED}>暂无记录</p>
+          <p className="py-16 text-center text-[13px] text-ink-muted">暂无记录</p>
         ) : (
           visible.map((row) => {
             const key = activityKey(row);
@@ -393,13 +393,13 @@ export function AutonomousActivityView({
                 }}
               >
                 <div className="flex items-baseline justify-between gap-3">
-                  <span className="text-[11.5px] shrink-0" style={{ color: "var(--veil-ink-faint)" }}>{when(row.started_at)}</span>
-                  <strong className="text-[14px] min-w-0 flex-1 truncate" style={{ color: "var(--veil-ink)" }}>{row.tool}</strong>
+                  <span className="text-[11.5px] shrink-0 text-ink-faint">{when(row.started_at)}</span>
+                  <strong className="text-[14px] min-w-0 flex-1 truncate text-ink">{row.tool}</strong>
                   <span className="text-[11.5px]" style={{ color: activityFailed(row) ? "var(--veil-danger)" : "var(--veil-accent)" }}>
                     {activityStatus(row)}
                   </span>
                 </div>
-                <div className="text-[12px] mt-1" style={VEIL_MUTED}>{row.source}</div>
+                <div className="text-[12px] mt-1 text-ink-muted">{row.source}</div>
               </button>
             );
           })
@@ -471,7 +471,7 @@ export function AutonomousActivityView({
         </div>
       </section>
 
-      <section className="veil-card-strong rounded-[20px] px-4 divide-y" style={{ borderColor: "var(--veil-hairline)" }} aria-label="自主活动设置">
+      <section className="veil-card-strong rounded-[20px] px-4 divide-y border-hairline" aria-label="自主活动设置">
         {toggleList}
       </section>
 
@@ -497,7 +497,7 @@ export function AutonomousActivityView({
       </div>
 
       {!mobileGroups.length ? (
-        <p className="py-14 text-center text-[13px]" style={VEIL_MUTED}>暂无轨迹记录</p>
+        <p className="py-14 text-center text-[13px] text-ink-muted">暂无轨迹记录</p>
       ) : (
         <MobileActivityTimeline groups={mobileGroups.map(group => ({
           ...group,
@@ -526,8 +526,7 @@ export function AutonomousActivityView({
               type="button"
               onClick={onBackMobile}
               aria-label="返回主页"
-              className="w-8 h-8 -ml-1.5 rounded-full inline-flex items-center justify-center cursor-pointer veil-press"
-              style={{ color: "var(--veil-accent)" }}
+              className="w-8 h-8 -ml-1.5 rounded-full inline-flex items-center justify-center cursor-pointer veil-press text-accent"
             >
               <ChevronLeft size={21} strokeWidth={2.1} />
             </button>
@@ -538,7 +537,7 @@ export function AutonomousActivityView({
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           {compact && (
-            <div className="inline-flex items-center p-0.5 rounded-full" style={{ backgroundColor: "var(--veil-surface-muted)", border: "1px solid var(--veil-hairline)" }}>
+            <div className="inline-flex items-center p-0.5 rounded-full bg-surface-muted border border-hairline">
               {([["timeline", "时间线"], ["terminal", "终端"]] as const).map(([id, label]) => (
                 <button
                   key={id}
@@ -557,15 +556,14 @@ export function AutonomousActivityView({
             type="button"
             onClick={refresh}
             aria-label="刷新申请列表"
-            className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer veil-press"
-            style={{ backgroundColor: "var(--veil-surface-strong)", border: "1px solid var(--veil-border)", color: "var(--veil-ink-secondary)" }}
+            className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer veil-press bg-surface-strong border border-border text-ink-secondary"
           >
             <RefreshCw size={14} />
           </button>
         </div>
       </header>
       {task.error && (
-        <div role="alert" className="text-sm py-2" style={{ color: "var(--veil-danger)" }}>
+        <div role="alert" className="text-sm py-2 text-danger">
           读取或操作失败：{task.error}
         </div>
       )}

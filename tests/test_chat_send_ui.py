@@ -444,23 +444,15 @@ class ChatSendUITests(unittest.TestCase):
     def test_activity_stays_inside_narrow_and_landscape_windows(self):
         fixture, token, request = self.paired_chat()
         path = 'folder/' + 'a' * 300
-        rows = [dict(call_id='call', tool=path, source=path, detail=path, started_at='2026-12-27T15:22:05')]
-
-        def events(route):
-            response = route.fetch()
-            route.fulfill(response=response, json={**response.json(), 'tool_activity': rows})
-
-        def desktop_events(url, body=None):
-            result = request(url, body)
-            if url.startswith('/api/events'):
-                result['data']['tool_activity'] = rows
-            return result
+        fixture.store.append('test/tools.jsonl', dict(
+            request_id='request', call_id='call', tool=path, path=path, detail=path,
+            time='2026-12-27T15:22:05', state='完成',
+        ))
 
         with chat_browser(fixture, token) as (browser, port, expect):
             phone = browser.new_page(viewport={'width': 320, 'height': 568}, is_mobile=True, has_touch=True)
-            phone.route('**/api/events**', events)
             phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=activity')
-            desktop = desktop_page(browser, desktop_events, '?view=activity&detached=1')
+            desktop = desktop_page(browser, request, '?view=activity&detached=1')
             for page, width, height in ((phone, 320, 568), (phone, 844, 390), (desktop, 840, 540)):
                 page.set_viewport_size(dict(width=width, height=height))
                 for tab in ('时间线', '终端'):

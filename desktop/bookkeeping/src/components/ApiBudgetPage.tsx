@@ -1,8 +1,8 @@
 import { useMemberNames } from '../ledger/memberNames';
 import { useState, type FormEvent } from 'react';
-import { ChevronDown, ChevronUp, Minus, Plus, SlidersHorizontal, X } from 'lucide-react';
+import {ChevronDown, Minus, Plus, SlidersHorizontal} from 'lucide-react';
 import { WarmCategoryIcon } from './HandDrawnIcons';
-import { BottomSheet, sheetPanelClass } from './BottomSheet';
+import {BottomSheet, SheetClose, sheetPanelClass} from './BottomSheet';
 import { request } from '../ledger/backend';
 
 type Money = string | number;
@@ -78,8 +78,16 @@ const formatCost = (v: Money | null | undefined) => {
   const n = Number(v);
   return Number.isFinite(n) ? n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 8 }) : '—';
 };
-const pct = (spend: Money, limit: Money) =>
-  Number(limit) > 0 ? Math.max(0, Math.min(100, (Number(spend) / Number(limit)) * 100)) : 0;
+function UsageBar({cap, color, height}: {cap: Cap; color: string; height: number}) {
+  const ratio = Number(cap.limit_cny) > 0 ? Number(cap.spent_cny) / Number(cap.limit_cny) : 0;
+  return (
+    <div className="rounded-full bg-ledger-surface-muted overflow-hidden" style={{height}}>
+      <div className="h-full rounded-full transition-all duration-300"
+        style={{width: Math.min(100, Math.max(0, ratio * 100)) + '%', backgroundColor: color}} />
+    </div>
+  );
+}
+
 const cacheText = (hit: number, input: number, unknown = 0) =>
   (input > 0
     ? '缓存命中 ' + Math.round((hit / input) * 100) + '%（' + hit.toLocaleString() + '/' + input.toLocaleString() + '）'
@@ -89,15 +97,7 @@ const submitClass =
   'h-9 rounded-[12px] px-3 bg-ledger-ink text-ledger-surface-strong text-[12px] font-medium active:scale-[.99] transition-all disabled:opacity-50';
 const optionClass = 'h-7 px-2.5 rounded-[9px] text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors';
 type Field = { key: string; label: string; min: number; max: number; step: number; unit?: string };
-function ModuleEditor({
-  name,
-  base,
-  fields,
-  help,
-  endpoint,
-  body,
-  onRefresh,
-}: {
+function ModuleEditor({name, base, fields, help, endpoint, body, onRefresh}: {
   name: string;
   base: Draft;
   fields: Field[];
@@ -117,8 +117,16 @@ function ModuleEditor({
   };
   const adjust = (f: Field, dir: number) =>
     set(f.key, String(Math.min(f.max, Math.max(f.min, Math.round((Number(value(f.key)) + dir * f.step) * 100) / 100))));
-  const stepperClass =
-    'w-6 h-6 shrink-0 rounded-[7px] bg-ledger-surface-strong border border-ledger-border text-ledger-ink-secondary flex items-center justify-center active:scale-90';
+  const stepButton = (field: Field, direction: number) => {
+    const Icon = direction > 0 ? Plus : Minus;
+    return (
+      <button type="button" disabled={saving} onClick={() => adjust(field, direction)}
+        aria-label={(direction > 0 ? '增加' : '减少') + field.label}
+        className="size-6 shrink-0 rounded-[7px] bg-ledger-surface-strong border border-ledger-border grid place-items-center">
+        <Icon className="size-3" />
+      </button>
+    );
+  };
   const save = async (e: FormEvent) => {
     e.preventDefault();
     if (!Object.keys(changes).length) return;
@@ -145,56 +153,23 @@ function ModuleEditor({
         <h4 className="text-[12.5px] font-medium">{name}</h4>
         {'enabled' in base && (
           <label className="text-[11px] flex items-center gap-1">
-            <input
-              type="checkbox"
-              checked={Boolean(value('enabled'))}
-              disabled={saving}
-              onChange={(e) => set('enabled', e.target.checked)}
-            />
+            <input type="checkbox" checked={Boolean(value('enabled'))} disabled={saving}
+              onChange={e => set('enabled', e.target.checked)} />
             启用
           </label>
         )}
       </div>
-      <div
-        className={'grid gap-2 ' + (fields.length === 3 ? 'grid-cols-3' : fields.length === 2 ? 'grid-cols-2' : 'grid-cols-1')}
-      >
+      <div className="grid grid-flow-col auto-cols-fr gap-2">
         {fields.map((f) => (
           <div key={f.key} className={fieldClass}>
-            <label htmlFor={endpoint + '-' + f.key} className="text-[10px] text-ledger-ink-muted">
-              {f.label}
-            </label>
+            <label htmlFor={endpoint + '-' + f.key} className="text-[10px] text-ledger-ink-muted">{f.label}</label>
             <div className="mt-1 flex items-center justify-between gap-1">
-              <button
-                type="button"
-                aria-label={'减少' + f.label}
-                disabled={saving}
-                onClick={() => adjust(f, -1)}
-                className={stepperClass}
-              >
-                <Minus className="w-3 h-3" />
-              </button>
-              <input
-                id={endpoint + '-' + f.key}
-                aria-label={f.label}
-                type="number"
-                min={f.min}
-                max={f.max}
-                step={f.step === 1 ? 1 : 'any'}
-                required
-                disabled={saving}
-                value={String(value(f.key) ?? '')}
-                onChange={(e) => set(f.key, e.target.value)}
-                className="min-w-0 w-full bg-transparent text-center text-[11.5px] font-semibold tabular-nums"
-              />
-              <button
-                type="button"
-                aria-label={'增加' + f.label}
-                disabled={saving}
-                onClick={() => adjust(f, 1)}
-                className={stepperClass}
-              >
-                <Plus className="w-3 h-3" />
-              </button>
+              {stepButton(f, -1)}
+              <input id={endpoint + '-' + f.key} type="number" required disabled={saving}
+                min={f.min} max={f.max} step={f.step === 1 ? 1 : 'any'}
+                value={String(value(f.key) ?? '')} onChange={e => set(f.key, e.target.value)}
+                className="min-w-0 w-full bg-transparent text-center text-[11.5px] font-semibold tabular-nums" />
+              {stepButton(f, 1)}
             </div>
             {f.unit && <span className="text-[9px] text-ledger-ink-muted">{f.unit}</span>}
           </div>
@@ -205,62 +180,24 @@ function ModuleEditor({
         <button type="submit" className={submitClass} disabled={saving || !Object.keys(changes).length}>
           保存{name}
         </button>
-        <small role="status" className="text-[11px] text-ledger-ink-muted">
-          {note}
-        </small>
+        <small role="status" className="text-[11px] text-ledger-ink-muted">{note}</small>
       </div>
     </form>
   );
 }
 const quota = (key: string, label: string, max = 1000): Field => ({ key, label, min: 0, max, step: 0.5, unit: '¥ / 日' });
 const count = (key: string, label: string, max: number, unit = '次'): Field => ({ key, label, min: 1, max, step: 1, unit });
-function Filter({
-  label,
-  values,
-  value,
-  onChange,
-  color,
-  display = (s: string) => s,
-}: {
-  label: string;
-  values: string[];
-  value: string;
-  onChange: (v: string) => void;
-  color: string;
-  display?: (s: string) => string;
-}) {
-  return (
-    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar" aria-label={label}>
-      {['', ...values].map((v) => (
-        <button
-          key={v}
-          type="button"
-          aria-pressed={v === value}
-          onClick={() => onChange(v)}
-          className={
-            optionClass +
-            ' ' +
-            (v === value
-              ? color + (color === 'bg-ledger-ink' ? ' text-ledger-surface-strong' : ' text-[#FFFDF9]')
-              : 'bg-ledger-surface-strong border border-ledger-border text-ledger-ink-secondary')
-          }
-        >
-          {v ? display(v) : label}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 type BudgetProps = { data: BudgetSummary; onRefresh: () => Promise<unknown> };
 function ModuleBudgets({ data, onRefresh }: BudgetProps) {
   const [modulesOpen, setModulesOpen] = useState(false);
-  const cons = data.cognitive_consolidation,
-    activity = data.autonomy_limits,
-    exp = data.experience_memory;
+  const {cognitive_consolidation: cons, autonomy_limits: activity, experience_memory: exp} = data;
   const cap = (id: string) => data.categories.find((c) => c.id === id)?.limit_cny;
-  const autonomy = cap('autonomy'),
-    glance = cap('glance');
+  const autonomy = cap('autonomy');
+  const glance = cap('glance');
+  const usage = !cons || cons.budget_unavailable || cons.spent_cny == null || cons.pending_cny == null || cons.remaining_cny == null
+    ? '今日账本暂不可读（未计为 0）'
+    : `已用 ¥${formatCost(cons.spent_cny)} · 预留 ¥${formatCost(cons.pending_cny)} · 余额 ¥${formatCost(cons.remaining_cny)}`;
   return (
     <section aria-label="模块额度与频率设置" className="warm-card rounded-[20px] overflow-hidden">
       <button
@@ -275,11 +212,7 @@ function ModuleBudgets({ data, onRefresh }: BudgetProps) {
             认知巩固 ¥{formatCost(cons?.daily_cap_cny)} · 自主活动 ¥{formatCost(autonomy)} · 瞄一眼 ¥{formatCost(glance)}
           </div>
         </div>
-        {modulesOpen ? (
-          <ChevronUp className="w-4 h-4 text-ledger-ink-muted" />
-        ) : (
-          <ChevronDown className="w-4 h-4 text-ledger-ink-muted" />
-        )}
+        <ChevronDown className={'size-4 text-ledger-ink-muted ' + (modulesOpen ? 'rotate-180' : '')} />
       </button>
       <div
         hidden={!modulesOpen}
@@ -299,30 +232,12 @@ function ModuleBudgets({ data, onRefresh }: BudgetProps) {
               count('interval_hours', '间隔', 168, '小时'),
               count('max_runs_per_day', '日次数', 12),
             ]}
-            help={
-              (cons.budget_unavailable || cons.spent_cny == null || cons.pending_cny == null || cons.remaining_cny == null
-                ? '今日账本暂不可读（未计为 0）'
-                : '已用 ¥' +
-                  formatCost(cons.spent_cny) +
-                  ' · 预留 ¥' +
-                  formatCost(cons.pending_cny) +
-                  ' · 余额 ¥' +
-                  formatCost(cons.remaining_cny)) +
-              ' · 运行 ' +
-              (cons.runs_today ?? 0) +
-              '/' +
-              cons.max_runs_per_day +
-              ' 次 · 新增 ' +
-              (cons.cognition_written ?? 0) +
-              ' / 修订 ' +
-              (cons.cognition_revised ?? 0) +
-              ' · ' +
-              (cons.status_text || '')
-            }
+            help={`${usage} · 运行 ${cons.runs_today ?? 0}/${cons.max_runs_per_day} 次` +
+              ` · 新增 ${cons.cognition_written ?? 0} / 修订 ${cons.cognition_revised ?? 0} · ${cons.status_text || ''}`}
             endpoint="/api/brain/consolidation/settings"
             body={(changes) => ({
               values: Object.fromEntries(Object.entries(changes).map(([k, v]) => [k, k === 'enabled' ? v : Number(v)])),
-              ...(cons.settings_revision == null ? {} : { expected_revision: cons.settings_revision }),
+              expected_revision: cons.settings_revision,
             })}
             onRefresh={onRefresh}
           />
@@ -332,16 +247,9 @@ function ModuleBudgets({ data, onRefresh }: BudgetProps) {
             name="自主活动"
             base={{ autonomy: String(autonomy), daily_max_runs: String(activity.daily_max_runs) }}
             fields={[quota('autonomy', '日额度'), count('daily_max_runs', '每日唤醒', 1000)]}
-            help={
-              activity.wake_active
-                ? '本次结束后更新剩余次数与额度。'
-                : '今日还可醒来 ' +
-                  activity.remaining_runs +
-                  ' 次，下一轮工具预算约 ¥' +
-                  formatCost(activity.next_run_budget_cny) +
-                  '。' +
-                  (activity.max_tool_steps === 0 ? '按预算运行' : '最多 ' + activity.max_tool_steps + ' 步')
-            }
+            help={activity.wake_active ? '本次结束后更新剩余次数与额度。' :
+              `今日还可醒来 ${activity.remaining_runs} 次，下一轮工具预算约 ¥${formatCost(activity.next_run_budget_cny)}。` +
+              (activity.max_tool_steps === 0 ? '按预算运行' : `最多 ${activity.max_tool_steps} 步`)}
             endpoint="/api/budget/category"
             body={(limits) => ({ limits })}
             onRefresh={onRefresh}
@@ -375,20 +283,22 @@ function ModuleBudgets({ data, onRefresh }: BudgetProps) {
     </section>
   );
 }
+type Dimension = 'date' | 'model' | 'cache_route' | 'category';
+const dimensions: [Dimension, string, string][] = [
+  ['date', '全部日期（近30天）', 'bg-ledger-ink text-ledger-surface-strong'],
+  ['model', '全部模型', 'bg-ledger-ink text-ledger-surface-strong'],
+  ['cache_route', '全部线路', 'bg-[#537391] text-[#FFFDF9]'],
+  ['category', '全部模块', 'bg-[#95779E] text-[#FFFDF9]'],
+];
+
 function UsageBreakdown({ data, refresh }: { data: BudgetSummary; refresh: () => void }) {
-  const [date, setDate] = useState(''),
-    [model, setModel] = useState(''),
-    [route, setRoute] = useState(''),
-    [module, setModule] = useState('');
+  const [filters, setFilters] = useState<Partial<Record<Dimension, string>>>({});
   const logs = data.breakdown || [];
-  const filtered = logs.filter(
-    (r) =>
-      (!date || r.date === date) &&
-      (!model || r.model === model) &&
-      (!route || r.cache_route === route) &&
-      (!module || r.category === module),
-  );
-  const values = (key: keyof Usage) => Array.from(new Set(logs.map((r) => String(r[key] || '')).filter(Boolean)));
+  const filtered = logs.filter(row => dimensions.every(([key]) => !filters[key] || filters[key] === row[key]));
+  function display(key: Dimension, value: string) {
+    if (key === 'category') return categoryName(value);
+    return key === 'date' && value === data.day ? value + '（今天）' : value;
+  }
   const totals = filtered.reduce(
     (s, r) => ({
       cost: s.cost + Number(r.spent_cny),
@@ -410,24 +320,20 @@ function UsageBreakdown({ data, refresh }: { data: BudgetSummary; refresh: () =>
         {filtered.length} 组 · 共 ¥{formatCost(totals.cost)} · {cacheText(totals.hit, totals.input, totals.unknown)}
       </p>
       <div className="space-y-1.5">
-        <Filter
-          label="全部日期（近30天）"
-          values={values('date')}
-          value={date}
-          onChange={setDate}
-          color="bg-ledger-ink"
-          display={(v) => (v === data.day ? v + '（今天）' : v)}
-        />
-        <Filter label="全部模型" values={values('model')} value={model} onChange={setModel} color="bg-ledger-ink" />
-        <Filter label="全部线路" values={values('cache_route')} value={route} onChange={setRoute} color="bg-[#537391]" />
-        <Filter
-          label="全部模块"
-          values={values('category')}
-          value={module}
-          onChange={setModule}
-          color="bg-[#95779E]"
-          display={categoryName}
-        />
+        {dimensions.map(([key, label, active]) => (
+          <div key={key} className="flex items-center gap-1.5 overflow-x-auto no-scrollbar" aria-label={label}>
+            {[...new Set(['', ...logs.map(row => row[key] || '')])].map(value => {
+              const selected = (filters[key] ?? '') === value;
+              const color = selected ? active : 'bg-ledger-surface-strong border border-ledger-border text-ledger-ink-secondary';
+              return (
+                <button key={value} type="button" aria-pressed={selected} className={optionClass + ' ' + color}
+                  onClick={() => setFilters({...filters, [key]: value})}>
+                  {value ? display(key, value) : label}
+                </button>
+              );
+            })}
+          </div>
+        ))}
       </div>
       <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-ledger-surface-muted">
         {filtered.length === 0 ? (
@@ -459,14 +365,8 @@ function UsageBreakdown({ data, refresh }: { data: BudgetSummary; refresh: () =>
               </div>
               {Boolean(r.estimated_calls || r.pending_calls) && (
                 <p className="text-[10px] text-ledger-ink-muted">
-                  {r.estimated_calls
-                    ? '估算/恢复 ' +
-                      r.estimated_calls +
-                      ' 次（约 ' +
-                      Number(r.estimated_tokens || 0).toLocaleString() +
-                      ' tokens）'
-                    : ''}
-                  {r.pending_calls ? ' · 预留 ' + r.pending_calls + ' 笔 ¥' + formatCost(r.pending_cny) : ''}
+                  {!!r.estimated_calls && `估算/恢复 ${r.estimated_calls} 次（约 ${Number(r.estimated_tokens || 0).toLocaleString()} tokens）`}
+                  {!!r.pending_calls && ` · 预留 ${r.pending_calls} 笔 ¥${formatCost(r.pending_cny)}`}
                 </p>
               )}
             </div>
@@ -481,8 +381,7 @@ function LimitSheet({ data, onRefresh, onClose }: BudgetProps & { onClose: () =>
     daily_cny: String(data.daily.base_limit_cny ?? data.daily.limit_cny),
     monthly_cny: String(data.monthly.base_limit_cny ?? data.monthly.limit_cny),
   }));
-  const [draftDaily, setDraftDaily] = useState(previous_limits.daily_cny);
-  const [draftMonthly, setDraftMonthly] = useState(previous_limits.monthly_cny);
+  const [limits, setLimits] = useState(previous_limits);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   async function handleSaveLimits(e: FormEvent) {
@@ -490,7 +389,7 @@ function LimitSheet({ data, onRefresh, onClose }: BudgetProps & { onClose: () =>
     setSaving(true);
     setNote('');
     try {
-      await request('/api/models', { limits: { daily_cny: draftDaily, monthly_cny: draftMonthly }, previous_limits });
+      await request('/api/models', {limits, previous_limits});
       onClose();
     } catch (error) {
       setNote(String(error));
@@ -499,13 +398,9 @@ function LimitSheet({ data, onRefresh, onClose }: BudgetProps & { onClose: () =>
       void onRefresh().catch(() => {});
     }
   }
+  const close = () => { if (!saving) onClose(); };
   return (
-    <BottomSheet
-      label="调整 API 每日与每月上限"
-      onClose={() => {
-        if (!saving) onClose();
-      }}
-    >
+    <BottomSheet label="调整 API 每日与每月上限" onClose={close}>
       <form onSubmit={handleSaveLimits} className={sheetPanelClass}>
         <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3.5" />
         <div className="flex items-start justify-between gap-3 mb-4">
@@ -513,47 +408,24 @@ function LimitSheet({ data, onRefresh, onClose }: BudgetProps & { onClose: () =>
             <h3 className="text-[16px] font-semibold">调整 API 消费上限</h3>
             <p className="mt-0.5 text-[11.5px] text-ledger-ink-muted">基础上限，不包含临时提额</p>
           </div>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => onClose()}
-            aria-label="关闭"
-            className="w-9 h-9 rounded-full flex items-center justify-center text-ledger-ink-muted hover:bg-ledger-surface-muted"
-          >
-            <X className="w-4.5 h-4.5" />
-          </button>
+          <SheetClose onClose={close} />
         </div>
         <div className="space-y-3">
-          {(
-            [
-              ['每日 API 上限', draftDaily, setDraftDaily, 1000],
-              ['每月 API 上限', draftMonthly, setDraftMonthly, 30000],
-            ] as const
-          ).map(([label, value, set, max]) => (
-            <label key={label} className="block rounded-[16px] bg-ledger-shell-solid border border-ledger-border px-4 py-2.5">
-              <span className="block text-[11px] text-ledger-ink-muted mb-1">{label}</span>
+          {(['daily_cny', 'monthly_cny'] as const).map(key => (
+            <label key={key} className="block rounded-[16px] bg-ledger-shell-solid border border-ledger-border px-4 py-2.5">
+              <span className="block text-[11px] text-ledger-ink-muted mb-1">
+                {key === 'daily_cny' ? '每日 API 上限' : '每月 API 上限'}
+              </span>
               <div className="flex items-baseline gap-1.5">
                 <span className="text-[16px] text-ledger-ink-muted">¥</span>
-                <input
-                  type="number"
-                  min="0.01"
-                  max={max}
-                  step="any"
-                  required
-                  disabled={saving}
-                  value={value}
-                  onChange={(e) => set(e.target.value)}
-                  className="w-full bg-transparent font-serif-num text-[24px] font-semibold focus:outline-none"
-                />
+                <input type="number" min="0.01" max={key === 'daily_cny' ? 1000 : 30000} step="any"
+                  required disabled={saving} value={limits[key]} onChange={e => setLimits({...limits, [key]: e.target.value})}
+                  className="w-full bg-transparent font-serif-num text-[24px] font-semibold focus:outline-none" />
               </div>
             </label>
           ))}
         </div>
-        {note && (
-          <p role="status" className="mt-2 text-[11px] text-[#C8645E]">
-            {note}
-          </p>
-        )}
+        {note && <p role="status" className="mt-2 text-[11px] text-[#C8645E]">{note}</p>}
         <button type="submit" className={submitClass + ' mt-4 w-full h-11'} disabled={saving}>
           {saving ? '正在保存…' : '保存上限'}
         </button>
@@ -584,18 +456,8 @@ export function ApiBudgetPage({ data, onRefresh }: { data: BudgetSummary | null;
     </div>
   );
   if (!data) return unavailable;
-  const config = {
-    dailyLimit: Number(data.daily.limit_cny),
-    monthlyLimit: Number(data.monthly.limit_cny),
-    reservedPending: data.pending_cny,
-  };
-  const todaySpend = Number(data.daily.spent_cny),
-    monthSpend = Number(data.monthly.spent_cny),
-    todayRemaining = data.daily.remaining_cny,
-    monthRemaining = data.monthly.remaining_cny,
-    todayOver = todaySpend > config.dailyLimit,
-    todayPct = pct(todaySpend, config.dailyLimit),
-    monthPct = pct(monthSpend, config.monthlyLimit);
+  const {daily, monthly} = data;
+  const over = Number(daily.spent_cny) - Number(daily.limit_cny);
   // Keep unsaved module drafts mounted while the last snapshot is unavailable.
   return (
     <>
@@ -610,14 +472,9 @@ export function ApiBudgetPage({ data, onRefresh }: { data: BudgetSummary | null;
               <div>
                 <div className="text-[11.5px] text-ledger-ink-muted">今日实时 API 消耗</div>
                 <div className="flex items-baseline gap-1.5">
-                  <span
-                    className={`font-serif-num text-[28px] leading-tight font-semibold tracking-[-0.02em] ${
-                      todayOver ? 'text-[#C8645E]' : 'text-ledger-ink'
-                    }`}
-                  >
-                    ¥{formatCost(todaySpend)}
-                  </span>
-                  <span className="text-[11.5px] text-ledger-ink-muted tabular-nums">/ ¥{formatCost(config.dailyLimit)}</span>
+                  <span className={'font-serif-num text-[28px] leading-tight font-semibold ' +
+                    (over > 0 ? 'text-[#C8645E]' : 'text-ledger-ink')}>¥{formatCost(daily.spent_cny)}</span>
+                  <span className="text-[11.5px] text-ledger-ink-muted tabular-nums">/ ¥{formatCost(daily.limit_cny)}</span>
                 </div>
               </div>
             </div>
@@ -634,38 +491,23 @@ export function ApiBudgetPage({ data, onRefresh }: { data: BudgetSummary | null;
 
           <div>
             <div className="flex items-center justify-between text-[11px] text-ledger-ink-muted tabular-nums mb-1.5">
-              <span>
-                {todayOver
-                  ? `今日已超 ¥${formatCost(todaySpend - config.dailyLimit)}`
-                  : `今日剩余 ¥${formatCost(todayRemaining)}`}
-              </span>
-              <span>待结算预留 ¥{formatCost(config.reservedPending)}</span>
+              <span>{over > 0 ? `今日已超 ¥${formatCost(over)}` : `今日剩余 ¥${formatCost(daily.remaining_cny)}`}</span>
+              <span>待结算预留 ¥{formatCost(data.pending_cny)}</span>
             </div>
-            <div className="h-[6px] w-full rounded-full bg-ledger-surface-muted overflow-hidden">
-              <div
-                className="h-full rounded-full transition-all duration-300"
-                style={{
-                  width: `${todayPct}%`,
-                  backgroundColor: todayOver ? '#C8645E' : '#95779E',
-                }}
-              />
-            </div>
+            <UsageBar cap={daily} color={over > 0 ? '#C8645E' : '#95779E'} height={6} />
           </div>
 
           <div className="pt-3 border-t border-ledger-surface-muted space-y-1.5">
             <div className="flex items-baseline justify-between text-[12px] tabular-nums">
               <span className="text-ledger-ink-secondary">本月累计消耗</span>
               <div>
-                <span className="font-serif-num text-[15px] font-semibold text-ledger-ink">¥{formatCost(monthSpend)}</span>
+                <span className="font-serif-num text-[15px] font-semibold text-ledger-ink">¥{formatCost(monthly.spent_cny)}</span>
                 <span className="text-[11px] text-ledger-ink-muted">
-                  {' '}
-                  / ¥{formatCost(config.monthlyLimit)}（剩 ¥{formatCost(monthRemaining)}）
+                  {' '}/ ¥{formatCost(monthly.limit_cny)}（剩 ¥{formatCost(monthly.remaining_cny)}）
                 </span>
               </div>
             </div>
-            <div className="h-[4px] w-full rounded-full bg-ledger-surface-muted overflow-hidden">
-              <div className="h-full rounded-full bg-[#537391] transition-all duration-300" style={{ width: `${monthPct}%` }} />
-            </div>
+            <UsageBar cap={monthly} color="#537391" height={4} />
           </div>
 
           <p className="text-[10.5px] leading-relaxed text-ledger-ink-muted pt-0.5">
@@ -698,11 +540,7 @@ export function ApiBudgetPage({ data, onRefresh }: { data: BudgetSummary | null;
           )}
         </section>
 
-        {note && (
-          <p role="status" className="text-[11px] text-[#C8645E]">
-            {note}
-          </p>
-        )}
+        {note && <p role="status" className="text-[11px] text-[#C8645E]">{note}</p>}
         <UsageBreakdown data={data} refresh={refresh} />
         {limitSheetOpen && !data.stale && (
           <LimitSheet data={data} onRefresh={onRefresh} onClose={() => setLimitSheetOpen(false)} />

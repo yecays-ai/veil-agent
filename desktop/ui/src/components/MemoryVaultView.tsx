@@ -8,7 +8,6 @@ import {
   MemoryButton,
   MemoryPagination,
   MemoryViewHeader,
-  muted,
   normalizeLF,
   surface,
   useLatestSeq,
@@ -238,7 +237,7 @@ export function MemoryVaultView({
         notice={message}
         rightAction={
           scope !== "memory" && onOpenEngine && (
-            <button type="button" onClick={onOpenEngine} className="text-[12.5px] cursor-pointer hover:opacity-80 whitespace-nowrap" style={muted}>
+            <button type="button" onClick={onOpenEngine} className="text-[12.5px] cursor-pointer hover:opacity-80 whitespace-nowrap text-ink-muted">
               记忆引擎 →
             </button>
           )
@@ -253,7 +252,7 @@ export function MemoryVaultView({
               onSubmit={(e) => { e.preventDefault(); changeList(() => { setOffset(0); setSearch(query); }); }}
             >
               <div className="veil-glass flex items-center gap-2 px-3.5 h-10 rounded-[16px] flex-1 basis-full">
-                <Search className="w-3.5 h-3.5 shrink-0" style={muted} />
+                <Search className="w-3.5 h-3.5 shrink-0 text-ink-muted" />
                 <input
                   className="flex-1 bg-transparent text-[13px] focus:outline-none min-w-0"
                   value={query}
@@ -261,7 +260,7 @@ export function MemoryVaultView({
                   placeholder="搜索记忆"
                   aria-label="搜索记忆"
                 />
-                <button type="submit" className="text-[12px] cursor-pointer" style={muted}>搜索</button>
+                <button type="submit" className="text-[12px] cursor-pointer text-ink-muted">搜索</button>
               </div>
               {[
                 { label: "记忆状态", current: status, change: setStatus, options: [["active", "活跃"], ["archived", "归档"], ["locked", "锁定"], ["pending_vector", "待补索引"], ["all", "全部"]] },
@@ -282,8 +281,8 @@ export function MemoryVaultView({
               className="flex-1 min-h-0 overflow-y-auto veil-scroll space-y-2.5 pr-1 pb-4"
               style={mode === "mobile" ? { paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)" } : undefined}
             >
-              {loading && <p className="text-xs" style={muted}>读取中…</p>}
-              {!loading && !items.length && !error && <p className="text-sm py-8 text-center" style={muted}>没有找到记忆</p>}
+              {loading && <p className="text-xs text-ink-muted">读取中…</p>}
+              {!loading && !items.length && !error && <p className="text-sm py-8 text-center text-ink-muted">没有找到记忆</p>}
               {items.map((item) => {
                 const active = selected?.memory_id === item.memory_id;
                 return (
@@ -296,19 +295,19 @@ export function MemoryVaultView({
                     className={"relative w-full text-left px-4 py-3.5 rounded-[18px] transition-all duration-150 cursor-pointer block veil-press " + (active ? "veil-glass-strong" : "veil-glass hover:opacity-100")}
                     style={{ borderColor: active ? "var(--veil-border-strong)" : "var(--veil-border)" }}
                   >
-                    {active && mode !== "mobile" && <span className="absolute left-0 top-3.5 bottom-3.5 w-[3px] rounded-r-full" style={{ backgroundColor: "var(--veil-accent)" }} />}
+                    {active && mode !== "mobile" && <span className="absolute left-0 top-3.5 bottom-3.5 w-[3px] rounded-r-full bg-accent" />}
                     <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <span className="font-mono-num font-medium text-[11px]" style={muted}>
+                      <span className="font-mono-num font-medium text-[11px] text-ink-muted">
                         {format(item.updated_at)}{item.pinned ? " · 置顶" : ""}
                       </span>
-                      {item.locked && <Lock className="w-3 h-3 shrink-0" style={{ color: "var(--veil-accent)" }} aria-label="已锁定" />}
+                      {item.locked && <Lock className="w-3 h-3 shrink-0 text-accent" aria-label="已锁定" />}
                     </div>
                     <h3 className="text-[14px] font-semibold leading-[1.4] line-clamp-2">{item.title}</h3>
-                    <p className="text-[12.5px] mt-1.5 line-clamp-2 leading-[1.65]" style={{ color: "var(--veil-ink-secondary)" }}>
+                    <p className="text-[12.5px] mt-1.5 line-clamp-2 leading-[1.65] text-ink-secondary">
                       {item.why || item.body}
                     </p>
                     {item.recalled !== undefined && (
-                      <div className="mt-2.5 pt-2 flex items-center justify-between text-[11px] font-mono-num" style={{ borderTop: "1px solid var(--veil-hairline)", color: "var(--veil-ink-faint)" }}>
+                      <div className="mt-2.5 pt-2 flex items-center justify-between text-[11px] font-mono-num border-t border-hairline text-ink-faint">
                         召回 {item.recalled} 次
                       </div>
                     )}
@@ -339,15 +338,14 @@ export function MemoryVaultView({
                           type="button"
                           onClick={() => changeList()}
                           aria-label="返回列表"
-                          className="inline-flex items-center gap-1 py-1 mb-1 text-[13px] font-medium cursor-pointer"
-                          style={{ color: "var(--veil-accent)" }}
+                          className="inline-flex items-center gap-1 py-1 mb-1 text-[13px] font-medium cursor-pointer text-accent"
                         >
                           <ArrowLeft size={16} />
                           <span>返回列表</span>
                         </button>
                       )}
                       <h2 className="font-editorial text-[22px]">{selected.title}</h2>
-                      <p className="text-[11px] mt-1" style={muted}>
+                      <p className="text-[11px] mt-1 text-ink-muted">
                         {format(selected.updated_at)}
                         {selected.recalled ? ` · 召回 ${selected.recalled} 次` : ""}
                         {selected.locked ? " · 已锁定" : ""}
@@ -432,7 +430,7 @@ export function MemoryVaultView({
                   ) : (
                     <>
                       <div className="mt-5 text-[14px] leading-7 whitespace-pre-wrap">
-                        {selected.why && <p className="mb-5" style={muted}>{selected.why}</p>}
+                        {selected.why && <p className="mb-5 text-ink-muted">{selected.why}</p>}
                         {selected.body}
                       </div>
                       {selected.event && (
@@ -476,7 +474,7 @@ export function MemoryVaultView({
                         <div className="mt-5 space-y-2">
                           {versions.length ? (
                             versions.map((v) => (
-                              <details key={v.index} className="rounded-2xl p-3" style={surface}>
+                              <details key={v.index} className="rounded-2xl p-3 veil-card-strong text-ink">
                                 <summary className="text-xs cursor-pointer">{format(v.time)} · {v.reason || "编辑"}</summary>
                                 <p className="whitespace-pre-wrap text-sm mt-2">{v.body}</p>
                                 {v.restorable !== false && (
@@ -491,7 +489,7 @@ export function MemoryVaultView({
                               </details>
                             ))
                           ) : (
-                            <p className="text-xs" style={muted}>暂无历史版本</p>
+                            <p className="text-xs text-ink-muted">暂无历史版本</p>
                           )}
                         </div>
                       )}
@@ -499,7 +497,7 @@ export function MemoryVaultView({
                   )}
                 </>
               ) : (
-                <div className="h-full grid place-items-center text-sm" style={muted}>选择一条记忆</div>
+                <div className="h-full grid place-items-center text-sm text-ink-muted">选择一条记忆</div>
               )}
             </article>
           </div>

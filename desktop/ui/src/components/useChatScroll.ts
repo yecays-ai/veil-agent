@@ -59,5 +59,5 @@ export function useChatScroll(
     if (jumpToMessageId && handleJumpToMessage(jumpToMessageId)) onClearJumpToMessage?.();
   }, [jumpToMessageId, messages]);
 
-  return { scrollContainerRef, onScroll, scrollToBottom, showScrollBottom, highlightedMsgId, handleJumpToMessage };
+  return { scrollContainerRef, onScroll, scrollToBottom, showScrollBottom, highlightedMsgId };
 }

@@ -1,5 +1,23 @@
 @import "tailwindcss";
 
+@theme inline {
+  --color-accent: var(--veil-accent);
+  --color-accent-ink: var(--veil-accent-ink);
+  --color-accent-soft: var(--veil-accent-soft);
+  --color-border: var(--veil-border);
+  --color-border-strong: var(--veil-border-strong);
+  --color-danger: var(--veil-danger);
+  --color-hairline: var(--veil-hairline);
+  --color-ink: var(--veil-ink);
+  --color-ink-faint: var(--veil-ink-faint);
+  --color-ink-muted: var(--veil-ink-muted);
+  --color-ink-secondary: var(--veil-ink-secondary);
+  --color-shell-solid: var(--veil-shell-solid);
+  --color-surface: var(--veil-surface);
+  --color-surface-muted: var(--veil-surface-muted);
+  --color-surface-strong: var(--veil-surface-strong);
+}
+
 @layer base {
   :root,
   [data-theme="parchment"] {
@@ -346,6 +364,21 @@ html.mobile .font-editorial {
   background: var(--veil-ink-muted);
 }
 
+.veil-bubble-user {
+  background-color: var(--veil-bubble-user);
+  color: var(--veil-bubble-user-ink);
+}
+.veil-bubble-ai {
+  background-color: var(--veil-bubble-ai);
+  color: var(--veil-ink);
+}
+.veil-bubble-user,
+.veil-bubble-ai,
+.veil-typing {
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.045);
+}
 .veil-bubble-user,
 .veil-bubble-ai {
   opacity: var(--veil-bubble-opacity, 1);
@@ -360,6 +393,14 @@ html.mobile .font-editorial {
   --veil-ink-secondary: color-mix(in srgb, var(--veil-ink) 84%, transparent);
   --veil-ink-muted: color-mix(in srgb, var(--veil-ink) 66%, transparent);
   --veil-ink-faint: color-mix(in srgb, var(--veil-ink) 50%, transparent);
+}
+
+.veil-phone-header {
+  padding-top: var(--phone-nav-top, env(safe-area-inset-top, 0px));
+  border-bottom: 1px solid var(--veil-hairline);
+  background-color: var(--veil-glass);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
 }
 
 .veil-safe-bottom {

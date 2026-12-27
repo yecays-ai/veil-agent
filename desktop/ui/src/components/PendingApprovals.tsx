@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../liveChat";
-import { VEIL_ACCENT_STYLE, VEIL_MUTED, VEIL_PANEL_STYLE, formatShortTime, useAsyncTask } from "./uiPrimitives";
+import { VEIL_ACCENT_STYLE, VEIL_PANEL_STYLE, formatShortTime, useAsyncTask } from "./uiPrimitives";
 
 export type Approval = {
   id: string;
@@ -54,11 +54,11 @@ export function PendingApprovalCards({
   return (
     <div className="shrink-0 max-h-[35vh] overflow-y-auto veil-scroll space-y-2 px-2">
       {(error || decisionTask.error) && (
-        <p className="text-xs" style={{ color: "var(--veil-danger)" }}>{decisionTask.error || error}</p>
+        <p className="text-xs text-danger">{decisionTask.error || error}</p>
       )}
       {approvals.map((approval) => (
         <article key={approval.id} data-approval-id={approval.id} className="p-3 rounded-2xl" style={{ ...VEIL_PANEL_STYLE, backgroundColor: "var(--veil-approval-surface, var(--veil-surface-strong))" }}>
-          <div className="text-xs" style={VEIL_MUTED}>
+          <div className="text-xs text-ink-muted">
             {approval.kind === "budget"
               ? `预算申请 ¥${approval.amount_cny || ""}`
               : approval.kind === "enable"

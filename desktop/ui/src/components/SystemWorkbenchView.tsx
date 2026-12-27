@@ -4,7 +4,7 @@ import type { LiveContext } from "./ContextOverview";
 import { WorkbenchDiagnosticsPane } from "./WorkbenchDiagnosticsPane";
 import { WorkbenchInstructionsPane, type WorkbenchPaneStatus } from "./WorkbenchInstructionsPane";
 import { WorkbenchSnapshotsPane } from "./WorkbenchSnapshotsPane";
-import { VEIL_MUTED, formatShortTime } from "./uiPrimitives";
+import { formatShortTime } from "./uiPrimitives";
 
 type TabId = "instructions" | "snapshots" | "diagnostics";
 
@@ -13,8 +13,6 @@ interface Props {
   scope?: "context" | "instructions" | "diagnostics";
   targetInstructionId?: string;
   readContext?: () => Promise<LiveContext | undefined>;
-  openReview?: boolean;
-  onCloseReview?: () => void;
   onBackMobile?: () => void;
 }
 
@@ -23,8 +21,6 @@ export function SystemWorkbenchView({
   scope,
   targetInstructionId,
   readContext,
-  openReview,
-  onCloseReview,
   onBackMobile,
 }: Props) {
   const initialTab: TabId = scope === "context" ? "snapshots" : scope || "instructions";
@@ -41,10 +37,6 @@ export function SystemWorkbenchView({
   useEffect(() => {
     setVisited((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
   }, [tab]);
-
-  useEffect(() => {
-    if (openReview && scope !== "context") setTab("diagnostics");
-  }, [openReview, scope]);
 
   useEffect(() => {
     if (targetInstructionId && scope !== "context") setTab("instructions");
@@ -77,9 +69,9 @@ export function SystemWorkbenchView({
           <div className="flex items-center justify-between gap-4 mb-4">
             <div className="flex items-baseline gap-3">
               {isMobile && <button type="button" onClick={onBackMobile} aria-label="返回"><ChevronLeft size={20} /></button>}
-              <h1 className="font-editorial text-[26px] font-medium leading-none" style={{ color: "var(--veil-ink)" }}>指令与诊断</h1>
+              <h1 className="font-editorial text-[26px] font-medium leading-none text-ink">指令与诊断</h1>
               {!isMobile && activeStatus.updatedAt && (
-                <span className="font-mono-num text-[12px]" style={VEIL_MUTED}>
+                <span className="font-mono-num text-[12px] text-ink-muted">
                   {tab === "snapshots" ? "最近请求于" : "更新于"} {formatShortTime(activeStatus.updatedAt)}
                 </span>
               )}
@@ -117,7 +109,7 @@ export function SystemWorkbenchView({
                 </span>
               )}
               {tab === id && (
-                <span className="absolute left-0 right-0 bottom-0 h-[2px] rounded-full" style={{ backgroundColor: "var(--veil-accent)" }} />
+                <span className="absolute left-0 right-0 bottom-0 h-[2px] rounded-full bg-accent" />
               )}
             </button>
           ))}
@@ -154,8 +146,6 @@ export function SystemWorkbenchView({
           isMobile={isMobile}
           refreshTick={refreshTick}
           showReviewDialog={!scope || scope === "diagnostics"}
-          openReview={openReview}
-          onCloseReview={onCloseReview}
           onStatus={onDiagnosticsStatus}
         />
       )}

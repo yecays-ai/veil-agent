@@ -81,7 +81,7 @@ export function CalendarMonth({
       </div>
       <div className="grid grid-cols-7 text-center gap-1">
         {WEEKDAYS.map((label) => (
-          <span key={label} className="text-xs py-1" style={{ color: "var(--veil-ink-muted)" }}>{label}</span>
+          <span key={label} className="text-xs py-1 text-ink-muted">{label}</span>
         ))}
         {cells.map((cell) => {
           const count = activity[cell.key] || 0;

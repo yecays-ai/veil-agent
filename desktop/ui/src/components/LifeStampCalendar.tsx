@@ -91,7 +91,7 @@ export function LifeStampCalendar({
               <ChevronRight className="w-4 h-4" />
             </button>
             {!isMobile && selectedDate !== todayKey && (
-              <button type="button" onClick={jumpToToday} className="text-[11.5px] underline decoration-dotted underline-offset-4 cursor-pointer ml-1" style={{ color: "var(--veil-accent)" }}>
+              <button type="button" onClick={jumpToToday} className="text-[11.5px] underline decoration-dotted underline-offset-4 cursor-pointer ml-1 text-accent">
                 回到今天
               </button>
             )}
@@ -115,8 +115,7 @@ export function LifeStampCalendar({
               <button
                 type="button"
                 onClick={() => setWeekCompact((v) => !v)}
-                className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
-                style={{ backgroundColor: "var(--veil-surface)", border: "1px solid var(--veil-hairline)", color: "var(--veil-ink-muted)" }}
+                className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer bg-surface border border-hairline text-ink-muted"
                 aria-label={weekCompact ? "展开月历" : "收成周历"}
               >
                 {weekCompact ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
@@ -127,7 +126,7 @@ export function LifeStampCalendar({
 
         <div className="grid grid-cols-7 gap-1.5 mb-1.5">
           {WEEKDAYS.map((dayName) => (
-            <div key={dayName} className="text-center text-[11px] font-medium py-0.5 select-none" style={{ color: "var(--veil-ink-faint)" }}>
+            <div key={dayName} className="text-center text-[11px] font-medium py-0.5 select-none text-ink-faint">
               {dayName}
             </div>
           ))}
@@ -191,7 +190,7 @@ export function LifeStampCalendar({
                         {chatCount}
                       </span>
                     )}
-                    {hasEventOnDate(cell.key) && <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: "var(--veil-accent)" }} aria-hidden="true" />}
+                    {hasEventOnDate(cell.key) && <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-accent" aria-hidden="true" />}
                   </div>
                 </div>
 
@@ -206,7 +205,7 @@ export function LifeStampCalendar({
                       </span>
                     ) : null,
                   )}
-                  {!showUser && !showChar && isSelected && <span className="text-[10px] font-medium" style={{ color: "var(--veil-accent)" }}>+ 贴心情</span>}
+                  {!showUser && !showChar && isSelected && <span className="text-[10px] font-medium text-accent">+ 贴心情</span>}
                 </div>
               </button>
             );
@@ -214,10 +213,10 @@ export function LifeStampCalendar({
         </div>
       </div>
 
-      <div className="mt-4 pt-3 flex flex-wrap items-center justify-between gap-3" style={{ borderTop: "1px solid var(--veil-hairline)" }}>
+      <div className="mt-4 pt-3 flex flex-wrap items-center justify-between gap-3 border-t border-hairline">
         {constellation.length > 0 && (
           <div className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto veil-no-scrollbar">
-            <span className="text-[11px] shrink-0 whitespace-nowrap" style={{ color: "var(--veil-ink-faint)" }}>本月心情</span>
+            <span className="text-[11px] shrink-0 whitespace-nowrap text-ink-faint">本月心情</span>
             <div className="flex items-center gap-1">
               {constellation.map((item, idx) => {
                 const active = item.key === selectedDate;

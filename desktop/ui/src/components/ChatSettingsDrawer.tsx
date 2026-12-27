@@ -5,17 +5,7 @@ import { api, patWording } from "../liveChat";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 import type { MobilePushState } from "../mobileTransport";
 import { DrawerShell } from "./OverlayShells";
-import {
-  CustomCssSection,
-  HairlineSwitch,
-  RangeSliders,
-  useAsyncTask,
-  VEIL_ACCENT_STYLE,
-  VEIL_CARD_STYLE,
-  VEIL_MUTED,
-  VEIL_PANEL_STYLE,
-  WallpaperPickerCard,
-} from "./uiPrimitives";
+import { CustomCssSection, HairlineSwitch, RangeSliders, useAsyncTask, VEIL_PANEL_STYLE, WallpaperPickerCard } from "./uiPrimitives";
 
 interface ChatSettingsDrawerProps {
   open: boolean;
@@ -62,7 +52,7 @@ function SettingInputRow({
 }) {
   return (
     <div className="space-y-1.5">
-      <label className="text-[12px]" style={VEIL_MUTED}>{label}</label>
+      <label className="text-[12px] text-ink-muted">{label}</label>
       <div className="flex gap-2">
         <input
           aria-label={label}
@@ -76,8 +66,7 @@ function SettingInputRow({
           type="button"
           disabled={disabled}
           onClick={onSave}
-          className="px-3.5 py-2 rounded-full text-[12px] font-medium cursor-pointer shrink-0 disabled:opacity-40"
-          style={VEIL_ACCENT_STYLE}
+          className="px-3.5 py-2 rounded-full text-[12px] font-medium cursor-pointer shrink-0 disabled:opacity-40 bg-accent text-accent-ink"
         >
           保存
         </button>
@@ -144,7 +133,7 @@ export function ChatSettingsDrawer({
       ariaLabel="聊天设置"
     >
       <div className="space-y-4">
-        {error && <p role="alert" className="text-[12.5px] px-1" style={{ color: "var(--veil-danger)" }}>{error}</p>}
+        {error && <p role="alert" className="text-[12.5px] px-1 text-danger">{error}</p>}
         {notice && (
           <p role="status" className="text-[12.5px] px-1 flex items-center gap-1" style={{ color: "var(--veil-positive)" }}>
             <Check className="w-3.5 h-3.5" />
@@ -153,7 +142,7 @@ export function ChatSettingsDrawer({
         )}
 
         {(onToggleTranslation || phonePush) && (
-          <section className="rounded-[20px] p-4 space-y-3.5" style={VEIL_CARD_STYLE}>
+          <section className="rounded-[20px] p-4 space-y-3.5 veil-card">
             <h3 className="text-[13.5px] font-semibold">翻译与手机通知</h3>
             {onToggleTranslation && (
               <div className="flex items-center justify-between gap-3">
@@ -169,7 +158,7 @@ export function ChatSettingsDrawer({
               <div className="flex items-center justify-between gap-3 pt-2.5" style={{ borderTop: onToggleTranslation ? "1px solid var(--veil-hairline)" : undefined }}>
                 <div className="min-w-0">
                   <div className="text-[13px] font-medium">手机消息通知</div>
-                  {phonePush.message && <p className="text-[11.5px] mt-0.5" style={VEIL_MUTED}>{phonePush.message}</p>}
+                  {phonePush.message && <p className="text-[11.5px] mt-0.5 text-ink-muted">{phonePush.message}</p>}
                 </div>
                 <HairlineSwitch
                   checked={phonePush.enabled}
@@ -182,14 +171,14 @@ export function ChatSettingsDrawer({
           </section>
         )}
 
-        <section className="rounded-[20px] p-4 space-y-3.5" style={VEIL_CARD_STYLE}>
+        <section className="rounded-[20px] p-4 space-y-3.5 veil-card">
           <div className="flex items-center justify-between">
             <span className="text-[13.5px] font-semibold">互动通知</span>
             <HairlineSwitch ariaLabel="互动通知" checked={showInteraction} onChange={() => onToggleInteraction(!showInteraction)} />
           </div>
-          <button type="button" disabled={newConversationDisabled} onClick={onNewConversation} className="text-[13px] cursor-pointer disabled:opacity-40" style={VEIL_ACCENT_STYLE}>新对话</button>
+          <button type="button" disabled={newConversationDisabled} onClick={onNewConversation} className="text-[13px] cursor-pointer disabled:opacity-40 bg-accent text-accent-ink">新对话</button>
         </section>
-        <section className="rounded-[20px] p-4 space-y-3.5" style={VEIL_CARD_STYLE}>
+        <section className="rounded-[20px] p-4 space-y-3.5 veil-card">
           <h3 className="text-[13.5px] font-semibold">备注与称呼</h3>
           <SettingInputRow
             label={`我给 ${peterName} 的备注名`}
@@ -209,12 +198,12 @@ export function ChatSettingsDrawer({
           />
         </section>
 
-        <section className="rounded-[20px] p-4 space-y-2.5" style={VEIL_CARD_STYLE}>
+        <section className="rounded-[20px] p-4 space-y-2.5 veil-card">
           <h3 className="text-[13.5px] font-semibold">拍一拍</h3>
-          <p className="text-[12px]" style={VEIL_MUTED}>
+          <p className="text-[12px] text-ink-muted">
             双击头像触发 · 发出：你{patWording(relationship?.character.pat_text || "", userName, peterName)}
           </p>
-          <p className="text-[12px]" style={VEIL_MUTED}>收到：{peterName}{patWording(patText, peterName, userName)}</p>
+          <p className="text-[12px] text-ink-muted">收到：{peterName}{patWording(patText, peterName, userName)}</p>
           <SettingInputRow
             label="我的拍一拍文案"
             value={patText}
@@ -238,7 +227,7 @@ export function ChatSettingsDrawer({
           previewHeight="h-[88px]"
         />
 
-        <section className="rounded-[20px] p-4 space-y-3" style={VEIL_CARD_STYLE}>
+        <section className="rounded-[20px] p-4 space-y-3 veil-card">
           <h3 className="text-[13.5px] font-semibold">背景模糊与透明度（全局共享）</h3>
           <RangeSliders
             mutedLabel
@@ -268,7 +257,7 @@ export function ChatSettingsDrawer({
           placeholder={"/* 仅影响聊天室，覆盖全局样式 */\n.veil-bubble-user {\n  /* border-radius: 24px; */\n}"}
         />
 
-        <section className="rounded-[20px] p-4 flex items-center justify-between gap-3" style={VEIL_CARD_STYLE}>
+        <section className="rounded-[20px] p-4 flex items-center justify-between gap-3 veil-card">
           <h3 className="text-[13.5px] font-semibold" style={{ color: blocked ? "var(--veil-danger)" : "var(--veil-ink)" }}>
             拉黑 {peterName}
           </h3>

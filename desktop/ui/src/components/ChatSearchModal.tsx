@@ -125,7 +125,7 @@ export function ChatSearchModal({
   const displayRows = rows.map((m) => decorateChatMessage(m, stickers, catalog.history));
   const locate = (id: string) => { onJumpToMessage(id); onClose(); };
   const meta = (msg: ChatMessage) => (
-    <span className="text-[11px]" style={VEIL_MUTED}>
+    <span className="text-[11px] text-ink-muted">
       {msg.sender === "user" ? userName : peterName} · {msg.dateKey?.slice(5)} {msg.timestamp}
     </span>
   );
@@ -211,13 +211,13 @@ export function ChatSearchModal({
               <CalendarMonth selected={day} onSelect={setDay} activity={activity} />
             </div>
           )}
-          {error && <p role="alert" className="text-sm py-4" style={{ color: "var(--veil-danger)" }}>{error}</p>}
-          {!error && !loading && !displayRows.length && <p className="py-10 text-center text-sm" style={VEIL_MUTED}>没有找到匹配的记录</p>}
+          {error && <p role="alert" className="text-sm py-4 text-danger">{error}</p>}
+          {!error && !loading && !displayRows.length && <p className="py-10 text-center text-sm text-ink-muted">没有找到匹配的记录</p>}
           <div className={tab === "media" ? "grid grid-cols-2 sm:grid-cols-3 gap-3" : "space-y-2.5"}>
             {displayRows.map((msg) =>
               tab === "media" ? (
                 <article key={msg.id} className="veil-card-strong rounded-[18px] overflow-hidden">
-                  <div className="h-28 flex items-center justify-center relative overflow-hidden" style={{ background: "var(--veil-surface-muted)" }}>
+                  <div className="h-28 flex items-center justify-center relative overflow-hidden bg-surface-muted">
                     <ArchiveMedia message={msg} />
                     {(msg.media?.kind === "image" || msg.sticker) && (
                       <button className="absolute inset-0 cursor-pointer" aria-label="查看原图" onClick={() => setPreview(msg)} />
@@ -226,7 +226,7 @@ export function ChatSearchModal({
                   <div className="p-2.5 flex flex-col gap-1">
                     <span className="text-[13px] truncate">{msg.sticker?.label || msg.media?.name || (msg.media?.kind === "voice" ? "语音" : msg.content)}</span>
                     {meta(msg)}
-                    <button className="text-[11px] text-right cursor-pointer" style={{ color: "var(--veil-accent)" }} onClick={() => locate(msg.id)}>
+                    <button className="text-[11px] text-right cursor-pointer text-accent" onClick={() => locate(msg.id)}>
                       定位原消息
                     </button>
                   </div>
@@ -235,7 +235,7 @@ export function ChatSearchModal({
                 <article key={msg.id} className="veil-card-strong rounded-[18px] p-3.5 flex flex-col gap-1.5">
                   <div className="flex items-center justify-between">
                     {meta(msg)}
-                    <button className="flex items-center gap-1 text-xs cursor-pointer" style={{ color: "var(--veil-accent)" }} onClick={() => locate(msg.id)}>
+                    <button className="flex items-center gap-1 text-xs cursor-pointer text-accent" onClick={() => locate(msg.id)}>
                       定位 <ChevronRight size={13} />
                     </button>
                   </div>
@@ -248,8 +248,7 @@ export function ChatSearchModal({
                   )}
                   {tab === "links" && (
                     <button
-                      className="self-end flex items-center gap-1 text-xs cursor-pointer"
-                      style={VEIL_MUTED}
+                      className="self-end flex items-center gap-1 text-xs cursor-pointer text-ink-muted"
                       onClick={() => void copyText(msg.content.match(/https?:\/\/[^\s<>]+/)?.[0] || msg.content)}
                     >
                       <Copy size={12} />复制链接
@@ -259,7 +258,7 @@ export function ChatSearchModal({
               ),
             )}
           </div>
-          {loading && <p className="py-4 text-center text-xs" style={VEIL_MUTED}>读取中…</p>}
+          {loading && <p className="py-4 text-center text-xs text-ink-muted">读取中…</p>}
           {more && !loading && (
             <button className="block mx-auto px-4 py-2 rounded-full text-xs cursor-pointer" style={buttonStyle} onClick={() => void load(true)}>
               加载更多

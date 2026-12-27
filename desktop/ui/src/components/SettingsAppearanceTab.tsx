@@ -9,7 +9,6 @@ import {
   RangeSliders,
   VEIL_ACCENT_STYLE,
   VEIL_BUTTON,
-  VEIL_MUTED,
   VEIL_PANEL,
   VEIL_PANEL_STYLE,
   WallpaperPickerCard,
@@ -88,12 +87,12 @@ function WindowsAppsCard() {
         <h2 className="text-sm font-medium">可操作的软件</h2>
         {button(list ? "刷新软件列表" : "查看软件列表", () => load())}
       </div>
-      <p className="text-xs mt-1" style={VEIL_MUTED}>先在电脑上打开软件，再为它添加或撤销操作权限。</p>
+      <p className="text-xs mt-1 text-ink-muted">先在电脑上打开软件，再为它添加或撤销操作权限。</p>
       {error && <p role="alert">{error}</p>}
       {list && (["builtin", "apps", "candidates"] as const).map((group) => (
         <div key={group} className="mt-3 text-sm">
           <h3>{headings[group]}</h3>
-          {!list[group].length && <p className="text-xs" style={VEIL_MUTED}>暂无</p>}
+          {!list[group].length && <p className="text-xs text-ink-muted">暂无</p>}
           {list[group].map((app) => (
             <div key={app.app_id} className="flex items-center gap-2 py-1">
               <span className="flex-1">{app.label || app.app_id}</span>
@@ -108,8 +107,8 @@ function WindowsAppsCard() {
   );
 }
 
-type Props = {
-  theme: ThemeId;
+export type AppearanceProps = {
+  theme?: ThemeId;
   phonePush?: MobilePushState | null;
   onPhonePush?: (enabled: boolean) => void;
   onSelectTheme?: (theme: ThemeId) => void;
@@ -117,11 +116,10 @@ type Props = {
   onChangeAppearance?: (next: DesktopAppearance) => void;
   wallpaperUrl?: string | null;
   onChangeWallpaper?: (dataUrl: string | null) => void;
-  configOverview: ConfigOverviewState;
 };
 
 export function SettingsAppearanceTab({
-  theme,
+  theme = "parchment",
   phonePush,
   onPhonePush,
   onSelectTheme,
@@ -130,7 +128,7 @@ export function SettingsAppearanceTab({
   wallpaperUrl,
   onChangeWallpaper,
   configOverview,
-}: Props) {
+}: AppearanceProps & { configOverview: ConfigOverviewState }) {
   const patchAppearance = (next: Partial<DesktopAppearance>) => {
     if (appearance) onChangeAppearance?.({ ...appearance, ...next });
   };
@@ -142,7 +140,7 @@ export function SettingsAppearanceTab({
         <div className={`${VEIL_PANEL} flex items-center justify-between gap-3`} style={VEIL_PANEL_STYLE}>
           <div>
             <h2 className="text-sm font-medium">手机通知</h2>
-            {phonePush.message && <p className="text-xs mt-1" style={VEIL_MUTED}>{phonePush.message}</p>}
+            {phonePush.message && <p className="text-xs mt-1 text-ink-muted">{phonePush.message}</p>}
           </div>
           <HairlineSwitch
             checked={phonePush.enabled}
@@ -182,10 +180,10 @@ export function SettingsAppearanceTab({
                   </div>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[13.5px] font-semibold" style={{ color: "var(--veil-ink)" }}>{card.cardName}</span>
+                  <span className="text-[13.5px] font-semibold text-ink">{card.cardName}</span>
                   <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: card.accent }} />
                 </div>
-                <p className="text-[11.5px] mt-0.5" style={VEIL_MUTED}>{card.desc}</p>
+                <p className="text-[11.5px] mt-0.5 text-ink-muted">{card.desc}</p>
               </button>
             );
           })}
@@ -234,12 +232,11 @@ export function SettingsAppearanceTab({
               ]}
             />
             <div
-              className="pt-4 flex items-center justify-between gap-3 flex-wrap"
-              style={{ borderTop: "1px solid var(--veil-hairline)" }}>
+              className="pt-4 flex items-center justify-between gap-3 flex-wrap border-t border-hairline">
               <div>
                 <div className="text-[13px] font-medium">聊天气泡字号</div>
               </div>
-              <div className="flex items-center gap-1.5 p-1 rounded-full" style={{ backgroundColor: "var(--veil-surface-muted)" }}>
+              <div className="flex items-center gap-1.5 p-1 rounded-full bg-surface-muted">
                 {([["compact", "紧凑"], ["normal", "标准"], ["large", "舒适"]] as const).map(([id, label]) => (
                   <button
                     key={id}
@@ -287,7 +284,7 @@ export function SettingsAppearanceTab({
           </button>
         </div>
         {configOverview.error && (
-          <p role="alert" className="text-xs" style={{ color: "var(--veil-danger)" }}>
+          <p role="alert" className="text-xs text-danger">
             {configOverview.error}
           </p>
         )}
@@ -295,14 +292,14 @@ export function SettingsAppearanceTab({
           configOverview.entries.length ? (
             <ul className="space-y-2">
               {configOverview.entries.map((entry) => (
-                <li key={entry.key} className="rounded-[14px] px-3 py-2 text-xs" style={{ background: "var(--veil-surface-muted)" }}>
+                <li key={entry.key} className="rounded-[14px] px-3 py-2 text-xs bg-surface-muted">
                   <strong className="block font-medium">{entry.label}</strong>
-                  <p className="mt-0.5" style={VEIL_MUTED}>{formatConfigEntry(entry)}</p>
+                  <p className="mt-0.5 text-ink-muted">{formatConfigEntry(entry)}</p>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="text-xs" style={VEIL_MUTED}>没有可显示的配置项。</p>
+            <p className="text-xs text-ink-muted">没有可显示的配置项。</p>
           )
         )}
       </section>

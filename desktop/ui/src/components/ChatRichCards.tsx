@@ -3,7 +3,7 @@ import { ArrowLeftRight, Check, ChevronDown, ChevronRight, Disc3, Eye, Sparkles,
 import { LiveMedia, LiveAttachments } from "./LiveMedia";
 import { ModalShell } from "./OverlayShells";
 import { api } from "../liveChat";
-import { useAsyncTask, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
+import { useAsyncTask, VEIL_ACCENT_STYLE } from "./uiPrimitives";
 import type {
   ChatMessage,
   DecisionPayload,
@@ -103,7 +103,7 @@ function TransferCard({ transfer, peterName = "角色", onClick }: { transfer: T
           <div className="font-mono-num text-[18px] font-semibold leading-tight tracking-tight">
             ¥{transfer.amount.toFixed(2)}
           </div>
-          <div className="text-[12px] truncate mt-0.5" style={{ color: "var(--veil-ink-secondary)" }}>
+          <div className="text-[12px] truncate mt-0.5 text-ink-secondary">
             {subtitle}
           </div>
         </div>
@@ -151,8 +151,7 @@ function ReceiptDialog({ gift = false, onClose, children }: { gift?: boolean; on
       <button
         type="button"
         onClick={onClose}
-        className="absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
-        style={{ backgroundColor: "var(--veil-surface-muted)", color: "var(--veil-ink-secondary)" }}
+        className="absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center cursor-pointer bg-surface-muted text-ink-secondary"
         aria-label="关闭"
       >
         <X className="w-4 h-4" />
@@ -185,7 +184,7 @@ function ReceiptActions({ message, onClose }: ReceiptProps) {
   );
   return (
     <fieldset disabled={busy} className="mt-6 space-y-2 disabled:opacity-60">
-      {error && <p role="alert" className="text-sm" style={{ color: "var(--veil-danger)" }}>{error}</p>}
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       <ReceiptButton onClick={() => respond(message.gift ? "card_accept" : "card_receive")} primary>
         {message.transfer ? "确认收下 ¥" + message.transfer.amount.toFixed(2) : "领取礼物"}
       </ReceiptButton>
@@ -207,15 +206,11 @@ export function TransferReceiptModal(props: ReceiptProps) {
     <ReceiptDialog onClose={onClose}>
       <div className="flex flex-col items-center text-center pt-2">
         <div
-          className="w-13 h-13 rounded-full flex items-center justify-center mb-3"
-          style={{
-            background: "var(--veil-accent-soft)",
-            color: "var(--veil-accent)",
-          }}
+          className="w-13 h-13 rounded-full flex items-center justify-center mb-3 bg-accent-soft text-accent"
         >
           {transfer.status === "received" ? <Check className="w-6 h-6" /> : <ArrowLeftRight className="w-5 h-5" />}
         </div>
-        <div className="text-[12.5px]" style={VEIL_MUTED}>
+        <div className="text-[12.5px] text-ink-muted">
           {transfer.direction === "to-peter" ? `你向 ${peterName} 转账` : `${peterName} 向你转账`}
         </div>
         <div className="font-mono-num text-[34px] font-semibold tracking-tight mt-1">¥{transfer.amount.toFixed(2)}</div>
@@ -227,7 +222,7 @@ export function TransferReceiptModal(props: ReceiptProps) {
       <div className="mt-5 pt-4 space-y-2.5 text-[12.5px]" style={{ borderTop: "1px dashed var(--veil-border-strong)" }}>
         {rows.map(([label, value, mono]) => (
           <div key={label} className="flex items-center justify-between gap-3">
-            <span style={VEIL_MUTED}>{label}</span>
+            <span className="text-ink-muted">{label}</span>
             <span className={mono ? "font-mono-num" : "font-medium text-right min-w-0 [overflow-wrap:anywhere]"} style={{ color: mono ? "var(--veil-ink-secondary)" : "var(--veil-ink)" }}>
               {value}
             </span>
@@ -270,28 +265,26 @@ function GiftCard({ gift, peterName = "角色", onClick }: { gift: GiftPayload; 
         boxShadow: settled ? "var(--veil-shadow-bubble)" : "0 12px 26px -14px rgba(138, 102, 54, 0.32)",
       }}
     >
-      <div className="pointer-events-none absolute top-0 right-5 w-3.5 h-full opacity-25" style={{ backgroundColor: "var(--veil-accent)" }} aria-hidden="true" />
-      <div className="pointer-events-none absolute top-7 left-0 right-0 h-px opacity-20" style={{ backgroundColor: "var(--veil-accent)" }} aria-hidden="true" />
+      <div className="pointer-events-none absolute top-0 right-5 w-3.5 h-full opacity-25 bg-accent" aria-hidden="true" />
+      <div className="pointer-events-none absolute top-7 left-0 right-0 h-px opacity-20 bg-accent" aria-hidden="true" />
       <div className="relative px-4 pt-3.5 pb-3 flex items-center gap-3.5">
         <div
-          className="w-12 h-12 rounded-[15px] flex items-center justify-center shrink-0 text-[24px] leading-none select-none"
-          style={{ backgroundColor: "var(--veil-accent-soft)", border: "1px solid var(--veil-hairline)" }}
+          className="w-12 h-12 rounded-[15px] flex items-center justify-center shrink-0 text-[24px] leading-none select-none bg-accent-soft border border-hairline"
         >
           {gift.emoji || "🎁"}
         </div>
         <div className="min-w-0 flex-1 pr-2">
           <span className="block text-[14px] font-semibold truncate">{gift.name}</span>
-          <div className="text-[12px] line-clamp-1 mt-0.5" style={{ color: "var(--veil-ink-secondary)" }}>
+          <div className="text-[12px] line-clamp-1 mt-0.5 text-ink-secondary">
             {accepted ? gift.note : giftStatus(gift, peterName)}
           </div>
         </div>
       </div>
       <div
-        className="relative px-4 py-1.5 flex items-center justify-between text-[11px]"
-        style={{ backgroundColor: "var(--veil-surface-muted)", borderTop: "1px solid var(--veil-hairline)", color: "var(--veil-ink-muted)" }}
+        className="relative px-4 py-1.5 flex items-center justify-between text-[11px] bg-surface-muted border-t border-hairline text-ink-muted"
       >
         <span className="flex items-center gap-1">
-          <Sparkles className="w-3 h-3" style={{ color: "var(--veil-accent)" }} />
+          <Sparkles className="w-3 h-3 text-accent" />
           <span>{gift.direction === "from-peter" ? `${peterName} 的礼物` : `送给 ${peterName} 的礼物`}</span>
         </span>
         <span className="font-medium flex items-center gap-0.5" style={{ color: settled ? "var(--veil-ink-muted)" : "var(--veil-accent)" }}>
@@ -318,7 +311,7 @@ export function GiftRevealModal(props: ReceiptProps) {
         >
           {gift.emoji || "🎁"}
         </div>
-        <div className="text-[11.5px] mt-4 tracking-wide" style={VEIL_MUTED}>
+        <div className="text-[11.5px] mt-4 tracking-wide text-ink-muted">
           {gift.direction === "from-peter" ? `来自 ${peterName} 的礼物` : `你送给 ${peterName} 的礼物`} · <span className="font-mono-num">{message.timestamp}</span>
         </div>
         <h3 className="font-editorial text-[24px] font-medium mt-1 [overflow-wrap:anywhere]">{gift.name}</h3>
@@ -338,11 +331,11 @@ export function GiftRevealModal(props: ReceiptProps) {
 function MusicCard({ music }: { music: MusicPayload }) {
   return (
     <div className="veil-card-strong max-w-full w-[268px] rounded-[20px] p-3.5 flex items-center gap-3">
-      <div className="w-12 h-12 rounded-full grid place-items-center shrink-0" style={{ background: "var(--veil-accent-soft)", color: "var(--veil-accent)" }}>
+      <div className="w-12 h-12 rounded-full grid place-items-center shrink-0 bg-accent-soft text-accent">
         <Disc3 size={24} />
       </div>
       <div className="min-w-0">
-        <div className="text-xs" style={VEIL_MUTED}>分享音乐</div>
+        <div className="text-xs text-ink-muted">分享音乐</div>
         <span className="block truncate font-medium">{music.title}</span>
         <span className="text-[11px] break-all select-text">{music.url}</span>
         {music.artist && <div className="text-xs">{music.artist}</div>}
@@ -366,11 +359,11 @@ function WhisperCard({ whisper, onReveal }: { whisper: WhisperPayload; onReveal?
       }}
     >
       <div className="flex items-center justify-between gap-2 mb-1.5">
-        <span className="text-[11px] font-medium" style={{ color: "var(--veil-accent)" }}>
+        <span className="text-[11px] font-medium text-accent">
           {revealed ? "已拆开的悄悄话" : "密语小纸条"}
         </span>
         {!revealed && (
-          <span className="inline-flex items-center gap-1 text-[11px]" style={VEIL_MUTED}>
+          <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted">
             <Eye className="w-3 h-3" />
             <span>轻点查看</span>
           </span>
@@ -380,7 +373,7 @@ function WhisperCard({ whisper, onReveal }: { whisper: WhisperPayload; onReveal?
         {revealed ? whisper.secret : "•••• •••• ••••"}
       </p>
       {!revealed && whisper.hint && (
-        <div className="mt-2 pt-2 text-[11.5px]" style={{ borderTop: "1px solid var(--veil-hairline)", color: "var(--veil-ink-muted)" }}>
+        <div className="mt-2 pt-2 text-[11.5px] border-t border-hairline text-ink-muted">
           提示：{whisper.hint}
         </div>
       )}
@@ -392,14 +385,13 @@ function DecisionCard({ decision }: { decision: DecisionPayload }) {
   return (
     <div className="veil-card-strong max-w-full w-[258px] sm:w-[276px] rounded-[20px] overflow-hidden" style={{ boxShadow: "var(--veil-shadow-bubble)" }}>
       <div className="px-4 pt-3.5 pb-3">
-        <div className="text-[11.5px]" style={VEIL_MUTED}>{decision.question}</div>
-        <div className="font-editorial text-[21px] font-medium mt-1 leading-snug" style={{ color: "var(--veil-accent)" }}>
+        <div className="text-[11.5px] text-ink-muted">{decision.question}</div>
+        <div className="font-editorial text-[21px] font-medium mt-1 leading-snug text-accent">
           「{decision.result}」
         </div>
       </div>
       <div
-        className="px-4 py-1.5 flex items-center justify-between text-[11px]"
-        style={{ backgroundColor: "var(--veil-surface-muted)", borderTop: "1px solid var(--veil-hairline)", color: "var(--veil-ink-muted)" }}
+        className="px-4 py-1.5 flex items-center justify-between text-[11px] bg-surface-muted border-t border-hairline text-ink-muted"
       >
         <span>小决定抽签</span>
       </div>
@@ -438,7 +430,7 @@ export function ToolReasoningBlock({ steps, durationSec }: { steps: ReasoningSte
       {open && (
         <div className="veil-pop-enter veil-card mt-1.5 px-3 py-2.5 rounded-[16px] max-h-[260px] overflow-y-auto veil-scroll">
           <div className="relative pl-4 space-y-2.5">
-            <div className="absolute left-[5px] top-1.5 bottom-1.5 w-px" style={{ backgroundColor: "var(--veil-hairline)" }} aria-hidden="true" />
+            <div className="absolute left-[5px] top-1.5 bottom-1.5 w-px bg-hairline" aria-hidden="true" />
             {steps.map((step) => {
               const isTool = step.type === "tool";
               return (
@@ -452,12 +444,12 @@ export function ToolReasoningBlock({ steps, durationSec }: { steps: ReasoningSte
                     aria-hidden="true"
                   />
                   {isTool ? (
-                    <div className="veil-card-strong inline-flex items-start gap-1.5 px-2.5 py-1.5 rounded-[12px] text-[12px] leading-relaxed" style={{ color: "var(--veil-accent)" }}>
+                    <div className="veil-card-strong inline-flex items-start gap-1.5 px-2.5 py-1.5 rounded-[12px] text-[12px] leading-relaxed text-accent">
                       <Wrench className="w-3 h-3 mt-1 shrink-0" />
                       <span className="whitespace-pre-wrap break-words">{step.text}</span>
                     </div>
                   ) : (
-                    <p className="text-[12.5px] leading-relaxed whitespace-pre-wrap break-words" style={{ color: "var(--veil-ink-secondary)" }}>
+                    <p className="text-[12.5px] leading-relaxed whitespace-pre-wrap break-words text-ink-secondary">
                       {step.text}
                     </p>
                   )}

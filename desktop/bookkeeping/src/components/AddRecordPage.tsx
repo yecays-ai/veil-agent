@@ -1,6 +1,6 @@
 import { useMemberNames } from '../ledger/memberNames';
 import {BottomSheet} from './BottomSheet';
-import React, { useEffect, useMemo, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   Calendar,
   ChevronDown,
@@ -14,7 +14,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import {newId, localDate, formatCurrency, getCategoryMeta } from '../ledger/ledger';
+import {newId, localDate, formatCurrency } from '../ledger/ledger';
 import {
   CategoryMeta,
   MemberId,
@@ -39,18 +39,10 @@ const dateOptions=()=>Array.from({length:3},(_,i)=>{
   const shortLabel=i===0?'今天':i===1?'昨天':dateLabel;
   return {dateKey:localDate(d),shortLabel,fullLabel:dateLabel};
 });
-function evaluateExpression(expr: string): number {
-  const cleaned = expr.replace(/[+-]+$/, '');
-  if (!cleaned) return 0;
-  const tokens = cleaned.match(/[+-]?[^+-]+/g);
-  if (!tokens) return 0;
-  let sum = 0;
-  for (const t of tokens) {
-    const num = Number(t);
-    if (!Number.isFinite(num)) return NaN;
-    sum += num;
-  }
-  return Math.round(sum * 100) / 100;
+
+function evaluateExpression(expr: string) {
+  const terms = expr.match(/[+-]?[^+-]+/g) ?? [];
+  return terms.reduce((cents, term) => cents + Math.round(Number(term) * 100), 0) / 100;
 }
 
 export const AddRecordPage: React.FC<AddRecordPageProps> = ({
@@ -75,30 +67,11 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
   const [note, setNote] = useState<string>('');
 
   const [categoryPickerOpen, setCategoryPickerOpen] = useState(false);
-  const [categorySearchOpen, setCategorySearchOpen] = useState(false);
-  const [categoryQuery, setCategoryQuery] = useState('');
-
-  const typeCategories = useMemo(
-    () => categories.filter((c) => c.type === type),
-    [categories, type]
-  );
-
-  useEffect(() => {
-    if (typeCategories.length > 0 && !typeCategories.some((c) => c.id === category)) {
-      setCategory(typeCategories[0].id);
-    }
-  }, [typeCategories, category]);
-
-  const filteredPickerCategories = useMemo(() => {
-    const q = categoryQuery.trim().toLowerCase();
-    if (!q) return typeCategories;
-    return typeCategories.filter((c) => c.label.toLowerCase().includes(q));
-  }, [typeCategories, categoryQuery]);
-
+  const typeCategories = categories.filter(c => c.type === type);
+  const activeCatMeta = typeCategories.find(c => c.id === category) ?? typeCategories[0];
   const handleTypeSwitch = (nextType: TransactionType) => {
     setType(nextType);
-    const nextCategory = categories.find((c) => c.type === nextType);
-    if (nextCategory) setCategory(nextCategory.id);
+    setCategory(categories.find(c => c.type === nextType)?.id ?? '');
     setIsShared(nextType === 'expense');
   };
 
@@ -106,24 +79,11 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
 
   const appendKey = (key: string) => {
     setExprStr((prev) => {
-      if (key === 'del') {
-        return prev.slice(0, -1);
-      }
-      if (key === '+' || key === '-') {
-        if (!prev) return prev;
-        if (prev.endsWith('+') || prev.endsWith('-')) {
-          return prev.slice(0, -1) + key;
-        }
-        return prev + key;
-      }
+      if (key === 'del') return prev.slice(0, -1);
+      if (key === '+' || key === '-') return prev && prev.replace(/[+-]$/, '') + key;
       const lastSeg = prev.split(/[+-]/).pop() ?? '';
-      if (key === '.') {
-        if (lastSeg.includes('.')) return prev;
-        return lastSeg === '' ? `${prev}0.` : `${prev}.`;
-      }
-      if (lastSeg === '0') {
-        return prev.slice(0, -1) + key;
-      }
+      if (key === '.') return lastSeg.includes('.') ? prev : prev + (lastSeg ? '.' : '0.');
+      if (lastSeg === '0') return prev.slice(0, -1) + key;
       const dotIdx = lastSeg.indexOf('.');
       if (dotIdx !== -1 && lastSeg.length - dotIdx > 2) return prev;
       if (dotIdx === -1 && lastSeg.length >= 6) return prev;
@@ -132,44 +92,38 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
   };
 
   const computedAmount = evaluateExpression(exprStr);
-  const canSave = !saving && accounts.some(a=>a.id===accountId) && Number.isFinite(computedAmount) && computedAmount > 0;
-  const activeCatMeta = getCategoryMeta(categories, category);
+  const positive = Number.isFinite(computedAmount) && computedAmount > 0;
+  const canSave = !saving && positive && !!activeCatMeta && accounts.some(a => a.id === accountId);
 
   const handleConfirmPress = async () => {
-    if(saving)return;
+    if (saving) return;
     if (hasOperator) {
-      if (Number.isFinite(computedAmount) && computedAmount > 0) {
-        setExprStr(String(computedAmount));
-      } else {
-        setExprStr('');
-      }
+      setExprStr(positive ? String(computedAmount) : '');
       return;
     }
     if (!canSave) return;
 
     const dateKey = customDate || DATE_OPTIONS[dateIdx].dateKey;
-    const now = new Date();
-    const hh = String(now.getHours()).padStart(2, '0');
-    const mm = String(now.getMinutes()).padStart(2, '0');
     const trimmedNote = note.trim();
-
-    const newItem: TransactionDraft = {
-      id: newId(),
-      title: trimmedNote || activeCatMeta.label,
-      category: activeCatMeta.id,
-      memberId,
-      type,
-      amount: computedAmount,
-      dateKey,
-      timeLabel: `${hh}:${mm}`,
-      isShared,
-      note: trimmedNote,
-      accountId,
+    const data = {
+      title: trimmedNote || activeCatMeta.label, category: activeCatMeta.id,
+      memberId, type, amount: computedAmount, dateKey, isShared, note: trimmedNote, accountId,
     };
-
-    const key=JSON.stringify({...newItem,id:undefined,timeLabel:undefined});
-    if(pending.current?.key===key)Object.assign(newItem,pending.current.item);else pending.current={key,item:{...newItem}};
-    setSaving(true);try{if(await onSaveRecord(newItem)){pending.current=null;setExprStr("");setNote("");}}finally{setSaving(false)}
+    const key = JSON.stringify(data);
+    if (pending.current?.key !== key) {
+      const timeLabel = new Date().toTimeString().slice(0, 5);
+      pending.current = {key, item: {...data, id: newId(), timeLabel}};
+    }
+    setSaving(true);
+    try {
+      if (await onSaveRecord(pending.current.item)) {
+        pending.current = null;
+        setExprStr('');
+        setNote('');
+      }
+    } finally {
+      setSaving(false);
+    }
   };
 
   useEffect(() => {
@@ -177,9 +131,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
       if (categoryPickerOpen || e.defaultPrevented || (e.target as HTMLElement)?.closest("dialog")) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable) return;
-      if (/^[0-9]$/.test(e.key)) {
-        appendKey(e.key);
-      } else if (e.key === '.' || e.key === '+' || e.key === '-') {
+      if (/^[0-9.+-]$/.test(e.key)) {
         appendKey(e.key);
       } else if (e.key === 'Backspace') {
         appendKey('del');
@@ -200,36 +152,15 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
       <div className="px-4 pt-2 pb-3 space-y-3.5">
         <div className="flex items-center justify-between border-b border-ledger-surface-muted pb-2">
           <div className="flex items-center gap-6" role="tablist" aria-label="记账类型">
-            {(
-              [
-                { id: 'expense', label: '支出' },
-                { id: 'income', label: '收入' },
-              ] as const
-            ).map((opt) => {
-              const isActive = type === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  onClick={() => handleTypeSwitch(opt.id)}
-                  className={`relative pb-1.5 text-[14.5px] transition-colors whitespace-nowrap ${
-                    isActive
-                      ? 'font-semibold text-ledger-ink'
-                      : 'font-normal text-ledger-ink-muted hover:text-ledger-ink-secondary'
-                  }`}
-                >
-                  {opt.label}
-                  {isActive && (
-                    <span
-                      className="absolute left-1/2 -translate-x-1/2 bottom-0 w-5 h-[3px] rounded-full transition-all"
-                      style={{ backgroundColor: accentBorderColor }}
-                    />
-                  )}
-                </button>
-              );
-            })}
+            {(['expense', 'income'] as const).map(id => (
+              <button key={id} type="button" role="tab" aria-selected={type === id} onClick={() => handleTypeSwitch(id)}
+                className="relative pb-1.5 text-[14.5px] transition-colors whitespace-nowrap text-ledger-ink-muted
+                  hover:text-ledger-ink-secondary aria-selected:font-semibold aria-selected:text-ledger-ink">
+                {id === 'expense' ? '支出' : '收入'}
+                {type === id && <span className="absolute left-1/2 -translate-x-1/2 bottom-0 w-5 h-[3px] rounded-full"
+                  style={{backgroundColor: accentBorderColor}} />}
+              </button>
+            ))}
           </div>
 
           <button
@@ -262,7 +193,7 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
               </span>
             </div>
 
-            {hasOperator && Number.isFinite(computedAmount) && computedAmount > 0 && (
+            {hasOperator && positive && (
               <span className="text-[12px] text-ledger-ink-muted tabular-nums shrink-0">
                 = ¥{formatCurrency(computedAmount)}
               </span>
@@ -273,31 +204,31 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
         <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-ledger-surface-muted">
           <button
             type="button"
-            onClick={() => {
-              setCategoryQuery('');
-              setCategorySearchOpen(false);
-              setCategoryPickerOpen(true);
-            }}
+            onClick={() => setCategoryPickerOpen(true)}
             className="w-full min-h-[52px] px-4 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-ledger-shell-solid active:bg-ledger-surface-muted transition-colors"
           >
             <div className="flex items-center gap-3 min-w-0">
               <LayoutGrid className="w-4 h-4 text-ledger-ink-muted stroke-[1.75] shrink-0" />
               <span className="text-[13px] text-ledger-ink-muted shrink-0 w-9">分类</span>
-              <div className="flex items-center gap-2 min-w-0">
-                <span
-                  className={`w-7 h-7 rounded-[9px] ${activeCatMeta.tintBg} flex items-center justify-center shrink-0`}
-                >
-                  <WarmCategoryIcon iconId={activeCatMeta.iconId} className="w-[18px] h-[18px]" />
-                </span>
-                <span className="text-[13.5px] font-medium text-ledger-ink truncate">
-                  {activeCatMeta.label}
-                </span>
-              </div>
+              {activeCatMeta ? (
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className={'size-7 rounded-[9px] grid place-items-center shrink-0 ' + activeCatMeta.tintBg}>
+                    <WarmCategoryIcon iconId={activeCatMeta.iconId} className="size-[18px]" />
+                  </span>
+                  <span className="text-[13.5px] font-medium truncate">{activeCatMeta.label}</span>
+                </div>
+              ) : '请选择分类'}
             </div>
             <ChevronRight className="w-4 h-4 text-ledger-ink-faint shrink-0" />
           </button>
 
-          <div className="min-h-[50px] px-4 py-2.5 flex items-center gap-3 text-[13px]"><Wallet className="w-4 h-4 text-ledger-ink-muted"/><span className="text-ledger-ink-muted shrink-0 w-9">账户</span><select aria-label="支付账户" className="flex-1 bg-transparent" value={accountId} onChange={e=>setAccountId(e.target.value)}>{accounts.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select></div>
+          <div className="min-h-[50px] px-4 py-2.5 flex items-center gap-3 text-[13px]">
+            <Wallet className="size-4 text-ledger-ink-muted" />
+            <span className="text-ledger-ink-muted shrink-0 w-9">账户</span>
+            <select aria-label="支付账户" className="flex-1 bg-transparent" value={accountId} onChange={e => setAccountId(e.target.value)}>
+              {accounts.map(a => <option value={a.id} key={a.id}>{a.name}</option>)}
+            </select>
+          </div>
           <div className="min-h-[50px] px-4 py-2.5 flex items-center justify-between gap-2">
             <div className="flex items-center gap-3 min-w-0">
               <Calendar className="w-4 h-4 text-ledger-ink-muted stroke-[1.75] shrink-0" />
@@ -310,16 +241,10 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
             <div className="inline-flex items-center gap-1 shrink-0">
               <input aria-label="选择日期" type="date" value={customDate||DATE_OPTIONS[dateIdx].dateKey} onChange={e=>setCustomDate(e.target.value)} className="max-w-[28px] text-transparent"/>
               {DATE_OPTIONS.map((d, idx) => (
-                <button
-                  key={d.dateKey}
-                  type="button"
-                  onClick={() => {setCustomDate("");setDateIdx(idx)}}
-                  className={`px-2 py-0.5 rounded-[7px] text-[11px] font-medium transition-colors whitespace-nowrap ${
-                    dateIdx === idx
-                      ? 'bg-ledger-ink text-ledger-surface-strong'
-                      : 'bg-ledger-surface-muted text-ledger-ink-muted hover:text-ledger-ink'
-                  }`}
-                >
+                <button key={d.dateKey} type="button" aria-pressed={!customDate && dateIdx === idx}
+                  onClick={() => {setCustomDate(''); setDateIdx(idx);}}
+                  className="px-2 py-0.5 rounded-[7px] text-[11px] font-medium transition-colors bg-ledger-surface-muted
+                    text-ledger-ink-muted hover:text-ledger-ink aria-pressed:bg-ledger-ink aria-pressed:text-ledger-surface-strong">
                   {d.shortLabel}
                 </button>
               ))}
@@ -342,34 +267,24 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
 
         <div className="flex items-center justify-between gap-2 px-0.5">
           <div className="flex items-center gap-1.5">
-            {(
-              [
-                { id: 'lan', label: names.lan, dot: '#C8645E' },
-                { id: 'peter', label: names.peter, dot: '#537391' },
-              ] as const
-            ).map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => setMemberId(m.id)}
-                className={`h-8 px-3 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
-                  memberId === m.id
-                    ? 'bg-ledger-ink text-ledger-surface-strong shadow-xs'
-                    : 'bg-ledger-surface-muted/85 text-ledger-ink-secondary hover:bg-ledger-surface-muted'
-                }`}
-              >
-                <span
-                  className="w-1.5 h-1.5 rounded-full"
-                  style={{ backgroundColor: m.dot }}
-                />
-                <span>{m.label}</span>
+            {(['lan', 'peter'] as const).map(id => (
+              <button key={id} type="button" onClick={() => setMemberId(id)} aria-pressed={memberId === id}
+                className="h-8 px-3 rounded-full text-xs font-medium inline-flex items-center gap-1.5 transition-all
+                  bg-ledger-surface-muted text-ledger-ink-secondary aria-pressed:bg-ledger-ink aria-pressed:text-ledger-surface-strong">
+                <span className={'size-1.5 rounded-full ' + (id === 'lan' ? 'bg-[#C8645E]' : 'bg-[#537391]')} />
+                {names[id]}
               </button>
             ))}
           </div>
 
           <div className="flex items-center gap-1.5">
-            {([{shared:true,label:'共同',active:'bg-[#FAEEEE] text-[#C8645E] ring-1 ring-[#C8645E]/35'},{shared:false,label:'个人',active:'bg-[#EEF3F7] text-[#537391] ring-1 ring-[#537391]/35'}]).map(({shared,label,active})=>(
-              <button key={label} type="button" onClick={()=>setIsShared(shared)} className={'h-8 px-3 rounded-full text-[12px] font-medium transition-all whitespace-nowrap '+(isShared===shared?active:'bg-ledger-surface-muted/85 text-ledger-ink-secondary')}>{label}</button>
+            {[
+              {shared: true, label: '共同', active: 'bg-[#FAEEEE] text-[#C8645E] ring-1 ring-[#C8645E]/35'},
+              {shared: false, label: '个人', active: 'bg-[#EEF3F7] text-[#537391] ring-1 ring-[#537391]/35'},
+            ].map(({shared, label, active}) => (
+              <button key={label} type="button" onClick={() => setIsShared(shared)} aria-pressed={isShared === shared}
+                className={'h-8 px-3 rounded-full text-xs font-medium transition-all whitespace-nowrap ' +
+                  (isShared === shared ? active : 'bg-ledger-surface-muted/85 text-ledger-ink-secondary')}>{label}</button>
             ))}
           </div>
         </div>
@@ -411,131 +326,89 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = ({
       </div>
 
       {categoryPickerOpen && (
-        <BottomSheet label="选择分类" onClose={() => setCategoryPickerOpen(false)}>
-
-          <div className="relative z-10 w-full max-w-[460px] max-h-[76%] flex flex-col bg-ledger-surface-strong rounded-t-[28px] px-5 pt-2.5 pb-6 shadow-2xl border-t border-[#EAE1D5] animate-sheet-up">
-            <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3 shrink-0" />
-
-            <div className="flex items-center justify-between pb-3 border-b border-ledger-surface-muted shrink-0">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCategoryPickerOpen(false);
-                    onOpenCategoryManager(type);
-                  }}
-                  aria-label="新增或管理分类"
-                  className="h-8 px-2.5 rounded-[10px] bg-ledger-surface-muted text-ledger-ink-secondary text-[11.5px] font-medium inline-flex items-center gap-1 hover:bg-ledger-border transition-colors"
-                >
-                  <Plus className="w-3.5 h-3.5 stroke-[2]" />
-                  <span>管理分类</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCategorySearchOpen((v) => !v);
-                    if (categorySearchOpen) setCategoryQuery('');
-                  }}
-                  aria-label="搜索分类"
-                  className={`w-8 h-8 rounded-[10px] flex items-center justify-center transition-colors ${
-                    categorySearchOpen
-                      ? 'bg-ledger-ink text-ledger-surface-strong'
-                      : 'bg-ledger-surface-muted text-ledger-ink-secondary hover:text-ledger-ink'
-                  }`}
-                >
-                  <Search className="w-3.5 h-3.5 stroke-[1.9]" />
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setCategoryPickerOpen(false)}
-                aria-label="收起分类选择"
-                className="w-8 h-8 rounded-full flex items-center justify-center text-ledger-ink-muted hover:bg-ledger-surface-muted transition-colors"
-              >
-                <ChevronDown className="w-5 h-5 stroke-[1.8]" />
-              </button>
-            </div>
-
-            {categorySearchOpen && (
-              <div className="mt-3 flex items-center gap-2 rounded-[11px] bg-ledger-shell-solid border border-ledger-border px-3 h-9 shrink-0">
-                <Search className="w-3.5 h-3.5 text-ledger-ink-muted shrink-0" />
-                <input
-                  type="text"
-                  value={categoryQuery}
-                  onChange={(e) => setCategoryQuery(e.target.value)}
-                  placeholder="搜索分类名称..."
-                  autoFocus
-                  className="w-full bg-transparent text-[12.5px] text-ledger-ink placeholder:text-[#B0A69B] focus:outline-none"
-                />
-                {categoryQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setCategoryQuery('')}
-                    aria-label="清空"
-                    className="text-ledger-ink-muted"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className="mt-3.5 overflow-y-auto overscroll-contain no-scrollbar space-y-4">
-              <div>
-                <div className="text-[11.5px] text-ledger-ink-muted mb-2.5 px-0.5">
-                  {type === 'expense' ? '支出分类' : '收入分类'}（{filteredPickerCategories.length}）
-                </div>
-
-                {filteredPickerCategories.length === 0 ? (
-                  <div className="py-8 text-center text-[12px] text-ledger-ink-muted">
-                    没有找到匹配的分类
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-4 gap-2">
-                    {filteredPickerCategories.map((meta) => {
-                      const isSelected = category === meta.id;
-                      return (
-                        <button
-                          key={meta.id}
-                          type="button"
-                          onClick={() => {
-                            setCategory(meta.id);
-                            setCategoryPickerOpen(false);
-                          }}
-                          className={`py-2.5 px-1.5 rounded-[15px] flex flex-col items-center justify-center gap-1.5 transition-all ${
-                            isSelected
-                              ? 'bg-[#FAF3EB] ring-1.5 ring-[#C8645E]'
-                              : 'hover:bg-ledger-shell-solid'
-                          }`}
-                        >
-                          <div
-                            className={`w-10 h-10 rounded-[13px] ${meta.tintBg} flex items-center justify-center`}
-                          >
-                            <WarmCategoryIcon iconId={meta.iconId} className="w-[23px] h-[23px]" />
-                          </div>
-                          <span
-                            className={`text-[11.5px] truncate max-w-full ${
-                              isSelected ? 'text-ledger-ink font-semibold' : 'text-ledger-ink-secondary'
-                            }`}
-                          >
-                            {meta.label}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </BottomSheet>
+        <CategoryPicker type={type} categories={typeCategories} category={activeCatMeta?.id}
+          onClose={() => setCategoryPickerOpen(false)}
+          onManage={() => {
+            setCategoryPickerOpen(false);
+            onOpenCategoryManager(type);
+          }}
+          onSelect={id => {
+            setCategory(id);
+            setCategoryPickerOpen(false);
+          }} />
       )}
-
     </div>
   );
 };
+
+function CategoryPicker({type, categories, category, onSelect, onManage, onClose}: {
+  type: TransactionType;
+  categories: CategoryMeta[];
+  category: TransactionCategory;
+  onSelect: (id: TransactionCategory) => void;
+  onManage: () => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState<string | null>(null);
+  const search = query?.trim().toLowerCase();
+  const matches = search ? categories.filter(c => c.label.toLowerCase().includes(search)) : categories;
+  return (
+    <BottomSheet label="选择分类" onClose={onClose}>
+      <div className="relative z-10 w-full max-w-[460px] max-h-[76%] flex flex-col bg-ledger-surface-strong rounded-t-[28px] px-5 pt-2.5 pb-6 shadow-2xl border-t border-[#EAE1D5] animate-sheet-up">
+        <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3 shrink-0" />
+
+        <div className="flex items-center justify-between pb-3 border-b border-ledger-surface-muted shrink-0">
+          <div className="flex items-center gap-2">
+            <button type="button" aria-label="新增或管理分类" onClick={onManage}
+              className="h-8 px-2.5 rounded-[10px] bg-ledger-surface-muted text-ledger-ink-secondary inline-flex items-center gap-1">
+              <Plus className="size-3.5" />管理分类
+            </button>
+            <button type="button" aria-label="搜索分类" aria-pressed={query !== null}
+              onClick={() => setQuery(query === null ? '' : null)}
+              className="size-8 rounded-[10px] grid place-items-center bg-ledger-surface-muted text-ledger-ink-secondary
+                aria-pressed:bg-ledger-ink aria-pressed:text-ledger-surface-strong">
+              <Search className="size-3.5" />
+            </button>
+          </div>
+          <button type="button" onClick={onClose} aria-label="收起分类选择"
+            className="size-8 rounded-full grid place-items-center text-ledger-ink-muted hover:bg-ledger-surface-muted">
+            <ChevronDown className="size-5" />
+          </button>
+        </div>
+
+        {query !== null && (
+          <div className="mt-3 flex items-center gap-2 rounded-[11px] bg-ledger-shell-solid border border-ledger-border px-3 h-9">
+            <Search className="size-3.5 text-ledger-ink-muted shrink-0" />
+            <input value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索分类名称..." autoFocus
+              className="w-full bg-transparent text-[12.5px] text-ledger-ink placeholder:text-[#B0A69B] focus:outline-none" />
+            {query && <button type="button" onClick={() => setQuery('')} aria-label="清空" className="text-ledger-ink-muted">
+              <X className="size-3.5" />
+            </button>}
+          </div>
+        )}
+        <div className="mt-3.5 overflow-y-auto overscroll-contain no-scrollbar">
+          <div className="text-[11.5px] text-ledger-ink-muted mb-2.5 px-0.5">
+            {type === 'expense' ? '支出分类' : '收入分类'}（{matches.length}）
+          </div>
+          {!matches.length && <div className="py-8 text-center text-xs text-ledger-ink-muted">没有找到匹配的分类</div>}
+          <div className="grid grid-cols-4 gap-2">
+            {matches.map(meta => (
+              <button key={meta.id} type="button" onClick={() => onSelect(meta.id)} aria-pressed={category === meta.id}
+                className="py-2.5 px-1.5 rounded-[15px] flex flex-col items-center justify-center gap-1.5 transition-colors
+                  text-ledger-ink-secondary hover:bg-ledger-shell-solid aria-pressed:bg-[#FAF3EB] aria-pressed:ring-1
+                  aria-pressed:ring-[#C8645E] aria-pressed:text-ledger-ink aria-pressed:font-semibold">
+                <div className={'size-10 rounded-[13px] grid place-items-center ' + meta.tintBg}>
+                  <WarmCategoryIcon iconId={meta.iconId} className="size-[23px]" />
+                </div>
+                <span className="text-[11.5px] truncate max-w-full">{meta.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </BottomSheet>
+  );
+}
 
 const KeyButton: React.FC<{
   label: string;

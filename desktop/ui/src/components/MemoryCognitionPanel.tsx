@@ -5,7 +5,6 @@ import {
   errorText,
   fieldFull,
   format,
-  hairlineBottom,
   MemoryButton,
   muted,
   normalizeLF,
@@ -124,14 +123,14 @@ export function MemoryCognitionPanel() {
   return (
     <div className="flex-1 overflow-y-auto px-6 pb-6 space-y-3 veil-scroll">
       {(error || message) && <p className="text-xs" role={error ? "alert" : "status"} style={muted}>{error || message}</p>}
-      {loading && <p className="text-xs" style={muted}>读取中…</p>}
+      {loading && <p className="text-xs text-ink-muted">读取中…</p>}
       {!!cognition?.versions?.length && (
-        <details className="rounded-[20px] p-5" style={surface}>
+        <details className="rounded-[20px] p-5 veil-card-strong text-ink">
           <summary className="text-sm cursor-pointer">认知版本历史（{cognition.versions.length}）</summary>
           {cognition.versions.map((v, i) => (
             <details key={i} className="mt-3 text-sm">
               <summary className="cursor-pointer">{format(v.time)} {v.reason || v.tool || v.action || "自动保存"}</summary>
-              <pre className="mt-2 whitespace-pre-wrap break-words text-xs" style={muted}>
+              <pre className="mt-2 whitespace-pre-wrap break-words text-xs text-ink-muted">
                 {(Array.isArray(v.diff) ? v.diff.join("\n") : v.diff) || v.after_text || v.before_text || "这个版本没有记录文本差异"}
               </pre>
             </details>
@@ -141,10 +140,10 @@ export function MemoryCognitionPanel() {
       {section && (
         <>
           {section.budgets && (
-            <div className="rounded-[20px] px-5 py-4 space-y-2.5" style={surface}>
+            <div className="rounded-[20px] px-5 py-4 space-y-2.5 veil-card-strong text-ink">
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-[12.5px] font-medium">认知上下文占用</span>
-                <span className="font-mono-num text-[12px]" style={muted}>{section.budgets.used_bytes ?? "—"} / {section.budgets.max_bytes ?? "—"} B</span>
+                <span className="font-mono-num text-[12px] text-ink-muted">{section.budgets.used_bytes ?? "—"} / {section.budgets.max_bytes ?? "—"} B</span>
               </div>
               {section.budgets.used_bytes != null && section.budgets.max_bytes ? (
                 <div className="h-[5px] w-full rounded-full overflow-hidden" style={{ backgroundColor: "var(--veil-bar-track)" }}>
@@ -169,11 +168,11 @@ export function MemoryCognitionPanel() {
                 const value = section[key];
                 const paragraphs = (value?.text || "").split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
                 return (
-                  <article key={key} className="rounded-[22px] p-5 sm:p-6 space-y-4" style={surface}>
-                    <div className="flex items-start justify-between gap-3 pb-3" style={hairlineBottom}>
+                  <article key={key} className="rounded-[22px] p-5 sm:p-6 space-y-4 veil-card-strong text-ink">
+                    <div className="flex items-start justify-between gap-3 pb-3 border-b border-hairline">
                       <div>
                         <h2 className="font-editorial text-[20px] leading-tight font-medium">{label}</h2>
-                        <p className="text-[11.5px] mt-0.5" style={muted}>{desc}</p>
+                        <p className="text-[11.5px] mt-0.5 text-ink-muted">{desc}</p>
                       </div>
                       {value && !cogEdit && !itemEdit && (
                         <button
@@ -200,7 +199,7 @@ export function MemoryCognitionPanel() {
                         {paragraphs.map((p, idx) => <p key={idx} className="whitespace-pre-wrap break-words">{p}</p>)}
                       </div>
                     ) : (
-                      <p className="text-[13px]" style={muted}>暂无记录</p>
+                      <p className="text-[13px] text-ink-muted">暂无记录</p>
                     )}
                   </article>
                 );
@@ -214,20 +213,20 @@ export function MemoryCognitionPanel() {
               ] as const).map(([key, label]) => {
                 const items = section[key]?.items || [];
                 return (
-                  <article key={key} className="rounded-[22px] p-5 space-y-3" style={surface}>
-                    <div className="flex items-baseline justify-between pb-2.5" style={hairlineBottom}>
+                  <article key={key} className="rounded-[22px] p-5 space-y-3 veil-card-strong text-ink">
+                    <div className="flex items-baseline justify-between pb-2.5 border-b border-hairline">
                       <h2 className="font-editorial text-[19px] leading-tight font-medium">{label}</h2>
-                      <div className="flex items-center gap-2"><span className="font-mono-num text-[11.5px]" style={muted}>{items.length} 条</span><MemoryButton disabled={itemLocked} onClick={() => editItem(key, {id: "new-" + crypto.randomUUID(), text: "", status: ITEM_STATUS[key][0][0], sources: []})}>添加</MemoryButton></div>
+                      <div className="flex items-center gap-2"><span className="font-mono-num text-[11.5px] text-ink-muted">{items.length} 条</span><MemoryButton disabled={itemLocked} onClick={() => editItem(key, {id: "new-" + crypto.randomUUID(), text: "", status: ITEM_STATUS[key][0][0], sources: []})}>添加</MemoryButton></div>
                     </div>
                     {items.length ? (
                       <div className="space-y-2.5">
                         {items.map((item) => (
-                          <div key={item.id} className="rounded-[16px] p-3.5 space-y-1.5" style={{ backgroundColor: "var(--veil-surface-muted)" }}>
+                          <div key={item.id} className="rounded-[16px] p-3.5 space-y-1.5 bg-surface-muted">
                             <p className="text-[13.5px] leading-[1.65] break-words">{item.text}</p>
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]" style={muted}>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
                               <span>{ITEM_STATUS[key].find(([id]) => id === item.status)?.[1]}</span>
                               {item.stale_ref && <span>部分引用失效</span>}
-                              {item.locked && <span className="px-2 py-0.5 rounded-full" style={{ backgroundColor: "var(--veil-accent-soft)", color: "var(--veil-accent)" }}>已锁定</span>}
+                              {item.locked && <span className="px-2 py-0.5 rounded-full bg-accent-soft text-accent">已锁定</span>}
                               {item.updated_at && <span className="font-mono-num">{format(item.updated_at)}</span>}
                             </div>
                             <div className="flex flex-wrap gap-1.5">
@@ -242,17 +241,17 @@ export function MemoryCognitionPanel() {
                             </div>
                             {!!item.sources?.length && (
                               <details className="pt-1">
-                                <summary className="text-[11.5px] cursor-pointer select-none" style={{ color: "var(--veil-accent)" }}>
+                                <summary className="text-[11.5px] cursor-pointer select-none text-accent">
                                   查看来源（{item.sources.length}）
                                 </summary>
-                                <p className="mt-1.5 text-[11.5px] leading-relaxed whitespace-pre-wrap" style={muted}>{item.sources.join("、")}</p>
+                                <p className="mt-1.5 text-[11.5px] leading-relaxed whitespace-pre-wrap text-ink-muted">{item.sources.join("、")}</p>
                               </details>
                             )}
                           </div>
                         ))}
                       </div>
                     ) : (
-                      <p className="text-[13px]" style={muted}>暂无记录</p>
+                      <p className="text-[13px] text-ink-muted">暂无记录</p>
                     )}
                     {itemEdit?.key === key && (
                       <form className="space-y-2" onSubmit={(e) => {e.preventDefault(); void saveItem(key, itemEdit.item, itemEdit.item.id, itemEdit.base);}}>
@@ -271,23 +270,23 @@ export function MemoryCognitionPanel() {
           {cognition?.consolidation?.available && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               {!!cognition.consolidation.recent_runs?.length && (
-                <article className="rounded-[22px] p-5 space-y-3" style={surface}>
+                <article className="rounded-[22px] p-5 space-y-3 veil-card-strong text-ink">
                   <h2 className="text-[14px] font-semibold">认知整理历史</h2>
                   <div className="space-y-2">
                     {cognition.consolidation.recent_runs.map((r, i) => (
-                      <details className="rounded-[14px] p-3 text-[13px]" style={{ backgroundColor: "var(--veil-surface-muted)" }} key={i}>
+                      <details className="rounded-[14px] p-3 text-[13px] bg-surface-muted" key={i}>
                         <summary className="cursor-pointer select-none font-medium">
                           {[format(r.finished_at || r.started_at), r.status, r.cost_cny == null ? "" : `¥${r.cost_cny}`].filter(Boolean).join(" · ")}
                         </summary>
-                        {r.reason && <p className="mt-1.5 text-xs" style={muted}>{r.reason}</p>}
+                        {r.reason && <p className="mt-1.5 text-xs text-ink-muted">{r.reason}</p>}
                         {r.results?.cognition_updates?.map((u, j) => (
-                          <div key={j} className="mt-2 pt-2 text-xs space-y-1" style={{ borderTop: "1px solid var(--veil-hairline)" }}>
+                          <div key={j} className="mt-2 pt-2 text-xs space-y-1 border-t border-hairline">
                             <p className="whitespace-pre-wrap">
                               {u.replace_old_text && `旧：${u.replace_old_text}\n`}
                               {u.text || section.relationship?.items?.find((item) => item.id === u.item_id)?.text}
                             </p>
-                            {u.reason && <p style={muted}>{u.reason}</p>}
-                            {!!u.evidence_refs?.length && <p style={muted}>依据：{u.evidence_refs.join("、")}</p>}
+                            {u.reason && <p className="text-ink-muted">{u.reason}</p>}
+                            {!!u.evidence_refs?.length && <p className="text-ink-muted">依据：{u.evidence_refs.join("、")}</p>}
                           </div>
                         ))}
                       </details>
@@ -295,18 +294,18 @@ export function MemoryCognitionPanel() {
                   </div>
                 </article>
               )}
-              <article className="rounded-[22px] p-5 space-y-3" style={surface}>
+              <article className="rounded-[22px] p-5 space-y-3 veil-card-strong text-ink">
                 <h2 className="text-[14px] font-semibold">历史情境经验</h2>
                 <div className="space-y-2">
                   {(cognition.consolidation.experience_candidates || []).map((item, i) => (
-                    <details className="rounded-[14px] p-3 text-[13px]" style={{ backgroundColor: "var(--veil-surface-muted)" }} key={item.id || i}>
+                    <details className="rounded-[14px] p-3 text-[13px] bg-surface-muted" key={item.id || i}>
                       <summary className="cursor-pointer select-none font-medium">{item.trigger_condition || item.experience_type || "情境经验"}</summary>
                       {item.guidance && <p className="mt-2 text-[13px] leading-relaxed whitespace-pre-wrap">{item.guidance}</p>}
-                      {item.reason && <p className="mt-1.5 text-xs" style={muted}>{item.reason}</p>}
-                      {!!item.evidence_refs?.length && <p className="mt-1 text-xs" style={muted}>依据：{item.evidence_refs.join("、")}</p>}
+                      {item.reason && <p className="mt-1.5 text-xs text-ink-muted">{item.reason}</p>}
+                      {!!item.evidence_refs?.length && <p className="mt-1 text-xs text-ink-muted">依据：{item.evidence_refs.join("、")}</p>}
                     </details>
                   ))}
-                  {!cognition.consolidation.experience_candidates?.length && <p className="text-xs" style={muted}>暂无历史经验</p>}
+                  {!cognition.consolidation.experience_candidates?.length && <p className="text-xs text-ink-muted">暂无历史经验</p>}
                 </div>
                 {(cognition.consolidation.experience_paging?.page || 0) < (cognition.consolidation.experience_paging?.pages || 0) && (
                   <MemoryButton disabled={experienceLoading} onClick={() => void moreExperience()}>加载更多经验</MemoryButton>

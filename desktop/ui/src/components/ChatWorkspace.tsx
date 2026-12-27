@@ -46,7 +46,6 @@ interface ChatWorkspaceProps {
   intent: ChatIntent;
   onNavigate: (id: NavId) => void;
   onOpenLifeRecord: (id: string) => void;
-  onOpenMemoryReview: () => void;
   onToggleFavorite: (id: string, favorite: boolean) => Promise<boolean>;
   phonePush?: MobilePushState | null;
   onPhonePush?: (enabled: boolean) => void;
@@ -79,7 +78,6 @@ export function ChatWorkspace({
   intent,
   onNavigate,
   onOpenLifeRecord,
-  onOpenMemoryReview,
   onToggleFavorite,
   phonePush,
   onPhonePush,
@@ -310,8 +308,7 @@ export function ChatWorkspace({
       {archiveContext && (
         <button
           type="button"
-          className="text-xs self-center rounded-full px-3 py-1 cursor-pointer"
-          style={{ color: "var(--veil-accent)", background: "var(--veil-accent-soft)" }}
+          className="text-xs self-center rounded-full px-3 py-1 cursor-pointer text-accent bg-accent-soft"
           onClick={() => { ++locateSeq.current; setArchiveContext(null); setJumpTo(null); }}
         >
           返回当前聊天
@@ -323,7 +320,6 @@ export function ChatWorkspace({
         arrivalReady={!!snapshot && !archiveContext}
         onOpenLifeRecord={onOpenLifeRecord}
         onUndoCalendar={(id) => void api("/api/life", { undo_auto: id }).catch(fail)}
-        onOpenMemoryReview={onOpenMemoryReview}
         approvalSlot={
           !archiveContext ? (
             <PendingApprovalCards approvals={approvals} error={approvalError} onDecide={decideApproval} target={approvalTarget} />
@@ -348,7 +344,7 @@ export function ChatWorkspace({
         onAnswerApproval={async (id, answer) => {
           try {
             await api("/api/approve", { id, answer });
-            setSnapshot((old) => old && { ...old, pending: null });
+            setSnapshot(old => old?.pending === id ? {...old, pending: null} : old);
           } catch (e) {
             fail(e);
           }
@@ -432,8 +428,7 @@ export function ChatWorkspace({
           </button>
           <button
             type="button"
-            className="px-4 py-2 rounded-full text-sm cursor-pointer"
-            style={{ color: "var(--veil-danger)", background: "var(--veil-surface-muted)" }}
+            className="px-4 py-2 rounded-full text-sm cursor-pointer text-danger bg-surface-muted"
             disabled={deleting}
             onClick={deleteMessage}
           >
@@ -443,10 +438,10 @@ export function ChatWorkspace({
       </ModalShell>
       <ModalShell open={confirmNew} onClose={() => setConfirmNew(false)} ariaLabel="新对话" maxWidth="max-w-[320px]" zIndex="z-[90]" role="alertdialog">
         <h2 className="text-base font-medium">开启新对话？</h2>
-        <p className="mt-2 text-sm" style={{color:"var(--veil-ink-muted)"}}>历史聊天会保留，只重置当前对话上下文。</p>
+        <p className="mt-2 text-sm text-ink-muted">历史聊天会保留，只重置当前对话上下文。</p>
         <div className="flex justify-end gap-2 mt-4">
           <button type="button" onClick={() => setConfirmNew(false)} className="px-4 py-2 rounded-full text-sm">取消</button>
-          <button type="button" disabled={newConversationDisabled} onClick={() => { if (newConversationDisabled || lock.current) return; setConfirmNew(false); setChatSettingsOpen(false); void delivery.send("/new"); }} className="px-4 py-2 rounded-full text-sm" style={{background:"var(--veil-accent-soft)",color:"var(--veil-accent)"}}>开始</button>
+          <button type="button" disabled={newConversationDisabled} onClick={() => { if (newConversationDisabled || lock.current) return; setConfirmNew(false); setChatSettingsOpen(false); void delivery.send("/new"); }} className="px-4 py-2 rounded-full text-sm bg-accent-soft text-accent">开始</button>
         </div>
       </ModalShell>
       <ChatSettingsDrawer

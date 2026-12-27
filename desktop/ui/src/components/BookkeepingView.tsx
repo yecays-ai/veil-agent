@@ -82,7 +82,6 @@ export function BookkeepingView({
     const palette = Object.fromEntries(paletteKeys.map((key) => [key, style.getPropertyValue("--veil-" + key).trim()]));
     const { safeTop, safeBottom } = readSafeInsets();
     target.postMessage({ type: "bookkeepingTheme", theme: themeRef.current, memberNames: namesRef.current, palette, safeTop, safeBottom }, TARGET_ORIGIN);
-    target.postMessage({ type: "bookkeepingRefresh", alpha: 0.78, refresh: false }, TARGET_ORIGIN);
   };
 
   useLayoutEffect(() => {

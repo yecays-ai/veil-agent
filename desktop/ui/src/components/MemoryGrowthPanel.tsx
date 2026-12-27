@@ -2,7 +2,6 @@ import { useState } from "react";
 import {
   field,
   format as stamp,
-  hairlineBottom,
   MemoryButton,
   MemoryMarkdownReport,
   muted,
@@ -81,7 +80,7 @@ export function MemoryGrowthPanel({ initialGrowth, restricted = false }: { initi
 
   return (
     <section>
-      {(error || notice) && <p className="text-xs" style={muted} role={error ? "alert" : "status"}>{error || notice}</p>}
+      {(error || notice) && <p className="text-xs text-ink-muted" role={error ? "alert" : "status"}>{error || notice}</p>}
       <div className="flex items-center justify-between">
         <h2 className="font-editorial text-[20px]">记忆变化</h2>
         <div className="flex gap-1">
@@ -104,7 +103,7 @@ export function MemoryGrowthPanel({ initialGrowth, restricted = false }: { initi
           历史记录不完整：{currentGrowth.summary.history_incomplete_reason || "部分变化无法精确重建"}
         </p>
       )}
-      <p className="text-xs mt-2" style={muted}>
+      <p className="text-xs mt-2 text-ink-muted">
         {growthLoading
           ? "读取更新记录中…"
           : !currentGrowth
@@ -115,7 +114,7 @@ export function MemoryGrowthPanel({ initialGrowth, restricted = false }: { initi
       </p>
 
       {growthLoading ? null : !currentGrowth ? (
-        <p className="text-xs py-4" style={muted}>无法读取记忆增长数据</p>
+        <p className="text-xs py-4 text-ink-muted">无法读取记忆增长数据</p>
       ) : shown.length ? (
         <div className="mt-5 flex items-end gap-1.5 h-24" aria-label="记忆变化图">
           {shown.map((day) => {
@@ -138,7 +137,7 @@ export function MemoryGrowthPanel({ initialGrowth, restricted = false }: { initi
           })}
         </div>
       ) : (
-        <p className="text-xs py-4" style={muted}>暂无记录</p>
+        <p className="text-xs py-4 text-ink-muted">暂无记录</p>
       )}
 
       {!restricted && (
@@ -167,42 +166,42 @@ export function MemoryGrowthPanel({ initialGrowth, restricted = false }: { initi
             />
           )}
           {dayDetails && (
-            <div className="mt-3 rounded-[20px] p-4 sm:p-5 space-y-3" style={surface}>
-              <div className="flex items-center justify-between gap-2 pb-2.5" style={hairlineBottom}>
+            <div className="mt-3 rounded-[20px] p-4 sm:p-5 space-y-3 veil-card-strong text-ink">
+              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-hairline">
                 <div className="flex items-baseline gap-2">
                   <span className="font-mono-num text-[13.5px] font-semibold">{dayDetails.date}</span>
-                  <span className="text-[12px]" style={muted}>实际变更{dayDetails.changes?.length ? ` · ${dayDetails.changes.length} 条` : ""}</span>
+                  <span className="text-[12px] text-ink-muted">实际变更{dayDetails.changes?.length ? ` · ${dayDetails.changes.length} 条` : ""}</span>
                 </div>
                 <button type="button" onClick={() => setDayDetails(null)} className="px-2.5 py-1 rounded-full text-[11.5px] cursor-pointer hover:bg-black/[0.04]" style={muted}>
                   收起
                 </button>
               </div>
               {dayDetails.changes?.length ? (
-                <div className="divide-y max-h-[300px] overflow-y-auto veil-scroll pr-1" style={{ borderColor: "var(--veil-hairline)" }}>
+                <div className="divide-y max-h-[300px] overflow-y-auto veil-scroll pr-1 border-hairline">
                   {dayDetails.changes.map((ch, i) => (
                     <div key={i} className="py-2.5 first:pt-0 last:pb-0 space-y-1">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-2 min-w-0">
                           {ch.kind_label && (
-                            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0" style={{ backgroundColor: "var(--veil-accent-soft)", color: "var(--veil-accent)" }}>
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0 bg-accent-soft text-accent">
                               {ch.kind_label}
                             </span>
                           )}
                           <span className="text-[13px] font-medium break-words min-w-0">{ch.title || ch.memory_id || "记忆记录"}</span>
                         </div>
-                        {ch.time && <span className="font-mono-num text-[11px] shrink-0" style={muted}>{stamp(ch.time)}</span>}
+                        {ch.time && <span className="font-mono-num text-[11px] shrink-0 text-ink-muted">{stamp(ch.time)}</span>}
                       </div>
-                      {ch.summary && <p className="text-[12px] leading-relaxed break-words pl-0.5" style={{ color: "var(--veil-ink-secondary)" }}>{ch.summary}</p>}
+                      {ch.summary && <p className="text-[12px] leading-relaxed break-words pl-0.5 text-ink-secondary">{ch.summary}</p>}
                     </div>
                   ))}
                 </div>
               ) : (
-                <p className="text-[12.5px]" style={muted}>当天没有记忆变更记录</p>
+                <p className="text-[12.5px] text-ink-muted">当天没有记忆变更记录</p>
               )}
               {!!dayDetails.maintenance_logs?.length && (
-                <details className="pt-2" style={{ borderTop: "1px solid var(--veil-hairline)" }}>
-                  <summary className="text-[12px] cursor-pointer select-none" style={muted}>系统维护日志（{dayDetails.maintenance_logs.length}）</summary>
-                  <div className="mt-2 space-y-1 text-[11.5px]" style={muted}>
+                <details className="pt-2 border-t border-hairline">
+                  <summary className="text-[12px] cursor-pointer select-none text-ink-muted">系统维护日志（{dayDetails.maintenance_logs.length}）</summary>
+                  <div className="mt-2 space-y-1 text-[11.5px] text-ink-muted">
                     {dayDetails.maintenance_logs.map((m, i) => (
                       <p key={i} className="break-words">{[stamp(m.time), m.operation, m.status].filter(Boolean).join(" · ")}</p>
                     ))}

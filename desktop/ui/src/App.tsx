@@ -110,7 +110,7 @@ function useMediaQuery(query: string) {
   return matches;
 }
 
-export default function App() {
+function useNavigation() {
   const home = () => {
     if (!mayNavigate()) return;
     setActiveNav("home");
@@ -118,12 +118,11 @@ export default function App() {
   const [activeNav, setActiveNav] = useState<NavId>(() => mapView(params.get("view")));
   const [initialPhoneAppearance, setInitialPhoneAppearance] = useState(() => params.get("view") === "appearance");
   const [navTarget, setNavTarget] = useState<{
-    review: boolean;
     instruction?: string;
     life?: string;
     ledger: "home" | "wallet" | "api_budget";
     cognition: MemoryTab;
-  }>({ review: false, ledger: detachedView === "me" ? "wallet" : "home", cognition: memoryTab(params.get("view")) });
+  }>({ ledger: detachedView === "me" ? "wallet" : "home", cognition: memoryTab(params.get("view")) });
   useEffect(() => {
     if (!phone) return;
     let view = NATIVE_VIEW[activeNav];
@@ -138,22 +137,62 @@ export default function App() {
   const pushIntent = (next: ChatIntentPayload) =>
     setChatIntent({ ...next, seq: ++intentSeq.current });
 
+  useEffect(() => {
+    const bridge = window.veilDesktop;
+    const open = (view: string, target?: string) => {
+      if (!mayNavigate()) return false;
+      const section = view === "chat" && target === "favorites" ? "favorites" : mapView(view);
+      startTransition(() => setActiveNav(section));
+      if (view === "chat" && target?.startsWith("date:")) pushIntent({ type: "date", day: target.slice(5) });
+      if (section === "memory-vault") setNavTarget((t) => ({ ...t, cognition: memoryTab(view) }));
+      if (view === "instructions") setNavTarget((t) => ({ ...t, instruction: target }));
+      if (view === "bookkeeping") setNavTarget((t) => ({ ...t, ledger: target === "api_budget" ? "api_budget" : "home" }));
+      return true;
+    };
+    const openNotification = (id?: string) => {
+      if (open("chat")) pushIntent({ type: "notification", id });
+    };
+
+    const off = [
+      bridge.onShowView?.(open),
+      bridge.onShowActivity?.(() => open("activity")),
+      bridge.onShowSettings?.(() => open("more")),
+      bridge.onOpenApprovals?.(openNotification),
+      bridge.onOpenLifeRecord?.((id) => { if (open("life")) setNavTarget((t) => ({ ...t, life: id })); }),
+      bridge.onOpenInstruction?.((id) => open("instructions", id)),
+    ];
+    const offPush = phone?.setPushRouteHandler((route) => openNotification(route.startsWith("approval=") ? route.slice(9) : undefined));
+    return () => {
+      off.forEach((unsubscribe) => { if (typeof unsubscribe === "function") unsubscribe(); });
+      offPush?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    phone?.setMobileView(activeNav === "chat", document.querySelector<HTMLElement>("[data-chat-scroll]"));
+  }, [activeNav]);
+
+  const nav = (id: NavId, cognition: MemoryTab = "memories") => {
+    if (detached && id !== activeNav && !(detachedView === "chat" && ["chat", "favorites"].includes(id))) {
+      void window.veilDesktop.focusView?.(id === "memory-vault" ? MEMORY_VIEWS[cognition] : NATIVE_VIEW[id] || "chat", id === "favorites" ? "favorites" : undefined);
+      return false;
+    }
+    if ((id !== activeNav || (id === "memory-vault" && cognition !== navTarget.cognition)) && !mayNavigate()) return false;
+    if (id === "memory-vault") setNavTarget((t) => ({ ...t, cognition }));
+    if (id === "chat") pushIntent({ type: "clearArchive" });
+    startTransition(() => setActiveNav(id));
+    return true;
+  };
+
+  return {activeNav, navTarget, setNavTarget, nav, home, initialPhoneAppearance, setInitialPhoneAppearance, chatIntent, pushIntent};
+}
+
+function useAppearance() {
   const [theme, setTheme] = useState<ThemeId>(initialTheme);
   const [appearance, setAppearance] = useState<DesktopAppearance>(loadAppearance);
   const [wallpaperUrl, updateWallpaper] = useStoredString("veil.desktop.wallpaper");
   const [chatWallpaperUrl, updateChatWallpaper] = useStoredString("veil.desktop.chat-wallpaper");
-  const narrow = useMediaQuery("(max-width:600px)");
-  const compactActivity = useMediaQuery("(width < 1024px), (height < 560px)");
-  const mobile = !!phone || narrow;
-  const [selectedProvider, setSelectedProvider] = useState<string | null>(null);
-  const [sidebarExpanded, setSidebarExpanded] = useState(false);
-  const [pushState, setPushState] = useState<MobilePushState | null>(null);
-  const [favorites, setFavorites] = useState<ChatMessage[]>([]);
-  const stickerCatalog = useStickerCatalog();
   const [avatar, setAvatar] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const fail = (e: unknown) => setError(errorMessage(e));
-
   const updateAppearance = (next: DesktopAppearance) => {
     setAppearance(next);
     saveAppearance(next);
@@ -179,53 +218,71 @@ export default function App() {
       const found = THEME_OPTIONS.find((t) => t.native === v?.visualTheme)?.id;
       if (found) setTheme(found);
     };
-    const open = (view: string, target?: string) => {
-      if (!mayNavigate()) return false;
-      startTransition(() => setActiveNav(mapView(view)));
-      if (view === "chat" && target === "favorites") startTransition(() => setActiveNav("favorites"));
-      if (view === "chat" && target?.startsWith("date:")) pushIntent({ type: "date", day: target.slice(5) });
-      if (mapView(view) === "memory-vault") setNavTarget((t) => ({ ...t, cognition: memoryTab(view) }));
-      if (view === "instructions") setNavTarget((t) => ({ ...t, instruction: target }));
-      if (view === "bookkeeping") setNavTarget((t) => ({ ...t, ledger: target === "api_budget" ? "api_budget" : "home" }));
-      return true;
-    };
-    const openNotification = (id?: string) => {
-      if (open("chat")) pushIntent({ type: "notification", id });
-    };
-
     void bridge.getVisualTheme?.().then(applyTheme);
     void bridge.getAvatar().then(setAvatar).catch(() => {});
     if (bridge.getBackground && localStorage.getItem("veil.desktop.wallpaper") === null)
       void bridge.getBackground().then((bg) => { if (localStorage.getItem("veil.desktop.wallpaper") === null) updateWallpaper(bg); }).catch(() => {});
     const appearanceChanged = (event: StorageEvent) => { if (event.key === APPEARANCE_KEY) setAppearance(loadAppearance()); };
     window.addEventListener("storage", appearanceChanged);
-    if (chatScope) void fetchStickerCatalog().catch(() => {});
-
-    const off = [
-      bridge.onShowView?.(open),
-      bridge.onShowActivity?.(() => open("activity")),
-      bridge.onShowSettings?.(() => open("more")),
-      bridge.onOpenApprovals?.(openNotification),
-      bridge.onOpenLifeRecord?.((id) => { if (open("life")) setNavTarget((t) => ({ ...t, life: id })); }),
-      bridge.onOpenInstruction?.((id) => open("instructions", id)),
-      bridge.onThemeChanged?.(applyTheme),
-      bridge.onAvatarChanged?.(setAvatar),
-    ];
-    const offPush = phone?.setPushRouteHandler((route) => openNotification(route.startsWith("approval=") ? route.slice(9) : undefined));
+    const offTheme = bridge.onThemeChanged?.(applyTheme);
+    const offAvatar = bridge.onAvatarChanged?.(setAvatar);
     return () => {
       window.removeEventListener("storage", appearanceChanged);
-      off.forEach((unsubscribe) => { if (typeof unsubscribe === "function") unsubscribe(); });
-      offPush?.();
+      offTheme?.();
+      offAvatar?.();
     };
   }, []);
+  return {
+    theme, selectTheme, appearance, updateAppearance, avatar, setAvatar,
+    wallpaperUrl, updateWallpaper, chatWallpaperUrl, updateChatWallpaper,
+  };
+}
+
+function PhoneHeader({activeNav, home}: {activeNav: NavId; home: () => void}) {
+  if (["chat", "ledger", "journal", "activity", "footprints"].includes(activeNav)) return null;
+  return (
+    <header className="veil-phone-header shrink-0 px-3">
+      <div className="h-10 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          className="inline-flex items-center gap-0.5 px-1.5 h-9 rounded-full text-[14.5px] font-medium cursor-pointer veil-press text-accent"
+          onClick={home}
+          aria-label="返回主页"
+        >
+          <span aria-hidden="true" className="text-[19px] leading-none -mt-0.5">‹</span>
+          <span>桌面</span>
+        </button>
+        {MOBILE_NAV_TITLE[activeNav] && (
+          <span className="text-[15px] font-semibold truncate">{MOBILE_NAV_TITLE[activeNav]}</span>
+        )}
+        <span className="w-[56px] shrink-0" aria-hidden="true" />
+      </div>
+    </header>
+  );
+}
+
+export default function App() {
+  const {
+    activeNav, navTarget, setNavTarget, nav, home, initialPhoneAppearance, setInitialPhoneAppearance, chatIntent, pushIntent,
+  } = useNavigation();
+  const {
+    theme, selectTheme, appearance, updateAppearance, avatar, setAvatar,
+    wallpaperUrl, updateWallpaper, chatWallpaperUrl, updateChatWallpaper,
+  } = useAppearance();
+  const narrow = useMediaQuery("(max-width:600px)");
+  const compactActivity = useMediaQuery("(width < 1024px), (height < 560px)");
+  const mobile = !!phone || narrow;
+  const [selectedProvider, setSelectedProvider] = useState<string | null>(null);
+  const [sidebarExpanded, setSidebarExpanded] = useState(false);
+  const [pushState, setPushState] = useState<MobilePushState | null>(null);
+  const [favorites, setFavorites] = useState<ChatMessage[]>([]);
+  const stickerCatalog = useStickerCatalog();
+  const [error, setError] = useState("");
+  const fail = (e: unknown) => setError(errorMessage(e));
 
   useEffect(() => {
-    phone?.setMobileView(activeNav === "chat", document.querySelector<HTMLElement>("[data-chat-scroll]"));
-  }, [activeNav]);
-
-  useEffect(() => {
-    if (!phone) return;
-    return phone.configurePush(setPushState);
+    if (chatScope) void fetchStickerCatalog().catch(() => {});
+    return phone?.configurePush(setPushState);
   }, []);
 
   const draft = useChatDraft();
@@ -263,18 +320,6 @@ export default function App() {
     const allStickers = stickerCatalog.packs.flatMap((p) => p.stickers);
     return favorites.map((m) => decorateChatMessage(m, allStickers, stickerCatalog.history));
   }, [favorites, stickerCatalog]);
-
-  const nav = (id: NavId, cognition: MemoryTab = "memories") => {
-    if (detached && id !== activeNav && !(detachedView === "chat" && ["chat", "favorites"].includes(id))) {
-      void window.veilDesktop.focusView?.(id === "memory-vault" ? MEMORY_VIEWS[cognition] : NATIVE_VIEW[id] || "chat", id === "favorites" ? "favorites" : undefined);
-      return false;
-    }
-    if ((id !== activeNav || (id === "memory-vault" && cognition !== navTarget.cognition)) && !mayNavigate()) return false;
-    if (id === "memory-vault") setNavTarget((t) => ({ ...t, cognition }));
-    if (id === "chat") pushIntent({ type: "clearArchive" });
-    startTransition(() => setActiveNav(id));
-    return true;
-  };
 
   const changeModel = (id: string) => void api("/api/models/use", { role: "peter", model: id }).catch(fail);
   const changeEffort = (next: ReasoningEffort) => {
@@ -358,7 +403,6 @@ export default function App() {
           void window.veilDesktop.openLifeRecord(id).then((opened) => { if (!opened) setError("无法打开生活记录"); }).catch(fail);
         } else if (nav("journal")) setNavTarget((t) => ({ ...t, life: id }));
       }}
-      onOpenMemoryReview={() => { setNavTarget((t) => ({ ...t, review: true })); nav("diagnostics"); }}
       onToggleFavorite={toggleFavorite}
       phonePush={phone ? pushState : undefined}
       onPhonePush={phone ? (enabled) => void phone.setPushEnabled(enabled) : undefined}
@@ -368,6 +412,11 @@ export default function App() {
   );
 
   const sections: Partial<Record<NavId, React.ReactNode>> = {
+    favorites: phone && (
+      <div className="p-4 overflow-y-auto veil-scroll flex-1" style={{paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)"}}>
+        <FavoritesPanelContent {...favoriteProps} />
+      </div>
+    ),
     journal: (
       <LiveLifeRecordsView
         mode={mode}
@@ -437,8 +486,6 @@ export default function App() {
         scope={detached && ["context", "instructions", "diagnostics"].includes(detachedView || "") ? (detachedView as "context" | "instructions" | "diagnostics") : undefined}
         targetInstructionId={navTarget.instruction}
         readContext={timeline.readContext}
-        openReview={navTarget.review}
-        onCloseReview={() => setNavTarget((t) => ({ ...t, review: false }))}
       />
     ),
     settings: (
@@ -455,24 +502,9 @@ export default function App() {
     ),
   };
 
-  const pageContent =
-    activeNav === "favorites" ? (
-      phone ? (
-        <div
-          className="p-4 overflow-y-auto veil-scroll flex-1"
-          style={mobile ? { paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)" } : undefined}
-        >
-          <FavoritesPanelContent {...favoriteProps} />
-        </div>
-      ) : (
-        chatPage
-      )
-    ) : (
-      sections[activeNav] || chatPage
-    );
   const page = (
     <Suspense fallback={<div className="flex-1" />}>
-      {pageContent}
+      {sections[activeNav] || chatPage}
       {!phone && <SecondaryDrawer activeSection={activeNav} onClose={() => nav("chat")} {...favoriteProps} />}
     </Suspense>
   );
@@ -488,114 +520,78 @@ export default function App() {
 
   const chatAppearance = activeNav === "chat" || (activeNav === "favorites" && !phone);
   const activeWallpaper = chatAppearance ? chatWallpaperUrl || wallpaperUrl : wallpaperUrl;
-  const appearanceLayers = <>
-    {appearance.globalCustomCss && <style id="veil-global-custom-css">{appearance.globalCustomCss}</style>}
-    {chatAppearance && appearance.chatCustomCss && <style id="veil-chat-custom-css">{appearance.chatCustomCss}</style>}
-    <VeilWallpaperLayer imageUrl={activeWallpaper} opacity={appearance.wallpaperOpacity} blur={appearance.wallpaperBlur} readingPage={!chatAppearance} />
-  </>;
-
-  if (phone) {
-    if (activeNav === "home") {
-      const lastChat = [...timeline.messages]
-        .reverse()
-        .find((m) => (m.sender === "peter" || m.sender === "user") && !m.recalled && m.content?.trim());
-      const liveSummary = {
-        characterName: displayName,
-        userName,
-        daysTogether: timeline.together.days,
-        sinceDate: timeline.together.since || "",
-        balanceYuan: timeline.balance,
-        lastMessageText: previewChatText(lastChat?.content?.trim() || ""),
-        quotes: favoriteMessages.filter(m => m.sender === "peter" && m.content && !m.media && (!m.kind || m.kind === "text")).map(m => m.content),
-        lifeRevision: timeline.lifeRevision,
-        footprintRevision: timeline.snapshot?.footprint_revision,
-        activityStats: timeline.snapshot?.activity_stats,
-        lastMessageTime: lastChat?.timestamp || "",
-        lastMessageAuthor: lastChat?.sender === "user" ? userName : displayName,
-        wallpaperUrl,
-        connected: Boolean(timeline.snapshot),
-      };
-      return (
-        <Suspense fallback={<div className="w-screen h-[100lvh]" style={{ background: "var(--veil-outer-bg)" }} />}>
-          {appearance.globalCustomCss && <style id="veil-global-custom-css">{appearance.globalCustomCss}</style>}
-          <PhoneHomeShell
-            theme={theme}
-            summary={liveSummary}
-            avatarUrl={avatar}
-            phonePush={pushState}
-            onPhonePush={(enabled) => void phone.setPushEnabled(enabled)}
-            onSelectTheme={selectTheme}
-            initialAppearance={initialPhoneAppearance}
-            onCloseAppearance={() => setInitialPhoneAppearance(false)}
-            onOpenView={(view) => {
-              setInitialPhoneAppearance(false);
-              nav(mapView(view));
-            }}
-          />
-        </Suspense>
-      );
-    }
-
-    const isLedger = activeNav === "ledger";
-    const hasSecondaryHeader = !["chat", "ledger", "journal", "activity", "footprints"].includes(activeNav);
-    const headerOwnsSafeTop = hasSecondaryHeader || activeNav === "journal" || isLedger;
+  const globalCss = appearance.globalCustomCss && <style id="veil-global-custom-css">{appearance.globalCustomCss}</style>;
+  if (phone && activeNav === "home") {
+    const lastChat = [...timeline.messages]
+      .reverse()
+      .find((m) => (m.sender === "peter" || m.sender === "user") && !m.recalled && m.content?.trim());
+    const liveSummary = {
+      characterName: displayName,
+      userName,
+      daysTogether: timeline.together.days,
+      sinceDate: timeline.together.since || "",
+      balanceYuan: timeline.balance,
+      lastMessageText: previewChatText(lastChat?.content?.trim() || ""),
+      quotes: favoriteMessages.filter(m => m.sender === "peter" && m.content && !m.media && (!m.kind || m.kind === "text")).map(m => m.content),
+      lifeRevision: timeline.lifeRevision,
+      footprintRevision: timeline.snapshot?.footprint_revision,
+      activityStats: timeline.snapshot?.activity_stats,
+      lastMessageTime: lastChat?.timestamp || "",
+      lastMessageAuthor: lastChat?.sender === "user" ? userName : displayName,
+      wallpaperUrl,
+      connected: Boolean(timeline.snapshot),
+    };
     return (
-      <main
-        data-phone-app={activeNav}
-        data-has-wallpaper={activeWallpaper ? "true" : undefined}
-        className="veil-backdrop veil-chat-atmosphere relative isolate w-full h-full flex flex-col overflow-hidden"
-        style={{
-          paddingTop: headerOwnsSafeTop ? undefined : "var(--phone-nav-top, env(safe-area-inset-top, 0px))",
-        }}
-      >
-        {appearanceLayers}
-        <div className="relative z-10 flex-1 flex flex-col min-h-0">
-          {hasSecondaryHeader && (
-            <header
-              className="shrink-0 px-3"
-              style={{
-                paddingTop: "var(--phone-nav-top, env(safe-area-inset-top, 0px))",
-                borderBottom: "1px solid var(--veil-hairline)",
-                backgroundColor: "var(--veil-glass)",
-                backdropFilter: "blur(20px) saturate(150%)",
-                WebkitBackdropFilter: "blur(20px) saturate(150%)",
-              }}
-            >
-              <div className="h-10 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  className="inline-flex items-center gap-0.5 px-1.5 h-9 rounded-full text-[14.5px] font-medium cursor-pointer veil-press"
-                  style={{ color: "var(--veil-accent)" }}
-                  onClick={home}
-                  aria-label="返回主页"
-                >
-                  <span aria-hidden="true" className="text-[19px] leading-none -mt-0.5">‹</span>
-                  <span>桌面</span>
-                </button>
-                {MOBILE_NAV_TITLE[activeNav] && (
-                  <span className="text-[15px] font-semibold truncate">{MOBILE_NAV_TITLE[activeNav]}</span>
-                )}
-                <span className="w-[56px] shrink-0" aria-hidden="true" />
-              </div>
-            </header>
-          )}
-          {errorBanner}
-          {page}
-        </div>
-      </main>
+      <Suspense fallback={<div className="w-screen h-[100lvh]" style={{ background: "var(--veil-outer-bg)" }} />}>
+        {globalCss}
+        <PhoneHomeShell
+          theme={theme}
+          summary={liveSummary}
+          avatarUrl={avatar}
+          phonePush={pushState}
+          onPhonePush={(enabled) => void phone.setPushEnabled(enabled)}
+          onSelectTheme={selectTheme}
+          initialAppearance={initialPhoneAppearance}
+          onCloseAppearance={() => setInitialPhoneAppearance(false)}
+          onOpenView={(view) => {
+            setInitialPhoneAppearance(false);
+            nav(mapView(view));
+          }}
+        />
+      </Suspense>
     );
   }
 
+  const desktop = !phone && !detached;
+  const safeTop = phone && ["chat", "activity", "footprints"].includes(activeNav);
+  const workspace = (
+    <main data-phone-app={phone ? activeNav : undefined} data-has-wallpaper={activeWallpaper ? "true" : undefined}
+      className={"veil-chat-atmosphere relative isolate flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden " +
+        (phone ? "veil-backdrop w-full h-full" : desktop ? "sm:my-[6px] sm:mr-[6px] sm:rounded-[24px] border border-hairline" : "")}
+      style={safeTop ? {paddingTop: "var(--phone-nav-top, env(safe-area-inset-top, 0px))"} : undefined}>
+      {globalCss}
+      {chatAppearance && appearance.chatCustomCss && <style id="veil-chat-custom-css">{appearance.chatCustomCss}</style>}
+      <VeilWallpaperLayer imageUrl={activeWallpaper} opacity={appearance.wallpaperOpacity} blur={appearance.wallpaperBlur} readingPage={!chatAppearance} />
+      <div className={"relative z-10 flex-1 flex flex-col min-w-0 min-h-0" + (desktop && !models.length ? " pt-9" : "")}>
+        {phone && <PhoneHeader activeNav={activeNav} home={home} />}
+        {desktop && <>
+          <div data-window-drag aria-hidden="true" className="veil-window-drag absolute top-0 left-0 right-[110px] h-9 z-20" />
+          {models.length > 0 && <TopModelIsland {...modelIsland} />}
+        </>}
+        {errorBanner}
+        {page}
+      </div>
+    </main>
+  );
+  if (phone) return workspace;
+  const controls = <NativeWindowControls detachedView={detachedView} mayNavigate={mayNavigate} />;
   if (detachedView)
     return (
-      <div className="veil-backdrop w-screen h-[100dvh] overflow-hidden flex flex-col" style={{ background: "var(--veil-shell-solid)" }}>
-        <header className="shrink-0 flex justify-end px-3 py-1 veil-window-drag" style={{ borderBottom: "1px solid var(--veil-hairline)" }}>
-          <NativeWindowControls detachedView={detachedView} mayNavigate={mayNavigate} />
+      <div className="veil-backdrop w-screen h-[100dvh] overflow-hidden flex flex-col bg-shell-solid">
+        <header className="shrink-0 flex justify-end px-3 py-1 veil-window-drag border-b border-hairline">
+          {controls}
         </header>
-        <main data-has-wallpaper={activeWallpaper ? "true" : undefined} className="veil-chat-atmosphere relative isolate flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden">
-          {appearanceLayers}
-          <div className="relative z-10 flex flex-1 flex-col min-h-0">{errorBanner}{page}</div>
-        </main>
+        {workspace}
       </div>
     );
 
@@ -613,7 +609,7 @@ export default function App() {
         } as CSSProperties}
       >
         <div className="absolute top-2.5 right-3.5 z-40 flex items-center gap-1" aria-label="窗口控制">
-          <NativeWindowControls detachedView={detachedView} mayNavigate={mayNavigate} />
+          {controls}
         </div>
         <LeftNavigationRail
           activeNav={activeNav}
@@ -631,21 +627,7 @@ export default function App() {
           peterName={displayName}
           peterAvatarUrl={avatar}
         />
-        <main
-          data-has-wallpaper={activeWallpaper ? "true" : undefined}
-          className="flex-1 flex flex-col min-w-0 min-h-0 relative veil-chat-atmosphere overflow-hidden isolate sm:my-[6px] sm:mr-[6px] sm:rounded-[24px]"
-          style={{ border: "1px solid var(--veil-hairline)" }}
-        >
-          {appearanceLayers}
-          <div className={"relative z-10 flex-1 flex flex-col min-w-0 min-h-0" + (!models.length ? " pt-9" : "")}>
-            <div data-window-drag aria-hidden="true" className="veil-window-drag absolute top-0 left-0 right-[110px] h-9 z-20" />
-            {models.length > 0 && (
-              <TopModelIsland {...modelIsland} />
-            )}
-            {errorBanner}
-            {page}
-          </div>
-        </main>
+        {workspace}
       </div>
     </div>
   );

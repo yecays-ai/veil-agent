@@ -1,7 +1,7 @@
 import React, { useRef, useState } from "react";
-import { Check, ChevronLeft, SlidersHorizontal, Upload } from "lucide-react";
+import { ChevronLeft, SlidersHorizontal, Upload } from "lucide-react";
 import type { ReasoningEffort, StickerPack, StickerPayload } from "../types/veil";
-import type { ModelPickerProps } from "./TopModelIsland";
+import {ModelChoices, ProviderChoices, type ModelPickerProps} from "./TopModelIsland";
 import {
   CoinDecisionIcon,
   GiftTrayIcon,
@@ -49,34 +49,19 @@ const tileShadow = { boxShadow: "var(--veil-shadow-bubble)" };
 const FIELD = "veil-card-strong focus:outline-none min-w-0";
 
 export function ComposerDrawer({
-  trayTab,
-  setTrayTab,
-  onChooseFiles,
-  compactMobile,
-  peterName,
-  reasoningEffort,
-  reasoningEffortOptions = [],
-  onChangeReasoningEffort,
-  modelPicker,
-  onOpenChatSettings,
-  stickerPacks,
-  onStickerCatalog,
-  onStickerUpload,
-  onSendSticker,
-  onSendTransfer,
-  onSendGift,
-  onSendWhisper,
-  onSendDecision,
-  onAddStickyNote,
+  trayTab, setTrayTab, onChooseFiles, compactMobile, peterName, modelPicker, onOpenChatSettings,
+  reasoningEffort, reasoningEffortOptions, onChangeReasoningEffort,
+  stickerPacks, onStickerCatalog, onStickerUpload, onSendSticker, onSendTransfer,
+  onSendGift, onSendWhisper, onSendDecision, onAddStickyNote,
 }: DrawerActions & {
   trayTab: TrayTab;
   setTrayTab: (tab: TrayTab) => void;
   onChooseFiles: (files: File[]) => void;
   compactMobile: boolean;
   peterName: string;
-  reasoningEffort?: ReasoningEffort;
-  reasoningEffortOptions?: ReasoningEffort[];
-  onChangeReasoningEffort?: (effort: ReasoningEffort) => void;
+  reasoningEffort: ReasoningEffort;
+  reasoningEffortOptions: ReasoningEffort[];
+  onChangeReasoningEffort: (effort: ReasoningEffort) => void;
   modelPicker?: ModelPickerProps;
   onOpenChatSettings?: () => void;
 }) {
@@ -123,8 +108,6 @@ export function ComposerDrawer({
           }
         : undefined;
   const Panel = submit ? "form" : "div";
-
-  const { selectedProvider: activeProviderId, providerModels = [] } = modelPicker || {};
 
   return (
     <div className={`${compactMobile && trayTab === "main" ? "px-4 pt-3.5 pb-3" : "h-full px-4 py-3"} flex flex-col overflow-y-auto veil-scroll`}>
@@ -173,7 +156,7 @@ export function ComposerDrawer({
       ) : (
         <Panel key={trayTab} className="flex-1 flex flex-col min-h-0" onSubmit={submit}>
           <div className="flex items-center justify-between mb-2 shrink-0">
-            <button type="button" onClick={() => setTrayTab("main")} className="inline-flex items-center gap-0.5 text-[12px] font-medium cursor-pointer" style={{ color: "var(--veil-ink-secondary)" }}>
+            <button type="button" onClick={() => setTrayTab("main")} className="inline-flex items-center gap-0.5 text-[12px] font-medium cursor-pointer text-ink-secondary">
               <ChevronLeft className="w-4 h-4" />
               <span>返回</span>
             </button>
@@ -187,91 +170,33 @@ export function ComposerDrawer({
 
           {trayTab === "models" && modelPicker && (
             <div className="flex-1 flex flex-col min-h-0 gap-2.5">
-              {reasoningEffortOptions.length > 0 && onChangeReasoningEffort && (
+              {reasoningEffortOptions.length > 0 && (
                 <div className="flex items-center gap-2 min-w-0 shrink-0">
-                  <span className="text-[11.5px] font-medium shrink-0" style={VEIL_MUTED}>思考</span>
-                  <div
-                    className="flex-1 min-w-0 flex items-center gap-0.5 p-0.5 rounded-full overflow-x-auto veil-no-scrollbar"
-                    style={{ backgroundColor: "var(--veil-surface-muted)", border: "1px solid var(--veil-hairline)" }}
-                  >
-                    {reasoningEffortOptions.map((opt) => {
-                      const active = reasoningEffort === opt;
-                      return (
-                        <button
-                          key={opt || "default"}
-                          type="button"
-                          onClick={() => onChangeReasoningEffort(opt)}
-                          className="flex-1 min-w-[44px] h-7 px-2 rounded-full text-[11.5px] font-mono-num font-medium cursor-pointer whitespace-nowrap transition-all active:scale-95"
-                          style={{
-                            backgroundColor: active ? "var(--veil-surface-strong)" : "transparent",
-                            color: active ? "var(--veil-accent)" : "var(--veil-ink-secondary)",
-                            boxShadow: active ? "var(--veil-shadow-bubble)" : "none",
-                          }}
-                        >
-                          {opt || "默认"}
-                        </button>
-                      );
-                    })}
+                  <span className="text-[11.5px] font-medium shrink-0 text-ink-muted">思考</span>
+                  <div className="flex-1 min-w-0 flex gap-0.5 p-0.5 rounded-full overflow-x-auto veil-no-scrollbar bg-surface-muted">
+                    {reasoningEffortOptions.map(opt => (
+                      <button key={opt || "default"} type="button" aria-pressed={reasoningEffort === opt}
+                        onClick={() => onChangeReasoningEffort(opt)}
+                        className="flex-1 min-w-[44px] h-7 px-2 rounded-full text-[11.5px] font-mono-num font-medium
+                          text-ink-secondary aria-pressed:bg-surface-strong aria-pressed:text-accent aria-pressed:shadow-xs">
+                        {opt || "默认"}
+                      </button>
+                    ))}
                   </div>
                 </div>
               )}
               <div className="flex items-center gap-1.5 overflow-x-auto veil-no-scrollbar shrink-0 pb-0.5">
-                {modelPicker.providers.map((p) => {
-                  const selected = p.id === activeProviderId;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      data-provider-id={p.id}
-                      onClick={() => modelPicker.onSelectProvider(p.id)}
-                      className="px-3 h-7 rounded-full text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
-                      style={{
-                        backgroundColor: selected ? "var(--veil-accent-soft)" : "var(--veil-surface-muted)",
-                        color: selected ? "var(--veil-accent)" : "var(--veil-ink-secondary)",
-                        border: selected ? "1px solid var(--veil-accent)" : "1px solid transparent",
-                      }}
-                    >
-                      {p.name}
-                    </button>
-                  );
-                })}
+                <ProviderChoices picker={modelPicker} mobile />
               </div>
               <div className="flex-1 overflow-y-auto veil-scroll space-y-1.5 pr-0.5">
-                {!providerModels.length && <p className="py-5 text-center text-[12px]" style={VEIL_MUTED}>尚未接入模型</p>}
-                {providerModels.map((m) => {
-                  const selected = m.id === modelPicker.activeModelId;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      data-model-id={m.id}
-                      onClick={() => {
-                        modelPicker.onSelectModel(m.id);
-                        setTrayTab("main");
-                      }}
-                      className="w-full px-3.5 py-2.5 rounded-[14px] flex items-center justify-between gap-2 text-left cursor-pointer"
-                      style={{
-                        backgroundColor: selected ? "var(--veil-accent-soft)" : "var(--veil-surface-strong)",
-                        border: "1px solid var(--veil-border)",
-                        color: selected ? "var(--veil-accent)" : "var(--veil-ink)",
-                      }}
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-semibold truncate">{m.shortName}</div>
-                        <div className="text-[11px] truncate" style={VEIL_MUTED}>{m.variant || m.provider}</div>
-                        {m.billingNotice && <p className="text-[11px] leading-relaxed" style={VEIL_MUTED}>{m.billingNotice}</p>}
-                      </div>
-                      {selected && <Check className="w-4 h-4 shrink-0" />}
-                    </button>
-                  );
-                })}
+                <ModelChoices picker={modelPicker} mobile onPicked={() => setTrayTab("main")} />
               </div>
             </div>
           )}
 
           {trayTab === "stickers" && (
             <StickerTray
-          packs={stickerPacks}
+              packs={stickerPacks}
               send={onSendSticker}
               change={onStickerCatalog}
               upload={onStickerUpload}
@@ -282,7 +207,7 @@ export function ComposerDrawer({
             <div className="flex-1 flex flex-col justify-center gap-2.5">
               <div className="flex items-center gap-2">
                 <div className="veil-card-strong flex-1 flex items-baseline gap-1.5 px-3.5 py-2 rounded-[14px]">
-                  <span className="font-mono-num text-[18px] font-semibold" style={{ color: "var(--veil-accent)" }}>¥</span>
+                  <span className="font-mono-num text-[18px] font-semibold text-accent">¥</span>
                   <input
                     type="number"
                     step="0.01"
@@ -328,8 +253,7 @@ export function ComposerDrawer({
                     type="text"
                     value={giftEmoji}
                     onChange={(e) => setGiftEmoji(e.target.value.slice(0, 4))}
-                    className="w-10 h-10 rounded-[12px] text-center text-[19px] focus:outline-none shrink-0"
-                    style={{ backgroundColor: "var(--veil-surface-strong)", border: "1px solid var(--veil-accent)" }}
+                    className="w-10 h-10 rounded-[12px] text-center text-[19px] focus:outline-none shrink-0 bg-surface-strong border border-accent"
                     aria-label="礼物表情或记号"
                   />
                   <div className="flex items-center gap-0.5 overflow-x-auto veil-no-scrollbar flex-1 min-w-0">
@@ -400,9 +324,9 @@ export function ComposerDrawer({
                   className="w-full max-w-[360px] h-full min-h-[112px] p-4 rounded-[18px] flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors hover:bg-black/[0.03]"
                   style={{ backgroundColor: "var(--veil-surface-strong)", border: "1px dashed var(--veil-border-strong)" }}
                 >
-                  <Upload className="w-5 h-5" style={{ color: "var(--veil-accent)" }} />
+                  <Upload className="w-5 h-5 text-accent" />
                   <span className="text-[13px] font-medium">选择本地图片、视频或 PDF</span>
-                  <span className="text-[11.5px]" style={VEIL_MUTED}>支持多选上传</span>
+                  <span className="text-[11.5px] text-ink-muted">支持多选上传</span>
                 </button>
               </div>
             </>
@@ -419,7 +343,7 @@ export function ComposerDrawer({
                     className="veil-card-strong p-2.5 rounded-[14px] text-left cursor-pointer hover:bg-black/[0.03]"
                   >
                     <div className="text-[12px] font-medium">{preset.question}</div>
-                    <div className="text-[11px] mt-0.5 truncate" style={VEIL_MUTED}>{preset.options.join(" / ")}</div>
+                    <div className="text-[11px] mt-0.5 truncate text-ink-muted">{preset.options.join(" / ")}</div>
                   </button>
                 ))}
               </div>
@@ -435,7 +359,7 @@ export function ComposerDrawer({
                 className="flex items-center gap-2 shrink-0"
               >
                 <input type="text" value={customDecisionQ} onChange={(e) => setCustomDecisionQ(e.target.value)} placeholder="自定义问题…" className={`${FIELD} flex-1 px-3.5 py-1.5 rounded-full text-[12.5px]`} />
-                <button type="submit" disabled={!customDecisionQ.trim()} className="h-8 px-4 rounded-full text-[12.5px] font-medium cursor-pointer shrink-0 disabled:opacity-40" style={VEIL_ACCENT_STYLE}>
+                <button type="submit" disabled={!customDecisionQ.trim()} className="h-8 px-4 rounded-full text-[12.5px] font-medium cursor-pointer shrink-0 disabled:opacity-40 bg-accent text-accent-ink">
                   抽签
                 </button>
               </form>

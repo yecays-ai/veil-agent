@@ -1,4 +1,3 @@
-import { VEIL_MUTED } from "./uiPrimitives";
 
 type Block = {
   title?: string;
@@ -41,7 +40,7 @@ export function RequestStepDetails({ bundle, current, onOpenInstruction }: { bun
   const comparison = current.comparison;
   return (
     <>
-      <div className="mt-2 space-y-1 text-xs" style={VEIL_MUTED}>
+      <div className="mt-2 space-y-1 text-xs text-ink-muted">
         {bundle.request_id && <p>请求 {bundle.request_id}</p>}
         <p>{current.sent === false ? "未发送：仅组装预检，不能当作模型已收到" : current.sent === true ? "已发起模型请求（不代表模型成功回复）" : "旧快照：发送状态未记录"}</p>
         {bundle.failure && <p role="alert" style={{ color: "var(--veil-danger)" }}>本轮模型失败记录：{bundle.failure}</p>}
@@ -65,14 +64,14 @@ export function RequestStepDetails({ bundle, current, onOpenInstruction }: { bun
         </details>
       )}
       {(current.blocks || []).map((block, i) => (
-        <details key={i} className="py-3" style={{ borderBottom: "1px solid var(--veil-hairline)" }}>
+        <details key={i} className="py-3 border-b border-hairline">
           <summary className="cursor-pointer text-sm">
             {block.title || block.label || block.role || "内容"}{" "}
-            <span className="text-xs" style={VEIL_MUTED}>
+            <span className="text-xs text-ink-muted">
               · {block.original_chars ?? block.chars ?? 0} 字符{block.truncated ? " · 已截断" : ""}
             </span>
           </summary>
-          <p className="text-xs mt-2" style={VEIL_MUTED}>{block.source}</p>
+          <p className="text-xs mt-2 text-ink-muted">{block.source}</p>
           {edit(block.instruction_id)}
           <pre className={`${PRE_CLASS} mt-2`}>{block.text || "（空）"}</pre>
         </details>

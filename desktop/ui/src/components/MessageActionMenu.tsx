@@ -22,7 +22,7 @@ import { PeterAvatar } from "./icons/VeilIcons";
 import { encodeWhisper, previewChatText, api, readMemoryRaw } from "../liveChat";
 import { ModalShell } from "./OverlayShells";
 import { RequestStepDetails, type RequestDetail } from "./RequestStepDetails";
-import { errorMessage, useDismiss, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
+import { errorMessage, useDismiss, VEIL_MUTED } from "./uiPrimitives";
 import "./message-actions.css";
 
 export type MessageInspectorKind = "mood" | "memory" | "request" | "edit";
@@ -220,7 +220,7 @@ function AccordionCard({
         <ChevronDown className={`w-3.5 h-3.5 shrink-0 transition-transform ${open ? "rotate-180" : ""}`} style={VEIL_MUTED} />
       </button>
       {open && (
-        <div className="px-3.5 pb-3.5 pt-2.5" style={{ borderTop: "1px solid var(--veil-hairline)" }}>
+        <div className="px-3.5 pb-3.5 pt-2.5 border-t border-hairline">
           {children}
         </div>
       )}
@@ -303,7 +303,7 @@ export function MessageInspectorModal({
           {kind === "mood" && <PeterAvatar src={peterAvatarUrl} name={peterName} className="w-8 h-8 rounded-full" />}
           <div>
             <h3 className="font-editorial text-[21px] leading-tight font-medium">{meta[0]}</h3>
-            <p className="text-[11px] mt-0.5" style={VEIL_MUTED}>{meta[1]}</p>
+            <p className="text-[11px] mt-0.5 text-ink-muted">{meta[1]}</p>
           </div>
         </div>
         <button
@@ -329,8 +329,7 @@ export function MessageInspectorModal({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-full text-[12.5px] cursor-pointer"
-              style={{ backgroundColor: "var(--veil-surface-muted)", color: "var(--veil-ink-secondary)" }}
+              className="px-4 py-2 rounded-full text-[12.5px] cursor-pointer bg-surface-muted text-ink-secondary"
             >
               取消
             </button>
@@ -344,8 +343,7 @@ export function MessageInspectorModal({
                 try { if (await onSaveEdit(message.id, content)) onClose(); }
                 finally { setSaving(false); }
               }}
-              className="px-4 py-2 rounded-full text-[12.5px] font-medium cursor-pointer"
-              style={VEIL_ACCENT_STYLE}
+              className="px-4 py-2 rounded-full text-[12.5px] font-medium cursor-pointer bg-accent text-accent-ink"
             >
               保存修改
             </button>
@@ -354,20 +352,20 @@ export function MessageInspectorModal({
       ) : (
         <div className="space-y-3 max-h-[58vh] overflow-y-auto veil-scroll pr-0.5">
           {detailError ? (
-            <p className="text-[13px] px-1" style={{ color: "var(--veil-danger)" }}>{detailError}</p>
+            <p className="text-[13px] px-1 text-danger">{detailError}</p>
           ) : detail === null ? (
-            <p className="text-[13px] px-1" style={VEIL_MUTED}>读取中…</p>
+            <p className="text-[13px] px-1 text-ink-muted">读取中…</p>
           ) : kind === "mood" ? (
             <div className="space-y-3">
               <div className="veil-card-strong p-4 rounded-[20px] space-y-2.5 text-[14px] leading-[1.75] whitespace-pre-wrap">
                 <p>{detail.note || (detail.note === "" ? "放下了之前的心事。" : "当时没有留下新的心情。")}</p>
                 {[detail.idea, detail.followup?.note].filter(Boolean).map((line, i) => (
-                  <p key={i} className="pt-2.5 text-[13px]" style={{ borderTop: "1px solid var(--veil-hairline)", color: "var(--veil-ink-secondary)" }}>
+                  <p key={i} className="pt-2.5 text-[13px] border-t border-hairline text-ink-secondary">
                     {line}
                   </p>
                 ))}
               </div>
-              {message.content && <div className="px-1 text-[11.5px] line-clamp-2" style={VEIL_MUTED}>对应气泡：“{previewChatText(message.content)}”</div>}
+              {message.content && <div className="px-1 text-[11.5px] line-clamp-2 text-ink-muted">对应气泡：“{previewChatText(message.content)}”</div>}
             </div>
           ) : kind === "memory" ? (
             detail.length ? (
@@ -378,20 +376,20 @@ export function MessageInspectorModal({
                   onToggle={() => setExpandedIndex(expandedIndex === idx ? null : idx)}
                   header={
                     <>
-                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-full mr-2" style={{ backgroundColor: "var(--veil-accent-soft)", color: "var(--veil-accent)" }}>
+                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-full mr-2 bg-accent-soft text-accent">
                         {r.kind || "关联记忆"}
                       </span>
-                      <span className="font-mono-num text-[11.5px]" style={VEIL_MUTED}>{r.id}</span>
+                      <span className="font-mono-num text-[11.5px] text-ink-muted">{r.id}</span>
                     </>
                   }
                 >
-                  <div className="text-[13px] leading-relaxed whitespace-pre-wrap break-words" style={{ color: "var(--veil-ink-secondary)" }}>
+                  <div className="text-[13px] leading-relaxed whitespace-pre-wrap break-words text-ink-secondary">
                     {r.text}
                   </div>
                 </AccordionCard>
               ))
             ) : (
-              <div className="veil-card-strong p-4 rounded-[18px] text-[13px] leading-relaxed" style={{ color: "var(--veil-ink-secondary)" }}>
+              <div className="veil-card-strong p-4 rounded-[18px] text-[13px] leading-relaxed text-ink-secondary">
                 本次未召回长期记忆
               </div>
             )
@@ -404,7 +402,7 @@ export function MessageInspectorModal({
                 header={
                   <>
                     <div className="text-[13px] font-medium truncate">第 {i + 1} 轮 · {r.sent === false ? "仅预检" : r.sent === true ? "已发起" : "发送状态未记录"} · {r.model || "未记录"}</div>
-                    <div className="font-mono-num text-[11px] mt-0.5" style={VEIL_MUTED}>
+                    <div className="font-mono-num text-[11px] mt-0.5 text-ink-muted">
                       约 {r.estimated_tokens ?? "—"} tok · {Array.isArray(r.tools) ? r.tools.length : 0} 项工具
                     </div>
                   </>
@@ -414,7 +412,7 @@ export function MessageInspectorModal({
               </AccordionCard>
             ))
           ) : (
-            <p className="text-[13px] px-1" style={VEIL_MUTED}>{detail.failure ? `本轮模型失败记录：${detail.failure}` : "没有这一轮的快照记录。"}</p>
+            <p className="text-[13px] px-1 text-ink-muted">{detail.failure ? `本轮模型失败记录：${detail.failure}` : "没有这一轮的快照记录。"}</p>
           )}
         </div>
       )}

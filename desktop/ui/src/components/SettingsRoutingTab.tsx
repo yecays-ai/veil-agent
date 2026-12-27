@@ -103,7 +103,7 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
         </div>
       ))}
 
-      <div className="pt-3 border-t" style={{ borderColor: "var(--veil-border)" }}>
+      <div className="pt-3 border-t border-border">
         <h2 className="text-sm font-medium mb-2">备用模型</h2>
         {view.authorized_models.map((id) => {
           const m = view.models.find((x) => x.id === id);
@@ -176,7 +176,7 @@ export function SettingsRoutingTab({ view, busy, state, onStateChange, onSave, o
           </button>
           <div className="flex flex-wrap gap-2">
             {Object.entries(view.presets || {}).map(([name, preset]) => (
-              <span key={name} className="flex items-center gap-1 rounded-full px-2" style={{ background: "var(--veil-surface-muted)" }}>
+              <span key={name} className="flex items-center gap-1 rounded-full px-2 bg-surface-muted">
                 <button
                   type="button"
                   className="text-xs py-1"

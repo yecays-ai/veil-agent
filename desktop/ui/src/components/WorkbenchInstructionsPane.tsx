@@ -32,7 +32,7 @@ export function WorkbenchRow({
       style={{ background: active ? "var(--veil-surface)" : "transparent" }}
     >
       {active && showRail && (
-        <span className="absolute left-0 top-2.5 bottom-2.5 w-[2.5px] rounded-full" style={{ backgroundColor: "var(--veil-accent)" }} />
+        <span className="absolute left-0 top-2.5 bottom-2.5 w-[2.5px] rounded-full bg-accent" />
       )}
       {children}
     </button>
@@ -162,7 +162,7 @@ export function WorkbenchInstructionsPane({
           className="bg-transparent min-w-0 flex-1 text-sm outline-none"
           placeholder={isMobile ? "搜索指令名称或原文…" : "搜名称或原文…"} />
         {isMobile && search && (
-          <button type="button" aria-label="清空搜索" onClick={() => setSearch("")} className="p-1" style={VEIL_MUTED}><X size={14} /></button>
+          <button type="button" aria-label="清空搜索" onClick={() => setSearch("")} className="p-1 text-ink-muted"><X size={14} /></button>
         )}
       </label>
       <div className={isMobile ? "flex items-center gap-1.5 overflow-x-auto veil-no-scrollbar pb-0.5" : "flex flex-wrap items-center gap-1.5"}>
@@ -183,15 +183,12 @@ export function WorkbenchInstructionsPane({
       <div className={isMobile ? "space-y-1.5" : undefined}>
         {isMobile && (
           <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium"
-              style={{ backgroundColor: "var(--veil-accent-soft)", color: "var(--veil-accent)" }}>{chosen.group}</span>
+            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-accent-soft text-accent">{chosen.group}</span>
             {chosen.overridden && (
-              <span className="px-2 py-0.5 rounded-full text-[11px] font-medium"
-                style={{ backgroundColor: "var(--veil-surface-muted)", color: "var(--veil-ink-secondary)" }}>已修改</span>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-surface-muted text-ink-secondary">已修改</span>
             )}
             {chosen.editable && (
-              <span className="px-2 py-0.5 rounded-full text-[11px]"
-                style={{ backgroundColor: "var(--veil-surface-muted)", color: "var(--veil-ink-muted)" }}>可编辑</span>
+              <span className="px-2 py-0.5 rounded-full text-[11px] bg-surface-muted text-ink-muted">可编辑</span>
             )}
           </div>
         )}
@@ -201,7 +198,7 @@ export function WorkbenchInstructionsPane({
             {[chosen.kind_label, chosen.site, chosen.source].filter(Boolean).join(" · ")}
           </p>
         )}
-        {isMobile && chosen.note && <p className="text-[12.5px] leading-relaxed" style={{ color: "var(--veil-ink-secondary)" }}>{chosen.note}</p>}
+        {isMobile && chosen.note && <p className="text-[12.5px] leading-relaxed text-ink-secondary">{chosen.note}</p>}
       </div>
       {editing ? (
         <textarea autoFocus rows={isMobile ? 14 : 10}
@@ -212,16 +209,16 @@ export function WorkbenchInstructionsPane({
           value={draft} onChange={(e) => setDraft(e.target.value)} />
       ) : isMobile ? (
         <div className="veil-card-strong rounded-[20px] p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2 pb-2" style={{ borderBottom: "1px solid var(--veil-hairline)" }}>
-            <span className="text-[11.5px] font-medium" style={VEIL_MUTED}>指令原文</span>
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-hairline">
+            <span className="text-[11.5px] font-medium text-ink-muted">指令原文</span>
             {chosen.text && (
               <button type="button" onClick={() => void task.run(() => copyText(chosen.text || ""))}
-                className="inline-flex items-center gap-1 text-[11.5px] cursor-pointer" style={{ color: "var(--veil-accent)" }}>
+                className="inline-flex items-center gap-1 text-[11.5px] cursor-pointer text-accent">
                 <Copy className="w-3 h-3" /><span>复制</span>
               </button>
             )}
           </div>
-          <pre className="font-mono-num text-[13px] leading-[1.8] whitespace-pre-wrap break-words select-text" style={{ color: "var(--veil-ink)" }}>
+          <pre className="font-mono-num text-[13px] leading-[1.8] whitespace-pre-wrap break-words select-text text-ink">
             {chosen.text || "（空）"}
           </pre>
         </div>
@@ -256,37 +253,32 @@ export function WorkbenchInstructionsPane({
       )}
     </>
   ) : (
-    <p className="text-sm" style={VEIL_MUTED}>选择一条指令</p>
+    <p className="text-sm text-ink-muted">选择一条指令</p>
   );
 
   return (
     <div hidden={!active} className={active ? "flex-1 flex flex-col min-h-0 overflow-hidden veil-stage-enter" : "hidden"}>
-      {task.error && <p role="alert" className="text-sm px-5 py-2" style={{ color: "var(--veil-danger)" }}>{task.error}</p>}
+      {task.error && <p role="alert" className="text-sm px-5 py-2 text-danger">{task.error}</p>}
       {task.busy && !instructions && <p className="text-sm px-5 py-2">读取中…</p>}
       {isMobile ? (
         mobileDetailOpen && chosen ? (
           <div className="flex-1 flex flex-col min-h-0 overflow-hidden veil-stage-enter">
-            <div className="shrink-0 px-4 py-2.5 flex items-center justify-between gap-2"
-              style={{ borderBottom: "1px solid var(--veil-hairline)", backgroundColor: "var(--veil-surface)" }}>
+            <div className="shrink-0 px-4 py-2.5 flex items-center justify-between gap-2 border-b border-hairline bg-surface">
               <button type="button" onClick={() => { setMobileDetailOpen(false); setEditing(false); }}
-                className="inline-flex items-center gap-0.5 h-8 px-1 -ml-1 text-[13.5px] font-medium cursor-pointer veil-press"
-                style={{ color: "var(--veil-accent)" }}>
+                className="inline-flex items-center gap-0.5 h-8 px-1 -ml-1 text-[13.5px] font-medium cursor-pointer veil-press text-accent">
                 <ChevronLeft className="w-4 h-4" /><span>返回指令集</span>
               </button>
               {chosen.editable && (
                 <div className="flex items-center gap-2 shrink-0">
                   {editing ? (
                     <>
-                      <button type="button" onClick={() => setEditing(false)} className="h-8 px-3 rounded-full text-[12.5px] cursor-pointer"
-                        style={{ backgroundColor: "var(--veil-surface-muted)", color: "var(--veil-ink-secondary)" }}>取消</button>
+                      <button type="button" onClick={() => setEditing(false)} className="h-8 px-3 rounded-full text-[12.5px] cursor-pointer bg-surface-muted text-ink-secondary">取消</button>
                       <button type="button" disabled={task.busy} onClick={() => void saveInstruction()}
-                        className="h-8 px-3.5 rounded-full text-[12.5px] font-medium cursor-pointer disabled:opacity-40"
-                        style={VEIL_ACCENT_STYLE}>保存</button>
+                        className="h-8 px-3.5 rounded-full text-[12.5px] font-medium cursor-pointer disabled:opacity-40 bg-accent text-accent-ink">保存</button>
                     </>
                   ) : (
                     <button type="button" onClick={startEdit}
-                      className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-[12.5px] font-medium cursor-pointer veil-press"
-                      style={VEIL_ACCENT_STYLE}>
+                      className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-[12.5px] font-medium cursor-pointer veil-press bg-accent text-accent-ink">
                       <Pencil className="w-3.5 h-3.5" /><span>修改</span>
                     </button>
                   )}
@@ -301,7 +293,7 @@ export function WorkbenchInstructionsPane({
             {filters}
             <div className="flex-1 min-h-0 overflow-y-auto veil-scroll px-4 pt-3 space-y-2.5"
               style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 28px)" }}>
-              <div className="flex items-center justify-between px-1 text-[11.5px]" style={VEIL_MUTED}>
+              <div className="flex items-center justify-between px-1 text-[11.5px] text-ink-muted">
                 <span>{group || "全部指令"} · {filtered.length} 条</span>
               </div>
               {filtered.map((e) => (
@@ -312,12 +304,11 @@ export function WorkbenchInstructionsPane({
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="text-[14px] font-semibold truncate">{e.title}</span>
                       {e.overridden && (
-                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
-                          style={{ backgroundColor: "var(--veil-accent-soft)", color: "var(--veil-accent)" }}>已改</span>
+                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0 bg-accent-soft text-accent">已改</span>
                       )}
                     </div>
-                    {e.text && <p className="text-[12px] leading-[1.5] line-clamp-2" style={{ color: "var(--veil-ink-secondary)" }}>{e.text}</p>}
-                    <div className="flex items-center gap-2 text-[11px]" style={{ color: "var(--veil-ink-faint)" }}>
+                    {e.text && <p className="text-[12px] leading-[1.5] line-clamp-2 text-ink-secondary">{e.text}</p>}
+                    <div className="flex items-center gap-2 text-[11px] text-ink-faint">
                       <span>{e.group}</span>
                       {e.editable && <span>· 可编辑</span>}
                       {e.default_changed && <span style={{ color: "var(--veil-accent)" }}>· 默认有更新</span>}
@@ -326,7 +317,7 @@ export function WorkbenchInstructionsPane({
                   <ChevronRight className="w-4 h-4 shrink-0 opacity-45" aria-hidden="true" />
                 </button>
               ))}
-              {!filtered.length && !task.busy && <p className="py-10 text-center text-sm" style={VEIL_MUTED}>没有匹配的指令</p>}
+              {!filtered.length && !task.busy && <p className="py-10 text-center text-sm text-ink-muted">没有匹配的指令</p>}
             </div>
           </div>
         )
@@ -334,16 +325,16 @@ export function WorkbenchInstructionsPane({
         <div className={workbenchSplitClass(false)}>
           <section className="w-[340px] lg:w-[370px] shrink-0 flex flex-col min-h-0" style={{ borderRight: "1px solid var(--veil-hairline)" }}>
             {filters}
-            <div className="flex-1 overflow-y-auto veil-scroll px-3 py-2 space-y-0.5" style={{ borderColor: "var(--veil-hairline)" }}>
+            <div className="flex-1 overflow-y-auto veil-scroll px-3 py-2 space-y-0.5 border-hairline">
               {filtered.map((e) => (
                 <WorkbenchRow key={e.id} active={selected === e.id} showRail onClick={() => openInstruction(e.id)}>
                   <div className="text-[13.5px] font-medium truncate">{e.title}</div>
-                  <div className="text-[11px] mt-1" style={VEIL_MUTED}>
+                  <div className="text-[11px] mt-1 text-ink-muted">
                     {e.group}{e.overridden ? " · 已修改" : ""}{e.default_changed ? " · 默认有更新" : ""}
                   </div>
                 </WorkbenchRow>
               ))}
-              {!filtered.length && !task.busy && <p className="p-4 text-sm" style={VEIL_MUTED}>没有匹配的指令</p>}
+              {!filtered.length && !task.busy && <p className="p-4 text-sm text-ink-muted">没有匹配的指令</p>}
             </div>
           </section>
           <section className="flex-1 overflow-y-auto veil-scroll px-9 py-7 min-w-0">

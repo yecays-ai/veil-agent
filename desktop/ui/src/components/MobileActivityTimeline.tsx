@@ -17,8 +17,7 @@ export function MobileActivityTimeline({ groups }: { groups: Day[] }) {
     <div className="relative pl-5 space-y-5">
       <span
         aria-hidden="true"
-        className="absolute left-[7px] top-2 bottom-4 w-px"
-        style={{ backgroundColor: "var(--veil-border-strong)" }}
+        className="absolute left-[7px] top-2 bottom-4 w-px bg-border-strong"
       />
       {groups.map((grp, gIdx) => (
         <details key={grp.dayKey} open={!grp.folded} className="space-y-3 group/day">
@@ -43,9 +42,9 @@ export function MobileActivityTimeline({ groups }: { groups: Day[] }) {
             >
               {grp.label}
             </span>
-            <span className="flex-1 border-t border-dashed" style={{ borderColor: "var(--veil-hairline)" }} />
-            <span className="font-mono-num text-[11px]" style={{ color: "var(--veil-ink-faint)" }}>{grp.items.length}</span>
-            <span aria-hidden="true" className="grid size-5 place-items-center leading-none group-open/day:rotate-90" style={VEIL_MUTED}>›</span>
+            <span className="flex-1 border-t border-dashed border-hairline" />
+            <span className="font-mono-num text-[11px] text-ink-faint">{grp.items.length}</span>
+            <span aria-hidden="true" className="grid size-5 place-items-center leading-none group-open/day:rotate-90 text-ink-muted">›</span>
           </summary>
 
           <div className="space-y-2.5">

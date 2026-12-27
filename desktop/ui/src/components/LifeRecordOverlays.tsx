@@ -3,7 +3,6 @@ import { X } from "lucide-react";
 import { dayDifference, input, labels, recordTarget, surface, type Kind, type Life, type PeriodDraft, type RecordDraft, type Row } from "./lifeRecordsModel";
 import { formatChineseDate } from "./CalendarMonth";
 import { ModalShell } from "./OverlayShells";
-import { VEIL_ACCENT_STYLE } from "./uiPrimitives";
 
 const MOOD_EMOJIS = ["🥰", "😊", "😂", "😢", "😡", "😴", "🥺", "💖", "✨", "😭", "😔", "😎"];
 
@@ -56,7 +55,7 @@ export function LifeRecordOverlays({
   if (!overlay) return null;
   const close = () => { if (!busy) setOverlay(null); };
   const latestPeriod = data?.periods.at(-1);
-  const errorNode = error && <p role="alert" className="text-xs" style={{ color: "var(--veil-danger)" }}>{error}</p>;
+  const errorNode = error && <p role="alert" className="text-xs text-danger">{error}</p>;
   const cancelSave = (saveDisabled = busy, onSave?: () => void) => (
     <div className="flex justify-end gap-4">
       <button type="button" onClick={close}>取消</button>
@@ -264,7 +263,7 @@ export function LifeRecordOverlays({
           ) : (
             <span />
           )}
-          <button type="submit" disabled={busy} className="rounded-full px-5 py-2 text-sm cursor-pointer" style={VEIL_ACCENT_STYLE}>
+          <button type="submit" disabled={busy} className="rounded-full px-5 py-2 text-sm cursor-pointer bg-accent text-accent-ink">
             {busy ? "保存中…" : "保存"}
           </button>
         </div>

@@ -11,7 +11,6 @@ import {
 } from 'lucide-react';
 import { formatCurrency } from '../ledger/ledger';
 import { CategoryMeta, MemberId, WalletProfile } from '../types/ledger';
-import { WarmCategoryIcon } from './HandDrawnIcons';
 import { MinimalSpiderMark, SilkHeartMark } from './SpiderMotifs';
 
 interface SettingsPageProps {
@@ -21,8 +20,7 @@ interface SettingsPageProps {
   categories: CategoryMeta[];
   lanWallet: WalletProfile;
   peterWallet: WalletProfile;
-  todayApiCost: number;
-  dailyApiLimit: number;
+  apiLink: React.ReactNode;
   accountCount: number;
   onChangeBookName: (name: string) => Promise<boolean>;
   onChangeHomeHeadline: (headline: string) => Promise<boolean>;
@@ -31,7 +29,6 @@ interface SettingsPageProps {
   onOpenBgPicker: (side: MemberId) => void;
   onOpenBudgetEditor: (side: MemberId) => void;
   onOpenWallet: (side: MemberId) => void;
-  onOpenApiBudget: () => void;
   onExportData: () => void;
   onImportData: () => void;
 }
@@ -43,8 +40,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   categories,
   lanWallet,
   peterWallet,
-  todayApiCost,
-  dailyApiLimit,
+  apiLink,
   accountCount,
   onChangeBookName,
   onChangeHomeHeadline,
@@ -53,7 +49,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onOpenBgPicker,
   onOpenBudgetEditor,
   onOpenWallet,
-  onOpenApiBudget,
   onExportData,
   onImportData,
 }) => {
@@ -132,31 +127,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <div className="px-1.5 mb-1.5 text-[11px] font-medium text-ledger-ink-muted">
           Agent 实时用量
         </div>
-        <div className="warm-card rounded-[20px] overflow-hidden">
-          <button
-            type="button"
-            onClick={onOpenApiBudget}
-            className="w-full min-h-[58px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-ledger-shell-solid active:bg-ledger-surface-muted transition-colors"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-8 h-8 rounded-[10px] bg-[#F6EEF2] flex items-center justify-center shrink-0">
-                <WarmCategoryIcon iconId="gem" className="w-[19px] h-[19px]" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[13.5px] font-medium text-ledger-ink">API 费用与预算</div>
-                <div className="text-[11px] text-ledger-ink-muted tabular-nums">
-                  日上限 ¥{formatCurrency(dailyApiLimit)} · 模块额度与 Token 明细
-                </div>
-              </div>
-            </div>
-            <div className="flex items-center gap-1 shrink-0">
-              <span className="font-serif-num text-[13.5px] font-semibold text-ledger-ink tabular-nums">
-                ¥{formatCurrency(todayApiCost)}
-              </span>
-              <ChevronRight className="w-4 h-4 stroke-[1.7] text-ledger-ink-faint" />
-            </div>
-          </button>
-        </div>
+        {apiLink}
       </section>
 
       <section aria-label="外观设置">

@@ -106,8 +106,7 @@ export function DrawerShell({
             type="button"
             onClick={onClose}
             aria-label={`关闭${title}`}
-            className="inline-flex items-center gap-0.5 px-2 h-9 rounded-full text-[14.5px] font-medium cursor-pointer shrink-0"
-            style={{ color: "var(--veil-accent)" }}
+            className="inline-flex items-center gap-0.5 px-2 h-9 rounded-full text-[14.5px] font-medium cursor-pointer shrink-0 text-accent"
           >
             <ChevronLeft className="w-5 h-5" />
             <span>返回</span>

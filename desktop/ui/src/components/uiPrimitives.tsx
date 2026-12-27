@@ -159,7 +159,7 @@ export function HairlineSwitch({
 export function Field({ label, children, plain = false }: { label: string; children: ReactNode; plain?: boolean }) {
   return (
     <label className="block text-xs space-y-1">
-      {plain ? label : <span style={VEIL_MUTED}>{label}</span>}
+      {plain ? label : <span className="text-ink-muted">{label}</span>}
       {children}
     </label>
   );
@@ -283,8 +283,7 @@ export function UnderlineTabs<T extends string>({
             {label}
             {selected && (
               <span
-                className="absolute left-0 right-0 bottom-0 h-[2px] rounded-full"
-                style={{ backgroundColor: "var(--veil-accent)" }}
+                className="absolute left-0 right-0 bottom-0 h-[2px] rounded-full bg-accent"
               />
             )}
           </button>
@@ -329,8 +328,7 @@ export function WallpaperPickerCard({
         <h3 className={strong ? "text-[14.5px] font-semibold" : "text-[13.5px] font-semibold"}>{title}</h3>
         <div className="flex items-center gap-1.5 shrink-0">
           <ImageFilePicker
-            className="px-3 py-1.5 rounded-full text-[12px] font-medium cursor-pointer"
-            style={VEIL_ACCENT_STYLE}
+            className="px-3 py-1.5 rounded-full text-[12px] font-medium cursor-pointer bg-accent text-accent-ink"
             label={imageUrl ? replaceLabel : uploadLabel}
             accept="image/*"
             onChoose={(file) => void crop.choose(file, {
@@ -347,8 +345,7 @@ export function WallpaperPickerCard({
             <button
               type="button"
               onClick={() => onChange(null)}
-              className="px-2.5 py-1.5 rounded-full text-[12px] cursor-pointer"
-              style={VEIL_PANEL_STYLE}
+              className="px-2.5 py-1.5 rounded-full text-[12px] cursor-pointer veil-card-strong"
             >
               {clearLabel}
             </button>
@@ -448,8 +445,7 @@ export function CustomCssSection({
             key={label}
             type="button"
             onClick={() => onChange(value ? `${value.trimEnd()}\n\n${snippet}` : snippet)}
-            className="px-2.5 py-1 rounded-full text-[11.5px] cursor-pointer transition-colors hover:brightness-95"
-            style={{ backgroundColor: "var(--veil-surface-muted)", color: "var(--veil-ink-secondary)" }}
+            className="px-2.5 py-1 rounded-full text-[11.5px] cursor-pointer transition-colors hover:brightness-95 bg-surface-muted text-ink-secondary"
           >
             + {label}
           </button>
