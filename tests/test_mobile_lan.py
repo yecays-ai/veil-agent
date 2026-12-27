@@ -192,6 +192,67 @@ class MobileLanTest(TestCase):
                 self.assertFalse(footprint_notices(chat))
                 self.assertNotIn('地图', str(events()))
 
+    def test_wifi_lock_switch_reconnect_and_revocation(self):
+        import time
+        from contextlib import asynccontextmanager
+
+        states = [False, False, True, True, TimeoutError(), False, True, False]
+        device_id = 'fixture-iphone'
+        class Phone:
+            paired = True
+            udid = device_id
+
+            async def get_value(self, *, key):
+                if key != 'PasswordProtected':
+                    raise AssertionError(key)
+                state = states.pop(0) if states else False
+                if isinstance(state, Exception):
+                    raise state
+                return state
+
+        @asynccontextmanager
+        async def opened():
+            yield Phone()
+
+        connections = []
+        async def connect(*, host=None, target=None):
+            connections.append((host, target))
+            return opened()
+
+        with TemporaryDirectory() as folder, patch('veil.server.iphone_lock.connect', connect), \
+                patch('veil.server.iphone_lock.POLL_SECONDS', .03), patch('veil.server.iphone_lock.RETRY_SECONDS', .05):
+            admin = '/api/mobile/activity'
+            root = Path(folder) / 'fixture'
+            with self.phone(folder) as (port, calls):
+                def settings(action):
+                    status, _, body = self.request(port, admin, {'action':action})
+                    self.assertEqual(status, 200)
+                    self.assertNotIn(device_id, body.decode())
+                    return json.loads(body)
+
+                key = settings('pair')['key']
+                self.assertFalse(connections)
+                self.assertEqual(self.request(port, admin, {'action':'wifi_on'}, key=key)[0], 403)
+                self.assertTrue(settings('wifi_on')['wifi'])
+                deadline = time.monotonic() + 4
+                while len(phone_events(root)) < 5 and time.monotonic() < deadline:
+                    time.sleep(.03)
+                self.assertEqual([i['text'] for i in phone_events(root)], [
+                    '锁屏采样 手机未锁定', '锁屏采样 手机已锁定', '锁屏采样 手机未锁定',
+                    '锁屏采样 手机已锁定', '锁屏采样 手机已解锁'])
+                self.assertEqual(connections, [('127.0.0.1', None), (None, device_id), (None, device_id)])
+                self.assertFalse(calls)
+            with self.phone(folder) as (port, _):
+                self.assertTrue(settings('list')['wifi'])
+                self.assertEqual(len(connections), 4)
+                self.assertFalse(settings('wifi_off')['wifi'])
+                self.assertEqual(settings('list')['wifi_status'], '已关闭')
+                self.assertEqual(settings('list')['key'], key)
+                self.assertEqual(self.request(port, '/api/mobile/report', {'event':'打开 相册'}, key=key)[0], 200)
+                self.assertIn('打开 相册', phone_events(root)[-1]['text'])
+                settings('disable')
+                self.assertEqual(phone_events(root), [])
+
     def test_shortcuts_lock_samples_are_not_app_exits(self):
         with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
             root = Path(folder) / 'fixture'

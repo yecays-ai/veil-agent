@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { ChevronLeft, Footprints, RefreshCw } from "lucide-react";
 import { MobileActivityTimeline } from "./MobileActivityTimeline";
-import { VEIL_ACCENT_STYLE, VEIL_PANEL_STYLE } from "./uiPrimitives";
+import { HairlineSwitch, VEIL_ACCENT_STYLE, VEIL_PANEL_STYLE } from "./uiPrimitives";
 import { api, copyText } from "../liveChat";
 
 type Row = { title: string; time: string; detail: string; kind: string };
-type Activity = { key?: string; rows: Row[]; yesterday?: Row[]; damaged?: boolean };
+type Activity = { wifi?: boolean; wifi_status?: string; key?: string; rows: Row[]; yesterday?: Row[]; damaged?: boolean };
 const endpoint = "/api/mobile/activity";
 
 export default function PhoneActivity({userName, onBack, revision}: {userName: string; onBack: () => void; revision: number}) {
@@ -68,10 +68,11 @@ export default function PhoneActivity({userName, onBack, revision}: {userName: s
       void api<Activity>(endpoint).then(data => { if (live) setState(data); })
         .catch(error => { if (live) setNote(error.message); });
     };
-    read();
+    if (!busy) read();
+    const timer = !busy && settings && state?.wifi ? window.setInterval(read, 5000) : undefined;
     document.addEventListener("visibilitychange", read);
-    return () => { live = false; document.removeEventListener("visibilitychange", read); };
-  }, [revision]);
+    return () => { live = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", read); };
+  }, [revision, busy, settings, state?.wifi]);
 
   const paired = !!state?.key;
   const groups = [state?.rows, state?.yesterday].flatMap((rows, day) => !rows?.length ? [] : [{
@@ -118,6 +119,15 @@ export default function PhoneActivity({userName, onBack, revision}: {userName: s
           {paired && <MobileActivityTimeline groups={groups} />}
         </>}
         {state && (settings || !paired) && <>
+          {paired && <section className={panel}>
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="font-semibold text-[16px]">Wi-Fi 锁屏感知</h2>
+              <HairlineSwitch ariaLabel="Wi-Fi 锁屏感知" checked={!!state.wifi} disabled={busy}
+                onChange={() => update(state.wifi ? "wifi_off" : "wifi_on")} />
+            </div>
+            <p role="status">{state.wifi ? state.wifi_status : "用已信任的电脑读取这部 iPhone 的锁定状态。无需锁屏快捷指令。"}</p>
+            <p>状态变化会进入互动通知，不额外唤醒。断开时暂停，恢复后从当前状态开始。</p>
+          </section>}
           <section className={panel}>
             <h2 className="font-semibold text-[16px]">连接快捷指令</h2>
             {state.damaged ? <p role="alert">记录损坏，请重新配对或停用并清空。</p> :

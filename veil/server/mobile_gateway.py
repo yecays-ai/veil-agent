@@ -21,6 +21,7 @@ from veil.server.http_transport import (
 from starlette.requests import Request
 from starlette.responses import Response
 from veil.server.chat_translation import MAX_BUBBLE_CHARS
+from veil.server.iphone_lock import IPhoneLock
 from veil.server.mobile_assets import MobileAssets
 from veil.phone_activity import PairingError, activity
 
@@ -156,11 +157,16 @@ class MobileGateway(MobileAssets, HTTPTransport):
                 try:
                     body = await handler._read_json_body_async(32768) if post else {}
                     action = 'report' if reporting else body.get('action', 'list')
-                    if not reporting and action not in ('list', 'pair', 'clear', 'disable'):
+                    if action in ('wifi_on', 'wifi_off', 'disable', 'pair'):
+                        result = await server.iphone.configure(action, handler.client_address[0])
+                    elif reporting or action in ('list', 'clear'):
+                        result = await anyio.to_thread.run_sync(
+                            lambda: activity(server.data_dir / server.character, action, device=server.phone_token,
+                                             key=key, report=body.get('event'), locked=body.get('locked')))
+                    else:
                         raise ValueError
-                    result = await anyio.to_thread.run_sync(
-                        lambda: activity(server.data_dir / server.character, action, device=server.phone_token,
-                                         key=key, report=body.get('event'), locked=body.get('locked')))
+                    if not reporting:
+                        result['wifi_status'] = server.iphone.status
                 except PairingError as exc:
                     return http_response(403, {'error': str(exc)})
                 except (ValueError, OverflowError):
@@ -405,7 +411,9 @@ def create_server(host, port, network, data_dir, phone_token, character, *, tls=
         raise ValueError('Invalid character')
     if not address.is_loopback and tls is None:
         raise ValueError('The LAN phone gateway requires HTTPS')
-    server = Listener((host, port), MobileGateway, tls=tls)
+    iphone = IPhoneLock(Path(data_dir) / character, phone_token)
+    server = Listener((host, port), MobileGateway, tls=tls, lifespan=iphone.lifespan)
+    server.iphone = iphone
     server.network, server.data_dir = network, Path(data_dir)
     server.phone_token, server.character = phone_token, character
     return server
