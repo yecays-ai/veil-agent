@@ -22,9 +22,19 @@ import { MemoryGrowthPanel, type Growth } from "./MemoryGrowthPanel";
 import { MemoryReviewDialog } from "./MemoryReviewDialog";
 
 type Counts = { active?: number; archived?: number; events_total?: number; week_added?: number; week_updated?: number };
-type Layer = { id: string; name: string; status_text?: string; detail?: string; toggle_key?: string; protected?: boolean; enabled: boolean };
+type Layer = {
+  id: string;
+  name: string;
+  status_text?: string;
+  tone?: string;
+  detail?: string;
+  toggle_key?: string;
+  protected?: boolean;
+  enabled: boolean;
+};
 type Overview = {
   counts: Counts;
+  consolidation?: DreamStatus;
   layers?: Layer[];
   growth?: Growth | null;
   health_summary?: { warn_count?: number; error_count?: number; status_label?: string };
@@ -138,8 +148,7 @@ export function MemoryEngineView({
   const tab = restricted ? "overview" : activeTab;
   const [overview, setOverview] = useState<Overview | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
-  const [dream, setDream] = useState<DreamStatus | null>(null);
-  const [dreamError, setDreamError] = useState("");
+  const dream = overview?.consolidation;
   const [turns, setTurns] = useState<Turn[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -157,7 +166,7 @@ export function MemoryEngineView({
   const { busy, error, setError, run } = useAsyncTask();
   const reportRequest = useMemoryRequest<{ markdown: string }>(data => setReport(data.markdown || ""), setError);
 
-  const { loading, revision, reload } = useMemoryRead(
+  const { loading, reload } = useMemoryRead(
     tab === "overview"
       ? "/api/brain/overview"
       : tab === "health"
@@ -178,16 +187,6 @@ export function MemoryEngineView({
       }
     },
     setError,
-  );
-
-  useMemoryRead<DreamStatus>(
-    !restricted && tab === "overview" ? "/api/brain/consolidation" : null,
-    (data) => {
-      setDream(data);
-      setDreamError(data.available === false ? data.error || "暂时无法读取整理状态" : "");
-    },
-    setDreamError,
-    revision,
   );
 
   const locked = busy || loading;
@@ -448,7 +447,10 @@ export function MemoryEngineView({
                       <div className="flex items-center justify-between gap-3">
                         <span className="text-[13.5px] font-medium">{layer.name}</span>
                         {!restricted && layer.toggle_key && !layer.protected ? (
-                          <HairlineSwitch checked={layer.enabled} disabled={busy} ariaLabel={layer.name} onChange={() => layerToggle(layer)} />
+                          <div className="flex items-center gap-2">
+                            {layer.tone === "warn" && <span className="text-xs" style={{ color: "var(--veil-danger)" }}>{layer.status_text}</span>}
+                            <HairlineSwitch checked={layer.enabled} disabled={busy} ariaLabel={layer.name} onChange={() => layerToggle(layer)} />
+                          </div>
                         ) : (
                           <span className="text-xs" style={muted}>{layer.status_text || "—"}</span>
                         )}
@@ -466,8 +468,8 @@ export function MemoryEngineView({
                       <h2 className="font-editorial text-[20px]">认知整理</h2>
                       <MemoryButton disabled={busy || dream?.available === false || !dream} onClick={runDream}>整理一次</MemoryButton>
                     </div>
-                    {dreamError ? (
-                      <p className="text-xs mt-2" role="alert">{dreamError}</p>
+                    {dream?.available === false ? (
+                      <p className="text-xs mt-2" role="alert">{dream.error || "暂时无法读取整理状态"}</p>
                     ) : dream?.available && (
                       <div className="text-xs mt-2 leading-6" style={muted}>
                         <p>{dream.effective?.status_text || ""}</p>

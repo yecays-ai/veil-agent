@@ -317,11 +317,14 @@ class InputTests(Fixture):
         self.add(long_talk(DAY1))
         self.add([row(DAY1, '10:50', 'assistant', '我去岛上收了东西，给你留了言', 'own1',
                       autonomy_run_id='r1', autonomy_origin='the garden island game'),
-                  row(DAY1, '10:51', 'assistant', '另一条', 'own2', autonomy_run_id='r2')])
+                  row(DAY1, '10:51', 'assistant', '另一条', 'own2', autonomy_run_id='r2'),
+                  row(DAY1, '10:52', 'assistant', '未送达的留言', 'rejected',
+                      autonomy_run_id='r3', delivery_rejected='blocked')])
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
         self.reply()
         self.feature.run_if_due()
         messages = self.sent()['messages']
+        self.assertNotIn('未送达的留言', str(messages))
         marked = [m for m in messages if 'sent_on_your_own' in m]
         self.assertEqual([m['sent_on_your_own'] for m in marked],
                          ['after: the garden island game', 'during one of your autonomous wakes'])

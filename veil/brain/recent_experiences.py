@@ -9,7 +9,7 @@ from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.primitives import (
     FAILURE_LEDGER, REVIEW_ARCHIVE_PREFIX, REVIEW_LEDGER, aware_record_time, json_fingerprint, legacy_failure_ref, sha256_hex,
 )
-from veil.core.agent_types import UserError, character_can_read_chat, character_chat_text, message_id_for
+from veil.core.agent_types import UserError, character_chat_text, is_shared_chat_message, message_id_for
 from veil.core.facts import activity_deliveries, activity_note
 from veil.life.life_state import local_time_label
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
@@ -31,8 +31,8 @@ _GLANCE_ERROR_NOTES = (
 
 
 def readable_chat_text(row, mid):
-    if (row.get('role') in ('user', 'assistant') and character_can_read_chat(row)
-            and not (row.get('recalled') or row.get('virtual_card') or row.get('virtual_card_event'))):
+    if (is_shared_chat_message(row) and row.get('role') in ('user', 'assistant')
+            and not (row.get('virtual_card') or row.get('virtual_card_event'))):
         return character_chat_text(row.get('content'), mid)
 
 

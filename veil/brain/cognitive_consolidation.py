@@ -50,7 +50,6 @@ TICK_SECONDS = 300
 MAX_OUTPUT_TOKENS = 2_048
 MAX_PROCESSED_MEMORIES = 4000
 MAX_PROCESSED_AUTONOMY = 2000
-MAX_PROCESSED_BATCHES = 500
 
 
 def _now():
@@ -106,9 +105,6 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         return load_state(Path(self.store.root) / self.state_path())
 
     def _save_state(self, state, *, active_memory_ids=None, active_autonomy_ids=None, lock=True):
-        batches = state.get('processed_batches') or {}
-        if len(batches) > MAX_PROCESSED_BATCHES:
-            state['processed_batches'] = dict(list(batches.items())[-MAX_PROCESSED_BATCHES:])
         for key, cap, live in (('processed_memories', MAX_PROCESSED_MEMORIES, active_memory_ids),
                                ('processed_autonomy', MAX_PROCESSED_AUTONOMY, active_autonomy_ids)):
             entries = state.get(key) or {}
@@ -154,19 +150,21 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         """Recover cleanly from an interrupted in-flight run scoped strictly to this role."""
         with self.mutex:
             state = self._load_state()
-            in_flight = state.get('in_flight')
-            if not isinstance(in_flight, dict):
-                in_flight = {}
-            req_id, phase = str(in_flight.get('request_id') or '').strip(), str(in_flight.get('phase') or '').strip()
-            has_pending = isinstance(state.get('pending_commit'), dict)
+            in_flight = state['in_flight'] or {}
+            req_id, phase = in_flight.get('request_id'), in_flight.get('phase')
+            pending = state['pending_commit']
+            has_pending = pending is not None
+            cost = (pending or {}).get('cost_cny', 0)
             if self.budget is not None and (not in_flight or not has_pending or phase == 'dispatched'):
                 try:
                     if phase == 'not_sent' and req_id:
                         self.budget.release_not_sent(req_id)
                     self.budget.reconcile_unsettled({COST_CATEGORY}, character=self.cfg.id,
                                                     request_ids={req_id} if req_id else None)
-                    if phase == 'dispatched' and req_id and self.budget.confirmed_not_sent(req_id):
-                        phase = 'not_sent'
+                    if phase == 'dispatched' and req_id:
+                        cost, sent = self.budget.settlement(req_id)
+                        if not sent:
+                            phase = 'not_sent'
                 except (OSError, UserError) as exc:
                     logging.getLogger(__name__).warning('Dream billing recovery blocked (%s)', type(exc).__name__)
                     return False
@@ -180,7 +178,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             self._finish_run(state,
                 run_id=str(in_flight.get('run_id') or uuid.uuid4().hex[:12]),
                 started_at=str(in_flight.get('started_at') or stamp), finished_at=stamp,
-                trigger=str(in_flight.get('trigger') or 'scheduled'), status=status, reason=reason,
+                trigger=str(in_flight.get('trigger') or 'scheduled'), status=status, reason=reason, cost_cny=float(cost),
                 batch_key=str(in_flight.get('batch_key') or ''), inputs=in_flight.get('inputs') or {},
             )
             return True
@@ -474,9 +472,11 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         blocked = dict(state.get('batch_retry', {}).get('blocked', {}))
         blocked.pop(retry_id, None)
         auto_limit = values['max_autonomy_items']
+        memory_limit = values['max_new_memories']
         anchor_limit = 0 if retry_id else int(values['max_anchor_memories'])
         auto_rows, auto_audit_stats = self._read_autonomy_experiences()
-        new_auto = [r for r in auto_rows if r['fingerprint'] not in (blocked.get(r['id']), processed_auto.get(r['started_at']))
+        new_auto = [r for r in auto_rows if auto_limit
+                    and r['fingerprint'] not in (blocked.get(r['id']), processed_auto.get(r['started_at']))
                     and not _contains_secret(r['decision'], r['focus'], r['next_step'])]
         # A manual retry sends only the requested item. Count the whole backlog for the following night.
         chosen_auto = [r for r in new_auto if r['id'] == retry_id] if retry_id else new_auto[:auto_limit]
@@ -485,18 +485,21 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             eligible = [m for m in memories if blocked.get(m['id']) != m['fingerprint']] if blocked else memories
             changed = [m for m in eligible if processed_mem.get(m['id']) != m['fingerprint']]
             requested = [m for m in changed if m['id'] == retry_id] if retry_id else changed
-            chosen, examined = self._pick_memories(requested, load, int(values['max_new_memories']), _parse_dt(self._now()))
-            if len(chosen) + len(chosen_auto) < min_items:
-                return {'new_count': len(chosen) + len(chosen_auto)}
+            # The minimum applies to waiting material, before either per-request limit.
+            chosen, examined = self._pick_memories(requested, load, max(memory_limit, min_items), _parse_dt(self._now()))
+            available = len(chosen) + len(chosen_auto if retry_id else new_auto)
+            if available < min_items:
+                return {'new_count': available}
             pool = [m for m in eligible if m['id'] not in examined] if anchor_limit else []
             if pool:
                 load(pool, preview=True)
-            return chosen, pool, [m['id'] for m in memories], len(changed) > len(examined)
+            more = len(changed) > len(examined) or len(chosen) > memory_limit
+            return chosen[:memory_limit], pool, [m['id'] for m in memories], more, available
 
         selected = self._read_db_memories(select=select)
         if isinstance(selected, dict):
             return selected
-        chosen, pool, active_ids, more = selected
+        chosen, pool, active_ids, more, available = selected
         sources = self._source_chats(chosen)
         anchors = self._select_anchors(chosen, pool, chosen_auto, sources, anchor_limit,
                                        int((state.get('totals') or {}).get('completed') or 0))
@@ -505,8 +508,8 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                  'existing_cognition': self._existing_cognition_snapshot(), 'source_chats': sources,
                  'autonomy_audit_stats': auto_audit_stats, 'active_memory_ids': active_ids,
                  'active_autonomy_ids': [a['started_at'] for a in auto_rows],
-                 'more': more or (auto_limit > 0 and len(chosen_auto) < len(new_auto))}
-        return dict(batch, new_count=len(chosen) + len(chosen_auto), batch_key=self._batch_key(batch))
+                 'more': more or len(chosen_auto) < len(new_auto)}
+        return dict(batch, new_count=available, batch_key=self._batch_key(batch))
 
     # ------------------------------------------------------------------ step 2: model analysis
     def _build_payload(self, batch, *, excerpt_chars=260):
@@ -696,7 +699,8 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         elif response.get('dispatched'):
             if not response.get('ok'):
                 self.budget.settle_upper_bound(reservation[0], accounting=f'{COST_CATEGORY}-recovered')
-            response['cost_cny'] = float(self.budget.settled_amount(reservation[0]))
+            cost, _ = self.budget.settlement(reservation[0])
+            response['cost_cny'] = float(cost)
         return prepared, response
 
     def _dispatch_reserved(self, cfg, messages, request_id, *, input_bytes, timeout, stopped):
@@ -759,10 +763,11 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
 
             retry = state['batch_retry']
             try:
-                paused = self._paused_ids(retry, values) if trigger == 'manual' or force else []
-                continuing = paused or retry.get('limit') or retry.get('continuation')
+                paused = self._paused_ids(retry, values)
+                retry_id = paused[0] if paused and (trigger == 'manual' or force) else None
+                continuing = retry_id or retry.get('limit') or retry.get('continuation')
                 minimum = 1 if force or continuing else int(values['min_new_items'])
-                batch = self.select_batch(state, values, min_items=minimum, retry_id=paused[0] if paused else None)
+                batch = self.select_batch(state, values, min_items=minimum, retry_id=retry_id)
             except (OSError, sqlite3.Error, UserError) as exc:
                 if stopped():
                     return dict(ok=False, status='skipped', reason='stopped')
@@ -773,13 +778,11 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                                             status='failed', reason=f'inputs_unavailable:{type(exc).__name__}')
             if batch['new_count'] < minimum:
                 reason = 'below_minimum' if batch['new_count'] else 'no_new_material'
-                if retry.get('blocked') and not batch['new_count']:
+                if paused and not batch['new_count']:
                     reason = 'output_truncated_single'
                 return dict(ok=True, status='skipped', reason=reason, new_count=batch['new_count'], min_required=minimum)
             if retry.get('limit'):
                 batch['batch_limit'] = retry['limit']
-            if not force and batch['batch_key'] in (state.get('processed_batches') or {}):
-                return dict(ok=True, status='skipped', reason='duplicate_batch', batch_key=batch['batch_key'])
             if trigger == 'scheduled' and not force and (note := self._previous_night_note(state, batch)):
                 batch = dict(batch, previous_night=note)
 
@@ -857,7 +860,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             else:
                 finished_at = self._now()
                 if not profile_changed:
-                    record_processed(state, sent_batch, finished_at)
+                    record_processed(state, sent_batch)
                 state.update(pending_commit=None, last_success_at=receipt['started_at'], consecutive_failures=0,
                              cooldown_until='', budget_backoff_streak=0, budget_exhausted_snapshot=None)
                 return self._finish_run(state, **receipt, status='completed', reason='', results=result, batch=sent_batch,
@@ -884,15 +887,21 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         running = self._run_lock.locked()
         nights = max(1, -(-int(values['interval_hours']) // 24))
         free = self._free_model()
-        eff_code, eff_text = (
-            ('disabled', '已关闭（默认关闭）') if not values['enabled']
-            else ('paused_budget_zero', '已开启但日额度为 ¥0（暂停运行）') if cap <= 0 and not free
-            else ('budget_unavailable', '今日费用账本暂不可读（未统计为 0，发送前仍受预算上限约束）') if remaining is None
-            else ('budget_exhausted', '今日额度已用完（次日自动恢复）') if remaining <= 0 and not free
-            else ('daily_limit_reached', f"今日已达次数上限（{runs_today}/{values['max_runs_per_day']}）") if runs_today >= int(values['max_runs_per_day'])
-            else ('running', '后台巩固运行中') if running
-            else ('active', '已启用 · 每晚检查增量' if nights == 1 else f'已启用 · 每 {nights} 晚检查增量')
-        )
+        if not values['enabled']:
+            eff_code, eff_text = 'disabled', '已关闭（默认关闭）'
+        elif cap <= 0 and not free:
+            eff_code, eff_text = 'paused_budget_zero', '已开启但日额度为 ¥0（暂停运行）'
+        elif remaining is None:
+            eff_code, eff_text = 'budget_unavailable', '今日费用账本暂不可读（未统计为 0，发送前仍受预算上限约束）'
+        elif remaining <= 0 and not free:
+            eff_code, eff_text = 'budget_exhausted', '今日额度已用完（次日自动恢复）'
+        elif runs_today >= values['max_runs_per_day']:
+            eff_code, eff_text = 'daily_limit_reached', f"今日已达次数上限（{runs_today}/{values['max_runs_per_day']}）"
+        elif running:
+            eff_code, eff_text = 'running', '后台巩固运行中'
+        else:
+            eff_code = 'active'
+            eff_text = '已启用 · 每晚检查增量' if nights == 1 else f'已启用 · 每 {nights} 晚检查增量'
         if paused := len(self._paused_ids(state['batch_retry'], values)):
             eff_text += f' · {paused} 条材料单独整理时被截断，点「整理一次」优先重试 1 条'
         exps = [dict(r) for r in reversed(state.get('experience_candidates') or []) if isinstance(r, dict)]

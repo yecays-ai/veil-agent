@@ -21,8 +21,8 @@ from veil.brain.storage.primitives import (
     is_finished, is_retired, json_fingerprint, narrative_parts, parse_json_object,
     event_clock_time, record_time, reopened, story_projection,
 )
-from veil.core.agent_types import character_can_read_chat, character_chat_text, message_id_for, whisper_payload
-from veil.core.facts import estimate_request_tokens
+from veil.core.agent_types import character_chat_text, is_shared_chat_message, message_id_for, whisper_payload
+from veil.core.facts import activity_deliveries, activity_note, estimate_request_tokens
 
 _NUMBER = re.compile(r'(?<![\w.])\d+(?:\.\d+)?(?![\w])(?!\.\d)')
 _FILE = re.compile(r'[\w\-. \u4e00-\u9fff]{1,80}\.(?:txt|md|html|svg|png|jpg|json|csv|pdf|py|js|css|docx|xlsx)')
@@ -394,19 +394,28 @@ class EventStory:
             if kind == 'autonomy':
                 logging.getLogger(__name__).warning('autonomy evidence unreadable (%s)', type(exc).__name__)
             return
-        keys = ('result', 'result_reason', 'note', 'decision') if kind == 'autonomy' else (
-            ('content',) if kind == 'chat' else ('detail', 'path', 'text', 'summary'))
+        if kind == 'autonomy':
+            rows = activity_deliveries(self.store, self.cfg, rows)
         for row in rows:
-            if kind == 'chat':
-                if row.get('recalled') or not character_can_read_chat(row):
-                    continue
-                if whisper_payload(row.get('content')):
-                    row = {**row, 'message_id': message_id_for(row)}
             stamp = event_clock_time(row.get('finished_at') if kind == 'autonomy' else row.get('time'))
             if stamp is None or not cutoff <= stamp <= now:
                 continue
-            if texts := tuple(dict.fromkeys(character_chat_text(row[k], row.get('message_id')) if kind == 'chat' else row[k] for k in keys if isinstance(row.get(k), str) and row[k].strip())):
-                yield row, stamp, ' '.join((' '.join(texts) if kind == 'autonomy' else texts[0]).split())
+            if kind == 'chat':
+                if not is_shared_chat_message(row):
+                    continue
+                if whisper_payload(row.get('content')):
+                    row = {**row, 'message_id': message_id_for(row)}
+                text = character_chat_text(row.get('content'), row.get('message_id'))
+            elif kind == 'autonomy':
+                parts = (row.get('result'), row.get('result_reason'), activity_note(row))
+                text = ' '.join(dict.fromkeys(part for part in parts if part))
+            else:
+                if row.get('state') == '已暂缓' and recorded_tool_name(row) == 'bubble_up':
+                    continue
+                fields = (row.get(k) for k in ('detail', 'path', 'text', 'summary'))
+                text = next((part for part in fields if isinstance(part, str) and part.strip()), '')
+            if isinstance(text, str) and text.strip():
+                yield row, stamp, ' '.join(text.split())
 
     def evidence_preview(self, now, source=None):
         out = [(stamp, text[:300]) for kind, fname in (('chat', 'chat'), ('autonomy', 'autonomy'), ('tool', 'tools'))

@@ -86,7 +86,7 @@ class Phase4M3DreamTests(unittest.TestCase):
 
     def completed(self, dream):
         result = dream.run_once(trigger='scheduled')
-        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['status'], 'completed', result)
         return result
 
     def hold(self, native, title, content, **fields):
@@ -182,6 +182,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                     else:
                         cons.tick()
                     self.assertEqual(cons._load_state()['runs_today'], int(dispatched))
+                    self.assertEqual(cons.recent_runs()[0]['cost_cny'], float(amount) if dispatched else 0)
                     self.assertEqual(memory.budget.category_totals(cfg.id, category='cognitive_consolidation'),
                                      (amount if dispatched else 0, 0))
 
@@ -808,6 +809,52 @@ class Phase4M3DreamTests(unittest.TestCase):
         original = json.loads(model.call_args_list[0].args[0][-1]['content'])['new_experiences'][0]
         self.assertTrue(native.panel_edit(original['memory_id'], {'content': 'A new sketch arrived.'})[0])
         self.assertNotIn('被截断', cons.status()['effective']['status_text'])
+        self.assertTrue(native.panel_delete(original['memory_id'])[0])
+        now[0] = '2026-12-04T23:41:00+08:00'
+        restarted = self.dream(memory, profile, model, now_fn=budget.clock)
+        self.assertEqual(restarted.run_once()['reason'], 'no_new_material')
+        self.assertEqual(restarted.tick()['reason'], 'no_new_material')
+
+    def test_normal_selection_limits_do_not_strand_a_backlog(self):
+        for limit in (1, 6):
+            with self.subTest(limit=limit):
+                now = ['2026-12-01T23:41:00+08:00']
+                store, cfg, budget, memory, profile, _ = self.brain(now)
+                model = Mock(return_value=('{"cognition_updates":[]}', 100, 10, 0, 'stop'))
+                cons = self.dream(memory, profile, model, now_fn=budget.clock)
+                cons.update_settings({'enabled': True, 'max_autonomy_items': limit})
+                for i in range(limit + 1):
+                    store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=f'2026-12-01T10:{i:02}:00+08:00',
+                                                                  note=f'Watercolor {i}'))
+                for day in (1, 2):
+                    now[0] = f'2026-12-0{day}T23:41:00+08:00'
+                    self.completed(self.dream(memory, profile, model, now_fn=budget.clock))
+                batches = [json.loads(call.args[0][-1]['content'])['autonomous_experiences']
+                           for call in model.call_args_list]
+                self.assertEqual([len(batch) for batch in batches], [limit, 1])
+                self.assertEqual(len({a['ref'] for batch in batches for a in batch}), limit + 1)
+                now[0] = '2026-12-03T23:41:00+08:00'
+                store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=now[0], note='A fresh idea.'))
+                self.assertEqual(cons.tick()['reason'], 'below_minimum')
+
+    def test_restored_standalone_memory_is_compared_to_its_last_processed_version(self):
+        now = ['2026-12-01T23:41:00+08:00']
+        _, cfg, budget, memory, profile, native = self.brain(now)
+        cfg.memory.pop('events')
+        self.hold(native, 'Ferry', 'I watched the boats.')
+        model = Mock(return_value=('{"cognition_updates":[]}', 100, 10, 0, 'stop'))
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        self.completed(cons)
+        for day, title in ((2, 'Boat'), (3, 'Ferry')):
+            item, = json.loads(model.call_args.args[0][-1]['content'])['new_experiences']
+            self.assertTrue(native.panel_edit(item['memory_id'], {'title': title})[0])
+            now[0] = f'2026-12-0{day}T23:41:00+08:00'
+            self.completed(self.dream(memory, profile, model, now_fn=budget.clock))
+            self.assertEqual(json.loads(model.call_args.args[0][-1]['content'])['new_experiences'][0]['title'], title)
+        now[0] = '2026-12-04T23:41:00+08:00'
+        self.assertEqual(cons.tick()['reason'], 'no_new_material')
+        self.assertEqual(model.call_count, 3)
 
     def test_recovery_drains_the_tail_beyond_the_normal_selection_limit(self):
         now = ['2026-12-01T23:41:00+08:00']

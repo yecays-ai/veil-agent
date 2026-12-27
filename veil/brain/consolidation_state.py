@@ -128,7 +128,7 @@ def update_settings(store, role, values, expected_revision):
 
 def _empty_state():
     return {
-        'version': 1, 'processed_memories': {}, 'processed_autonomy': {}, 'processed_batches': {},
+        'version': 1, 'processed_memories': {}, 'processed_autonomy': {},
         'in_flight': None, 'pending_commit': None, 'last_run_at': '', 'last_success_at': '',
         'last_run_id': '', 'last_status': 'never', 'last_reason': '', 'day': '', 'runs_today': 0,
         'consecutive_failures': 0, 'cooldown_until': '', 'budget_backoff_streak': 0,
@@ -154,18 +154,17 @@ def count_dispatch(state, day):
     state.update(day=day, runs_today=(int(state['runs_today'] or 0) if state['day'] == day else 0) + 1)
 
 
-def record_processed(state, batch, finished_at):
+def record_processed(state, batch):
     revised_anchors = [m for m in batch['anchor_memories'] if m.get('revised')]
     for item in batch['new_memories'] + revised_anchors:
         state['processed_memories'][item['id']] = item['fingerprint']
     for wake in batch['autonomy_items']:
         state['processed_autonomy'][wake['started_at']] = wake['fingerprint']
-    state['processed_batches'][batch['batch_key']] = finished_at
     inputs = batch['inputs_summary']
     trimmed = inputs.get('trimmed_new_count') or inputs.get('trimmed_auto_count')
     retry = state['batch_retry']
-    continuing = retry.pop('limit', None) or retry.get('continuation')
-    if trimmed or (continuing and batch.get('more')):
+    retry.pop('limit', None)
+    if trimmed or batch.get('more'):
         retry['continuation'] = True
     else:
         retry.pop('continuation', None)

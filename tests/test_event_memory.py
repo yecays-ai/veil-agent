@@ -122,14 +122,31 @@ class EventMemoryTests(EventFixture):
             {'role': 'user', 'message_id': 'visible', 'content': 'delivered text', 'time': stamp},
             {'role': 'user', 'message_id': 'hidden', 'content': 'rejected text', 'time': stamp, 'delivery_rejected': 'blocked'},
         ]
+        rows.append(dict(rows[1], role='assistant', message_id='outgoing', autonomy_run_id=stamp))
         for row in rows:
             self.store.append(f'{self.cfg.id}/chat.jsonl', row)
         story = EventStory(self.cfg, self.store, {'evidence_items': 4, 'evidence_chars': 100,
                            'evidence_minutes': 60}, None, None, None, None)
-        for source in ({}, {'message_ids': ['visible', 'hidden']}):
+        for source in ({}, {'message_ids': ['visible', 'hidden', 'outgoing']}):
             collected, explicit, evidence = story.stage_evidence({'at': stamp, 'source': source})
             self.assertIn('delivered text', str(evidence))
             self.assertNotIn('rejected text', str((collected, explicit, evidence, story.evidence_preview(stamp, source))))
+
+    def test_stage_and_grouping_use_the_confirmed_delivery_of_a_queued_wake(self):
+        stamp = datetime.now().astimezone().isoformat()
+        tool = dict(tool='bubble_up', path='bubble_up', state='已暂缓', queued_ids=['bubble'])
+        self.store.append(f'{self.cfg.id}/autonomy.jsonl', dict(
+            started_at=stamp, finished_at=stamp, note='A blue bird.', result='搁置',
+            awaiting_delivery=True, result_reason='尚未确认送达', tools=[tool]))
+        self.store.append(f'{self.cfg.id}/tools.jsonl', dict(tool, time=stamp, detail='Queue receipt'))
+        self.store.append(f'{self.cfg.id}/chat.jsonl', dict(
+            time=stamp, role='assistant', message_id='bubble', content='Look!', autonomy_run_id=stamp))
+        story = self.events.story
+        for evidence in (story.evidence_preview(stamp), story.stage_evidence({'at': stamp})[2]):
+            self.assertIn('排队消息已送达', str(evidence))
+            self.assertIn('A blue bird.', str(evidence))
+            self.assertNotIn('尚未确认送达', str(evidence))
+            self.assertNotIn('Queue receipt', str(evidence))
 
     def test_read_follows_related_story_saved_by_event_memory(self):
         events = EventMemory(self.memory, settings={'enabled': True})
