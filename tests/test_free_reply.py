@@ -340,7 +340,8 @@ class FreeReplyTests(unittest.TestCase):
         pending = self.store.read('test/message-processing.jsonl')[-1]
         self.assertEqual((pending['batch_id'], pending['request_id'], pending['state']),
                          ('reply_later:rl-2', 'reply_later:rl-2', 'pending'))
-        with patch.object(chat, 'send', return_value='好的'), patch.object(chat_delivery, 'emit_reply_bubbles'):
+        chat.model.return_value = _text_message('好的'), 10, 2, 0
+        with patch.object(chat_delivery, 'emit_reply_bubbles'):
             chat_cadence.reply_later_due(chat, due, lambda *_: None)
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['pending'][0]['state'], 'replied')
@@ -386,6 +387,20 @@ class FreeReplyTests(unittest.TestCase):
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
         self.assertEqual((saved['pending'][0]['state'], saved['pending'][0]['note']), ('cancelled', ''))
         self.assertEqual(model.call_count, 1)
+
+    def test_regenerated_deferral_is_cancelled_with_its_source(self):
+        from veil.chat.interactions import delete_messages
+
+        model, _ = _model_script(_text_message('initial'),
+                                 _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'discard this'})))
+        chat = Chat(self.cfg, self.store, Budget(self.store), model)
+        chat.send('question', message_id='source')
+        original = chat.turn.reply_message_id
+        chat.send(**chat_delivery.prepare_regeneration(chat, original))
+        self.assertIn('discard this', chat_cadence.pending_reply_later_context(chat))
+        delete_messages(chat, ['source', original])
+        reopened = Chat(self.cfg, self.store, Budget(self.store), model)
+        self.assertIsNone(chat_cadence.pending_reply_later_context(reopened))
 
     def test_second_postponement_succeeds_without_chat_error(self):
         model = Mock(side_effect=[

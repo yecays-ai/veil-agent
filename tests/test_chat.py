@@ -238,6 +238,35 @@ output_cny_per_million = "8"
                             for e in chat_interactions.read_interactions(self.chat)))
         self.assertEqual(next(r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'user'), card)
 
+    def test_host_followup_keeps_mixed_batch_whisper_sealed(self):
+        from veil.tools.host_turn import HostWork
+
+        card = '[悄悄话]{"secret":"private body","hint":"paper"}'
+        rows = [{'role': 'user', 'content': text, 'message_id': mid} for mid, text in [('task', 'do work'), ('note', card)]]
+        with (patch.object(self.chat.user_notices, 'host_jobs', Mock(active_context=lambda: ''), create=True),
+              patch('veil.tools.host_turn.HostWork', wraps=HostWork) as work):
+            self.chat.send('do work\n' + card, user_events=rows)
+        request = work.call_args.args[1]
+        self.assertIn('do work', request)
+        self.assertIn('chat:note', request)
+        self.assertNotIn('private body', request)
+        self.assertIn(card, [r['content'] for r in self.store.read(self.chat.path)])
+
+    def test_damaged_whispers_stay_sealed_in_edits_history_and_search(self):
+        from veil.chat.chat_search import query_chat_history
+        from veil.core.facts import wrap_untrusted_tool_data
+
+        bad = '[悄悄话]{"secret":"broken\nprivate word","hint":"paper"}'
+        self.store.append(self.chat.path, {'role': 'user', 'message_id': 'broken', 'content': bad})
+        self.chat.history, self.chat.rounds = self.chat.recent()
+        for content in (bad, 'private word'):
+            with self.assertRaises(UserError):
+                chat_interactions.edit_message(self.chat, 'broken', content)
+        self.chat.send('another message')
+        search, _ = query_chat_history(self.chat, {'message_id': 'broken'}, wrap_untrusted_tool_data)
+        self.assertNotIn('private word', str(self.model.call_args.args[0]) + search)
+        self.assertFalse(any(e['kind'] == 'whisper_opened' for e in chat_interactions.read_interactions(self.chat)))
+
     def test_legacy_qq_and_outgoing_whispers_are_sealed_in_history(self):
         from veil.chat.chat_search import query_chat_history
         from veil.core.agent_types import QQ_CHANNEL_TAG, message_id_for
@@ -1767,8 +1796,9 @@ output_cny_per_million = "8"
     def test_delivery_runs_without_chat(self):
         turn = chat_delivery.TurnState()
         turn.silent_chosen = True
-        self.assertEqual(turn.resolve_outcome('', message_ids=('m1',), stopped=False), ('silent', 'm1', ''))
-        self.assertEqual(turn.resolve_outcome('', message_ids=('m1',), stopped=True), ('silent', None, ''))
+        turn.input_message_ids = ('m1',)
+        self.assertEqual(turn.resolve_outcome(stopped=False), ('silent', 'm1', ''))
+        self.assertEqual(turn.resolve_outcome(stopped=True), ('silent', None, ''))
         receipts = []
         minimal = SimpleNamespace(
             cfg=SimpleNamespace(id='standalone'), store=self.store,

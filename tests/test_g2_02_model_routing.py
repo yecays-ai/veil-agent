@@ -2,7 +2,7 @@ from tests.file_tool_fixture import file_tool_options
 from veil.chat.delivery import BackgroundContext
 """G2-02 end-to-end tests: real make_model + OpenAI SDK + isolated fake providers (zero network/paid API)."""
 from veil.chat import tool_schemas as chat_tools
-from veil.server.chat_timeline import message_action
+from veil.server.chat_timeline import post_message_action
 from contextlib import nullcontext
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -768,7 +768,8 @@ class G202ModelRoutingTests(unittest.TestCase):
                 hub = Hub('Test', None, media_root=store.root / 'media', data_root=store.root)
                 hub.chat, hub.busy = chat, False
 
-                self.assertEqual(message_action(hub, 'regenerate', original['message_id']), '已开始重新生成。')
+                status, result = post_message_action(hub, {'action': 'regenerate', 'message_id': original['message_id']})
+                self.assertEqual((status, result['message']), (200, '已开始重新生成。'))
                 inputs = iter((hub.input_coordinator.take(), '/quit'))
                 output = []
                 run_chat(chat, lambda _: next(inputs), output.append, drop=lambda: False, start_notes=False)
@@ -1117,7 +1118,8 @@ class G202ModelRoutingTests(unittest.TestCase):
             chat.send(marker, message_id='recall-test')
         hub = Hub('Test', ActivityState(store.root / 'test/runtime-test.json'))
         hub.chat, hub.busy = chat, False
-        self.assertEqual(message_action(hub, 'recall', message_id='recall-test'), '消息已撤回。')
+        status, result = post_message_action(hub, {'action': 'recall', 'message_id': 'recall-test'})
+        self.assertEqual((status, result['message']), (200, '消息已撤回。'))
         recover()
         self._advance(3600)
         _, _, _, restarted, _ = self._make_chat(harness, authorized=None)

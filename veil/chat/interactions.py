@@ -670,10 +670,14 @@ def retire_changed_sources(chat, rows=(), *, replaced=()):
             chat.output('消息已更新，关系证据复核失败。请保留现有数据并检查。')
 
 
-def retire_submissions(chat, rows=(), *, voice_draft=None):
+def local_text_submission(row):
+    return row.get('content') and not row.get('media') and not external_chat_source(row.get('source'))
+
+
+def retire_submissions(chat, rows=(), *, voice_draft=None, unsent_id=None):
     # A retry must match the original submission, even after the payload has gone.
     users = {r['message_id']: r for r in rows if r.get('role') == 'user'}
-    if not users and not voice_draft:
+    if not users and not voice_draft and not unsent_id:
         return
     if any(_is_voice_row(r) for r in users.values()):
         # Older listening receipts copied the transcript into the processing log.
@@ -688,6 +692,11 @@ def retire_submissions(chat, rows=(), *, voice_draft=None):
     journal = chat.store.read_incremental(path)
     if voice_draft:
         users = {r['message_id']: r for r in journal if (r.get('media') or {}).get('id') == voice_draft}
+    if unsent_id:
+        row = next((r for r in reversed(journal) if r.get('message_id') == unsent_id and r.get('state') == 'received'), None)
+        if not row or not local_text_submission(row):
+            raise UserError('找不到这条未发送的消息。')
+        users[unsent_id] = row
     indexes, last = [], {}
     for i, event in enumerate(journal):
         if (mid := event.get('message_id')) not in users:
@@ -699,7 +708,10 @@ def retire_submissions(chat, rows=(), *, voice_draft=None):
             users[mid] = event
     retained = {}
     for mid, row in users.items():
-        state = 'failed' if voice_draft else 'rejected' if row.get('delivery_rejected') else 'committed'
+        if voice_draft or unsent_id:
+            state = 'failed' if voice_draft else 'cancelled'
+        else:
+            state = 'rejected' if row.get('delivery_rejected') else 'committed'
         digest = receipt_digest(row).hex()
         if mid in last:
             retained[last[mid]] = {'message_id': mid, 'state': state, 'time': row.get('time'), 'submission_digest': digest,
@@ -708,6 +720,7 @@ def retire_submissions(chat, rows=(), *, voice_draft=None):
             chat.record_incoming_state([mid], state, submission_digest=digest)
     if indexes:
         chat.store.rewrite_records(path, indexes, lambda i, _: retained.get(i))
+    return list(users.values())
 
 
 def delete_messages(chat, message_ids):
@@ -740,6 +753,9 @@ def edit_message(chat, message_id, content):
     if row.get('media'):
         raise UserError('图片和语音消息不能编辑。')
     content = content.strip()
+    card = whisper_payload(content)
+    if (card and card['secret'] is None) or (not card and whisper_payload(row['content'])):
+        raise UserError('悄悄话格式无效，未保存修改。')
     if content == row['content']:
         return row
     changes = {'message_id': message_id, 'content': content, 'edited_at': now()}
@@ -756,8 +772,16 @@ def favorite_message(chat, message_id, favorite):
         raise UserError('这条消息不能收藏。')
     if type(favorite) is not bool:
         raise UserError('收藏状态无效。')
-    chat.store.update_record(chat.path, idx, {'favorite': favorite})
+    chat.store.update_record(chat.path, idx, {'message_id': message_id, 'favorite': favorite})
     return {**row, 'favorite': favorite}
+
+
+def answers(reply, row):
+    if reply.get('role') != 'assistant':
+        return False
+    if ids := reply.get('input_message_ids'):
+        return row['message_id'] in ids
+    return bool(row.get('request_id') and reply.get('request_id') == row['request_id'])
 
 
 def check_recallable(chat, message_id, role='user'):
@@ -779,8 +803,7 @@ def check_recallable(chat, message_id, role='user'):
         raise RecallRejected('这条消息的发送时间无法确认，不能撤回。')
     if not 0 <= datetime.now(timezone.utc).timestamp() - dt.timestamp() <= 120:
         raise RecallRejected('消息只能在发送后两分钟内撤回。')
-    if role == 'user' and any(e.get('role') == 'assistant' and (
-            message_id in e.get('input_message_ids', []) or e.get('request_id') == row.get('request_id')) for e in chat_rows(chat)):
+    if role == 'user' and any(answers(e, row) for e in chat_rows(chat)):
         raise RecallRejected(identity_text('{character_name} 已经处理了这条消息，不能再撤回。', chat.cfg))
     return idx, row
 

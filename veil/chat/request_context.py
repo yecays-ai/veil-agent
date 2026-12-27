@@ -178,8 +178,6 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
                     content = '[voice message] ' + content
                 if names := [i['name'] for i in msg.get('attachments') or [] if isinstance(i, dict) and isinstance(i.get('name'), str)]:
                     content = (content + '\n' if content else '') + f'[Sent files: {json.dumps(names, ensure_ascii=False)}]'
-                if msg.get('reply_to'):
-                    content = '[Quoted a user message] ' + content
                 src = msg.get('capture_source')
                 parts = (
                     ' | '.join(filter(None, (str(src.get(k) or '').strip() for k in ('summary', 'source'))))
@@ -207,7 +205,7 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
                         content = placeholder + ('\n' + content if content not in ('[图片]', '[视频]', '[PDF]') else '')
             if note := autonomy_message_note(msg, autonomy_facts):
                 content += note
-            if role == 'user':
+            if role == 'user' or msg.get('reply_to'):
                 content = with_message_source(content, msg, sources)
         history.append({'role': role, 'content': with_timeline(content, previous, msg.get('time'))})
         previous = msg.get('time')
@@ -542,7 +540,7 @@ class TurnContext:
         added = [r for r in new_rows if r.get('message_id') and r['message_id'] not in known]
         if added:
             self.rows.extend(added)
-            record_pending(self.mids, added[0]['message_id'])
+            record_pending(tuple(r['message_id'] for r in added))
             if self.tool_schema:
                 self.refresh_quote_targets(sent_messages, self.rows)
             if self.can_capture_relationship:

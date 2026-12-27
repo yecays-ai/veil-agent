@@ -59,17 +59,24 @@ def _confirm_delivery(chat, turn, request_id, model_messages, shown_thoughts):
             chat.thoughts.confirm_shown(*shown_thoughts)
 
 
-def _refresh_input(chat, context, messages, steered):
-    def pending(ids, first_new_id):
-        turn = chat.turn
-        turn.input_message_ids = ids
-        turn.processing_batch = turn.processing_batch or first_new_id
-        chat_delivery.record_processing(chat, turn.processing_batch, 'pending', message_ids=ids,
-                                        request_id=turn.recall_request_id, receipt_message_id=ids[-1])
+def _bind_voice_delivery(messages, rows):
+    voices = {media['id']: row['message_id'] for row in rows
+              if row.get('message_id') and isinstance(media := row.get('media'), dict)
+              and media.get('kind') == 'voice' and media.get('id')}
+    if not voices:
+        return
+    for message in messages:
+        if message.get('role') == 'user' and isinstance(content := message.get('content'), list):
+            delivered = [(voices[mid], mid) for part in content if isinstance(part, dict)
+                         and part.get('type') == 'media_reference' and (mid := part.get('id')) in voices]
+            if delivered:
+                message['_voice_delivery'] = delivered
 
+
+def _refresh_input(chat, context, messages, steered):
     context.refresh_input(
         messages, steered, history=chat.history, background=chat.cfg.background,
-        recall_id=chat.turn.recall_request_id, record_pending=pending,
+        recall_id=chat.turn.recall_request_id, record_pending=lambda added: chat_delivery.extend_processing(chat, added),
     )
 
 
@@ -239,21 +246,12 @@ class ToolTurn:
             degrade_photo=hooks.degrade_photo, log_tool=self.log_tool, trim_note=spec.initial_trim_note,
         )
         self.messages = context.messages
-        current_voices = [(row.get('message_id'), row['media']['id']) for row in context.rows
-                          if isinstance(row.get('message_id'), str) and isinstance(row.get('media'), dict)
-                          and row['media'].get('kind') == 'voice' and isinstance(row['media'].get('id'), str)]
-        for message in self.messages:
-            if message.get('role') == 'user' and isinstance(content := message.get('content'), list):
-                sent = [(message_id, media_id) for message_id, media_id in current_voices
-                        if any(isinstance(part, dict) and part.get('type') == 'media_reference' and part.get('id') == media_id
-                               for part in content)]
-                if sent:
-                    message['_voice_delivery'] = sent
+        _bind_voice_delivery(self.messages, context.rows)
         self.run_cap, self.autonomy_tool_limit, self.max_steps = spec.step_limits
         self.offered = self.shown_thoughts = self.pending_steer = None
         self.active_cfg, self.final, self.continuation_prefix = context.cfg, '', ''
         self.checkpoint_interrupted = self.output_recovered = self.force_text_only_reply = self.model_switched = False
-        self.snapshot_step_no, self.autonomy_tool_steps, self.steer_sent_boundary = int(self.tools_enabled), 0, 0
+        self.snapshot_step_no, self.autonomy_tool_steps = int(self.tools_enabled), 0
         self.no_progress_batches = self.no_progress_nudges = self.empty_memory_notices_omitted = 0
         self.mixed_sent_messages, self.loop_progress_seen, self.next_reservation = [], set(), self.request_id
 
@@ -312,6 +310,8 @@ class ToolTurn:
         if self.mixed_sent_messages:
             self.turn.reply_displayed = True
             return self.mixed_sent_messages[-1]
+        if self.turn.steered_sent_count:
+            raise RequestFailed('已停止，补充的消息尚未回复。')
         raise RequestFailed(identity_text('已停止：{character_name} 这一轮还没有发出消息。', self.cfg))
 
     def _steer_pending(self):
@@ -340,14 +340,19 @@ class ToolTurn:
             self.messages[-1] = incoming
         else:
             self.messages.append(incoming)
-        if not self.autonomy:
+        if self.autonomy:
+            rows = chat_delivery._steer_events(steered)
+            if self.tools_enabled and self.context.role != 'glance':
+                self.context.refresh_quote_targets(self.messages, rows)
+        else:
             self._refresh_input(self.messages, steered)
-        elif self.tools_enabled and self.context.role != 'glance':
-            self.context.refresh_quote_targets(self.messages, chat_delivery._steer_events(steered))
+            rows = self.context.rows
+        _bind_voice_delivery([incoming], rows)
         if not self.tools_enabled:
             self.context.refit_plain_input(self.messages, self._degrade_photo)
             self.turn.projected_heart = self.context.projected_heart
-        self.turn.reply_displayed, self.steer_sent_boundary = False, len(self.mixed_sent_messages)
+        self.turn.reply_displayed = False
+        self.mixed_sent_messages.clear()
 
     def _prepare_model_step(self, messages, model_messages, cfg):
         if callable(stage := getattr(self.context.memory, 'stage_recall_attempt', None)):
@@ -534,7 +539,9 @@ class ToolTurn:
                     self.final = self._end_turn_here()
                     return False
         if finish == 'length' and self.turn.regeneration_parent_message_id:
-            raise RequestFailed('重新生成达到输出上限，旧回复已保留。')
+            if self.turn.regeneration_replaced_ids:
+                raise RequestFailed('重新生成达到输出上限，旧回复已保留。')
+            raise RequestFailed('重新生成达到输出上限，只发出了部分新回复。')
         if not self.tools_enabled:
             self.final = chat_delivery.separate_heart(self.turn, message)
             if not (isinstance(self.final, str) and (self.final.strip() or (self.autonomy and self.turn.has_private_update))):
@@ -632,10 +639,9 @@ class ToolTurn:
             if not self.autonomy and not self.final.strip() and not self.turn.force_reply:
                 self.turn.reply_displayed = True
             if not self.autonomy and self.mixed_sent_messages:
-                sent_after = self.mixed_sent_messages[self.steer_sent_boundary:]
-                filtered = _filter_delivered_restatement(self.final, sent_after)
+                filtered = _filter_delivered_restatement(self.final, self.mixed_sent_messages)
                 self.final = self.mixed_sent_messages[-1] if not filtered.strip() else filtered
-                self.turn.reply_displayed |= self.final in sent_after
+                self.turn.reply_displayed |= self.final in self.mixed_sent_messages
         if not raw_format and self._lan_wrote_meanwhile(step):
             if (steered := self._claim_steer() if self._try_reserve(step) else None) is not None:
                 self.final = ''

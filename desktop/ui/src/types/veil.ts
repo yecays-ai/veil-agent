@@ -89,7 +89,6 @@ export interface ChatMedia {
   transcription_pending?: boolean;
   transcription_error?: string;
   delivery_error?: string;
-  recording_missing?: boolean;
 }
 export interface ChatAttachment {
   id: string;

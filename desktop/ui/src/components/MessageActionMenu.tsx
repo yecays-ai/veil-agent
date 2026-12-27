@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import type { ChatMessage } from "../types/veil";
 import { PeterAvatar } from "./icons/VeilIcons";
-import { previewChatText, api, readMemoryRaw } from "../liveChat";
+import { encodeWhisper, previewChatText, api, readMemoryRaw } from "../liveChat";
 import { ModalShell } from "./OverlayShells";
 import { RequestStepDetails, type RequestDetail } from "./RequestStepDetails";
 import { errorMessage, useDismiss, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
@@ -243,7 +243,7 @@ export function MessageInspectorModal({
   onClose: () => void;
   onSaveEdit?: (messageId: string, nextContent: string) => Promise<boolean>;
 }) {
-  const [draft, setDraft] = useState(message.content);
+  const [draft, setDraft] = useState(message.whisper?.secret ?? message.content);
   const [saving, setSaving] = useState(false);
   const [detail, setDetail] = useState<any>(null);
   const [detailError, setDetailError] = useState("");
@@ -340,7 +340,8 @@ export function MessageInspectorModal({
               onClick={async () => {
                 if (!onSaveEdit || saving) return;
                 setSaving(true);
-                try { if (await onSaveEdit(message.id, draft.trim())) onClose(); }
+                const content = message.whisper ? encodeWhisper(draft.trim(), message.whisper.hint, message.content) : draft.trim();
+                try { if (await onSaveEdit(message.id, content)) onClose(); }
                 finally { setSaving(false); }
               }}
               className="px-4 py-2 rounded-full text-[12.5px] font-medium cursor-pointer"

@@ -431,21 +431,16 @@ def recover_media(root, media_index):
                 media_index[row['id']] = row
     except FileNotFoundError:
         pass
-    recovered_voice, voice_mimes, indexed = False, {s: m for m, s in VOICE_TYPES.items()}, {r['filename'] for r in media_index.values()}
+    indexed = {r['filename'] for r in media_index.values()}
     for cand in root.iterdir():
         if not cand.is_file() or cand.name in indexed:
             continue
         if (m := re.fullmatch(r'([0-9a-f]{32})(\.[a-z0-9]{1,12})', cand.name)) and m[2] in ATTACHMENT_EXTENSIONS:
             cand.unlink(missing_ok=True)
         elif m := re.fullmatch(r'([0-9a-f]{32})\.(png|jpg|gif|webp|webm|ogg|m4a|wav)', cand.name):
-            mime, marker = voice_mimes.get('.' + m[2]), root / ('.' + m[1] + '.voice-pending')
-            if mime and marker.is_file() and not marker.is_symlink() and not cand.is_symlink():
-                media_index[m[1]] = {'id': m[1], 'filename': cand.name, 'mime': mime, 'kind': 'voice', 'name': 'voice',
-                                     'request_id': 'voice-' + m[1], 'transcript': '', 'transcription_error': '上次保存中断，录音已恢复；可以重试识别。'}
-                recovered_voice = True
-            elif not mime:
+            marker = root / ('.' + m[1] + '.voice-pending')
+            if '.' + m[2] not in VOICE_TYPES.values() or (marker.is_file() and not marker.is_symlink() and not cand.is_symlink()):
                 cand.unlink(missing_ok=True)
-    return recovered_voice
 
 
 def read_attachment(root, row):
@@ -499,8 +494,7 @@ class MediaFiles:
             if f.is_file():
                 f.unlink(missing_ok=True)
         try:
-            if recover_media(self.root, self.index):
-                self.rewrite_index()
+            recover_media(self.root, self.index)
         except (OSError, ValueError) as exc:
             raise UserError('媒体索引无法读取，已停止；请保留 data 文件夹。') from exc
         for marker in self.root.glob('.' + ('[0-9a-f]' * 32) + '.voice-pending'):
@@ -529,8 +523,8 @@ class MediaFiles:
     def discard_unsent_voice(self, keep_ids):
         with self.lock:
             stale = [mid for mid in self.startup_media_ids - keep_ids if (row := self.index.get(mid))
-                     and row.get('kind') == 'voice' and not row.get('delivery_pending')
-                     and (row.get('request_id') == 'voice-' + mid or not (self.root / row['filename']).exists())]
+                     and row.get('kind') == 'voice'
+                     and (row.get('delivery_pending') or row.get('request_id') == 'voice-' + mid or not (self.root / row['filename']).exists())]
             if stale:
                 try:
                     self.discard(*stale)
@@ -737,8 +731,7 @@ class MediaFiles:
             if not (pending := self.pending_media.get(media_id)):
                 return None
             row = {**pending, 'request_id': request_id,
-                   **({'submission_digest': submission_digest.hex()} if submission_digest is not None else {}),
-                   **({'delivery_pending': True} if pending.get('kind') == 'voice' else {})}
+                   **({'submission_digest': submission_digest.hex()} if submission_digest is not None else {})}
             source, target = self.upload_root / row['filename'], self.root / row['filename']
             with source.open('rb+') as handle:
                 os.fsync(handle.fileno())
@@ -764,23 +757,12 @@ class MediaFiles:
                 try:
                     (self.root / row['filename']).unlink(missing_ok=True)
                 except OSError as exc:
-                    if row.get('request_id') == 'voice-' + mid:
+                    if row.get('delivery_pending') or row.get('request_id') == 'voice-' + mid:
                         self.index[mid] = row
                     failure = exc
             self.rewrite_index()
             if failure:
                 raise failure
-
-    def return_voice_to_draft(self, media, request_id):
-        if isinstance(media, dict) and media.get('kind') == 'voice':
-            with self.lock:
-                row = self.index.get(media.get('id'))
-                if row and row.get('delivery_pending') and row['request_id'] == request_id:
-                    row['request_id'] = 'voice-' + row['id']
-                    row['delivery_error'] = '语音未发送，可删除这条录音后重说。'
-                    row.pop('submission_digest', None)
-                    row.pop('delivery_pending', None)
-                    self.rewrite_index()
 
     def finish_voice(self, media):
         with self.lock:

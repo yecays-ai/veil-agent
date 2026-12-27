@@ -33,22 +33,25 @@ def message_id_for(event):
     return 'legacy-' + uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(',', ':'))).hex
 
 
+_WHISPER_PREFIX = re.compile(r'^(?:' + re.escape(QQ_CHANNEL_TAG.rstrip()) + r'\r?\n)?\[悄悄话\]\s*(?=\{)')
+
+
 def whisper_payload(text):
-    if not isinstance(text, str):
-        return None
-    text = text.removeprefix(QQ_CHANNEL_TAG)
-    if not text.startswith('[悄悄话]'):
+    if not isinstance(text, str) or not (prefix := _WHISPER_PREFIX.match(text)):
         return None
     try:
-        data = json.loads(text[len('[悄悄话]'):])
-    except (TypeError, ValueError):
-        return None
-    return data if isinstance(data, dict) and isinstance(data.get('secret'), str) else None
+        data = json.loads(text[prefix.end():])
+    except (ValueError, RecursionError):
+        data = None
+    # A broken envelope must stay sealed in every reader, including historical messages.
+    return data if isinstance(data, dict) and isinstance(data.get('secret'), str) else {'secret': None}
 
 
 def character_chat_text(text, message_id=None):
     if (card := whisper_payload(text)) is None:
         return text
+    if card['secret'] is None:
+        return '[Sealed whisper unavailable]'
     hint = card.get('hint')
     return ('[Sealed whisper' + (f' chat:{message_id}' if message_id else '') + ']'
             + (f' Hint: {hint}' if isinstance(hint, str) and hint else '')

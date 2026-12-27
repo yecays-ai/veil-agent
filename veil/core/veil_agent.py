@@ -564,9 +564,10 @@ class Chat:
             hidden = self.pending_replacements.union(r['message_id'] for r in kwargs.get('replaced_replies') or ())
             if hidden and (omit := getattr(self.memory, 'without_chat_drafts', None)):
                 stack.enter_context(omit(hidden))
-            stack.enter_context(self.host_turn.scope(self, text, autonomy, kwargs))
+            visible_text = character_chat_batch_text(text, kwargs.get('user_events'), kwargs.get('message_id'))
+            stack.enter_context(self.host_turn.scope(self, visible_text, autonomy, kwargs))
             try:
-                return self._send(text, autonomy=autonomy, **kwargs)
+                return self._send(text, visible_text, autonomy=autonomy, **kwargs)
             finally:
                 self._active_capability_schemas, self.turn.captures = None, {}
                 vars(self.model_router.turn).clear()
@@ -580,7 +581,7 @@ class Chat:
                     self.turn.regeneration_replaced_ids = frozenset()
                     self.history, self.rounds = self.recent()
 
-    def _send(self, text, *, autonomy=False, extra_context=None, media=None, message_id=None, persist_user=True,
+    def _send(self, text, visible_text, *, autonomy=False, extra_context=None, media=None, message_id=None, persist_user=True,
               regeneration_parent_message_id=None, replaced_replies=(), force_reply=False, reply_later_batch=None, user_events=None,
               memory_query=None, transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
@@ -607,7 +608,6 @@ class Chat:
             self.opening_refresh_needed = False
         if self.memory and replaced_replies:
             self.memory.release_recall([ref for r in replaced_replies for ref in r.get('memory_refs') or [] if isinstance(ref, str)])
-        visible_text = character_chat_batch_text(text, user_events, message_id)
         context = start_request(self, visible_text, opening_turn=opening_turn, autonomy=autonomy, memory_query=memory_query)
         incoming_times, stamp = {}, self.budget.clock()
         if not autonomy:
@@ -714,8 +714,7 @@ class Chat:
                 long_tasks.record_paused_task(self, exc, request_id=retry_of_request_id or request_id, text=text)
             if persist_user and not self.turn.persisted and context.mids:
                 self.fail_incoming(context.mids, reason=str(exc))
-            if self.turn.processing_batch:
-                record_processing(self, self.turn.processing_batch, 'failed', request_id=request_id, reason=str(exc))
+            chat_delivery.finish_processing(self, failure=str(exc), request_id=request_id)
             self.history, self.rounds = self.recent()
             raise
         if not autonomy:
@@ -727,12 +726,7 @@ class Chat:
             if not autonomy:
                 turn.interrupt('user_stop')
                 self.history, self.rounds = self.recent()
-                if self.turn.processing_batch:
-                    state, read_id, _ = self.turn.resolve_outcome('', message_ids=self.turn.input_message_ids, stopped=True, require_delivery=True)
-                    record_processing(
-                        self, self.turn.processing_batch, state, request_id=request_id, read_message_id=read_id,
-                        reason='已停止，未发送新回复。' if state == 'failed' else '',
-                    )
+                chat_delivery.finish_processing(self, failure='已停止，未发送新回复。', request_id=request_id)
             return ''
         return chat_delivery._publish_send_reply(self, reply, request_id, autonomy, opening_turn)
 

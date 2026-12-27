@@ -327,6 +327,29 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'assistant'],
                          ['delivered', 'new answer'])
 
+    def test_stop_after_earlier_bubble_leaves_only_the_supplement_unanswered(self):
+        from veil.chat import interactions
+        from veil.core.agent_types import UserError
+
+        def model(*args, **kwargs):
+            if chat.turn.sent_messages:
+                chat.user_stop.set()
+                return _text_message('discard'), 10, 2, 0
+            return _tool_message(('first', 'bubble_up', {'text': 'delivered', 'done': False})), 10, 2, 0
+
+        chat, hub, _ = self.make_chat(model)
+        chat.output = lambda value: hub.submit('extra', 'extra') if str(value).startswith('Test: delivered') else None
+        with self.assertRaisesRegex(RequestFailed, '补充'):
+            chat.send('first', message_id='first')
+        reopened, _, _ = self.make_chat(model)
+        reply = next(r for r in reopened.history_events if r['role'] == 'assistant')
+        self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'first')
+        self.assertEqual(chat_delivery.unanswered_chat_batch(reopened, reply['request_id'])['message_ids'], ['extra'])
+        with self.assertRaises(UserError):
+            chat_delivery.prepare_regeneration(reopened, reply['message_id'])
+        interactions.recall_message(reopened, 'extra')
+        self.assertEqual(chat_delivery.prepare_regeneration(reopened, reply['message_id'])['text'], 'first')
+
     def test_stop_while_waiting_for_supplement_does_not_publish_old_draft(self):
         chat, hub, shown = self.make_chat(lambda *a, **k: (_text_message('obsolete'), 10, 2, 0))
         chat.steer_pending = lambda: True
@@ -504,6 +527,32 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual(timeline_texts(prompts[-1][-1]['content']), ['original query', 'later supplement'])
         self.assertIn('chat:original, chat:extra', str(prompts[-1]))
         self.assertEqual(sum('later supplement' in str(m) for m in prompts[-1] if m['role'] == 'user'), 1)
+
+    def test_stop_during_synthesis_does_not_replace_the_original(self):
+        voice = Mock()
+        model, _ = _model_script(_text_message('original'),
+                                 _tool_message(('one', 'bubble_up', {'text': 'new', 'voice': True, 'done': True})))
+        chat, hub, _ = self.make_chat(model, voice=voice)
+        chat.send('hello', message_id='hello')
+        before = self.store.read(chat.path)
+        hub.busy = True
+        voice.synthesize.side_effect = lambda _: hub.stop_turn() and {'id': 'synthesized'}
+        with self.assertRaises(RequestFailed):
+            chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+        voice.discard.assert_called_once_with({'id': 'synthesized'})
+        self.assertEqual(self.store.read(chat.path), before)
+
+    def test_truncated_regeneration_reports_the_version_actually_saved(self):
+        model = Mock(side_effect=[
+            (_text_message('original'), 10, 2, 0),
+            (_tool_message(('one', 'bubble_up', {'text': 'replacement', 'done': False})), 10, 2, 0),
+            (_text_message('cut off'), 10, 2, 0, 'length'),
+        ])
+        chat, _, _ = self.make_chat(model)
+        chat.send('hello', message_id='hello')
+        with self.assertRaisesRegex(RequestFailed, '部分新回复'):
+            chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+        self.assertEqual([r['content'] for r in self.store.read(chat.path) if r['role'] == 'assistant'], ['replacement'])
 
     def test_repeated_regeneration_checks_all_versions_even_after_restart(self):
         from veil.core.agent_types import _ToolExecution

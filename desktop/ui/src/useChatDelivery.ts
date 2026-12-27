@@ -1,6 +1,6 @@
 import { useRef, type Dispatch, type SetStateAction } from "react";
 import type { ChatMessage, ChatMedia, ChatUploads, StickerPayload } from "./types/veil";
-import { api, messageStamp } from "./liveChat";
+import { api, encodeWhisper, messageStamp } from "./liveChat";
 import { errorMessage } from "./components/uiPrimitives";
 
 export type SelectedQuote = ChatMessage & { selection: symbol };
@@ -106,11 +106,14 @@ export function useChatDelivery({
     if (delay) setTimeout(() => URL.revokeObjectURL(url), delay);
     else URL.revokeObjectURL(url);
   }
-  function confirmSubmission(message: Submission, late: boolean) {
-    if (message.quote && currentQuote.current?.selection === message.quote.selection) {
+  function releaseQuote(selected: Submission["quote"]) {
+    if (selected && currentQuote.current?.selection === selected.selection) {
       currentQuote.current = null;
       setQuote(null);
     }
+  }
+  function confirmSubmission(message: Submission, late: boolean) {
+    releaseQuote(message.quote);
     message.confirm?.(late);
   }
   function acknowledge(id: string) {
@@ -152,12 +155,17 @@ export function useChatDelivery({
     setMessages((old) => old.filter((m) => m.id !== id || !m.pending || (m.media && !m.media.localUrl)));
     releaseUrl(id);
   }
-  function beginSend() {
+  function beginSend(selected?: SelectedQuote | null) {
+    if (selected && !supportsReplyTo) {
+      setError("当前服务不支持引用，请更新并重启服务，或取消引用后发送。");
+      return false;
+    }
     lock.current = true;
     setSending(true);
     sendError.current = null;
     setError("");
     flushReplies.current();
+    return true;
   }
   function endSend() {
     lock.current = false;
@@ -216,11 +224,7 @@ export function useChatDelivery({
       return false;
     }
     const selected = source === "draft" ? currentQuote.current : null;
-    if (selected && !supportsReplyTo) {
-      setError("当前服务不支持引用，请更新并重启服务，或取消引用后发送。");
-      return false;
-    }
-    beginSend();
+    if (!beginSend(selected)) return false;
     try {
       let afterMedia: string | undefined;
       if (uploads) {
@@ -260,8 +264,9 @@ export function useChatDelivery({
       removeOptimistic(id);
       sendError.current = { id, text: errorMessage(e) };
       setError(sendError.current.text);
-      // Refusing a retry says nothing about the first request still being written.
-      if (awaitingOriginal || deliveryUncertain(e)) retries.current.set(source, message);
+      // The server checks duplicate and in-flight submissions before validating a quote.
+      if ((e as { data?: { error?: string } })?.data?.error === "quote") releaseQuote(message.quote);
+      else if (awaitingOriginal || deliveryUncertain(e)) retries.current.set(source, message);
       return false;
     }
     confirmSubmission(message, false);
@@ -306,9 +311,13 @@ export function useChatDelivery({
       }
     });
   }
+  function discardRecording(id: string) {
+    return api("/api/message/action", { action: "delete", media_id: id });
+  }
+
   async function sendVoice(file: Blob, duration: number) {
-    if (lock.current) return;
-    beginSend();
+    const selected = currentQuote.current;
+    if (lock.current || !beginSend(selected)) return;
     syncComposing(true);
     const temporary = crypto.randomUUID();
     preview(temporary, "[voice message]", file, { kind: "voice", duration });
@@ -322,22 +331,29 @@ export function useChatDelivery({
         send_first: true,
         duration,
       });
+      if (!localUrls.current.has(temporary)) {
+        await discardRecording(res.media.id).catch((error) => setError(errorMessage(error)));
+        return;
+      }
       requestId = "voice-send-" + res.media.id;
       setMessages((old) => old.map((m) =>
         m.id === temporary ? { ...m, id: requestId, requestId, media: res.media } : m,
       ));
       releaseUrl(temporary);
-      await deliver({ text: "[voice message]", request_id: requestId, media: { id: res.media.id } });
+      releaseQuote(selected);
+      await deliver({ text: "[voice message]", request_id: requestId, media: { id: res.media.id }, reply_to: selected?.id });
     } catch (e) {
       const uncertain = requestId !== temporary && deliveryUncertain(e) &&
         (e as { data?: { error?: string } })?.data?.error !== "media_storage";
-      const delivery_error = uncertain ? "语音发送结果尚未确认。" : "没能发送，可删除这条录音。";
-      setMessages((old) => old.map((message) =>
-        message.id === requestId && message.pending && message.media
-          ? { ...message, pending: false, media: { ...message.media, delivery_error } }
-          : message,
-      ));
-      if (!uncertain) setError(errorMessage(e));
+      if (uncertain) {
+        setMessages((old) => old.map((m) => m.id === requestId && m.pending && m.media
+          ? { ...m, pending: false, media: { ...m.media, delivery_error: "语音发送结果尚未确认。" } }
+          : m));
+      } else {
+        releaseUrl(temporary);
+        setMessages((old) => old.filter((m) => m.id !== requestId || !m.pending));
+        setError("语音未发送，请重新录制。");
+      }
     } finally {
       endSend();
     }
@@ -348,13 +364,14 @@ export function useChatDelivery({
     sendText,
     editDraft,
     sendWhisper: (secret: string, hint: string, confirm: () => void) =>
-      send("[悄悄话]" + JSON.stringify({ secret, hint }), "whisper", confirm),
+      send(encodeWhisper(secret, hint), "whisper", confirm),
     sendDecision: async (question: string, options: string[], confirm?: () => void) =>
       options.length > 0 && send({ question, options }, "decision", confirm),
     sendSticker,
     sendVoice,
     acknowledge,
     discardLocal: removeOptimistic,
+    discardRecording,
     stickerPending: () => !!stickerTail.current,
   };
 }

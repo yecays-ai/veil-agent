@@ -111,7 +111,8 @@ def reply_later(chat, arguments):
     max_def = int(tcfg.get('reply_later_max_deferrals', 2))
     if sum(x.get('state') == 'pending' for x in rows) >= max_pending:
         return f'At most {max_pending} reply_later reminders may be pending at once.', '被拒绝', 'reply_later'
-    batch = chat.turn.reply_later_batch or chat.turn.processing_batch or uuid.uuid4().hex
+    turn = chat.turn
+    batch = turn.reply_later_batch or turn.processing_batch or turn.regeneration_parent_message_id or uuid.uuid4().hex
     if sum(x.get('batch_id') == batch for x in rows) >= max_def:
         return f'The same message batch may be postponed at most {max_def} times.', '被拒绝', 'reply_later'
     rows.append(
@@ -323,7 +324,7 @@ def reply_later_due(chat, due, output):
         rid = _finish_reply_later(chat, due, 'failed', reason=str(failure))
         output(ChatOutput(str(failure), request_id=rid, is_error=True))
     else:
-        state, _, reason = chat.turn.resolve_outcome(reply, stopped=chat.user_stop.is_set(), require_delivery=True)
+        state, _, reason = chat.turn.resolve_outcome(stopped=chat.user_stop.is_set(), require_delivery=True)
         rid = _finish_reply_later(chat, due, state, reason)
         if reason:
             output(ChatOutput(reason, request_id=rid, is_error=True))

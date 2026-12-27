@@ -159,8 +159,13 @@ class TurnState:
         self.tool_stop_reason = str(reason or '')
         return True
 
-    def resolve_outcome(self, reply, *, message_ids=(), stopped=False, require_delivery=False):
-        delivered = bool(self.sent_messages or self.interaction_reply_ids.intersection(message_ids) or (isinstance(reply, str) and reply.strip()))
+    def answered(self, ids):
+        return bool(self.reply_row_saved or len(self.sent_messages) > self.steered_sent_count
+                    or self.interaction_reply_ids.intersection(ids))
+
+    def resolve_outcome(self, *, stopped=False, require_delivery=False):
+        message_ids = self.input_message_ids
+        delivered = self.answered(message_ids)
         state = ('replied' if delivered else 'reply_later' if self.reply_later_called
                  else 'silent' if self.silent_chosen or not require_delivery else 'failed')
         read = state == 'replied' or (state == 'silent' and self.silent_chosen and not stopped)
@@ -250,6 +255,29 @@ def record_processing(chat, batch_id, state, *, message_ids=None, request_id=Non
     return record
 
 
+def finish_processing(chat, *, failure='', request_id=None):
+    turn = chat.turn
+    if not turn.processing_batch:
+        return
+    stopped = chat.user_stop.is_set()
+    state, read_id, _ = turn.resolve_outcome(stopped=stopped, require_delivery=bool(failure) or stopped)
+    record_processing(chat, turn.processing_batch, state, request_id=request_id, read_message_id=read_id,
+                      reason=(failure or '已停止，未发送新回复。') if state == 'failed' else '')
+
+
+def extend_processing(chat, added):
+    turn = chat.turn
+    # The model keeps the full conversation. A previous bubble only settles inputs already seen.
+    if turn.answered(turn.input_message_ids):
+        finish_processing(chat)
+        turn.processing_batch, turn.input_message_ids = None, ()
+    turn.steered_sent_count = len(turn.sent_messages)
+    turn.input_message_ids += added
+    turn.processing_batch = turn.processing_batch or added[0]
+    record_processing(chat, turn.processing_batch, 'pending', message_ids=turn.input_message_ids,
+                      request_id=turn.recall_request_id, receipt_message_id=added[-1])
+
+
 def publish_message_receipt(chat, kind, message_id):
     if (sink := getattr(chat, 'message_receipt_output', None)) is not None:
         sink(ChatOutput('', message_id=message_id, receipt=kind))
@@ -305,7 +333,7 @@ def prepare_regeneration(chat, message_id):
     replies = [r for r in rows if r.get('request_id') == rid and chat_interactions.replaceable_reply(r)]
     latest = next(r for r in reversed(rows) if chat_interactions.replaceable_reply(r)
                   or (r.get('role') == 'user' and not r.get('recalled') and not r.get('virtual_card') and not r.get('virtual_card_event')))
-    if latest.get('request_id') != rid:
+    if latest.get('role') != 'assistant' or latest.get('request_id') != rid:
         raise UserError(identity_text('只能重新生成最近一轮 {character_name} 回复。', chat.cfg))
 
     users = [r for r in rows if r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')]
@@ -316,7 +344,7 @@ def prepare_regeneration(chat, message_id):
     parent = next((r for r in users if r['message_id'] == parent_id), None)
     if parent_id and not parent:
         raise UserError('这轮回复对应的用户消息已删除，无法重新生成。')
-    requests = {rid, parent.get('request_id') if parent else None} - {None}
+    requests = set() if input_ids else {rid, parent.get('request_id') if parent else None} - {None}
     inputs = [dict(r, persisted=True) for r in users if r['message_id'] in input_ids
               or r['message_id'] == parent_id or r.get('request_id') in requests]
     if not inputs:
@@ -461,26 +489,6 @@ def flush_autonomy_messages(chat, cond=None, can_deliver=None):
                 deliver_held_autonomy_message(chat, *item)
 
 
-@dataclass(frozen=True)
-class SubmissionOutcome:
-    committed: bool
-    media: Any = None
-    remove_preview: bool = False
-
-
-def settle_submission(chat, request_id, committed, media, source, *, media_files):
-    voice = isinstance(media, dict) and media.get('kind') == 'voice'
-    local_media = isinstance(media, dict) and not external_chat_source(source)
-    if local_media and not committed and chat is not None:
-        committed = any(r.get('message_id') == request_id and r.get('role') == 'user' for r in reversed(chat.store.read_incremental(chat.path)))
-    if committed:
-        return SubmissionOutcome(True, media_files.finish_voice(media) if voice else media)
-    media_files.return_voice_to_draft(media, request_id)
-    if chat is not None and request_id:
-        chat.fail_incoming([request_id], reason='submission_uncommitted')
-    return SubmissionOutcome(False, remove_preview=local_media and not voice)
-
-
 def _incoming_rows(rows):
     unique, seen = [], set()
     for row in rows:
@@ -539,7 +547,7 @@ def finish_steer(chat, request_id, *, failed=False):
     turn = chat.turn
     if not (ids := turn.steered_message_ids):
         return
-    replied = len(turn.sent_messages) > turn.steered_sent_count or turn.interaction_reply_ids.intersection(ids)
+    replied = turn.answered(ids)
     state = ('replied' if replied else 'reply_later' if turn.reply_later_called
              else 'failed' if failed else 'silent')
     record_processing(chat, ids[-1], state, request_id=request_id)
@@ -621,9 +629,7 @@ def _publish_send_reply(chat, reply, request_id, autonomy, opening_turn):
         chat.opening_pending = False
     if not autonomy:
         chat.history, chat.rounds = chat.recent()
-        if turn.processing_batch:
-            state, latest_id, _ = turn.resolve_outcome(reply, message_ids=message_ids, stopped=chat.user_stop.is_set())
-            record_processing(chat, turn.processing_batch, state, read_message_id=latest_id)
+        finish_processing(chat)
     return reply
 
 
@@ -746,7 +752,7 @@ def _prepare_attachment(chat, args, capture_payload):
     return saved, None
 
 
-def send_message(chat, arguments, request_id, tool_call_id=None, split=True):
+def send_message(chat, arguments, request_id, tool_call_id=None):
     reject = lambda msg: (msg, '被拒绝', 'bubble_up')
     try:
         args = arguments.copy() if isinstance(arguments, dict) else json.loads(arguments)
@@ -820,9 +826,11 @@ def send_message(chat, arguments, request_id, tool_call_id=None, split=True):
         first = _deliver_message(chat, prefix, request_id, tool_call_id, None, card=card, include_heart=False)
         if first[1] not in ('成功', '已存在', '已暂缓'):
             return first
-        saved, split, tool_call_id = first[1] != '已存在', True, (f'{tool_call_id}:text' if tool_call_id else tool_call_id)
+        saved = first[1] != '已存在'
+        if tool_call_id:
+            tool_call_id = f'{tool_call_id}:text'
     can_split = (
-        split and (chat.cfg.tools or {}).get('split_bubbles', True)
+        (chat.cfg.tools or {}).get('split_bubbles', True)
         and not args.get('voice') and args.keys() <= {'text', 'done', 'voice'}
     )
     parts = split_bubbles(args['text']) if can_split else []
@@ -919,6 +927,9 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
             if not autonomy or fields['heart_note']:
                 extra.update(fields)
         event, output = _reply_event(chat, content, request_id, mid=mid, extra=extra), (bg.on_message if bg else None) or chat.output
+        if not autonomy and not print_receipt and chat.user_stop.is_set():
+            _discard_prepared_message(chat, event)
+            return 'This turn was stopped; no message was sent.', '被拒绝', 'bubble_up'
         cond = input_gate if isinstance(input_gate, Condition) else None
         if autonomy:
             with input_gate:
@@ -1002,7 +1013,7 @@ def unresolved_chat_notice(chat, records=None):
         return None
     if row['state'] == 'failed':
         return rid, row.get('reason') or '上一轮未完成回复。'
-    has_reply = any(m.get('role') == 'assistant' and m.get('request_id') == rid for m in chat.history_events)
+    has_reply = any(chat_interactions.answers(m, latest) for m in chat.history_events)
     if has_reply:
         return rid, '上一轮生成时服务中断，已发出的消息保留。'
     return rid, '上一轮回复在生成中被中断，没有完成。'
