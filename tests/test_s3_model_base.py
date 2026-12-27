@@ -227,7 +227,7 @@ class S3ModelBaseTests(unittest.TestCase):
                 self.assertEqual(budget.totals()[0] - before, Decimal('0.0322'))
                 broken = json.loads(json.dumps(payload).replace(image, 'bad!'))
                 pool.return_value.post.return_value = _FakeResponse(200, broken)
-                self.assertEqual(_invoke_generate_image(chat, {'prompt': 'boat'}, False)[1], '出错')
+                self.assertEqual(_invoke_generate_image(chat, {'prompt': 'boat'}, False)[1], '结果未确认')
                 self.assertEqual(budget.totals()[0] - before, Decimal('0.0644'))
         self.assertEqual(Budget(self.store).totals(), (Decimal('0.1288'), Decimal('0.1288'), 0))
 

@@ -1,6 +1,41 @@
 """Summarize the outcome of a wake without hiding the reason work stopped."""
 
+from decimal import Decimal
+
 from veil.core.facts import tool_failed, tool_state
+
+
+def finish_turn(record, turn, answer, cfg, activity, *, interrupted, budget_exhausted):
+    record.pop('awaiting_delivery', None)
+    record.pop('program_stop_reason', None)
+    if turn is not None:
+        record['tools'].extend(dict(item) for item in turn.tool_summaries)
+    actual = (turn.actual_model or {}) if turn is not None else {}
+    record['model'] = str(actual.get('label') or actual.get('model') or '')
+    if answer is not None:
+        note = answer.strip()[:1000]
+        quiet = '本次安静结束。' if turn and turn.has_private_update else '本次没有留下想法。'
+        record.update(note=note, reason='', decision=note[:300] or quiet)
+        if interrupted or (turn and turn.autonomy_interrupted):
+            record.update(result='被打断', result_reason='在当前工具步骤后让位给聊天、暂停或服务退出。')
+        elif turn and turn.autonomy_budget_limited:
+            budget_exhausted = True
+            record.update(result='搁置', result_reason=turn.autonomy_budget_reason or '后台预算池或程序总预算已到上限。')
+        elif turn and turn.autonomy_cost_limited and not turn.autonomy_step_limited:
+            cap = record.get('allocated_cny')
+            amount = f'约 ¥{Decimal(cap):.6f} ' if cap is not None else ''
+            record.update(result='搁置', result_reason=f'达到本次动态分配{amount}的停止开工具阈值；可能另有收尾调用。')
+        elif turn and turn.autonomy_step_limited:
+            limit = activity.autonomy_settings(cfg).get('max_tool_steps', (cfg.tools or {}).get('max_steps', 1))
+            record.update(result='搁置', result_reason=f'达到每次 {limit} 个工具步骤的硬上限。')
+        elif not activity.enabled():
+            record.update(result='被打断', result_reason='自主活动已暂停。')
+        elif any(i.get('queued_ids') for i in record['tools']):
+            record.update(result='搁置', result_reason='消息已排队，尚未确认送达。', awaiting_delivery=True)
+        else:
+            record.update(result='完成' if any(i.get('state') == '成功' for i in record['tools']) else '搁置',
+                          result_reason=f'按 {cfg.name} 本次决定结束。')
+    finish_result(record, turn.tool_stop_reason if turn is not None else '', budget_exhausted)
 
 
 def finish_result(record, stop, budget_exhausted):
@@ -17,7 +52,8 @@ def finish_result(record, stop, budget_exhausted):
     elif record['result'] == '失败' and successful:
         record['result'] = '部分完成'
     elif record['result'] in ('完成', '搁置') and failures:
-        record['result'] = '部分完成' if successful else '失败'
+        unfinished = '搁置' if all(i['state'] == '已暂缓' for i in failures) else '失败'
+        record['result'] = '部分完成' if successful else unfinished
         if not budget_exhausted:
             record['result_reason'] = '未成功或结果不可用的工具操作：' + '、'.join(
                 item['tool'] + '（' + tool_state(item) + '）' for item in failures)

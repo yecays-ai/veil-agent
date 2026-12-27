@@ -2210,6 +2210,26 @@ output_cny_per_million = "8"
         self.assertTrue(any(e['text'] == 'buffered diagnostic' for e in hub.events))
         self.model.assert_not_called()
 
+    def test_stop_all_includes_every_paused_task_after_restart(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self._attach_chat(chat)
+        self.hub.busy = False
+        ids = []
+        for wake in ('first', 'second'):
+            with chat.background_turn(wake):
+                task = chat.paused_tasks.save_paused_task(
+                    chat, role='autonomy', autonomy=True, request_id=wake, goal=wake,
+                    input_text=wake, completed_results=[], failure_reason='offline')
+                ids.append(task['id'])
+        self.assertTrue(self.call('/api/events')[1]['has_paused_tasks'])
+        self.assertEqual(self.call('/api/stop', {'scope': 'reply'})[0], 409)
+        self.assertEqual(self.call('/api/stop', {'scope': 'all'})[0], 200)
+        fresh = self._restart_hub()
+        self.assertFalse(self.call('/api/events')[1]['has_paused_tasks'])
+        for task_id in ids:
+            self.assertEqual(fresh.chat.paused_tasks.paused_task(task_id)['status'], 'cancelled')
+        self.model.assert_not_called()
+
     def test_stopping_a_paused_task_keeps_health_responsive(self):
         entered, release, health_ready = (threading.Event() for _ in range(3))
         stopped, health = [], []

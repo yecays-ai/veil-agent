@@ -251,14 +251,17 @@ def authorize_now(approval_cb, *, kind, summary, scope, prompt, risk='sensitive'
     return consume(grant, expected_kind=kind, expected_scope=scope, should_stop=should_stop, now_fn=now_fn)
 
 
-def refusal_text(reason, cfg, *, denied_text, unavailable_text='', error_text=''):
+def refusal(reason, cfg, denied_text):
+    """Only an explicit refusal is a decision by the user."""
+    if reason in ('timed_out', 'expired'):
+        return 'Approval timed out. The action did not run.', '已暂缓'
+    if reason in ('cancelled', 'revoked', 'stopped'):
+        return 'Approval was cancelled. The action did not run.', '已停止'
     if reason == 'not_asked':
-        return NOT_ASKED_TEXT
-    if reason == 'unavailable' and unavailable_text:
-        return identity_text(unavailable_text, cfg)
-    if reason == 'error' and error_text:
-        return identity_text(error_text, cfg)
-    return identity_text(denied_text, cfg)
+        return NOT_ASKED_TEXT, '被拒绝'
+    if reason == 'denied':
+        return identity_text(denied_text, cfg), '被拒绝'
+    return 'VEIL could not collect approval. The action did not run.', '被拒绝'
 
 
 def capture_deferred_action(pending_approvals, prompt, run_id=''):

@@ -55,6 +55,39 @@ def split_bubbles(text):
     return bubbles if len(bubbles) >= 2 else [text]
 
 
+def _pop_card(args):
+    kind = 'transfer' if 'transfer' in args else 'gift'
+    return build_card(kind, args.pop(kind), 'assistant')
+
+
+def bubble_effect(args, tools):
+    body = args.copy()
+    if 'text' in body:
+        body['text'] = separate_heart(None, body['text'])
+    body.pop('done', None)
+    if body.get('voice') is False:
+        del body['voice']
+    try:
+        card = _pop_card(body) if 'transfer' in body or 'gift' in body else None
+    except VirtualCardError:
+        return args
+    sticker = body.pop('sticker', None)
+    parts = _bubble_parts(body, tools)
+    if len(parts) > 1:
+        body['text'] = parts
+    if card:
+        body[card['type']] = card
+    if sticker is not None:
+        body['sticker'] = sticker
+    return body
+
+
+def _bubble_parts(args, tools):
+    if (tools or {}).get('split_bubbles', True) and not args.get('voice') and args.keys() <= {'text', 'done', 'voice'}:
+        return split_bubbles(args.get('text'))
+    return []
+
+
 def _filter_delivered_restatement(content, sent_messages):
     if not isinstance(content, str) or not (stripped := content.strip()):
         return ''
@@ -122,6 +155,7 @@ class TurnState:
     autonomy_budget_limited: bool = False
     autonomy_budget_reason: str = ''
     trace_request_id: Any = None
+    execution_task_id: str = ''
     trace_started: Any = None
     steered_message_ids: tuple = ()
     steered_sent_count: int = 0
@@ -189,6 +223,7 @@ class BackgroundContext:
     glance_steps: Any = None
     run_budget: Any = None
     turn: Any = None
+    stopped: bool = False
 
     @property
     def is_glance(self):
@@ -312,7 +347,7 @@ def separate_heart(turn, text):
     public = _HEART_RE.sub(extract, text).strip()
     if nested_at is not None:
         return _HEART_RE.sub('', text[:nested_at]).strip()
-    if turn.heart_enabled and len(updates) == 1 and updates[0] is not None and updates[0] != turn.heart_note:
+    if turn is not None and turn.heart_enabled and len(updates) == 1 and updates[0] is not None and updates[0] != turn.heart_note:
         if updates[0] and updates[0] == turn.projected_heart and turn.heart_note is None:
             turn.heart_repeated = True
             return public
@@ -811,9 +846,8 @@ def send_message(chat, arguments, request_id, tool_call_id=None):
             return reject('Send a transfer or a gift, not both in one call. Nothing was sent.')
         if args.get('voice') is True or 'file' in args or 'sticker' in args:
             return reject('A virtual card cannot include voice, a file, or a sticker. Nothing was sent.')
-        kind = 'transfer' if 'transfer' in args else 'gift'
         try:
-            card = build_card(kind, args.pop(kind), 'assistant')
+            card = _pop_card(args)
         except VirtualCardError as exc:
             return reject(f'{exc.en} Nothing was sent.')
         if not isinstance(args.get('text'), str) or not args['text'].strip():
@@ -867,11 +901,7 @@ def send_message(chat, arguments, request_id, tool_call_id=None):
         saved = first[1] != '已存在'
         if tool_call_id:
             tool_call_id = f'{tool_call_id}:text'
-    can_split = (
-        (chat.cfg.tools or {}).get('split_bubbles', True)
-        and not args.get('voice') and args.keys() <= {'text', 'done', 'voice'}
-    )
-    parts = split_bubbles(args['text']) if can_split else []
+    parts = _bubble_parts(args, chat.cfg.tools)
     gate = autonomy_delivery_lock(chat) if len(parts) > 1 and chat.turn.autonomy and chat.bg else None
     with (gate if gate is not None else nullcontext()):
         try:
@@ -906,12 +936,12 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
             run_id = bg.run_id if bg else None
             if autonomy and (not isinstance(run_id, str) or not run_id or not isinstance(tool_call_id, str) or not tool_call_id):
                 return 'The current autonomous wake or tool-call identifier is missing; nothing was sent.', '被拒绝', 'bubble_up'
-            pending, key = getattr(chat, '_held_autonomy_messages', None), (run_id, tool_call_id)
+            pending, key = getattr(chat, '_held_autonomy_messages', None), (run_id, request_id, tool_call_id)
             queued = ('Message queued in memory; not saved or delivered yet.', '已暂缓', 'bubble_up')
             if autonomy and pending and key in pending:
                 return queued
         if autonomy and any(
-            r.get('autonomy_run_id') == run_id and r.get('autonomy_tool_call_id') == tool_call_id
+            (r.get('autonomy_run_id'), r.get('request_id'), r.get('autonomy_tool_call_id')) == key
             for r in chat.store.read_incremental(chat.path)
         ):
             chat.history, chat.rounds = chat.recent()

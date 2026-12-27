@@ -72,10 +72,14 @@ class HostTurn(threading.local):
         if self.owner_host_turn and not system_event and (
                 getattr(notices, 'host_jobs', None) or getattr(notices, 'subagents', None)):
             work = HostWork(chat.cfg.id, text)
+        if self.owner_host_turn:
+            chat.active_host_work = work
         try:
             with host_work_scope(work if self.owner_host_turn else None):
                 yield
         finally:
+            if self.owner_host_turn:
+                chat.active_host_work = None
             self.owner_host_turn = self.host_work_followup = False
 
     def host_access(self):

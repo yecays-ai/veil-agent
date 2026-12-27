@@ -312,6 +312,8 @@ class CaptureToolResult(str):
     def __new__(cls, text, *, capture_payload=(), activity_detail=None, image_data_uris=(), image_prompt=''):
         value = super().__new__(cls, text)
         value.capture_payload = tuple(capture_payload or ())
+        if hasattr(text, 'result_state'):
+            value.result_state = text.result_state
         if activity_detail is not None:
             value.activity_detail = activity_detail
         if image_data_uris:
@@ -409,12 +411,15 @@ def register_tool_captures(chat, result):
                      f'- pass capture_ref="{token}" to bubble_up to share this image; valid only in this turn]')
     if skipped:
         notes.append(f'{skipped} image(s) exceeded the attachment capacity; existing capture_refs remain usable.')
-    return CaptureToolResult(
+    registered = CaptureToolResult(
         str(result) + '\n' + '\n'.join(notes), capture_payload=payloads,
         activity_detail=getattr(result, 'activity_detail', None),
         image_data_uris=getattr(result, 'image_data_uris', ()),
         image_prompt=getattr(result, 'image_prompt', ''),
     )
+    if hasattr(result, 'result_state'):
+        registered.result_state = result.result_state
+    return registered
 
 
 def printer_image_result(text, blocks):

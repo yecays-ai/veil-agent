@@ -65,6 +65,7 @@ type Snapshot = {
   glance_activity?: ActivityRun[];
   active_background_jobs?: number;
   active_subagents?: number;
+  has_paused_tasks?: boolean;
 };
 
 interface Props {
@@ -116,8 +117,13 @@ function runRows(items: ActivityRun[] = [], category: "autonomy" | "glance"): To
 }
 
 const activityKey = (row: ToolActivity) => `${row.request_id || ""}:${row.call_id}`;
-const activityFailed = (row: ToolActivity) => row.state === "被拒绝" || row.state === "失败";
-const activityStatus = (row: ToolActivity) => row.screen_pop_state || row.state || row.result_state || "进行中";
+const activityFailed = (row: ToolActivity) =>
+  ["被拒绝", "失败", "出错", "结果未确认", "部分完成"].includes(row.state || "");
+function activityStatus(row: ToolActivity) {
+  const state = row.screen_pop_state || row.state;
+  if (!state) return row.result_state || "进行中";
+  return row.result_state && row.result_state !== state ? `${state} · ${row.result_state}` : state;
+}
 const pillButton = "rounded-full px-3 py-1.5 text-[12px] cursor-pointer transition-colors";
 const darkButton = "rounded-lg p-2 hover:bg-white/10 cursor-pointer";
 
@@ -220,7 +226,7 @@ export function AutonomousActivityView({
   ] as const;
   const serviceStateText = snapshot?.stopped ? "服务已停止" : snapshot?.ready ? "服务运行中" : "连接中";
   const canStop = !detached && Boolean(
-    snapshot?.busy || snapshot?.autonomy_busy ||
+    snapshot?.busy || snapshot?.autonomy_busy || snapshot?.has_paused_tasks ||
     (snapshot?.active_background_jobs || 0) > 0 || (snapshot?.active_subagents || 0) > 0
   );
   const compact = mode === "mobile";
@@ -257,10 +263,10 @@ export function AutonomousActivityView({
             className={pillButton}
             style={{ color: "var(--veil-danger)" }}
             disabled={task.busy}
-            onClick={() => void change("/api/stop", {})}
+            onClick={() => void change("/api/stop", { scope: "all" })}
           >
             <Square size={12} className="inline mr-1" />
-            停止本轮
+            全部停止
           </button>
         )}
       </div>
@@ -345,7 +351,7 @@ export function AutonomousActivityView({
                     color={activityFailed(row) ? "#E58E87" : "#C7BEB3"}
                   />
                 )}
-                <div style={{ color: "#98C7A6" }}>{activityStatus(row)}</div>
+                <div style={{ color: activityFailed(row) ? "#E58E87" : "#98C7A6" }}>{activityStatus(row)}</div>
               </div>
             );
           })
@@ -461,12 +467,12 @@ export function AutonomousActivityView({
             <button
               type="button"
               disabled={task.busy}
-              onClick={() => void change("/api/stop", {})}
+              onClick={() => void change("/api/stop", { scope: "all" })}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer"
               style={{ backgroundColor: "rgba(255, 255, 255, 0.18)", color: "inherit" }}
             >
               <Square size={10} />
-              <span>停止本轮</span>
+              <span>全部停止</span>
             </button>
           )}
         </div>

@@ -29,6 +29,12 @@ def tool_policy(name):
     return 'allow' if name in ('set_my_alarm', 'adjust_my_clock', 'beg_lan') else LOCAL_TOOL_POLICIES.get(name, 'deny')
 
 
+def function_schema(tool):
+    return {'type': 'function', 'function': {
+        'name': tool.name, 'description': tool.description, 'parameters': tool.inputSchema,
+    }}
+
+
 def permitted_tools(server_tools, *, host_execution=True):
     """Convert only application-allowlisted MCP tools to OpenAI tool schemas."""
     result = []
@@ -88,6 +94,11 @@ SIDE_EFFECT_TOOLS = tools_with('w')
 READ_ONLY_TOOLS = tools_with('r')
 REPLAY_READ_ONLY_TOOLS = READ_ONLY_TOOLS | tools_with('p')
 POLLING_TOOLS = tools_with('o')
+
+
+def valid_call_ids(calls):
+    ids = [getattr(call, 'id', None) for call in calls]
+    return all(isinstance(i, str) and i for i in ids) and len(set(ids)) == len(ids)
 
 
 def replay_has_side_effect(name, explicit=None):

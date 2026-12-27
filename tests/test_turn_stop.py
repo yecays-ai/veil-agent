@@ -183,24 +183,35 @@ class TurnStopTests(unittest.TestCase):
         hub.busy = True
         hub.chat.user_notices = notices = UserNotices(self.store.root, self.cfg.id)
         notices.host_jobs = jobs = HostJobs(notices)
-        stop_all = jobs.stop_all
-
-        def assert_stop_signaled():
-            self.assertTrue(hub.chat.user_stop.is_set())
-            return stop_all()
 
         def stop_before_registration():
-            self.assertTrue(hub.stop_turn())
+            self.assertTrue(hub.stop_turn('reply'))
+            self.assertTrue(hub.chat.user_stop.is_set())
             return uuid4()
 
         with execution_task('owner-background'), \
-             patch.object(jobs, 'stop_all', side_effect=assert_stop_signaled), \
              patch('veil.tools.host_jobs.uuid4', side_effect=stop_before_registration):
             output, _, _ = invoke_run_command(
                 self.root, {'command': 'echo should-not-run', 'background': True}, jobs=jobs,
                 should_stop=hub.chat.user_stop.is_set)
         self.assertIn('Stopped before starting the background job.', output)
         self.assertEqual(jobs.snapshot(), [])
+
+    def test_stop_reply_only_silences_jobs_of_the_current_task(self):
+        from veil.core.veil_agent import ActivityState
+        from veil.server.web_agent import Hub
+        from veil.tools.host_turn import HostWork
+        hub = Hub('Test', ActivityState(self.root / 'activity.json'))
+        chat = hub.chat = Chat(self.cfg, self.store, self.budget, Mock(), output=[].append)
+        hub.busy = True
+        chat.active_host_work = HostWork(self.cfg.id, 'current task')
+        chat.turn.execution_task_id = 'current'
+        notices = chat.user_notices
+        notices.add('old job', 'host_job', execution_task_id='old', notice_id='host-old')
+        notices.add('fast job', 'host_job', execution_task_id='current', notice_id='host-fast')
+        self.assertTrue(hub.stop_turn('reply'))
+        self.assertEqual(notices.claim_wake()[1], ('host-old',))
+        self.assertIn('fast job', notices.with_history([])[0]['content'])
 
     def test_hub_stop_distinguishes_chat_from_active_wake(self):
         from veil.core.veil_agent import ActivityState
