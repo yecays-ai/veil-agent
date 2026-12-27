@@ -426,12 +426,19 @@ def wake_quota_fact(chat):
 
 
 def read_activity(chat, args):
-    from veil.core.facts import AUTONOMY_HISTORY_LIMIT, activity_history
+    from veil.core.facts import (
+        AUTONOMY_HISTORY_LIMIT,
+        activity_history,
+        daily_activity_stats,
+    )
     name = 'my_log'
-    if not isinstance(args, dict) or args.get('view', 'recent') not in ('recent', 'wakes_today'):
-        return 'Choose recent or wakes_today.', '被拒绝', name
+    if not isinstance(args, dict) or args.get('view', 'recent') not in ('recent', 'wakes_today', 'today_stats'):
+        return 'Choose recent, wakes_today or today_stats.', '被拒绝', name
     if args.get('view') == 'wakes_today':
         return wake_quota_fact(chat) or 'The wake count is unavailable here.', '成功', name
+    if args.get('view') == 'today_stats':
+        rows = chat.store.read_incremental(f'{chat.cfg.id}/autonomy.jsonl')
+        return json.dumps(daily_activity_stats(rows), ensure_ascii=False), '成功', name
     count = args.get('count', 3)
     if type(count) is not int or not 1 <= count <= AUTONOMY_HISTORY_LIMIT:
         return f'count must be an integer from 1 to {AUTONOMY_HISTORY_LIMIT}.', '被拒绝', name

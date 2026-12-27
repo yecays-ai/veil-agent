@@ -31,8 +31,13 @@ test('phone transport measures the real viewport, preserves replacement height a
   doc.activeElement={matches:()=>true};viewport.scale=1.3;viewport.height=300;viewport.dispatchEvent(new Event('resize'));flush();
   assert.equal(classes.has('phone-keyboard-open'),false);assert.equal(props.get('--phone-keyboard-height'),'350px');
   const {bridge}=transport;
-  await bridge.request('/api/events');assert.equal(calls[0].options.headers['X-Token'],'fixture-token');assert.equal(calls[0].options.credentials,'omit');
-  const bad=await bridge.request('https://evil.invalid/api/events');assert.equal(bad.ok,false);assert.equal(calls.length,1);
+  assert.equal(JSON.parse(calls[0].options.body).view,'chat');
+  assert.equal(calls[0].path,'/api/mobile/activity');
+  await bridge.request('/api/events');
+  const eventsRequest=calls.at(-1);assert.equal(eventsRequest.path,'/api/events');
+  assert.equal(eventsRequest.options.headers['X-Token'],'fixture-token');assert.equal(eventsRequest.options.credentials,'omit');
+  const count=calls.length;
+  const bad=await bridge.request('https://evil.invalid/api/events');assert.equal(bad.ok,false);assert.equal(calls.length,count);
   assert.equal(await bridge.mediaUrl('fixture.png'),'/media/fixture.png?t=fixture-token');
   await assert.rejects(bridge.mediaUrl('../escape.png'));await assert.rejects(bridge.attachmentText('bad'));
   assert.equal(await bridge.attachmentText('a'.repeat(32)),'fixture attachment');
