@@ -22,7 +22,7 @@ from veil.brain.storage.primitives import (
     event_clock_time, record_time, reopened, story_projection,
 )
 from veil.core.agent_types import character_chat_text, is_shared_chat_message, message_id_for, whisper_payload
-from veil.core.facts import activity_deliveries, activity_note, estimate_request_tokens
+from veil.core.facts import activity_deliveries, estimate_request_tokens
 
 _NUMBER = re.compile(r'(?<![\w.])\d+(?:\.\d+)?(?![\w])(?!\.\d)')
 _FILE = re.compile(r'[\w\-. \u4e00-\u9fff]{1,80}\.(?:txt|md|html|svg|png|jpg|json|csv|pdf|py|js|css|docx|xlsx)')
@@ -407,7 +407,7 @@ class EventStory:
                     row = {**row, 'message_id': message_id_for(row)}
                 text = character_chat_text(row.get('content'), row.get('message_id'))
             elif kind == 'autonomy':
-                parts = (row.get('result'), row.get('result_reason'), activity_note(row))
+                parts = (row.get('result'), row.get('result_reason'), row.get('note', row.get('decision')))
                 text = ' '.join(dict.fromkeys(part for part in parts if isinstance(part, str) and part.strip()))
             else:
                 if row.get('state') == '已暂缓' and recorded_tool_name(row) == 'bubble_up':
