@@ -30,6 +30,9 @@ PROVIDER = {'model': 'fake', 'max_input_tokens': 60000, 'input_cny_per_million':
 class FakeOmbre:
     """The slice of memory_agent.Memory this feature uses."""
 
+    def visible_records(self, ids):
+        return {k: {'body': self.content_for(k), 'title': self.items[k]['title']} for k in ids if self.refresh_visibility(k)}
+
     def context_visible(self, hits):
         return [(key, text) for key, text in hits if self.refresh_visibility(key)]
 

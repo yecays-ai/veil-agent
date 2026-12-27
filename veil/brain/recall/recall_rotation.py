@@ -67,21 +67,6 @@ def same_event(a, b, vectors, threshold, similarity_fn=cosine):
     return False
 
 
-def experience_chain(key, neighbours, limit=12):
-    """Ticket 365: every memory reachable from `key` through same-experience links, `key` first, at most `limit`.
-    `neighbours(id)` returns the ids linked to one memory in either direction."""
-    order = [key]
-    seen = {key}
-    for node in order:
-        if len(order) >= limit:
-            break
-        for other in sorted(neighbours(node)):
-            if other not in seen and len(seen) < limit:
-                seen.add(other)
-                order.append(other)
-    return order
-
-
 def directory_line(key, entries, size):
     """One line listing the other memories of the experience `key` belongs to: date and title only, oldest first,
     at most `size` of them around `key`. `entries` are (memory_id, created, title). Empty when `key` stands alone.

@@ -86,9 +86,14 @@ class BrainIndex:
     def _signature(self):
         try:
             st = self.db_path.stat()
-            return st.st_mtime_ns, st.st_size
         except OSError:
             return None
+        # In WAL mode the main file may stay unchanged through multiple commits.
+        try:
+            wal = self.db_path.with_name(self.db_path.name + '-wal').stat()
+        except FileNotFoundError:
+            return st.st_ino, st.st_mtime_ns, st.st_size
+        return st.st_ino, st.st_mtime_ns, st.st_size, wal.st_ino, wal.st_mtime_ns, wal.st_size
 
     def _load(self):
         from rank_bm25 import BM25Okapi
@@ -413,7 +418,7 @@ class QueryEmbedder:
                     raise RequestNotSent('Embedding client could not start.') from exc
             return self._client
 
-    def embed(self, text):
+    def embed(self, text, *, timeout=None):
         text, rate, budget = text[:4000], Decimal(str(self._cfg.memory['input_cny_per_million'])), self.budget
         reservation = budget.estimate(self._cfg.id, self.model, max(512, len(text.encode('utf-8'))), rate)
         tokens = None
@@ -424,7 +429,8 @@ class QueryEmbedder:
             budget.release_not_sent(reservation[0], accounting='embedding-not-sent')
             raise
         try:
-            response = client.embeddings.create(model=self.model, input=text)
+            options = {'timeout': min(self.timeout, timeout)} if timeout else {}
+            response = client.embeddings.create(model=self.model, input=text, **options)
             used = getattr(getattr(response, 'usage', None), 'prompt_tokens', None)
             if type(used) is int and used > 0:
                 tokens = used

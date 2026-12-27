@@ -14,7 +14,7 @@ from unittest.mock import Mock
 
 from veil.brain.memory_agent import Memory
 from veil.brain.storage.brain_authority import Sidecar
-from veil.brain.recall.recall_rotation import (Cooldown, directory_line, experience_chain,
+from veil.brain.recall.recall_rotation import (Cooldown, directory_line,
                              rotate, settings)
 from veil.core.veil_agent import Budget, Character, Store
 
@@ -308,11 +308,7 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         self.assertFalse(settings({'recall': {'enabled': False}})['directory'])
 
 class HelperTests(unittest.TestCase):
-    def test_experience_chain_and_directory_line(self):
-        graph = {'a': {'b'}, 'b': {'a', 'c'}, 'c': {'b'}, 'x': set()}
-        self.assertEqual(experience_chain('a', lambda key: graph.get(key, set())), ['a', 'b', 'c'])
-        self.assertEqual(experience_chain('a', lambda key: graph.get(key, set()), limit=2), ['a', 'b'])
-        self.assertEqual(experience_chain('x', lambda key: graph.get(key, set())), ['x'])
+    def test_directory_line(self):
         entries = [(str(i), f'2026-10-{10 + i}', f't{i}') for i in range(9)]
         line = directory_line('4', entries, 4)
         self.assertIn('…10-12 t2 [2] → 10-13 t3 [3] → 10-14 t4 (this one) → 10-15 t5 [5] → …', line)

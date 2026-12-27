@@ -19,8 +19,8 @@ from veil.brain.content_safety import contains_secret
 from veil.brain.event_story import (
     EventRecovery, EventStory, event_snapshot, facts, narrative_fields, preview, render_stages,
 )
-from veil.brain.learned_evidence import LearnedEvidence, current_chat_evidence
-from veil.brain.recent_experiences import chat_source_guard
+from veil.brain.learned_evidence import LearnedEvidence, chat_unchanged_since, current_chat_evidence
+from veil.brain.recent_experiences import chat_source_guard, chat_source_version, visible_chat
 from veil.brain.storage import brain_events, brain_read, brain_writer
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.brain.storage.brain_read import BrainRead, linked_events
@@ -339,14 +339,51 @@ class EventMemory:
     def stages(self, event_id=None):
         return brain_events.ordered_stages(self.story.read_events('event-stages', event_id, stage_scope='committed'))
 
-    def retire_chat_drafts(self, message_ids, *, retry_stage=None):
+    def retire_chat_drafts(self, message_ids, *, retry_stage=None, save_chat=None):
         def retire(db):
-            changed = False
-            for event, removed, revision_changed in brain_events.chat_drafts(db, message_ids, retry_stage):
-                if is_retired(event) or not event.get('memory_id') or _edit_state(db, event, all_panel_edits=True):
+            live = None
+            affected, cards = {}, {}
+            for eid, sid, mid, seq, draft in brain_events.chat_drafts(db, message_ids, retry_stage):
+                if message_ids is None:
+                    # A crash may leave the new chat file and the old Brain transaction.
+                    source = draft.get('source') or {}
+                    if not (ids := source.get('message_ids')):
+                        continue
+                    if live is None:
+                        rows = self.store.read_incremental(f'{self.cfg.id}/chat.jsonl')
+                        live = {r['id']: r for r in visible_chat(rows)}
+                        versions = {k: r['version'] for k, r in live.items()}
+                    if version := source.get('version'):
+                        if version == chat_source_version(versions, ids):
+                            continue
+                    else:
+                        saved = draft.get('saved_at') or draft.get('at')
+                        if not saved or all(chat_unchanged_since(live.get(k), saved) for k in ids):
+                            continue
+                if eid:
+                    affected.setdefault(eid, set()).add(sid)
+                elif mid:
+                    cards.setdefault(mid, []).append(seq)
+            for mid, removed in cards.items():
+                brain_writer.retire_card_revisions(db, mid, removed)
+            changed = bool(cards)
+            for event in brain_events.read_rows(db, 'events', event_ids=list(affected)):
+                if not (mid := event.get('memory_id')):
                     continue
-                self._rebuild_chat_draft(db, event, removed, revision_changed)
+                if event.get('status') == 'merged':
+                    # A restored copy may already have been rewritten independently.
+                    if not db.execute('SELECT 1 FROM memories WHERE id=? AND body=?',
+                                      (mid, self.projection(event.get('story') or ''))).fetchone():
+                        continue
+                elif is_retired(event):
+                    continue
+                if retry_stage and _edit_state(db, event, all_panel_edits=True):
+                    continue
+                ids = affected[event['event_id']]
+                self._rebuild_chat_draft(db, event, ids - {None}, None in ids)
                 changed = True
+            if save_chat:
+                save_chat()
             return changed
 
         return self.memory.brain_authority.write_event_rows(retire)
@@ -354,20 +391,35 @@ class EventMemory:
     def _rebuild_chat_draft(self, db, event, removed, revision_changed):
         eid, mid = event['event_id'], event['memory_id']
         remaining, current, base, first = brain_events.retire_chat_sources(db, event, removed, revision_changed)
+        event.update(brain_events.stage_summary(remaining))
+        # Source invalidation applies even to a locked/archived card. A hand-written body is independent.
+        manual = event.get('story_source') == 'panel'
+        if not manual and (guard := brain_read.memory_edit_guard(db, mid)) and guard['lan_edited']:
+            manual, titled = brain_events.legacy_panel_edits(db, event)
+            if titled:
+                event['title_source'] = 'panel'
+        if manual:
+            base, current = event['story'], []
         if not base and not current:
+            event.update(status='closed', closed_reason='source_changed', story_pending=False, dirty=False,
+                         story_coverage=[], story_through_id=None)
+            brain_events.upsert_event(db, event, commit=False, ensure=False)
             brain_writer.apply_set_state(db, mid, archived=True, reason='自动整理的原消息已变更')
             return
         story = '\n\n'.join(filter(None, (base, render_stages(current))))
-        changes = {'body': self.projection(story)}
+        changes = {} if manual else {'body': self.projection(story)}
         title_source = event.get('title_source', first)
         if title_source in removed or (revision_changed and title_source == event['revision_id']):
             event['title'] = changes['title'] = _first_sentence(base or current[0]['text'], 60)[:100]
-            event['title_source'] = event['revision_id'] if base else current[0]['stage_id']
+            event['title_source'] = 'panel' if manual else event['revision_id'] if base else current[0]['stage_id']
         old_story = event.get('story')
         brain_writer.apply_update_memory(db, mid, changes, operation_reason='原消息已变更',
                                          archive_body=old_story if story != old_story else None, event_id=eid)
-        source = 'composed' if current else 'tidy'
-        event.update(**brain_events.stage_summary(remaining), **narrative_fields(story, source, False, remaining))
+        if manual:
+            event.update(story_source='panel', story_coverage=[s['stage_id'] for s in remaining],
+                         story_through_id=None, story_pending=False, dirty=False)
+        else:
+            event.update(narrative_fields(story, 'composed' if current else 'tidy', False, remaining))
         brain_events.upsert_event(db, event, commit=False, ensure=False)
 
     def _group(self, stage, title):
@@ -691,7 +743,7 @@ class EventMemory:
             return brain_events.revision_recorded(reader.connection, source_key)
 
     def _event_model(self, messages, accounting, default):
-        cfg = request_config(self.cfg, 'peter', default, ceiling=True)
+        cfg = request_config(self.cfg, 'peter', default, ceiling=True, chat_limit=accounting != 'event-story')
         options = {'thinking': 'disabled'} if (accounting == 'event-story' and disable_thinking_for_story(cfg.provider)) else {}
         return self.budget.request_model(cfg, self.model, messages, accounting=accounting,
                                          category=self.cost_category or accounting, category_daily=self.daily_cap, detail=True, **options)

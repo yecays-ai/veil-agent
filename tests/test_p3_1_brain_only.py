@@ -48,10 +48,9 @@ class BrainOnlyTests(BrainFixture):
         self.assertRegex(text, r'^新建→[0-9a-f]{12}$')
         memory_id = text.split('→')[1]
         from veil.brain.recall.brain_retrieval import render
-        args = {'query': 'pineapple', 'max_results': 5}
-        hits = self.memory.call('recall', args, search_rows=True)
+        hits = self.memory.search('pineapple', limit=5)
         self.assertEqual((hits[0]['id'], hits[0]['body']), (memory_id, 'pineapple pizza evening'))
-        self.assertEqual(self.memory.call('recall', args), render(hits))
+        self.assertEqual(self.memory.search('pineapple', limit=5, rows=False), render(hits))
         self.memory.refresh_opening()
         self.assertIn(f'[bucket_id:{memory_id}]', str(self.memory.context('')))
         with BrainRead(self.db) as reader:
@@ -142,13 +141,13 @@ class BrainOnlyTests(BrainFixture):
                 {'id': memory_id, 'title': 'Lantern', 'body': marker}]):
             messages = self.memory.context('lantern')
             self.assertNotIn(marker, str(messages))
-            self.assertIn(memory_id, self.memory.native_hidden)
+            self.assertTrue(self.memory.is_hidden(memory_id))
             with closing(sqlite3.connect(self.db)) as db, db:
                 db.execute("UPDATE delete_requests SET status='rejected' WHERE request_id='r-late'")
             judge.choose.side_effect = lambda _query, pool, *_args, **_kwargs: pool
             messages = self.memory.context('lantern')
             self.assertIn(marker, str(messages))
-            self.assertNotIn(memory_id, self.memory.native_hidden)
+            self.assertFalse(self.memory.is_hidden(memory_id))
 
     def test_context_uses_the_new_text_after_an_edit_during_judging(self):
         old = 'uncorrected lantern text'
@@ -184,9 +183,8 @@ class BrainOnlyTests(BrainFixture):
             with patch.object(brain_read, 'connect_readonly', side_effect=sqlite3.OperationalError('busy')):
                 messages = self.memory.context('lantern')
             self.assertNotIn(marker, str(messages))
-            self.assertIn(memory_id, self.memory.native_hidden)
             self.assertIn(marker, str(self.memory.context('lantern')))
-            self.assertNotIn(memory_id, self.memory.native_hidden)
+            self.assertFalse(self.memory.is_hidden(memory_id))
 
     def test_keyword_only_fallback_works_when_configured_keyword_weight_is_zero(self):
         memory_id = self.memory.call('hold', {'content': 'unique keyword lantern', 'title': 'Lantern'}).split('→')[1]

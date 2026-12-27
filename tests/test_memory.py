@@ -154,7 +154,7 @@ class MemoryTests(unittest.TestCase):
         self.assertIsNotNone(self._brain_row(self.memory, other))
         self.assertTrue(self.memory.deleted_for(key))
         self.assertNotIn(key, self.memory.command('/memory'))
-        self.assertEqual(self.memory.visible([(key, 'x')]), [])
+        self.assertEqual(self.memory.context_visible([(key, 'x')]), [])
         self.assertIn('没有这个记忆编号', self.memory.command(f'/delete {key} 确认'))
         self.assertFalse((self.store.root / 'fake/memory/_agent/state.jsonl').exists())
 
@@ -267,14 +267,14 @@ class MemoryTests(unittest.TestCase):
                 self.memory.command(f'/delete {key}')
                 self.assertIn('没能确认', self.memory.command(f'/delete {key} 确认'))
                 self.assertIsNotNone(self._brain_row(self.memory, key))
-                self.assertEqual(self.memory.visible([(key, 'x')]), [])
+                self.assertEqual(self.memory.context_visible([(key, 'x')]), [])
                 self.assertNotIn(key, self.memory.command('/memory'))
         self.assertIn('已删除', self.memory.command(f'/delete {immediate}'))
         self.assertIn('没有这个记忆编号', self.memory.command(f'/delete {immediate} 确认'))
 
         reopened = self.open()
         self.assertIsNotNone(self._brain_row(reopened, later))
-        self.assertEqual(reopened.visible([(kept, 'x'), (later, 'y')]), [(kept, 'x')])
+        self.assertEqual(reopened.context_visible([(kept, 'x'), (later, 'y')]), [(kept, 'x')])
         self.assertNotIn(later, reopened.command('/memory'))
         reopened.command(f'/delete {later} 确认')
         self.assertIsNone(self._brain_row(reopened, later))
@@ -285,7 +285,7 @@ class MemoryTests(unittest.TestCase):
             self.assertIn('隐藏功能已取消', self.memory.command(command))
         self.assertIn(key, self.memory.command('/memory'))
         self.assertNotIn('/forget', self.memory.command('/memory'))
-        self.assertEqual(self.memory.visible([(key, 'x')]), [(key, 'x')])
+        self.assertEqual(self.memory.context_visible([(key, 'x')]), [(key, 'x')])
 
     def test_legacy_shadow_is_not_rebuilt_after_restart_or_new_save(self):
         key = self.save()
@@ -345,7 +345,7 @@ class MemoryTests(unittest.TestCase):
     def test_memory_tool_diagnostic_keeps_only_the_safe_error_code(self):
         with patch('veil.brain.recall.brain_retrieval.active_search', side_effect=MemoryToolError('unknown')):
             with self.assertRaises(MemoryToolError):
-                self.memory.call('recall', {'query': 'FICTIONAL_QUERY'})
+                self.memory.search('FICTIONAL_QUERY')
         row = json.loads(self.diagnostics_text().splitlines()[-1])
         self.assertEqual(row, {
             'time': row['time'], 'code': 'memory_tool_failed', 'tool': 'recall',

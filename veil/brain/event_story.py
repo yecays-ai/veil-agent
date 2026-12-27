@@ -7,9 +7,10 @@ import re
 from datetime import datetime, timedelta
 
 from veil import prompts
+from veil.brain.consolidation_state import _sha, record_failure
 from veil.tools.recorded_tools import recorded_tool_name
 from veil.brain.content_safety import redact_event_evidence_text
-from veil.brain.learned_evidence import LearnedEvidence, chat_quote_matches
+from veil.brain.learned_evidence import LearnedEvidence, current_chat_evidence
 from veil.brain.memory_tool_protocol import is_memory_tool_record
 from veil.brain.recent_experiences import chat_source_guard
 from veil.brain.storage import brain_events
@@ -134,9 +135,8 @@ class EventStory:
         for row in rows:
             if row.get('kind') == 'chat':
                 original = live.get(str(row.get('message_id')))
-                if not original or original['role'] != row.get('role'):
-                    continue
-                if not chat_quote_matches(row.get('text'), original['text'], self.settings['evidence_chars']):
+                if not current_chat_evidence(original, row.get('text') or '', row.get('saved_at') or row.get('at'),
+                                             self.settings['evidence_chars'], role=row.get('role')):
                     continue
             grouped[row['stage_id']].append(row)
         return grouped
@@ -148,7 +148,7 @@ class EventStory:
 
     def detail(self, event_id):
         event = self.event(event_id)
-        if event is None or not self.visible(event):
+        if event is None or event.get('closed_reason') == 'owner_deleted' or not self.visible(event):
             return None
         stage_rows = self.read_events('event-stages', event_id)
         committed = brain_events.ordered_stages(r for r in stage_rows if r.get('state') == 'committed')
@@ -186,7 +186,7 @@ class EventStory:
             f"{event.get('title') or event_id}",
             f"{event.get('status')} · {str(event.get('first_at') or '')[:16]} → {str(event.get('last_at') or '')[:16]}"
             + ('' if event.get('first_at_known', True) and event.get('last_at_known', True) else '（有日期未知的段）'),
-            f"stages {offset + 1}-{offset + len(chunk)} of {len(stages)}", '',
+            f"stages {offset + 1}-{offset + len(chunk)} of {len(stages)}" if chunk else f"stages {len(stages)}", '',
             *(['（故事还在整理；阶段已经完整保存，稍后会重试。）', ''] if event.get('story_pending') else []),
             *([story, '', '— stages —'] if offset == 0 else ['— stages —']),
         ]
@@ -433,14 +433,13 @@ class EventStory:
         sid = stage.get('stage_id')
         at = stage.get('at') or (saved_at.isoformat() if saved_at is not None else '')
         rows = [('stage-evidence', {**it, 'stage_id': sid}) for it in collected]
-        explicit_ids = (stage.get('source') or {}).get('message_ids') if isinstance(stage.get('source'), dict) else []
-        if explicit_ids:
-            unique_ids = list(dict.fromkeys(explicit_ids))
-            resolved_ids = {q['message_id'] for q in explicit_quotes}
-            rows.append(('stage-evidence', {'at': at, 'stage_id': sid, 'kind': 'chat-message-ids', 'message_ids': unique_ids,
-                                            'unresolved_message_ids': [m for m in unique_ids if m not in resolved_ids], 'text': ''}))
-            rows.extend(('stage-evidence', {'at': at, 'stage_id': sid, 'kind': 'chat', 'role': 'user',
-                                            'message_id': q['message_id'], 'text': q['text']}) for q in explicit_quotes)
+        resolved = {q['message_id'] for q in explicit_quotes}
+        ids = (stage.get('source') or {}).get('message_ids') or []
+        if missing := [mid for mid in dict.fromkeys(ids) if mid not in resolved]:
+            rows.append(('stage-evidence', {'at': at, 'stage_id': sid, 'kind': 'chat-message-ids',
+                                            'message_ids': missing, 'unresolved_message_ids': missing, 'text': ''}))
+        rows.extend(('stage-evidence', {'at': at, 'stage_id': sid, 'kind': 'chat', 'role': 'user',
+                                        'message_id': q['message_id'], 'text': q['text']}) for q in explicit_quotes)
         return rows
 
     @staticmethod
@@ -574,7 +573,7 @@ class EventRecovery:
             except (ProjectionConflict, ProjectionLocked):
                 continue
 
-    def retry_dirty(self, limit=10, *, errors=None):
+    def retry_dirty(self, limit=10, *, errors=None, retries=None):
         authority = self.authority
         try:
             self._recover_revisions()
@@ -586,7 +585,11 @@ class EventRecovery:
         fixed = self.retry_pending(limit, errors=errors)
         if fixed >= limit:
             return fixed
-        for event in self.story.read_events('events', event_scope='dirty'):
+        dirty = self.story.read_events('events', event_scope='dirty')
+        if retries is not None:
+            for key in retries.keys() - {e['event_id'] for e in dirty}:
+                del retries[key]
+        for event in dirty:
             mid = event.get('memory_id')
             if self.locked(mid):
                 continue
@@ -595,12 +598,22 @@ class EventRecovery:
                     continue
                 seen_event, event = event, dict(event)
                 before, old_story = self.memory.content_for(mid) if mid else None, event.get('story') or ''
-                stages_now = (brain_events.ordered_stages(self.story.read_events('event-stages', event['event_id'], stage_scope='committed'))
+                eid = event['event_id']
+                if event.get('story_pending') and retries is not None:
+                    retry = retries.get(eid, {})
+                    if retry.get('version') != (version := _sha(event)):
+                        retry = {'version': version}
+                    elif (until := record_time(retry.get('cooldown_until'))) and datetime.now().astimezone() < until:
+                        continue
+                stages_now = (brain_events.ordered_stages(self.story.read_events('event-stages', eid, stage_scope='committed'))
                               if not old_story or event.get('story_pending') else ())
                 story = old_story or render_stages(stages_now)
                 if event.get('story_pending'):
                     rebuilt, source_name, pending = self.story.compose(stages_now, story, event)
                     if pending:
+                        if retries is not None and self.story.model and stages_now:
+                            record_failure(retry, 'failures', datetime.now().astimezone().isoformat())
+                            retries[eid] = retry
                         continue
                     story = rebuilt
                     event.update(narrative_fields(story, source_name, False, stages_now), belief_history=None)
@@ -617,6 +630,8 @@ class EventRecovery:
                     raise
                 errors.append(type(exc).__name__)
                 continue
+            if retries is not None:
+                retries.pop(eid, None)
             fixed += 1
             if fixed >= limit:
                 break
@@ -629,6 +644,8 @@ class EventRecovery:
                 return 0
         write = self.authority.write_event_rows
 
+        retries = {}
+
         def claim(db):
             state = brain_events.read_state(db, 'event-dream')
             if not isinstance(state, dict):
@@ -636,18 +653,20 @@ class EventRecovery:
             now, lease = datetime.now().astimezone(), record_time(state.get('lease_until'))
             if state.get('status') == 'running' and lease and now < lease:
                 return False
-            brain_events.write_state(db, 'event-dream', {'status': 'running', 'lease_until': (now + timedelta(minutes=5)).isoformat()})
+            retries.update(state.get('story_retries') or {})
+            brain_events.write_state(db, 'event-dream', {'status': 'running', 'story_retries': retries,
+                                                         'lease_until': (now + timedelta(minutes=5)).isoformat()})
             return True
 
         if not write(claim):
             return 0
         errors, fixed = [], None
         try:
-            fixed = self.retry_dirty(errors=errors)
+            fixed = self.retry_dirty(errors=errors, retries=retries)
             if check_dupes and callable(self._repair_duplicates):
                 if moved := self.authority.write_event_rows(self._repair_duplicates):
                     fixed += moved
-                    self.retry_dirty(errors=errors)
+                    self.retry_dirty(errors=errors, retries=retries)
             with BrainRead(self.authority.db_path) as reader:
                 pending = brain_events.has_pending_recovery(reader.connection, check_duplicates=check_dupes)
             outcome = ('partial' if fixed else 'pending') if pending else 'succeeded'
@@ -659,7 +678,7 @@ class EventRecovery:
                   'fixed': fixed, 'error': ', '.join(dict.fromkeys(errors))}
 
         def finish(db):
-            brain_events.write_state(db, 'event-dream', {'status': 'idle'})
+            brain_events.write_state(db, 'event-dream', {'status': 'idle', 'story_retries': retries})
             brain_events.append_ledger(db, 'event-dream-report', report)
 
         write(finish)

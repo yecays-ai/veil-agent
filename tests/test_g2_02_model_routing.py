@@ -752,7 +752,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(regenerate(), 'Replacement.')
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary'] * 3)
         self.assertTrue(delivery.regeneration_has_reply(chat))
-        delivery.finish_regeneration(chat, old)
+        from veil.chat.interactions import delete_messages
+        delete_messages(chat, old)
         rows = store.read('test/chat.jsonl')
         self.assertEqual([r['content'] for r in rows if r['role'] == 'assistant'], ['Replacement.'])
         self.assertEqual(sum(r['role'] == 'user' for r in rows), 1)
@@ -1668,6 +1669,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                        for label, _, model, thinking, _ in routes],
         })
         ids = {item['label']: item['id'] for item in saved['models'] if not item.get('builtin')}
+        cfg.models.save({'output_limits': {'chat': 1024}})
         for label, url, model, thinking, expect_wake in routes:
             with self.subTest(label=label):
                 expected_url = url + '/chat/completions'
@@ -1691,11 +1693,12 @@ class G202ModelRoutingTests(unittest.TestCase):
                         self.assertEqual(model['story_thinking'], 'disabled')
                         events = EventMemory(SimpleNamespace(cfg=reloaded, store=store), model=call, budget=budget)
                         events._event_model([{'role': 'user', 'content': 'Synthesize this event.'}],
-                                            'event-story', 512)
+                                            'event-story', 2048)
                 first, second, *story = harness.calls
                 if label == 'relay':
                     self.assertEqual(len(story), 1)
                     self.assertEqual(story[0]['url'], expected_url)
+                    self.assertEqual(story[0]['max_tokens'], 2048)
                     self.assertEqual(story[0]['thinking'], {'type': 'disabled'})
                 else:
                     self.assertEqual(story, [])

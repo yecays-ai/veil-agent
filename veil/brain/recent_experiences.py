@@ -3,6 +3,7 @@ import json
 from datetime import timedelta
 
 from veil import prompts
+from veil.brain.consolidation_state import _sha
 from veil.brain.content_safety import contains_secret, safe_tool_activity_detail
 from veil.brain.learned_evidence import chat_unchanged_since
 from veil.brain.storage.brain_lock import write_lock
@@ -51,6 +52,10 @@ def visible_chat(rows, start=0, *, ids=None):
             origin = row.get('autonomy_origin')
             item['own'] = str(origin) if isinstance(origin, str) and origin else True
         yield item
+
+
+def chat_source_version(versions, ids):
+    return _sha([versions.get(mid) for mid in ids])[:16]
 
 
 def _verified_versions(visible, ids, versions, saved_at):
@@ -371,7 +376,7 @@ class ExperienceRecoveryMixin:
         row = {'kind': 'manual-review', 'source_key': source_key, 'items': items, 'covers': covers,
                'message_ids': message_ids, 'time': self.budget.clock(), **({'source': source} if source is not None else {})}
         with write_lock(self.store, self.cfg.id):
-            alive_items = [it for it in items if not it.get('id') or self._alive(it['id'])]
+            alive_items = [it for it in items if not it.get('id') or self.memory.refresh_visibility(it['id'])]
             if not alive_items:
                 return None
             row['items'] = alive_items
@@ -472,7 +477,7 @@ class ExperienceRecoveryMixin:
             return None
         start, end = visible[ids[0]]['time'], visible[ids[-1]]['time']
         return {**item, 'message_ids': ids, 'covers': [start.isoformat(timespec='minutes'), end.isoformat(timespec='minutes')],
-                'source': {**source, 'kind': 'chat', 'versions': versions,
+                'source': {**source, 'kind': 'chat', 'versions': versions, 'version': chat_source_version(versions, ids),
                            'from': start.isoformat(), 'to': end.isoformat(), 'message_ids': ids, 'count': len(ids)}}
 
     def _recover_pending(self, force=False, rows=None):

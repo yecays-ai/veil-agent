@@ -290,7 +290,7 @@ class NativeMemoryTests(Fixture):
         self.assertEqual(self.memory.content_for(key), 'lamp memory: it was a gift from her sister.')
         self.assertIn('确认请输入', self.memory.command(f'/delete {key}'))
         self.assertIn('已删除', self.memory.command(f'/delete {key} 确认'))
-        self.assertEqual(self.memory.visible([(key, 'lamp')]), [])
+        self.assertEqual(self.memory.context_visible([(key, 'lamp')]), [])
         text, _, _ = self.tools.invoke('recall', {'query': 'lamp'})
         self.assertEqual(text, 'No relevant memories were found.')
         self.assertTrue(self.memory.deleted_for(key))
@@ -306,10 +306,8 @@ class NativeMemoryTests(Fixture):
         entries = {'a-001': '最近的长记忆' * 180, 'a-002': 'Earlier garden visit.'}
         native.events = Mock()
         native.events.event_map.return_value = {'a-001': 'event-new-long', 'a-002': 'event-old-visit'}
-        self.memory.context_visible = Mock(side_effect=lambda hits: hits)
+        self.memory.visible_records = Mock(return_value={k: {'title': '花园 ' + k, 'body': v} for k, v in entries.items()})
         self.memory.mark_surfaced = Mock()
-        self.memory.title_for = Mock(side_effect=lambda key: '花园 ' + key)
-        self.memory.content_for = Mock(side_effect=entries.get)
         response = [{'id': key, 'title': 'garden', 'body': 'snippet'} for key in entries]
         self.memory.search = Mock(return_value=response)
         return native, entries
@@ -652,7 +650,7 @@ class MemoryToolGuardTests(Fixture):
         self.memory.call('trace_mem', {'bucket_id': 'mem001', 'content': 'Whole body'})
         embed = Mock(side_effect=AssertionError('no provider request for an unchanged/rejected body'))
         self.memory.embedder = lambda: embed
-        for old, new, status in [('not present', 'unused', '成功'),
+        for old, new, status in [('not present', 'unused', '被拒绝'),
                                  ('Whole body', '', '出错')]:
             with self.subTest(old=old):
                 result, observed, _ = self.call('trace_mem', {'bucket_id': 'mem001', 'old_str': old, 'new_str': new})

@@ -11,6 +11,8 @@ import logging
 import threading
 import time
 
+from openai import APITimeoutError
+
 from veil import prompts
 from veil.brain.recall.brain_retrieval import QueryEmbedder, RecallVector, get_index, load_settings as load_retrieval_settings
 from veil.brain.storage.primitives import load_json_dict
@@ -168,6 +170,7 @@ class RecallJudge:
             except Exception:
                 pass
         self._pool.submit(prewarm)
+        self._pool.submit(self._refresh_index)
         self._warm_model_async()
 
     def _submit(self, fn, arg):
@@ -183,12 +186,15 @@ class RecallJudge:
             future.set_exception(JudgeFailed('closed'))
             return future
         self._warm_model_async()
+        self._refresh_index()
+        return future
+
+    def _refresh_index(self):
         try:
             if (index := self._index()) is not None:
                 index.refresh()
         except Exception as exc:
             logging.getLogger(__name__).warning('Recall index refresh failed (%s)', type(exc).__name__)
-        return future
 
     def _touch_connections(self):
         with self._keeper_lock:
@@ -240,7 +246,7 @@ class RecallJudge:
         if not callable(factory := getattr(self.model, 'provider_client', None)):
             return
         try:
-            provider = (request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS).provider
+            provider = (request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS, ceiling=True).provider
                         if getattr(self.cfg, 'models', None) is not None else self.cfg.provider)
             factory(provider).models.list(timeout=CONNECTION_WARM_TIMEOUT_SECONDS)
         except Exception:
@@ -261,7 +267,7 @@ class RecallJudge:
                                        excluded=taken, diagnostics=self._vector_note)
 
     def _ask(self, messages):
-        cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS)
+        cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS, ceiling=True)
         output, pt, ct, cached = self.memory.budget.request_model(
             cfg, self.model, messages, role='background', accounting=COST_ACCOUNTING, category=COST_CATEGORY,
             json_output=True, thinking='prefer_disabled', request_timeout=self.settings['timeout_seconds'])
@@ -287,7 +293,7 @@ class RecallJudge:
                 query_vector = prefetched.result(timeout=wait)
                 if not already_done:
                     timings['embedding_seconds'] = round(self.clock() - started, 3)
-            except FutureTimeout as exc:
+            except (FutureTimeout, APITimeoutError) as exc:
                 timings['embedding_seconds'] = round(self.clock() - started, 3)
                 raise JudgeFailed('timeout', 'embedding') from exc
             except JudgeFailed:
@@ -319,15 +325,15 @@ class RecallJudge:
             future = self._submit(self._ask, [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': '\n\n'.join(user_parts)}])
             model_started = self.clock()
             try:
-                text, usage = future.result(timeout=max(0.05, model_started + self.settings['timeout_seconds'] + 0.5 - self.clock()))
-                timings['model_seconds'] = round(self.clock() - model_started, 3)
-            except FutureTimeout as exc:
-                timings['model_seconds'] = round(self.clock() - model_started, 3)
+                text, usage = future.result(timeout=self.settings['timeout_seconds'])
+            except (FutureTimeout, APITimeoutError) as exc:
                 raise JudgeFailed('timeout', 'model') from exc
             except RequestNotSent as exc:
                 raise JudgeFailed('request_error', _not_sent_detail(exc)) from exc
             except Exception as exc:
                 raise JudgeFailed('request_error', type(exc).__name__) from exc
+            finally:
+                timings['model_seconds'] = round(self.clock() - model_started, 3)
             keys = parse_choice(text, letters, max_picks=max_picks)
             bodies = dict(candidates)
             picked = [(k, bodies[k]) for k in keys]

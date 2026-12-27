@@ -151,7 +151,7 @@ def append_ledger(connection, kind, row, *, source_file='__live__', source_seq=N
          row.get('event_id'), stage_id, row.get('memory_id'), _as_json(payload)))
 
 
-def chat_revisions(connection, event_ids):
+def chat_revisions(connection, event_ids, *, cards=()):
     """A later rephrasing does not undo the last chat-backed revision's evidence boundary."""
     rows = connection.execute("""
         SELECT r.event_id,r.id,r.payload_json FROM json_each(?) e JOIN event_ledger r ON r.id=(
@@ -163,34 +163,59 @@ def chat_revisions(connection, event_ids):
     for row in revisions.values():
         if row['state'] == 'superseded':
             row['source'] = {}  # Keep the boundary, never reactivate earlier evidence.
+    if cards:
+        for mid, raw in connection.execute("""
+                SELECT memory_id,payload_json FROM event_ledger WHERE kind='event-revision' AND event_id IS NULL
+                AND memory_id IN (SELECT value FROM json_each(?)) AND json_extract(payload_json,'$.state')='done'
+                AND json_extract(payload_json,'$.source.kind')='chat' ORDER BY id DESC""", (_as_json(list(cards)),)):
+            revisions.setdefault(('memory', mid), json.loads(raw))
     return revisions
 
 
-def chat_drafts(connection, message_ids, retry_stage=None):
-    """Which automatic stages and current revisions cite the changed messages?"""
+def chat_drafts(db, message_ids, retry_stage=None):
+    """One source lookup for a chat change and for recovery after an interrupted change."""
     if retry_stage:
-        eid, sid = retry_stage['event_id'], retry_stage['stage_id']
-        for event in read_rows(connection, 'events', eid):
-            yield event, {sid}, False
+        yield retry_stage['event_id'], retry_stage['stage_id'], None, None, None
         return
-    rows = connection.execute("""
-        WITH changed AS (SELECT value FROM json_each(?))
-        SELECT s.event_id,s.stage_id FROM event_stages s
-        WHERE s.state='committed' AND json_extract(s.payload_json,'$.source_key') LIKE 'chat:%'
-          AND EXISTS (SELECT 1 FROM json_each(s.payload_json,'$.source.message_ids') JOIN changed USING(value))
-        UNION ALL
-        SELECT r.event_id,NULL FROM event_ledger r JOIN events e ON e.event_id=r.event_id
-        WHERE r.kind='event-revision' AND json_extract(r.payload_json,'$.state')='done'
-          AND json_extract(r.payload_json,'$.source_key') LIKE 'chat:%'
-          AND json_extract(r.payload_json,'$.revision_id')=json_extract(e.payload_json,'$.revision_id')
-          AND EXISTS (SELECT 1 FROM json_each(r.payload_json,'$.source.message_ids') JOIN changed USING(value))
-    """, (_as_json(list(message_ids)),))
-    affected = {}
-    for eid, sid in rows:
-        affected.setdefault(eid, set()).add(sid)
-    for event in read_rows(connection, 'events', event_ids=list(affected)):
-        ids = affected[event['event_id']]
-        yield event, ids - {None}, None in ids
+    # Merged copies still cite moved stages. Old archives could still cover superseded stages.
+    rows = db.execute("""
+        WITH drafts AS (
+            SELECT event_id,stage_id,NULL AS memory_id,NULL AS seq,payload_json FROM event_stages
+            WHERE state='committed' AND json_extract(payload_json,'$.source_key') LIKE 'chat:%'
+            UNION ALL
+            SELECT e.event_id,s.stage_id,e.memory_id,NULL,s.payload_json
+            FROM events e JOIN json_each(e.payload_json,'$.story_coverage') old
+            JOIN event_stages s ON s.stage_id=old.value
+            WHERE json_extract(s.payload_json,'$.source_key') LIKE 'chat:%'
+              AND ((e.status='merged' AND s.state='committed')
+                   OR (?1 IS NULL AND s.state='superseded' AND e.event_id=s.event_id))
+            UNION ALL
+            SELECT r.event_id,NULL,r.memory_id,r.id,r.payload_json FROM event_ledger r
+            LEFT JOIN events e ON e.event_id=r.event_id
+            WHERE r.kind='event-revision' AND json_extract(r.payload_json,'$.source_key') LIKE 'chat:%'
+              AND (json_extract(r.payload_json,'$.state')='done' OR (?1 IS NULL AND e.story_source='tidy'
+                   AND json_extract(r.payload_json,'$.state')='superseded'))
+              AND (r.event_id IS NULL OR json_extract(r.payload_json,'$.revision_id')=json_extract(e.payload_json,'$.revision_id'))
+        )
+        SELECT d.event_id,d.stage_id,coalesce(d.memory_id,e.memory_id),d.seq,d.payload_json
+        FROM drafts d LEFT JOIN events e ON e.event_id=d.event_id
+        WHERE ?1 IS NULL OR EXISTS (SELECT 1 FROM json_each(d.payload_json,'$.source.message_ids')
+                                    WHERE value IN (SELECT value FROM json_each(?1)))
+    """, (None if message_ids is None else _as_json(list(message_ids)),))
+    for eid, sid, mid, seq, raw in rows:
+        yield eid, sid, mid, seq, json.loads(raw or '{}') if message_ids is None else None
+
+
+def legacy_panel_edits(db, event):
+    """Older cards have a single edit flag. Only a changed story carries the event field."""
+    fields = set()
+    for raw, stamp in db.execute(
+            "SELECT fields_json,time FROM versions WHERE memory_id=? AND operation_reason LIKE '% the memory page.'",
+            (event['memory_id'],)):
+        saved, edited = record_time(event.get('last_story_at')), record_time(stamp)
+        if not saved or (edited and edited >= saved.replace(microsecond=0)):
+            fields.update(json.loads(raw))
+    return 'body' in fields or 'event:' + event['event_id'] in fields, 'title' in fields
 
 
 def _revision_base(connection, event, *, retire):
@@ -228,7 +253,10 @@ def _revision_base(connection, event, *, retire):
 
 
 def retire_chat_sources(connection, event, removed, revision_changed):
-    stages = read_rows(connection, 'event-stages', event['event_id'], stage_scope='committed')
+    if event.get('status') == 'merged':
+        stages = read_rows(connection, 'event-stages', stage_ids=event.get('story_coverage', []), stage_scope='committed')
+    else:
+        stages = read_rows(connection, 'event-stages', event['event_id'], stage_scope='committed')
     connection.executemany("UPDATE event_stages SET state='superseded' WHERE stage_id=?", [(sid,) for sid in removed])
     revision_at, base = _revision_base(connection, event, retire=revision_changed)
     remaining = ordered_stages(s for s in stages if s['stage_id'] not in removed)
@@ -353,7 +381,7 @@ def _duplicate_memories(status):
             + current_event_sql(status) + " GROUP BY memory_id HAVING COUNT(*) > 1")
 
 
-def read_rows(connection, table, event_id=None, *, record_stage=None, memory_id=None,
+def read_rows(connection, table, event_id=None, *, record_stage=None, stage_ids=None, memory_id=None,
               stage_scope=None, event_scope=None, event_ids=None):
     """Read canonical rows, loading only the requested event or stages and their extensions."""
     terms, args = (['event_id=?'], (event_id,)) if event_id is not None else ([], ())
@@ -378,6 +406,9 @@ def read_rows(connection, table, event_id=None, *, record_stage=None, memory_id=
             terms.append("state='committed'" if stage_scope == 'committed' else _UNFINISHED_STAGES)
         elif stage_scope == 'runnable':
             terms.append(_RUNNABLE_STAGES)
+        if stage_ids is not None:
+            terms.append("stage_id IN (SELECT value FROM json_each(?))")
+            args += (_as_json(stage_ids),)
         if record_stage is not None:
             stage_id, key = record_stage
             terms, args = ['stage_id=?'], (stage_id,)

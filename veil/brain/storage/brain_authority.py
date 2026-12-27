@@ -50,7 +50,7 @@ class LocalWriteNotSent(RuntimeError):
 
 
 class AmbiguousMemoryPassage(LocalWriteNotSent):
-    """An exact replacement matched more than one possible location."""
+    """An exact replacement requires a single match."""
 
 
 # ---------- First-run database initialization & validation ----------
@@ -210,6 +210,8 @@ class BrainAuthority:
                     if replace:
                         if current is None:
                             raise LocalWriteNotSent(f'missing memory: {key}')
+                        if old_s not in current[0]:
+                            raise AmbiguousMemoryPassage('The passage no longer exists. Read the memory again; nothing was changed.')
                         if current[0].find(old_s) != current[0].rfind(old_s):
                             raise AmbiguousMemoryPassage('The passage is not unique. Choose a longer exact passage; nothing was changed.')
                         body = current[0].replace(old_s, new_s, 1)
@@ -326,9 +328,17 @@ class BrainAuthority:
                     archive_body=story if story and (panel_story != story or len(changes) > 1 or 'body' not in changes) else None,
                     event_id=event[0] if event and story_edit else '', embedder_model=model)
                 status, body_changed = res['status'], res.get('body_changed', False)
+                if body_changed and (revision := args.get('_revision')):
+                    brain_events.append_ledger(conn, 'event-revision', {
+                        **revision, 'memory_id': memory_id, 'at': datetime.now().astimezone().isoformat(),
+                        'revision_id': revision['source_key'], 'state': 'done', 'version_seq': res['version_seq'],
+                    })
             if archive:
                 brain_writer.apply_set_state(conn, memory_id, archived=True)
             if restore:
+                if conn.execute("SELECT 1 FROM events WHERE memory_id=? AND json_extract(payload_json,'$.closed_reason')='source_changed'",
+                                (memory_id,)).fetchone():
+                    raise ProjectionLocked('原消息已变更，这份自动整理的旧稿已失效，不能恢复为活跃记忆。')
                 brain_writer.apply_set_state(conn, memory_id, archived=False)
             stamp = datetime.now().astimezone().isoformat()
             title_edit = changes.get('title')
@@ -336,6 +346,12 @@ class BrainAuthority:
                 'UPDATE events SET title=coalesce(?,title),story=coalesce(?,story),updated_at=? '
                 'WHERE event_id=? AND (title IS NOT coalesce(?,title) OR ? IS NOT NULL)',
                 (title_edit, story_edit, stamp, event[0], title_edit, story_edit)).rowcount)
+            if panel_edit and event_changed:
+                if story_edit:
+                    conn.execute("UPDATE events SET story_source='panel' WHERE event_id=?", (event[0],))
+                if title_edit:
+                    conn.execute("UPDATE events SET payload_json=json_set(payload_json,'$.title_source','panel') WHERE event_id=?",
+                                 (event[0],))
             body_changed = body_changed or bool(story_edit)
             if panel_edit and (body_changed or event_changed or 'why_remembered' in changes or (not event and changes)):
                 brain_writer.apply_sidecar(conn, {'memory_id': memory_id, 'kind': 'lan_edit', 'time': stamp})

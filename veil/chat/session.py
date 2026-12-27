@@ -1,6 +1,6 @@
 """Run a chat session and dispatch incoming user and background events."""
 from veil.chat import delivery as chat_delivery, reply_cadence as chat_cadence, tool_schemas as chat_tools
-from veil.chat.interactions import build_self_description, memory_mode
+from veil.chat.interactions import build_self_description, delete_messages, memory_mode
 from veil.core.agent_types import (
     AUTONOMY_WAKE, GLANCE_WAKE, BudgetExceeded, ChatOutput, EmptyReplyError,
     RequestFailed, RequestNotSent, TooLong, UserError, external_chat_source,
@@ -84,7 +84,7 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
             chat.send(user['content'], extra_context=pending_deletion_context(chat), media=user.get('media'),
                       persist_user=False, user_events=user.get('user_events'), regeneration_parent_message_id=user.get('message_id'))
             if chat_delivery.regeneration_has_reply(chat):
-                removed = chat_delivery.finish_regeneration(chat, payload['remove_ids'])
+                removed = delete_messages(chat, payload['remove_ids'])
                 if callable(cb := getattr(chat, 'message_removed', None)):
                     cb(removed)
             else:

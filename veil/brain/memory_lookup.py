@@ -72,6 +72,8 @@ class MemoryLookup:
         if created_from and created_to and created_from > created_to:
             return 'created_from cannot be later than created_to.', '被拒绝', 'mem_shelf'
         records, counts = self._catalog_snapshot()
+        for key in self.memory.replacing_ids:
+            records.pop(key, None)
         stamps = {key: record_wall_time(created) for key, (_, created, _) in records.items()}
         stats = self._library_stats(records, stamps, counts)
         if created_from or created_to:
@@ -112,7 +114,7 @@ class MemoryLookup:
         with BrainRead(self.memory.brain_authority.db_path) as reader:
             reader.connection.execute('BEGIN')
             record = reader.memory(key)
-            if not public_memory_visible(record):
+            if key in self.memory.replacing_ids or not public_memory_visible(record):
                 return 'This memory does not exist or cannot be read.', '被拒绝', 'read_memory'
             title = record.get('title') or record.get('name') or key
             if record['raw_markdown'] == b'' and not record['why_remembered']:
@@ -125,7 +127,7 @@ class MemoryLookup:
             if offset > len(raw):
                 return 'The requested offset is beyond the current memory length. Re-read it from offset=0.', '被拒绝', 'read_memory'
             try:
-                related = reader.related_memory_refs(key) if offset == 0 else []
+                related = [r for r in reader.related_memory_refs(key) if r['memory_id'] not in self.memory.replacing_ids] if not offset else []
             except SQLiteError:
                 related = []
         result = render_memory_read_page(key, raw, offset, version, related, result_limit)
@@ -150,7 +152,7 @@ class MemoryLookup:
 
     def history(self, args, result_limit):
         memory_id = args.get('memory_id')
-        if not isinstance(memory_id, str) or not memory_id:
+        if not isinstance(memory_id, str) or not memory_id or memory_id in self.memory.replacing_ids:
             return 'This memory is archived, deleted, or unavailable.', '被拒绝', str(memory_id or 'memory_history')
         # Do not authorize historical text from an older cached visibility result.
         # Read the current record and its versions in one BrainRead snapshot.
@@ -162,7 +164,6 @@ class MemoryLookup:
             return entry, list(reversed(reader.versions(memory_id)))
 
         entry, rows = self.memory._brain_read(_read_history, default=(None, []))
-        self.memory._visible_rows({memory_id}, {memory_id: entry} if entry is not None else {})
         if not public_memory_visible(entry):
             return 'This memory is archived, deleted, or unavailable.', '被拒绝', memory_id
         summary = entry.get('title') or entry.get('name') or memory_id

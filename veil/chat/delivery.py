@@ -349,17 +349,6 @@ def prepare_regeneration(chat, message_id):
     return user, removed
 
 
-def finish_regeneration(chat, message_ids):
-    rows, selected = chat_interactions.chat_rows(chat), set(message_ids)
-    indexes = [i for i, r in enumerate(rows) if r['message_id'] in selected]
-    if len(indexes) != len(selected):
-        raise UserError('重新生成的旧回复记录已变化；新回复已保存，旧回复仍保留。')
-    chat.store.remove_records(chat.path, indexes)
-    chat.history, chat.rounds = chat.recent()
-    by_id = {r['message_id']: r for r in rows if r['message_id'] in selected}
-    return [by_id[mid] for mid in message_ids]
-
-
 def publish_own_recall(chat, row):
     if callable(cb := getattr(chat, 'message_recalled', None)):
         cb(row)

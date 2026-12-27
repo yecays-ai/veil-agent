@@ -344,7 +344,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 ending = {source: ' '.join(saved[source[5:]]['text'].split())}
             m['ending_evidence'] = {ref: q for ref, q in ending.items()
                                     if ref in versions and ' '.join(q.split()) == ' '.join(saved[ref[5:]]['text'].split())}
-            m['chat_versions'] = versions
+            m['chat_versions'] = {k: versions[k] for k in set(m['chat_refs']) | set(m['ending_evidence']) | {source} if k in versions}
             if source in versions:
                 row = saved[source[5:]]
                 sources[m['id']] = {'ref': source, 'text': _clip(row['text'], 400), 'time': row['time']}
@@ -355,7 +355,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
 
         def value_score(m):
             score = (float(m['importance']) * 2.0 + (4.0 + min(6.0, float(m['stage_count']) * 1.5) if m['event_id'] else 0.0)
-                     + (2.0 if (m['meaning'] or m['why_remembered']) else 0.0) + (2.0 if m['chat_refs'] else 0.0) + min(5.0, float(m['deliveries'])))
+                     + (2.0 if (m['meaning'] or m['why_remembered']) else 0.0) + (2.0 if m['chat_refs'] else 0.0))
             if now_dt and (created_dt := _parse_dt(m['created'])):
                 score += max(0.0, 3.0 - max(0.0, (now_dt - created_dt).total_seconds() / 86400.0) * 0.2)
             return score
@@ -422,8 +422,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             full = m['event_story'] or m['body']
             item = {
                 'ref': 'memory:' + m['id'], 'memory_id': m['id'], 'created': m['created'][:19],
-                'importance': m['importance'], 'pinned': m['pinned'], 'deliveries': m['deliveries'],
-                'distinct_days': m['distinct_days'], 'title': _clip(m['title'], 100),
+                'importance': m['importance'], 'pinned': m['pinned'], 'title': _clip(m['title'], 100),
                 'excerpt': preview(full, excerpt_chars), 'truncated': len(full) > excerpt_chars,
                 **({'why_remembered': _clip(m['why_remembered'], 120)} if m['why_remembered'] else {}),
                 **({'meaning': _clip(m['meaning'], 120)} if m['meaning'] else {}),
@@ -534,7 +533,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         if self.model is None:
             return batch, dict(reason='model_unavailable')
         try:
-            cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS)
+            cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS, ceiling=True, chat_limit=False)
         except SettingsError:
             return batch, dict(reason='model_unavailable')
 
@@ -627,7 +626,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         if stopped():
             return dict(usage, reason='stopped')
         if stop_reason != 'stop':
-            return dict(usage, reason='invalid_response', stop_reason=str(stop_reason))
+            return dict(usage, reason='output_truncated' if stop_reason == 'length' else 'invalid_response')
         try:
             parsed = parse_consolidation_output(output)
         except (ValueError, RecursionError):

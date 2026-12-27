@@ -1033,6 +1033,134 @@ class BackgroundFlowTests(Fixture):
             self.assertEqual(feature.run_if_due(force=True), 'skipped')
         self.assertFalse(feature.pending())
 
+    def test_regeneration_omits_replaced_draft_then_retires_it_across_restart(self):
+        from types import SimpleNamespace
+
+        from veil.chat.delivery import prepare_regeneration
+        from veil.chat.session import run_chat
+        from veil.server.chat_timeline import ChatAction
+
+        clock = [datetime.now().astimezone().isoformat()]
+        feature = self.make_feature(clock)
+        reply = Mock(return_value=(SimpleNamespace(content='OldPort station.', tool_calls=[]), 100, 20, 0))
+        chat = Chat(self.cfg, self.store, feature.budget, reply, memory=self.memory)
+        chat.experience = feature
+        chat.send('Where do we meet?')
+        self.model.entries = [{'title': 'Trip', 'text': 'OldPort station.', 'messages': [1, 2]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.assertIn('OldPort', str(feature.context()))
+        user, ids = prepare_regeneration(chat, chat.history_events[-1]['message_id'])
+        with self.memory.replacing_replies(ids):
+            key, = self.memory.replacing_ids
+            self.assertNotIn(key, self.native.invoke('mem_shelf', {})[0])
+            self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'station'})[0])
+            for name in ('read_memory', 'memory_history'):
+                self.assertEqual(self.native.invoke(name, {'memory_id': key})[1], '被拒绝')
+        self.assertIn('OldPort', self.native.invoke('read_memory', {'memory_id': key})[0])
+        reply.return_value = (SimpleNamespace(content='NewPort station.', tool_calls=[]), 100, 20, 0)
+        action = ChatAction('regenerate', {'user': user, 'remove_ids': ids})
+        run_chat(chat, Mock(side_effect=[action, '/quit']), output=Mock(), start_notes=False)
+        self.assertNotIn('OldPort', str(reply.call_args.args[0]))
+        feature = self.make_feature(clock)
+        chat = Chat(self.cfg, self.store, feature.budget, reply, memory=self.memory)
+        chat.experience = feature
+        chat.send('station')
+        self.assertIn('NewPort', str(reply.call_args.args[0]))
+        self.assertNotIn('OldPort', str(reply.call_args.args[0]))
+        self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'station'})[0])
+
+    def test_source_retirement_keeps_handwritten_text_but_not_automatic_body_or_stages(self):
+        from veil.chat.interactions import delete_messages
+
+        feature = self.make_feature([datetime.now().astimezone().isoformat()])
+        self.model.merge = False
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        for i, action in enumerate(('title', 'archive', 'lock', 'content')):
+            with self.subTest(action=action):
+                key = f'u{i}'
+                self.chat_row(datetime.now().astimezone().isoformat(), 'OldPort station.', key)
+                self.model.entries = [{'title': 'Trip', 'text': 'OldPort station.', 'messages': [1]}]
+                self.assertEqual(feature.run_if_due(force=True), 'written')
+                mid = next(r['memory_id'] for r in reversed(feature._events()) if r.get('kind') == 'entry')
+                eid = self.events.event_for_memory(mid)
+                if action == 'archive':
+                    self.assertTrue(self.native.panel_archive(mid)[0])
+                elif action == 'lock':
+                    self.assertTrue(self.native.panel_lock(mid, True)[0])
+                else:
+                    self.assertTrue(self.native.panel_edit(mid, {action: 'NewPort'})[0])
+                delete_messages(chat, [key])
+                if action == 'archive':
+                    self.assertFalse(self.native.panel_unarchive(mid)[0])
+                if action == 'lock':
+                    self.assertTrue(self.native.panel_lock(mid, False)[0])
+                self.assertFalse(self.events.stages(eid))
+                self.assertEqual(self.memory.refresh_visibility(mid), action == 'content')
+                if action == 'content':
+                    self.assertIn('NewPort', self.events.timeline(eid)[0])
+                self.assertNotIn('OldPort', str(self.events.timeline(eid)))
+
+    def test_retiring_consecutive_card_rewrites_in_either_order_never_revives_a_retired_version(self):
+        from test_memory import seed_brain_memory
+
+        from veil.chat.interactions import delete_messages
+
+        clock = [datetime.now().astimezone().isoformat()]
+        feature = self.make_feature(clock)
+        self.model.entries = []
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        for mid, order in (('forward', [0, 1]), ('reverse', [1, 0])):
+            seed_brain_memory(self.memory, mid, 'East station.', title='Station')
+            for i, text in enumerate(('North station.', 'South station.')):
+                self.chat_row(clock[0], text, mid + str(i))
+                self.model.updates = [{'id': mid, 'messages': [1], 'text': text}]
+                self.assertEqual(feature.run_if_due(force=True), 'written')
+            delete_messages(chat, [mid + str(order[0])])
+            self.assertEqual(self.memory.content_for(mid), 'South station.' if order[0] == 0 else 'North station.')
+            delete_messages(chat, [mid + str(order[1])])
+            self.assertEqual(self.memory.content_for(mid), 'East station.')
+
+    def test_legacy_draft_survives_restart_until_its_source_changes(self):
+        clock = [datetime.now().astimezone().isoformat()]
+        feature = self.make_feature(clock)
+        self.chat_row(clock[0], 'OldPort station.', 'legacy')
+        self.model.entries = [{'title': 'Trip', 'text': 'OldPort station.', 'messages': [1]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        self.memory.brain_authority.write_event_rows(lambda db: db.execute(
+            "UPDATE event_stages SET payload_json=json_remove(payload_json,'$.source.version')"))
+        self.assertIn('OldPort', str(self.make_feature(clock).context()))
+        self.store.remove_records(f'{self.cfg.id}/chat.jsonl', [0])
+        self.assertNotIn('OldPort', str(self.make_feature(clock).context()))
+
+    def test_standalone_rewrite_recovers_after_interrupted_source_deletion(self):
+        import sqlite3
+
+        from test_memory import seed_brain_memory
+
+        from veil.brain.storage import brain_writer
+        from veil.chat.interactions import delete_messages
+
+        clock = [datetime.now().astimezone().isoformat()]
+        feature = self.make_feature(clock)
+        seed_brain_memory(self.memory, 'card', 'East station.', title='Station')
+        self.chat_row(clock[0], 'OldPort station.', 'change')
+        self.model.entries = []
+        self.model.updates = [{'id': 'card', 'messages': [1], 'text': 'OldPort station.'}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        with patch.object(self.events, 'retire_chat_drafts', side_effect=sqlite3.OperationalError('busy')):
+            with self.assertRaises(UserError):
+                delete_messages(chat, ['change'])
+        self.assertEqual(self.memory.content_for('card'), 'OldPort station.')
+        self.assertEqual(self.store.read(chat.path)[0]['message_id'], 'change')
+        with patch.object(brain_writer, 'apply_digest', side_effect=sqlite3.OperationalError('disk full')):
+            with self.assertRaisesRegex(UserError, '消息已更新'):
+                delete_messages(chat, ['change'])
+        self.assertFalse(self.store.read(chat.path))
+        self.make_feature(clock)
+        self.assertEqual(self.memory.content_for('card'), 'East station.')
+        self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'station'})[0])
+
     def test_deleting_the_assistant_half_of_an_entry_rechecks_its_relationship_evidence(self):
         from test_learned_context import add_note
 

@@ -105,7 +105,7 @@ class NativeMemoryTools:
     def _visible_id(self, memory_id, *, include_archive=False):
         if not isinstance(memory_id, str) or not memory_id:
             return False
-        row = self.memory._brain_read(lambda r: self.memory._visibility_row(r, memory_id))
+        row = self.memory._brain_read(lambda r: r.memories([memory_id], visibility_only=True).get(memory_id))
         return recall_visible(row) or (include_archive and self._archived_card(row))
 
     def panel_versions(self, memory_id, *, compare=False):
@@ -154,6 +154,8 @@ class NativeMemoryTools:
             return False, '找不到这条已归档的记忆。'
         try:
             self.memory.call('trace_mem', {'bucket_id': memory_id, 'restore': True, '_panel_edit': True})
+        except ProjectionLocked as exc:
+            return False, str(exc)
         except Exception:
             return False, '记忆服务这次没有恢复成功，记忆还在归档里。'
         if not self.memory.refresh_visibility(memory_id):
@@ -419,15 +421,12 @@ class NativeMemoryTools:
     def _related(self, title, content, exclude=()):
         try:
             hits = self.memory.search(f'{title}\n{content}'[:1000], limit=3 + SEARCH_SPARE_HITS, rows=True)
-            visible = self.memory.context_visible([(h['id'], '') for h in hits if h['id'] not in exclude])[:3]
+            rows = self.memory.visible_records(h['id'] for h in hits if h['id'] not in exclude)
         except Exception:
             return []
-        found = []
-        for key, _ in visible:
-            if (body := self.memory.content_for(key)) is None or not self.memory.refresh_visibility(key):
-                continue
+        found = [(k, rows[k]['body']) for k in list(rows)[:3]]
+        for key, body in found:
             self._cache_search_result(key, body)
-            found.append((key, body))
         self.memory.mark_surfaced([k for k, _ in found])
         return found
 
@@ -506,8 +505,6 @@ class NativeMemoryTools:
         if not isinstance(target_id, str) or not self._editable(target_id):
             return 'target_id must be a memory you were shown: an automatic recall or a recall result from this conversation. Search again and use its ID.', '被拒绝', summary
         previous = self.search_results[target_id]
-        if not self.memory.visible([(target_id, previous)]):
-            return 'This memory is archived or unavailable; no update was made.', '被拒绝', summary
         merge_ids = args.get('merge_ids', [])
         if not isinstance(merge_ids, list) or any(not isinstance(k, str) for k in merge_ids) or len(set(merge_ids)) != len(merge_ids):
             return 'merge_ids must be a list of distinct IDs of memories you were shown. Search again and use only those IDs.', '被拒绝', summary
@@ -516,8 +513,6 @@ class NativeMemoryTools:
             if not self._editable(key):
                 return 'Every merge_id must be a memory you were shown (automatic recall or recall in this conversation). Search again before retrying.', '被拒绝', summary
             sources[key] = self.search_results[key]
-        if sources and not self.memory.visible(list(sources.items())):
-            return 'A memory selected for merging is archived or unavailable; no update was made.', '被拒绝', summary
         if refusal := self._locked_refusal([target_id, *source_ids]):
             return refusal, '被拒绝', summary
         try:
@@ -566,17 +561,18 @@ class NativeMemoryTools:
         hits = self.memory.search(query.strip(), limit=3 + SEARCH_SPARE_HITS,
                                   date_from=args['date_from'].strip() if start else '',
                                   date_to=args['date_to'].strip() if end else '', rows=True)
-        visible = self.memory.context_visible([(h['id'], '') for h in hits])[:3]
-        found = [(key, text) for key, _ in visible if (text := self.memory.content_for(key)) is not None]
-        self.memory.mark_surfaced([key for key, _ in found])
+        rows = self.memory.visible_records(h['id'] for h in hits)
+        found = list(rows)[:3]
+        self.memory.mark_surfaced(found)
         try:
-            event_ids = self.events.event_map(k for k, _ in found) if self.events else {}
+            event_ids = self.events.event_map(found) if self.events else {}
         except (OSError, SQLiteError, UserError) as exc:
             logging.getLogger(__name__).warning('memory search timeline links unavailable (%s)', type(exc).__name__)
             event_ids = {}
         rendered = []
-        for key, body in found:
-            title = self.memory.title_for(key) or '标题未登记'
+        for key in found:
+            body = rows[key]['body']
+            title = rows[key]['title'] or rows[key]['name'] or '标题未登记'
             timeline = f' | memory_timeline event_id: {event_ids[key]}' if key in event_ids else ''
             self._cache_search_result(key, body)
             rendered.append((f'[Memory ID: {key} | Title: {title}{timeline}]', body))

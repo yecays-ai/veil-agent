@@ -119,15 +119,22 @@ class WriterTests(unittest.TestCase):
             brain_events.ensure_schema(connection)
             first = seed_memory(connection, {'body': 'one'}, embedder=None)
             second = seed_memory(connection, {'body': 'two'}, embedder=None)
-            connection.execute("INSERT INTO events(event_id,memory_id,source_count) VALUES('e1',?,2)",
+            connection.execute("INSERT INTO events(event_id,memory_id,source_count,story,story_source,payload_json) "
+                               """VALUES('e1',?,2,'Owner only','final-import','{"source_memory_ids":["frag"]}')""",
                                (first['memory_id'],))
             connection.execute("INSERT INTO event_sources(event_id,ord,memory_id) VALUES('e1',0,?)",
                                (first['memory_id'],))
             connection.execute("INSERT INTO event_sources(event_id,ord,memory_id) VALUES('e1',1,?)",
                                (second['memory_id'],))
+            brain_events.upsert_stage(connection, {'stage_id': 's1', 'event_id': 'e1', 'state': 'committed', 'text': 'Owner only'})
+            brain_events.append_ledger(connection, 'stage-evidence', {'stage_id': 's1', 'text': 'Owner only'})
             connection.commit()
             brain_writer.hard_delete(connection, first['memory_id'], 'shared')
-            self.assertEqual(brain_events.read_event(connection, 'e1')['source_count'], 1)
+            self.assertFalse(brain_events.read_ledger(connection, 'stage-evidence'))
+            kept = brain_events.read_event(connection, 'e1')
+            self.assertEqual(kept['source_count'], 1)
+            self.assertNotIn('Owner only', str(kept))
+            self.assertEqual(kept['payload']['closed_reason'], 'owner_deleted')
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM event_sources WHERE event_id="e1"').fetchone()[0], 1)
 
     def test_hard_delete_scrubs_delete_requests_and_event_ledger_text(self):

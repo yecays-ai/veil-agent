@@ -12,7 +12,6 @@ from veil.core.agent_types import character_can_read_chat, character_chat_text, 
 SECTIONS = ('facts', 'growth')
 ALL_SECTIONS = ('facts', 'growth', 'relationship', 'ongoing')
 SOURCE_RANK = {'user': 3, 'evidence': 2, 'character': 1}
-CHAT_SCAN_CHUNK = 1 << 20
 EVIDENCE_BUDGET_MS = 1200
 EVIDENCE_QUEUE_BUDGET_MS = 3000
 EVIDENCE_PAGE_ROWS = 200
@@ -68,11 +67,6 @@ def _lift_exact_veto(block, text):
         block['vetoed'] = [r for r in block['vetoed'] if not (isinstance(r, dict) and r.get('norm_text') == norm)]
 
 
-def chat_quote_matches(quote, original, limit):
-    text = ' '.join(original.split())
-    return quote == text or quote == text[:limit]
-
-
 def chat_unchanged_since(row, saved_at):
     """An ID alone cannot identify the original text after a later edit."""
     if not row:
@@ -81,12 +75,16 @@ def chat_unchanged_since(row, saved_at):
     return not edited or float('-inf') < timeline_time(edited) <= timeline_time(saved_at)
 
 
-def current_chat_evidence(row, quote, saved_at, limit):
-    if not row or row['role'] != 'user':
+def current_chat_evidence(row, quote, saved_at, limit, *, role='user'):
+    if not row or row['role'] != role:
         return False
-    if quote is not None:
-        return chat_quote_matches(quote, row['text'], limit)
-    return chat_unchanged_since(row, saved_at)
+    if quote is None:
+        return chat_unchanged_since(row, saved_at)
+    text = ' '.join(row['text'].split())
+    # A clipped prefix cannot vouch for an edited suffix.
+    if limit and len(quote) == limit:
+        return quote == text[:limit] and chat_unchanged_since(row, saved_at)
+    return quote == text
 
 
 class LearnedEvidence:
@@ -103,36 +101,28 @@ class LearnedEvidence:
         seen, seq = {}, 0
         try:
             with path.open('rb') as handle:
-                carry = b''
-                while True:
-                    if budget is not None and budget.expired():
+                for n, line in enumerate(handle):
+                    if not (n % 1024) and budget is not None and budget.expired():
                         return None
-                    chunk = handle.read(CHAT_SCAN_CHUNK)
-                    if not chunk:
-                        break
-                    *lines, carry = (carry + chunk).split(b'\n')
-                    for line in lines:
-                        if not line.strip():
-                            continue
-                        seq += 1
-                        if (seq & 1023) == 0 and budget is not None and budget.expired():
-                            return None
-                        try:
-                            row = json.loads(line.decode('utf-8'))
-                        except ValueError:
-                            continue
-                        if not isinstance(row, dict):
-                            continue
-                        mid = message_id_for(row) if whisper_payload(row.get('content')) else row.get('message_id') or row.get('id')
-                        if not isinstance(mid, str) or not SOURCE_REF.fullmatch(f'chat:{mid}') or (ids is not None and mid not in ids):
-                            continue
-                        text = character_chat_text(row.get('content') if 'content' in row else row.get('text'), mid)
-                        if (mid not in seen and not row.get('recalled') and row.get('role') in roles and character_can_read_chat(row)
-                                and isinstance(text, str) and text.strip() and '\ufffd' not in text):
-                            seen[mid] = {'role': row['role'], 'text': text, 'edited_at': row.get('edited_at'),
-                                         'time': row.get('time') if isinstance(row.get('time'), str) else '', 'seq': seq}
-                        else:
-                            seen[mid] = None
+                    if not line.endswith(b'\n') or not line.strip():
+                        continue
+                    seq += 1
+                    try:
+                        row = json.loads(line.decode('utf-8'))
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict):
+                        continue
+                    mid = message_id_for(row) if whisper_payload(row.get('content')) else row.get('message_id') or row.get('id')
+                    if not isinstance(mid, str) or not SOURCE_REF.fullmatch(f'chat:{mid}') or (ids is not None and mid not in ids):
+                        continue
+                    text = character_chat_text(row.get('content', row.get('text')), mid)
+                    if (mid not in seen and not row.get('recalled') and row.get('role') in roles and character_can_read_chat(row)
+                            and isinstance(text, str) and text.strip() and '\ufffd' not in text):
+                        seen[mid] = {'role': row['role'], 'text': text, 'edited_at': row.get('edited_at'),
+                                     'time': row.get('time') if isinstance(row.get('time'), str) else '', 'seq': seq}
+                    else:
+                        seen[mid] = None
         except OSError:
             return None
         return None if (budget is not None and budget.expired()) else {k: v for k, v in seen.items() if v is not None}
@@ -188,14 +178,25 @@ class LearnedEvidence:
             revisions = {}
             if 'event_ledger' in tables and 'events' in tables:
                 owner = 'event_id' if pointer_kind == 'event' else 'memory_id'
-                revisions = chat_revisions(conn, (r[0] for r in conn.execute(f'SELECT event_id FROM events WHERE {owner}=?', (pointer_id,))))
+                fields = 'status,payload_json' if conn.execute(
+                    "SELECT 1 FROM pragma_table_info('events') WHERE name='payload_json'").fetchone() else 'NULL,NULL'
+                events = conn.execute(f"SELECT event_id,{fields} FROM events WHERE {owner}=?", (pointer_id,)).fetchall()
+                cards = [memory_id] if memory_id and not events else []
+                revisions = chat_revisions(conn, [r[0] for r in events], cards=cards)
+                # A merged source may use only its own moved stages, never the target's other evidence.
+                moved = {sid: eid for eid, status, raw in events if status == 'merged'
+                         for sid in json.loads(raw or '{}').get('story_coverage') or ()}
                 for revision in revisions.values():
                     for mid in revision['source'].get('message_ids', []):
                         verify(mid, revision_at=revision.get('at'))
-                for rows in read_pages(f"SELECT event_id,id,payload_json FROM {STAGE_EVIDENCE} WHERE {owner}=? ORDER BY ledger_seq DESC,id DESC",
-                                       pointer_id, EVIDENCE_STAGE_PAGES, EVIDENCE_PAGE_ROWS):
+                where, key = f'{owner}=?', pointer_id
+                if moved:
+                    where, key = 'stage_id IN (SELECT value FROM json_each(?))', json.dumps(list(moved))
+                query = f"SELECT event_id,stage_id,id,payload_json FROM {STAGE_EVIDENCE} WHERE {where} ORDER BY ledger_seq DESC,id DESC"
+                for rows in read_pages(query, key, EVIDENCE_STAGE_PAGES, EVIDENCE_PAGE_ROWS):
                     for row in rows:
-                        if row['event_id'] in revisions and row['id'] <= revisions[row['event_id']]['ledger_id']:
+                        eid = moved.get(row['stage_id'], row['event_id'])
+                        if eid in revisions and row['id'] <= revisions[eid]['ledger_id']:
                             continue
                         try:
                             payload = json.loads(row['payload_json'])

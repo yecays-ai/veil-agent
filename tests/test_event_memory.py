@@ -388,6 +388,21 @@ class EventMemoryTests(unittest.TestCase):
             migrate_role(self.store, self.cfg.id)
             self.assertEqual(bool(self.native.sidecar.get(mid).get('lan_edited')), edited)
 
+    def test_same_pending_story_backs_off_but_a_new_revision_can_run(self):
+        events = self.native.events
+        eid = events.record('The lantern first glowed.', 'Lantern')['event_id']
+        dirty = {**events._event(eid), 'story_pending': True, 'dirty': True}
+        fixture_event_append(self.memory, 'events', dirty)
+        with patch.object(events.story, 'model', Mock()), patch.object(events.story, 'compose',
+                return_value=(dirty['story'], 'composed', True)) as compose:
+            events.dream_pass('tidy')
+            events.dream_pass('startup')
+            self.assertEqual(compose.call_count, 1)
+            fixture_event_append(self.memory, 'events', {**dirty, 'title': 'A different lantern'})
+            events.dream_pass('tidy')
+            self.assertEqual(compose.call_count, 2)
+        self.assertEqual(events._event(eid)['story'], dirty['story'])
+
     def test_archived_story_waits_for_restore_before_running_dream(self):
         from veil.brain.brain_health import run_health_scan
 

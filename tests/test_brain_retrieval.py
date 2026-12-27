@@ -196,6 +196,18 @@ class BrainRetrievalTests(unittest.TestCase):
             self.assertIn(f'[bucket_id:{key}]', text)
         self.assertNotIn('ombre:result-ids', text)
 
+    def test_index_sees_uncheckpointed_wal_commits(self):
+        index = brain_retrieval.BrainIndex(self.db)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('PRAGMA wal_autocheckpoint=0')
+            index.refresh()
+            self.assertNotIn('old', {r[0] for r in index.rows})
+            db.execute("UPDATE memories SET type='dynamic',bucket='dynamic' WHERE id='old'")
+            db.commit()
+            index.refresh()
+            self.assertIn('old', {r[0] for r in index.rows})
+
     def test_index_refreshes_when_the_database_changes(self):
         first, _ = self.search('颜色')
         self.assertNotIn('[bucket_id:new]', first)

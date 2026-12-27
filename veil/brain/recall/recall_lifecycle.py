@@ -85,7 +85,8 @@ class RecallLifecycle:
                 normal = judge.choose(
                     query, normal[:judge_limit] + association, prefetched, wake=wake,
                     candidate_limit=judge_limit + len(association),
-                    recent=recent, excluded=cold, associate=association_enabled,
+                    recent=recent, excluded=cold.union(self.replacing_ids),
+                    associate=association_enabled,
                     embedding_wait_expired=(self.last_recall_debug['retrieval'].get('embedding_failure') == 'TimeoutError'))
             except Exception as exc:
                 if isinstance(exc, JudgeFailed):
@@ -127,10 +128,10 @@ class RecallLifecycle:
             except Exception:
                 pass
 
+        started = time.monotonic()
         try:
             vector = None
             if prefetched is not None:
-                started = time.monotonic()
                 try:
                     vector = prefetched.result(timeout=prefetched_timeout if prefetched_timeout and prefetched_timeout > 0 else 30)
                 except Exception as exc:
@@ -142,11 +143,14 @@ class RecallLifecycle:
             if vector is None:
                 if (embedder := self.embedder()) is None:
                     raise RuntimeError('embedder unavailable')
+                # Automatic recall must not fall back to the much longer indexing timeout.
+                if isinstance(embedder, brain_retrieval.QueryEmbedder) and (judge := getattr(self, 'judge', None)):
+                    embedder = partial(embedder.embed, timeout=judge.settings['timeout_seconds'])
                 rows, meta = search(embedder=embedder)
             else:
                 rows, meta = search(query_vector=vector)
         except Exception as exc:
-            debug['fallback'] = type(exc).__name__
+            debug.update(fallback=type(exc).__name__, failed_after_ms=round((time.monotonic() - started) * 1000, 1))
             if not debug.get('shared_embedding'):
                 debug.pop('embedding', None)
                 debug.pop('embedding_wait_ms', None)
@@ -245,7 +249,7 @@ class RecallLifecycle:
     def _visible_recall_pool(self, normal, rows, visible, cold):
         normal = [(k, b) for k, b in normal if k not in cold]
         self.last_recall_debug['ombre'] = [k for k, _ in normal]
-        pool = self.visible([(k, b) for k, b in normal if k in visible])
+        pool = [(k, b) for k, b in normal if k in visible]
         self.last_recall_debug['hidden'] = [{'id': k, 'reason': (self._visibility_reason(rows.get(k)) if rows is not None else 'unavailable')}
                                             for k, _ in normal if k not in visible]
         return pool

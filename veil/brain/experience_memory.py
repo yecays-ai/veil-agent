@@ -9,12 +9,12 @@ from decimal import Decimal
 
 from veil import prompts
 from veil.brain.background_tick import PeriodicBackgroundTick
-from veil.brain.consolidation_state import _sha, experience_cap, load_experience_settings as load_settings
+from veil.brain.consolidation_state import experience_cap, load_experience_settings as load_settings
 from veil.brain.content_safety import contains_secret
 from veil.brain.event_story import preview
 from veil.brain.memory_agent import record_memory, revise_memory
 from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS
-from veil.brain.recent_experiences import ExperienceRecoveryMixin, FAILURE_LEDGER, REVIEW_LEDGER, visible_chat
+from veil.brain.recent_experiences import ExperienceRecoveryMixin, FAILURE_LEDGER, REVIEW_LEDGER, chat_source_version, visible_chat
 from veil.brain.storage.brain_authority import ProjectionLocked, Sidecar
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead, aware_record_time
@@ -299,9 +299,6 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             finally:
                 self._failure_context = None
 
-    def _alive(self, memory_id):
-        return self.memory.refresh_visibility(memory_id)
-
     @staticmethod
     def _event_status(event):
         from veil.brain.event_story import is_finished
@@ -451,7 +448,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         ids = list(dict.fromkeys(r['id'] for r in batch))
         return {'kind': 'chat', 'from': batch[0]['time'].isoformat(), 'to': batch[-1]['time'].isoformat(),
                 'message_ids': ids, 'count': len(ids), 'versions': versions,
-                'version': _sha([versions[mid] for mid in ids])[:16]}
+                'version': chat_source_version(versions, ids)}
 
     def _decisions(self, output, candidates):
         payload = parse_json_object(output)
@@ -502,7 +499,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                                      and r.get('entry_index', 0) == index), None)
         if prior and not (source or {}).get('version'):
             return prior.get('memory_id')
-        if prior and not self._alive(prior.get('memory_id')):
+        if prior and not self.memory.refresh_visibility(prior.get('memory_id')):
             stages = self.events.story.read_events('event-stages', record_stage=(prior['stage_id'], '')) if prior.get('stage_id') else []
             if not stages or stages[0]['state'] != 'superseded':
                 return None
@@ -522,7 +519,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         if any(r.get('kind') == 'update-rejected' and r.get('source_key') == key and r.get('memory_id') == update['id'] for r in self._events()):
             return
         with write_lock(self.store, self.cfg.id):
-            if self._alive(update['id']):
+            if self.memory.refresh_visibility(update['id']):
                 self.store.append(self.path, {'kind': 'update-rejected', 'memory_id': update['id'],
                                               'text': str(update.get('text') or ''), 'seen': seen if isinstance(seen, str) else None,
                                               'source_key': key, 'reason': reason, 'time': self.budget.clock()})
@@ -532,12 +529,12 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         reported = source_key and any(r.get('kind') == 'update' and r.get('source_key') == source_key
                                       and r.get('memory_id') == memory_id for r in self._events())
         if source_key and self.events and self.events.revision_recorded(source_key):
-            if self._alive(memory_id) and not reported:
+            if self.memory.refresh_visibility(memory_id) and not reported:
                 event = self.events.event_row_for_memory(memory_id)
                 self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'time': self.budget.clock(),
                                               'source_key': source_key, 'event_id': event['event_id'] if event else None})
             return 'covered' if recovery or (reported and (source or {}).get('version')) else True
-        if not memory_id or not self._alive(memory_id):
+        if not memory_id or not self.memory.refresh_visibility(memory_id):
             return 'missing' if recovery else False
         if self.sidecar.locked(memory_id):
             return 'locked'
@@ -708,15 +705,19 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             cutoff, pending = self._now() - timedelta(days=self.settings['recent_days']), getattr(self.memory, '_pending_recall', None) or {}
             lines, used, seen = [], 0, set()
             titles = {e.get('memory_id'): e for e in events if e.get('kind') == 'entry'}
-            budget, title_lookup = int(self.settings['recent_chars']), getattr(self.memory, 'title_for', None)
-            for event in reversed(events):
-                mid, stamp, origin = event.get('memory_id'), aware_record_time(event.get('time')), titles.get(event.get('memory_id'))
-                if event.get('kind') not in ('entry', 'update') or mid in seen or stamp is None or stamp < cutoff or (origin and origin.get('merged')):
+            budget = int(self.settings['recent_chars'])
+            recent = [e for e in reversed(events) if e.get('kind') in ('entry', 'update')
+                      and (stamp := aware_record_time(e.get('time'))) and stamp >= cutoff]
+            cards = self.memory.visible_records(e['memory_id'] for e in recent if e.get('memory_id'))
+            for event in recent:
+                mid = event.get('memory_id')
+                origin = titles.get(mid) or {}
+                if mid in seen or origin.get('merged'):
                     continue
                 seen.add(mid)
-                if not self._alive(mid) or not (text := self.memory.content_for(mid)):
+                if not (card := cards.get(mid)) or not (text := card['body']):
                     continue
-                title = (title_lookup(mid) if callable(title_lookup) else '') or (origin.get('title') if origin else '') or ''
+                title = card.get('title') or card.get('name') or origin.get('title') or ''
                 sep = 1 if lines else 0
                 remaining = budget - used - sep
                 if remaining <= 0:

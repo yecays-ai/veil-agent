@@ -1,5 +1,6 @@
 """Phase 4 M3 acceptance tests: Dream nightly pass, event moves/closures, cognition updates, and recovery."""
 import json
+import re
 import sqlite3
 import sys
 import tempfile
@@ -104,6 +105,21 @@ class Phase4M3DreamTests(unittest.TestCase):
         restarted = self.dream(memory, profile, model, now_fn=budget.clock)
         self.assertTrue(restarted.run_once()['ok'])
         model.assert_called_once()
+
+    def test_dream_uses_its_own_output_budget_and_reports_truncation(self):
+        from veil.core.model_settings import ModelSettings
+
+        store, cfg, budget, memory, profile, native = self.brain(['2026-12-04T23:45:00+08:00'])
+        self.hold(native, 'Monday', 'A shared fictional work session.')
+        cfg.models = ModelSettings(store.root.parent, cfg.id, {'fake': cfg.provider}, 'fake')
+        cfg.models.data['output_limits'] = {'chat': 1024}
+        model = Mock(return_value=('{"cognition_updates":[', 100, 2048, 0, 'length'))
+        cons = self.dream(memory, profile, model, now_fn=budget.clock)
+        cons.update_settings({'enabled': True, 'min_new_items': 1, 'daily_budget_cny': 1})
+        result = cons.run_once()
+        self.assertEqual(result['reason'], 'output_truncated', result)
+        self.assertEqual(model.call_args.kwargs['max_tokens'], 2048)
+        self.assertEqual(cons.status()['budget']['pending_cny'], '0')
 
     def test_free_dream_runs_at_zero_money_cap(self):
         now = ['2026-12-04T23:45:00+08:00']
@@ -693,6 +709,55 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(profile._evaluate_sources(refs)['valid_origin_count'], 1)
         store.remove_records(f'{cfg.id}/chat.jsonl', [1], preserve_before=0)
         self.assertEqual(profile._evaluate_sources(refs)['valid_origin_count'], 0)
+
+    def test_merged_source_keeps_only_its_own_proof(self):
+        store, cfg, _, _, profile, native = self.brain(['2026-12-03T23:40:00+08:00'])
+        route = f'{cfg.id}/chat.jsonl'
+        for key in ('East', 'West'):
+            store.append(route, dict(role='user', message_id=key, content=key + ' station.',
+                                     time='2026-12-03T23:30:00+08:00'))
+            native.events.record(key + ' station in Oslo.', key, source={'kind': 'chat', 'message_ids': [key]})
+        text, status, _ = native.invoke('recall', {'query': 'station'})
+        self.assertEqual(status, '成功', text)
+        ids = {title: mid for mid, title in re.findall(r'Memory ID: (\w+) \| Title: (East|West)', text)}
+        reply, status, _ = native.invoke('hold', {'target_id': ids['East'], 'merge_ids': [ids['West']],
+                                                  'content': 'We visited two stations.'})
+        self.assertEqual(status, '成功', reply)
+        source = ['memory:' + ids['West']]
+        self.assertEqual([r['id'] for r in profile._evaluate_sources(source)['raw_origins']], ['chat:West'])
+        store.remove_records(route, [1])
+        self.assertFalse(profile._evaluate_sources(source)['raw_origins'])
+
+    def test_dream_batch_does_not_lose_an_older_events_evidence(self):
+        from veil.brain.storage.brain_read import read_dream_memories
+
+        _, _, _, memory, profile, native = self.brain(['2026-12-03T23:40:00+08:00'])
+        event = native.events.record('A boat trip.', 'Trip')
+        _record_user_evidence(self.dream(memory, profile), event['event_id'], 'trip', 'A boat trip.')
+        memory.brain_authority.write_event_rows(lambda db: db.executemany(
+            "INSERT INTO event_ledger(ledger_seq,kind,source_file,event_id,payload_json) "
+            "VALUES(?,'stage-evidence','__live__','other','{}')", [(n,) for n in range(10, 1020)]))
+        card, = read_dream_memories(memory.brain_authority.db_path)
+        self.assertIn('chat:trip', card['chat_refs'])
+
+    def test_edited_suffix_cannot_reuse_a_clipped_stage_quote(self):
+        store, cfg, _, memory, profile, native = self.brain(['2026-12-03T23:40:00+08:00'])
+        now = datetime.now().astimezone()
+        path = f'{cfg.id}/chat.jsonl'
+        prefix = 'a' * native.events.settings['evidence_chars']
+        store.append(path, dict(role='user', message_id='quote', content=prefix + 'yes', time=now.isoformat()))
+        card = native.events.record('A boat trip.', 'Trip', at=now.isoformat())
+        dream = self.dream(memory, profile)
+
+        def origins():
+            item, = dream._read_db_memories(card['memory_id'])
+            dream._source_chats([item])
+            return item['chat_refs']
+
+        self.assertIn('chat:quote', origins())
+        store.update_record(path, 0, dict(content=prefix + 'no', edited_at=(now + timedelta(minutes=1)).isoformat()))
+        self.assertNotIn('chat:quote', origins())
+        self.assertNotIn(prefix, native.events.timeline(card['event_id'])[0])
 
     def test_merge_keeps_current_sources_but_cannot_retroactively_confirm_an_old_claim(self):
         store, cfg, _, memory, profile, native = self.brain(['2026-12-03T23:40:00+08:00'])
@@ -1293,6 +1358,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         rows = read_dream_memories(db_path, ['anchor-target'])
         self.assertEqual([r['id'] for r in rows], ['anchor-target'])
         self.assertIn('chat:m-anchor-hit', rows[0]['chat_refs'])
+        self.assertIn('chat:m-anchor-hit', read_dream_memories(db_path)[0]['chat_refs'])
 
     def test_experience_links_batches_bfs_layers(self):
         from veil.brain.storage import brain_writer

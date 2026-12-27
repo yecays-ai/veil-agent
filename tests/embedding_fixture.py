@@ -9,7 +9,7 @@ def embedding_client(cfg, budget, embed, tokens=None):
     with patch.object(QueryEmbedder, '_key', return_value='fixture-not-a-key'):
         client = QueryEmbedder(cfg, budget)
 
-    def create(*, model, input):
+    def create(*, model, input, timeout=None):
         return SimpleNamespace(data=[SimpleNamespace(embedding=embed(input))],
                                usage=SimpleNamespace(prompt_tokens=tokens))
 

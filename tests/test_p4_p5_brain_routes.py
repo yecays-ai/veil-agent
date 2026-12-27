@@ -609,6 +609,23 @@ class P4P5BrainRoutesTest(TestCase):
         # Strictly read-only DB invariant still holds
         self.assertEqual(self.before_db_bytes, self.db_path.read_bytes())
 
+    def test_recall_report_uses_received_ids_even_when_a_turn_rolls_back(self):
+        debug = {'request_id': 'receipt', 'ombre': ['one', 'two'], 'vector': ['two'], 'injected': ['one'],
+                 'budget': {'memory_used': 32}, 'relationship_base': {'injected_items': 0, 'items': ['old']},
+                 'lifecycle': {'received': [], 'rolled_back': True, 'delivered': False}}
+        path = self.data_root / self.hub.chat.cfg.id / 'recall-diagnostics.jsonl'
+        path.write_text(json.dumps(debug), encoding='utf-8')
+        report = recall_reports.recall_turn_report(self.hub, 'receipt')
+        self.assertEqual(report['turn']['injected'], [])
+        self.assertFalse(report['turn']['has_actual_hit'])
+        self.assertIn('已回滚', report['markdown'])
+        debug['lifecycle']['received'] = ['two']
+        path.write_text(json.dumps(debug), encoding='utf-8')
+        report = recall_reports.recall_turn_report(self.hub, 'receipt')
+        self.assertIn('最终注入记忆：two', report['markdown'])
+        self.assertEqual(report['turn']['tokens']['memory_tokens'], 32)
+        self.assertEqual(report['turn']['dropped_candidates'], [{'id': 'one'}])
+
     def test_corrupt_recall_log_does_not_return_success_or_empty_history(self):
         context = self.data_root / self.hub.chat.cfg.id / 'context-log.jsonl'
         context.write_text('{"request_id":"old"}\nnot-json\n', encoding='utf-8')

@@ -126,6 +126,8 @@ class Chat:
             self.profile = LearnedContext(store.root, cfg.id, ps, cfg=cfg)
             if self.memory is not None:
                 self.memory.reverify_relationship_evidence = self.profile.reverify_relationship_evidence
+                if getattr(self.memory, 'recovered_chat_changes', False):
+                    self.profile.reverify_relationship_evidence()
         if getattr(cfg, 'user_persona', None) and getattr(cfg, 'persona_path', None):
             from veil.persona.user_persona import UserPersona
             self.user_persona = UserPersona(Path(cfg.persona_path).parent, cfg.user_persona, cfg=cfg)
@@ -552,6 +554,8 @@ class Chat:
             if is_glance or (not autonomy and not kwargs.get('system_event')):
                 stack.enter_context(self.pending_approvals.grant_for_turn(self.budget, 'glance' if is_glance else 'chat'))
             stack.enter_context(self.host_turn.scope(self, text, autonomy, kwargs))
+            if kwargs.get('regeneration_parent_message_id') and self.memory and self.turn.regeneration_replaced_ids:
+                stack.enter_context(self.memory.replacing_replies(self.turn.regeneration_replaced_ids))
             try:
                 return self._send(text, autonomy=autonomy, **kwargs)
             finally:
