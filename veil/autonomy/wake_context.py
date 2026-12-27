@@ -253,6 +253,45 @@ def routes_cooling(chat):
         return True  # Keep the due alarm pending while routing state is unreadable.
 
 
+def _previous_activity(row, tool_limit):
+    if row is None:
+        return 'System record | Last autonomous activity | No previous activity record.', 0
+    previous = activity_view(row)
+    tools = previous.get('tools', [])
+    successful = [item for item in tools if item.get('state') == '成功']
+    unconfirmed = [item for item in tools if item.get('state') in UNCONFIRMED_STATES]
+    payload = {
+        'note_then': activity_note(previous),
+        'result': previous.get('result'), 'result_reason': previous.get('result_reason'),
+        'successful_tools': [dict(item, state='succeeded') for item in successful[-tool_limit:]],
+        'successful_tool_count': len(successful),
+        'unconfirmed_tools': unconfirmed,
+        'saved_files': previous.get('lab_files_changed', []),
+    }
+    for key, field in (('deferred_thought', 'unsent_thought'), ('current_focus', 'earlier_focus'), ('next_step', 'earlier_next_step')):
+        if previous.get(key):
+            payload[field] = previous[key]
+    frame = prompts.fill(prompts.text('autonomy.previous.frame'), {'started_at': previous.get('started_at', 'unknown')})
+    return frame + '\n' + json.dumps(payload, ensure_ascii=False), len(unconfirmed)
+
+
+def _earlier_activities(rows):
+    if not rows:
+        return ''
+    earlier = []
+    for row in reversed(rows):
+        row = activity_view(row)
+        item = {
+            'started_at': _short_context_value(row.get('started_at'), 40),
+            'note_then': _short_context_value(activity_note(row), 120),
+            'result': _short_context_value(row.get('result'), 20),
+        }
+        if row.get('current_focus'):
+            item['earlier_focus'] = _short_context_value(row.get('current_focus'), 90)
+        earlier.append(json.dumps(item, ensure_ascii=False, separators=(',', ':')))
+    return prompts.text('autonomy.earlier.frame') + '\n' + '\n'.join(earlier) + '\n'
+
+
 def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_bytes, previous_tool_limit, earlier_activity_count):
     stamp = stamp or datetime.now().astimezone()
     rows = controller.chat.store.read(controller.chat.path)
@@ -261,48 +300,10 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     threads_enabled = controller.chat.cfg.autonomy.get('threads', True) and len(controller.rows) >= 2
     count = max(1 + earlier_activity_count, THREAD_WAKES if threads_enabled else 0)
     recent = list(activity_deliveries(controller.chat.store, controller.chat.cfg, controller.rows[-count:]))
-    previous = activity_view(recent[-1]) if recent else None
-    unconfirmed = []
+    previous_text, unconfirmed = _previous_activity(recent[-1] if recent else None, previous_tool_limit)
+    earlier_text = _earlier_activities(recent[-1 - earlier_activity_count:-1])
     auto_day, auto_pending = controller.chat.budget.category_totals(controller.chat.cfg.id)
     remaining = max(controller.daily_budget - auto_day - auto_pending, 0)
-    if previous is None:
-        previous_text = 'System record | Last autonomous activity | No previous activity record.'
-    else:
-        tools = previous.get('tools', [])
-        unconfirmed = [item for item in tools if item.get('state') in UNCONFIRMED_STATES]
-        prev_payload = {
-            'note_then': activity_note(previous),
-            'result': previous.get('result'), 'result_reason': previous.get('result_reason'),
-            'successful_tools': [{**item, 'state': 'succeeded'} for item in tools
-                                 if item.get('state') == '成功'][-previous_tool_limit:],
-            'successful_tool_count': sum(item.get('state') == '成功' for item in tools),
-            'unconfirmed_tools': unconfirmed,
-            'saved_files': previous.get('lab_files_changed', []),
-        }
-        if previous.get('deferred_thought'):
-            prev_payload['unsent_thought'] = previous.get('deferred_thought')
-        if previous.get('current_focus'):
-            prev_payload['earlier_focus'] = previous.get('current_focus')
-        if previous.get('next_step'):
-            prev_payload['earlier_next_step'] = previous.get('next_step')
-        previous_text = (
-            prompts.fill(prompts.text('autonomy.previous.frame'),
-                         {'started_at': previous.get('started_at', 'unknown')}) + '\n'
-            + json.dumps(prev_payload, ensure_ascii=False))
-    earlier_text = ''
-    if len(recent) > 1:
-        earlier = []
-        for row in reversed(recent[-1 - earlier_activity_count:-1]):
-            row = activity_view(row)
-            item = {
-                'started_at': _short_context_value(row.get('started_at'), 40),
-                'note_then': _short_context_value(activity_note(row), 120),
-                'result': _short_context_value(row.get('result'), 20),
-            }
-            if row.get('current_focus'):
-                item['earlier_focus'] = _short_context_value(row.get('current_focus'), 90)
-            earlier.append(json.dumps(item, ensure_ascii=False, separators=(',', ':')))
-        earlier_text = (prompts.text('autonomy.earlier.frame') + '\n' + '\n'.join(earlier) + '\n')
     task = controller.chat.long_tasks.read()
     task_text = ''
     if task and task['status'] != 'completed' and not controller._task_is_stale(task, stamp):
@@ -353,7 +354,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
         'reads': '', 'earlier': '', 'life': '',
         'lab': 'Recent lab output: use the available read-only tools to inspect it as needed while preserving task and prior activity context.\n',
         'travel': '', 'threads': '',
-        'previous': (f'Last autonomous activity: {len(unconfirmed)} unconfirmed actions. '
+        'previous': (f'Last autonomous activity: {unconfirmed} unconfirmed actions. '
                      'Use my_log to read it.\n'),
     }
     text = ''.join(sections.values())

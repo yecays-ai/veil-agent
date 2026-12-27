@@ -605,6 +605,12 @@ def query_overview_snapshot(conn, *, journal_limit=12, event_limit=6):
 
 # ---------- Dream read snapshot ----------
 
+def dream_version_fields(card, *, body_hash=None, updated_at=None):
+    """Keep the saved fingerprint order. A story write changes the body and timestamp together."""
+    return [card['id'], card['title'], body_hash, card['meaning'], card['why_remembered'],
+            card['importance'], int(card['pinned']), card['event_id'], card['stage_count'], updated_at]
+
+
 def read_dream_memories(db, memory_id=None, *, select=None):
     empty = lambda: select([], lambda *a, **kw: None) if select else []
     if db is None or not db.is_file():
@@ -647,9 +653,6 @@ def read_dream_memories(db, memory_id=None, *, select=None):
             revision = revisions.get(ev_id or ('memory', mid), {})
             quotes = ({} if revision else user_chat_refs.get(mid, {})) | user_chat_refs.get('ev:' + ev_id, {})
             why = str(row['why_remembered'] or reasons.get(ev_id) or '')
-            fp = json_fingerprint([mid, str(row['title'] or ''), row['body_sha256'] or sha256_hex(row['unhashed'] or '')[:16],
-                          str(row['meaning'] or ''), why, int(row['importance'] or 5), int(bool(row['pinned'])),
-                          ev_id, sc, (row['event_updated_at'] or '') if ev_id else ''])[:16]
             through = payload.get('story_through_id')
             ref, quote = latest_user_evidence.get((ev_id, through), latest_user_evidence.get((ev_id, None), ('', None)))
             source_chat = stage_chat.get(through, (0, None))[1]
@@ -657,8 +660,8 @@ def read_dream_memories(db, memory_id=None, *, select=None):
             quotes = dict.fromkeys(revision_refs) | quotes
             if row['story_source'] == 'tidy' or payload.get('story_pending'):
                 source_chat = quote = None
-            memories.append({
-                'id': mid, 'title': str(row['title'] or mid), 'created': str(row['created'] or ''), 'last_active': str(row['last_active'] or ''),
+            card = {
+                'id': mid, 'title': str(row['title'] or ''), 'created': str(row['created'] or ''), 'last_active': str(row['last_active'] or ''),
                 'type': str(row['type'] or ''), 'bucket': str(row['bucket'] or ''), 'importance': int(row['importance'] or 5),
                 'pinned': bool(row['pinned']), 'locked': bool(row['locked']), 'links': sorted(links.get(mid, ())),
                 'meaning': str(row['meaning'] or ''), 'why_remembered': why, 'event_id': ev_id,
@@ -671,8 +674,12 @@ def read_dream_memories(db, memory_id=None, *, select=None):
                 'revision_ending': bool(revision and not revision.get('merged') and row['story_source'] == 'tidy' and not payload.get('story_pending')
                                         and revision.get('revision_id') == payload.get('revision_id')),
                 'ending_evidence': {ref: quote} if isinstance(quote, str) and quote.strip() and not contains_secret(quote) else {},
-                'fingerprint': fp,
-            })
+            }
+            body_hash = row['body_sha256'] or sha256_hex(row['unhashed'] or '')[:16]
+            version = dream_version_fields(card, body_hash=body_hash, updated_at=row['event_updated_at'] or '')
+            card['fingerprint'] = json_fingerprint(version)[:16]
+            card['title'] = card['title'] or mid
+            memories.append(card)
 
         def load(items, *, preview=False):
             if not (lookup := {m['id']: m for m in items}):

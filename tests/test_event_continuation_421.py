@@ -1287,6 +1287,7 @@ class BackgroundFlowTests(Fixture):
         from test_learned_context import add_note
 
         from veil.brain.cognitive_consolidation import CognitiveConsolidator
+        from veil.brain.dream_batch import build_payload
 
         self.cfg.profile = {'file': 'learned-context.json', 'learned': True}
         feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
@@ -1304,7 +1305,7 @@ class BackgroundFlowTests(Fixture):
         chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
         dream = CognitiveConsolidator(self.cfg, self.store, feature.budget, Mock(),
                                      memory=self.memory, profile=chat.profile, now_fn=feature.budget.clock)
-        payload = dream._build_payload(dream.select_batch(dream._load_state(), dream.settings()))
+        payload = build_payload(dream.select_batch(dream._load_state(), dream.settings()), as_of=feature.budget.clock())
         item = next(m for m in payload['new_experiences'] if m['ref'] == 'memory:' + mid)
         self.assertIn('chat:first', item['user_chat_refs'])
         self.assertNotIn('chat:later', item['user_chat_refs'])

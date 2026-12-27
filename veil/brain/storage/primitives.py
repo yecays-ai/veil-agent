@@ -155,6 +155,11 @@ _CJK_RE = re.compile(r'[\u4e00-\u9fff]')
 _WORD_RE = re.compile(r'[a-z0-9]{2,}', re.IGNORECASE)
 
 
+def short_text(value, limit):
+    text = ' '.join(str(value or '').split())
+    return text if len(text) <= limit else text[:limit - 1] + '…'
+
+
 def norm_text(value):
     return ' '.join(str(value or '').split()).strip().lower()
 

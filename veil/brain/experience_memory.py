@@ -1,6 +1,5 @@
 """Role-local experience memory from visible chat, with versioned rewrites and durable recovery."""
 import hashlib
-import json
 import logging
 import sqlite3
 import threading
@@ -9,11 +8,10 @@ from decimal import Decimal
 
 from veil import prompts
 from veil.brain import experience_batch
-from veil.brain.experience_batch import BACKFILL, MAX_OUTPUT_TOKENS, chat_source, source_key
+from veil.brain.experience_batch import BACKFILL, MAX_ENTRIES, MAX_OUTPUT_TOKENS, chat_source, source_key
 from veil.brain.background_tick import PeriodicBackgroundTick
 from veil.brain.consolidation_state import experience_cap, load_experience_settings as load_settings
 from veil.brain.content_safety import contains_secret
-from veil.brain.event_story import preview
 from veil.brain.memory_agent import record_memory, revise_memory
 from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS
 from veil.brain.recent_experiences import (
@@ -24,7 +22,7 @@ from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead, aware_record_time
 from veil.brain.storage.brain_writer import WriteConflict
 from veil.brain.storage.primitives import is_finished, load_json_dict, parse_json_object
-from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError, character_name, format_cny, message_id_for, user_name
+from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError, format_cny, message_id_for
 from veil.core.facts import native_token_limits
 from veil.core.model_settings import request_config
 
@@ -32,7 +30,6 @@ __all__ = ['COST_CATEGORY', 'ExperienceMemory', 'experience_cap', 'load_settings
 COST_CATEGORY = 'experience_memory'
 COST_ACCOUNTING = 'experience-memory'
 TICK_SECONDS = 300
-MAX_ENTRIES = 2
 MAX_UPDATES = 3
 TITLE_CHARS = 60
 FAILURES_KEPT = 20
@@ -217,7 +214,9 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             if recovered:
                 events = self._events()
             try:
-                batch, candidates, messages = self._prepare_request(pending, resume, events)
+                batch, candidates, messages = experience_batch.prepare_request(
+                    pending, resume, cfg=self._request_cfg(), budget=self.budget, now=self._now(),
+                    load_earlier=lambda items: self._candidates(events, items))
             except UserError as exc:
                 self.store.append(self.path, {'kind': 'error', 'reason': type(exc).__name__,
                                               'detail': str(exc)[:300], 'time': self.budget.clock()})
@@ -266,27 +265,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                         return result
         return result
 
-    def _fit_candidates(self, candidates, build, fits):
-        fitted = []
-        for item in candidates:
-            if not fits(build(fitted + [item])):
-                body = item['text']
-                item = dict(item, whole=False, text_truncated=True)
-                low, high = 0, len(body)
-                while low < high:
-                    mid = (low + high + 1) // 2
-                    item['text'] = preview(body, mid)
-                    if fits(build(fitted + [item])):
-                        low = mid
-                    else:
-                        high = mid - 1
-                item['text'] = preview(body, low)
-                if not item['text']:
-                    break
-            fitted.append(item)
-        return fitted
-
-    def _candidates(self, events):
+    def _candidates(self, events, batch):
         receipts = {}
         for event in reversed(events):
             if event.get('kind') == 'entry' and isinstance(key := event.get('memory_id'), str):
@@ -294,7 +273,9 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         out = self._ordered_offers(receipts, set(), CANDIDATES)
         for item in out:
             item['written'] = item['written'] or str(receipts[item['id']].get('time', ''))[:10]
-        return out
+        if self._daily_cap() > self.spent_today():
+            out.extend(self._library(batch, {c['id'] for c in out}))
+        return sorted(out, key=lambda c: c.get('written') or '', reverse=True)
 
     def _request_cfg(self):
         return request_config(self.cfg, 'peter', MAX_OUTPUT_TOKENS, chat_limit=False)
@@ -485,55 +466,6 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                                       **({'event_id': event_id} if event_id else {'source': source}),
                                       **({'source_key': source_key} if source_key or event_id else {})})
         return True
-
-    def _prepare_request(self, pending, resume, events):
-        cfg = self._request_cfg()
-        cap = min(MAX_OUTPUT_TOKENS, cfg.max_output_tokens)
-        batch = experience_batch.next_batch(pending, resume, cap)
-        first_day, user = batch[0]['time'], user_name(self.cfg)
-        prompt = prompts.text('memory.experience.prompt').format(
-            entry_chars=0, update_chars=0, max_entries=MAX_ENTRIES, user_name=user, character_name=character_name(self.cfg),
-            example_date=f'{first_day.strftime("%b")} {first_day.day} or {first_day.month}月{first_day.day}日')
-
-        now = self._now().astimezone(first_day.tzinfo).strftime('%Y-%m-%d %H:%M')
-
-        def build(cands, items):
-            messages = []
-            for n, row in enumerate(items, 1):
-                author = user if row['role'] == 'user' else self.cfg.name
-                item = {'n': n, 'time': row['time'].strftime('%Y-%m-%d %H:%M'), 'from': author, 'text': row['text']}
-                if own := row.get('own'):
-                    item['sent_on_your_own'] = 'after: ' + own if isinstance(own, str) else 'during one of your autonomous wakes'
-                messages.append(item)
-            earlier = [c if c['whole'] else dict(c, too_long_to_rewrite=True) for c in cands]
-            data = {'local_time_now': now, 'earlier_entries': earlier, 'messages': messages}
-            return [{'role': 'system', 'content': self.cfg.persona}, {'role': 'system', 'content': prompt},
-                    {'role': 'user', 'content': json.dumps(data, ensure_ascii=False, separators=(',', ':'))}]
-
-        max_input = cfg.provider['max_input_tokens']
-        _, window = native_token_limits(cfg.provider)
-        window = window or max_input
-        overhead = self.budget.input_tokens(cfg, build([], []))
-        space = min(max_input, window - min(cap, max(1, (window - overhead) // 2)))
-
-        def fits(messages):
-            return self.budget.input_tokens(cfg, messages) <= space
-
-        while not fits(build([], batch)):
-            if len(batch) > 1:
-                batch = batch[:len(batch) // 2]
-                continue
-            first = batch[0]
-            if len(first['text']) <= 1:
-                raise UserError('经历整理的模型上下文放不下提示和一条消息，聊天记录已保留。')
-            batch = [dict(first, text=first['text'][:len(first['text']) // 2], partial=True)]
-
-        candidates = self._candidates(events)
-        if self._daily_cap() > self.spent_today():
-            candidates += self._library(batch, {c['id'] for c in candidates})
-        candidates.sort(key=lambda c: c.get('written') or '', reverse=True)
-        candidates = self._fit_candidates(candidates, lambda earlier: build(earlier, batch), fits)
-        return batch, candidates, build(candidates, batch)
 
     @staticmethod
     def _assign_slots(batch, decisions):

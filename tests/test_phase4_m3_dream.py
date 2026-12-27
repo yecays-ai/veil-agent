@@ -18,6 +18,7 @@ from test_native_memory import fixture_event_append
 from test_phase4_m2_memory import _ScriptedModel
 
 from tests.test_learned_context import add_note
+from veil.brain import dream_batch
 from veil.brain.cognitive_consolidation import (
     CognitiveConsolidator,
     parse_consolidation_output,
@@ -62,7 +63,7 @@ def _make_native(tmp_dir, *, now_ref):
 
 def _record_user_evidence(cons, event_id, message_id, text):
     # Synthetic input only. A real hold stores the same payload via the existing ledger route.
-    cons.memory.event_memory().append_ledger('stage-evidence', {
+    cons.evidence.events().append_ledger('stage-evidence', {
         'event_id': event_id, 'kind': 'chat', 'role': 'user',
         'message_id': message_id, 'text': text,
     })
@@ -99,14 +100,14 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.hold(native, 'Monday', 'A shared fictional work session.')
         model = Mock(return_value=('{"cognition_updates":[],"event_moves":[],"event_closures":[]}', 100, 10, 0, 'stop'))
         cons = self.dream(memory, profile, model, now_fn=budget.clock)
-        fit = cons._fit_messages
+        fit = dream_batch.fit_messages
 
         def prepare(*args, **kwargs):
             messages = fit(*args, **kwargs)
             cons.update_settings(change)
             return messages
 
-        with patch.object(cons, '_fit_messages', side_effect=prepare):
+        with patch.object(dream_batch, 'fit_messages', side_effect=prepare):
             for change, reason in [({'daily_budget_cny': 0}, 'budget_cap_zero'),
                                    ({'daily_budget_cny': 0.00001}, 'budget_exhausted'),
                                    ({'enabled': False}, 'disabled')]:
@@ -334,17 +335,17 @@ class Phase4M3DreamTests(unittest.TestCase):
         for title in ('Anchor', 'New memory'):
             self.hold(native, title, title + ' fixture', why_remembered='Our project')
         cons = self.dream(memory, profile, now_fn=budget.clock)
-        old = cons._read_db_memories()[0]
+        old = cons.evidence.memories()[0]
         def rank(db, chosen, pool, *args):
             with closing(sqlite3.connect(db, timeout=0.1)) as conn, conn:
                 conn.execute("UPDATE memories SET title='Changed since selection' WHERE id=?", (old['id'],))
             return [m for m in pool if m['id'] == old['id']]
         with patch('veil.brain.cognitive_consolidation.dream_anchors', side_effect=rank), \
-             patch.object(cons, '_read_db_memories', wraps=cons._read_db_memories) as reads:
+             patch.object(cons.evidence, 'memories', wraps=cons.evidence.memories) as reads:
             batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']}}, cons.settings())
         self.assertEqual([call.args for call in reads.call_args_list], [(), ([old['id']],)])
         self.assertEqual(batch['anchor_memories'], [])
-        sent = cons._fit_messages('dream', batch, 20000, calibration=0.4)[-1]
+        sent = dream_batch.fit_messages('dream', batch, 20000, as_of=cons._now(), calibration=0.4)[-1]
         self.assertNotIn('memory:' + old['id'], sent['batch_refs'])
 
     def test_quiet_open_event_is_a_bounded_anchor_and_silence_cannot_close_it(self):
@@ -355,7 +356,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         cons = self.dream(memory, profile, now_fn=budget.clock)
         values = cons.settings()
         _record_user_evidence(cons, old_eid, 'garden-progress', 'The garden plan remains in progress.')
-        memories = cons._read_db_memories()
+        memories = cons.evidence.memories()
         old = next(m for m in memories if m['event_id'] == old_eid)
         from veil.brain.recall.brain_retrieval import dream_anchors
         def rank_without_reader(db, *args):
@@ -368,9 +369,9 @@ class Phase4M3DreamTests(unittest.TestCase):
             batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']},
                                        'totals': {'completed': 0}}, values)
         self.assertIn(old['id'], [m['id'] for m in batch['anchor_memories']])
-        sent = cons._fit_messages('dream', dict(batch, anchor_memories=batch['anchor_memories'][:1], autonomy_items=[]),
-                                  20000, calibration=0.4)[-1]
-        summary, _ = cons._apply_outputs({'cognition_updates': [], 'event_closures': [
+        single = dict(batch, anchor_memories=batch['anchor_memories'][:1], autonomy_items=[])
+        sent = dream_batch.fit_messages('dream', single, 20000, as_of=cons._now(), calibration=0.4)[-1]
+        summary, _ = cons.evidence.apply({'cognition_updates': [], 'event_closures': [
             {'event_ref': 'event:' + old_eid, 'reason': 'Old checkpoint'},
             {'event_ref': 'event:' + old_eid, 'reason': 'It is old',
              'evidence_ref': 'chat:not-a-source-of-this-event',
@@ -378,7 +379,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             {'event_ref': 'event:' + old_eid, 'reason': 'Fabricated completion',
              'evidence_ref': 'chat:garden-progress',
              'evidence_quote': 'The garden plan is completely resolved.'},
-        ]}, sent, cons._load_state())
+        ]}, sent, totals=cons._load_state()['totals'])
         self.assertEqual(summary['rejected_ungrounded'], 3)
         self.assertEqual(native.events.events()[old['event_id']]['status'], 'open')
 
@@ -387,7 +388,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         for n in range(5):
             native.events.record(f'Oslo conference body-probe-{n} ' + 'x' * 512, f'Event {n}')
         cons = self.dream(memory, profile)
-        done = {m['id']: m['fingerprint'] for m in cons._read_db_memories()}
+        done = {m['id']: m['fingerprint'] for m in cons.evidence.memories()}
         values = {**cons.settings(), 'max_new_memories': 2, 'max_anchor_memories': 0}
         texts = []
         connect = brain_read.connect_readonly
@@ -420,7 +421,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             for key, title in [('a', 'Garden path'), ('b', 'Coat repair'), ('c', 'A new telescope')]
         ]
         known = {m['id']: m['fingerprint'] for m in memories[:2]}
-        with patch.object(cons, '_read_db_memories', side_effect=lambda ids=None, *, select=None: (
+        with patch.object(cons.evidence, 'memories', side_effect=lambda ids=None, *, select=None: (
                 [m for m in memories if m['id'] in ids] if ids is not None else select(memories, lambda *a, **kw: None))):
             batches = [cons.select_batch({'processed_memories': known, 'totals': {'completed': i}},
                                          {**cons.settings(), 'max_anchor_memories': 1}) for i in (0, 1)]
@@ -439,19 +440,23 @@ class Phase4M3DreamTests(unittest.TestCase):
         batch = {'new_memories': [{**sample, 'id': f'new{i}', 'event_id': f'event-new{i}'}
                                   for i in range(4)],
                  'anchor_memories': [sample], 'autonomy_items': [],
-                 'existing_cognition': cons._existing_cognition_snapshot()}
+                 'existing_cognition': cons.evidence.snapshot()}
         old_text = 'A long relationship item. ' * 12
         batch['existing_cognition']['relationship_items'] = [
             {'id': 'relationship-item', 'text': old_text, 'status': 'confirmed', 'source': 'character',
              'locked': False},
         ]
         from veil.core.facts import estimate_request_tokens
-        payload = cons._build_payload(dict(batch, new_memories=batch['new_memories'][:2]))
+        payload = dream_batch.build_payload(dict(batch, new_memories=batch['new_memories'][:2]), as_of=cons._now())
         self.assertEqual(payload['existing_cognition']['relationship'][0]['text'], old_text)
         limit = estimate_request_tokens([{'role': 'system', 'content': 'dream'},
                                          {'role': 'user', 'content': json.dumps(
                                              payload, ensure_ascii=False, allow_nan=False)}], calibration=0.4)
-        messages, tokens, size, error, sent = cons._fit_messages('dream', batch, limit, calibration=0.4)
+        with patch.object(dream_batch, 'estimate_request_tokens', wraps=estimate_request_tokens) as estimates:
+            messages, tokens, size, error, sent = dream_batch.fit_messages(
+                'dream', batch, limit, as_of=cons._now(), calibration=0.4)
+        requests = [call.args[0][-1]['content'] for call in estimates.call_args_list]
+        self.assertEqual(len(requests), len(set(requests)))
         self.assertLessEqual(tokens, limit)
         self.assertGreater(size, limit, 'a byte count must not act as a token ceiling')
         self.assertEqual(error, '')
@@ -606,7 +611,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                     cons = self.dream(memory, profile, model, now_fn=lambda: now[0])
                     cons.update_settings({'enabled': True, 'min_new_items': 1, 'max_anchor_memories': 4})
                     state = cons._load_state()
-                    state['processed_memories'] = {m['id']: m['fingerprint'] for m in cons._read_db_memories()}
+                    state['processed_memories'] = {m['id']: m['fingerprint'] for m in cons.evidence.memories()}
                     state['totals']['completed'] = 2
                     cons._save_state(state)
                     when = '2026-12-13T21:10:00+08:00'
@@ -622,11 +627,11 @@ class Phase4M3DreamTests(unittest.TestCase):
                     self.assertNotEqual(saved['event_id'], old)
                     native.sidecar.link(events.events()[saved['event_id']]['memory_id'],
                                         events.events()[linked]['memory_id'])
-                    with patch.object(cons, '_source_chats', return_value={}):
+                    with patch.object(cons.evidence, 'source_chats', return_value={}):
                         fallback = cons.select_batch(cons._load_state(), cons.settings())['anchor_memories']
                     if action == 'single_slot':
                         cons.update_settings({'max_anchor_memories': 1})
-                        with patch.object(cons, '_source_chats', return_value={}):
+                        with patch.object(cons.evidence, 'source_chats', return_value={}):
                             for completed in range(len(state['processed_memories'])):
                                 state['totals']['completed'] = completed
                                 fallback = cons.select_batch(state, cons.settings())['anchor_memories']
@@ -918,7 +923,7 @@ class Phase4M3DreamTests(unittest.TestCase):
 
         cons = self.dream(memory, profile, Mock(side_effect=model), now_fn=budget.clock)
         cons.update_settings({'enabled': True, 'min_new_items': 1})
-        with patch.object(cons, '_apply_event_ops', side_effect=OSError('interrupted after revision')):
+        with patch.object(cons.evidence, '_apply_event_ops', side_effect=OSError('interrupted after revision')):
             self.assertEqual(cons.tick()['status'], 'apply_failed')
         now[0] = '2026-12-04T23:41:00+08:00'
         restarted = self.dream(memory, profile, cons.model, now_fn=budget.clock)
@@ -933,7 +938,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         model = Mock(return_value=('{"cognition_updates":[]}', 120, 10, 0, 'stop'))
         cons = self.dream(memory, profile, model, now_fn=budget.clock)
         cons.update_settings({'enabled': True, 'min_new_items': 1, 'max_runs_per_day': 1})
-        with patch.object(cons, '_apply_outputs', side_effect=OSError('disk full')):
+        with patch.object(cons.evidence, 'apply', side_effect=OSError('disk full')):
             failed = cons.tick()
         self.assertEqual(failed['status'], 'apply_failed')
         now[0] = '2026-12-04T23:41:00+08:00'
@@ -1036,8 +1041,8 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(events.revise(eid, 'Back on.', source={'kind': 'chat', 'message_ids': ['new']}), 'revised')
         self.assertEqual(events.revise(eid, 'Still on.'), 'revised')
         events.record('Booking needed.', 'Meeting', event_id=eid, source={'kind': 'chat', 'message_ids': ['assistant']})
-        cards = dream._read_db_memories(mid)
-        dream._source_chats(cards)
+        cards = dream.evidence.memories(mid)
+        dream.evidence.source_chats(cards)
         self.assertEqual(cards[0]['chat_refs'], ['chat:new'])
         self.assertFalse(cards[0]['ending_evidence'])
         refs = ['event:' + eid, 'memory:' + mid]
@@ -1083,8 +1088,8 @@ class Phase4M3DreamTests(unittest.TestCase):
         dream = self.dream(memory, profile)
 
         def origins():
-            item, = dream._read_db_memories(card['memory_id'])
-            dream._source_chats([item])
+            item, = dream.evidence.memories(card['memory_id'])
+            dream.evidence.source_chats([item])
             return item['chat_refs']
 
         self.assertIn('chat:quote', origins())
@@ -1103,8 +1108,8 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(events.revise(source['event_id'], 'New dock.', source={'kind': 'chat', 'message_ids': ['new']}), 'revised')
         target = events.record('Oslo train.', 'Rail', source={'kind': 'chat', 'message_ids': ['target']})
         self.assertEqual(events.revise(target['event_id'], 'Oslo train to new dock.', merge_sources={mid: memory.content_for(mid)}), 'revised')
-        cards = dream._read_db_memories(target['memory_id'])
-        dream._source_chats(cards)
+        cards = dream.evidence.memories(target['memory_id'])
+        dream.evidence.source_chats(cards)
         self.assertCountEqual(cards[0]['chat_refs'], ['chat:new', 'chat:target'])
         self.assertFalse(cards[0]['ending_evidence'])
         refs = ['memory:' + target['memory_id']]
@@ -1157,7 +1162,7 @@ class Phase4M3DreamTests(unittest.TestCase):
 
         # Next scheduled night: count evidence, but do not build a prompt batch for old material.
         now[0] = '2026-12-04T23:45:00+08:00'
-        with patch.object(cons, '_existing_cognition_snapshot', side_effect=AssertionError), patch(
+        with patch.object(cons.evidence, 'snapshot', side_effect=AssertionError), patch(
                 'veil.brain.cognitive_consolidation.dream_anchors', side_effect=AssertionError):
             self.assertEqual(cons.run_once(trigger='scheduled'), {
                 'ok': True, 'status': 'skipped', 'reason': 'no_new_material',
@@ -1250,7 +1255,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         locked_eid = [eid for eid in native.events.events() if eid not in (old_eid, new_eid)][0]
         locked_mid = native.events.events()[locked_eid]['memory_id']
         native.sidecar.set_locked(locked_mid, True)
-        self.assertEqual(cons._dream_events().attach_memory(locked_mid, old_eid, why='try locked'), 'locked')
+        self.assertEqual(cons.evidence.events().attach_memory(locked_mid, old_eid, why='try locked'), 'locked')
 
     def test_dream_does_not_replace_a_correction_hidden_by_the_old_story(self):
         store, cfg, budget, memory, profile, native = self.brain()
@@ -1296,7 +1301,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         source = {'kind': 'chat', 'message_ids': ['first', 'last', 'reply']}
         self.assertEqual(native.events.revise(eid, 'Reopened.', source=source), 'revised')
         def sent():
-            return cons._build_payload(cons.select_batch(cons._load_state(), cons.settings()))['new_experiences'][0]
+            return dream_batch.build_payload(cons.select_batch(cons._load_state(), cons.settings()), as_of=cons._now())['new_experiences'][0]
         item = sent()
         self.assertEqual(item['ending_evidence'], {'chat:last': 'Broken again.'})
         self.assertEqual(item['user_chat_refs'], ['chat:last', 'chat:first'])
@@ -1361,15 +1366,15 @@ class Phase4M3DreamTests(unittest.TestCase):
         _record_user_evidence(cons, eid, ref, quote)
         row = {'message_id': ref, 'role': 'user', 'content': quote}
         missing = cons.select_batch(cons._load_state(), cons.settings())
-        self.assertNotIn(ref, str(cons._build_payload(missing)))
+        self.assertNotIn(ref, str(dream_batch.build_payload(missing, as_of=cons._now())))
         store.append(f'{cfg.id}/chat.jsonl', row)
         batch = cons.select_batch(cons._load_state(), cons.settings())
-        sent = cons._fit_messages('dream', batch, 20000, calibration=0.4)[-1]
+        sent = dream_batch.fit_messages('dream', batch, 20000, as_of=cons._now(), calibration=0.4)[-1]
         for edit in ({'recalled': True}, {'content': 'The router issue is still open.'}, {}):
             (store.root / cfg.id / 'chat.jsonl').write_text(json.dumps({**row, **edit}) + '\n', encoding='utf8')
             if not edit:  # Exact original quote, superseded by newer event-side evidence.
                 _record_user_evidence(cons, eid, 'router-back', 'The router issue is happening again.')
-            summary, _ = cons._apply_outputs(dict(proposal, cognition_updates=[]), sent, cons._load_state())
+            summary, _ = cons.evidence.apply(dict(proposal, cognition_updates=[]), sent, totals=cons._load_state()['totals'])
             self.assertEqual(summary['event_closures'][0]['outcome'], 'stale')
             self.assertEqual(native.events.events()[eid]['status'], 'open')
         _record_user_evidence(cons, eid, ref, quote)
@@ -1403,7 +1408,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(reopened['status'], 'open')
         self.assertNotIn('closed_reason', reopened)
         native.sidecar._add(mid, 'lan_edit')
-        self.assertEqual(cons._dream_events().close_event(eid, 'Try to close after an edit'), 'edited')
+        self.assertEqual(cons.evidence.events().close_event(eid, 'Try to close after an edit'), 'edited')
         self.assertFalse(is_finished(native.events.events()[eid]))
 
     def test_invalid_model_configuration_finishes_run_without_dispatch(self):
@@ -1450,7 +1455,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             }), 120, 30, 0, 'stop'
 
         cons2 = self.dream(memory, profile, ok_model, now_fn=budget.clock)
-        with patch.object(cons2, '_apply_outputs', side_effect=RuntimeError('disk glitch')):
+        with patch.object(cons2.evidence, 'apply', side_effect=RuntimeError('disk glitch')):
             interrupted = cons2.run_once(trigger='scheduled', force=True)
         self.assertFalse(interrupted['ok'])
         self.assertEqual(interrupted['status'], 'apply_failed')
@@ -1476,7 +1481,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             return json.dumps({'cognition_updates': updates}), 120, 30, 0, 'stop'
 
         dream = self.dream(memory, profile, model, now_fn=budget.clock)
-        with patch.object(dream, '_apply_outputs', side_effect=OSError('interrupted')):
+        with patch.object(dream.evidence, 'apply', side_effect=OSError('interrupted')):
             self.assertEqual(dream.run_once(force=True)['status'], 'apply_failed')
         mid = next(m['memory_id'] for m in native.events.events().values() if m['title'] == 'Paper')
         self.assertTrue(native.panel_delete(mid)[0])
@@ -1571,7 +1576,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             native.sidecar.link(new_id, old_id)
 
             cons = self.dream(memory, profile, lambda *a, **kw: ('{}', 0, 0, 0, 'stop'), now_fn=lambda: '2026-12-09T23:30:00+08:00')
-            memories = cons._read_db_memories()
+            memories = cons.evidence.memories()
             by_id = {m['id']: m for m in memories}
             self.assertIn(old_id, by_id[new_id]['links'])
             self.assertIn(new_id, by_id[old_id]['links'])
@@ -1629,14 +1634,14 @@ class Phase4M3DreamTests(unittest.TestCase):
             db.execute("INSERT INTO sources(memory_id,ord,kind,ref) VALUES('trip',0,'chat','dock')")
 
         memory.brain_authority.write_event_rows(seed)
-        cards = dream._read_db_memories('trip')
-        dream._source_chats(cards)
+        cards = dream.evidence.memories('trip')
+        dream.evidence.source_chats(cards)
         self.assertEqual(cards[0]['chat_refs'], ['chat:dock'])
         store.update_record(path, 0, {'edited_at': '2026-12-04T11:00:00Z'})
-        self.assertFalse(dream._evidence_current({'trip': cards[0]}, ['chat:dock']))
+        self.assertFalse(dream.evidence._evidence_current({'trip': cards[0]}, ['chat:dock']))
         store.update_record(path, 0, {'content': 'New dock.'})
-        cards = dream._read_db_memories('trip')
-        dream._source_chats(cards)
+        cards = dream.evidence.memories('trip')
+        dream.evidence.source_chats(cards)
         self.assertFalse(cards[0]['chat_refs'])
 
     def test_read_dream_memories_list_ids_does_not_lose_evidence_over_2000_sources(self):

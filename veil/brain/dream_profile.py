@@ -1,6 +1,13 @@
-"""Dream's view of the profile and its one atomic relationship edit."""
+"""Read the evidence Dream can use and check it again when applying its edits."""
+from pathlib import Path
+
 from veil.brain.content_safety import contains_secret as _contains_secret
-from veil.brain.storage.primitives import SOURCE_REF, event_clock_time as _parse_dt, json_fingerprint, norm_text as _norm_text, normalize_paragraphs
+from veil.brain.learned_evidence import _EvidenceBudget, current_chat_evidence
+from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
+from veil.brain.storage.brain_read import dream_version_fields, read_dream_memories
+from veil.brain.storage.primitives import (
+    SOURCE_REF, event_clock_time as _parse_dt, json_fingerprint, norm_text as _norm_text, normalize_paragraphs, short_text,
+)
 
 
 def apply_relationship(profile, update, sources=(), status=None, *, if_current=None):
@@ -51,7 +58,79 @@ def expand_sources(refs, mem_by_id, *, section):
     return list(s3_sources)[:8]
 
 
-class DreamApplyMixin:
+class DreamProfile:
+    def __init__(self, memory, profile, fallback_db=None):
+        self.memory, self.profile, self.fallback_db = memory, profile, fallback_db
+
+    @property
+    def db_path(self):
+        path = getattr(getattr(self.memory, 'brain_authority', None), 'db_path', None)
+        return Path(path) if path else self.fallback_db
+
+    def memories(self, memory_id=None, *, select=None):
+        return read_dream_memories(self.db_path, memory_id, select=select)
+
+    def events(self):
+        return self.memory.event_memory() if self.memory is not None else None
+
+    def snapshot(self):
+        snap = {'facts': '', 'growth': '', 'section_capacity': {}, 'lan_text': {}, 'relationship_items': [], 'ongoing_items': []}
+        if self.profile is None:
+            return snap
+        try:
+            status = self.profile.status(with_text=True)
+        except Exception:
+            return snap
+        if not isinstance(status, dict) or not status.get('available'):
+            return snap
+        sections, rel = status.get('sections') or {}, status.get('relationship') or {}
+        for sec in ('facts', 'growth'):
+            item = sections.get(sec) if isinstance(sections.get(sec), dict) else {}
+            snap[sec] = str(item.get('text') or '')
+            snap['lan_text'][sec] = list(item.get('lan_text') or [])
+            snap['section_capacity'][sec] = {'remaining_bytes': int(item.get('remaining_bytes') or 0), 'degraded': bool(item.get('degraded'))}
+        snap['section_capacity']['relationship'] = {'remaining_bytes': int(rel.get('remaining_bytes') or 0), 'degraded': bool(rel.get('degraded'))}
+        snap['relationship_items'] = relationship_entries(rel.get('items') or [])
+        snap['ongoing_items'] = ongoing_entries((status.get('ongoing') or {}).get('items') or [])
+        return snap
+
+    def source_chats(self, memories):
+        """Only expose chat links whose stored quote still matches its visible original."""
+        ids = {ref[5:] for m in memories for ref in m.get('chat_quotes', {})}
+        saved, limit = {}, None
+        if ids and self.profile:
+            saved = self.profile.chat_index(self.profile.root / 'chat.jsonl', _EvidenceBudget(self.profile.evidence_budget_ms),
+                                            ids=ids, roles=('user', 'assistant')) or {}
+            if events := self.events():
+                limit = events.settings['evidence_chars']
+        sources = {}
+        for m in memories:
+            quotes = m.pop('chat_quotes', {})
+            saved_at = m.pop('revision_at', None) or m.get('created')
+            revision_ending = m.pop('revision_ending', False)
+            if revision_ending:
+                # A missing last line cannot promote an earlier quote to closing evidence.
+                m['chat_refs'] = list(reversed(quotes))
+                m['source_chat_id'] = next((r[5:] for r in m['chat_refs']
+                                            if saved.get(r[5:], {}).get('role') != 'assistant'), None)
+            versions = {}
+            source = 'chat:' + (m.get('source_chat_id') or '')
+            ending = m.get('ending_evidence', {})
+            for ref in set(m['chat_refs']) | set(ending) | {source}:
+                row, quote = saved.get(ref[5:]), quotes.get(ref)
+                if current_chat_evidence(row, quote, saved_at, limit) and not _contains_secret(row['text']):
+                    versions[ref] = json_fingerprint(row['text'])
+            m['chat_refs'] = [ref for ref in m['chat_refs'] if ref in versions][:6]
+            if revision_ending and source in versions:
+                ending = {source: ' '.join(saved[source[5:]]['text'].split())}
+            m['ending_evidence'] = {ref: q for ref, q in ending.items()
+                                    if ref in versions and ' '.join(q.split()) == ' '.join(saved[ref[5:]]['text'].split())}
+            m['chat_versions'] = {k: versions[k] for k in set(m['chat_refs']) | set(m['ending_evidence']) | {source} if k in versions}
+            if source in versions:
+                row = saved[source[5:]]
+                sources[m['id']] = {'ref': source, 'text': short_text(row['text'], 400), 'time': row['time']}
+        return sources
+
     def _evidence_current(self, shown, refs):
         """A saved delivery receipt proves what was sent, not what still exists."""
         required = {ref for ref in refs if ref.startswith(('chat:', 'memory:', 'event:'))}
@@ -59,8 +138,8 @@ class DreamApplyMixin:
             return True
         ids = [mid for mid, m in shown.items() if 'memory:' + mid in required or 'event:' + m['event_id'] in required
                or required.intersection(m.get('chat_versions', {}))]
-        current = self._read_db_memories(ids) if ids else []
-        self._source_chats(current)
+        current = self.memories(ids) if ids else []
+        self.source_chats(current)
         verified = set()
         for now in current:
             mid = now['id']
@@ -79,42 +158,26 @@ class DreamApplyMixin:
         return required <= verified
 
     def _accept_story(self, shown, story, *, moved_from=None):
-        # An event without a reason can inherit the first one from its new stage.
-        reasons = {shown['why_remembered']}
-        stages = shown['stage_count']
-        if moved_from:
-            stages += 1
-            if not shown['why_remembered']:
-                reasons.add(moved_from['why_remembered'])
-        for current in self._read_db_memories(shown['id']):
-            if (current['event_story'] == normalize_paragraphs(story)
-                    and current['stage_count'] == stages and current['why_remembered'] in reasons
-                    and all(current[k] == shown[k] for k in ('event_id', 'title', 'meaning', 'importance', 'pinned'))):
+        for current in self.memories(shown['id']):
+            if current['event_story'] != normalize_paragraphs(story):
+                continue
+            expected = shown
+            if moved_from:
+                expected = dict(shown, stage_count=shown['stage_count'] + 1)
+                # The first stage with a reason supplies it when the card had none.
+                if not shown['why_remembered'] and current['why_remembered']:
+                    expected['why_remembered'] = moved_from['why_remembered']
+            if dream_version_fields(current) == dream_version_fields(expected):
                 shown.update(fingerprint=current['fingerprint'], revised=True)
 
-    def _apply_outputs(self, parsed, batch, state):
-        batch_refs = set(batch['batch_refs'])
-        mem_by_id = {m['id']: m for m in (*batch['new_memories'], *batch['anchor_memories'])}
-        existing = self._existing_cognition_snapshot()
-        batch_seen_texts = [p.strip() for s in ('facts', 'growth') for p in existing[s].split('\n\n') if p.strip()]
-        batch_seen_texts.extend(item['text'] for item in existing['relationship_items'])
-        summary = {'cognition_updates': [], 'event_moves': [], 'event_revisions': [], 'event_closures': [],
-                   'reverify': {'checked': False, 'changed': False}, 'rejected_ungrounded': 0, 'skipped_duplicates': 0}
-        profile_changed = False
-
-        if self.profile is not None and hasattr(self.profile, 'reverify_relationship_evidence'):
-            try:
-                summary['reverify'] = {'checked': True, 'changed': bool(self.profile.reverify_relationship_evidence().get('changed'))}
-            except Exception:
-                summary['reverify'] = {'checked': False, 'changed': False}
-
-        for op in parsed.get('event_revisions') or []:
+    def _revise_stories(self, revisions, batch, mem_by_id, summary):
+        for op in revisions:
             ref = op['memory_ref']
             mem = mem_by_id.get(ref.removeprefix('memory:'))
-            if not mem or ref not in batch_refs or not mem.get('event_id'):
+            if not mem or ref not in batch['batch_refs'] or not mem.get('event_id'):
                 summary['rejected_ungrounded'] += 1
                 continue
-            events = self._dream_events()
+            events = self.events()
             outcome = 'events_unavailable' if events is None else events.apply_dream_revision(
                 mem, op, source_key=f"dream:{batch['batch_key']}:{ref}:{json_fingerprint(op.get('story'))[:16]}",
                 if_current=lambda ref=ref: self._evidence_current(mem_by_id, [ref]))
@@ -122,7 +185,38 @@ class DreamApplyMixin:
                 self._accept_story(mem, op['story'])
             summary['event_revisions'].append({'memory_ref': ref, 'outcome': outcome})
 
-        for upd in sorted(parsed['cognition_updates'], key=lambda it: 0 if it.get('kind') in ('revision', 'rewrite') else 1):
+    def _write_cognition(self, update, entry, mem_by_id):
+        def is_current():
+            return self._evidence_current(mem_by_id, entry['evidence_refs'])
+
+        section = update['section']
+        sources, status = entry['s3_sources'], entry['requested_status']
+        if section == 'relationship':
+            return apply_relationship(self.profile, update, sources=sources if status == 'confirmed' else (),
+                                      status=status, if_current=is_current)
+        text, old = update['text'], entry['replace_old_text']
+        key = f"cons:{section}:{update['kind']}:{json_fingerprint([_norm_text(text), _norm_text(old)])[:16]}"
+        return self.profile.rewrite_dream_section(
+            section, old, text, status=status, sources=sources, idempotency_key=key, if_current=is_current)
+
+    def apply(self, parsed, batch, *, totals):
+        batch_refs = set(batch['batch_refs'])
+        mem_by_id = {m['id']: m for m in (*batch['new_memories'], *batch['anchor_memories'])}
+        existing = self.snapshot()
+        batch_seen_texts = [p.strip() for s in ('facts', 'growth') for p in existing[s].split('\n\n') if p.strip()]
+        batch_seen_texts.extend(item['text'] for item in existing['relationship_items'])
+        summary = {'cognition_updates': [], 'event_moves': [], 'event_revisions': [], 'event_closures': [],
+                   'reverify': {'checked': False, 'changed': False}, 'rejected_ungrounded': 0, 'skipped_duplicates': 0}
+        profile_changed = False
+
+        if hasattr(self.profile, 'reverify_relationship_evidence'):
+            try:
+                summary['reverify'] = {'checked': True, 'changed': bool(self.profile.reverify_relationship_evidence().get('changed'))}
+            except Exception:
+                pass
+
+        self._revise_stories(parsed.get('event_revisions') or [], batch, mem_by_id, summary)
+        for upd in sorted(parsed['cognition_updates'], key=lambda it: it.get('kind') not in ('revision', 'rewrite')):
             valid_refs = [r for r in upd['evidence_refs'] if r in batch_refs]
             section, kind, text = upd['section'], upd['kind'], upd['text']
             if not valid_refs or (kind == 'revision' and not upd['replace_id']):
@@ -139,51 +233,42 @@ class DreamApplyMixin:
                 'evidence_refs': valid_refs, 's3_sources': s3_sources, 'requested_status': req_status,
                 'governance_outcome': 'profile_unavailable', 'effective_status': 'not_applied', 'message': '', 'item_id': '',
             }
-            if self.profile is not None:
-                def is_current(refs=valid_refs):
-                    return self._evidence_current(mem_by_id, refs)
-
+            if self.profile is None:
+                summary['cognition_updates'].append(entry)
+                continue
+            msg, st_label, detail = self._write_cognition(upd, entry, mem_by_id)
+            if detail.get('code') == 'stale_evidence':
+                summary['rejected_ungrounded'] += 1
+                continue
+            entry['message'] = str(msg or '')
+            if st_label == '成功':
+                batch_seen_texts.append(text)
+                entry['governance_outcome'] = 'accepted'
+                totals['cognition_revised' if kind in ('revision', 'rewrite') else 'cognition_written'] += 1
                 if section == 'relationship':
-                    msg, st_label, detail = apply_relationship(
-                        self.profile, upd, sources=s3_sources if upd['claim_status'] == 'evidence_backed' else (), status=req_status, if_current=is_current)
+                    rel = detail.get('item') or {}
+                    entry['item_id'] = rel.get('id', '')
+                    confirmed = rel.get('status') == 'confirmed' and not rel.get('prompt_vetoed')
+                    entry['effective_status'] = 'effective_confirmed' if confirmed else 'effective_uncertain'
                 else:
-                    idem_key = f"cons:{section}:{kind}:{json_fingerprint([_norm_text(text), _norm_text(replace_old)])[:16]}"
-                    msg, st_label, detail = self.profile.rewrite_dream_section(
-                        section, replace_old, text, status=req_status, sources=s3_sources, idempotency_key=idem_key, if_current=is_current)
-                if detail.get('code') == 'stale_evidence':
-                    summary['rejected_ungrounded'] += 1
-                    continue
-                entry['message'] = str(msg or '')
-                if st_label == '成功':
-                    batch_seen_texts.append(text)
-                    entry['governance_outcome'] = 'accepted'
-                    state['totals']['cognition_revised' if kind in ('revision', 'rewrite') else 'cognition_written'] += 1
-                    if section == 'relationship':
-                        rel = detail.get('item') or {}
-                        entry['item_id'] = rel.get('id', '')
-                        entry['effective_status'] = 'effective_confirmed' if (rel.get('status') == 'confirmed' and not rel.get('prompt_vetoed')) else 'effective_uncertain'
-                    else:
-                        entry['effective_status'] = 'effective_learned'
-                else:
-                    code = detail.get('code')
-                    entry['governance_outcome'] = entry['effective_status'] = code if code in ('blocked_sovereignty', 'rejected_budget') else 'rejected'
-                    if code == 'blocked_sovereignty':
-                        state['totals']['cognition_blocked'] += 1
-                    elif kind == 'rewrite' and code == 'conflict_stale':
-                        profile_changed = True
+                    entry['effective_status'] = 'effective_learned'
+            else:
+                code = detail.get('code')
+                entry['governance_outcome'] = entry['effective_status'] = code if code in ('blocked_sovereignty', 'rejected_budget') else 'rejected'
+                if code == 'blocked_sovereignty':
+                    totals['cognition_blocked'] += 1
+                elif kind == 'rewrite' and code == 'conflict_stale':
+                    profile_changed = True
             summary['cognition_updates'].append(entry)
         # Moves and closures consume the references used above.
         self._apply_event_ops(parsed, mem_by_id, batch_refs, summary)
         return summary, profile_changed
 
-    def _dream_events(self):
-        return self.memory.event_memory() if self.memory is not None else None
-
     def _apply_event_ops(self, parsed, shown, batch_refs, summary):
         moves, closures = parsed.get('event_moves') or [], parsed.get('event_closures') or []
         if not (moves or closures):
             return
-        events = self._dream_events()
+        events = self.events()
         targets = {'event:' + m['event_id']: m for m in shown.values() if m.get('event_id')}
         for op in moves:
             source, target = shown.get(op['memory_ref'].removeprefix('memory:')), targets.get(op['to_event_ref'])
@@ -215,8 +300,8 @@ class DreamApplyMixin:
                 continue
 
             def is_current(cited=cited, ref=ref, quote=quote):
-                current = self._read_db_memories(cited['id'])
-                self._source_chats(current)
+                current = self.memories(cited['id'])
+                self.source_chats(current)
                 return any(m['fingerprint'] == cited['fingerprint'] and m['ending_evidence'].get(ref) == quote
                            for m in current)
 

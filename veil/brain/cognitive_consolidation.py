@@ -6,7 +6,6 @@ through S3 Profile maintenance (budgets, provenance, version history, and Lan so
 """
 from __future__ import annotations
 
-import json
 import logging
 import sqlite3
 import threading
@@ -20,8 +19,7 @@ from pathlib import Path
 from openai import APITimeoutError
 
 from veil import prompts
-from veil.brain import dream_profile
-from veil.tools.recorded_tools import recorded_tool_name, recorded_target
+from veil.brain import dream_batch
 from veil.brain.consolidation_state import (
     DEFAULTS, DREAM_WINDOW, MAX_COMMIT_ATTEMPTS, POLICY_VERSION, _parse_dt, _redact_run_for_log,
     build_run_record, count_dispatch, inputs_summary_for, load_experience_settings, load_persisted,
@@ -29,20 +27,17 @@ from veil.brain.consolidation_state import (
     record_failure, record_processed, settings_snapshot, update_settings,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret, redact_text
-from veil.brain.event_story import preview
-from veil.brain.learned_evidence import _EvidenceBudget, current_chat_evidence
-from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
+from veil.brain.dream_profile import DreamProfile
 from veil.brain.recall.brain_retrieval import dream_anchors
 from veil.brain.storage.brain_lock import write_lock
-from veil.brain.storage.brain_read import read_dream_memories
-from veil.brain.storage.primitives import json_fingerprint
+from veil.brain.storage.primitives import json_fingerprint, short_text
 from veil.core.agent_types import BudgetExceeded, RequestNotSent, UserError, format_cny, identity_text
 from veil.core.budget import UsageUnavailable
 from veil.core.facts import (
-    CacheUsage, activity_deliveries, activity_note, autonomy_tool_refs, conservative_token_ratio, estimate_request_tokens,
-    native_token_limits, request_byte_size,
+    CacheUsage, activity_deliveries, activity_note, autonomy_tool_refs, conservative_token_ratio, native_token_limits,
 )
 from veil.core.model_settings import SettingsError, request_config
+from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 
 COST_CATEGORY = 'cognitive_consolidation'
 PROMPT_ID = 'memory.consolidation.prompt'
@@ -56,21 +51,18 @@ def _now():
     return datetime.now().astimezone().isoformat(timespec='seconds')
 
 
-def _clip(text, limit=240):
-    value = ' '.join(str(text or '').split()).strip()
-    return value if len(value) <= limit else value[:max(1, limit - 1)] + '…'
-
-
-class CognitiveConsolidator(dream_profile.DreamApplyMixin):
-    """Role-scoped background cognitive consolidation with S3/S6-1/S6-2 collaboration."""
+class CognitiveConsolidator:
+    """Schedule, select, dispatch and recover one character’s Dream runs."""
 
     def __init__(self, cfg, store, budget, model, *, memory=None, profile=None, now_fn=None):
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
-        self.memory, self.profile, self._now = memory, profile, now_fn or _now
+        self._now = now_fn or _now
+        root = getattr(store, 'root', None)
+        self.evidence = DreamProfile(memory, profile, Path(root) / cfg.id / 'brain.db' if root else None)
         self.mutex, self._run_lock, self._scheduler = threading.RLock(), threading.Lock(), None
         self.recover_interrupted()
 
-    # ------------------------------------------------------------------ paths & settings
+    # Paths & settings
     def settings_path(self):
         return f'{self.cfg.id}/cognitive-consolidation.json'
 
@@ -79,13 +71,6 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
 
     def runs_path(self):
         return f'{self.cfg.id}/cognitive-consolidation-runs.jsonl'
-
-    def _db_path(self):
-        path = getattr(getattr(self.memory, 'brain_authority', None), 'db_path', None)
-        if path:
-            return Path(path)
-        root = getattr(self.store, 'root', None)
-        return Path(root) / self.cfg.id / 'brain.db' if root else None
 
     def settings(self):
         return {**DEFAULTS, **load_persisted(self.store, self.cfg.id)}
@@ -100,7 +85,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                     self._save_state(st, lock=False)
             return result
 
-    # ------------------------------------------------------------------ durable state
+    # Durable state
     def _load_state(self):
         return load_state(Path(self.store.root) / self.state_path())
 
@@ -183,7 +168,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             )
             return True
 
-    # ------------------------------------------------------------------ scheduler lifecycle
+    # Scheduler lifecycle
     def start(self):
         from veil.brain.background_tick import PeriodicBackgroundTick
         with self.mutex:
@@ -206,7 +191,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             logging.getLogger(__name__).warning('Scheduled Dream failed (%s)', type(exc).__name__)
             return None
 
-    # ------------------------------------------------------------------ budget helpers
+    # Budget helpers
     def _budget_snapshot(self, values=None):
         vals = self.settings() if values is None else values
         cap, used, pending, stamp = Decimal(str(vals['daily_budget_cny'])), Decimal('0'), Decimal('0'), self._now()
@@ -328,10 +313,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             detail = 'A Dream run did not finish successfully.'
         return {'date': previous.date().isoformat(), 'summary': detail}
 
-    # ------------------------------------------------------------------ step 1: incremental batch selection
-    def _read_db_memories(self, memory_id=None, *, select=None):
-        return read_dream_memories(self._db_path(), memory_id, select=select)
-
+    # Incremental batch selection
     def _read_autonomy_experiences(self):
         stats = dict.fromkeys(('excluded_unclean', 'excluded_unaudited'), 0)
         rows = self.store.read_incremental(f'{self.cfg.id}/autonomy.jsonl')
@@ -359,69 +341,11 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 continue
             out.append({
                 'id': 'autonomy:' + started, 'started_at': started, 'result': result,
-                'decision': _clip(decision, 240), 'focus': _clip(focus, 140), 'next_step': _clip(next_step, 140),
+                'decision': short_text(decision, 240), 'focus': short_text(focus, 140), 'next_step': short_text(next_step, 140),
                 'ok_tools': ok_tools, 'lab_files_changed': lab_changed,
                 'fingerprint': json_fingerprint([started, result, decision[:120], len(ok_tools), lab_changed])[:16],
             })
         return out, stats
-
-    def _existing_cognition_snapshot(self):
-        snap = {'facts': '', 'growth': '', 'section_capacity': {}, 'lan_text': {}, 'relationship_items': [], 'ongoing_items': []}
-        if self.profile is None:
-            return snap
-        try:
-            status = self.profile.status(with_text=True)
-        except Exception:
-            return snap
-        if not isinstance(status, dict) or not status.get('available'):
-            return snap
-        sections, rel = status.get('sections') or {}, status.get('relationship') or {}
-        for sec in ('facts', 'growth'):
-            item = sections.get(sec) if isinstance(sections.get(sec), dict) else {}
-            snap[sec] = str(item.get('text') or '')
-            snap['lan_text'][sec] = list(item.get('lan_text') or [])
-            snap['section_capacity'][sec] = {'remaining_bytes': int(item.get('remaining_bytes') or 0), 'degraded': bool(item.get('degraded'))}
-        snap['section_capacity']['relationship'] = {'remaining_bytes': int(rel.get('remaining_bytes') or 0), 'degraded': bool(rel.get('degraded'))}
-        snap['relationship_items'] = relationship_entries(rel.get('items') or [])
-        snap['ongoing_items'] = ongoing_entries((status.get('ongoing') or {}).get('items') or [])
-        return snap
-
-    def _source_chats(self, memories):
-        """Only expose chat links whose stored quote still matches its visible original."""
-        ids = {ref[5:] for m in memories for ref in m.get('chat_quotes', {})}
-        saved, limit = {}, None
-        if ids and self.profile:
-            saved = self.profile.chat_index(self.profile.root / 'chat.jsonl', _EvidenceBudget(self.profile.evidence_budget_ms),
-                                            ids=ids, roles=('user', 'assistant')) or {}
-            if events := self._dream_events():
-                limit = events.settings['evidence_chars']
-        sources = {}
-        for m in memories:
-            quotes = m.pop('chat_quotes', {})
-            saved_at = m.pop('revision_at', None) or m.get('created')
-            revision_ending = m.pop('revision_ending', False)
-            if revision_ending:
-                # A missing last line cannot promote an earlier quote to closing evidence.
-                m['chat_refs'] = list(reversed(quotes))
-                m['source_chat_id'] = next((r[5:] for r in m['chat_refs']
-                                            if saved.get(r[5:], {}).get('role') != 'assistant'), None)
-            versions = {}
-            source = 'chat:' + (m.get('source_chat_id') or '')
-            ending = m.get('ending_evidence', {})
-            for ref in set(m['chat_refs']) | set(ending) | {source}:
-                row, quote = saved.get(ref[5:]), quotes.get(ref)
-                if current_chat_evidence(row, quote, saved_at, limit) and not _contains_secret(row['text']):
-                    versions[ref] = json_fingerprint(row['text'])
-            m['chat_refs'] = [ref for ref in m['chat_refs'] if ref in versions][:6]
-            if revision_ending and source in versions:
-                ending = {source: ' '.join(saved[source[5:]]['text'].split())}
-            m['ending_evidence'] = {ref: q for ref, q in ending.items()
-                                    if ref in versions and ' '.join(q.split()) == ' '.join(saved[ref[5:]]['text'].split())}
-            m['chat_versions'] = {k: versions[k] for k in set(m['chat_refs']) | set(m['ending_evidence']) | {source} if k in versions}
-            if source in versions:
-                row = saved[source[5:]]
-                sources[m['id']] = {'ref': source, 'text': _clip(row['text'], 400), 'time': row['time']}
-        return sources
 
     @staticmethod
     def _pick_memories(changed, load, limit, now_dt):
@@ -454,10 +378,10 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
 
     def _select_anchors(self, chosen, pool, activities, sources, limit, completed):
         while pool:
-            ranked = dream_anchors(self._db_path(), chosen, pool, activities, sources, limit, completed)
+            ranked = dream_anchors(self.evidence.db_path, chosen, pool, activities, sources, limit, completed)
             if not ranked:
                 break
-            current = {m['id']: m for m in self._read_db_memories([m['id'] for m in ranked])}
+            current = {m['id']: m for m in self.evidence.memories([m['id'] for m in ranked])}
             anchors = [m for old in ranked if (m := current.get(old['id'])) and m['fingerprint'] == old['fingerprint']
                        and not _contains_secret(m['title'], m['body'], m['event_story'])]
             if len(anchors) == len(ranked):
@@ -496,141 +420,22 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             more = len(changed) > len(examined) or len(chosen) > memory_limit
             return chosen[:memory_limit], pool, [m['id'] for m in memories], more, available
 
-        selected = self._read_db_memories(select=select)
+        selected = self.evidence.memories(select=select)
         if isinstance(selected, dict):
             return selected
         chosen, pool, active_ids, more, available = selected
-        sources = self._source_chats(chosen)
+        sources = self.evidence.source_chats(chosen)
         anchors = self._select_anchors(chosen, pool, chosen_auto, sources, anchor_limit,
                                        int((state.get('totals') or {}).get('completed') or 0))
-        self._source_chats(anchors)
+        self.evidence.source_chats(anchors)
         batch = {'new_memories': chosen, 'anchor_memories': anchors, 'autonomy_items': chosen_auto,
-                 'existing_cognition': self._existing_cognition_snapshot(), 'source_chats': sources,
+                 'existing_cognition': self.evidence.snapshot(), 'source_chats': sources,
                  'autonomy_audit_stats': auto_audit_stats, 'active_memory_ids': active_ids,
                  'active_autonomy_ids': [a['started_at'] for a in auto_rows],
                  'more': more or len(chosen_auto) < len(new_auto)}
-        return dict(batch, new_count=available, batch_key=self._batch_key(batch))
+        return dict(batch, new_count=available, batch_key=dream_batch.batch_key(batch))
 
-    # ------------------------------------------------------------------ step 2: model analysis
-    def _build_payload(self, batch, *, excerpt_chars=260):
-        def pack_mem(m):
-            full = m['event_story'] or m['body']
-            item = {
-                'ref': 'memory:' + m['id'], 'memory_id': m['id'], 'created': m['created'][:19],
-                'importance': m['importance'], 'pinned': m['pinned'], 'title': _clip(m['title'], 100),
-                'excerpt': preview(full, excerpt_chars), 'truncated': len(full) > excerpt_chars,
-                **({'why_remembered': _clip(m['why_remembered'], 120)} if m['why_remembered'] else {}),
-                **({'meaning': _clip(m['meaning'], 120)} if m['meaning'] else {}),
-                **({'user_chat_refs': m['chat_refs']} if m['chat_refs'] else {}),
-            }
-            if m['event_id']:
-                item.update(event_ref='event:' + m['event_id'], stage_count=m['stage_count'],
-                            status=m.get('event_status'), locked=bool(m.get('locked')),
-                            **({'event_first_at': m['event_first_at']} if m.get('event_first_at') else {}))
-                # A partial quote cannot prove that an event ended.
-                ending = m.get('ending_evidence')
-                if ending and all(len(quote) <= excerpt_chars for quote in ending.values()):
-                    item['ending_evidence'] = ending
-            return item
-
-        existing, source_chats = batch['existing_cognition'], batch.get('source_chats') or {}
-        return {
-            'as_of': self._now(),
-            **({'previous_night': batch['previous_night']} if batch.get('previous_night') else {}),
-            'existing_cognition': {
-                'facts': existing['facts'], 'growth': existing['growth'],
-                'section_capacity': existing.get('section_capacity') or {}, 'lan_text': existing.get('lan_text') or {},
-                'relationship': existing['relationship_items'], 'ongoing': existing['ongoing_items'],
-            },
-            'new_experiences': [{**pack_mem(m), **({'source_chat': source_chats[m['id']]} if m['id'] in source_chats else {})}
-                                for m in batch['new_memories']],
-            'related_past_anchors': [pack_mem(m) for m in batch['anchor_memories']],
-            'autonomous_experiences': [
-                {'ref': a['id'], 'started_at': a['started_at'][:19], 'result': a['result'], 'decision': _clip(a['decision'], 180),
-                 'focus': _clip(a['focus'], 120), **({'next_step': a['next_step']} if a.get('next_step') else {}),
-                 'ok_tools': a['ok_tools'][:4], 'lab_files_changed': a['lab_files_changed'][:4]}
-                for a in batch['autonomy_items']
-            ],
-        }
-
-    @staticmethod
-    def _batch_key(batch):
-        existing = batch['existing_cognition']
-        return json_fingerprint([
-            [(m['id'], m['fingerprint']) for m in batch['new_memories']],
-            [(m['id'], m['fingerprint'], m.get('ending_evidence')) for m in batch['anchor_memories']],
-            [(a['started_at'], a['fingerprint']) for a in batch['autonomy_items']],
-            json_fingerprint([existing['facts'], existing['growth'], [r['text'] for r in existing['relationship_items']]])[:12],
-        ])[:24]
-
-    @staticmethod
-    def _input_sizes(batch):
-        new = len(batch['new_memories'])
-        anchors = len(batch['anchor_memories'])
-        activity = len(batch['autonomy_items'])
-        if limit := batch.get('batch_limit'):
-            # Split the retry allowance between sources, giving unused places to the other.
-            anchors = min(anchors, limit - 1)
-            activity = min(activity, max(limit // 2, limit - new))
-            new = min(new, limit - activity)
-
-        yield new, anchors, activity, float('inf')
-        yield new, anchors, activity, 800
-        for excerpt in (260, 180, 120):
-            yield new, anchors, activity, excerpt
-            # Drop optional anchors first. Keep one item per source until the shortest excerpt.
-            keep_new, keep_anchors, keep_activity = new, anchors, activity
-            while keep_anchors > 2:
-                keep_anchors = max(2, keep_anchors - 2)
-                yield new, keep_anchors, activity, excerpt
-            while keep_activity > 1:
-                keep_activity = max(1, keep_activity - 2)
-                yield new, keep_anchors, keep_activity, excerpt
-            while keep_new > 1:
-                keep_new = max(1, keep_new - 2)
-                yield keep_new, keep_anchors, keep_activity, excerpt
-        while keep_anchors:
-            keep_anchors -= 1
-            yield keep_new, keep_anchors, keep_activity, excerpt
-        if keep_new and keep_activity:
-            yield 1, 0, 0, excerpt
-
-    def _fit_messages(self, system, batch, max_tokens, *, calibration):
-        for new, anchors, activity, excerpt in self._input_sizes(batch):
-            selected = dict(batch, new_memories=batch['new_memories'][:new],
-                            anchor_memories=batch['anchor_memories'][:anchors],
-                            autonomy_items=batch['autonomy_items'][:activity])
-            payload = self._build_payload(selected, excerpt_chars=excerpt)
-            if _contains_secret(payload, system):
-                return None, 0, 0, 'sensitive_payload', None
-            messages = [{'role': 'system', 'content': system},
-                        {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False, allow_nan=False)}]
-            tokens = estimate_request_tokens(messages, calibration=calibration)
-            if tokens <= max_tokens:
-                sent = self._delivery_receipt(selected, payload,
-                                              trimmed_new=len(batch['new_memories']) - new,
-                                              trimmed_auto=len(batch['autonomy_items']) - activity)
-                return messages, tokens, request_byte_size(messages), '', sent
-        return None, 0, 0, 'payload_too_large', None
-
-    def _delivery_receipt(self, selected, payload, *, trimmed_new, trimmed_auto):
-        refs = {a['ref'] for a in payload['autonomous_experiences']}
-        refs.update('ongoing:' + str(x['id']).strip() for x in payload['existing_cognition']['ongoing'] if str(x.get('id') or '').strip())
-        receipt = {k: selected.get(k) or [] for k in ('autonomy_items', 'active_memory_ids', 'active_autonomy_ids')}
-        for group, wire in (('new_memories', 'new_experiences'), ('anchor_memories', 'related_past_anchors')):
-            receipt[group] = []
-            for item, shown in zip(selected[group], payload[wire], strict=True):
-                receipt[group].append(dict(item, whole=not shown['truncated'], ending_evidence=shown.get('ending_evidence', {})))
-                refs.add(shown['ref'])
-                refs.update(shown.get('user_chat_refs', ()))
-                if 'event_ref' in shown:
-                    refs.add(shown['event_ref'])
-                if 'source_chat' in shown:
-                    refs.add(shown['source_chat']['ref'])
-        summary = inputs_summary_for(dict(selected, trimmed_new_count=trimmed_new, trimmed_auto_count=trimmed_auto))
-        return dict(receipt, batch_key=self._batch_key(selected), batch_refs=sorted(refs), more=selected.get('more', False),
-                    existing_cognition={k: selected['existing_cognition'][k] for k in ('facts', 'growth')}, inputs_summary=summary)
-
+    # Model request and accounting
     def _prepare_messages(self, cfg, batch):
         provider = cfg.provider
         max_input = provider['max_input_tokens']
@@ -639,7 +444,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             max_input = min(max_input, window - 1)
         system = identity_text(prompts.text(PROMPT_ID), self.cfg)
         calibration = conservative_token_ratio(self.budget.input_token_ratio(cfg))
-        return self._fit_messages(system, batch, max_input, calibration=calibration)
+        return dream_batch.fit_messages(system, batch, max_input, as_of=self._now(), calibration=calibration)
 
     def _request_dream(self, batch, values, stopped, *, trigger, force):
         if self.model is None:
@@ -857,7 +662,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             pending['attempts'] = attempts + 1
             self._save_state(state)
             try:
-                result, profile_changed = self._apply_outputs(parsed, sent_batch, state)
+                result, profile_changed = self.evidence.apply(parsed, sent_batch, totals=state['totals'])
             except Exception as exc:
                 return self._finish_run(self._load_state(), **receipt, status='apply_failed', reason=type(exc).__name__,
                                         finished_at=self._now(), duration_ms=int((time.monotonic() - start_mono) * 1000))
@@ -870,13 +675,13 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 return self._finish_run(state, **receipt, status='completed', reason='', results=result, batch=sent_batch,
                                         finished_at=finished_at, duration_ms=int((time.monotonic() - start_mono) * 1000))
 
-    # ------------------------------------------------------------------ status
+    # Status
     def _paused_ids(self, retry, values):
         if not (blocked := retry.get('blocked')):
             return []
         # Only count the unchanged, still visible versions. Never fetch memory bodies for the overview.
         ids = [key for key in blocked if not key.startswith('autonomy:')]
-        memories = self._read_db_memories(ids, select=lambda rows, load: rows) if ids and values['max_new_memories'] else []
+        memories = self.evidence.memories(ids, select=lambda rows, load: rows) if ids and values['max_new_memories'] else []
         wakes = self._read_autonomy_experiences()[0] if len(ids) < len(blocked) and values['max_autonomy_items'] else []
         return [item['id'] for item in memories + wakes if blocked.get(item['id']) == item['fingerprint']]
 

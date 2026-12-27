@@ -7,7 +7,7 @@ from veil.brain.content_safety import contains_secret, safe_tool_activity_detail
 from veil.brain.learned_evidence import chat_unchanged_since
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.primitives import (
-    FAILURE_LEDGER, REVIEW_ARCHIVE_PREFIX, REVIEW_LEDGER, aware_record_time, json_fingerprint, legacy_failure_ref, sha256_hex,
+    FAILURE_LEDGER, REVIEW_ARCHIVE_PREFIX, REVIEW_LEDGER, aware_record_time, json_fingerprint, legacy_failure_ref, sha256_hex, short_text,
 )
 from veil.core.agent_types import UserError, character_chat_text, is_shared_chat_message, message_id_for
 from veil.core.facts import activity_deliveries, activity_note
@@ -112,11 +112,6 @@ def chat_source_guard(memory, versions, *, message_ids=(), saved_at=None):
         return True
 
     return current
-
-
-def _short(value, limit=240):
-    text = ' '.join(str(value or '').split())
-    return text if len(text) <= limit else text[:limit - 1] + '…'
 
 
 def _current_items(store, cfg, *, tolerant=False):
@@ -236,11 +231,11 @@ def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOM
             if not (label := f'{tname}({target})' if target and target != tname else tname):
                 continue
             if state == '成功':
-                ok.append(_short(label, 80))
+                ok.append(short_text(label, 80))
             elif state in ('出错', '被拒绝', '结果未确认'):
-                bad.append(f'{_short(label, 60)} [{state}]')
+                bad.append(f'{short_text(label, 60)} [{state}]')
         saved = [str(p)[:80] for p in (row.get('lab_files_changed') or ()) if isinstance(p, str) and p.strip()]
-        note = _short(activity_note(row), 220)
+        note = short_text(activity_note(row), 220)
         picked.append({
             'id': 'autonomy:' + str(started), 'kind': 'autonomy', 'time': str(started),
             'when': local_time_label(started, now_stamp),
@@ -249,9 +244,9 @@ def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOM
             **({'failed_or_unconfirmed': bad[:3]} if bad else {}),
             **({'saved_files': saved[:3]} if saved else {}),
             **({'thought_then': note} if note else {}),
-            **({'unsent_thought': _short(row['deferred_thought'], 240)}
+            **({'unsent_thought': short_text(row['deferred_thought'], 240)}
                if isinstance(row.get('deferred_thought'), str) and row['deferred_thought'].strip() else {}),
-            **({'stop_reason': _short(row['result_reason'], 160)}
+            **({'stop_reason': short_text(row['result_reason'], 160)}
                if row.get('result') in ('失败', '部分完成', '被打断') and row.get('result_reason') else {}),
         })
         if len(picked) >= limit:
