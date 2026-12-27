@@ -78,7 +78,7 @@ class TooLong(UserError):
 
 
 class RequestFailed(UserError):
-    """A provider request failed after being sent; its reservation stays pending."""
+    """The provider request failed. Its settlement is recorded separately in the cost ledger."""
 
 
 class BudgetExceeded(UserError):

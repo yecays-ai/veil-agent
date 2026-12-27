@@ -97,6 +97,30 @@ class VoiceOutputTests(unittest.TestCase):
             voice.synthesize('hello')
         self.assertEqual(self.budget.totals(), (Decimal('0.00175'), Decimal('0.00175'), 0))
 
+    def test_refused_voice_connection_releases_unsent_charge(self):
+        opener = Mock(side_effect=urllib.error.URLError(ConnectionRefusedError('offline')))
+        voice = MiniMaxVoice(self.voice_cfg, self.store, self.budget, 'peter', opener=opener)
+        with self.assertRaises(VoiceError) as failure:
+            voice.synthesize('hello')
+        self.assertFalse(failure.exception.outcome_unknown)
+        self.assertEqual(Budget(self.store).totals(), (0, 0, 0))
+        self.assertEqual(self.store.read('costs.jsonl')[-1]['accounting'], 'request-not-sent')
+
+    def test_success_with_unusable_audio_does_not_restore_the_spending_limit(self):
+        from veil.core.agent_types import BudgetExceeded
+
+        self.budget.daily = Decimal('0.00175')
+        opener = Mock(return_value=FakeResponse(b'{"base_resp":{"status_code":0},"data":{"audio":"0000"}}'))
+        voice = MiniMaxVoice(self.voice_cfg, self.store, self.budget, 'peter', opener=opener)
+        with self.assertRaises(VoiceError) as failure:
+            voice.synthesize('hello')
+        self.assertTrue(failure.exception.outcome_unknown)
+        with self.assertRaises(BudgetExceeded):
+            voice.synthesize('hello')
+        opener.assert_called_once()
+        self.assertEqual(Budget(self.store).totals(), (Decimal('0.00175'), Decimal('0.00175'), 0))
+        self.assertEqual(self.store.read('costs.jsonl')[-1]['accounting'], 'minimax-voice-usage-unknown')
+
     def test_incomplete_response_becomes_unknown_outcome_voice_error(self):
         voice = MiniMaxVoice(
             self.voice_cfg, self.store, self.budget, 'peter',

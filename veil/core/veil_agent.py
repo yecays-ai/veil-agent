@@ -667,7 +667,8 @@ class Chat:
             self.turn.heart_enabled = context.heart_enabled
             self.turn.projected_heart = context.projected_heart
             self.turn.thought_sources = context.thought_sources
-            request_id = self.model_router.reserve_for_turn(self, context)
+            request_id = self.model_router.reserve_for_turn(
+                self, context.role, context.messages, context.tool_schema, tool_turn=context.tool_schema is not None)
         except BaseException:
             self.expanded_groups, self._saved_chat_expanded_groups = previous_groups
             raise

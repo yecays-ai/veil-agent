@@ -273,6 +273,19 @@ class S3ModelBaseTests(unittest.TestCase):
                 'prompt': 'wearing a cozy beige sweater in a cafe', 'include_self_reference': True, 'aspect_ratio': '3:4',
             })))
             call.function.name = 'generate_image'
+            reserve = budget.reserve
+
+            def stop_during_reservation(*args, **kwargs):
+                reservation = reserve(*args, **kwargs)
+                chat.user_stop.set()
+                return reservation
+
+            with patch.object(budget, 'reserve', side_effect=stop_during_reservation):
+                stopped = _execute_tool_call(chat, call, 'stopped', '0', False, tool_schemas(chat, full=True))
+            self.assertIn('已停止', str(stopped.result))
+            self.assertEqual(posted, [])
+            self.assertEqual(budget.totals(), (0, 0, 0))
+            chat.user_stop.clear()
             exec_res = _execute_tool_call(chat, call, 'req1', '0', False, tool_schemas(chat, full=True))
             self.assertEqual(exec_res.state, '成功')
             self.assertEqual(len(posted), 1)

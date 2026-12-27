@@ -775,7 +775,7 @@ class AutonomyController:
                 record.update(self.chat.budget.wake_receipts(self.chat.cfg.id, [started_at]).get(started_at, {}))
                 if grant and not self.chat.budget.wake_paid_dispatched(self.chat.cfg.id, started_at):
                     pending_approvals.release_unsent_budget_grant(started_at)
-                actual = (turn.actual_model or getattr(self.chat.cfg, 'provider', None) or {}) if turn is not None else {}
+                actual = (turn.actual_model or {}) if turn is not None else {}
                 record['model'] = str(actual.get('label') or actual.get('model') or '')
             finally:
                 delivery.close()

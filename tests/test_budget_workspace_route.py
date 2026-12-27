@@ -123,6 +123,18 @@ class BudgetWorkspaceRouteTest(TestCase):
         zero_row = rows[(day[:10], 'chat', 'model-z')]
         self.assertEqual(('0', '0'), (zero_row['spent_cny'], zero_row['pending_cny']))
 
+    def test_breakdown_and_inspect_use_the_same_route_for_each_protocol(self):
+        for protocol, amount in [('openai', '0.50'), ('gemini_native', '0.20')]:
+            provider = dict(model='same', base_url='https://fixture.invalid/v1', api_key_env='FAKE_KEY',
+                            protocol=protocol, cny_per_call=Decimal(amount))
+            cfg = SimpleNamespace(id='fixture', provider=provider, provider_name='same')
+            hold = self.budget.reserve(cfg)
+            self.budget.mark_dispatched(hold[0])
+            self.budget.settle_estimate(hold)
+        rows = {r['cache_route']: Decimal(r['spent_cny']) for r in self._summary()['breakdown'] if r['model'] == 'same'}
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows, {k[:12]: v[0] for (k, model), v in self.budget.spend_by_route().items() if model == 'same'})
+
     def test_cache_breakdown_separates_same_model_routes_and_excludes_unreliable_totals(self):
         store = self.budget.store
         day = self.budget.clock()
@@ -195,8 +207,13 @@ class BudgetWorkspaceRouteTest(TestCase):
             'effective': {'code': 'budget_unavailable', 'status_text': '今日费用账本暂不可读', 'runs_today': 0},
             'totals': {'cognition_written': 0, 'cognition_revised': 0},
         }
+        self.hub.chat.experience = Mock()
+        self.hub.chat.experience.status.return_value = {'daily_budget_cny': '0.75'}
         with patch('veil.brain.brain_p4_api.consolidation_status', return_value=fake_cons):
             data = self._summary()
+        caps = {row['id']: row['limit_cny'] for row in data['categories']}
+        self.assertEqual(caps['experience_memory'], '0.75')
+        self.assertEqual(caps['cognitive_consolidation'], '1.5')
         cons = data['cognitive_consolidation']
         self.assertIsNone(cons['spent_cny'])
         self.assertIsNone(cons['pending_cny'])
