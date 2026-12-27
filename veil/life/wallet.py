@@ -34,8 +34,9 @@ def _rows(chat, events=None):
     return [event for event in (read_interactions(chat) if events is None else events) if event['kind'] == 'wallet']
 
 
-def snapshot(chat, events=None):
-    rows = _rows(chat, events)
+def snapshot(chat, rows=None):
+    if rows is None:
+        rows = _rows(chat)
     receipts = {}
     for event in rows:
         action = event['action']
@@ -86,15 +87,15 @@ def update(chat, args, *, actor, record_id=None):
         event.update(amount_cents=amount, reason=reason)
     with chat.store.mutex:
         rows = _rows(chat)
-        state = snapshot(chat, rows)
         if record_id and (previous := next((row for row in rows if row['id'] == record_id), None)):
             if any(previous.get(k) != v for k, v in event.items()):
                 raise ToolRejected('This wallet request ID was already used.')
-            return state
+            return snapshot(chat, rows)
         if action == 'gift' and transfer_message_id(event):
-            require_transfer_funds(chat, state['pocket_cents'], event['amount_cents'])
+            require_transfer_funds(chat, snapshot(chat, rows)['pocket_cents'], event['amount_cents'])
         target = None
         if action in ('edit', 'delete'):
+            state = snapshot(chat, rows)
             target = next((row for row in state['transactions'] if row['id'] == event['target_id']), None)
             if not target or target['revision'] != event['target_revision']:
                 raise ToolRejected('小票已变更，请重新打开后再操作。')
@@ -106,7 +107,8 @@ def update(chat, args, *, actor, record_id=None):
         if action != 'delete' and underlying == 'goal' and not event['reason']:
             raise ToolRejected('A savings goal needs a name.')
         event['at'] = now()
-        state = snapshot(chat, [*rows, event])
+        rows.append(event)
+        state = snapshot(chat, rows)
         increasing_savings = underlying == 'save' and (not target or action == 'edit' and event['amount_cents'] > target['amount_cents'])
         if state['savings_cents'] < 0 or (increasing_savings and state['pocket_cents'] < 0):
             raise ToolRejected('Not enough virtual money in pocket or savings for this change.')
@@ -171,7 +173,7 @@ def invoke(chat, args, record_id=None):
 
 
 def context_line(chat, events=None):
-    state = snapshot(chat, events)
+    state = snapshot(chat, _rows(chat, events))
     if not state['transactions']:
         return ''
     def money(cents):
