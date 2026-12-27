@@ -995,7 +995,7 @@ class RealMemoryTests(test_native_memory.Fixture):
         with mock.patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError('interrupted')):
             with self.assertRaisesRegex(UserError, '还在等待恢复'):
                 feature._save_entry(entry, None, 'chat:new-message', 0)
-        self.assertEqual(feature.events.retry_pending(), 1)
+        self.assertEqual(feature.events.recovery.retry_pending(), 1)
         mid = feature._save_entry(entry, None, 'chat:new-message', 0)
         self.assertEqual(feature._save_entry({**entry, 'text': 'Another extraction phrasing.'}, None,
                                              'chat:new-message', 0), mid)
@@ -1041,7 +1041,7 @@ class RealMemoryTests(test_native_memory.Fixture):
         self.store.update_record(feature.chat_path, 0, changes)
         embed = Mock()
         with mock.patch.object(self.memory, 'embedder', return_value=embed):
-            self.assertEqual(feature.events.retry_pending(), 0)
+            self.assertEqual(feature.events.recovery.retry_pending(), 0)
         embed.embed.assert_not_called()
         self.assertFalse(feature.events.story.read_events('event-stages', stage_scope='runnable'))
         self.assertFalse(feature.events.stages())
@@ -1085,7 +1085,7 @@ class RealMemoryTests(test_native_memory.Fixture):
         pending = feature.events.story.read_events('event-stages', stage_scope='runnable')
         self.assertEqual(len(pending), 2)
         self.assertTrue(all('related_memory_id' not in row for row in pending))
-        self.assertEqual(feature.events.retry_pending(), 2)
+        self.assertEqual(feature.events.recovery.retry_pending(), 2)
         mid = feature._save_entry(entry, None, 'chat:first', 0)
         self.assertEqual(self.memory.content_for(mid), entry['text'])
         self.assertTrue(self.memory.deleted_for('mem001'))
@@ -1103,7 +1103,7 @@ class RealMemoryTests(test_native_memory.Fixture):
         self.assertEqual(status, '成功', reply)
         self.assertIn('memory_id: ', reply)
         self.assertFalse(events.event_for_memory(reply.split('memory_id: ')[1].split()[0]))
-        self.assertEqual(events.retry_pending(), 0)
+        self.assertEqual(events.recovery.retry_pending(), 0)
         event_id = next(iter(events.events()))
         projection = events.detail(event_id)['memory_id']
         self.assertIn('I walked home in the rain.', self.memory.content_for(projection))

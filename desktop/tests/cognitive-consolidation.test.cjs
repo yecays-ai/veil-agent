@@ -18,10 +18,10 @@ const overview = (consolidation) => ({
   growth: {},
   consolidation,
 });
-async function engine(initialTab, handler) {
+async function engine(tab, handler) {
   const f = fixture("MemoryEngineView", handler, {
     mode: "desktop",
-    initialTab,
+    tab,
   });
   await f.settle();
   return f;
@@ -98,7 +98,7 @@ test("Bookkeeping ApiBudgetPage renders unavailable consolidation budget without
   const { readFileSync } = require("node:fs");
   const path = require("node:path");
   const vm = require("node:vm");
-  const { transformSync } = require("../bookkeeping/node_modules/esbuild");
+  const { transformSync } = require("esbuild");
   const src = readFileSync(path.join(__dirname, "../bookkeeping/src/components/ApiBudgetPage.tsx"), "utf8");
   const code = transformSync(src, { loader: "tsx", format: "cjs", target: "es2022", jsx: "automatic" }).code;
   const jsx = (type, props) => (typeof type === "function" ? type(props || {}) : { type, props: props || {} });
@@ -229,7 +229,7 @@ test("facts and growth post revision-bound text and keep a rejected draft", asyn
         versions: [{ diff: ["fixture previous version"] }],
       };
     },
-    { mode: "desktop", initialTab: "cognition" },
+    { mode: "desktop" },
   );
   await f.settle();
   assert.ok(f.text(f.tree).includes("fixture previous version"));

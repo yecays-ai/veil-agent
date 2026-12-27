@@ -180,7 +180,7 @@ class P4P5BrainRoutesTest(TestCase):
         with patch('veil.persona.persona_versions.peter_page', side_effect=AssertionError('not a persona read')):
             view = self.get('/api/peter-page?view=cognition')
         profile.read_version_history.assert_called_once_with()
-        self.assertEqual(view['versions'], self.get('/api/peter-page/versions')['items'])
+        self.assertEqual(len(view['versions']), 1)
         self.assertIn('+New fixture', view['versions'][0]['diff'])
         self.assertFalse(view['consolidation']['available'])
         profile.read_version_history.side_effect = OSError('fixture history unavailable')

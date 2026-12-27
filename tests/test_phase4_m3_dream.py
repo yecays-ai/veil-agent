@@ -1521,7 +1521,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             'stage_id': 's-dream-pending', 'event_id': eid, 'state': 'pending',
             'at': '2026-12-04T00:00:00+08:00', 'text': 'The router DNS blinked again.', 'event_row': ev,
         })
-        self.assertEqual(native.events.retry_pending(), 1)
+        self.assertEqual(native.events.recovery.retry_pending(), 1)
         self.assertEqual(len(native.events.stages(eid)), 2)
         reopened = native.events.events()[eid]
         self.assertEqual(reopened['status'], 'open')

@@ -266,7 +266,6 @@ def save_peter_page(chat, body):
                                   force=body.get('force') is True)
         return peter_page(chat)
     if action == 'save_relationship':
-        # Ticket 422: Lan edits the stable relationship base herchat; her text always wins.
         if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'save_relationship'):
             raise UserError('这个角色没有启用已学习的上下文。')
         chat.profile.save_relationship(body.get('items'),

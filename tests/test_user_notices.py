@@ -255,12 +255,7 @@ class UserNoticeTests(NoticeFixture):
         restored = UserNotices(self.store.root, self.cfg.id)
         self.assertEqual(restored.with_history([]), [])
         self.assertEqual(restored.chat_context(), '')
-        self.assertEqual(restored.maintenance_attention(), 1)
         self.assertEqual(restored.maintenance_items()[0]['id'], item['id'])
-        item['handled_at'] = item['at']
-        write_items(notices.path, data)
-        restored = UserNotices(self.store.root, self.cfg.id)
-        self.assertEqual(restored.maintenance_attention(), 0)
 
     def test_bad_notice_file_is_not_overwritten_by_a_new_notice(self):
         notices = UserNotices(self.store.root, self.cfg.id)
@@ -276,7 +271,7 @@ class UserNoticeTests(NoticeFixture):
         for state in ('old list', [1], {'health': 'bad row'}):
             with self.subTest(state=state):
                 write_items(notices.path, {'version': 1, 'items': [], 'maintenance': state})
-                self.assertEqual(self.hub.snapshot(0)['maintenance_attention'], 0)
+                self.assertIn('runtime_status', self.hub.snapshot(0))
                 self.assertEqual(notices.with_history([]), [])
 
     def test_startup_console_line_hidden_without_hiding_real_notices(self):
@@ -639,7 +634,7 @@ class UserNoticesUnitTests(unittest.TestCase):
             self.assertEqual(1, write.call_count)
             self.notices.maintenance_transition(changes)
             self.assertEqual(1, write.call_count)
-        self.assertEqual(2, self.notices.maintenance_attention())
+        self.assertEqual({item['source'] for item in self.notices.maintenance_items()}, {'experience_review', 'mcp:fixture'})
         self.notices.maintenance_transition([('experience_review', '', ''), ('mcp:fixture', '', '')])
         self.assertEqual([], self.notices.maintenance_items())
 

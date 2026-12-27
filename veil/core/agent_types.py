@@ -96,7 +96,6 @@ class EmptyReplyError(UserError):
     """The provider returned an empty or whitespace-only text reply."""
 
 
-# Ticket 133: during Peter's own autonomous activity nobody is asked; tools report that truthfully.
 NOT_ASKED = 'not asked'
 NOT_ASKED_TEXT = ('The user is not asked during your own autonomous activity, so this was not done. '
                   'It needs her approval: ask her later in chat.')

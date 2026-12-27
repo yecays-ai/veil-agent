@@ -365,8 +365,6 @@ class LifeRecords:
                 raise ValueError('请先写下便签内容')
             title = '便签'
 
-        # Ticket 427: Peter may create plan records now; Ombre's plan tool is gone and the calendar
-        # is the single place plans are written, read and closed.
         if kind not in ('event', 'note', 'plan', 'sticky', 'deadline'):
             raise ValueError('invalid record')
         if repeat not in ('none', 'daily', 'weekly') or (repeat != 'none' and kind != 'note'):
@@ -638,7 +636,7 @@ class LifeRecords:
                 handle.flush(); os.fsync(handle.fileno())
             return before
 
-    # --- daily to-do log (ticket 385): one line per tick or untick, so a past day can be shown as it was ---
+    # Keep each change so past days can be reconstructed.
     def _log_check(self, row, state, actor, stamp, day=None, *, followup=None, snoozed_until=None):
         self.checks_path.parent.mkdir(parents=True,exist_ok=True)
         # A line cut short by an earlier failed write (disk full, say) is closed off first, so this line stays
@@ -709,7 +707,6 @@ class LifeRecords:
                                                               'title':row.get('title'),'reconstructed':True})
         return {'started':started,'days':days}
 
-    # --- moods (ticket 385): two emoji per day, Lan's and Peter's, each set only by its own person ---
     def moods(self):
         with self.store.mutex:
             if not self.moods_path.exists(): return {}
@@ -956,7 +953,7 @@ def edit_desktop_record(chat, body):
             return (400, {'error': str(exc)})
     source_id=body.get('id')
     if 'find' in body:
-        # Ticket 385: a notice names one record; it may be an old completed note folded out of the list.
+        # A notice may reference a completed record outside the visible list.
         key=body.get('find')
         if set(body)!={'find'} or not isinstance(key,str) or not key:
             return (400, {'error':'invalid lookup'})
@@ -966,7 +963,6 @@ def edit_desktop_record(chat, body):
             return (500, {'error':'生活记录无法安全读取。'})
         return (200, {'found':row is not None,'record':effective(row) if row else None})
     if 'mood' in body:
-        # Ticket 385: Lan sets only her own slot; Peter sets his through his tool.
         try:
             mood=body['mood']
             if set(body)!={'mood'} or not isinstance(mood,dict) or set(mood)-{'date','emoji'}:

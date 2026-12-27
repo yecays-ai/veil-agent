@@ -10,7 +10,6 @@ from veil import prompts
 from veil.core.agent_types import identity_fields, identity_text, is_shared_chat_message, semantic_role
 from veil.life.life_records import current_weekly_check, effective, weekly_occurrence
 
-# Ticket 597: model history and the chat window share this timeline separator.
 TIME_SEPARATOR_MINUTES = 15
 MAX_OPEN_TODOS = 6
 MAX_EVENTS = 6
@@ -216,7 +215,7 @@ def _state_data_with_meta(task=None, task_history=(), life_rows=(), today='', mo
             status = old.get('status', 'completed')
             group = finished if status == 'completed' else not_in_progress
             group.append(_item(old['title'], status, old.get('updated_at'), kind='long task'))
-    # Ticket 385: the calendar is shared, so Lan's own records count too (who wrote it is only a label).
+    # The calendar is shared by both participants.
     rows = [effective(identity_fields(r), today) for r in life_rows
             if isinstance(r, dict) and isinstance(r.get('title'), str)
             and r.get('kind') in ('event', 'note', 'plan')]
@@ -229,8 +228,6 @@ def _state_data_with_meta(task=None, task_history=(), life_rows=(), today='', mo
         else:
             not_in_progress.append(entry)
     finished.sort(key=lambda item: item['date'], reverse=True)
-    # Ticket 385: today and the next EVENT_DAYS days, in time order; anything past MAX_EVENTS is counted, not dropped
-    # silently, so he knows to look the rest up.
     last_day = _plus_days(today, EVENT_DAYS)
     upcoming = sorted((r for r in rows if r['kind'] == 'event' and r.get('state', 'active') == 'active' and today <= str(r.get('date') or '') <= last_day),
                       key=lambda r: (r.get('date', ''), r.get('time') or '99:99'))

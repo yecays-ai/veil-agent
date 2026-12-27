@@ -565,22 +565,18 @@ class EventRecovery:
             except (ProjectionConflict, ProjectionLocked):
                 continue
 
-    def retry_dirty(self, limit=10, *, errors=None, retries=None):
+    def retry_dirty(self, *, errors, retries, limit=10):
         authority = self.authority
         try:
             self._recover_revisions()
         except Exception as exc:
-            if errors is None:
-                logging.getLogger(__name__).warning('Legacy revision recovery failed: %s', type(exc).__name__)
-            else:
-                errors.append(type(exc).__name__)
+            errors.append(type(exc).__name__)
         fixed = self.retry_pending(limit, errors=errors)
         if fixed >= limit:
             return fixed
         dirty = self.story.read_events('events', event_scope='dirty')
-        if retries is not None:
-            for key in retries.keys() - {e['event_id'] for e in dirty}:
-                del retries[key]
+        for key in retries.keys() - {e['event_id'] for e in dirty}:
+            del retries[key]
         for event in dirty:
             mid = event.get('memory_id')
             if self.locked(mid):
@@ -591,7 +587,7 @@ class EventRecovery:
                 seen_event, event = event, dict(event)
                 before, old_story = self.memory.content_for(mid) if mid else None, event.get('story') or ''
                 eid = event['event_id']
-                if event.get('story_pending') and retries is not None:
+                if event.get('story_pending'):
                     retry = retries.get(eid, {})
                     if retry.get('version') != (version := json_fingerprint(event)):
                         retry = {'version': version}
@@ -603,7 +599,7 @@ class EventRecovery:
                 if event.get('story_pending'):
                     rebuilt, source_name, pending = self.story.compose(stages_now, story, event)
                     if pending:
-                        if retries is not None and self.story.model and stages_now:
+                        if self.story.model and stages_now:
                             record_failure(retry, 'failures', datetime.now().astimezone().isoformat())
                             retries[eid] = retry
                         continue
@@ -618,12 +614,9 @@ class EventRecovery:
             except (ProjectionLocked, ProjectionConflict):
                 continue
             except Exception as exc:
-                if errors is None:
-                    raise
                 errors.append(type(exc).__name__)
                 continue
-            if retries is not None:
-                retries.pop(eid, None)
+            retries.pop(eid, None)
             fixed += 1
             if fixed >= limit:
                 break

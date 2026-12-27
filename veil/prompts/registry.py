@@ -202,7 +202,6 @@ ENTRIES = (
           '请求运行时近期经历块前言，紧接记录 JSON 之前', max_bytes=1200),
     _marker('memory.pending_approvals', 'memory', '待批准的动作',
             '自主活动醒来提示里', 'pending_approvals'),
-    # 工单 405：生活记录与日程这一段原来写死在 life_state.py 里，界面上既看不到也改不了。
     _text('life.state.more_events', 'memory', '没显示完的日程提示',
           '同上；这几天的日程超过上限时才带', max_bytes=600,
           placeholders=('count',)),
@@ -223,7 +222,6 @@ ENTRIES = (
           '醒来提示里；[autonomy] threads 关闭时不带', max_bytes=1500),
     _text('autonomy.reads.frame', 'autonomy', '已读未变的开头',
           '醒来提示里；同上', max_bytes=1500),
-    # 工单 405：以下四段原来写死在 autonomy.py 里。
     _text('autonomy.lab.frame', 'autonomy', 'Lab 文件清单的开头',
           '醒来提示里；Lab 有文件时才带', max_bytes=600),
     _text('autonomy.lab.more', 'autonomy', 'Lab 文件太多时的提示',
@@ -278,8 +276,6 @@ ENTRIES = (
             '醒来提示里；有才带', 'missed_alarms'),
 
     # ---------- 系统与安全 ----------
-    # 工单 405：她多久没说话的这段原来写死在 life_state.py 里，界面上看不到；
-    # 其中 life.time_guidance 正是「不必提、可能在忙」这几句的来源。
     _text('life.time_gap', 'runtime', '距她上次说话的时间（数据句）',
           '自主活动醒来提示的开头；存在可见的上次消息时带入', max_bytes=800,
           note='花括号是程序算的时长和她最后说话的时间。',

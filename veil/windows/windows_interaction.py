@@ -588,46 +588,42 @@ class WindowsInteractionTools:
         if any(not isinstance(m, dict) or not isinstance(m.get('icon_id'), str) or type(m.get('x')) is not int or type(m.get('y')) is not int for m in moves):
             return WindowsToolResult('Each move must specify icon_id (str), x (int), and y (int).', activity_detail='参数无效。'), '被拒绝'
 
-        def op(stopped):
-            return self.desktop_icons_manager.arrange_icons(moves=moves, should_stop=self._desktop_icon_stop(stopped), trigger='autonomous_arrange')
-
-        res, error = self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=True)
-        if error:
-            return res, error
-        moved = res['moved_count']
-        if res['interrupted']:
-            msg, state = f'图标整理已中断，已移动 {moved} 个。', '部分完成' if moved else '中断'
-        else:
-            msg, state = f'已整理 {moved} 个桌面图标。', None
-        detail = f'{msg}（备份快照: {res["snapshot_id"]}）'
-        if res.get('obstructions'):
-            detail += ' 注意：桌面被整理软件覆盖，屏幕上可能看不到变化。'
-            msg += '（屏幕上可能看不到变化）'
-        return self._success(res, detail, msg), state
+        return self._move_icons(self.desktop_icons_manager.arrange_icons, {'moves': moves}, should_stop, summary)
 
     def _desktop_icons_restore(self, args, should_stop, summary):
         if set(args) - {'snapshot_id'} or ('snapshot_id' in args and (not isinstance(args.get('snapshot_id'), str) or not args['snapshot_id'])):
             return WindowsToolResult('Optional snapshot_id must be a non-empty string.', activity_detail='参数无效。'), '被拒绝'
 
-        def op(stopped):
-            return self.desktop_icons_manager.restore_snapshot(snapshot_id=args.get('snapshot_id'), should_stop=self._desktop_icon_stop(stopped))
+        return self._move_icons(self.desktop_icons_manager.restore_snapshot, args, should_stop, summary)
 
-        res, error = self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=True)
+    def _move_icons(self, operation, args, should_stop, summary):
+        def op(stopped):
+            return operation(**args, should_stop=self._desktop_icon_stop(stopped))
+
+        result, error = self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=True)
         if error:
-            return res, error
-        cnt = res['restored_count']
-        interrupted = res.get('interrupted')
-        if interrupted:
-            msg, state = f'图标恢复已中断，已恢复 {cnt} 个。', '部分完成' if cnt else '中断'
-        elif res['status'] in ('no_match', 'conflict_blocked'):
-            msg, state = res['message'], '被拒绝'
-        elif res['status'] == 'partial':
-            msg, state = f'图标未全部恢复，已移动 {cnt} 个。', '出错'
-        elif res.get('verified'):
-            msg, state = f'已恢复 {cnt} 个桌面图标。', None
+            return result, error
+        status = result['status']
+        if 'restored_count' in result:
+            action, label, count = '恢复', '目标', result['restored_count']
         else:
-            msg, state = f'图标恢复结果未验证，已移动 {cnt} 个。', '结果未确认'
-        return self._success(res, f'{msg}（目标快照: {res["snapshot_id"]}）', msg), state
+            action, label, count = '整理', '备份', result['moved_count']
+        if status in ('no_match', 'conflict_blocked'):
+            msg, state = result['message'], '被拒绝'
+        elif status == 'success':
+            msg, state = f'已{action} {count} 个桌面图标。', '成功'
+        elif status == 'partial':
+            reason = '已中断' if result['interrupted'] else '未全部完成'
+            msg, state = f'图标{action}{reason}，已确认 {count} 个到位。', '部分完成'
+        elif status == 'interrupted':
+            msg, state = f'图标{action}已中断，未移动图标。', '中断'
+        elif status == 'failed':
+            msg, state = f'图标{action}失败，未移动图标。', '出错'
+        else:
+            msg, state = f'图标{action}后的坐标未确认，请先重新读取桌面。', '结果未确认'
+        if result.get('obstructions'):
+            msg += '（屏幕上可能看不到变化）'
+        return self._success(result, f'{msg}（{label}快照: {result["snapshot_id"]}）', msg), state
 
     def _launch(self, args, should_stop, summary, task_access):
         observe = args.get('observe')

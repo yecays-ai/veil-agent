@@ -235,7 +235,7 @@ class ContinuationTests(Fixture):
         pending = guarded.events()[first['event_id']]
         self.assertTrue(pending['story_pending'])
         self.assertEqual(pending['story_through_id'], before)
-        self.events.retry_dirty()
+        self.events.dream_pass('tidy')
         rebuilt = self.events.events()[first['event_id']]['story']
         self.assertEqual(rebuilt.count('OLD-STAGE-MARK'), 1)
         self.assertEqual(rebuilt.count('NEW-STAGE-MARK'), 1)
@@ -360,7 +360,7 @@ class ContinuationTests(Fixture):
         self.assertTrue(event.get('pending_review'))
         self.assertTrue(fixture_event_read(self.memory, 'event-review'))
         self.native.sidecar.set_locked(key, False)
-        self.events.retry_dirty()
+        self.events.dream_pass('tidy')
         updated = self.events.detail(event_id)
         self.assertFalse(updated['story_pending'])
         self.assertIn('desk', updated['story'])
@@ -390,9 +390,9 @@ class ContinuationTests(Fixture):
         self.assertEqual(event.get('story'), 'A newer story from another save.')
         self.assertEqual(len(self.events.pending_stages()), 1)
         # Recovery folds the journaled stage into the newer version without losing it.
-        self.events.retry_pending()
+        self.events.recovery.retry_pending()
         self.assertEqual(self.events.events()[event_id]['story'], 'A newer story from another save.')
-        self.events.retry_dirty()
+        self.events.dream_pass('tidy')
         self.assertEqual(json.loads(self.events.model.requests[-1][-1]['content'])['existing_story'],
                          'A newer story from another save.')
         self.assertEqual(len(self.events.stages(event_id)), 2)
@@ -410,7 +410,7 @@ class ContinuationTests(Fixture):
                           {**base, 'stage_id': 's-older', 'text': 'The older wording.', 'saved_at': '2026-11-20T10:00:00+08:00'})
         fixture_event_append(self.memory, 'event-stages',
                           {**base, 'stage_id': 's-newer', 'text': 'The newer wording.', 'saved_at': '2026-11-20T11:00:00+08:00'})
-        self.assertEqual(self.events.retry_pending(), 1)
+        self.assertEqual(self.events.recovery.retry_pending(), 1)
         stages = self.events.stages('e-20261120-test')
         self.assertEqual(len(stages), 1)
         self.assertEqual(stages[0]['text'], 'The newer wording.')
@@ -565,11 +565,16 @@ class ContinuationTests(Fixture):
         self.assertIn('pending', result)
         self.assertTrue(event['story_pending'])
         self.assertEqual(self.events.model.story_calls, 1)
-        self.events.retry_dirty()
+        self.events.dream_pass('tidy')
         self.assertEqual(self.events.events()[event['event_id']]['story'], event['story'])
         self.assertIn('NEW-FACT', self.events.timeline(event['event_id'])[0])
         self.events.model = self.model
-        self.events.retry_dirty()
+        before = self.model.story_calls
+        self.events.dream_pass('tidy')
+        self.assertEqual(self.model.story_calls, before)
+        with patch('veil.brain.event_story.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=16)
+            self.events.dream_pass('tidy')
         rebuilt = self.events.events()[event['event_id']]
         self.assertFalse(rebuilt['story_pending'])
         self.assertIn('NEW-FACT', rebuilt['story'])
@@ -718,8 +723,8 @@ class RepairTests(Fixture):
         self.assertEqual(len(self.events.pending_stages()), 1)
         event_id = self.events.pending_stages()[0]['event_id']
         self.assertEqual(len(self.rows()), 0)
-        self.assertEqual(self.events.retry_pending(), 1)
-        self.assertEqual(self.events.retry_pending(), 0)
+        self.assertEqual(self.events.recovery.retry_pending(), 1)
+        self.assertEqual(self.events.recovery.retry_pending(), 0)
         result, state, _ = self.save('Later the charcoal note was still on the desk.', 'The charcoal note')
         self.assertEqual(state, '成功', result)
         event = self.events.events()[event_id]

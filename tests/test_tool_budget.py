@@ -320,6 +320,7 @@ tool_groups = [{groups}]
         enum = expand['function']['parameters']['properties']['groups']['items']['enum']
         self.assertLessEqual({'memory_admin', 'garden_forum', 'garden_play', 'nowhere',
                               'mcp_weather'}, set(enum))
+        self.assertIn('swap_brain', expand['function']['description'])
         self.assertIn('editing or deleting one', expand['function']['description'])
         self.assertIn('tools from the weather service', expand['function']['description'])
 

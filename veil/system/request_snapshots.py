@@ -468,9 +468,7 @@ def recent(root, role, limit=12, *, include_unsent=False, raw=False):
 
 
 def _mtime_ns(path):
-    # Review P2-2: save() prunes old snapshots while a page may be listing them, so a file
-    # seen by glob() can already be gone by the time we ask for its mtime. Skip it instead
-    # of failing the whole snapshot request.
+    # A concurrent save may prune a snapshot between glob and stat.
     try:
         return path.stat().st_mtime_ns
     except OSError:
@@ -523,8 +521,8 @@ def _block_keys(blocks):
 class TurnSnapshots:
     """Write model requests and the relationship decision for one conversation turn."""
 
-    def __init__(self, context, request_id, kind, *, write_step, write_relationship):
-        self.write_step, self.write_relationship = write_step, write_relationship
+    def __init__(self, chat, context, request_id, kind):
+        self.chat = chat
         self.context = context
         self.request_id = request_id
         self.kind = kind
@@ -537,8 +535,8 @@ class TurnSnapshots:
 
     def step(self, step, messages, tools, sent=True, cfg=None, message_ids=None):
         context = self.context
-        self.write_step(
-            messages, tools, labels_for=self.labels_for, request_id=self.request_id,
+        record_turn_step(
+            self.chat, messages, tools, labels_for=self.labels_for, request_id=self.request_id,
             step=step, kind=self.kind, message_ids=context.mids if message_ids is None else message_ids, calibration=context.calibration,
             image_tokens=context.image_tokens, cache_prefix=len(context.head), sent=sent, cfg=cfg or context.cfg)
 
@@ -547,8 +545,8 @@ class TurnSnapshots:
             return
         self.saved_relationship = True
         context = self.context
-        self.write_relationship(
-            self.request_id, messages, self.labels_for(messages), context.relationship,
+        record_relationship_selection(
+            self.chat, self.request_id, messages, self.labels_for(messages), context.relationship,
             context.relationship_preselected_ids, context.memory_space, context.calibration, context.skip_recall)
 
     def tool_step(self, step, messages, tools, cfg, *, message_ids=None):

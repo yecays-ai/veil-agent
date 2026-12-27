@@ -7,12 +7,7 @@ import re
 from veil import prompts
 from veil.core.agent_types import semantic_role
 
-# The relationship section stores at most 1500 UTF-8 bytes (see learned_context.SECTION_BUDGETS),
-# and a rendered line never has more characters than its UTF-8 bytes. 1500 chars therefore already
-# reach every stored item; the extra 200 cover the "(not confirmed yet) " marker (20 chars per
-# uncertain item, default item cap 8) and separators. Keep this a small cached-prefix budget, not
-# "unlimited": a presentation ceiling below the storage budget would silently hide consensus that
-# Lan or Peter already saved successfully.
+# Allow 1500 bytes of saved text plus uncertainty markers and separators.
 DEFAULT_MAX_CHARS = 1700
 
 DEFAULTS = {'enabled': True, 'max_chars': DEFAULT_MAX_CHARS, 'max_items': 8}

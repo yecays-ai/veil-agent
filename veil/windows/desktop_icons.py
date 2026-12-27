@@ -369,32 +369,48 @@ class DesktopIconsManager:
             return {'visible_on_screen': 'not_checked', 'obstructions': []}
         return {
             'visible_on_screen': False, 'obstructions': obstructions,
-            'note': (identity_text('Windows 桌面里的图标坐标已改好并读回，但这不能证明 {user_name} 屏幕上看得到变化：', self.cfg)
+            'note': (identity_text('桌面图标层有遮挡，{user_name} 屏幕上可能看不到变化：', self.cfg)
                      + ' '.join(obstructions)
                      + identity_text(' 图标层被隐藏或被整理软件覆盖时，{user_name} 屏幕上看到的图标不会随之移动。请如实告诉 {user_name} 这次移动在她屏幕上可能看不到，不要说“整理好了”。', self.cfg)),
         }
 
-    def _apply_and_verify_moves(self, moves, should_stop):
-        executed, failed, interrupted = [], [], False
+    def _apply_and_verify_moves(self, moves, should_stop, total):
+        applied, failed = [], []
+        interrupted = uncertain = False
         for item in moves:
             if should_stop and should_stop():
                 interrupted = True
                 break
             try:
-                res = self.backend.set_icon_positions([item])
-                if item[0] in res:
-                    executed.append({'icon_id': item[0], 'actual': res[item[0]]})
+                if item[0] in self.backend.set_icon_positions([item]):
+                    applied.append(item)
                 else:
                     failed.append({'icon_id': item[0], 'error': '移动时未找到该图标。'})
             except Exception as exc:
+                # Explorer can fail between positioning an icon and returning its coordinates.
                 failed.append({'icon_id': item[0], 'error': str(exc)})
+                uncertain = True
                 break
-        final_map = {i.icon_id: (i.x, i.y) for i in self.backend.get_icons()}
-        verified = len(executed) == len(moves) and not failed and all(
-            (actual := final_map.get(iid)) and abs(actual[0] - tx) <= 50 and abs(actual[1] - ty) <= 50
-            for iid, tx, ty in moves)
+        try:
+            positions = {i.icon_id: (i.x, i.y) for i in self.backend.get_icons()}
+        except Exception as exc:
+            positions = {}
+            failed.append({'error': f'图标位置读回失败：{exc}'})
+        confirmed = sum(1 for iid, x, y in applied if (actual := positions.get(iid))
+                        and abs(actual[0] - x) <= 50 and abs(actual[1] - y) <= 50)
+        if confirmed == total:
+            status = 'success'
+        elif confirmed:
+            status = 'partial'
+        elif applied or uncertain:
+            status = 'unconfirmed'
+        else:
+            status = 'interrupted' if interrupted else 'failed'
         obstructions = self._obstructions()
-        return executed, failed, interrupted, verified and not obstructions, obstructions, final_map
+        return confirmed, positions, {
+            'status': status, 'verified': status == 'success' and not obstructions,
+            'interrupted': interrupted, 'failed_moves': failed, **self._visibility_fields(obstructions),
+        }
 
     def arrange_icons(self, moves: Sequence[Dict[str, Any]], should_stop: Optional[Callable[[], bool]] = None,
                       trigger: str = 'autonomous_arrange') -> Dict[str, Any]:
@@ -410,13 +426,11 @@ class DesktopIconsManager:
                 raise DesktopIconsError(reason or '图标排列方案未通过安全校验。')
             snapshot = self.take_snapshot(trigger=trigger, metrics=metrics, icons=current_icons)
             positions = [(m['icon_id'], int(m['x']), int(m['y'])) for m in moves]
-            executed, failed, interrupted, verified, obstructions, updated_map = self._apply_and_verify_moves(positions, should_stop)
+            moved, actual, result = self._apply_and_verify_moves(positions, should_stop, len(positions))
             return {
-                'status': 'partial' if len(executed) < len(positions) else 'success',
-                'snapshot_id': snapshot['snapshot_id'], 'moved_count': len(executed), 'total_requested': len(positions),
-                'verified': verified, **self._visibility_fields(obstructions), 'interrupted': interrupted,
-                'failed_moves': failed,
-                'updated_positions': {m['icon_id']: updated_map.get(m['icon_id']) for m in moves if m['icon_id'] in updated_map},
+                **result, 'snapshot_id': snapshot['snapshot_id'], 'moved_count': moved,
+                'total_requested': len(positions),
+                'updated_positions': {iid: actual[iid] for iid, _, _ in positions if iid in actual},
             }
 
     def restore_snapshot(self, snapshot_id: Optional[str] = None, should_stop: Optional[Callable[[], bool]] = None) -> Dict[str, Any]:
@@ -431,9 +445,12 @@ class DesktopIconsManager:
             snapshots = self.store.read(self.storage_path)
             if not snapshots:
                 raise DesktopIconsError('暂无已保存的桌面图标布局快照。')
-            target = next((s for s in snapshots if s.get('snapshot_id') == snapshot_id), None) if snapshot_id else snapshots[-1]
+            if snapshot_id:
+                target = next((s for s in snapshots if s.get('snapshot_id') == snapshot_id), None)
+            else:
+                target = next((s for s in reversed(snapshots) if s.get('trigger') != 'pre_restore'), None)
             if target is None:
-                raise DesktopIconsError(f'未找到 ID 为 {snapshot_id} 的布局快照。')
+                raise DesktopIconsError(f'未找到 ID 为 {snapshot_id} 的布局快照。' if snapshot_id else '未找到整理前的布局快照。')
             current_icons = self.backend.get_icons()
             by_id, by_name = {i.icon_id: i for i in current_icons}, {i.name: i for i in current_icons}
             snapshot_icons = target.get('icons', [])
@@ -465,13 +482,11 @@ class DesktopIconsManager:
                 return {'status': 'conflict_blocked', 'snapshot_id': target['snapshot_id'], 'restored_count': 0,
                         'skipped_conflicts': skipped, 'unmatched': unmatched,
                         'message': '所有匹配图标的目标位置均存在屏幕越界或与当前新图标重叠冲突，已取消恢复以保护桌面布局。'}
-            pre = self.take_snapshot(trigger='pre_restore')
-            executed, failed, interrupted, verified, obstructions, final_map = self._apply_and_verify_moves(valid, should_stop)
+            pre = self.take_snapshot(trigger='pre_restore', metrics=metrics, icons=current_icons)
+            restored, actual, result = self._apply_and_verify_moves(valid, should_stop, len(snapshot_icons))
             return {
-                'status': 'partial' if (interrupted or failed or skipped or unmatched) else 'success',
-                'snapshot_id': target['snapshot_id'], 'pre_restore_snapshot_id': pre['snapshot_id'],
-                'restored_count': len(executed), 'total_snapshot_icons': len(snapshot_icons),
-                'skipped_conflicts': skipped, 'failed_moves': failed, 'unmatched': unmatched,
-                'interrupted': interrupted, 'verified': verified and not (skipped or unmatched), **self._visibility_fields(obstructions),
-                'positions': {e['icon_id']: final_map.get(e['icon_id']) for e in executed if e['icon_id'] in final_map},
+                **result, 'snapshot_id': target['snapshot_id'], 'pre_restore_snapshot_id': pre['snapshot_id'],
+                'restored_count': restored, 'total_snapshot_icons': len(snapshot_icons),
+                'skipped_conflicts': skipped, 'unmatched': unmatched,
+                'positions': {iid: actual[iid] for iid, _, _ in valid if iid in actual},
             }

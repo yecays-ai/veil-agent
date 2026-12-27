@@ -525,14 +525,6 @@ class EventMemory:
     def _review(self, event_id, reason):
         self.append_ledger('event-review', {'at': datetime.now().astimezone().isoformat(), 'event_id': event_id, 'reason': reason})
 
-    @_serialized
-    def retry_pending(self, limit=10):
-        return self.recovery.retry_pending(limit)
-
-    @_serialized
-    def retry_dirty(self, limit=10):
-        return self.recovery.retry_dirty(limit)
-
     def _rebuild_after_event_edit(self):
         try:
             self.recovery.dream_pass('event-edit')

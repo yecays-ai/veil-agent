@@ -38,14 +38,11 @@ class Character:
     glance: dict = None
     background: str = None
     voice_style: str = None  # ticket 355: local file next to the persona
-    # Ticket 134: background memory work uses this model; None means the chat model.
+    # None reuses the chat model.
     background_provider: dict = None
     models: object = None
-    # Ticket 390: ordinary-chat work checkpoint (see [context] in character.toml).
     context: dict = None
-    # Ticket 394: where the persona file is, for saving it from the Peter page.
     persona_path: str = None
-    # Ticket 394: Lan's own persona, separate from Peter's notes about her.
     user_persona: dict = None
     # P2-B: the config/secret root of this instance; None means the repository root (normal launch).
     root: str = None
@@ -114,8 +111,7 @@ def toml_provider(raw):
     return provider
 
 
-# Ticket 317: a placeholder only for the "no API model configured" startup path. It is never listed as a
-# model or treated as callable; requests fail with a clear "choose a model" message until Lan picks one.
+# Startup placeholder only. Requests still require a configured provider.
 MISSING_PROVIDER = {
     'model': '未选择模型', 'base_url': '', 'api_key_env': '', 'thinking': 'enabled',
     'max_input_tokens': 4096, 'input_cny_per_million': Decimal(0),
@@ -136,8 +132,7 @@ def _startup_models(root, character_id, cfg):
         # to silently switch Peter to another paid provider.
         provider = toml_provider(selected)
     elif isinstance(selected, dict) or not providers:
-        # Ticket 317: an old character.toml may point at the removed channel or have no provider
-        # table. Use the first provider that actually parses; skip invalid ones.
+        # A saved default can refer to a removed provider.
         for name, raw in providers.items():
             if not isinstance(raw, dict) or raw.get('kind') == 'claude_agent':
                 continue
@@ -164,7 +159,6 @@ def _startup_models(root, character_id, cfg):
                 builtins[name] = toml_provider(raw)
             except (KeyError, ValueError, TypeError, ArithmeticError):
                 continue  # an unused, broken profile must not stop Peter
-    # Ticket 134: Lan's own model list on this computer picks Peter's and the background's models.
     models = ModelSettings(root, character_id, builtins, default_name)
     default_output = positive_int(cfg.get('max_output_tokens', 1024))
     raw_tools = cfg.get('tools') or {}
@@ -243,7 +237,6 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
             raise ValueError('lab must be a safe folder name distinct from the journal')
     memory_mode_setting = (cfg.get('memory') or {}).get('mode', 'native')
     if memory_mode_setting != 'native':
-        # The background "extract" mode was retired in ticket 090.
         raise ValueError('memory mode must be "native"')
     windows_observation = cfg.get('windows_observation')
     if windows_observation is not None:
@@ -344,7 +337,6 @@ def load_character(root, character_id):
             raise ValueError('unsupported voice provider')
         memory = dict(cfg.get('memory') or {})
         if memory.get('enabled', False):
-            # P3-2: no Ombre listener/port; Brain is the memory backend.
             memory.pop('ombre_port', None)
         profile = cfg.get('profile')
         if profile is not None:

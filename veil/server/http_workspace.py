@@ -1,7 +1,6 @@
 """Workspace settings, spending, personal accounts and desktop integrations."""
 
 import logging
-import os
 import sqlite3
 from decimal import Decimal
 
@@ -18,32 +17,8 @@ from veil.life import bookkeeping, life_records, wallet
 from veil.prompts import instructions
 from veil.server import settings_notices
 from veil.server.http_transport import http_response
-from veil.system.ledger_recovery import Store
 
 logger = logging.getLogger('veil.server.http_routes')
-
-
-def _get_desktop_icons_manager(hub):
-    if hasattr(hub, 'desktop_icons_manager') and hub.desktop_icons_manager:
-        return hub.desktop_icons_manager
-    if hub.chat:
-        mgr = getattr(hub.chat.windows_interaction, 'desktop_icons_manager', None)
-        if mgr:
-            return mgr
-    from veil.windows.desktop_icons import (
-        DesktopIconsManager,
-        FakeDesktopIconsBackend,
-        Win32DesktopIconsBackend,
-    )
-    backend = Win32DesktopIconsBackend() if os.name == 'nt' else FakeDesktopIconsBackend()
-    store = getattr(hub, 'store', None) or (getattr(hub.chat, 'store', None) if hub.chat else None)
-    if store is None:
-        store_root = getattr(hub, 'store_root', 'data')
-        store = Store(store_root)
-    cfg = hub.chat.cfg
-    mgr = DesktopIconsManager(store=store, character_id=cfg.id, backend=backend, cfg=cfg)
-    hub.desktop_icons_manager = mgr
-    return mgr
 
 
 class WorkspaceRoutes:
@@ -147,7 +122,6 @@ class WorkspaceRoutes:
             return http_response(500, {'error': f'保存指令失败：{exc}'})
 
     def _post_voice_style(self, body):
-        # Ticket 355: Lan switches his "how I talk" reference on or off, or saves an edited text.
         voice_style = getattr(self.hub.chat, 'voice_style', None)
         enabled, text = body.get('enabled'), body.get('text')
         if (enabled is None) == (text is None) or (enabled is not None and not isinstance(enabled, bool)) \
@@ -358,18 +332,18 @@ class WorkspaceRoutes:
         except OSError as exc:
             return http_response(500, {'error': f'保存失败：{exc}'})
 
-    def _get_desktop_icon_snapshots(self, _query):
-        mgr = _get_desktop_icons_manager(self.hub)
-        snapshots = mgr.list_snapshots(limit=10)
-        return http_response(200, {'snapshots': snapshots})
-
-    def _post_desktop_icons_restore(self, body):
+    def _desktop_icons(self, body=None):
         from veil.windows.desktop_icons import DesktopIconsError
-        mgr = _get_desktop_icons_manager(self.hub)
-        snap_id = body.get('snapshot_id') if isinstance(body, dict) else None
+
+        interaction = getattr(self.hub.chat, 'windows_interaction', None)
+        if interaction is None:
+            return http_response(503, {'error': '桌面图标服务尚未就绪。'})
+        manager = interaction.desktop_icons_manager
         try:
-            res = mgr.restore_snapshot(snapshot_id=snap_id)
-            return http_response(200, {'ok': True, 'result': res})
+            if body is None:
+                return http_response(200, {'snapshots': manager.list_snapshots(limit=10)})
+            result = manager.restore_snapshot(snapshot_id=body.get('snapshot_id'))
+            return http_response(200, {'ok': result['status'] == 'success', 'result': result})
         except (DesktopIconsError, UserError, ValueError, OSError) as exc:
             return http_response(400, {'error': str(exc)})
 

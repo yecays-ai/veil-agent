@@ -23,7 +23,7 @@ from veil.chat.request_context import (
     autonomy_message_facts, model_history_messages, prepare_request, start_request, user_message_content,
 )
 from veil.chat.session import pending_deletion_context as pending_deletion_context, run_chat as run_chat
-from veil.chat.tool_turn import start_tool_turn
+from veil.chat.tool_turn import ToolTurn
 from veil.core.agent_types import (
     AUTONOMY_WAKE as AUTONOMY_WAKE, BudgetExceeded, ChatOutput as ChatOutput, EmptyReplyError,
     LifeNotice, RequestFailed, RequestNotSent, TooLong, UserError, external_chat_source,
@@ -697,7 +697,8 @@ class Chat:
             kind = request_kind(self, autonomy)
             self._log_context(kind, request_id, context)
             self.last_self = stable + '\n' + changing
-            turn = start_tool_turn(self, context, request_id, visible_text, retry_of_request_id, kind)
+            turn = ToolTurn(self, context, request_id, checkpoint_goal=visible_text,
+                            retry_of_request_id=retry_of_request_id, kind=kind)
             reply = turn.run()
             if self.tool_mode:
                 self._capture_work_checkpoint(autonomy)

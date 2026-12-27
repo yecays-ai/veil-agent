@@ -18,17 +18,6 @@ from veil.tools.approvals import read_items, write_items
 JOB_NOTICE_KINDS = frozenset({'host_job', 'subagent', 'lab_job'})
 MERGE_SECONDS = 30
 PENDING_LIMIT = 5
-MAINTENANCE_NEEDS_ATTENTION = frozenset({'experience_review', 'feedback', 'budget', 'runtime'})
-
-
-def _needs_attention(item):
-    source, state = item['source'], item.get('state')
-    return not item.get('handled_at') and (
-        source in MAINTENANCE_NEEDS_ATTENTION
-        or (source == 'health' and state in ('error', 'incomplete', 'findings'))
-        or (source.startswith('mcp:') and state == 'error')
-        or (source == 'autonomy' and state == 'overdue')
-    )
 
 
 def _maintenance(data):
@@ -56,7 +45,6 @@ class UserNotices:
         self._offered = ('', ())
         self._job_pending = False
         self._publishing = set()
-        self._attention_cache = None
 
     def bind_background_jobs(self, enabled):
         if enabled is True:
@@ -138,19 +126,6 @@ class UserNotices:
         with self.lock:
             return [{**item, 'source': source}
                     for source, item in _maintenance(read_items(self.path)).items()]
-
-    def maintenance_attention(self):
-        """Number of actionable diagnostic categories, without parsing the ledger each poll."""
-        with self.lock:
-            try:
-                stat = self.path.stat()
-                stamp = (stat.st_mtime_ns, stat.st_size)
-                if self._attention_cache is None or self._attention_cache[0] != stamp:
-                    self._attention_cache = stamp, sum(
-                        _needs_attention(item) for item in self.maintenance_items())
-                return self._attention_cache[1]
-            except (OSError, UserError):
-                return 0
 
     def pending(self):
         with self.lock:
@@ -351,8 +326,7 @@ def deliver(chat, payload, output):
     reaction = entry = None
     if receipt:
         item_id = payload['id']
-        # Ticket 597: the receipt row already carries this moment; render the same time here so the
-        # event and the history row it becomes read identically.
+        # Reuse the receipt time when projecting this event into history.
         event_time = str(payload.get('decided_at') or '')
         verdict = ('approved' if payload['status'] == 'approved'
                    else 'revoked' if payload['status'] == 'revoked' else 'denied')

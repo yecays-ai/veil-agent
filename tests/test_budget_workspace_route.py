@@ -138,6 +138,20 @@ class BudgetWorkspaceRouteTest(TestCase):
         zero_row = rows[(day[:10], 'chat', 'model-z')]
         self.assertEqual(('0', '0'), (zero_row['spent_cny'], zero_row['pending_cny']))
 
+    def test_route_holds_survive_midnight_until_settled(self):
+        cfg = SimpleNamespace(id='fixture', provider_name='test', provider={
+            'model': 'night', 'base_url': 'https://fixture.invalid/v1', 'api_key_env': 'FAKE',
+            'cny_per_call': Decimal('1.25')})
+        hold = self.budget.reserve(cfg)
+        self.budget.mark_dispatched(hold[0])
+        self.budget.clock = lambda: '2026-11-26T00:00:01+08:00'
+        route = next(key for key in self.budget.spend_by_route() if key[1] == 'night')
+        row = next(r for r in self._summary()['breakdown'] if r['model'] == 'night')
+        self.assertEqual(self.budget.spend_by_route()[route][2], Decimal(row['pending_cny']))
+        self.budget.settle_estimate(hold)
+        self.assertNotIn(route, self.budget.spend_by_route())
+        self.assertEqual(self._summary()['daily']['spent_cny'], '0')
+
     def test_breakdown_and_inspect_use_the_same_route_for_each_protocol(self):
         for protocol, amount in [('openai', '0.50'), ('gemini_native', '0.20')]:
             provider = dict(model='same', base_url='https://fixture.invalid/v1', api_key_env='FAKE_KEY',

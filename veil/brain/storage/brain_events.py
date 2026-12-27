@@ -18,8 +18,7 @@ from veil.brain.storage.primitives import (
 
 SCHEMA_VERSION = 5
 
-# P3-2: every remaining event-lifecycle ledger is a virtual JSONL path backed by brain.db.
-# Rows keep their source line position; identical legal rows are never collapsed.
+# Ledger paths map to SQLite. Preserve row order and intentional duplicates.
 EVENT_LEDGER_FILES = {
     'stage-evidence.jsonl': 'stage-evidence',
     'event-versions.jsonl': 'event-version',

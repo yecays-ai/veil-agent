@@ -332,9 +332,6 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
         except OSError as exc:
             return http_response(500, {'error': identity_text(f'读取 {{character_name}} 页失败：{exc}', getattr(self.hub.chat, 'cfg', None))})
 
-    def _get_peter_page_versions(self):
-        return http_response(200, {'items': brain.learned_versions(self.hub)})
-
     def _post_peter_page(self, body):
         # The page body is only allowed past the normal JSON bound for the optional identity image.
         if not (isinstance(body, dict) and body.get('action') == 'save_identity_reference'):

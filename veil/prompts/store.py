@@ -166,8 +166,7 @@ class PromptStore:
             try:
                 remembered = self._base().get(entry_id)
                 if not remembered:
-                    # Ticket 404: an override saved before fingerprints existed gets the current
-                    # default as its baseline. The override text is never touched.
+                    # Older overrides have no baseline. Keep their text intact.
                     remembered = self._ensure_base(entry_id)
                 default_changed = bool(remembered) and remembered != self._digest(self.default(entry_id))
             except (UserError, OSError, UnicodeError):
