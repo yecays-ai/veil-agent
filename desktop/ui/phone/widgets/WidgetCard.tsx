@@ -3,6 +3,7 @@ import { Heart, Pause, Play } from "lucide-react";
 import type { LivePhoneSummary, WidgetKind } from "../model/types";
 import { PolaroidWidget } from "./PolaroidWidget";
 import { TodoWidget } from "./TodoWidget";
+import { DuoStatsWidget } from "./DuoStatsWidget";
 
 function ClockWidget() {
   const [now, setNow] = useState(() => new Date());
@@ -108,6 +109,8 @@ export function WidgetCard({ kind, summary }: { kind: WidgetKind; summary: LiveP
       return <ClockWidget />;
     case "polaroid":
       return <PolaroidWidget name={summary.characterName} />;
+    case "duo-stats":
+      return <DuoStatsWidget summary={summary} />;
     case "todo":
       return <TodoWidget revision={summary.lifeRevision} />;
     case "cassette":

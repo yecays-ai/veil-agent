@@ -6,7 +6,7 @@ import re
 import secrets
 import threading
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
 from veil.paths import atomic_write_bytes
@@ -39,7 +39,7 @@ def _lock_state(value):
 
 def _parse(line, now, yesterday):
     stamp = now
-    if '|' in line:
+    if '|' in line and not line.lstrip().startswith('记录 '):
         date, line = line.split('|', 1)
         moment = datetime.fromisoformat(date.strip())
         if moment.tzinfo is None:
@@ -70,6 +70,10 @@ def _parse(line, now, yesterday):
                 value += ' · 正在充电'
             elif plugged:
                 value += ' · 已接入电源'
+    elif kind == '记录':
+        label, _, content = value.partition(' ')
+        if not label or len(label) > 32 or not content.strip() or len(content) > 240 or not value.isprintable():
+            raise ValueError
     elif kind == '位置':
         if not re.fullmatch(r'-?[0-9]{1,3}(?:[.][0-9]+)?[,， ] *-?[0-9]{1,3}(?:[.][0-9]+)?', value):
             raise ValueError
@@ -97,6 +101,13 @@ def _read(directory, now):
             or not isinstance(data.get('nonce'), str) or not re.fullmatch('[0-9a-f]{32}', data['nonce'])
             or 'wifi' in data and not _valid_target(data['wifi'])):
         raise ValueError
+    pwa = data.get('pwa', [])
+    if not isinstance(pwa, list) or any(not isinstance(row, list) or len(row) != 3
+            or type(row[0]) not in (int, float) or row[1] not in ('app', 'chat', 'hidden')
+            or not _valid_target(row[2]) for row in pwa):
+        raise ValueError
+    if 'pwa' in data:
+        data['pwa'] = [row for row in pwa if yesterday <= row[0] <= now + 60]
     rows = []
     for row in data['events']:
         if not (isinstance(row, list) and len(row) == 3 and type(row[0]) in (int, float)
@@ -195,6 +206,10 @@ def _timeline(events, midnight, app=None):
         if app and (kind not in _APPS or value != app):
             continue
         day = yesterday if stamp < midnight else today
+        if kind == '记录':
+            label, _, content = value.partition(' ')
+            day[index] = dict(title=label, time=_clock(stamp), kind=kind, detail=content)
+            continue
         if start is None:
             day[index] = dict(title=_battery_display(value) if kind == '电量' else value or kind,
                               time=_clock(stamp), kind=kind, detail=battery.get(index, ''))
@@ -218,12 +233,64 @@ def _timeline(events, midnight, app=None):
     return {'today': [today[i] for i in sorted(today, reverse=True)], 'yesterday': list(reversed(yesterday.values()))}
 
 
+def _union_seconds(intervals):
+    total = 0
+    end = 0
+    for left, right in sorted(intervals):
+        total += max(0, right - max(left, end))
+        end = max(end, right)
+    return round(total)
+
+
+def _pwa_intervals(data, start, end):
+    previous = {}
+    app, chat = [], []
+    opens = 0
+    for stamp, view, session in data.get('pwa', []):
+        if start <= stamp < end and view != 'hidden' and previous.get(session, (0, 'hidden'))[1] == 'hidden':
+            opens += 1
+        if session in previous:
+            earlier, mode = previous[session]
+            left, right = max(start, earlier), min(end, stamp)
+            if mode != 'hidden' and left < right:
+                app.append((left, right))
+                if mode == 'chat':
+                    chat.append((left, right))
+        previous[session] = (stamp, view)
+    return app, chat, opens
+
+
+def daily_phone_stats(data, events, start, end):
+    events = list(_observations(events))
+    opens = Counter(value for stamp, kind, value in events if kind == '打开' and start <= stamp < end)
+    _, exits = _sessions(events)
+    intervals = defaultdict(list)
+    for close, opened in exits.items():
+        left, right = max(start, events[opened][0]), min(end, events[close][0])
+        if left < right:
+            intervals[events[opened][2]].append((left, right))
+    pwa_app, pwa_chat, pwa_opens = _pwa_intervals(data, start, end)
+    if pwa_opens or pwa_app:
+        # The same foreground visit may be reported by both sources.
+        intervals['VEIL'].extend(pwa_app)
+        opens['VEIL'] = max(opens['VEIL'], pwa_opens)
+    apps = [{'name': name, 'opens': opens[name], 'seconds': _union_seconds(intervals[name]) if name in intervals else None}
+            for name in sorted(opens.keys() | intervals.keys())]
+    apps.sort(key=lambda row: (-(row['seconds'] or 0), -row['opens'], row['name']))
+    return {'apps': apps, 'longest': next((row for row in apps if row['seconds']), None),
+            'most_opened': max((row for row in apps if row['opens']), key=lambda row: row['opens'], default=None),
+            'veil_seconds': _union_seconds(pwa_app), 'chat_seconds': _union_seconds(pwa_chat),
+            'veil_opens': pwa_opens}
+
+
 PHONE_TOOL = {'type': 'function', 'function': {
     'name': 'check_phone',
-    'description': '查看 {user_name} 手机最近上报的 App、电量/充电、锁屏等活动，不是实时屏幕。默认今天最新3条，昨天传 yesterday。',
+    'description': '查看 {user_name} 手机最近上报的 App、电量/充电、锁屏等活动，不是实时屏幕。默认今天最新3条，昨天传 yesterday；topic 查自定义记录名称；view=stats 查当日 App 排名及 VEIL 前台、聊天页停留。',
     'parameters': {'type': 'object', 'properties': {
+        'view': {'type': 'string', 'enum': ['recent', 'stats']},
         'day': {'type': 'string'},
         'app': {'type': 'string'},
+        'topic': {'type': 'string', 'description': '自定义记录名称，如天气；仅 recent 查询'},
         'offset': {'type': 'integer'},
         'limit': {'type': 'integer'},
     }},
@@ -234,19 +301,31 @@ def query_history(directory, args):
     from veil.core.facts import wrap_untrusted_tool_data
     name = 'check_phone'
     if not isinstance(args, dict) or not args.keys() <= PHONE_TOOL['function']['parameters']['properties'].keys():
-        return '只支持 day、app、offset、limit。', '被拒绝', name
-    day, app = args.get('day', 'today'), args.get('app', '')
+        return '只支持 view、day、app、topic、offset、limit。', '被拒绝', name
+    view, day, app = args.get('view', 'recent'), args.get('day', 'today'), args.get('app', '')
+    topic = args.get('topic', '')
     offset, limit = args.get('offset', 0), args.get('limit', 3)
-    if (day not in ('today', 'yesterday') or not isinstance(app, str) or type(offset) is not int
+    if (view not in ('recent', 'stats') or day not in ('today', 'yesterday')
+            or not isinstance(app, str) or not isinstance(topic, str)
+            or topic and (app or view == 'stats') or type(offset) is not int
             or offset < 0 or type(limit) is not int or not 1 <= limit <= 20):
-        return '请选择今天或昨天、应用名、非负偏移量和 1–20 条记录。', '被拒绝', name
+        return '请选择今天或昨天、应用名或自定义记录名称、非负偏移量和 1–20 条记录。', '被拒绝', name
     try:
-        data, events, midnight, _ = _read(directory, time.time())
+        now = time.time()
+        data, events, midnight, yesterday = _read(directory, now)
     except (OSError, ValueError):
         return '手机活动记录读取失败。', '出错', name
     if not data:
         return '手机活动感知未配对或已停用。', '被拒绝', name
+    if view == 'stats':
+        start, end = (midnight, now) if day == 'today' else (yesterday, midnight)
+        stats = daily_phone_stats(data, events, start, end)
+        stats['apps'] = [row for row in stats['apps'] if not app.strip() or row['name'] == app.strip()][offset:offset + limit]
+        header = f'{day} · recorded completed intervals only, not system Screen Time; seconds'
+        return wrap_untrusted_tool_data('phone_activity', header, json.dumps(stats, ensure_ascii=False)), '成功', name
     rows = _timeline(events, midnight, app.strip())[day]
+    if topic.strip():
+        rows = [row for row in rows if row['kind'] == '记录' and row['title'] == topic.strip()]
     header = ('昨天' if day == 'yesterday' else '今天') + f' · 倒序共 {len(rows)} 条，间隔不等于使用时长'
     if offset + limit < len(rows):
         header += f' · 下一页 offset={offset + limit}'
@@ -318,7 +397,7 @@ def record_wifi_lock(directory, target, locked, *, baseline=False):
         _save(directory, data, events)
 
 
-def activity(directory, action, *, device, key='', report='', locked=None, target=None):
+def activity(directory, action, *, device, key='', report='', locked=None, target=None, view=None, session=None, observed_at=None):
     with _lock:
         path = directory / ACTIVITY_FILE
         if action == 'disable':
@@ -328,13 +407,27 @@ def activity(directory, action, *, device, key='', report='', locked=None, targe
         try:
             data, events, midnight, yesterday = _read(directory, now)
         except ValueError:
-            if action == 'list':
+            if action in ('list', 'stats'):
                 return {'damaged': True, 'rows': []}
             if action not in ('clear', 'pair'):
                 raise
             data, events, midnight = {}, [], now
+        if action == 'stats':
+            return {'paired': bool(data), 'stats': daily_phone_stats(data, events, midnight, now) if data else None}
+        if action == 'pwa_view':
+            if (view not in ('app', 'chat', 'hidden') or not _valid_target(session)
+                    or type(observed_at) not in (int, float) or not yesterday <= observed_at <= now + 60):
+                raise ValueError
+            if not data:
+                return {'ok': False}
+            samples = [row for row in data.get('pwa', []) if yesterday <= row[0] <= now + 60]
+            sample = [observed_at, view, session]
+            if sample not in samples:
+                data['pwa'] = sorted([*samples, sample], key=lambda row: row[0])
+                _save(directory, data, events)
+            return {'ok': True}
         if action == 'pair':
-            data = {'nonce': secrets.token_hex(16)}
+            data = {'nonce': secrets.token_hex(16), 'pwa': data.get('pwa', [])}
         elif action == 'wifi_on':
             if not data or not _valid_target(target):
                 raise PairingError('请先配对这台 iPhone。')
@@ -345,6 +438,7 @@ def activity(directory, action, *, device, key='', report='', locked=None, targe
             if not data:
                 path.unlink(missing_ok=True)
             events = []
+            data.pop('pwa', None)
         elif action not in ('list', 'report'):
             raise ValueError
 

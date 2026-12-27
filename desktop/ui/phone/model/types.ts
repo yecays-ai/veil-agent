@@ -1,3 +1,4 @@
+import type { ActivityStats } from "../../src/liveChat";
 import type { ThemeId } from "../../src/types/veil";
 export type { ThemeId } from "../../src/types/veil";
 
@@ -38,6 +39,7 @@ export const WIDGETS = [
   { kind: "message-strip", size: "4x2", title: "实时消息条", desc: "同步最近一句聊天（4×2）", opens: "messages" },
   { kind: "cassette", size: "4x2", title: "立体磁带机", desc: "旋转卷轴 + 波形（4×2）" },
   { kind: "receipt", size: "2x2", title: "手撕账单小票", desc: "同步钱包余额 + 条形码（2×2）", opens: "bookkeeping" },
+  { kind: "duo-stats", size: "4x2", title: "双人今日统计", desc: "手机活动与角色自主活动排名（4×2）" },
   { kind: "todo", size: "2x2", title: "今日待办", desc: "桌面直接可勾选（2×2）" },
   { kind: "vinyl", size: "2x2", title: "旋转黑胶唱片", desc: "黑胶纹路 + 唱臂（2×2）" },
   { kind: "quote", size: "2x2", title: "暗夜摘抄卡", desc: "深色杂志语录卡（2×2）" },
@@ -90,6 +92,8 @@ export interface LivePhoneSummary {
   lastMessageText: string;
   quotes: string[];
   lifeRevision: number;
+  footprintRevision?: string;
+  activityStats?: ActivityStats;
   lastMessageTime: string;
   lastMessageAuthor: string;
   wallpaperUrl: string | null;

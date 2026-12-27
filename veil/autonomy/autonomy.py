@@ -17,7 +17,8 @@ from veil.core.agent_types import (
     character_chat_text, identity_text, now,
 )
 from veil.core.facts import (
-    activity_deliveries, activity_note, activity_view, short_activity_text as _short_context_value, tool_state, unconfirmed_step,
+    activity_deliveries, activity_note, activity_view, daily_activity_stats,
+    short_activity_text as _short_context_value, tool_state, unconfirmed_step,
 )
 from veil.core.model_settings import activity_paused
 from veil.paths import atomic_write_bytes
@@ -561,7 +562,7 @@ class AutonomyController:
             'next_wake_at': next_at.isoformat() if next_at else None,
             'next_wake_reason': '当前没有已排定的唤醒时间。' if next_at is None and next_reason is None else next_reason,
             'last_result': (f"{last['result']}：{last['result_reason']}" if last else '')[:180],
-            'last_activity': last, 'activity_history': history,
+            'last_activity': last, 'activity_history': history, 'activity_stats': daily_activity_stats(self.rows),
             'autonomy_busy': self.active, 'wakes_today': self._eligible_count(), 'daily_max_runs': self.daily_max_runs,
             'quiet_hours': self.quiet_text() or None, 'quiet_enabled': self.quiet_enabled(), 'rhythm': self.rhythm_text(),
             'scheduled_wakes': [{'id': a['alarm_id'], 'at': a['at'], 'note': a['reason']} for a in self._pending_alarms()],

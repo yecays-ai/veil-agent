@@ -181,7 +181,7 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
             <details>
               <summary className="cursor-pointer font-medium">活动写法与离线补传</summary>
               <div className="space-y-2 pt-2">
-                <p>多个 App 共用一条指令时，在“获取 URL 内容”之前添加“获取当前 App”，把名称变量放在“打开 ”后面。</p>
+                <p>把“获取 URL 内容”做成一个接收文本的通用上报快捷指令，其他自动化用“运行快捷指令”传入文本。App 名称变量放在“打开 ”后面；自定义数据写“记录 天气 晴 18°C”，角色可按名称查询。</p>
                 <p>复制一份，改成“已关闭”时触发，event 固定填“离开 前台”。不插入变量。漏报或乱序可能影响估算。</p>
                 <p>若改用 Actions 采样，关闭 Wi-Fi 感知，将 Is Device Locked 的结果作为 locked 字段随事件上报。</p>
                 <p>“开始充电”“停止充电”“电量 35”“低电量开启”“低电量关闭”。在打开 App 的下一行写“电量 ”加电量变量，可再依次加入是否正在充电、是否接入充电器两个变量（用空格分开）。</p>
@@ -195,7 +195,7 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
             <p>配对码可随时复制。重新配对会让所有旧指令失效。</p>
             <div className="flex gap-3 justify-between flex-wrap">
               {paired && <button type="button" disabled={busy} onClick={() => update("pair")}>重新配对</button>}
-              {paired && <button type="button" disabled={busy || !(today.length || state.yesterday?.length)}
+              {paired && <button type="button" disabled={busy}
                 onClick={() => update("clear")}>清空记录</button>}
               <button type="button" disabled={busy} style={{color:"var(--veil-danger)"}} onClick={() => update("disable")}>停用并清空</button>
             </div>

@@ -58,7 +58,7 @@ export function installMobileTransport(): MobileTransport | null {
     // Until the real timeline has event IDs, never suppress notifications as if they had been seen.
     return (following && seen.length ? ":live:" : ":chat:") + seen.join(",");
   }
-  const request = async (path: string, body?: unknown, timeoutMs = 30000) => {
+  const request = async (path: string, body?: unknown, timeoutMs = 30000, keepalive = false) => {
     const target = new URL(path, location.origin);
     if (!path.startsWith("/api/") || target.origin !== location.origin || !target.pathname.startsWith("/api/")) {
       return { ok: false, status: 0, data: { error: "无效的请求路径。" } };
@@ -80,6 +80,7 @@ export function installMobileTransport(): MobileTransport | null {
           ...(post ? { "Content-Type": "application/json" } : {}),
         },
         body: post ? JSON.stringify(body) : undefined,
+        keepalive,
         signal: controller.signal,
         cache: "no-store",
         credentials: "omit",
@@ -87,6 +88,14 @@ export function installMobileTransport(): MobileTransport | null {
       });
       const data = await response.json().catch(() => ({}));
       if (response.ok && polling && Number.isFinite(data.started_at)) startedAt = data.started_at;
+      if (response.ok && target.pathname === "/api/mobile/activity") {
+        const action = (body as { action?: string } | undefined)?.action;
+        if (action === "pair" || action === "clear") {
+          if (action === "clear") activitySession = crypto.randomUUID();
+          reportedView = "";
+          reportActivityView();
+        }
+      }
       return { ok: response.ok, status: response.status, data };
     } catch (error) {
       return { ok: false, status: 0, data: { error: error instanceof Error ? error.message : "连接中断。" } };
@@ -94,6 +103,18 @@ export function installMobileTransport(): MobileTransport | null {
       clearTimeout(timer);
     }
   };
+  let activitySession = crypto.randomUUID();
+  let reportedView = "";
+  const reportActivityView = (hidden = document.visibilityState !== "visible") => {
+    const view = hidden ? "hidden" : isChat ? "chat" : "app";
+    if (view === reportedView) return;
+    if (reportedView === "hidden") activitySession = crypto.randomUUID();
+    reportedView = view;
+    void request("/api/mobile/activity", { action: "pwa_view", session: activitySession, view, at: Date.now() / 1000 }, 5000, true);
+  };
+  document.addEventListener("visibilitychange", () => reportActivityView());
+  window.addEventListener("pagehide", () => reportActivityView(true));
+  window.addEventListener("pageshow", () => reportActivityView());
   const fileUrl = async (kind: string, name: string, pattern: RegExp) => {
     if (typeof name !== "string" || name.includes("..") || !pattern.test(name)) throw new Error("无效的文件名。");
     return "/" + kind + "/" + encodeURIComponent(name) + "?t=" + encodeURIComponent(token);
@@ -372,6 +393,7 @@ export function installMobileTransport(): MobileTransport | null {
     setMobileView(chat, element) {
       isChat = chat;
       scroll = element || null;
+      reportActivityView();
     },
     setPushRouteHandler(handler) {
       routeHandler = handler;

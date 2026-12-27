@@ -141,11 +141,65 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, report, {'event': events}, key=key)[0], 200)
             self.assertIn('31.200000', query_history(root, {})[0])
             self.assertNotIn("90 秒", query_history(root, {})[0])
+            custom = '记录 天气 晴 18°C | 微风\n记录 睡眠 7小时'
+            self.assertEqual(self.request(port, report, {'event': custom}, key=key)[0], 200)
+            result = query_history(root, {'topic': '天气'})[0]
+            self.assertIn('晴 18°C', result)
+            self.assertNotIn('7小时', result)
+            self.assertEqual(query_history(root, {'topic': '天气', 'view': 'stats'})[1], '被拒绝')
+            self.assertEqual(self.request(port, report, {'event': '记录 天气'}, key=key)[0], 400)
+            self.assertEqual(self.request(port, report, {'event': '记录 天气 ' + 'x'*241}, key=key)[0], 400)
+            self.assertTrue(any(row['title'] == '天气' and row['detail'] == '晴 18°C | 微风'
+                                for row in json.loads(self.request(port, admin)[2])['rows']))
             self.assertEqual(self.request(port, admin, {'action': 'clear'})[0], 200)
             self.assertFalse(json.loads(self.request(port, admin)[2])['rows'])
             self.assertEqual(self.request(port, admin, {'action': 'disable'})[0], 200)
             self.assertEqual(self.request(port, report, {'event': '已锁定'}, key=key)[0], 403)
             self.assertEqual(calls, [])
+
+    def test_daily_phone_rankings_and_completed_pwa_intervals(self):
+        now = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls), patch(
+                'veil.phone_activity.time', **{'time.return_value': now.timestamp()}):
+            root = Path(folder) / 'fixture'
+            admin, report = '/api/mobile/activity', '/api/mobile/report'
+            def post(body, key=KEY):
+                status, _, raw = self.request(port, admin, body, key=key)
+                return status, json.loads(raw)
+            self.assertIsNone(post({'action': 'stats'})[1]['stats'])
+            key = post({'action': 'pair'})[1]['key']
+            def at(seconds):
+                return (now - timedelta(seconds=seconds)).timestamp()
+            def send(*events):
+                text = '\n'.join(f'{(now-timedelta(seconds=seconds)).isoformat()}|{item}' for seconds, item in events)
+                self.assertEqual(self.request(port, report, {'event': text}, key=key)[0], 200)
+            send((900, '打开 地图'), (600, '离开 地图'), (500, '打开 邮件'), (490, '离开 邮件'),
+                 (480, '打开 邮件'), (460, '离开 邮件'), (450, '打开 未结束'))
+            def view(seconds, mode, session='sample-session'):
+                return {'action': 'pwa_view', 'view': mode, 'session': session, 'at': at(seconds)}
+            self.assertEqual(post(view(400, 'app'), key=key)[0], 403)
+            for body in (view(200, 'hidden'), view(380, 'app'), view(320, 'chat'), view(20, 'chat', 'new-session')):
+                self.assertEqual(post(body)[0], 200)
+            stats = post({'action': 'stats'})[1]['stats']
+            self.assertEqual(stats['longest'], {'name': '地图', 'opens': 1, 'seconds': 300})
+            self.assertEqual(stats['most_opened'], {'name': 'VEIL', 'opens': 2, 'seconds': 180})
+            self.assertEqual((stats['veil_seconds'], stats['chat_seconds']), (180, 120))
+            self.assertIsNone(next(row['seconds'] for row in stats['apps'] if row['name'] == '未结束'))
+            self.assertIn('"chat_seconds": 120', query_history(root, {'view':'stats'})[0])
+            send((580, '打开 VEIL'), (550, '离开 VEIL'), (350, '打开 VEIL'), (320, '离开 VEIL'))
+            stats = post({'action': 'stats'})[1]['stats']
+            self.assertEqual(next(row for row in stats['apps'] if row['name'] == 'VEIL'),
+                             {'name': 'VEIL', 'opens': 2, 'seconds': 210})
+            refreshed_key = post({'action': 'pair'})[1]['key']
+            self.assertNotEqual(refreshed_key, key)
+            self.assertEqual(post({'action': 'stats'})[1]['stats'], stats)
+            self.assertEqual(self.request(port, report, {'event': '已锁定'}, key=key)[0], 403)
+            self.assertEqual(calls, [])
+            self.assertEqual(post({'action':'clear'})[0], 200)
+            self.assertEqual(post({'action':'stats'})[1]['stats']['veil_seconds'], 0)
+            self.assertEqual(post({'action':'disable'})[0], 200)
+            self.assertFalse(post(view(1, 'hidden'))[1]['ok'])
+            self.assertIsNone(post({'action':'stats'})[1]['stats'])
 
     def test_phone_reports_refresh_independent_view_without_chat_activity(self):
         import test_web as web
@@ -347,15 +401,77 @@ class MobileLanTest(TestCase):
             page.goto(f'http://127.0.0.1:{port}/mobile/?t={KEY}')
             page.get_by_role('button', name='切换到第 2 页').click()
             page.locator('[data-app-id="footprints"]').first.click()
-            page.get_by_text('配对快捷指令', exact=True).click()
+            with page.expect_response(lambda response: response.url.endswith('/api/mobile/activity')
+                    and (response.request.post_data_json or {}).get('view') == 'app') as paired_view:
+                page.get_by_text('配对快捷指令', exact=True).click()
+            self.assertTrue(paired_view.value.json()['ok'])
             page.get_by_text('复制配对码', exact=True).wait_for()
             page.reload()
             page.get_by_text('连接', exact=True).click()
+            page.get_by_text('复制配对码', exact=True).wait_for()
+            page.once('dialog', lambda dialog: dialog.accept())
+            with page.expect_response(lambda response: response.url.endswith('/api/mobile/activity')
+                    and (response.request.post_data_json or {}).get('action') == 'clear') as cleared:
+                page.get_by_text('清空记录', exact=True).click()
+            self.assertEqual(cleared.value.status, 200)
             page.get_by_text('复制配对码', exact=True).wait_for()
             page.get_by_text('测试连接 · 上报当前页面').click()
             page.get_by_text('连接成功', exact=False).wait_for()
             page.get_by_text('时间线', exact=True).click()
             page.get_by_text('前台', exact=True).wait_for()
+            browser.close()
+
+    @skipUnless(os.environ.get('VEIL_REQUIRE_CHAT_UI') == '1', 'requires a local browser')
+    def test_daily_duo_widget_uses_real_phone_stats_and_existing_picker(self):
+        import re
+
+        from playwright.sync_api import expect, sync_playwright
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, _), sync_playwright() as pw:
+            admin, report = '/api/mobile/activity', '/api/mobile/report'
+            key = json.loads(self.request(port, admin, {'action':'pair'})[2])['key']
+            now = datetime.now().astimezone()
+            event = f'{(now-timedelta(minutes=3)).isoformat()}|打开 地图\n{now.isoformat()}|离开 地图'
+            self.assertEqual(self.request(port, report, {'event':event}, key=key)[0], 200)
+            browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None)
+            page = browser.new_page(viewport={'width':430, 'height':932}, is_mobile=True, has_touch=True)
+            page.set_default_timeout(6000)
+            page.route('**/api/events?*', lambda route: route.fulfill(json={
+                'events': [], 'started_at': 1, 'ready': True, 'busy': False,
+                'activity_stats': {'runs': 4, 'calls': 7, 'most': {'name':'peek_screen','count':3},
+                                   'least': {'name':'my_log','count':1}},
+                'footprint_revision': 'fixture'}))
+            page.goto(f'http://127.0.0.1:{port}/mobile/?t={KEY}')
+            tile = page.locator('[data-app-id="activity"]').first
+            box = tile.bounding_box()
+            self.assertIsNotNone(box)
+            page.mouse.move(box['x'] + box['width']/2, box['y'] + box['height']/2)
+            page.mouse.down()
+            page.wait_for_timeout(450)
+            page.mouse.up()
+            page.get_by_role('button', name='小组件与风格').click()
+            page.get_by_role('button', name=re.compile('双人今日统计')).click()
+            page.get_by_role('button', name='完成', exact=True).click()
+            expect(page.get_by_text('今日双人足迹')).to_be_in_viewport(ratio=1)
+            expect(page.get_by_text(re.compile('最久 · 地图'))).to_be_visible()
+            expect(page.get_by_text('最常用 · peek_screen 3次')).to_be_visible()
+            expect(page.get_by_text('最少用 · my_log 1次')).to_be_visible()
+            page.set_viewport_size({'width': 375, 'height': 667})
+            card = page.get_by_text('今日双人足迹').locator('xpath=../..')
+            last = card.get_by_text(re.compile('^聊天 '))
+            bounds, item = card.bounding_box(), last.bounding_box()
+            self.assertLessEqual(item['y'] + item['height'], bounds['y'] + bounds['height'])
+            page.set_viewport_size({'width': 430, 'height': 932})
+            capture = os.environ.get('VEIL_DUO_WIDGET_CAPTURE')
+            if capture:
+                page.screenshot(path=capture)
+            # Frontend lifecycle records PWA foreground through the real paired route.
+            with page.expect_response(lambda response: response.url.endswith('/api/mobile/activity')
+                    and (response.request.post_data_json or {}).get('view') == 'chat') as observed:
+                page.goto(f'http://127.0.0.1:{port}/mobile/?view=chat&t={KEY}')
+            self.assertEqual(observed.value.status, 200)
+            data = json.loads((Path(folder)/'fixture'/'phone-activity.json').read_text(encoding='utf-8'))
+            self.assertIn('app', [row[1] for row in data['pwa']])
+            self.assertIn('chat', [row[1] for row in data['pwa']])
             browser.close()
 
     def test_phone_install_and_push_share_notification_icon_without_changing_chat_avatar(self):
@@ -666,6 +782,7 @@ class MobileLanTest(TestCase):
         import ssl
         from datetime import datetime, timedelta, timezone
         from http.client import HTTPSConnection
+
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import ec

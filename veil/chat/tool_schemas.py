@@ -33,12 +33,13 @@ def _p(typ, *, description=None, **kw):
     return {'type': typ, **({'description': description} if description else {}), **kw}
 
 
-_COUNT = {'count': _p('integer', description='Default 3.', minimum=1, maximum=10)}
+_COUNT = {'count': _p('integer')}
 CAPABILITY_HISTORY = _fn('patch_notes', description='Look up the dated record of when your abilities were added or changed. Read-only; it grants nothing.')
-AUTONOMY_HISTORY = _fn('my_log', description='Read your recent autonomous activities, newest first.', props=_COUNT)
+AUTONOMY_HISTORY = _fn('my_log', description='Activity or today’s tool counts.',
+    props={'view': _p('string', enum=['recent', 'today_stats']), **_COUNT})
 AUTONOMY_HISTORY_WITH_STATUS = _fn(
-    'my_log', description='See what you’ve been up to on your own, or check how many wakes you have left today. Read-only.',
-    props={'view': _p('string', description='Recent activities (default), or today’s wake count and remaining wakes.', enum=['recent', 'wakes_today']), **_COUNT})
+    'my_log', description='Activity, tool counts or wake quota.',
+    props={'view': _p('string', enum=['recent', 'wakes_today', 'today_stats']), **_COUNT})
 AUTONOMY_SET_NEXT_WAKE = _fn(
     'set_my_alarm',
     description=('Set an alarm to wake yourself at an exact local time, with a short note to your future self about why '

@@ -472,6 +472,8 @@ export default function App() {
         lastMessageText: previewChatText(lastChat?.content?.trim() || ""),
         quotes: favoriteMessages.filter(m => m.sender === "peter" && m.content && !m.media && (!m.kind || m.kind === "text")).map(m => m.content),
         lifeRevision: timeline.lifeRevision,
+        footprintRevision: timeline.snapshot?.footprint_revision,
+        activityStats: timeline.snapshot?.activity_stats,
         lastMessageTime: lastChat?.timestamp || "",
         lastMessageAuthor: lastChat?.sender === "user" ? userName : displayName,
         wallpaperUrl,
