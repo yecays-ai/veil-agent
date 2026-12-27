@@ -13,6 +13,7 @@ from veil.chat import delivery as chat_delivery, reply_cadence as chat_cadence, 
 from veil.chat.interactions import RecallRejected, execute_message_interact
 from veil.core.agent_types import ToolRejected, UserError, _ToolExecution, now
 from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
+from veil.core.model_settings import request_output_capacity
 from veil.integrations.mcp_local import change_local
 from veil.tools import approvals, pending_approvals as approval_requests, tool_failures
 from veil.tools.tool_activity import private_browser_tool
@@ -207,7 +208,7 @@ def _invoke_subagent_tool(chat, args, autonomy):
             candidate = models.delegate_choice(preferred)
             route = candidate['id']
             selected = replace(selected, provider=candidate['provider'], provider_name=candidate['name'])
-        tool_out, window = chat.model_router._output_capacity(selected, 'delegate', True)
+        tool_out, window = request_output_capacity(selected, 'delegate', True)
         step_cfg = replace(selected, max_output_tokens=tool_out or chat.cfg.tools.get('max_output_tokens', chat.cfg.max_output_tokens))
         deps = {'model': chat.model, 'step_cfg': step_cfg, 'context_window': window, 'router': chat.model_router,
                 'route': route, 'preferred': preferred, 'budget': chat.budget, 'store': chat.store, 'tools': chat.tools,

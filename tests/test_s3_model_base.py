@@ -357,7 +357,7 @@ class S3ModelBaseTests(unittest.TestCase):
 
     def test_historical_photo_does_not_block_text_only_alternative(self):
         from veil.chat.attachment_utils import project_media
-        from veil.core.model_routing import required_modalities
+        from veil.core.model_request import required_modalities
         part = {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,fixture'}, 'historical': True}
         msgs = [{'role': 'user', 'content': [{'type':'text','text':'earlier photo'}, part]},
                 {'role': 'assistant', 'content': 'Saw it'}, {'role': 'user', 'content': 'Hello'}]

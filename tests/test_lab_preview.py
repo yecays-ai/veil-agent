@@ -274,7 +274,7 @@ output_cny_per_million = "8"
             status_code = 400
             message = "This model does not support image input."
 
-        from veil.core.model_routing import is_image_input_rejection
+        from veil.core.model_request import is_image_input_rejection
         self.assertTrue(is_image_input_rejection(ProviderError()))
         self.assertFalse(is_image_input_rejection(RuntimeError("connection timed out")))
 

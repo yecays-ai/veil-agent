@@ -37,7 +37,8 @@ from veil.core.facts import (
     request_byte_size as request_byte_size,
 )
 from veil.core.model_client import make_model as make_model
-from veil.core.model_routing import ModelRouter, messages_have_images
+from veil.core.model_request import messages_have_images
+from veil.core.model_routing import ModelRouter
 from veil.core.model_settings import SettingsError
 from veil.paths import atomic_write_bytes
 from veil.persona import persona_versions

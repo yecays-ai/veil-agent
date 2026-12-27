@@ -194,6 +194,10 @@ def output_capacity(provider, data, role, tool_turn):
     return min(filter(None, caps), default=None), native_win
 
 
+def request_output_capacity(cfg, role, tool_turn):
+    return output_capacity(cfg.provider, cfg.models.data, role, tool_turn) if getattr(cfg, 'models', None) is not None else (None, None)
+
+
 def _provider_name(model_id, provider):
     return model_id.removeprefix(BUILTIN_PREFIX) if model_id.startswith(BUILTIN_PREFIX) else provider['endpoint_name']
 

@@ -12,9 +12,10 @@ import time
 
 from veil.core.agent_types import BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now
 from veil.core.budget import token_calibration_key
-from veil.core.facts import is_deepseek_official, is_openai_official, requires_user_wake_after_system, thinking_enabled
+from veil.core.facts import is_deepseek_official, requires_user_wake_after_system
 from veil.core.model_client import SubscriptionLimit, complete_reserved_request, invalid_payload
-from veil.core.model_settings import BUILTIN_PREFIX, PLAN_LOGIN, PLAN_PROTOCOL, TOKEN_PRICES, SettingsError, billing_route_key, output_capacity
+from veil.core.model_request import fit_attempt_output, is_image_input_rejection, messages_have_images, planning_output, prepare_request
+from veil.core.model_settings import BUILTIN_PREFIX, PLAN_LOGIN, PLAN_PROTOCOL, TOKEN_PRICES, SettingsError, billing_route_key
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 
@@ -130,58 +131,6 @@ def request_failed(chat, exc, provider, reason, attempts):
 def _model_info(cand):
     p = cand['provider']
     return {'id': cand['id'], 'channel': cand['name'], 'model': p['model'], 'label': p.get('label') or p['model']}
-
-
-def _portable_history(messages):
-    """Carry replies and tool results across routes without the previous provider's private fields."""
-    history = []
-    for message in messages:
-        if message.get('role') == 'assistant':
-            message = {k: v for k, v in message.items() if k in ('role', 'content', 'name', 'tool_calls')}
-            if calls := message.get('tool_calls'):
-                message['tool_calls'] = [{k: v for k, v in call.items() if k in ('id', 'type', 'function')} for call in calls]
-        history.append(message)
-    return history
-
-
-def required_modalities(messages, *, include_historical_images=False):
-    mods = set()
-    for m in (messages or ()):
-        if not isinstance(m, dict) or not isinstance(m.get('content'), list):
-            continue
-        for p in m['content']:
-            if not isinstance(p, dict):
-                continue
-            kind = p.get('type')
-            if kind == 'image_url' and (include_historical_images or not p.get('historical')):
-                mods.add('image')
-            elif kind == 'input_audio':
-                mods.add('audio')
-            elif kind == 'file':
-                mods.add('pdf')
-            elif kind in ('video', 'video_url', 'media'):
-                mods.add('video')
-            elif kind == 'media_reference' and not p.get('historical'):
-                mime = str(p.get('mime') or '')
-                if mime.startswith('audio/'):
-                    mods.add('audio')
-                elif mime == 'application/pdf':
-                    mods.add('pdf')
-                elif mime.startswith('video/'):
-                    mods.add('video')
-    return mods
-
-
-def messages_have_images(messages):
-    return 'image' in required_modalities(messages, include_historical_images=True)
-
-
-def is_image_input_rejection(exc):
-    status, detail = getattr(exc, 'status_code', None), str(getattr(exc, 'message', None) or exc).casefold()
-    return any(t in detail for t in ('image', 'vision', 'multimodal', '图片', '图像', '视觉')) and (
-        status in (400, 413, 415, 422) or any(
-            t in detail for t in ('not support', 'unsupported', 'does not support', 'invalid type',
-                                  'not allowed', 'unrecognized', 'unknown content', 'not implemented')))
 
 
 def _pricing_summary(provider):
@@ -454,39 +403,9 @@ class ModelRouter:
         return (f"Temporarily switched to authorized candidate {cand['id']} "
                 f"({cand['provider'].get('model')}, channel {cand['name']}) for this turn. Long-term default is unchanged."), '成功', 'swap_brain'
 
-    @staticmethod
-    def _output_capacity(cfg, role, tool_turn):
-        return output_capacity(cfg.provider, cfg.models.data, role, tool_turn) if getattr(cfg, 'models', None) is not None else (None, None)
-
-    def planning_output(self, cfg, role, *, tool_turn):
-        return replace(cfg, max_output_tokens=1) if self._output_capacity(cfg, role, tool_turn)[0] else cfg
-
-    def _fit_attempt_output(self, chat, cfg, role, model_messages, tools, *, tool_turn, reserved, input_tokens, short_receipt=False):
-        ceiling, window = self._output_capacity(cfg, role, tool_turn or tools is not None)
-        thinking_wake = role == 'autonomy' and tool_turn and not is_openai_official(cfg.provider) and thinking_enabled(cfg.provider)
-        base_ceiling = ceiling or cfg.max_output_tokens
-        ceiling = min(base_ceiling, 512) if (short_receipt or (thinking_wake and tools is None)) else base_ceiling
-        bg, notices = getattr(chat, 'bg', None), getattr(chat, 'user_notices', None)
-        wake_room = None
-        if role == 'autonomy' and tools is not None and bg and bg.run_id and bg.run_budget is not None:
-            wake_room = bg.run_budget - chat.budget.wake_cost(cfg.id, bg.run_id)
-        has_bg = any(m and m.active_context() for m in (getattr(notices, 'subagents', None), getattr(notices, 'host_jobs', None)))
-        tokens, input_tokens = chat.budget.fit_request(
-            cfg, ceiling, messages=model_messages, tools=tools, reserved=reserved or Decimal(0), remaining_cny=wake_room,
-            context_window=window, estimated_input_tokens=input_tokens, output_budget_divisor=2 if role == 'peter' and has_bg else 1)
-        if tokens < 1:
-            raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
-        opts = cfg.provider.get('_request_options', {})
-        has_effort = 'reasoning_effort' in opts or 'reasoning_effort' in opts.get('extra_body', {})
-        if thinking_wake and not has_effort and (tokens <= 4096 or getattr(self.turn, 'autonomy_no_thinking', False)):
-            self.turn.autonomy_no_thinking = True
-            cfg = replace(cfg, provider={**cfg.provider, 'thinking': 'prefer_disabled'})
-        return replace(cfg, max_output_tokens=tokens), input_tokens
-
     def _prepare_candidate(self, base_cfg, budget, model, candidate, role, messages, tools, *, autonomy=False, budget_preflight=False,
                            select_only=False, switched_tool_route=False, precomputed_tokens=None, ignore_cooldown=False,
                            media_dir=None, transcribe=None, hold=None):
-        from veil.chat.attachment_utils import outbound_voice_receipts, project_media
         cfg, mid = self._candidate_cfg(base_cfg, candidate, role, tools, autonomy=autonomy), candidate['id']
         budget.require_verified()
         if cfg.models is not None:
@@ -497,53 +416,10 @@ class ModelRouter:
         if (health := self.candidate_health(mid, cfg.provider))['in_cooldown'] and not ignore_cooldown:
             return f"in_cooldown:{health['cooldown_until']}", None
         history = messages if select_only else self._candidate_messages(cfg.provider, messages)
-        if switched_tool_route:
-            history = _portable_history(history)
-        proto = cfg.provider.get('protocol', 'openai')
-        mod = cfg.provider.get('input_modalities')
-        has_mod = isinstance(mod, list) and bool(mod)
-        allow_image = (not has_mod) or ('image' in mod)
-        allow_audio = (not has_mod) or ('audio' in mod)
-        allow_pdf = (not has_mod) or ('pdf' in mod)
-        allow_video = proto == 'gemini_native' and ((not has_mod) or ('video' in mod))
-        needed = required_modalities(history)
-        if 'video' in needed and not allow_video:
-            return 'video_unsupported', None
-        if has_mod and not candidate.get('is_default'):
-            for m in ('image', 'video', 'audio', 'pdf'):
-                if m in needed and m not in mod:
-                    return f'{m}_unsupported', None
-        media = dict(protocol=proto, images=allow_image, audio=allow_audio, files=allow_pdf, video=allow_video)
-        projected = project_media(history, **media)
-        if projected is None:
-            return 'pdf_unsupported' if 'pdf' in needed else 'video_unsupported', None
-        history = projected
-        tokens = precomputed_tokens if history is messages else None
-        if tokens is None and history is not None:
-            tokens = budget.input_tokens(cfg, history, tools)
-        if tokens is not None and tokens > cfg.provider['max_input_tokens']:
-            return 'context_too_long', None
-        outbound = history
-        if media_dir is not None and not select_only:
-            outbound = project_media(history, **media, media_dir=media_dir, transcribe=transcribe)
-            if outbound is None:
-                return 'pdf_unsupported' if 'pdf' in needed else 'video_unsupported', None
-        outbound, voice_listens = outbound_voice_receipts(outbound)
-        if outbound != history:
-            # Inline media loses its stored token/size metadata when projected for a provider.
-            # Keep the larger estimate so a conversion can never make the request look cheaper.
-            projected_tokens = budget.input_tokens(cfg, outbound, tools)
-            tokens = projected_tokens if tokens is None else max(tokens, projected_tokens)
-            if tokens > cfg.provider['max_input_tokens']:
-                return 'context_too_long', None
-        if budget_preflight or select_only:
-            ceiling, window = self._output_capacity(cfg, role, tools is not None or role == 'autonomy')
-            available, _ = budget.fit_request(
-                cfg, ceiling or cfg.max_output_tokens, messages=outbound, tools=tools,
-                context_window=window, estimated_input_tokens=tokens, reserved=budget.matching_hold(hold) or Decimal(0))
-            if available < 1:
-                return 'budget_insufficient', None
-        return '', (cfg, history, outbound, tokens, voice_listens)
+        return prepare_request(cfg, budget, role, history, tools, is_default=candidate.get('is_default'),
+                               budget_preflight=budget_preflight or select_only, switched_tool_route=switched_tool_route,
+                               precomputed_tokens=precomputed_tokens if history is messages else None,
+                               media_dir=None if select_only else media_dir, transcribe=transcribe, hold=hold)
 
     def alternatives(self, chat, role, messages, tools, *, wider_than=0):
         for c in self._ordered_candidates(chat.cfg, role)[1:]:
@@ -568,13 +444,13 @@ class ModelRouter:
         if not candidates:
             raise RequestNotSent('当前没有已授权的模型，未发送下一次请求。')
         first = self._candidate_cfg(chat.cfg, candidates[0], role, tools, autonomy=chat.turn.autonomy)
-        cfg = self.planning_output(first, role, tool_turn=tool_turn)
+        cfg = planning_output(first, role, tool_turn=tool_turn)
         try:
             return chat.budget.reserve(cfg, messages=messages, tools=tools)[0]
         except BudgetExceeded:
             for alt_cfg, tokens in self.alternatives(chat, role, messages, tools):
                 try:
-                    cfg = self.planning_output(alt_cfg, role, tool_turn=tool_turn)
+                    cfg = planning_output(alt_cfg, role, tool_turn=tool_turn)
                     return chat.budget.reserve(cfg, estimated_input_tokens=tokens)[0]
                 except BudgetExceeded:
                     continue
@@ -641,8 +517,8 @@ class ModelRouter:
                     if hold and reserved is None:
                         chat.budget.release_not_sent(hold)
                         hold = None
-                    cand_cfg, tokens = self._fit_attempt_output(
-                        chat, cand_cfg, role, model_msgs, tools, tool_turn=tool_turn, reserved=reserved,
+                    cand_cfg, tokens = fit_attempt_output(
+                        chat, self.turn, cand_cfg, role, model_msgs, tools, tool_turn=tool_turn, reserved=reserved,
                         input_tokens=tokens, short_receipt=short_receipt)
                     attempt_res, _ = chat.budget.reserve(cand_cfg, estimated_input_tokens=tokens, hold=hold)
                     hold = None
