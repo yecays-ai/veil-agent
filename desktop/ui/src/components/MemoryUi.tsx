@@ -93,19 +93,13 @@ export function useMemoryDraftGuard(busy: boolean, dirty: boolean, prompt: strin
 export function useLatestSeq() {
   const ref = useRef(0);
   useEffect(() => () => { ref.current++; }, []);
-  return {
-    next: () => ++ref.current,
-    current: () => ref.current,
-    isCurrent: (seq: number) => seq === ref.current,
-    invalidate: () => { ref.current++; },
-  };
+  return ref;
 }
 
 export function useMemoryRequest<T>(receive: (data: T) => void, setError: (message: string) => void) {
-  const sequence = useRef(0);
+  const sequence = useLatestSeq();
   const [loading, setLoading] = useState(false);
   const cancel = () => { sequence.current++; setLoading(false); };
-  useEffect(() => () => { sequence.current++; }, []);
 
   async function load(url: string) {
     const id = ++sequence.current;

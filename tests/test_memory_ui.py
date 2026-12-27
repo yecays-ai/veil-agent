@@ -288,7 +288,7 @@ window.veilDesktop = new Proxy({
         page.get_by_role('button',name='取消',exact=True).click()
         page.get_by_role('button',name='编辑',exact=True).click()
         expect(editor).to_have_value(newer)
-        edited = newer.replace('purple', 'teal')
+        edited = newer.replace('purple', 'teal').replace('The familiar', 'The changed')
         editor.fill(edited)
         page.get_by_role('button', name='保存', exact=True).click()
         page.wait_for_function("async ([id, text]) => (await window.fixtureRequest('/api/memory/library?id=' + id)).data.items[0].body_exact === text", arg=[memory_id, edited])
@@ -300,14 +300,25 @@ window.veilDesktop = new Proxy({
             window.veilDesktop.request = async (path, body) => {
                 const response = await request(path, body);
                 if (path.endsWith('/restore-version')) await new Promise(resolve => window.resumeRestore = resolve);
+                if (path.startsWith('/api/memory/read?') && !window.resumeRaw)
+                    await new Promise(resolve => window.resumeRaw = resolve);
                 return response;
             };
         }""")
+        page.get_by_text("原始文件与来源", exact=True).click()
+        page.wait_for_function("() => !!window.resumeRaw")
         self.versions(page).click()
         page.wait_for_function("() => !!window.resumeRestore")
         edit = page.get_by_role('button', name='编辑', exact=True)
         self.assertTrue(edit.is_disabled())
         page.evaluate("() => window.resumeRestore()")
+        expect(edit).to_be_enabled()
+        page.evaluate("() => window.resumeRaw()")
+        page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        raw = page.get_by_text("原始文件与来源", exact=True)
+        raw.click()
+        expect(raw.locator("xpath=..//pre")).to_contain_text("The familiar observatory")
+        expect(raw.locator("xpath=..//pre")).not_to_contain_text("The changed observatory")
         edit.click()
         expect(editor).to_have_value(full)
         self.assertEqual(events.events()[event_id]['story'], full)
