@@ -1184,6 +1184,36 @@ class BackgroundFlowTests(Fixture):
         self.assertIn('Boat', self.native.invoke('read_memory', {'memory_id': mid})[0])
         self.assertFalse(self.memory.is_archived(mid))
 
+    def test_withdrawn_revision_restores_valid_evidence_for_dream_and_relationship(self):
+        from test_learned_context import add_note
+
+        from veil.brain.cognitive_consolidation import CognitiveConsolidator
+
+        self.cfg.profile = {'file': 'learned-context.json', 'learned': True}
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        self.chat_row('2026-11-20T10:00:00+08:00', 'Meet on Friday.', 'first')
+        self.model.entries = [{'title': 'Trip', 'text': 'Meet on Friday.', 'messages': [1]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        mid, = self.rows()
+        self.model.entries = []
+        self.chat_row('2026-11-20T10:01:00+08:00', 'Meet on Sunday.', 'later')
+        self.model.updates = [{'id': mid, 'messages': [1], 'text': 'Meet on Sunday.'}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        delete_messages(chat, ['later'])
+        self.open_memory(feature.budget)
+        chat = Chat(self.cfg, self.store, feature.budget, Mock(), memory=self.memory)
+        dream = CognitiveConsolidator(self.cfg, self.store, feature.budget, Mock(),
+                                     memory=self.memory, profile=chat.profile, now_fn=feature.budget.clock)
+        payload = dream._build_payload(dream.select_batch(dream._load_state(), dream.settings()))
+        item = next(m for m in payload['new_experiences'] if m['ref'] == 'memory:' + mid)
+        self.assertIn('chat:first', item['user_chat_refs'])
+        self.assertNotIn('chat:later', item['user_chat_refs'])
+        self.assertIn('Meet on Friday.', item['excerpt'])
+        self.assertEqual(add_note(chat.profile, 'relationship', 'Meet on Friday.', status='confirmed',
+                                  sources=['memory:' + mid])[1], '成功')
+        self.assertEqual(chat.profile.relationship_items()[0]['status'], 'confirmed')
+
     def test_legacy_rewrite_restores_unabridged_prose_without_a_saved_sequence(self):
         feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
         original = "I mistook it for a star. " * 25 + "Then I saw the wick."

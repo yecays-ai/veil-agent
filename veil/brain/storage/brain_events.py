@@ -153,12 +153,17 @@ def append_ledger(connection, kind, row, *, source_file='__live__', source_seq=N
 
 
 def chat_revisions(connection, event_ids, *, cards=()):
-    """A later rephrasing does not undo the last chat-backed revision's evidence boundary."""
+    """A rephrasing retains the chat evidence boundary; rolling back to earlier prose removes later boundaries."""
     rows = connection.execute("""
-        SELECT r.event_id,r.id,r.payload_json FROM json_each(?) e JOIN event_ledger r ON r.id=(
+        SELECT r.event_id,r.id,r.payload_json FROM json_each(?) e
+        JOIN events ev ON ev.event_id=e.value JOIN event_ledger r ON r.id=(
             SELECT id FROM event_ledger WHERE event_id=e.value AND kind='event-revision'
             AND json_valid(payload_json) AND json_extract(payload_json,'$.state') IN ('done','superseded')
             AND json_extract(payload_json,'$.source.kind')='chat'
+            AND (json_extract(payload_json,'$.state')='done' OR json_extract(ev.payload_json,'$.revision_id') IS NOT NULL)
+            AND id<=COALESCE((SELECT max(active.id) FROM event_ledger active WHERE active.event_id=e.value
+                AND active.kind='event-revision' AND json_extract(active.payload_json,'$.revision_id')=
+                    json_extract(ev.payload_json,'$.revision_id')),id)
             ORDER BY json_extract(payload_json,'$.state')='done' DESC,id DESC LIMIT 1)
     """, (_as_json(list(event_ids)),))
     revisions = {eid: dict(json.loads(raw), ledger_id=seq) for eid, seq, raw in rows}
