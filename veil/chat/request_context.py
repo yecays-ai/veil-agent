@@ -745,8 +745,8 @@ def prepare_request(chat, request, text, *, dropped, stamp, autonomy, persist_us
         note = heart_context(chat.store, chat.cfg, replies, getattr(chat, 'history_window', {}).get('cutoff'), now_stamp=stamp, autonomous=autonomy)
         request.thought_sources = private_note_sources(chat, replies)
         ch = 'glance_shown_at' if (chat.bg and chat.bg.is_glance) else 'shown_at' if autonomy else 'chat_shown_at'
-        if note or (ideas := chat.thoughts.offer(ch, request.thought_sources)):
-            ideas = chat.thoughts.offer(ch, request.thought_sources) if note else ideas
+        ideas = chat.thoughts.offer(ch, request.thought_sources)
+        if note or ideas:
             if note:
                 request.heart_time, request.projected_heart = note['time'], note['text']
             payload = {**(note or {}), **({'ideas': {k: v[1] for k, v in ideas.items()}} if ideas else {})}

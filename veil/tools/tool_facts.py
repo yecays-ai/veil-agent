@@ -184,8 +184,9 @@ def interrupted_wake_tools(rows, wake_id):
             item['state'] = '结果未确认'
         if row.get('result_state') in ('结果过长', '已截断'):
             item['result_state'] = row['result_state']
-        if isinstance(row.get('lab_outputs'), list):
-            item['lab_outputs'] = row['lab_outputs']
+        for field in ('lab_outputs', 'queued_ids'):
+            if isinstance(row.get(field), list):
+                item[field] = row[field]
         tools.append(item)
     return tools
 

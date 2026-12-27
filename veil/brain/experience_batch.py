@@ -1,19 +1,28 @@
 """Select a resumable slice of visible chat and identify its evidence and checkpoint."""
+import json
 from datetime import timedelta
 
+from veil import prompts
+from veil.brain.event_story import preview
 from veil.brain.recent_experiences import chat_source_version, visible_chat
 from veil.brain.storage.primitives import aware_record_time, narrative_parts
-from veil.core.agent_types import message_id_for
+from veil.core.agent_types import UserError, character_name, message_id_for, user_name
+from veil.core.facts import native_token_limits
 
 BACKFILL = timedelta(days=3)
 MESSAGE_CHARS = 1500
 REQUEST_CHARS = 12000
 MAX_OUTPUT_TOKENS = 8000
+MAX_ENTRIES = 2
+
+
+def has_cursor(event):
+    return event.get('kind') in ('checkpoint', 'start')
 
 
 def cursor(rows, events, now):
     for event in reversed(events):
-        if event.get('kind') not in ('checkpoint', 'start'):
+        if not has_cursor(event):
             continue
         mid = event.get('through_message_id')
         next_id = event.get('next_message_id')
@@ -67,17 +76,19 @@ def chunk_progress(events):
     for event in reversed(events):
         if event.get('kind') == 'chunk-progress':
             return event
-        if event.get('kind') in ('checkpoint', 'start'):
+        if has_cursor(event):
             return event.get('progress')
     return None
 
 
 def batch_resume(events):
     return next((e for e in reversed(events)
-                 if e.get('kind') in ('checkpoint', 'start') or 'next_batch_limit' in e), {})
+                 if has_cursor(e) or 'next_batch_limit' in e), {})
 
 
 def next_batch(pending, resume, cap):
+    if (end := resume.get('retry_through')) and not any(item['id'] == end for item in pending):
+        resume = {}
     continuation = resume.get('next_batch_limit')
     char_limit = min(resume.get('next_batch_chars', REQUEST_CHARS),
                      max(1, REQUEST_CHARS * cap // MAX_OUTPUT_TOKENS))
@@ -91,11 +102,79 @@ def next_batch(pending, resume, cap):
             break
         batch.append(dict(item))
         used += len(item['text'])
-    more = len(batch) < len(pending) or batch[-1].get('partial')
-    return batch, {'next_batch_limit': limit, 'next_batch_chars': char_limit} if more else {}
+    return batch
 
 
-def checkpoint(batch, reason):
+def _fit_candidates(candidates, fits):
+    fitted = []
+    for item in candidates:
+        if not fits(fitted + [item]):
+            body = item['text']
+            item = dict(item, whole=False, text_truncated=True)
+            low, high = 0, len(body)
+            while low < high:
+                mid = (low + high + 1) // 2
+                item['text'] = preview(body, mid)
+                if fits(fitted + [item]):
+                    low = mid
+                else:
+                    high = mid - 1
+            item['text'] = preview(body, low)
+            if not item['text']:
+                break
+        fitted.append(item)
+    return fitted
+
+
+def _message(row, number, user, name):
+    item = {'n': number, 'time': row['time'].strftime('%Y-%m-%d %H:%M'),
+            'from': user if row['role'] == 'user' else name, 'text': row['text']}
+    if own := row.get('own'):
+        item['sent_on_your_own'] = 'after: ' + own if isinstance(own, str) else 'during one of your autonomous wakes'
+    return item
+
+
+def prepare_request(pending, resume, *, cfg, budget, now, load_earlier):
+    """Fit the chat first. Only search earlier memories for the slice that will actually be sent."""
+    cap = min(MAX_OUTPUT_TOKENS, cfg.max_output_tokens)
+    batch = next_batch(pending, resume, cap)
+    first_day, user = batch[0]['time'], user_name(cfg)
+    prompt = prompts.text('memory.experience.prompt').format(
+        entry_chars=0, update_chars=0, max_entries=MAX_ENTRIES, user_name=user, character_name=character_name(cfg),
+        example_date=f'{first_day.strftime("%b")} {first_day.day} or {first_day.month}月{first_day.day}日')
+
+    now = now.astimezone(first_day.tzinfo).strftime('%Y-%m-%d %H:%M')
+
+    def build(messages, cands=()):
+        earlier = [c if c['whole'] else dict(c, too_long_to_rewrite=True) for c in cands]
+        data = {'local_time_now': now, 'earlier_entries': earlier, 'messages': messages}
+        return [{'role': 'system', 'content': cfg.persona}, {'role': 'system', 'content': prompt},
+                {'role': 'user', 'content': json.dumps(data, ensure_ascii=False, separators=(',', ':'))}]
+
+    max_input = cfg.provider['max_input_tokens']
+    _, window = native_token_limits(cfg.provider)
+    window = window or max_input
+    overhead = budget.input_tokens(cfg, build([]))
+    space = min(max_input, window - min(cap, max(1, (window - overhead) // 2)))
+
+    while True:
+        messages = [_message(row, n, user, cfg.name) for n, row in enumerate(batch, 1)]
+        if budget.input_tokens(cfg, build(messages)) <= space:
+            break
+        if len(batch) > 1:
+            batch = batch[:len(batch) // 2]
+            continue
+        first = batch[0]
+        if len(first['text']) <= 1:
+            raise UserError('经历整理的模型上下文放不下提示和一条消息，聊天记录已保留。')
+        batch = [dict(first, text=first['text'][:len(first['text']) // 2], partial=True)]
+
+    earlier = load_earlier(batch)
+    candidates = _fit_candidates(earlier, lambda items: budget.input_tokens(cfg, build(messages, items)) <= space)
+    return batch, candidates, build(messages, candidates)
+
+
+def checkpoint(batch, reason, *, more, resume):
     last = batch[-1]
     complete = [it for it in batch if not it.get('partial') and it['chunk'] == it['chunks'] - 1]
     mark = ({'through_message_id': complete[-1]['id'], 'through_position': complete[-1]['position'] + 1,
@@ -110,6 +189,12 @@ def checkpoint(batch, reason):
                     'offset': last.get('offset', 0) + len(last['text'])}
     if progress:
         mark['progress'] = dict(progress, version=last['version'])
+    if more:
+        # Only the truncated span needs the smaller request. Later chat uses the current capacity.
+        mark['next_batch_limit'] = MAX_OUTPUT_TOKENS // 64
+        if (end := resume.get('retry_through')) and not any(it['id'] == end for it in complete):
+            mark.update(retry_through=end, next_batch_limit=resume['next_batch_limit'],
+                        next_batch_chars=resume['next_batch_chars'])
     return mark
 
 
@@ -129,11 +214,14 @@ def source_key(batch, ids):
     for row in batch:
         if row['id'] not in ids:
             continue
-        # The first fragment keeps its identity when an edit makes the message fit in one piece.
+        # Distinguish prefixes that start at the same offset but cover different amounts of text.
         key = row['id']
         if row['chunk']:
             key += f"#{row['chunk']}"
-        if row.get('offset'):
-            key += f"@{row['offset']}"
+        if row.get('offset') or row.get('partial'):
+            offset = row.get('offset', 0)
+            key += f'@{offset}'
+            if row.get('partial'):
+                key += f"-{offset + len(row['text'])}"
         parts.append(key)
     return 'chat:' + '|'.join(parts)

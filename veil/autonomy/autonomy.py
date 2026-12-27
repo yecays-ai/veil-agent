@@ -18,7 +18,7 @@ from veil.core.agent_types import (
     character_chat_text, identity_text, now,
 )
 from veil.core.facts import (
-    activity_view, short_activity_text as _short_context_value, tool_state,
+    activity_deliveries, activity_note, activity_view, short_activity_text as _short_context_value, tool_state, unconfirmed_step,
 )
 from veil.core.model_settings import activity_paused
 from veil.paths import atomic_write_bytes
@@ -436,11 +436,11 @@ class AutonomyController:
             pending.release_unsent_budget_grant(wake_id)
         tools = interrupted_wake_tools(self.chat.store.read_incremental(f'{character}/tools.jsonl'), wake_id)
         self._append({
-            'started_at': wake_id, 'finished_at': now(), 'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
+            'started_at': wake_id, 'finished_at': now(), 'note': '', 'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
             'tools': tools, 'lab_files_changed': lab_files_changed(tools),
             'result': '部分完成' if any(i['state'] in ('成功', '已降级', '部分完成', '结果未确认') for i in tools) else '失败',
-            'result_reason': '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。', 'current_focus': '',
-            'next_step': '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。',
+            'result_reason': '后台任务中断。', 'current_focus': '',
+            'next_step': unconfirmed_step(tools),
             'cost_cny': str(budget.wake_cost(character, wake_id, recover_legacy=True)),
         })
         self.active_path.unlink(missing_ok=True)
@@ -618,9 +618,9 @@ class AutonomyController:
                 last_user = f'\nLast user message: {snippet(prior_user, 80)}'
         task = self.chat.long_tasks.read()
         active_task = task.get('title', '')[:80] if task and task.get('status') != 'completed' and not self._task_is_stale(task, stamp) else '(none)'
-        prev = activity_view(self.rows[-1]) if self.rows else None
-        focus = _short_context_value((prev or {}).get('current_focus'), 80) if prev else ''
-        next_step = _short_context_value((prev or {}).get('next_step'), 80) if prev else ''
+        prev = activity_view(self.rows[-1]) if self.rows else {}
+        focus = _short_context_value(prev.get('current_focus') or activity_note(prev), 80)
+        next_step = _short_context_value(prev.get('next_step'), 80)
         reason_line = f'\nWake reason: {_short_context_value(wake_reason, 100)}' if wake_reason else ''
         life_line = ''
         try:
@@ -633,11 +633,8 @@ class AutonomyController:
                     life_line = '\nDue life items: ' + '; '.join(_short_context_value(clue, 80) for clue in clues[:3])
         except (OSError, ValueError, AttributeError):
             pass
-        return (f'Recent chat:\n{recent}{last_user}{reason_line}{life_line}\nActive long task: {active_task}'
-                f'\nPrevious wake focus: {focus or "(none)"}\nPrevious wake next step: {next_step or "(none)"}')[:800]
-
-    def _threads_text(self):
-        return wake_context.threads_text(*wake_context.thread_lines(self.rows)) if self.chat.cfg.autonomy.get('threads', True) and len(self.rows) >= 2 else ''
+        return (f'Recent chat:\n{recent}{last_user}{reason_line}\nActive long task: {active_task}'
+                f'\nPrevious wake focus: {focus or "(none)"}\nPrevious wake next step: {next_step or "(none)"}{life_line}')[:800]
 
     def _reads_text(self):
         if not self.chat.cfg.autonomy.get('threads', True) or not self.rows:
@@ -707,7 +704,7 @@ class AutonomyController:
                     state.reset_claim()
             return
         started_at, self.active = now(), True
-        record = {'started_at': started_at, 'finished_at': None, 'decision': '', 'reason': '', 'tools': [],
+        record = {'started_at': started_at, 'finished_at': None, 'note': '', 'decision': '', 'reason': '', 'tools': [],
                   'lab_files_changed': [], 'result': '失败', 'result_reason': '', 'current_focus': '', 'next_step': '', 'cost_cny': '0'}
         delivery, grant, budget_exhausted, bg, turn = ExitStack(), Decimal(0), False, None, None
         try:
@@ -751,6 +748,8 @@ class AutonomyController:
                 record.update(result='搁置', result_reason=f'达到每次 {limit} 个工具步骤的硬上限。')
             elif self.should_yield() and not self.activity.enabled():
                 record.update(result='被打断', result_reason='自主活动已暂停。')
+            elif any(i.get('state') == '已暂缓' for i in record['tools']):
+                record.update(result='搁置', awaiting_delivery=True, result_reason='消息已排队，尚未确认送达。')
             else:
                 record.update(result='完成' if any(i.get('state') == '成功' for i in record['tools']) else '搁置',
                               result_reason=f'按 {self.chat.cfg.name} 本次决定结束。')
@@ -793,7 +792,7 @@ def _activity_history(chat, rows):
     if not rows:
         return []
     receipts = chat.budget.wake_receipts(chat.cfg.id, (r.get('started_at') for r in rows))
-    return [{**activity_view(r), **receipts.get(r.get('started_at'), {})} for r in rows]
+    return [{**activity_view(r), **receipts.get(r.get('started_at'), {})} for r in activity_deliveries(chat.store, chat.cfg, rows)]
 
 
 def activity_command(chat, controller=None):

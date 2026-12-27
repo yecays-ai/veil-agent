@@ -49,6 +49,8 @@ class BrainArchitectureGateTests(unittest.TestCase):
             "from veil.brain.recall import brain_retrieval\n",
             "def f():\n    import veil.brain.recall.recall_rotation as rr\n",
             "from .. import learned_evidence\n",
+            "from .. import dream_batch\n",
+            "from ..experience_batch import next_batch\n",
             "from ..event_story import story_projection\n",
             "from veil.server import http_routes\n",
             "from veil.core.veil_agent import Chat\n",

@@ -277,18 +277,17 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertFalse([row for row in entries if row['id'] == 'o25'][0]['requires_approval'])
 
     def test_dream_sees_sources_and_skips_a_protected_item(self):
-        from veil.brain import dream_profile
-        from veil.brain.cognitive_consolidation import CognitiveConsolidator, parse_consolidation_output
+        from veil.brain import dream_batch, dream_profile
+        from veil.brain.cognitive_consolidation import parse_consolidation_output
         self.seed(relationship=[
             item('u', '她不喜欢被追问行程。', source='user'),
             item('c', '他记得她喜欢安静的店。', status='uncertain'),
         ])
         chat = self.chat()
-        stub = SimpleNamespace(profile=chat.profile, _now=lambda: '2026-12-11T20:00:00')
-        snap = CognitiveConsolidator._existing_cognition_snapshot(stub)
+        snap = chat.consolidation.evidence.snapshot()
         batch = {'existing_cognition': snap, 'new_memories': [], 'anchor_memories': [],
                  'autonomy_items': [], 'previous_night': None}
-        payload = CognitiveConsolidator._build_payload(stub, batch)
+        payload = dream_batch.build_payload(batch, as_of='2026-12-11T20:00:00')
         self.assertEqual(2, len(payload['existing_cognition']['relationship']))
         self.assertEqual(list, type(payload['existing_cognition']['relationship'][0]['sources']))
 

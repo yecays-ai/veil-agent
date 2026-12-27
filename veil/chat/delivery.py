@@ -114,6 +114,7 @@ class TurnState:
     next_reservation: str | None = None
     transient_image_rejected: bool = False
     tool_summaries: list = field(default_factory=list)
+    queued_message_ids: list = field(default_factory=list)
     tool_stop_reason: str = ''
     autonomy_interrupted: bool = False
     autonomy_step_limited: bool = False
@@ -979,6 +980,7 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
                     if pending or (bg and callable(bg.composing_active) and bg.composing_active()):
                         chat._held_autonomy_messages = pending = {} if pending is None else pending
                         pending[key] = event, output
+                        chat.turn.queued_message_ids.append(mid)
                         return queued
                 if cond is not None:
                     chat._autonomy_delivery_committing = object()

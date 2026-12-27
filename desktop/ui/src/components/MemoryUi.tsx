@@ -117,14 +117,14 @@ export function useMemoryRequest<T>(receive: (data: T) => void, setError: (messa
   return { sequence, loading, load, cancel };
 }
 
-export function useMemoryRead<T>(url: string | null, receive: (data: T) => void, setError: (message: string) => void, extraDep?: unknown) {
+export function useMemoryRead<T>(url: string | null, receive: (data: T) => void, setError: (message: string) => void) {
   const request = useMemoryRequest(receive, setError);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     if (url) void request.load(url);
     else request.cancel();
-  }, [url, revision, extraDep]);
-  return { ...request, revision, reload: () => setRevision((value) => value + 1) };
+  }, [url, revision]);
+  return { ...request, reload: () => setRevision((value) => value + 1) };
 }
 
 export function MemoryViewHeader<T extends string>({
