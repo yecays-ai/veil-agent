@@ -1,5 +1,5 @@
 import {Segmented} from './Segmented';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ChevronRight,
   Plus,
@@ -32,7 +32,7 @@ export type DesktopDrawerType = null | 'add' | 'settings' | 'api_budget';
 
 interface DesktopWorkspaceProps {
   settings: Omit<React.ComponentProps<typeof SettingsPage>, 'onOpenWallet' | 'onOpenApiBudget'>;
-  wallet: Omit<React.ComponentProps<typeof WalletPage>, 'activeMember' | 'onChangeMember' | 'onOpenApiBudget' | 'embedded'>;
+  wallet: Omit<React.ComponentProps<typeof WalletPage>, 'activeMember' | 'onChangeMember' | 'onOpenApiBudget'>;
   activeCardSide: MemberId;
   transactions: TransactionItem[];
   recordsFilter: RecordsFilterState;
@@ -77,7 +77,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
     monthKey?: string
   ) => {
     onChangeRecordsFilter({
-      monthKey: monthKey ?? currentMonthKey(),
+      monthKey: monthKey ?? 'current',
       member: 'all',
       type,
       category,
@@ -85,7 +85,16 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
     setCenterMode('records');
   };
 
-  const walletProps={...wallet, embedded:true, onOpenApiBudget:openBudget, onChangeMember:()=>{}};
+  const walletProps = {...wallet, onOpenApiBudget: openBudget};
+  const lanAccounts = useRef<HTMLDivElement>(null);
+  const peterPocket = useRef<HTMLElement>(null);
+  const openWallet = (side: MemberId) => {
+    setDrawer(null);
+    const panel = side === 'lan' ? lanAccounts.current : peterPocket.current;
+    panel?.focus({preventScroll: true});
+    panel?.scrollIntoView({block: 'start'});
+    if (side === 'peter') panel?.scrollTo({top: 0});
+  };
   const apiOver = todayApiCost > dailyApiLimit;
 
   return (
@@ -170,9 +179,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               onSelectSide={onSelectCardSide}
               onOpenBgPicker={onOpenBgPicker}
               onOpenBudgetEditor={onOpenBudgetEditor}
-              onOpenWalletDetail={(side) => {
-                onSelectCardSide(side);
-              }}
+              onOpenWalletDetail={openWallet}
             />
 
             <PeriodSummaryCard
@@ -180,7 +187,9 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               onSelectPeriod={(period)=>{onChangeRecordsFilter({monthKey:period,member:"all",type:"all",category:"all"});setCenterMode("records")}}
             />
 
-            <WalletPage {...walletProps} activeMember="lan" />
+            <div ref={lanAccounts} tabIndex={-1}>
+              <WalletPage {...walletProps} activeMember="lan" />
+            </div>
           </aside>
 
           {/* CENTER COLUMN: Switchable Overview (Trends + Category Breakdown) / Records / Reports */}
@@ -235,7 +244,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
           </main>
 
           {/* RIGHT COLUMN: Peter's Complete Pocket Wallet (Reward/Spend/Fine, Piggy Bank & Receipts) */}
-          <aside className="col-span-4 xl:col-span-4 h-full overflow-y-auto overscroll-contain no-scrollbar pb-8">
+          <aside ref={peterPocket} tabIndex={-1} className="col-span-4 xl:col-span-4 h-full overflow-y-auto overscroll-contain no-scrollbar pb-8">
             <WalletPage {...walletProps} activeMember="peter" />
           </aside>
         </div>
@@ -298,7 +307,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               {drawer === 'settings' && (
                 <SettingsPage
                   {...settings}
-                  onOpenWallet={() => setDrawer(null)}
+                  onOpenWallet={openWallet}
                   onOpenApiBudget={openBudget}
                 />
               )}

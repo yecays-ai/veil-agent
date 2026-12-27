@@ -33,15 +33,32 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
   const names = useMemberNames();
   const [query, setQuery] = useState('');
 
-  const currentMonth=shiftMonth(filter.monthKey.length===7?filter.monthKey:currentMonthKey());
-  const earliest=transactions.reduce((key,t)=>t.monthKey<key?t.monthKey:key,shiftMonth(currentMonthKey(),-119).key);
-  const latest=transactions.reduce((key,t)=>t.monthKey>key?t.monthKey:key,currentMonthKey());
-  const canPrevMonth=currentMonth.key>earliest;
-  const canNextMonth=currentMonth.key<latest;
+  const current = currentMonthKey();
+  const period = filter.monthKey === 'current' ? current
+    : filter.monthKey === 'year' ? current.slice(0, 4) : filter.monthKey;
+  const fixedLabel = period === 'today' ? '今日' : period === 'week' ? '本周' : null;
+  const annual = /^\d{4}$/.test(period);
+  const label = fixedLabel ?? (annual ? period + '年' : shiftMonth(period).label);
+  const earliest = transactions.reduce((key, t) => t.monthKey < key ? t.monthKey : key, shiftMonth(current, -119).key);
+  const latest = transactions.reduce((key, t) => t.monthKey > key ? t.monthKey : key, current);
+  const arrow = (delta: number) => {
+    if (fixedLabel) return null;
+    const back = delta < 0;
+    const Icon = back ? ChevronLeft : ChevronRight;
+    const next = annual ? String(Number(period) + delta).padStart(4, '0') : shiftMonth(period, delta).key;
+    return (
+      <button type="button" aria-label={(back ? '上' : '下') + (annual ? '一年' : '一个月')}
+        disabled={back ? period <= earliest.slice(0, period.length) : period >= latest.slice(0, period.length)}
+        onClick={() => onChangeFilter({...filter, monthKey: next})}
+        className="w-7 h-7 rounded-full flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-surface-muted disabled:opacity-30 transition-colors">
+        <Icon className="w-4 h-4 stroke-[1.9]" />
+      </button>
+    );
+  };
   const filteredList = useMemo(() => {
     const q = query.trim().toLowerCase();
     return transactions.filter((tx) => {
-      if (!periodMatches(tx,filter.monthKey)) return false;
+      if (!periodMatches(tx, period)) return false;
       if (filter.member !== 'all' && tx.memberId !== filter.member) return false;
       if (filter.type !== 'all' && tx.type !== filter.type) return false;
       if (filter.category !== 'all' && tx.category !== filter.category) return false;
@@ -57,7 +74,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
       }
       return true;
     });
-  }, [categories, transactions, filter, query]);
+  }, [categories, transactions, filter, period, query]);
 
   const {expense:totalExpense,income:totalIncome}=useMemo(()=>totals(filteredList),[filteredList]);
   const groupedByDate=useMemo(()=>groupRecords(filteredList),[filteredList]);
@@ -85,45 +102,12 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
 
   return (
     <div className="px-4 pt-1.5 pb-6 space-y-3.5">
-      {/* 1. Month Switcher + Live Combined Totals */}
       <div className="warm-card rounded-[20px] px-3.5 py-3">
         <div className="flex items-center justify-between gap-2">
           <div className="inline-flex items-center gap-1">
-            <button
-              type="button"
-              disabled={!canPrevMonth}
-              onClick={() =>
-                canPrevMonth &&
-                onChangeFilter({
-                  ...filter,
-                  monthKey: shiftMonth(currentMonth.key,-1).key,
-                })
-              }
-              aria-label="上一个月"
-              className="w-7 h-7 rounded-full flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-surface-muted disabled:opacity-30 transition-colors"
-            >
-              <ChevronLeft className="w-4 h-4 stroke-[1.9]" />
-            </button>
-
-            <span className="text-[13.5px] font-semibold text-ledger-ink tabular-nums px-1">
-              {({today:'今日',week:'本周',year:'本年'} as Record<string,string>)[filter.monthKey]||(filter.monthKey.length===4?filter.monthKey+'年':currentMonth.label)}
-            </span>
-
-            <button
-              type="button"
-              disabled={!canNextMonth}
-              onClick={() =>
-                canNextMonth &&
-                onChangeFilter({
-                  ...filter,
-                  monthKey: shiftMonth(currentMonth.key,1).key,
-                })
-              }
-              aria-label="下一个月"
-              className="w-7 h-7 rounded-full flex items-center justify-center text-ledger-ink-secondary hover:bg-ledger-surface-muted disabled:opacity-30 transition-colors"
-            >
-              <ChevronRight className="w-4 h-4 stroke-[1.9]" />
-            </button>
+            {arrow(-1)}
+            <span className="text-[13.5px] font-semibold text-ledger-ink tabular-nums px-1">{label}</span>
+            {arrow(1)}
           </div>
 
           <div className="flex items-baseline gap-3 text-[11px] tabular-nums">
@@ -235,7 +219,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
         })}
       </div>
 
-      {hasActiveFilters && (
+      {(hasActiveFilters || fixedLabel || annual) && (
         <div className="px-1 flex items-center justify-between text-[11px] text-ledger-ink-muted">
           <span className="tabular-nums">
             {filter.category !== 'all'
@@ -243,13 +227,10 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
               : ''}
             共 {filteredList.length} 笔
           </span>
-          <button
-            type="button"
-            onClick={()=>handleResetFilters()}
-            className="inline-flex items-center gap-0.5 text-[#C8645E] font-medium hover:underline"
-          >
-            <span>重置筛选</span>
-          </button>
+          <div className="flex gap-3 text-[#C8645E] font-medium">
+            {hasActiveFilters && <button type="button" onClick={() => handleResetFilters()}>重置筛选</button>}
+            {(fixedLabel || annual) && <button type="button" onClick={() => onChangeFilter({...filter, monthKey: 'current'})}>回到本月</button>}
+          </div>
         </div>
       )}
 
@@ -259,7 +240,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
           <div className="text-[13px] text-ledger-ink-muted">这一条件下还没有账单</div>
           <button
             type="button"
-            onClick={()=>handleResetFilters(currentMonthKey())}
+            onClick={() => handleResetFilters('current')}
             className="mt-3 h-8 px-3.5 rounded-[10px] bg-ledger-surface-muted text-ledger-ink text-[11.5px] font-medium hover:bg-ledger-border transition-colors"
           >
             查看本月全部

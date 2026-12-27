@@ -79,6 +79,21 @@ class BudgetWorkspaceRouteTest(TestCase):
             self.assertEqual('10', self._summary()['daily']['base_limit_cny'])
         self.assertEqual(Decimal('8'), self.budget.daily)
 
+    def test_daily_categories_count_each_request_once_including_older_holds(self):
+        store = self.budget.store
+        for key, category, amount in [('chat', 'chat', '1.25'), ('image', 'image_gen', '0.50'),
+                                      ('wake', 'autonomy', '0.10')]:
+            store.append('costs.jsonl', dict(type='reserve', id=key, category=category, amount=amount,
+                                             character='fixture', model='fake', period=self.budget.clock(),
+                                             module_category='image_gen' if key == 'wake' else category))
+            store.append('costs.jsonl', dict(type='settle', id=key, amount=amount))
+        data = self._summary()
+        rows = {r['id']: r for r in data['categories']}
+        self.assertEqual(Decimal(rows['chat']['spent_cny']), Decimal('1.25'))
+        self.assertEqual(Decimal(rows['image_gen']['spent_cny']), Decimal('0.50'))
+        self.assertEqual(sum(Decimal(r['spent_cny']) for r in rows.values()), Decimal(data['daily']['spent_cny']))
+        self.assertEqual(sum(Decimal(r['pending_cny']) for r in rows.values()), Decimal(data['pending_cny']))
+
     def test_summary_includes_module_model_token_breakdown_with_cache_and_estimate_truth(self):
         store = self.budget.store
         day = self.budget.clock()

@@ -279,7 +279,7 @@ def restore_chat_timeline(hub, chat):
         card = row.get('virtual_card') or {}
         if card.get('wallet_linked') and card.get('status') == 'pending':
             try:
-                chat_delivery.act_on_virtual_card(chat, card['recipient'], mid, 'receive', archive=True)
+                chat_delivery.act_on_virtual_card(chat, card['recipient'], mid, 'receive')
             except (UserError, ValueError, OSError):
                 hub.push('notice', '转账已入账，卡片回执未能保存。请检查存储后重启重试。')
     states, cutoff = chat_interactions.project_message_states(chat, interaction_events), getattr(chat, 'history_window', {}).get('cutoff', '')
@@ -366,7 +366,7 @@ def message_action(hub, action, message_id=None, *, message_ids=None, content=No
                 if not _valid_id(message_id):
                     return '无效的消息操作。'
                 updated, event, text = chat_delivery.act_on_virtual_card(hub.chat, 'user', message_id, CARD_ACTIONS[action])
-                hub.push('message_updated', text, message_id=message_id, virtual_card=updated)
+                hub.publish_virtual_card(message_id, updated, text)
                 hub.push(event['role'], event['content'], message_id=event['message_id'], virtual_card_event=event['virtual_card_event'])
                 return '虚拟卡片状态已更新。'
             except VirtualCardError as exc:

@@ -13,13 +13,13 @@ interface TransactionDetailSheetProps {
   onClose: () => void;
   onSave:(t:TransactionDraft)=>void;
   onDelete:(id:string)=>void;
-  onOpenWallet:()=>void;
+  onOpenReceipt: (id: string) => void;
 }
 
 export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
   categories,accounts,
   transaction,
-  onClose,onSave,onDelete,onOpenWallet,
+  onClose,onSave,onDelete,onOpenReceipt,
 }) => {
   const [amount,setAmount]=useState(String(transaction?.amount||""));
   const names = useMemberNames();
@@ -31,11 +31,15 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
   const isIncome = transaction.type === 'income';
   const isPeter = transaction.memberId === 'peter';
   const meta = getCategoryMeta(categories, transaction.category);
+  const {linkedReceiptId} = transaction;
+  const save = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!linkedReceiptId) onSave({...transaction, amount: Number(amount), title: title.trim(), note, accountId});
+  };
 
   return (
     <BottomSheet label="账单详情" onClose={onClose}>
-
-      <div className={sheetPanelClass}>
+      <form className={sheetPanelClass} onSubmit={save}>
         <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3.5" />
 
         <div className="flex items-start justify-between gap-3">
@@ -50,7 +54,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
                 <span>{meta.label}</span>
                 <span aria-hidden="true">·</span>
                 <span>
-                  {transaction.linkedReceiptId
+                  {linkedReceiptId
                     ? '来自 '+names.peter+' 零花钱小票'
                     : transaction.isShared
                     ? '双人共同账单'
@@ -58,7 +62,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
                 </span>
               </div>
               <h3 className="mt-0.5 text-[16px] font-semibold text-ledger-ink">
-                <input aria-label="名称" readOnly={!!transaction.linkedReceiptId} value={title} onChange={e=>setTitle(e.target.value)} className="w-full bg-transparent"/>
+                <input aria-label="名称" readOnly={!!linkedReceiptId} value={title} onChange={e=>setTitle(e.target.value)} className="w-full bg-transparent"/>
               </h3>
             </div>
           </div>
@@ -73,7 +77,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
               isIncome ? 'text-[#4E8A74]' : 'text-ledger-ink'
             }`}
           >
-            <input aria-label="金额" readOnly={!!transaction.linkedReceiptId} type="number" min=".01" step=".01" value={amount} onChange={e=>setAmount(e.target.value)} className="w-36 text-right bg-transparent"/>
+            <input aria-label="金额" readOnly={!!linkedReceiptId} type="number" required min=".01" step=".01" value={amount} onChange={e=>setAmount(e.target.value)} className="w-36 text-right bg-transparent"/>
           </span>
         </div>
 
@@ -90,12 +94,15 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
             </span>
           </div>
 
-          {(transaction.accountName || transaction.linkedReceiptId) && (
-            <div className="flex items-center justify-between">
-              <span className="text-ledger-ink-muted">账户</span>
-              <span className="text-ledger-ink">{transaction.linkedReceiptId?transaction.accountName:<select aria-label="支付账户" value={accountId} onChange={e=>setAccountId(e.target.value)} className="bg-transparent">{!accountId&&<option value="" disabled>请选择账户</option>}{accounts.map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select>}</span>
-            </div>
-          )}
+          <div className="flex items-center justify-between">
+            <span className="text-ledger-ink-muted">账户</span>
+            {linkedReceiptId ? <span>{transaction.accountName}</span> : (
+              <select aria-label="支付账户" required value={accountId} onChange={e => setAccountId(e.target.value)} className="bg-transparent">
+                {!accountId && <option value="" disabled>请选择账户</option>}
+                {accounts.map(a => <option value={a.id} key={a.id}>{a.name}</option>)}
+              </select>
+            )}
+          </div>
 
           <div className="flex items-center justify-between">
             <span className="text-ledger-ink-muted">时间</span>
@@ -107,12 +114,25 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
           <div className="pt-2.5 border-t border-ledger-surface-muted">
             <div className="text-[11.5px] text-ledger-ink-muted mb-1">手账小记</div>
             <p className="text-[13px] leading-relaxed text-[#544A42] bg-ledger-shell-solid rounded-[14px] px-3.5 py-2.5 border border-ledger-surface-muted">
-              <textarea aria-label="备注" readOnly={!!transaction.linkedReceiptId} value={note} onChange={e=>setNote(e.target.value)} className="w-full bg-transparent"/>
+              <textarea aria-label="备注" readOnly={!!linkedReceiptId} value={note} onChange={e=>setNote(e.target.value)} className="w-full bg-transparent"/>
             </p>
           </div>
         </div>
 
-        {transaction.linkedReceiptId?<div className="mt-4 text-sm"><p className="mb-3 text-ledger-ink-muted">该笔已领取转账来自 {names.peter} 钱包。计入你的{isIncome?'收入':'支出'}，支付宝账面余额同步{isIncome?'增加':'减少'}。</p><button className="w-full rounded-[14px] p-3 bg-ledger-ink text-ledger-surface-strong" onClick={onOpenWallet}>前往 {names.peter} 钱包修改小票</button></div>:<div className="flex gap-2 mt-4"><button type="button" className="flex-1 p-3 rounded-[14px] bg-[#FAEEEE] text-[#C8645E]" onClick={()=>{if(confirm('删除此账单？'))onDelete(transaction.id)}}>删除</button><button type="button" className="flex-1 p-3 rounded-[14px] bg-ledger-ink text-ledger-surface-strong" disabled={!accounts.some(a=>a.id===accountId)||!Number.isFinite(Number(amount))||Number(amount)<=0||!title.trim()} onClick={()=>onSave({...transaction,amount:Number(amount),title:title.trim(),note,accountId:accountId||undefined})}>保存</button></div>}
+        {linkedReceiptId ? (
+          <div className="mt-4 text-sm">
+            <p className="mb-3 text-ledger-ink-muted">该笔已领取转账来自 {names.peter} 钱包。计入你的{isIncome ? '收入' : '支出'}，支付宝账面余额同步{isIncome ? '增加' : '减少'}。</p>
+            <button type="button" className="w-full rounded-[14px] p-3 bg-ledger-ink text-ledger-surface-strong"
+              onClick={() => onOpenReceipt(linkedReceiptId)}>前往 {names.peter} 钱包修改小票</button>
+          </div>
+        ) : (
+          <div className="flex gap-2 mt-4">
+            <button type="button" className="flex-1 p-3 rounded-[14px] bg-[#FAEEEE] text-[#C8645E]"
+              onClick={() => { if (confirm('删除此账单？')) onDelete(transaction.id); }}>删除</button>
+            <button type="submit" className="flex-1 p-3 rounded-[14px] bg-ledger-ink text-ledger-surface-strong"
+              disabled={!title.trim() || !accounts.some(a => a.id === accountId)}>保存</button>
+          </div>
+        )}
         <button
           type="button"
           onClick={onClose}
@@ -120,7 +140,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
         >
           收好这张小票
         </button>
-      </div>
+      </form>
     </BottomSheet>
   );
 };

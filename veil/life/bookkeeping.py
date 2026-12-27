@@ -27,6 +27,11 @@ DEFAULT_CATEGORIES = [
 DEFAULT_PREFS = dict(bookName='我们的账本', homeHeadline='柴米油盐，外加一只蜘蛛',
                      monthStartDay=1, walletPrefs={m: {'monthlyBudget_cents': 0} for m in ('lan','peter')})
 TABLES = ('accounts','categories','transactions')
+ACTION_TABLE = {
+    'save_account': 'accounts', 'delete_account': 'accounts',
+    'save_category': 'categories', 'delete_category': 'categories',
+    'add_transaction': 'transactions', 'edit_transaction': 'transactions', 'delete_transaction': 'transactions',
+}
 TRANSFER_TYPES = {'allowance': 'expense', 'allowance_return': 'income'}
 DEFAULT_ACCOUNT = dict(id='alipay', name='支付宝', kind='alipay', subtitle='聊天转账默认账户', accentColor='#537391', opening_cents=0)
 
@@ -91,8 +96,7 @@ def save(db, table, item):
                (item['id'], dump(item)))
 
 
-def validate_entity(table, data, state, *, importing=False):
-    require(isinstance(data, dict))
+def validate_entity(table, data, state, current, *, importing=False):
     item = {'id': string(data.get('id') or uuid4().hex, 120)}
     require(not item['id'].startswith('wallet-transfer:'), 'Edit this receipt in the virtual wallet.')
     if table == 'accounts':
@@ -100,13 +104,12 @@ def validate_entity(table, data, state, *, importing=False):
                     kind=string(data.get('kind', 'cash')), accentColor=string(data.get('accentColor', '#5B9A8E'), 60))
         require(item['name'].strip() and item['kind'] in ('bank','wechat','alipay','cash'))
         require(item['id'] != DEFAULT_ACCOUNT['id'] or item['kind'] == 'alipay', 'The default transfer account must be Alipay.')
-        old = next((a for a in state['accounts'] if a['id'] == item['id']), None)
         if importing:
             item['opening_cents'] = cents(data.get('opening_cents'))
-        elif old and 'balance_cents' not in data:
-            item['opening_cents'] = old['opening_cents']
+        elif current and 'balance_cents' not in data:
+            item['opening_cents'] = current['opening_cents']
         else:
-            delta = old['balance_cents'] - old['opening_cents'] if old else 0
+            delta = current['balance_cents'] - current['opening_cents'] if current else 0
             item['opening_cents'] = cents(cents(data.get('balance_cents')) - delta)
     elif table == 'categories':
         for key in ('label','type','iconId','barColor','tintBg'):
@@ -135,17 +138,15 @@ def validate_entity(table, data, state, *, importing=False):
         if item['accountId']:
             string(item['accountId'],120)
             account = next((a for a in state['accounts'] if a['id'] == item['accountId']),None)
-            previous = next((t for t in state['transactions'] if t['id'] == item['id']),None)
-            require(account is not None or importing,
-                    'Unknown account.')
+            require(account is not None or importing, 'Unknown account.')
             if importing:
                 item['accountName'] = string(data.get('accountName') or (account or {}).get('name',''))
                 if account is None:
                     item['accountId'] = None
-            elif previous and previous.get('accountId') == item['accountId']:
-                item['accountName'] = previous.get('accountName') or (account or {}).get('name','')
+            elif current and current.get('accountId') == item['accountId']:
+                item['accountName'] = current.get('accountName') or account['name']
             else:
-                item['accountName'] = (account or {}).get('name','')
+                item['accountName'] = account['name']
         else:
             item['accountName'] = string(data.get('accountName',''))
         matching = [c['id'] for c in state['categories'] if c['type'] == item['type']]
@@ -196,8 +197,8 @@ def import_data(data, state):
         placeholders = {r['id'] for r in result[table]} if restore else set()
         for row in data[table]:
             require(isinstance(row, dict) and row.get('id'))
-            item = validate_entity(table, row, result, importing=True)
-            old = next((r for r in result[table] if r['id'] == item['id']), None)
+            old = next((r for r in result[table] if r['id'] == row['id']), None)
+            item = validate_entity(table, row, result, old, importing=True)
             if item['id'] in placeholders:
                 placeholders.remove(item['id'])
                 old.update(item)
@@ -253,16 +254,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
             require(action in ('add_transaction','view'), 'Only the owner may edit bookkeeping settings or history.')
         if action == 'view':
             return state
-        if 'expected' in body and action in ('save_account', 'delete_account', 'edit_transaction', 'delete_transaction'):
-            require(isinstance(data, dict))
-            table = 'accounts' if action.endswith('_account') else 'transactions'
-            ident = body.get('id') if action.startswith('delete_') else data.get('id')
-            current = next((row for row in state[table] if row['id'] == ident), None)
-            expected = body['expected']
-            # A rename preserves the opening balance even when new transactions have arrived.
-            if action == 'save_account' and 'balance_cents' not in data and current and isinstance(expected, dict):
-                expected = {**expected, 'balance_cents': current['balance_cents']}
-            require(current == expected, '这条记录已变更，请重新打开后再操作。')
+        require(isinstance(action, str))
         if action in ('import_preview','import_commit'):
             merged, restore = import_data(data, state)
             token = hashlib.sha256(dump([state,data]).encode()).hexdigest()
@@ -281,38 +273,47 @@ def execute(chat, body=None, *, actor='user', record_id=None):
                 db.execute('UPDATE prefs SET data=?', (dump(merged['prefs']),))
         elif action == 'save_prefs':
             db.execute('UPDATE prefs SET data=?',(dump(merge_prefs(state['prefs'],data)),))
-        elif action in ('add_transaction','edit_transaction','save_account','save_category'):
-            table = {'save_category':'categories','save_account':'accounts'}.get(action,'transactions')
-            require(isinstance(data,dict))
-            if record_id:
-                data={**data,'id':record_id}
-            if action == 'add_transaction' and not data.get('accountId'):
-                data = {**data, 'accountId': DEFAULT_ACCOUNT['id']}
-            item=validate_entity(table,data,state)
-            old=next((r for r in state[table] if r['id']==item['id']),None)
-            if action == 'edit_transaction':
-                require(old is not None, 'Transaction no longer exists.')
-            if action == 'add_transaction' and old:
-                require(old==item, 'Transaction ID already exists.')
-            save(db,table,item)
-            if table == 'transactions' and item != old:
-                notice = item
-        elif action in ('delete_transaction','delete_account','delete_category'):
-            table = {'delete_transaction':'transactions','delete_account':'accounts','delete_category':'categories'}[action]
-            ident=string(body.get('id'),120)
-            require(not ident.startswith('wallet-transfer:'), 'Edit this receipt in the virtual wallet.')
-            require(not (table == 'categories' and ident in TRANSFER_TYPES or table == 'accounts' and ident == DEFAULT_ACCOUNT['id']), 'This item is used by chat transfers.')
-            if table == 'accounts':
-                for t in state['transactions']:
-                    if t.get('accountId') == ident:
-                        save(db, 'transactions', {**t, 'accountId': None})
-            elif table == 'categories':
-                require(not any(t['category']==ident for t in state['transactions']), 'This item is used by transactions.')
-            if table == 'transactions':
-                notice = next((t for t in state['transactions'] if t['id'] == ident), None)
-            db.execute(f'DELETE FROM {table} WHERE id=?',(ident,))
         else:
-            raise ToolRejected('Unknown bookkeeping action.')
+            table = ACTION_TABLE.get(action)
+            require(table is not None, 'Unknown bookkeeping action.')
+            require(isinstance(data, dict))
+            deleting = action.startswith('delete_')
+            if record_id:
+                data = {**data, 'id': record_id}
+            ident = string(body.get('id'), 120) if deleting else data.get('id')
+            current = next((row for row in state[table] if row['id'] == ident), None)
+            if 'expected' in body:
+                expected = body['expected']
+                # An account rename keeps the current balance even after new transactions.
+                if action == 'save_account' and 'balance_cents' not in data and current and isinstance(expected, dict):
+                    expected = {**expected, 'balance_cents': current['balance_cents']}
+                require(current == expected, '这条记录已变更，请重新打开后再操作。')
+
+            if deleting:
+                require(not ident.startswith('wallet-transfer:'), 'Edit this receipt in the virtual wallet.')
+                if table == 'accounts':
+                    require(ident != DEFAULT_ACCOUNT['id'], 'This item is used by chat transfers.')
+                    for tx in state['transactions']:
+                        if tx.get('accountId') == ident:
+                            save(db, 'transactions', {**tx, 'accountId': None})
+                elif table == 'categories':
+                    require(ident not in TRANSFER_TYPES, 'This item is used by chat transfers.')
+                    require(not any(t['category'] == ident for t in state['transactions']), 'This item is used by transactions.')
+                else:
+                    notice = current
+                db.execute(f'DELETE FROM {table} WHERE id=?', (ident,))
+            else:
+                if action == 'add_transaction' and not data.get('accountId'):
+                    data = {**data, 'accountId': DEFAULT_ACCOUNT['id']}
+                item = validate_entity(table, data, state, current)
+                if action == 'edit_transaction':
+                    require(current is not None, 'Transaction no longer exists.')
+                if action == 'add_transaction' and current:
+                    require(current == item, 'Transaction ID already exists.')
+                if item != current:
+                    save(db, table, item)
+                    if table == 'transactions':
+                        notice = item
         result = get_state(db, wallet)
     if notice:
         from veil.chat.interactions import _append_event
@@ -321,6 +322,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
                                  **{key: notice[key] for key in ('memberId', 'type', 'amount_cents', 'title')}})
         except Exception as exc:  # The ledger has already committed.
             logging.getLogger(__name__).warning('Bookkeeping saved but its notice failed (%s)', type(exc).__name__)
+            result['warning'] = '账本已保存，聊天动态未能同步。请勿重复记账。'
     return result
 
 
@@ -352,7 +354,10 @@ def invoke(chat, args, record_id):
         receipt = next((row for row in result['transactions'] if row['id'] == record_id), None)
         if receipt is None:
             raise RuntimeError('Transaction receipt unavailable.')
-        return dump({'transaction': receipt}), '成功', 'ledger'
+        response = {'transaction': receipt}
+        if 'warning' in result:
+            response['warning'] = result['warning']
+        return dump(response), '成功', 'ledger'
     member, month, offset = args.get('memberId'), args.get('month'), args.get('offset', 0)
     require(member in (None, 'lan', 'peter') and type(offset) is int and offset >= 0)
     prefs = result.pop('prefs')

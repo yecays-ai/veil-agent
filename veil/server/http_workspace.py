@@ -175,10 +175,7 @@ class WorkspaceRoutes:
             return http_response(503, {'error': '预算账本尚未就绪。'})
         cfg = self.hub.chat.cfg
         try:
-            stamp, activity_spend, snapshot = budget.reporting_snapshot(cfg.id, (
-                'autonomy', 'glance', 'delegate', 'experience_memory', 'recall_judge',
-                'calendar_agreements', 'cognitive_consolidation',
-            ))
+            stamp, activity_spend, snapshot = budget.reporting_snapshot(cfg.id)
         except (UserError, OSError, UnicodeError):
             return http_response(503, {'error': '暂时无法核对费用账本。'})
         consolidation_budget = None
@@ -221,6 +218,8 @@ class WorkspaceRoutes:
             caps['cognitive_consolidation'] = consolidation_budget['daily_cap_cny']
         if experience_budget:
             caps['experience_memory'] = experience_budget['daily_budget_cny']
+        for key in caps:
+            snapshot['category_spend'].setdefault(key, (0, 0))
 
         def amounts(spent, reserved):
             return {'spent_cny': format_cny(spent), 'pending_cny': format_cny(reserved)}

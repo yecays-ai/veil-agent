@@ -103,6 +103,9 @@ class BookkeepingBudgetUiTest(TestCase):
                     overview = frame.get_by_role('region', name='今日与本月 API 消耗')
                     expect(overview).to_contain_text('1.250001')
                     expect(overview).to_contain_text('11.00')
+                    categories = frame.get_by_role('region', name='今日分类结算')
+                    expect(categories).to_contain_text('日常聊天')
+                    expect(categories).to_contain_text('1.25')
                     if os.environ.get('VEIL_BUDGET_SCREENSHOT_DIR'):
                         page.screenshot(path=str(__import__('pathlib').Path(os.environ['VEIL_BUDGET_SCREENSHOT_DIR']) / f'veil-budget-{width}.png'))
                     frame.get_by_role('button', name='调上限').click()
@@ -128,7 +131,12 @@ class BookkeepingBudgetUiTest(TestCase):
                     amount = auto.get_by_role('spinbutton',name='日额度')
                     amount.fill('3')
                     # The live refresh updates the server snapshot without erasing unsaved controls.
+                    with patch.object(budget, 'reporting_snapshot', side_effect=OSError('unavailable')):
+                        amount.evaluate("el => el.ownerDocument.defaultView.dispatchEvent(new Event('focus'))")
+                        expect(frame.get_by_text('暂时无法读取预算账本')).to_be_visible()
+                        expect(overview).to_be_hidden()
                     frame.get_by_role('button', name='刷新数据').click()
+                    expect(overview).to_be_visible()
                     expect(amount).to_have_value('3')
                     if width<500:
                         frame.get_by_role('button',name='返回上一页').click()

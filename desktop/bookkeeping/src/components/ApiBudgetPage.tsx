@@ -10,11 +10,15 @@ type Cap = {spent_cny:Money; limit_cny:Money; base_limit_cny?:Money; remaining_c
 type Category = {id:string; spent_cny:Money; pending_cny:Money; limit_cny?:Money|null};
 type Usage = {date:string; category:string; model:string; cache_route?:string; spent_cny:Money; calls:number; prompt_tokens:number; completion_tokens:number; cached_tokens:number; cache_reported_input_tokens:number; cache_unknown_calls?:number; estimated_calls?:number; estimated_tokens?:number; pending_calls?:number; pending_cny?:Money};
 export type BudgetSummary = {schema_version:number; day:string; daily:Cap; monthly:Cap; pending_cny:Money; ledger_unverified:boolean; categories:Category[]; breakdown?:Usage[];
+ stale?: boolean;
  cognitive_consolidation?:{enabled:boolean; daily_cap_cny:Money; interval_hours:number; max_runs_per_day:number; settings_revision?:number; spent_cny:Money|null; pending_cny:Money|null; remaining_cny:Money|null; budget_unavailable?:boolean; status_text?:string; runs_today?:number; cognition_written?:number; cognition_revised?:number};
  autonomy_limits?:{daily_max_runs:number; remaining_runs:number; next_run_budget_cny:Money; wake_active:boolean; max_tool_steps:number; glance_max_steps:number};
  experience_memory?:{daily_budget_cny:Money}};
 type Draft = Record<string,string|boolean>;
-const categoryNames:Record<string,string>={chat:'日常聊天',autonomy:'自主活动',glance:'瞄一眼',delegate:'委派任务',experience_memory:'经历整理',recall_judge:'想起判官',calendar_agreements:'日历约定',cognitive_consolidation:'认知巩固'};
+const categoryNames: Record<string, string> = {
+  chat: '日常聊天', image_gen: '生图', autonomy: '自主活动', glance: '瞄一眼', delegate: '委派任务',
+  experience_memory: '经历整理', recall_judge: '想起判官', calendar_agreements: '日历约定', cognitive_consolidation: '认知巩固',
+};
 const categoryName=(id:string)=>categoryNames[id]||id;
 const formatCost=(v:Money|null|undefined)=>{if(v==null||v==='')return '—';const n=Number(v);return Number.isFinite(n)?n.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:8}):'—'};
 const pct=(spend:Money,limit:Money)=>Number(limit)>0?Math.max(0,Math.min(100,Number(spend)/Number(limit)*100)):0;
@@ -57,7 +61,8 @@ export function ApiBudgetPage({data,onRefresh}:{data:BudgetSummary|null;onRefres
  const [draftDaily,setDraftDaily]=useState(''),[draftMonthly,setDraftMonthly]=useState(''),[note,setNote]=useState(''),[saving,setSaving]=useState(false);
  const [date,setDate]=useState(''),[model,setModel]=useState(''),[route,setRoute]=useState(''),[module,setModule]=useState('');
  const refresh=()=>{setNote('正在刷新…');void onRefresh().then(()=>setNote('')).catch(e=>setNote(String(e)))};
- if(!data)return <div className="px-4 pt-2"><section className="warm-card rounded-[22px] p-4"><p className="text-sm">暂时无法读取预算账本</p><button className={submitClass+' mt-3'} onClick={refresh}>刷新数据</button><p role="status">{note}</p></section></div>;
+ const unavailable = <div className="px-4 pt-2"><section className="warm-card rounded-[22px] p-4"><p className="text-sm">暂时无法读取预算账本</p><button className={submitClass+' mt-3'} onClick={refresh}>刷新数据</button><p role="status">{note}</p></section></div>;
+ if (!data) return unavailable;
  const config={dailyLimit:Number(data.daily.limit_cny),monthlyLimit:Number(data.monthly.limit_cny),reservedPending:data.pending_cny};
  const todaySpend=Number(data.daily.spent_cny),monthSpend=Number(data.monthly.spent_cny),todayRemaining=data.daily.remaining_cny,monthRemaining=data.monthly.remaining_cny,todayOver=todaySpend>config.dailyLimit,todayPct=pct(todaySpend,config.dailyLimit),monthPct=pct(monthSpend,config.monthlyLimit);
  const cons=data.cognitive_consolidation, activity=data.autonomy_limits, exp=data.experience_memory;
@@ -71,7 +76,10 @@ export function ApiBudgetPage({data,onRefresh}:{data:BudgetSummary|null;onRefres
  const handleSaveLimits=async(e:FormEvent)=>{e.preventDefault();setSaving(true);setNote('');
   try{await request('/api/models',{limits:{daily_cny:draftDaily,monthly_cny:draftMonthly}});setLimitSheetOpen(false);try{await onRefresh()}catch{setNote('已保存，暂未刷新')}}catch(e){setNote(String(e))}finally{setSaving(false)}
  };
- return <div className="px-4 pt-2 pb-6 space-y-4">
+ // Keep unsaved module drafts mounted while the last snapshot is unavailable.
+ return <>
+    {data.stale && unavailable}
+    <div hidden={data.stale} className="px-4 pt-2 pb-6 space-y-4">
       <section aria-label="今日与本月 API 消耗" className="warm-card rounded-[22px] p-4 space-y-3.5">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -192,7 +200,7 @@ export function ApiBudgetPage({data,onRefresh}:{data:BudgetSummary|null;onRefres
           </div>)}
         </div>
       </section>
-      {limitSheetOpen&&<BottomSheet label="调整 API 每日与每月上限" onClose={()=>{if(!saving)setLimitSheetOpen(false)}}>
+      {limitSheetOpen && !data.stale && <BottomSheet label="调整 API 每日与每月上限" onClose={()=>{if(!saving)setLimitSheetOpen(false)}}>
         <form onSubmit={handleSaveLimits} className={sheetPanelClass}>
           <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3.5"/><div className="flex items-start justify-between gap-3 mb-4"><div><h3 className="text-[16px] font-semibold">调整 API 消费上限</h3><p className="mt-0.5 text-[11.5px] text-ledger-ink-muted">基础上限，不包含临时提额</p></div><button type="button" disabled={saving} onClick={()=>setLimitSheetOpen(false)} aria-label="关闭" className="w-9 h-9 rounded-full flex items-center justify-center text-ledger-ink-muted hover:bg-ledger-surface-muted"><X className="w-4.5 h-4.5"/></button></div>
           <div className="space-y-3">{[['每日 API 上限',draftDaily,setDraftDaily,1000],['每月 API 上限',draftMonthly,setDraftMonthly,30000]].map(([label,value,set,max])=><label key={String(label)} className="block rounded-[16px] bg-ledger-shell-solid border border-ledger-border px-4 py-2.5"><span className="block text-[11px] text-ledger-ink-muted mb-1">{String(label)}</span><div className="flex items-baseline gap-1.5"><span className="text-[16px] text-ledger-ink-muted">¥</span><input type="number" min="0.01" max={Number(max)} step="any" required disabled={saving} value={String(value)} onChange={e=>(set as (v:string)=>void)(e.target.value)} className="w-full bg-transparent font-serif-num text-[24px] font-semibold focus:outline-none"/></div></label>)}</div>
@@ -200,4 +208,5 @@ export function ApiBudgetPage({data,onRefresh}:{data:BudgetSummary|null;onRefres
         </form>
       </BottomSheet>}
     </div>
+  </>
 }

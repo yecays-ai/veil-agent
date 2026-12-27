@@ -78,7 +78,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   onDrillDownCategory,
   onSelectTransaction,
 }) => {
-  const [period,setPeriod] = useState(currentPeriod);
+  const [selection, setSelection] = useState<ReportPeriod | null>(null);
+  const period = selection ?? currentPeriod();
   const names = useMemberNames();
   const {mode:periodMode,year:selectedYear,month:selectedMonth} = period;
   const [reportType, setReportType] = useState<'expense' | 'income'>('expense');
@@ -105,8 +106,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       ? selectedYear < maxYear
       : selectedYear < maxYear || selectedMonth < 12;
 
-  const selectPeriod = (next: ReportPeriod) => {
-    setPeriod(next);
+  const selectPeriod = (next: ReportPeriod | null) => {
+    setSelection(next);
     setSelectedSliceIndex(0);
     setSelectedBarIndex(-1);
   };
@@ -300,7 +301,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => selectPeriod(currentPeriod())}
+            onClick={() => selectPeriod(null)}
             className="mt-4 h-8 px-4 rounded-full bg-ledger-surface-muted text-[12px] font-medium text-ledger-ink-secondary hover:bg-[#E5DBCE] transition-colors"
           >
             回到本月
@@ -319,7 +320,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  onDrillDownCategory(drillKey, activeSlice.category, reportType)
+                  onDrillDownCategory(drillKey, activeSlice.id, reportType)
                 }
                 className="text-[11px] font-medium text-ledger-ink-secondary hover:text-ledger-ink inline-flex items-center gap-0.5"
               >
@@ -352,12 +353,12 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
                   return (
                     <circle
-                      key={slice.category}
+                      key={slice.id}
                       cx="70"
                       cy="70"
                       r={radius}
                       fill="none"
-                      stroke={slice.color}
+                      stroke={slice.barColor}
                       strokeWidth={isActive ? '17' : '13'}
                       strokeDasharray={`${segLength} ${circumference}`}
                       strokeDashoffset={dashOffset}
@@ -391,7 +392,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               const isActive = idx === safeSliceIdx;
               return (
                 <button
-                  key={slice.category}
+                  key={slice.id}
                   type="button"
                   onClick={() => setSelectedSliceIndex(idx)}
                   className={`w-full py-2.5 px-2 -mx-2 rounded-[13px] flex items-center justify-between gap-2 text-left transition-colors ${
@@ -401,7 +402,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span
                       className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: slice.color }}
+                      style={{ backgroundColor: slice.barColor }}
                     />
                     <div className="min-w-0">
                       <div className="text-[12.5px] font-medium text-ledger-ink truncate">
