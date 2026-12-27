@@ -14,7 +14,7 @@ import urllib.request
 from urllib.request import Request, getproxies, urlopen
 import uuid
 
-from veil.core.model_client import connection_not_sent
+from veil.core.agent_types import url_request_not_sent
 from veil.core.runtime_env import env_file
 from veil.paths import atomic_write_bytes
 
@@ -132,7 +132,7 @@ class MiniMaxVoice:
         try:
             audio = self._request(text, cfg)
         except VoiceError as exc:
-            if connection_not_sent(exc.__cause__):
+            if url_request_not_sent(exc.__cause__):
                 exc.outcome_unknown = False
                 self.budget.release_not_sent(res[0])
             elif exc.outcome_unknown:

@@ -13,7 +13,7 @@ function modelIcon(model: string): VeilModel["iconKey"] {
 export function planBillingNotice(background?: { model: string; label?: string; endpoint_name?: string; billing?: string }) {
   if (!background) return;
   const name = [background.label || background.model, background.endpoint_name].filter(Boolean).join(" · ");
-  return `聊天用订阅时，经历整理、事件故事和已开启的日历自动记事会交给记忆后台（${name}），${background.billing === "subscription" ? "消耗后台订阅额度" : "按后台模型单独计费"}。日历判断会读取最近对话和相关日程。`;
+  return `聊天用订阅时，经历整理、事件故事和已开启的日历自动记事（需读取最近对话和相关日程）都由记忆后台（${name}）处理，${background.billing === "subscription" ? "消耗后台订阅额度" : "按后台模型单独计费"}。`;
 }
 
 export function deriveModelCatalog(view: Snapshot["models"]) {

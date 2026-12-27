@@ -1,4 +1,5 @@
 """Authorized model selection, explicit modality/protocol checks, bounded failover, cooldowns, and output fitting."""
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -240,22 +241,26 @@ class ModelRouter:
 
     def primary_config(self, chat, role):
         cfg = chat.cfg
-        if cfg.models and role != 'peter':
-            try:
-                mid, name, provider = cfg.models.chosen(role)
-            except SettingsError as exc:
-                raise RequestNotSent(str(exc)) from None
-            self.turn.default_id = mid
-            if mid != cfg.models.primary_id():
-                out, tout = cfg.models.output_for(provider, role)
-                tools = {**cfg.tools, 'max_output_tokens': tout} if cfg.tools else cfg.tools
-                cfg = replace(cfg, provider_name=name, provider=provider, max_output_tokens=out, tools=tools)
-        # An in-flight request must not share mutable provider or tool limits with sync_chat_model.
-        provider = dict(cfg.provider)
-        if chat.turn.autonomy and (limit := (cfg.autonomy or {}).get('max_input_tokens')):
-            provider['max_input_tokens'] = min(limit, provider['max_input_tokens'])
-        cfg = replace(cfg, provider=provider, tools=dict(cfg.tools) if cfg.tools else cfg.tools)
-        self.turn.primary = cfg
+        limit = (cfg.autonomy or {}).get('max_input_tokens') if chat.turn.autonomy else None
+        # Read the provider, tool limits and revision together with respect to sync_chat_model.
+        with cfg.models.lock if cfg.models else nullcontext():
+            cfg = replace(cfg, provider=dict(cfg.provider), tools=dict(cfg.tools) if cfg.tools else cfg.tools)
+            if cfg.models and role != 'peter':
+                try:
+                    mid, name, provider = cfg.models.chosen(role)
+                except SettingsError as exc:
+                    raise RequestNotSent(str(exc)) from None
+                self.turn.default_id = mid
+                if mid != cfg.models.primary_id():
+                    cfg.provider_name, cfg.provider = name, provider
+                    cfg.max_output_tokens, tool_limit = cfg.models.output_for(provider, role)
+                    if cfg.tools:
+                        cfg.tools['max_output_tokens'] = tool_limit
+                    if limit:
+                        limit = min(limit, provider['max_input_tokens'])
+        if limit:
+            cfg.provider['max_input_tokens'] = limit
+        self.turn.primary = role, cfg
         return cfg
 
     @staticmethod
@@ -325,13 +330,13 @@ class ModelRouter:
             return entry.get('cooldown_until')
 
     def _candidate_cfg(self, base_cfg, candidate, role, tools, *, autonomy=False):
-        cfg, provider = getattr(self.turn, 'primary', base_cfg), candidate.get('provider')
+        primary_role, cfg = getattr(self.turn, 'primary', (role, base_cfg))
+        provider = candidate.get('provider')
         output = (cfg.tools or {}).get('max_output_tokens', cfg.max_output_tokens) if tools is not None else cfg.max_output_tokens
         if provider is None or cfg.models is None:
             return replace(cfg, max_output_tokens=output) if tools is not None else cfg
         rev = provider.get('_settings_revision')
-        if (candidate.get('is_default') and getattr(cfg, 'model_revision', None) in (None, rev)
-                and billing_route_key(cfg.provider) == billing_route_key(provider)):
+        if candidate.get('is_default') and role == primary_role and getattr(cfg, 'model_revision', None) == rev:
             extras = {k: provider[k] for k in ('_settings_revision', '_request_options') if k in provider and (k != '_settings_revision' or rev is not None)}
             provider = {**cfg.provider, **extras}
         else:

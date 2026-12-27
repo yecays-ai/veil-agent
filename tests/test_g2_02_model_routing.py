@@ -1893,7 +1893,11 @@ class G202ModelRoutingTests(unittest.TestCase):
         chat.life_records.set_auto_record_enabled(True)
         calendar = CalendarAgreements(chat, lambda *_: None)
         calendar.consider('Fictional plan', 'Fictional response')
-        calendar.worker.join(timeout=5)
+        with calendar.lock:
+            worker = calendar.worker
+        if worker is not None:
+            worker.join(timeout=5)
+            self.assertFalse(worker.is_alive())
         self.assertEqual(len(harness.calls), 2)
         self.assertEqual(budget.totals(), (0, 0, 0))
         self.assertEqual(Budget(Store(store.root)).totals(), (0, 0, 0))

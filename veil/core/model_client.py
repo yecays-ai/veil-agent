@@ -368,10 +368,6 @@ def _call_plan(client, model, messages, tools, options, *, want_message, detail,
 
 
 def connection_not_sent(exc):
-    from socket import gaierror
-    from urllib.error import URLError
-    if isinstance(exc, OSError):
-        return isinstance(exc.reason if isinstance(exc, URLError) else exc, (gaierror, ConnectionRefusedError))
     from httpx import ConnectError, ConnectTimeout
     from openai import APIConnectionError
     return isinstance(exc, APIConnectionError) and isinstance(exc.__cause__, (ConnectError, ConnectTimeout))
