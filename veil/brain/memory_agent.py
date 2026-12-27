@@ -6,17 +6,17 @@ import hmac
 import json
 import queue
 import re
+import sqlite3
 import threading
 import uuid
-from contextlib import closing
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from veil.brain.consolidation_state import experience_cap, load_experience_settings
 from veil.brain.recall import brain_retrieval
 from veil.brain.recall.recall_lifecycle import RecallLifecycle
 from veil.brain.recent_experiences import chat_source_guard
-from veil.brain.storage import brain_writer
+from veil.brain.storage import brain_events, brain_writer
 from veil.brain.storage.brain_authority import Sidecar, attach_authority, prepare_write_receipts
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_migrate import migrate_role
@@ -74,6 +74,8 @@ def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='
               '_seen_bodies': {memory_id: seen, **(sources or {})}, 'archive_raw': archive_raw}
     if source and source.get('versions'):
         fields['_source_versions'] = source['versions']
+        if source_key:
+            fields['_revision'] = {'source_key': source_key, 'source': {k: v for k, v in source.items() if k != 'versions'}}
     fields.update((k, v) for k, v in (('title', title), ('why_remembered', why)) if v)
     return 'revised', None, memory.call('trace_mem', fields, via=via)
 
@@ -94,13 +96,13 @@ class Memory(RecallLifecycle):
         self.diagnostics = f'{cfg.id}/memory/_agent/diagnostics.jsonl'
         self.delete_asked = None
         self.reverify_relationship_evidence = None
+        self.recovered_chat_changes = False
         if budget is not None:
             budget.reconcile_unsettled({'ombre-model-estimate', 'embedding-estimate', 'memory-extraction'})
         self.mutex = threading.RLock()
         self._fingerprint_key = prepare_write_receipts(self)
         self.messages, self._turn_local = queue.Queue(), threading.local()
         self._init_recall(cfg, store)
-        self.native_hidden = self._brain_read(lambda r: r.hidden_lifecycle_ids(), default=set())
         try:
             self.opening = self._read_opening_rows()
         except Exception as exc:
@@ -132,6 +134,10 @@ class Memory(RecallLifecycle):
                     if explicit and settings.get('enabled', True) else None, sidecar=sidecar,
                     budget=self.budget, cost_category='experience_memory', daily_cap=daily_cap)
                 self._event_memory.locked = sidecar.locked
+                if (self.store.root / self.cfg.id / 'chat.jsonl').is_file():
+                    self.recovered_chat_changes = self._event_memory.retire_chat_drafts(None)
+                    if self.recovered_chat_changes and self.reverify_relationship_evidence:
+                        self.reverify_relationship_evidence()
             return self._event_memory
 
     def __enter__(self):
@@ -163,10 +169,7 @@ class Memory(RecallLifecycle):
             self.tool_failure('recall', exc, None)
             raise
 
-    def call(self, name, args, *, search_rows=False, via=None):
-        if name == 'recall':
-            return self.search(args.get('query') or '', limit=args.get('max_results') or 8,
-                               date_from=str(args.get('date_from') or ''), date_to=str(args.get('date_to') or ''), rows=search_rows)
+    def call(self, name, args, *, via=None):
         authority, op_id = self.brain_authority, uuid.uuid4().hex if name in ('hold', 'trace_mem') else None
         try:
             embedder = self.embedder() if name in {'hold', 'trace_mem'} else None
@@ -207,42 +210,25 @@ class Memory(RecallLifecycle):
     def content_for(self, memory_id):
         return self._brain_read(lambda r: r.body(memory_id))
 
-    def _visibility_row(self, reader, memory_id):
-        """Read lightweight lifecycle/visibility columns for one memory in a single query."""
-        return reader.memories((memory_id,), visibility_only=True).get(memory_id)
-
     def deleted_for(self, memory_id):
-        """True if tombstoned or marked deleted; DB read errors default to False (not proven deleted)."""
-        def _check(reader):
-            # Check tombstones first so purged records short-circuit without a memories lookup.
-            if reader.tombstoned(memory_id):
-                return True
-            row = self._visibility_row(reader, memory_id)
-            if row is None:
-                return False
-            return bool(row.get('is_deleted') or row.get('is_tombstone'))
+        def deleted(reader):
+            row = reader.memories([memory_id], visibility_only=True).get(memory_id)
+            return reader.tombstoned(memory_id) or bool(row and (row['is_deleted'] or row['is_tombstone']))
 
-        return self._brain_read(_check, default=False)
+        return self._brain_read(deleted, default=False)
 
     def is_archived(self, memory_id):
-        """True only when a live record exists in the archive bucket or has type='archived'."""
-        def _check(reader):
-            row = self._visibility_row(reader, memory_id)
-            if row is None:
-                return False
-            return row.get('type') == 'archived' or row.get('bucket') == 'archive'
-
-        return self._brain_read(_check, default=False)
+        row = self._brain_read(lambda r: r.memories([memory_id], visibility_only=True).get(memory_id))
+        return bool(row and (row['type'] == 'archived' or row['bucket'] == 'archive'))
 
     def is_hidden(self, memory_id):
-        """True when hidden from model recall (missing, tombstoned, deleted, pending delete, archived, or read error)."""
-        return not self._brain_read(lambda reader: recall_visible(self._visibility_row(reader, memory_id)), default=False)
+        return not self.refresh_visibility(memory_id)
 
     # ---------- Visibility & diagnostics ----------
 
-    def visible(self, candidates):
-        with self.mutex:
-            return [(k, text) for k, text in candidates if k not in self.native_hidden]
+    @property
+    def replacing_ids(self):
+        return getattr(self._turn_local, 'omitted', frozenset())
 
     def _notice_once(self, key, text):
         if (seen := getattr(self._turn_local, 'seen', None)) is None:
@@ -252,23 +238,19 @@ class Memory(RecallLifecycle):
             self.messages.put(text)
 
     def refresh_visibility(self, memory_id):
-        return memory_id in self._visible_memory_ids((memory_id,))
+        return memory_id in self.visible_records((memory_id,), visibility_only=True)
 
-    def _visible_memory_ids(self, ids, *, failure_stage=None):
-        ids = set(ids)
-        if not ids:
-            return set()
-        rows = self._brain_read(lambda r: r.memories(ids, visibility_only=True),
-                                on_error=(lambda exc: self.retrieval_failure(failure_stage, exc)) if failure_stage else None)
-        return self._visible_rows(ids, rows)
+    def chat_draft_ids(self, message_ids):
+        try:
+            with BrainRead(self.brain_authority.db_path) as reader:
+                return {mid for _, _, mid, _, _ in brain_events.chat_drafts(reader.connection, message_ids) if mid}
+        except (OSError, sqlite3.Error) as exc:
+            raise UserError('无法核对旧回复关联的经历，已保留原回复。') from exc
 
     @contextmanager
     def without_chat_drafts(self, message_ids):
-        # Replacement is speculative. Other threads and failed turns keep the committed story.
-        events = self.event_memory()
-        previous = getattr(self._turn_local, 'omitted', set())
-        if events:
-            self._turn_local.omitted = previous | events.chat_draft_ids(message_ids)
+        previous = self.replacing_ids
+        self._turn_local.omitted = previous | self.chat_draft_ids(message_ids)
         try:
             yield
         finally:
@@ -278,46 +260,47 @@ class Memory(RecallLifecycle):
         if not ids:
             return set()
         visible = {k for k, row in (rows or {}).items() if recall_visible(row)}
-        with self.mutex:
-            self.native_hidden.difference_update(visible)
-            self.native_hidden.update(ids - visible)
         if rows is None:
             self._notice_once('visibility', 'Memory visibility could not be confirmed; affected memories were withheld this turn.')
-        return visible.difference(getattr(self._turn_local, 'omitted', ()))
+        return visible - self.replacing_ids
 
-    def context_visible(self, candidates, *, failure_stage=None):
-        visible = self._visible_memory_ids((k for k, _ in candidates), failure_stage=failure_stage)
-        return self.visible([(k, body) for k, body in candidates if k in visible])
+    def visible_records(self, ids, *, visibility_only=False):
+        ids = tuple(dict.fromkeys(ids))
+        if not ids:
+            return {}
+        rows = self._brain_read(lambda r: r.memories(ids, visibility_only=visibility_only))
+        visible = self._visible_rows(ids, rows)
+        return {k: rows[k] for k in ids if k in visible and (visibility_only or rows[k]['body'] is not None)}
+
+    def context_visible(self, candidates):
+        visible = self.visible_records((k for k, _ in candidates), visibility_only=True)
+        return [(k, body) for k, body in candidates if k in visible]
 
     @staticmethod
     def _visibility_reason(row):
         if row is None:
             return 'missing'
-        if row.get('type') == 'archived':
+        if row.get('type') == 'archived' or row.get('bucket') == 'archive':
             return 'archived'
         if row.get('is_tombstone'):
             return 'tombstone'
         return 'deleted' if (row.get('is_deleted') or row.get('delete_pending')) else 'unavailable'
 
-    @staticmethod
-    def safe_error_type(exc):
+    def _log_failure(self, code, exc, **fields):
         name = type(exc).__name__
-        return name if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,79}', name) else 'UnknownError'
-
-    @staticmethod
-    def safe_error_code(exc):
-        code = getattr(exc, 'code', None)
-        return code if code in {'connection', 'tool', 'unknown', 'timeout', 'closed'} else None
-
-    def tool_failure(self, tool, exc, operation_id=None):
-        error_code = self.safe_error_code(exc)
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,79}', name):
+            name = 'UnknownError'
+        error = getattr(exc, 'code', None)
+        if error in ('connection', 'tool', 'unknown', 'timeout', 'closed'):
+            fields['error_code'] = error
         try:
-            self.store.append(self.diagnostics, {
-                'time': self.budget.clock(), 'code': 'memory_tool_failed', 'tool': tool,
-                'error_type': self.safe_error_type(exc), **({'error_code': error_code} if error_code else {}),
-            })
+            self.store.append(self.diagnostics, {'time': self.budget.clock(), 'code': code, 'error_type': name, **fields})
         except Exception:
             pass
+        return name, fields.get('error_code')
+
+    def tool_failure(self, tool, exc, operation_id=None):
+        _, error_code = self._log_failure('memory_tool_failed', exc, tool=tool)
         if self.runtime_monitor and tool in {'hold', 'trace_mem', 'recall'}:
             try:
                 self.runtime_monitor.observe_memory({
@@ -328,14 +311,7 @@ class Memory(RecallLifecycle):
                 pass
 
     def retrieval_failure(self, stage, exc):
-        error_type, error_code = self.safe_error_type(exc), self.safe_error_code(exc)
-        try:
-            self.store.append(self.diagnostics, {
-                'time': self.budget.clock(), 'code': 'retrieval_failed', 'stage': stage,
-                'error_type': error_type, **({'error_code': error_code} if error_code else {}),
-            })
-        except Exception:
-            pass
+        error_type, error_code = self._log_failure('retrieval_failed', exc, stage=stage)
         self._notice_once(
             'retrieval-failed',
             f'Memory retrieval partly failed at {stage} ({error_type}' + (f'/{error_code}' if error_code else '') + '); '
@@ -373,7 +349,6 @@ class Memory(RecallLifecycle):
         with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.brain_authority.db_path)) as conn:
             if not brain_writer.confirm_delete_pending(conn, memory_id):
                 return False
-            self.native_hidden.add(memory_id)
             erase_experience_drafts(self.store, self.cfg.id, memory_id)
             brain_writer.hard_delete(conn, memory_id, 'erase after confirmed delete')
         self.release_recall((memory_id,))
@@ -407,8 +382,7 @@ class Memory(RecallLifecycle):
 
     def _mark_delete_retry(self, memory_id):
         with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.brain_authority.db_path)) as db:
-            if brain_writer.confirm_delete_pending(db, memory_id):
-                self.native_hidden.add(memory_id)
+            brain_writer.confirm_delete_pending(db, memory_id)
 
     def command(self, text):
         if text == '/memory':

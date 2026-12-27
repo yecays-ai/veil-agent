@@ -4,10 +4,10 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sqlite3
 import sys
+from contextlib import closing, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -16,9 +16,13 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from veil.brain.storage import brain_events  # noqa: E402
-from veil.brain.storage import brain_writer  # noqa: E402
+from veil.brain.content_safety import contains_secret  # noqa: E402
+from veil.brain.recent_experiences import readable_chat_text, recovery_counts, recovery_items  # noqa: E402
+from veil.brain.storage import brain_events, brain_writer  # noqa: E402
 from veil.brain.storage.brain_lock import write_lock  # noqa: E402
+from veil.brain.storage.brain_migrate import pending_review  # noqa: E402
+from veil.brain.storage.brain_read import connect_readonly  # noqa: E402
+from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, event_clock_time, sha256_hex  # noqa: E402
 from veil.core.veil_agent import Store  # noqa: E402
 
 
@@ -51,6 +55,8 @@ def _read_jsonl(path: Path, *, strict: bool = False) -> list[dict[str, Any]]:
             continue
         if isinstance(item, dict):
             rows.append(item)
+        elif strict:
+            raise ValueError(f'{path.name} line {number} is not an object; refusing a partial recovery')
     return rows
 
 
@@ -81,96 +87,21 @@ def _normalise_time(value: Any) -> str:
 
 
 def make_recovery_source_key(memory_id: str, from_time: str, to_time: str) -> str:
-    digest = hashlib.sha256(
-        f'{memory_id}|{_normalise_time(from_time)}|{_normalise_time(to_time)}'.encode('utf-8')
-    ).hexdigest()[:12]
+    return _legacy_recovery_key(memory_id, _normalise_time(from_time), _normalise_time(to_time))
+
+
+def _legacy_recovery_key(memory_id, from_time, to_time):
+    digest = sha256_hex(f'{memory_id}|{from_time}|{to_time}')[:12]
     return f'p6-s2-recover:{memory_id}:{digest}'
 
 
-def _legacy_recovery_key(memory_id: str, from_time: str, to_time: str) -> str:
-    """The key format used before boundaries were normalised, so old recoveries are recognised."""
-    digest = hashlib.sha256(f'{memory_id}|{from_time}|{to_time}'.encode('utf-8')).hexdigest()[:12]
-    return f'p6-s2-recover:{memory_id}:{digest}'
-
-
-def _recovery_keys(memory_id: str, from_time: str, to_time: str) -> list[str]:
-    keys = [make_recovery_source_key(memory_id, from_time, to_time)]
-    legacy = _legacy_recovery_key(memory_id, from_time, to_time)
-    if legacy not in keys:
-        keys.append(legacy)
-    return keys
-
-
-def _committed_recovery(db: Path, keys: list[str]) -> tuple[str, str] | None:
-    """(event_id, stage_id) of an already committed recovery for any of these keys."""
-    if not db.exists():
-        return None
-    connection = sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True, timeout=30.0)
-    connection.row_factory = sqlite3.Row
-    try:
-        present = connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='experience_recoveries'").fetchone()
-        if not present:
-            return None
-        for key in keys:
-            row = connection.execute(
-                'SELECT event_id,stage_id FROM experience_recoveries WHERE source_key=?',
-                (key,)).fetchone()
-            if row is not None:
-                return (row['event_id'], row['stage_id'])
-        return None
-    finally:
-        connection.close()
+def _review_counts(rows):
+    reviews = (pending_review(row) if row.get('kind') == 'update-pending-review' else row for row in rows)
+    return recovery_counts(recovery_items(reviews))
 
 
 def audit_recovery(role_dir: str | Path) -> dict[str, Any]:
-    """Ticket 478: counts from the same durable recovery ledger the runtime consumer uses."""
-    role = Path(role_dir)
-    rows = _read_jsonl(role / 'experience-memory.jsonl')
-    states = {}
-    for row in rows:
-        if row.get('kind') != 'recovery-state':
-            continue
-        key = (str(row.get('source_key') or ''), str(row.get('ref') or ''))
-        if key[1]:
-            states[key] = row
-    reviews = {}
-    for row in rows:
-        kind = row.get('kind')
-        if kind not in ('manual-review', 'update-pending-review'):
-            continue
-        items = row.get('items')
-        if not isinstance(items, list) or not items:
-            if kind == 'update-pending-review':
-                items = [{'ref': row.get('ref') or f"update:{row.get('memory_id') or ''}",
-                          'kind': 'update', 'id': row.get('memory_id'),
-                          'draft': row.get('draft'), 'seen': row.get('seen')}]
-            else:
-                continue
-        for index, item in enumerate(items):
-            if not isinstance(item, dict):
-                continue
-            ref = str(item.get('ref') or f"{row.get('time') or ''}:{index}")
-            key = (str(row.get('source_key') or ''), ref)
-            review = dict(item)
-            review['message_ids'] = list(row.get('message_ids') or [])
-            review['source_key'] = key[0]
-            reviews[key] = review
-    counts = {'pending': 0, 'needs-review': 0, 'needs-source': 0,
-              'recovered': 0, 'covered': 0, 'historical': 0}
-    for key, item in reviews.items():
-        state = states.get(key) or {}
-        status = str(state.get('status') or '')
-        if not status:
-            if item.get('kind') == 'update' and not isinstance(item.get('seen'), str):
-                status = 'needs-review'
-            elif not key[0] or not (item.get('message_ids') or []):
-                status = 'needs-source'
-            else:
-                status = 'pending'
-        if status in counts:
-            counts[status] += 1
-    return {'total': len(reviews), **counts}
+    return _review_counts(_read_jsonl(Path(role_dir) / 'experience-memory.jsonl'))
 
 
 def audit_failures(role_dir: str | Path) -> dict[str, Any]:
@@ -230,7 +161,7 @@ def audit_failures(role_dir: str | Path) -> dict[str, Any]:
         'unfixed_drafts': unfixed,
         'conflict_count': len(conflicts),
         'conflicts': conflicts,
-        'recovery': audit_recovery(role),
+        'recovery': _review_counts(exp_rows),
     }
 
 
@@ -259,7 +190,11 @@ def _load_chat_slice(chat_path: Path, from_time: str, to_time: str) -> list[dict
             raise ValueError(
                 f'message time {raw!r} is not an ISO timestamp; refusing a partial recovery') from exc
         if start <= stamp <= end:
-            rows.append(item)
+            mid = item.get('message_id') or item.get('id')
+            text = readable_chat_text({**item, 'role': item.get('role', 'user'),
+                                       'content': item.get('content') or item.get('text')}, mid)
+            if isinstance(text, str) and text.strip():
+                rows.append({**item, 'content': text.strip()})
     return rows
 
 
@@ -303,150 +238,87 @@ def recover_slice(
     dry_run: bool = True,
 ) -> dict[str, Any]:
     """Idempotently append a dropped slice to its event story and projection."""
-    role = Path(role_dir)
-    db = Path(db_path)
-    keys = _recovery_keys(memory_id, from_time, to_time)
-    source_key = keys[0]
-    # P6-S2 review: check the committed key before requiring the source messages. If the database
-    # committed and only the external marker failed, the chat may already be archived; a rerun must
-    # still report already_recovered and repair the marker from the persisted recovery record.
-    committed = _committed_recovery(db, keys)
-    if committed is not None:
-        marker = {'ts': _now_iso(), 'kind': 'p6-s2-recovery', 'memory_id': memory_id,
-                  'source_key': source_key, 'covers': [from_time, to_time],
-                  'event_id': committed[0], 'stage_id': committed[1]}
-        if not dry_run:
-            store = Store(role.parent)
-            with write_lock(store, role.name):
-                _ensure_external_marker(role, marker)
-        return {'status': 'already_recovered', **marker}
-    messages = _load_chat_slice(role / 'chat.jsonl', from_time, to_time)
-    if not messages and not draft_text:
-        return {'status': 'no_messages', 'memory_id': memory_id, 'source_key': source_key}
-    # Store.append() writes `message_id`; older rows may carry `id`.
-    msg_ids = [str(m.get('message_id') or m.get('id')) for m in messages
-               if (m.get('message_id') or m.get('id')) is not None]
-    summary_text = (draft_text or '').strip()
-    if not summary_text:
-        summary_text = '\n'.join(
-            f"{m.get('role', 'user')}: {str(m.get('text') or m.get('content') or '').strip()}"
-            for m in messages if str(m.get('text') or m.get('content') or '').strip())
-    marker = {
-        'ts': _now_iso(), 'kind': 'p6-s2-recovery', 'memory_id': memory_id,
-        'source_key': source_key, 'covers': [from_time, to_time],
-        'message_count': len(messages),
-    }
-    if dry_run:
-        conn = sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True, timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        try:
-            mem = conn.execute(
-                'SELECT id,body FROM memories WHERE id=? AND is_deleted=0 AND is_tombstone=0',
-                (memory_id,)).fetchone()
+    role, db = Path(role_dir), Path(db_path)
+    if not db.is_file():
+        raise FileNotFoundError(db)
+    key = make_recovery_source_key(memory_id, from_time, to_time)
+    legacy = _legacy_recovery_key(memory_id, from_time, to_time)
+    marker = {'ts': _now_iso(), 'kind': 'p6-s2-recovery', 'memory_id': memory_id,
+              'source_key': key, 'covers': [from_time, to_time]}
+    lock = nullcontext() if dry_run else write_lock(Store(role.parent), role.name)
+    with lock:
+        with closing(connect_readonly(db, timeout=30) if dry_run else sqlite3.connect(db, timeout=30)) as conn, conn:
+            if not dry_run:
+                brain_writer.ensure_schema(conn)
+                brain_events.ensure_schema(conn)
+            conn.execute('BEGIN' if dry_run else 'BEGIN IMMEDIATE')
+            # Repair a missing marker even after the original chat has been archived.
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='experience_recoveries'").fetchone():
+                found = conn.execute('SELECT event_id,stage_id FROM experience_recoveries WHERE source_key IN (?,?)',
+                                     (key, legacy)).fetchone()
+                if found:
+                    marker.update(event_id=found[0], stage_id=found[1])
+                    if not dry_run:
+                        _ensure_external_marker(role, marker)
+                    return {'status': 'already_recovered', **marker}
+
+            messages = _load_chat_slice(role / 'chat.jsonl', from_time, to_time)
+            summary = (draft_text or '').strip() or '\n'.join(
+                f"{m.get('role', 'user')}: {m['content']}" for m in messages)
+            if not summary:
+                return {'status': 'no_messages', 'memory_id': memory_id, 'source_key': key}
+            if contains_secret(summary, *(m['content'] for m in messages)):
+                raise ValueError('recovery contains sensitive content')
+            mem = conn.execute(f'SELECT body FROM memories m WHERE id=? AND {ACTIVE_MEMORY_SQL}', (memory_id,)).fetchone()
             if mem is None:
-                return {'status': 'target_missing', 'memory_id': memory_id, 'source_key': source_key}
-            ev = conn.execute(
-                'SELECT event_id AS id,story FROM events WHERE memory_id=? LIMIT 1',
-                (memory_id,)).fetchone()
-            if ev is None:
-                return {'status': 'event_missing', 'memory_id': memory_id, 'source_key': source_key}
-            locked = conn.execute(
-                'SELECT locked FROM sidecar_state WHERE memory_id=?', (memory_id,)).fetchone()
-            if locked and locked[0]:
-                return {'status': 'target_locked', 'memory_id': memory_id,
-                        'event_id': ev['id'], 'source_key': source_key}
-            stage_id = 'st-' + hashlib.sha256(source_key.encode('utf-8')).hexdigest()[:12]
-            marker.update({'event_id': ev['id'], 'stage_id': stage_id})
-            return {'status': 'would_recover', **marker, 'message_ids': msg_ids,
-                    'preserves_existing_story': True, 'story_append': summary_text}
-        finally:
-            conn.close()
-    store = Store(role.parent)
-    with write_lock(store, role.name):
-        conn = sqlite3.connect(str(db), timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        try:
-            brain_writer.ensure_schema(conn)
-            brain_events.ensure_schema(conn)
-            conn.execute(
-                'CREATE TABLE IF NOT EXISTS experience_recoveries('
-                'source_key TEXT PRIMARY KEY, memory_id TEXT NOT NULL, event_id TEXT NOT NULL, '
-                'stage_id TEXT NOT NULL, created_at TEXT NOT NULL)')
-            existing = None
-            for key in keys:
-                existing = conn.execute(
-                    'SELECT event_id,stage_id FROM experience_recoveries WHERE source_key=?',
-                    (key,)).fetchone()
-                if existing is not None:
-                    break
-            if existing is not None:
-                marker.update({'event_id': existing['event_id'], 'stage_id': existing['stage_id']})
-                if not dry_run:
-                    _ensure_external_marker(role, marker)
-                return {'status': 'already_recovered', **marker}
-            mem = conn.execute(
-                'SELECT id,body FROM memories WHERE id=? AND is_deleted=0 AND is_tombstone=0',
-                (memory_id,)).fetchone()
-            if mem is None:
-                return {'status': 'target_missing', 'memory_id': memory_id, 'source_key': source_key}
-            ev = conn.execute(
-                'SELECT event_id AS id,story,payload_json FROM events WHERE memory_id=? LIMIT 1',
-                (memory_id,)).fetchone()
-            if ev is None:
-                return {'status': 'event_missing', 'memory_id': memory_id, 'source_key': source_key}
-            locked = conn.execute(
-                'SELECT locked FROM sidecar_state WHERE memory_id=?', (memory_id,)).fetchone()
-            if locked and locked[0]:
-                return {'status': 'target_locked', 'memory_id': memory_id,
-                        'event_id': ev['id'], 'source_key': source_key}
-            stage_id = 'st-' + hashlib.sha256(source_key.encode('utf-8')).hexdigest()[:12]
-            marker.update({'event_id': ev['id'], 'stage_id': stage_id})
-            old_story = str(ev['story'] or '')
-            old_body = str(mem['body'] or '')
-            new_story = '\n\n'.join(part for part in (old_story.rstrip(), summary_text) if part)
-            new_body = '\n\n'.join(part for part in (old_body.rstrip(), summary_text) if part)
-            payload = json.loads(ev['payload_json']) if ev['payload_json'] else {}
-            payload.update({'event_id': ev['id'], 'memory_id': memory_id, 'story': new_story,
-                            'story_source': 'p6-s2-recovery', 'dirty': False})
-            stage_record = {
-                'stage_id': stage_id, 'event_id': ev['id'], 'at': to_time,
-                'state': 'committed', 'text': summary_text, 'source_key': source_key,
-                'source': {'type': 'p6-s2-recovery', 'from_time': from_time,
-                           'to_time': to_time, 'message_ids': msg_ids},
-            }
-            conn.execute('BEGIN IMMEDIATE')
-            conn.execute(
-                'INSERT INTO experience_recoveries(source_key,memory_id,event_id,stage_id,created_at) '
-                'VALUES(?,?,?,?,?)', (source_key, memory_id, ev['id'], stage_id, marker['ts']))
-            brain_writer.apply_update_memory(
-                conn, memory_id, {'body': new_body}, state='pending',
-                operation_reason=f'p6-s2-recover:{from_time}..{to_time}')
-            brain_events.upsert_event(conn, payload, commit=False, ensure=False)
-            brain_events.upsert_stage(conn, stage_record, commit=False, ensure=False)
+                return {'status': 'target_missing', 'memory_id': memory_id, 'source_key': key}
+            events = brain_events.read_rows(conn, 'events', memory_id=memory_id)
+            if not events:
+                return {'status': 'event_missing', 'memory_id': memory_id, 'source_key': key}
+            event, = events
+            eid = event['event_id']
+            if conn.execute('SELECT 1 FROM sidecar_state WHERE memory_id=? AND locked', (memory_id,)).fetchone():
+                return {'status': 'target_locked', 'memory_id': memory_id, 'event_id': eid, 'source_key': key}
+            ids = [str(mid) for m in messages if (mid := m.get('message_id') or m.get('id')) is not None]
+            sid = 'st-' + sha256_hex(key)[:12]
+            marker.update(event_id=eid, stage_id=sid, message_count=len(messages))
+            brain_writer.verify_trusted_digest(conn)
+            if dry_run:
+                return {'status': 'would_recover', **marker, 'message_ids': ids,
+                        'preserves_existing_story': True, 'story_append': summary}
+
+            def append(text):
+                return '\n\n'.join(filter(None, ((text or '').rstrip(), summary)))
+
+            conn.execute('INSERT INTO experience_recoveries(source_key,memory_id,event_id,stage_id,created_at) '
+                         'VALUES(?,?,?,?,?)', (key, memory_id, eid, sid, marker['ts']))
+            brain_writer.apply_update_memory(conn, memory_id, {'body': append(mem[0])}, state='pending',
+                                             archive_body=event.get('story'), event_id=eid,
+                                             operation_reason=f'p6-s2-recover:{from_time}..{to_time}')
+            brain_events.upsert_stage(conn, {
+                'stage_id': sid, 'event_id': eid, 'at': to_time, 'saved_at': marker['ts'],
+                'state': 'committed', 'text': summary, 'source_key': key,
+                'source': {'type': 'p6-s2-recovery', 'from_time': from_time, 'to_time': to_time, 'message_ids': ids},
+            }, commit=False, ensure=False)
+            count, = conn.execute("SELECT count(*) FROM event_stages WHERE event_id=? AND state='committed'", (eid,)).fetchone()
+            event.update(stage_count=count, story=append(event.get('story')), last_saved_at=marker['ts'])
+            for field, pick in (('first_at', min), ('last_at', max)):
+                previous = event.get(field)
+                if not event_clock_time(previous) or pick(previous, to_time, key=event_clock_time) == to_time:
+                    event[field], event[field + '_known'] = to_time, True
+            if event.get('story_source') != 'panel':
+                event['story_source'] = 'p6-s2-recovery'
+            event['story_coverage'] = [*(event.get('story_coverage') or []), sid]
+            brain_events.upsert_event(conn, event, commit=False, ensure=False)
             brain_events.append_ledger(conn, 'stage-evidence', {
-                'at': marker['ts'], 'event_id': ev['id'], 'stage_id': stage_id,
-                'memory_id': memory_id, 'source_key': source_key, 'message_ids': msg_ids,
-                'evidence': [{'kind': 'chat', 'message_id': mid} for mid in msg_ids],
+                'at': marker['ts'], 'event_id': eid, 'stage_id': sid, 'memory_id': memory_id,
+                'source_key': key, 'message_ids': ids, 'evidence': [{'kind': 'chat', 'message_id': mid} for mid in ids],
             })
-            next_quote = conn.execute(
-                'SELECT COALESCE(MAX(ord), -1) + 1 FROM quotes WHERE memory_id=?',
-                (memory_id,)).fetchone()[0]
-            user_quotes = [str(item.get('text') or item.get('content') or '').strip()
-                           for item in messages if item.get('role') == 'user']
-            user_quotes = [text for text in user_quotes if text]
-            for offset, text in enumerate(user_quotes):
-                conn.execute(
-                    'INSERT INTO quotes(memory_id,ord,speaker,text) VALUES(?,?,?,?)',
-                    (memory_id, int(next_quote) + offset, 'user', text))
+            start, = conn.execute('SELECT COALESCE(MAX(ord), -1) + 1 FROM quotes WHERE memory_id=?', (memory_id,)).fetchone()
+            quotes = (m['content'] for m in messages if m.get('role') == 'user')
+            conn.executemany("INSERT INTO quotes(memory_id,ord,speaker,text) VALUES(?,?,'user',?)",
+                             ((memory_id, i, text) for i, text in enumerate(quotes, start)))
             brain_writer.apply_digest(conn)
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-        # P6-S2 review: the marker's check-and-append runs under the same role write lock as the
-        # commit, so a concurrent retry cannot append a second marker for one recovery key.
         _ensure_external_marker(role, marker)
     return {'status': 'recovered', **marker}
 

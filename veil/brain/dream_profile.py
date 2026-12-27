@@ -4,7 +4,7 @@ from decimal import Decimal
 import time
 
 from veil.brain.consolidation_state import (
-    DREAM_WINDOW, MAX_COMMIT_ATTEMPTS, _parse_dt, _sha, record_failure,
+    DREAM_WINDOW, MAX_COMMIT_ATTEMPTS, _parse_dt, _sha,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
 from veil.brain.storage.primitives import SOURCE_REF, norm_text as _norm_text, normalize_paragraphs
@@ -223,16 +223,20 @@ class DreamApplyMixin:
     def _due_check(self, state, values, *, trigger, force):
         if not values['enabled'] and trigger != 'manual':
             return False, 'disabled'
-        if Decimal(str(values['daily_budget_cny'])) <= 0 and not self._free_model():
-            return False, 'budget_cap_zero'
         now_stamp = self._now()
         now_dt, today = _parse_dt(now_stamp), now_stamp[:10]
+        cooldown = None if force else _parse_dt(state.get('cooldown_until'))
+        waiting = cooldown and now_dt and now_dt < cooldown
+        if isinstance(state.get('pending_commit'), dict):
+            # Applying an already paid result needs neither a new budget nor another nightly slot.
+            return (False, 'failure_backoff') if waiting else (True, '')
+        if Decimal(str(values['daily_budget_cny'])) <= 0 and not self._free_model():
+            return False, 'budget_cap_zero'
         runs_today = int(state.get('runs_today') or 0) if state.get('day') == today else 0
         if runs_today >= int(values['max_runs_per_day']):
             return False, 'daily_run_limit'
-        if not force and state.get('cooldown_until') and not (state.get('last_status') == 'budget_exhausted' and self._budget_recovered(state, values, today)):
-            if (cd_dt := _parse_dt(state['cooldown_until'])) is not None and now_dt is not None and now_dt < cd_dt:
-                return False, 'failure_backoff'
+        if waiting and not (state.get('last_status') == 'budget_exhausted' and self._budget_recovered(state, values, today)):
+            return False, 'failure_backoff'
         if trigger == 'scheduled' and not force and now_dt is not None:
             boundary = self._night_start(now_dt)
             if now_dt >= boundary + DREAM_WINDOW:
@@ -277,23 +281,6 @@ class DreamApplyMixin:
             if not isinstance(pending, dict):
                 return {'ok': False, 'status': 'skipped', 'reason': 'no_pending_commit'}
             attempts = int(pending.get('attempts') or 0)
-            if attempts >= MAX_COMMIT_ATTEMPTS:
-                stamp = self._now()
-                abandoned = self._build_run_record(
-                    run_id=str(pending.get('run_id') or ''), started_at=str(pending.get('started_at') or stamp),
-                    finished_at=stamp, trigger=str(pending.get('trigger') or 'manual'),
-                    status='apply_abandoned', reason='max_commit_attempts_exceeded',
-                    batch_key=str(pending.get('batch_key') or ''),
-                    inputs=dict((pending.get('sent_batch') or {}).get('inputs_summary') or {}),
-                    resumed_from_pending_commit=resumed,
-                )
-                state.update(pending_commit=None, in_flight=None, last_run_at=stamp,
-                             last_status='apply_abandoned', last_reason='max_commit_attempts_exceeded')
-                self._save_state(state)
-                self._append_run(abandoned)
-                return {'ok': False, **abandoned}
-            pending['attempts'] = attempts + 1
-            self._save_state(state)
             parsed, sent_batch = pending.get('parsed') or {'cognition_updates': []}, pending.get('sent_batch') or {}
             run_id, orig_cost = str(pending.get('run_id') or 'cons-resume'), round(float(pending.get('cost_cny') or 0.0), 6)
             receipt = dict(
@@ -303,16 +290,18 @@ class DreamApplyMixin:
                 original_cost_cny=orig_cost, resumed_from_pending_commit=resumed,
                 **{k: pending.get(k) for k in ('prompt_tokens', 'completion_tokens', 'cached_tokens', 'cache_status')},
             )
-
-        with self.mutex:
-            state, finished_at = self._load_state(), self._now()
+            if attempts >= MAX_COMMIT_ATTEMPTS:
+                state['pending_commit'] = None
+                return self._finish_run(state, **receipt, finished_at=self._now(),
+                                        status='apply_abandoned', reason='max_commit_attempts_exceeded')
+            pending['attempts'] = attempts + 1
+            self._save_state(state)
+            finished_at = self._now()
             receipt.update(finished_at=finished_at, duration_ms=int((time.monotonic() - start_mono) * 1000))
-            result = None
             try:
                 result, retryable_refs = self._apply_outputs(parsed, sent_batch, state)
             except Exception as exc:
-                status, reason, count = 'apply_failed', type(exc).__name__, 'failed'
-                record_failure(state, 'consecutive_failures', finished_at)
+                return self._finish_run(state, **receipt, status='apply_failed', reason=type(exc).__name__)
             else:
                 for field, items, key, ref in (('processed_memories', 'new_memories', 'id', 'memory:'),
                                                ('processed_autonomy', 'autonomy_items', 'started_at', '')):
@@ -321,12 +310,4 @@ class DreamApplyMixin:
                     state['processed_batches'][sent_batch['batch_key']] = finished_at
                 state.update(pending_commit=None, last_success_at=finished_at, consecutive_failures=0,
                              cooldown_until='', budget_backoff_streak=0, budget_exhausted_snapshot=None)
-                status, reason, count = 'completed', '', 'completed'
-            state.update(in_flight=None, last_run_at=finished_at, last_run_id=run_id, last_status=status, last_reason=reason)
-            state['totals']['runs'] += 1
-            state['totals'][count] += 1
-            completed = status == 'completed'
-            record = self._build_run_record(**receipt, status=status, reason=reason, results=result)
-            self._save_state(state, lock=completed, **({n: sent_batch.get(n) for n in ('active_memory_ids', 'active_autonomy_ids')} if completed else {}))
-            self._append_run(record)
-        return {'ok': completed, **record}
+                return self._finish_run(state, **receipt, status='completed', reason='', results=result, batch=sent_batch)

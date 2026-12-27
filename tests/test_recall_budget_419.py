@@ -151,7 +151,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         memory = self.memory(rows)
         memory.attach_recall_judge(memory.cfg, FakeJudgeModel(pick=['suspended']),
                                    {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
-        memory.judge.make_embedder = lambda: FakeEmbedder()
+        memory.embedder = lambda: FakeEmbedder()
         memory.context('was it ever suspended', include_opening=False)
         self.assertEqual(['claude'], memory.last_context_refs)
         self.assertIn('finally suspended', memory.context('was it ever suspended', include_opening=False)[-1]['content'])
@@ -166,7 +166,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': True})
         memory.attach_recall_judge(memory.cfg, FakeJudgeModel(pick=['photographed']),
                                    {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
-        memory.judge.make_embedder = lambda: FakeEmbedder()
+        memory.embedder = lambda: FakeEmbedder()
         # This fictional vault has no embeddings.db; the vector channel is not what this covers.
         memory.judge._vector_candidates = lambda query_vector, taken: []
         memory.context('brass lamp film', include_opening=False)
@@ -186,7 +186,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         memory = self.memory(rows, recall={'association_enabled': True, 'dedup': False})
         model = FakeJudgeModel(pick=['Paper boat'])
         memory.attach_recall_judge(memory.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
-        memory.judge.make_embedder = lambda: FakeEmbedder()
+        memory.embedder = lambda: FakeEmbedder()
         memory.judge._vector_candidates = lambda query_vector, taken: []
         memory.context('哈哈', include_opening=False)
         self.assertEqual(['old'], memory.last_context_refs)
@@ -217,7 +217,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
                              recall={'association_enabled': True, 'dedup': False})
         model = FakeJudgeModel(pick=['Brass lamp'])
         memory.attach_recall_judge(memory.cfg, model, {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
-        memory.judge.make_embedder = lambda: FakeEmbedder()
+        memory.embedder = lambda: FakeEmbedder()
         memory.judge._vector_candidates = lambda query_vector, taken: []
         with patch.object(BrainIndex, 'association_candidate', side_effect=ImportError('rank_bm25')):
             memory.context('brass lamp', include_opening=False)
@@ -290,7 +290,7 @@ max_steps = 2
         memory.embedder = lambda: None
         memory.attach_recall_judge(cfg, FakeJudgeModel(pick=[row['title'] for row in self.rows.values()]),
                                    {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
-        memory.judge.make_embedder = lambda: FakeEmbedder()
+        memory.embedder = lambda: FakeEmbedder()
         chat.memory = memory
         self.addCleanup(memory.__exit__, None, None, None)
         self.addCleanup(chat.mcp_services.close)
@@ -320,7 +320,7 @@ class ChatAssemblyBudgetTests(ChatAssemblyFixture, unittest.TestCase):
         chat, model, memory = self.build(24000)
         budget = chat.budget
         memory.cfg.memory['input_cny_per_million'] = '1'
-        memory.judge.make_embedder = lambda: embedding_client(memory.cfg, budget, lambda _: [1., 0., 0.], tokens=100)
+        memory.embedder = lambda: embedding_client(memory.cfg, budget, lambda _: [1., 0., 0.], tokens=100)
         with chat.background_turn('first'):
             chat.send('wake', autonomy=True, memory_query='video night brass lamp')
         spent = budget.totals()[0]

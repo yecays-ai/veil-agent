@@ -290,13 +290,8 @@ class ProfileMaintenance:
     def save_ongoing(self, items, expected_updated_at=None, force=False):
         if not isinstance(items, list):
             raise UserError('ongoing 必须是条目列表。')
-        with self.lock:
-            data = self._load()
-            if not force and expected_updated_at and data['ongoing'].get('updated_at') != expected_updated_at:
-                raise UserError('你打开之后 ongoing 又改过；请先刷新，或用“覆盖他的版本”保存。')
-            before, before_bytes, block = deepcopy(data), self._section_bytes(data, 'ongoing'), data['ongoing']
-            self._validate_items(items)
-            stamp = now()
+        with self._manual_save('ongoing', expected_updated_at, force) as (data, block, stamp):
+            self._validate_items('ongoing', items)
             stored = {it['id']: it for it in block['items']}
             revised = {it['id']: dict(it) for it in items}
             for item_id, previous in stored.items():
@@ -317,32 +312,8 @@ class ProfileMaintenance:
                         item['completed_at'] = stamp
                 else:
                     item.pop('lan_completed', None)
-            block.update(items=list(revised.values()), updated_at=stamp)
-            self._retire_rebutted_items(data, stamp)
-            self._check_section_budget(data, 'ongoing', before_bytes=before_bytes)
-            self._commit_with_version('save_ongoing', before, data)
-            return data
-
-    def _validate_items(self, items):
-        seen = set()
-        for idx, item in enumerate(items, 1):
-            if not isinstance(item, dict):
-                raise UserError(f'ongoing 第 {idx} 条不是对象。')
-            if not isinstance(item.get('id'), str) or not item['id']:
-                raise UserError(f'ongoing 第 {idx} 条缺少 id。')
-            if item['id'] in seen:
-                raise UserError(f'ongoing id 重复：{item["id"]}。')
-            seen.add(item['id'])
-            if not isinstance(item.get('text'), str) or not item['text'].strip():
-                raise UserError(f'ongoing 第 {idx} 条正文为空。')
-            if item.get('status') not in ('active', 'uncertain', 'completed'):
-                raise UserError(f'ongoing 第 {idx} 条状态无效。')
-            sources = item.get('sources', [])
-            if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
-                raise UserError(f'ongoing 第 {idx} 条来源无效。')
-            for key in ('created_at', 'updated_at', 'last_verified_at', 'completed_at'):
-                if key in item and not isinstance(item[key], str):
-                    raise UserError(f'ongoing 第 {idx} 条 {key} 无效。')
+            block['items'] = list(revised.values())
+        return data
 
     def _invoke_ongoing(self, args, operation_id=None, allow_protected=False,
                         expected_updated_at=None, expected_fingerprint=None):
@@ -502,14 +473,15 @@ class ProfileMaintenance:
             if not isinstance(op, dict) or op.get('op') not in ('add', 'replace', 'retire'):
                 return {'error': 'Each op needs op = add, replace or retire. Nothing was changed.'}
             kind = op['op']
-            if kind == 'add':
+            if kind in ('add', 'replace'):
                 text = op.get('text')
                 parts = _paragraphs(text) if isinstance(text, str) else []
                 if not parts:
-                    return {'error': 'add needs non-empty text. Nothing was changed.'}
+                    return {'error': f'{kind} needs non-empty text. Nothing was changed.'}
                 for part in parts:
                     if error := self._automatic_write_error(work, part):
                         return {'error': error + ' Nothing was changed.', 'code': 'blocked_sovereignty'}
+            if kind == 'add':
                 additions.extend({'text': part, 'lan': False} for part in parts)
                 changes.append('add: ' + text)
                 continue
@@ -520,13 +492,6 @@ class ProfileMaintenance:
                 return {'error': f'Entry {op.get("id")} is targeted twice. Nothing was changed.'}
             target = originals[index]
             if kind == 'replace':
-                text = op.get('text')
-                parts = _paragraphs(text) if isinstance(text, str) else []
-                if not parts:
-                    return {'error': 'replace needs non-empty text. Nothing was changed.'}
-                for part in parts:
-                    if error := self._automatic_write_error(work, part):
-                        return {'error': error + ' Nothing was changed.', 'code': 'blocked_sovereignty'}
                 if target['lan'] and parts != [target['text']]:
                     protected.append(target['text'])
                 replaced[index] = [{'text': part, 'lan': target['lan']} for part in parts]
@@ -624,7 +589,7 @@ class ProfileMaintenance:
             for ref in refs:
                 if (row := by_id.get(ref)) and row.get('status') == 'outdated' and not row.get('superseded_by'):
                     row['superseded_by'] = new_id
-        self._validate_relationship_items(items)
+        self._validate_items('relationship', items)
         after = self._section_bytes(work, 'relationship')
         if after > limit and after > before:
             return {'error': self._budget_error('relationship', before, after, limit), 'code': 'rejected_budget'}

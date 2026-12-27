@@ -127,6 +127,8 @@ class Chat:
             self.profile = LearnedContext(store.root, cfg.id, ps, cfg=cfg)
             if self.memory is not None:
                 self.memory.reverify_relationship_evidence = self.profile.reverify_relationship_evidence
+                if getattr(self.memory, 'recovered_chat_changes', False):
+                    chat_interactions._recheck_evidence(self, (), True)
         if getattr(cfg, 'user_persona', None) and getattr(cfg, 'persona_path', None):
             from veil.persona.user_persona import UserPersona
             self.user_persona = UserPersona(Path(cfg.persona_path).parent, cfg.user_persona, cfg=cfg)

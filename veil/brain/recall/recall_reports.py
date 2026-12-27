@@ -1,36 +1,20 @@
 """Build recall turn history and detailed reports from recorded request evidence."""
-from collections import deque
-import json
 from pathlib import Path
 
 from veil.core.agent_types import UserError
 from veil.core.facts import reportable_cache_tokens
+from veil.system.diagnostic_report import read_observations
 
 _PURPOSE_LABELS = {'chat': '日常对话', 'experience': '经历整理', 'judge': '想起判官'}
 _CHAIN_STAGES = (('relationship_base', '关系底座'), ('opening', '开场记忆'), ('relevant_recall', '相关召回'), ('vector', '向量召回'))
 
 
-def _read_all_jsonl(path, max_rows=5000):
-    if not path:
-        return []
-    rows = deque(maxlen=max_rows or None)
-    try:
-        with Path(path).open(encoding='utf-8') as fh:
-            for line_no, line in enumerate(fh, 1):
-                if not line.strip():
-                    continue
-                try:
-                    obj = json.loads(line)
-                    if not isinstance(obj, dict):
-                        raise ValueError('expected record')
-                except ValueError as exc:
-                    raise UserError(f'{Path(path).name} 第 {line_no} 行无法读取。') from exc
-                rows.append(obj)
-    except FileNotFoundError:
-        return []
-    except (OSError, UnicodeError) as exc:
-        raise UserError(f'{Path(path).name} 暂时无法读取。') from exc
-    return rows
+def _cards(items):
+    return [x if isinstance(x, dict) else {'id': x} for x in items if isinstance(x, (dict, str))]
+
+
+def _card_id(card):
+    return card.get('memory_id') or card.get('id') or ''
 
 
 def _hub_root_cfg(hub):
@@ -47,13 +31,10 @@ def _stage_info(r_dict, has_evidence, key, label):
         return {'key': key, 'label': label, 'count': None, 'state': 'not_run', 'detail': None}
     if isinstance(val, dict) and str(val.get('reason') or '').startswith('skipped'):
         return {'key': key, 'label': label, 'count': 0, 'state': 'not_run', 'detail': val}
-    cnt = (len(val) if isinstance(val, list)
-           else (len(val['items']) if isinstance(val.get('items'), list)
-                 else len(val['picked']) if isinstance(val.get('picked'), list)
-                 else int(val.get('count') or 0)) if isinstance(val, dict)
-           else int(val) if isinstance(val, (int, float))
-           else (1 if val else 0))
-    return {'key': key, 'label': label, 'count': cnt, 'state': 'hit' if cnt > 0 else 'not_hit', 'detail': val}
+    if isinstance(val, dict):
+        val = next((val[k] for k in ('injected_items', 'items', 'picked', 'count') if k in val), 0)
+    cnt = len(val) if isinstance(val, list) else int(val) if isinstance(val, (int, float)) else int(bool(val))
+    return {'key': key, 'label': label, 'count': cnt, 'state': 'hit' if cnt > 0 else 'not_hit', 'detail': r_dict[key]}
 
 
 def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
@@ -81,10 +62,21 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
     r_dict = (row['recall'] if isinstance(row.get('recall'), dict) else None) or recall_by_rid.get(rid) or {}
     has_ev = bool(r_dict)
     recall_chain = [_stage_info(r_dict, has_ev, k, lbl) for k, lbl in _CHAIN_STAGES]
-    cands = r_dict.get('candidates') or row.get('recall_candidates') or []
-    injected = r_dict.get('injected') or r_dict.get('items') or r_dict.get('memories') or []
-    inj_ids = {str(it.get('memory_id') or it.get('id') or '') for it in injected if isinstance(it, dict)}
-    dropped = r_dict.get('dropped') or [c for c in cands if isinstance(c, dict) and str(c.get('memory_id') or c.get('id') or '') not in inj_ids]
+    lifecycle = r_dict.get('lifecycle') or {}
+    received = lifecycle.get('received')
+    cands = _cards(r_dict.get('candidates') or row.get('recall_candidates') or [])
+    if not cands:
+        pool = _cards(r_dict.get('ombre') or []) + _cards(r_dict.get('vector') or [])
+        cands = list({_card_id(c): c for c in pool}.values())
+    selected = received if isinstance(received, list) else r_dict.get('injected', r_dict.get('items') or r_dict.get('memories'))
+    injected = _cards(selected or [])
+    inj_ids = {_card_id(it) for it in injected}
+    candidates = {_card_id(c): c for c in cands}
+    candidates.update({_card_id(c): c for c in _cards(r_dict.get('dropped') or [])})
+    dropped = [c for k, c in candidates.items() if k not in inj_ids]
+    hit = bool(injected) or any(st['state'] == 'hit' for st in recall_chain)
+    if lifecycle:
+        hit = bool(injected) or (lifecycle.get('delivered') and recall_chain[0]['state'] == 'hit')
     p_secs = row.get('prompt_sections') or row.get('sections') or []
     return {
         'request_id': rid, 'time': str(row.get('time') or row.get('created_at') or ''),
@@ -94,13 +86,13 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
         'tokens': {
             'estimated': est, 'actual_input': act_in, 'actual_output': act_out, 'cache_hit': cache_hit,
             'cache_hit_rate': round(cache_hit * 100 / act_in, 1) if cache_hit is not None and act_in else None,
-            'memory_tokens': r_dict.get('memory_tokens'), 'is_estimated_only': act_in is None,
+            'memory_tokens': r_dict.get('memory_tokens', (r_dict.get('budget') or {}).get('memory_used')), 'is_estimated_only': act_in is None,
         },
         'cost_cny': round(settled_sum, 6) if has_cost else None, 'recall': r_dict,
         'recall_evidence_state': 'present' if has_ev else 'missing',
-        'has_actual_hit': bool(injected) or any((st['count'] or 0) > 0 for st in recall_chain),
+        'has_actual_hit': bool(hit),
         'recall_chain': recall_chain, 'candidates': cands,
-        'passed_candidates': r_dict.get('passed_candidates') or r_dict.get('picked') or [],
+        'passed_candidates': r_dict.get('passed_candidates') or r_dict.get('picked') or (r_dict.get('judge') or {}).get('picked') or [],
         'injected': injected, 'dropped_candidates': dropped, 'prompt_sections': p_secs,
         'prompt_sections_source': row.get('prompt_sections_source') or ('snapshot_estimate' if p_secs else 'missing'),
         'raw_available': bool(row),
@@ -114,7 +106,10 @@ def _load_recall_indexes(data_root, role_id, *, request_id=''):
     dedup_map = {str(r['request_id']): r for r in reversed(latest)}
 
     def ledger(path, *, cost=False):
-        for row in _read_all_jsonl(path):
+        rows, failed = read_observations(path, limit=5000, strict=True)
+        if failed:
+            raise UserError(f'{path.name} 暂时无法读取或有损坏的记录。')
+        for row in rows:
             rid = str((row.get('id') if cost else None) or row.get('request_id') or '')
             if rid and (not request_id or rid == request_id):
                 yield rid, row
@@ -127,8 +122,8 @@ def _load_recall_indexes(data_root, role_id, *, request_id=''):
     recall_by_rid = dict(ledger(role_dir / 'recall-diagnostics.jsonl'))
     for rid, row in ledger(Path(data_root) / 'costs.jsonl', cost=True):
         costs_by_rid.setdefault(rid, []).append(row)
-    for rid in ctx_by_rid:
-        if rid not in dedup_map and (row := latest_sent.get(rid)) is not None:
+    for rid, row in latest_sent.items():
+        if rid not in dedup_map:
             dedup_map[rid] = {'request_id': rid, 'time': row.get('time') or '', 'model': row.get('model') or '',
                               'purpose': row.get('kind') or 'chat', 'step': row.get('step')}
     for rid, row in recall_by_rid.items():
@@ -206,8 +201,10 @@ def recall_turn_report(hub, request_id):
                 lines.append(f"- {st['label']}: {st_txt}")
     cands, inj, dropped = match.get('candidates') or [], match.get('injected') or [], match.get('dropped_candidates') or []
     lines.extend(['', '## 4. 候选检索与最终注入对比', f"- 候选召回：{len(cands)} 条 · 最终注入：{len(inj)} 条 · 未入选：{len(dropped)} 条"])
+    if (match['recall'].get('lifecycle') or {}).get('rolled_back'):
+        lines.append('- 本轮已回滚，注入数按模型收到的记忆计算。')
     if inj:
-        lines.append('- 最终注入记忆：' + '、'.join(str(x.get('title') or x.get('memory_id') or '') for x in inj if isinstance(x, dict)))
+        lines.append('- 最终注入记忆：' + '、'.join(str(x.get('title') or _card_id(x)) for x in inj))
     if dropped:
-        lines.append('- 未入选候选：' + '、'.join(f"{x.get('title') or x.get('memory_id') or ''}({x.get('drop_reason') or '未记录未入选原因'})" for x in dropped if isinstance(x, dict)))
+        lines.append('- 未入选候选：' + '、'.join(f"{x.get('title') or _card_id(x)}({x.get('drop_reason') or x.get('reason') or '未记录未入选原因'})" for x in dropped))
     return {'ok': True, 'markdown': '\n'.join(lines), 'turn': match}

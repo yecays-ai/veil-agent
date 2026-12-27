@@ -1,21 +1,23 @@
-from dataclasses import replace
-from contextlib import closing
-from test_brain_writer import edit_seed
 import json
 import sqlite3
-from pathlib import Path
-from types import SimpleNamespace
 import tempfile
-from threading import Event
 import unittest
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.brain.storage import brain_writer
-from veil.brain.memory_agent import Memory
+from test_brain_writer import edit_seed
 from test_memory_363 import Fixture
+
+from veil.brain.event_memory import EventMemory
+from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
-from veil.tools.tool_access import permitted_tools
+from veil.brain.storage import brain_events, brain_read, brain_writer, veil_brain
 from veil.core.veil_agent import Chat, RequestFailed, Store, pending_deletion_context
+from veil.tools.tool_access import permitted_tools
 
 
 def fixture_memory_ids(memory):
@@ -24,10 +26,8 @@ def fixture_memory_ids(memory):
 
 
 def fixture_event_append(memory, name, row):
-    from veil.brain.event_memory import EventMemory
     events = EventMemory(memory)
     if name in ('events', 'event-stages'):
-        from veil.brain.storage import brain_events
         write = brain_events.upsert_event if name == 'events' else brain_events.upsert_stage
         memory.brain_authority.write_event_rows(lambda db: write(db, row, commit=False, ensure=False))
     else:
@@ -35,7 +35,6 @@ def fixture_event_append(memory, name, row):
 
 
 def fixture_event_read(memory, name):
-    from veil.brain.event_memory import EventMemory
     events = EventMemory(memory)
     if name in ('events', 'event-stages'):
         return events.story.read_events(name)
@@ -43,7 +42,6 @@ def fixture_event_read(memory, name):
 
 
 def _seed_brain_md(memory, key, raw, bucket='dynamic'):
-    from veil.brain.storage import brain_writer, veil_brain
     meta, body = veil_brain.parse_frontmatter(raw)
     title = meta.get('title') or key
     mtype = meta.get('type') or ('archived' if bucket == 'archive' else 'dynamic')
@@ -71,13 +69,6 @@ class NativeMemoryTests(Fixture):
     def character(self):
         cfg = super().character()
         return replace(cfg, tools={**cfg.tools, 'max_result_bytes': 200})
-
-    def _memory_count(self):
-        conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
-        try:
-            return conn.execute('SELECT COUNT(*) FROM memories WHERE is_deleted=0 AND is_tombstone=0').fetchone()[0]
-        finally:
-            conn.close()
 
     def test_catalog_pages_and_exact_read_preserve_current_unicode_text(self):
         native = self.native
@@ -159,7 +150,6 @@ class NativeMemoryTests(Fixture):
             self.assertEqual(state, '出错')
 
     def test_exact_read_exposes_only_visible_related_story_refs(self):
-        from veil.brain.storage import brain_read
         from veil.brain.storage.brain_events import upsert_event
 
         native = self.native
@@ -242,7 +232,7 @@ class NativeMemoryTests(Fixture):
         chat = self.chat(self.message([self.hold('Blue lamp', 'lan likes the blue lamp because it was a gift.')]),
                          self.message(content='I will remember that.'))
         self.assertEqual(chat.send('I love this blue lamp, my sister gave it to me'), 'I will remember that.')
-        self.assertEqual(self._memory_count(), 1)
+        self.assertEqual(self.memory_count(), 1)
         self.assertIn('Blue lamp', self.memory.command('/memory'))
         self.assertTrue(any('hold' in line and '新建：Blue lamp' in line and '成功' in line
                             for line in self.output))
@@ -259,18 +249,18 @@ class NativeMemoryTests(Fixture):
         with patch.object(brain_writer, 'apply_sidecar', side_effect=sqlite3.OperationalError('disk full')):
             _, state, _ = self.tools.invoke('hold', {'title': 'Lamp', 'content': 'The lamp is blue.'})
         self.assertNotEqual(state, '成功')
-        self.assertEqual(self._memory_count(), 0)
+        self.assertEqual(self.memory_count(), 0)
 
     def test_invalid_or_oversized_save_never_reaches_brain(self):
         limit = self.native._memory_limit()
-        before = self._memory_count()
+        before = self.memory_count()
         result, state, _ = self.tools.invoke('hold', {'title': 'x', 'content': 'a' * 601})
         self.assertEqual(state, '成功', result)
         for args in ({'title': 'x', 'content': '  '}, {'title': '', 'content': 'a'},
                      {'title': 'x', 'content': 'a' * (limit + 1)}, {'content': 'no title'}):
             result, state, _ = self.tools.invoke('hold', args)
             self.assertEqual(state, '被拒绝', args)
-        self.assertEqual(self._memory_count(), before + 1)
+        self.assertEqual(self.memory_count(), before + 1)
 
     def test_failed_save_is_reported_to_the_model_and_not_tracked(self):
         with patch.object(self.memory.brain_authority, 'call', side_effect=RuntimeError('fail')):
@@ -286,11 +276,11 @@ class NativeMemoryTests(Fixture):
         self.assertIn(f'Memory ID: {key}', text)
         self.assertIn('Title: a', text)
         self.tools.invoke('hold', {'target_id': key, 'content': 'lamp memory: it was a gift from her sister.'})
-        self.assertEqual(self._memory_count(), 1)
+        self.assertEqual(self.memory_count(), 1)
         self.assertEqual(self.memory.content_for(key), 'lamp memory: it was a gift from her sister.')
         self.assertIn('确认请输入', self.memory.command(f'/delete {key}'))
         self.assertIn('已删除', self.memory.command(f'/delete {key} 确认'))
-        self.assertEqual(self.memory.visible([(key, 'lamp')]), [])
+        self.assertEqual(self.memory.context_visible([(key, 'lamp')]), [])
         text, _, _ = self.tools.invoke('recall', {'query': 'lamp'})
         self.assertEqual(text, 'No relevant memories were found.')
         self.assertTrue(self.memory.deleted_for(key))
@@ -306,10 +296,8 @@ class NativeMemoryTests(Fixture):
         entries = {'a-001': '最近的长记忆' * 180, 'a-002': 'Earlier garden visit.'}
         native.events = Mock()
         native.events.event_map.return_value = {'a-001': 'event-new-long', 'a-002': 'event-old-visit'}
-        self.memory.context_visible = Mock(side_effect=lambda hits: hits)
+        self.memory.visible_records = Mock(return_value={k: {'title': '花园 ' + k, 'body': v} for k, v in entries.items()})
         self.memory.mark_surfaced = Mock()
-        self.memory.title_for = Mock(side_effect=lambda key: '花园 ' + key)
-        self.memory.content_for = Mock(side_effect=entries.get)
         response = [{'id': key, 'title': 'garden', 'body': 'snippet'} for key in entries]
         self.memory.search = Mock(return_value=response)
         return native, entries
@@ -652,7 +640,7 @@ class MemoryToolGuardTests(Fixture):
         self.memory.call('trace_mem', {'bucket_id': 'mem001', 'content': 'Whole body'})
         embed = Mock(side_effect=AssertionError('no provider request for an unchanged/rejected body'))
         self.memory.embedder = lambda: embed
-        for old, new, status in [('not present', 'unused', '成功'),
+        for old, new, status in [('not present', 'unused', '被拒绝'),
                                  ('Whole body', '', '出错')]:
             with self.subTest(old=old):
                 result, observed, _ = self.call('trace_mem', {'bucket_id': 'mem001', 'old_str': old, 'new_str': new})
@@ -827,7 +815,6 @@ class EnglishSearchThenSaveTests(SearchThenSaveTests):
 
 class PendingDeletionChatTests(unittest.TestCase):
     def test_next_chat_message_asks_lan_and_tells_peter_the_outcome(self):
-        from veil.core.veil_agent import pending_deletion_context
         store = Store(Path(tempfile.mkdtemp()))
         native = SimpleNamespace(process_pending_deletions=Mock(return_value=[
             'The deletion request for memory a1 was approved and executed.']))

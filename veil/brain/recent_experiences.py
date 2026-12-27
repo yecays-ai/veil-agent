@@ -3,6 +3,7 @@ import json
 from datetime import timedelta
 
 from veil import prompts
+from veil.brain.consolidation_state import _sha
 from veil.brain.content_safety import contains_secret, safe_tool_activity_detail
 from veil.brain.learned_evidence import chat_unchanged_since
 from veil.brain.storage.brain_lock import write_lock
@@ -28,16 +29,19 @@ _GLANCE_ERROR_NOTES = (
 )
 
 
+def readable_chat_text(row, mid):
+    if (row.get('role') in ('user', 'assistant') and character_can_read_chat(row)
+            and not (row.get('recalled') or row.get('virtual_card') or row.get('virtual_card_event'))):
+        return character_chat_text(row.get('content'), mid)
+
+
 def visible_chat(rows, start=0, *, ids=None):
     for index in range(start, len(rows)):
         row = rows[index]
         mid = message_id_for(row)
         if ids is not None and mid not in ids:
             continue
-        if (row.get('role') not in ('user', 'assistant') or row.get('recalled') or not character_can_read_chat(row)
-                or row.get('virtual_card') or row.get('virtual_card_event')):
-            continue
-        content = character_chat_text(row.get('content'), mid)
+        content = readable_chat_text(row, mid)
         stamp = aware_record_time(row.get('time'))
         if not isinstance(content, str) or not content.strip() or stamp is None:
             continue
@@ -53,6 +57,10 @@ def visible_chat(rows, start=0, *, ids=None):
         yield item
 
 
+def chat_source_version(versions, ids):
+    return _sha([versions.get(mid) for mid in ids])[:16]
+
+
 def _verified_versions(visible, ids, versions, saved_at):
     if versions:
         if not set(ids).issubset(versions):
@@ -63,6 +71,27 @@ def _verified_versions(visible, ids, versions, saved_at):
     if any(not chat_unchanged_since(visible.get(mid), saved_at) for mid in ids):
         return None
     return {mid: visible[mid]['version'] for mid in ids}
+
+
+def stale_chat_drafts(memory, drafts):
+    """After an interrupted edit, compare every draft with one snapshot of the chat."""
+    visible = None
+    for item in drafts:
+        *_, draft = item
+        source = draft.get('source') or {}
+        ids = source.get('message_ids')
+        if not ids:
+            continue
+        if visible is None:
+            rows = memory.store.read_incremental(f'{memory.cfg.id}/chat.jsonl')
+            visible = {r['id']: r for r in visible_chat(rows)}
+        if version := source.get('version'):
+            versions = {mid: visible[mid]['version'] for mid in ids if mid in visible}
+            if version != chat_source_version(versions, ids):
+                yield item
+        elif saved := draft.get('saved_at') or draft.get('at'):
+            if not _verified_versions(visible, ids, None, saved):
+                yield item
 
 
 def chat_source_guard(memory, versions, *, message_ids=(), saved_at=None):
@@ -359,6 +388,57 @@ def experience_health(status):
     return 'idle' if status.get('enabled') and status.get('available') else 'unknown'
 
 
+def recovery_items(rows):
+    reviews, states = {}, {}
+    for row in rows:
+        if row.get('kind') == 'recovery-state':
+            states[str(row.get('source_key') or ''), str(row.get('ref') or '')] = row
+        if row.get('kind') != 'manual-review':
+            continue
+        for idx, raw in enumerate(row.get('items') or []):
+            if not isinstance(raw, dict):
+                continue
+            kind = str(raw.get('kind') or ('update' if row.get('memory_id') else 'entry'))
+            item = {
+                **raw, 'ref': str(raw.get('ref') or f"{row.get('time') or ''}:{idx}"), 'kind': kind,
+                'source_key': str(row.get('source_key') or ''),
+                'covers': list(row.get('covers') or raw.get('covers') or []),
+                'message_ids': list(row.get('message_ids') or raw.get('message_ids') or []),
+                'source': row.get('source') or raw.get('source'), 'legacy': bool(row.get('legacy')),
+                'time': raw.get('failure_time') or row.get('time') or '',
+                'entry_index': int(raw.get('entry_index') or (idx if kind == 'entry' else 0)),
+            }
+            reviews[item['source_key'], item['ref']] = item
+    for key, item in reviews.items():
+        state = states.get(key) or {}
+        status = 'historical' if item.get('dismissed_at') else str(state.get('status') or '')
+        last_error = str(state.get('last_error') or '')
+        if not status:
+            if item.get('deferred') and not item.get('legacy'):
+                status, last_error = 'pending', 'target locked during write'
+            elif item['kind'] == 'update' and not isinstance(item.get('seen'), str):
+                status, last_error = 'needs-review', 'missing source version'
+            elif not item['source_key'] or not item['message_ids']:
+                status, last_error = 'needs-source', 'legacy record has no source window'
+            elif item.get('problem') not in ('', None, 'fact_mismatch'):
+                status, last_error = 'needs-review', 'draft still fails quality review'
+            else:
+                status = 'pending'
+        item.update(status=status, attempts=int(state.get('attempts') or 0), last_error=last_error,
+                    next_retry_at=str(state.get('next_retry_at') or ''),
+                    memory_id=str(state.get('memory_id') or item.get('id') or ''),
+                    event_id=str(state.get('event_id') or ''))
+    return sorted(reviews.values(), key=lambda it: it['time'])
+
+
+def recovery_counts(items):
+    counts = dict.fromkeys(('pending', 'needs-review', 'needs-source', 'recovered', 'covered', 'historical', 'archived'), 0)
+    for it in items:
+        if it['status'] in counts:
+            counts[it['status']] += 1
+    return {'total': len(items), **counts}
+
+
 class ExperienceRecoveryMixin:
     def _set_recovery_state(self, review, status, *, attempts, last_error='', memory_id='', next_retry_at=''):
         self.store.append(self.path, {
@@ -371,7 +451,7 @@ class ExperienceRecoveryMixin:
         row = {'kind': 'manual-review', 'source_key': source_key, 'items': items, 'covers': covers,
                'message_ids': message_ids, 'time': self.budget.clock(), **({'source': source} if source is not None else {})}
         with write_lock(self.store, self.cfg.id):
-            alive_items = [it for it in items if not it.get('id') or self._alive(it['id'])]
+            alive_items = [it for it in items if not it.get('id') or self.memory.refresh_visibility(it['id'])]
             if not alive_items:
                 return None
             row['items'] = alive_items
@@ -380,59 +460,16 @@ class ExperienceRecoveryMixin:
 
     def recovery_items(self, rows=None):
         rows = self._events() if rows is None else rows
-        reviews, states = {}, {}
-        for row in rows:
-            if row.get('kind') == 'recovery-state':
-                states[str(row.get('source_key') or ''), str(row.get('ref') or '')] = row
-            if row.get('kind') != 'manual-review':
-                continue
-            for idx, raw in enumerate(row.get('items') or []):
-                if not isinstance(raw, dict):
-                    continue
-                kind = str(raw.get('kind') or ('update' if row.get('memory_id') else 'entry'))
-                item = {
-                    **raw, 'ref': str(raw.get('ref') or f"{row.get('time') or ''}:{idx}"), 'kind': kind,
-                    'source_key': str(row.get('source_key') or ''),
-                    'covers': list(row.get('covers') or raw.get('covers') or []),
-                    'message_ids': list(row.get('message_ids') or raw.get('message_ids') or []),
-                    'source': row.get('source') or raw.get('source'), 'legacy': bool(row.get('legacy')),
-                    'time': raw.get('failure_time') or row.get('time') or '',
-                    'entry_index': int(raw.get('entry_index') or (idx if kind == 'entry' else 0)),
-                }
-                reviews[item['source_key'], item['ref']] = item
-        for key, item in reviews.items():
-            state = states.get(key) or {}
-            status = 'historical' if item.get('dismissed_at') else str(state.get('status') or '')
-            last_error = str(state.get('last_error') or '')
-            if not status:
-                if item.get('deferred') and not item.get('legacy'):
-                    status, last_error = 'pending', 'target locked during write'
-                elif item['kind'] == 'update' and not isinstance(item.get('seen'), str):
-                    status, last_error = 'needs-review', 'missing source version'
-                elif not item['source_key'] or not item['message_ids']:
-                    status, last_error = 'needs-source', 'legacy record has no source window'
-                elif item.get('problem') not in ('', None, 'fact_mismatch'):
-                    status, last_error = 'needs-review', 'draft still fails quality review'
-                else:
-                    status = 'pending'
-            item.update(status=status, attempts=int(state.get('attempts') or 0), last_error=last_error,
-                        next_retry_at=str(state.get('next_retry_at') or ''),
-                        memory_id=str(state.get('memory_id') or item.get('id') or ''),
-                        event_id=str(state.get('event_id') or ''))
-        return sorted(reviews.values(), key=lambda it: it['time'])
+        return recovery_items(rows)
 
     def recovery_summary(self, events=None):
         items = self.recovery_items(events)
-        counts = dict.fromkeys(('pending', 'needs-review', 'needs-source', 'recovered', 'covered', 'historical', 'archived'), 0)
-        for it in items:
-            if it['status'] in counts:
-                counts[it['status']] += 1
         clean = [{'ref': it['ref'], 'kind': it['kind'], 'status': it['status'],
                   'title': safe_tool_activity_detail(str(it.get('title') or ''), limit=80),
                   'memory_id': it['memory_id'], 'time': str(it.get('time') or '')[:19],
                   'attempts': it['attempts'], 'chars': len(str(it.get('draft') or '')),
                   'last_error': it['last_error'][:120]} for it in items[:12]]
-        return {'total': len(items), **counts, 'items': clean}
+        return {**recovery_counts(items), 'items': clean}
 
     def _recover_item(self, item):
         source_key, draft = item['source_key'], str(item.get('draft') or '').strip()
@@ -472,7 +509,7 @@ class ExperienceRecoveryMixin:
             return None
         start, end = visible[ids[0]]['time'], visible[ids[-1]]['time']
         return {**item, 'message_ids': ids, 'covers': [start.isoformat(timespec='minutes'), end.isoformat(timespec='minutes')],
-                'source': {**source, 'kind': 'chat', 'versions': versions,
+                'source': {**source, 'kind': 'chat', 'versions': versions, 'version': chat_source_version(versions, ids),
                            'from': start.isoformat(), 'to': end.isoformat(), 'message_ids': ids, 'count': len(ids)}}
 
     def _recover_pending(self, force=False, rows=None):

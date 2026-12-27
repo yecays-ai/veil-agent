@@ -133,7 +133,7 @@ def _now():
     return datetime.now().astimezone()
 
 
-def read_observations(path, limit=None, predicate=None, deadline=None, *, tail_bytes=None):
+def read_observations(path, limit=None, predicate=None, deadline=None, *, tail_bytes=None, strict=False):
     """Read dated observations forward or recent ones backward; distinguish I/O failure from absence."""
     rows = []
     try:
@@ -162,7 +162,11 @@ def read_observations(path, limit=None, predicate=None, deadline=None, *, tail_b
                     raise TimeoutError
                 try:
                     row = json.loads(raw.decode('utf-8'))
+                    if strict and not isinstance(row, dict):
+                        return [], True
                 except (ValueError, UnicodeError):
+                    if strict and raw.strip():
+                        return [], True
                     continue
                 if isinstance(row, dict) and (predicate is None or predicate(row)):
                     rows.append(row)

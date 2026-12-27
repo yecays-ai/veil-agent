@@ -159,15 +159,13 @@ class TestMergeManyPassesStory(unittest.TestCase):
     def test_merge_story_chunk_receives_story(self):
         from veil.brain.event_story import EventStory
         em = EventStory.__new__(EventStory)
-        # Track what _merge_story_chunk receives
         calls = []
 
-        def tracking_merge(story, chunk, *, review=False):
+        def tracking_merge(story, chunk, *, review=False, output_limit=None):
             calls.append(('merge', story, chunk, review))
             return story + '\n' + chunk[0]['text']
 
         em._merge_story_chunk = tracking_merge
-        em.max_story_size = 100000
         existing_story = 'Peter visited the park on Monday.'
         new_stage = {'at': '2026-11-25T12:00:00+08:00', 'text': 'He also had lunch with Lan.'}
         em._story_batches = lambda stages, budget: [stages]
@@ -270,13 +268,38 @@ class TestRecoverHistory(RecoveryHistoryFixture):
 
         with self._open() as db:
             self.assertEqual(_count(db, 'versions'), 1)
-            story = db.execute("SELECT story FROM events WHERE event_id='evt-recover-001'").fetchone()[0]
+            story, title, status = db.execute("SELECT story,title,status FROM events WHERE event_id='evt-recover-001'").fetchone()
+            self.assertEqual((title, status), ('Test event', 'active'))
+            event, = brain_events.read_rows(db, 'events', 'evt-recover-001')
+            self.assertEqual((event['stage_count'], event['story_coverage']), (1, [result1['stage_id']]))
+            self.assertIn('Full day story', db.execute('SELECT old_content FROM versions').fetchone()[0])
             body, state = db.execute("SELECT body,vector_state FROM memories WHERE id='mem-recover-001'").fetchone()
             self.assertIn('Chat message 0 from Peter', story)
             self.assertIn('Chat message 0 from Peter', body)
             self.assertEqual(state, 'pending')
             self.assertEqual(db.execute("SELECT COUNT(*) FROM quotes WHERE memory_id='mem-recover-001' AND speaker='user'")
                                .fetchone()[0], 5)
+
+    def test_recovery_filters_withdrawn_sources_and_refuses_to_rebaseline_untrusted_data(self):
+        self._chat([{'message_id': str(i), 'role': 'user', 'content': f'part-{i}', 'time': '2026-11-25T10:00:00+08:00', **flags}
+                    for i, flags in enumerate(({}, {'deleted': True}, {'delivery_rejected': True}, {'recalled': True}))])
+        self.assertEqual(self.recover(dry_run=True)['story_append'], 'user: part-0')
+        with self._open() as db, db:
+            db.execute("UPDATE memories SET body='untrusted'")
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.recover()
+        with self._open() as db:
+            self.assertEqual(_count(db, 'experience_recoveries'), 0)
+
+    def test_historical_recovery_preserves_the_owners_newer_story_and_dates(self):
+        with self._open() as db, db:
+            db.execute("UPDATE events SET story_source='panel',last_at='2026-12-01T00:00:00+08:00'")
+            brain_writer.refresh_digest(db)
+        self.recover()
+        with self._open() as db:
+            event, = brain_events.read_rows(db, 'events', 'evt-recover-001')
+            self.assertEqual((event['story_source'], event['last_at']), ('panel', '2026-12-01T00:00:00+08:00'))
+            self.assertTrue(event['story'].startswith('Full day story'))
 
     def test_recover_locked_event_refused(self):
         with self._open() as db, db:

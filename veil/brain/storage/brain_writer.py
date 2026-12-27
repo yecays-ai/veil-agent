@@ -14,9 +14,9 @@ import sqlite3
 import time
 import uuid
 
-from veil.brain.storage.brain_read import header_value, raw_markdown
+from veil.brain.storage.brain_read import header_value, raw_markdown, retired_card_versions
 from veil.brain.storage.primitives import (
-    ACTIVE_MEMORY_SQL, DIGEST_TABLES, digest_matches, memory_edit_revision, sha256_hex as _sha, table_fingerprints,
+    ACTIVE_MEMORY_SQL, DIGEST_TABLES, digest_matches, memory_edit_revision, sha256_hex as _sha, split_frontmatter, table_fingerprints,
 )
 
 SCHEMA_ADDITIONS = ("ALTER TABLE memories ADD COLUMN vector_state TEXT NOT NULL DEFAULT 'ready'",)
@@ -179,27 +179,13 @@ def new_id(connection):
     raise RuntimeError('could not allocate a memory id')
 
 
-def _split_raw_frontmatter(raw):
-    if not isinstance(raw, str):
-        return None
-    bom, text = ('\ufeff', raw[1:]) if raw.startswith('\ufeff') else ('', raw)
-    first, newline, rest = text.partition('\n')
-    if not newline or first.strip() != '---':
-        return None
-    lines = rest.splitlines(keepends=True)
-    for idx, line in enumerate(lines):
-        if line.strip() == '---':
-            return bom, first + newline, ''.join(lines[:idx]), line, ''.join(lines[idx + 1:])
-    return None
-
-
 def card_storage(raw, body):
-    parts = _split_raw_frontmatter(raw)
+    parts = split_frontmatter(raw)
     return ''.join(parts[:-1]).encode('utf-8') if parts is not None and parts[-1] == body else raw
 
 
 def _with_metadata(raw, values, *, body=None):
-    parts = _split_raw_frontmatter(raw)
+    parts = split_frontmatter(raw)
     if parts is None:
         return raw if body is None else _with_metadata(body, values)
     bom, opening, header, closing, rest = parts
@@ -319,7 +305,7 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     if changes.get('body') == old_body:
         changes.pop('body', None)
     body_changed = 'body' in changes
-    body = changes.get('body', old_body) if body_changed else old_body
+    body = changes.get('body', old_body)
     if not isinstance(body, str) or not body.strip():
         raise ValueError('empty memory body')
 
@@ -344,7 +330,7 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     archived_old = (raw_markdown(row) or old_body) if (archive_raw or archive_body is not None) else old_body
     if archive_body is not None:
         archived_old = _with_metadata(archived_old, {}, body=archive_body)
-    connection.execute(
+    version = connection.execute(
         'INSERT INTO versions(memory_id,time,operation_reason,why_remembered,fields_json,old_content,old_sha256) '
         'VALUES(?,?,?,?,?,?,?)',
         (memory_id, now(), operation_reason[:500], why_remembered[:500], json.dumps(fields), archived_old, _sha(archived_old)),
@@ -367,7 +353,29 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
         _store_vector(connection, memory_id, body_sha, vector)
     elif body_changed:
         connection.execute('DELETE FROM vectors WHERE memory_id=?', (memory_id,))
-    return _saved_memory(connection, 'update', memory_id, body_sha, eff_state, rejected, changed=True, body_changed=body_changed)
+    return _saved_memory(connection, 'update', memory_id, body_sha, eff_state, rejected,
+                         changed=True, body_changed=body_changed, version_seq=version.lastrowid)
+
+
+def retire_card_revisions(db, mid, removed):
+    """Undo only the automatic suffix of a standalone card. A later independent body always wins."""
+    db.executemany("UPDATE event_ledger SET payload_json=json_set(payload_json,'$.state','superseded') WHERE id=?",
+                   [(seq,) for seq in removed])
+    edits, rollbacks = retired_card_versions(db, mid)
+    retired = edits | rollbacks
+    previous = None
+    for seq, old in db.execute("""
+            SELECT seq,old_content FROM versions WHERE memory_id=? AND EXISTS
+            (SELECT 1 FROM json_each(fields_json) WHERE value='body') ORDER BY seq DESC
+            """, (mid,)):
+        if seq not in retired:
+            break
+        previous = old
+    if previous:
+        saved = apply_update_memory(db, mid, {'body': previous}, operation_reason='原消息已变更')
+        if saved.get('body_changed'):
+            db.execute("UPDATE event_ledger SET payload_json=json_set(payload_json,'$.rollback_seq',?) WHERE id=?",
+                       (saved['version_seq'], removed[0]))
 
 
 def _store_vector(connection, memory_id, body_sha, values):
@@ -487,26 +495,31 @@ def _erase_memory(connection, memory_id, tables):
              if 'event_stages' in tables else '')
     if 'event_ledger' in tables:
         connection.execute('DELETE FROM event_ledger WHERE memory_id=?' + owned, (memory_id,))
-    if 'event_sources' in tables:
-        affected = {r[0] for r in connection.execute('SELECT DISTINCT event_id FROM event_sources WHERE memory_id=?', (memory_id,))}
-        if 'events' in tables:
-            affected |= {r[0] for r in connection.execute('SELECT event_id FROM events WHERE memory_id=?', (memory_id,))}
-        connection.execute('DELETE FROM event_sources WHERE memory_id=?', (memory_id,))
-        if 'events' in tables:
-            connection.execute('UPDATE events SET memory_id=NULL WHERE memory_id=?', (memory_id,))
-        for eid in sorted(affected):
-            if connection.execute('SELECT COUNT(*) FROM event_sources WHERE event_id=?', (eid,)).fetchone()[0]:
-                continue
+    if 'events' in tables:
+        owned_events = {r[0] for r in connection.execute('SELECT event_id FROM events WHERE memory_id=?', (memory_id,))}
+        if 'event_sources' in tables:
+            # Retire a previously cleared shared event only when its final link is removed.
+            owned_events.update(r[0] for r in connection.execute(
+                "SELECT e.event_id FROM events e JOIN event_sources s USING(event_id) "
+                "WHERE e.memory_id IS NULL AND s.memory_id=? AND NOT EXISTS "
+                "(SELECT 1 FROM event_sources t WHERE t.event_id=e.event_id AND t.memory_id!=?)",
+                (memory_id, memory_id)))
+            connection.execute('DELETE FROM event_sources WHERE memory_id=?', (memory_id,))
+        for eid in owned_events:
             if 'event_ledger' in tables:
                 connection.execute('DELETE FROM event_ledger WHERE event_id=?' + owned, (eid,))
                 if 'event_stages' in tables:
                     connection.execute("DELETE FROM event_ledger WHERE kind='stage-evidence' AND stage_id IN (SELECT stage_id FROM event_stages WHERE event_id=?)", (eid,))
             if 'event_stages' in tables:
                 connection.execute('DELETE FROM event_stages WHERE event_id=?', (eid,))
-            if 'events' in tables:
+            if 'event_sources' in tables and connection.execute('SELECT 1 FROM event_sources WHERE event_id=?', (eid,)).fetchone():
+                connection.execute('UPDATE events SET memory_id=NULL WHERE event_id=?', (eid,))
+                if connection.execute("SELECT 1 FROM pragma_table_info('events') WHERE name='payload_json'").fetchone():
+                    connection.execute("""UPDATE events SET story=NULL,title=NULL,status='closed',story_source=NULL,
+                        payload_json='{"closed_reason":"owner_deleted"}',sources_json=NULL,source_parts_json=NULL
+                        WHERE event_id=?""", (eid,))
+            else:
                 connection.execute('DELETE FROM events WHERE event_id=?', (eid,))
-    elif 'events' in tables:
-        connection.execute('DELETE FROM events WHERE memory_id=?', (memory_id,))
     connection.execute('DELETE FROM memories WHERE id=?', (memory_id,))
 
 

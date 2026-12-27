@@ -50,20 +50,22 @@ def _load_profile(root, extra_settings=''):
     return load_character(root, 'peter')
 
 
-class BudgetAndMigrationTests(unittest.TestCase):
+class ProfileFixture(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        (self.root / 'peter').mkdir(parents=True, exist_ok=True)
-        (self.root / 'peter' / 'about-lan.md').write_text('Lan likes tea.', encoding='utf-8')
-        self.lc = LearnedContext(self.root, 'peter', {
-            'file': 'learned-context.json',
-            'legacy_file': 'about-lan.md',
-            'max_bytes': 3000,  # legacy shared limit must NOT restrict 4-section budgets
-        })
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.role = self.root / 'peter'
+        self.role.mkdir()
+        self.lc = LearnedContext(self.root, 'peter', self.settings)
 
-    def tearDown(self):
-        self.tmp.cleanup()
+    settings = {'file': 'learned-context.json', 'legacy_file': 'about-lan.md'}
+
+
+class BudgetAndMigrationTests(ProfileFixture):
+    settings = {**ProfileFixture.settings, 'max_bytes': 3000}  # Legacy cap must not restrict independent budgets.
+
+    def setUp(self):
+        super().setUp()
+        (self.role / 'about-lan.md').write_text('Lan likes tea.', encoding='utf-8')
 
     def test_four_independent_budgets_and_utf8_bytes(self):
         self.assertEqual(self.lc.section_budgets, SECTION_BUDGETS)
@@ -128,18 +130,7 @@ class BudgetAndMigrationTests(unittest.TestCase):
         self.assertEqual(cfg.profile['max_bytes'], 8400)
         self.assertEqual(cfg.profile['evidence_budget_ms'], 2500)
 
-class CapacityAndPresentationBudgetTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        (self.root / 'peter').mkdir(parents=True, exist_ok=True)
-        self.lc = LearnedContext(self.root, 'peter', {
-            'file': 'learned-context.json', 'legacy_file': 'about-lan.md',
-        })
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
+class CapacityAndPresentationBudgetTests(ProfileFixture):
     def test_budget_is_utf8_bytes_and_near_full_success_says_how_to_merge(self):
         limit = self.lc.section_budgets['facts']
         path = self.lc.path
@@ -198,15 +189,9 @@ class CapacityAndPresentationBudgetTests(unittest.TestCase):
         self.assertEqual(state, '成功')
 
 
-class StrictEvidenceChainTests(unittest.TestCase):
+class StrictEvidenceChainTests(ProfileFixture):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.role = self.root / 'peter'
-        self.role.mkdir(parents=True, exist_ok=True)
-        self.lc = LearnedContext(self.root, 'peter', {
-            'file': 'learned-context.json', 'legacy_file': 'about-lan.md',
-        })
+        super().setUp()
         self.chat_path = self.role / 'chat.jsonl'
         self.chat_path.write_text(
             json.dumps({'role': 'user', 'message_id': 'u1', 'content': '我更喜欢直接沟通。'}) + '\n'
@@ -240,10 +225,6 @@ class StrictEvidenceChainTests(unittest.TestCase):
             (json.dumps({'kind': 'tool', 'tool': 'autonomy', 'text': 'ran reflection'}),),
         )
         conn.commit()
-
-    def tearDown(self):
-        self.db.close()
-        self.tmp.cleanup()
 
     def test_direct_and_indirect_user_evidence_promotes_to_confirmed(self):
         _, st1, _ = add_note(self.lc, 'relationship', '我更喜欢直接沟通。', status='confirmed', sources=['event:e1'])
@@ -293,21 +274,13 @@ class StrictEvidenceChainTests(unittest.TestCase):
         self.assertEqual(base['items'][0]['status'], 'uncertain')
 
 
-class UserSovereigntyAndConsistencyTests(unittest.TestCase):
+class UserSovereigntyAndConsistencyTests(ProfileFixture):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        (self.root / 'peter').mkdir(parents=True, exist_ok=True)
+        super().setUp()
         (self.root / 'peter' / 'chat.jsonl').write_text(
             json.dumps({'role': 'user', 'message_id': 'u1', 'content': '记住这个约定：有事直说。'}) + '\n',
             encoding='utf-8',
         )
-        self.lc = LearnedContext(self.root, 'peter', {
-            'file': 'learned-context.json', 'legacy_file': 'about-lan.md',
-        })
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def test_restore_outdated_item_and_rollback_on_version_error(self):
         add_note(self.lc, 'relationship', '有事直说，不冷战。', status='confirmed', sources=['chat:u1'])
@@ -329,15 +302,11 @@ class UserSovereigntyAndConsistencyTests(unittest.TestCase):
 
 class ProductionPipelineAndCompressionTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cfg = _load_profile(self.root)
         self.store = Store(self.root / 'data')
         self.budget = Budget(self.store)
         self.model = FakeChatModel('收到。')
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def test_five_saved_consensuses_reach_chat_and_autonomous_model_requests(self):
         # Use the production request builder with a fake provider, not just the selector.

@@ -274,7 +274,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.assertFalse(second['index_pending'])
         self.assertEqual(self.query("SELECT count(*) FROM memories WHERE vector_state='ready'"), [(2,)])
         mem = {'id': second['memory_id'], 'event_id': second['event_id'], 'whole': True, 'stage_count': 1,
-               'event_story': events._event(second['event_id'])['story'],
+               'event_story': events.story.event(second['event_id'])['story'],
                'body': self.memory.content_for(second['memory_id'])}
         result = events.apply_dream_revision(mem, {'story': 'Rain made the ride home feel quiet.', 'reason': 'tidy'})
         self.assertEqual(result, 'revised')

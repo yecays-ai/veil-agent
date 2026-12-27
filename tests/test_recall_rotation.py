@@ -3,6 +3,7 @@
 Deterministic: real BrainAuthority over fictional SQLite memories, a seeded random source, no network.
 """
 import array
+from contextlib import closing
 import json
 import random
 import sqlite3
@@ -14,7 +15,7 @@ from unittest.mock import Mock
 
 from veil.brain.memory_agent import Memory
 from veil.brain.storage.brain_authority import Sidecar
-from veil.brain.recall.recall_rotation import (Cooldown, directory_line, experience_chain,
+from veil.brain.recall.recall_rotation import (Cooldown, directory_line,
                              rotate, settings)
 from veil.core.veil_agent import Budget, Character, Store
 
@@ -24,8 +25,7 @@ def seed_brain_rows(db_path, rows, vectors=None):
     from veil.brain.storage import brain_events, brain_writer, veil_brain
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path))
-    try:
+    with closing(sqlite3.connect(db_path, timeout=30)) as conn:
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").fetchone():
             conn.executescript(veil_brain.SCHEMA)
         brain_writer.ensure_schema(conn)
@@ -34,25 +34,28 @@ def seed_brain_rows(db_path, rows, vectors=None):
             title = row.get('title', 'Fictional ' + key)
             body = row['content']
             mtype = row.get('type', 'dynamic')
-            bucket = 'archive' if mtype == 'archived' else 'dynamic'
+            bucket = row.get('bucket', 'archive' if mtype == 'archived' else 'dynamic')
             links_yaml = ''.join(
                 f'- target_bucket_id: {target}\n  type: {kind}\n  status: active\n'
                 for target, kind in row.get('links', ()))
             fm_json = json.dumps({'relation_links': [
                 {'target_bucket_id': target, 'type': kind, 'status': 'active'}
                 for target, kind in row.get('links', ())]}) if row.get('links') else '{}'
-            raw = (f'---\nid: {key}\ntitle: {title}\n'
+            raw = row.get('raw') or (f'---\nid: {key}\ntitle: {title}\n'
                    + (f'relation_links:\n{links_yaml}' if links_yaml else '')
                    + f'type: {mtype}\n---\n{body}')
             conn.execute(
                 'INSERT OR REPLACE INTO memories(id,bucket,file_rel,title,name,body,body_sha256,'
                 'raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,'
-                'type,is_hidden,is_tombstone,is_deleted,extra_json) '
-                'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                'type,is_hidden,is_tombstone,is_deleted,extra_json,pinned,why_remembered,dont_surface) '
+                'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (key, bucket, f'{bucket}/{key}.md', title, title, body, brain_writer._sha(body),
                  raw, brain_writer._sha(raw), '', fm_json, row.get('created', '2026-10-20T10:00:00'),
                  row.get('importance', 5), mtype, 0, int(bool(row.get('tombstone'))),
-                 int(bool(row.get('deleted'))), '{}'))
+                 int(bool(row.get('deleted'))), '{}', bool(row.get('pinned')),
+                 row.get('why_remembered', ''), bool(row.get('dont_surface'))))
+            if (vector := row.get('vector')) is not None:
+                brain_writer._store_vector(conn, key, brain_writer._sha(body), vector)
             for ord_num, (target, kind) in enumerate(row.get('links', ())):
                 conn.execute(
                     'INSERT OR REPLACE INTO relations(memory_id,ord,target_id,type,status) '
@@ -65,8 +68,6 @@ def seed_brain_rows(db_path, rows, vectors=None):
                     'VALUES(?,?,?,?,?)',
                     (key, len(vector), blob, brain_writer._sha(blob), 'x'))
         brain_writer.refresh_digest(conn)
-    finally:
-        conn.close()
 
 
 ROWS = {
@@ -110,32 +111,28 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
 
 
     def test_judge_receives_the_recent_exchange_and_bound_candidate_pool_once(self):
-        from concurrent.futures import Future
         from types import SimpleNamespace
 
         memory = self.memory(recall={'association_enabled': False})
         recent = [{'role': 'user', 'content': 'we are talking about roses'}]
-        prefetched = Future()
-        prefetched.set_exception(TimeoutError())
+        vector = [0.4, 0.6]
         calls = []
 
-        def choose(query, pool, future, *, wake, candidate_limit, recent, excluded, associate, embedding_wait_expired):
-            calls.append((query, future, wake, candidate_limit, recent, excluded, embedding_wait_expired, pool, associate))
+        def choose(query, pool, shared, **options):
+            calls.append((query, pool, shared, options))
             return [(key, body) for key, body in pool if key == 'garden']
 
-        memory.judge = SimpleNamespace(active=lambda: True, prefetch=lambda _: prefetched, choose=choose,
+        memory.judge = SimpleNamespace(active=lambda: True, prepare=lambda *a, **kw: vector, choose=choose,
                                        close=Mock(), settings={'ombre_candidates': 10, 'timeout_seconds': 1},
-                                       last_choice={'status': 'chosen', 'picked': ['garden']})
-
+                                       last_choice={'status': 'chosen', 'picked': ['garden'], 'embedding_wait_ms': 30})
         result = memory.context('roses', recent=recent, include_opening=False)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][:5], ('roses', prefetched, False, 10, recent))
-        self.assertFalse(calls[0][5])
-        self.assertTrue(calls[0][6])
-        self.assertFalse(calls[0][8])
-        self.assertIn('garden roses planted together in spring', dict(calls[0][7])['garden'])
+        (query, pool, shared, options), = calls
+        self.assertEqual(query, 'roses')
+        self.assertIs(shared, vector)
+        self.assertEqual(options, dict(wake=False, candidate_limit=10, recent=recent, excluded=set(), associate=False))
+        self.assertIn('garden roses planted together in spring', dict(pool)['garden'])
         self.assertFalse(memory.last_recall_debug['failure'])
-        self.assertEqual(memory.last_recall_debug['retrieval']['embedding_failure'], 'TimeoutError')
+        self.assertEqual(memory.last_recall_debug['retrieval']['embedding_wait_ms'], 30)
         self.assertTrue(any('[bucket_id:garden]' in msg['content'] for msg in result))
 
     @staticmethod
@@ -308,11 +305,7 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
         self.assertFalse(settings({'recall': {'enabled': False}})['directory'])
 
 class HelperTests(unittest.TestCase):
-    def test_experience_chain_and_directory_line(self):
-        graph = {'a': {'b'}, 'b': {'a', 'c'}, 'c': {'b'}, 'x': set()}
-        self.assertEqual(experience_chain('a', lambda key: graph.get(key, set())), ['a', 'b', 'c'])
-        self.assertEqual(experience_chain('a', lambda key: graph.get(key, set()), limit=2), ['a', 'b'])
-        self.assertEqual(experience_chain('x', lambda key: graph.get(key, set())), ['x'])
+    def test_directory_line(self):
         entries = [(str(i), f'2026-10-{10 + i}', f't{i}') for i in range(9)]
         line = directory_line('4', entries, 4)
         self.assertIn('…10-12 t2 [2] → 10-13 t3 [3] → 10-14 t4 (this one) → 10-15 t5 [5] → …', line)
