@@ -18,7 +18,7 @@ from veil.autonomy.glance import GlanceController
 from veil.chat import interactions as chat_interactions, tool_schemas as chat_tools
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN, MediaFiles, media_ids as _media_ids
 from veil.chat.delivery import (
-    flush_autonomy_messages, settle_submission,
+    flush_autonomy_messages, latest_read_message_id, settle_submission,
 )
 from veil.chat.session import is_chat_command, run_chat
 from veil.core.agent_types import RequestNotSent, SavedBubble, UserError, external_chat_source, identity_names, now
@@ -28,7 +28,7 @@ from veil.core.veil_agent import load_chat_profile, prepare_chat
 from veil.paths import PROJECT_ROOT as ROOT
 from veil.server import activity_view, settings_notices
 from veil.server.chat_timeline import (
-    ChatAction, bubble_fields, project_timeline_quotes, queue_request_reply, restore_chat_timeline,
+    MEDIA_WARNING, ChatAction, bubble_fields, project_timeline_quotes, queue_request_reply, restore_chat_timeline,
 )
 from veil.server.input_coordinator import (
     ChatInput as ChatInput,
@@ -159,7 +159,8 @@ class Hub:
                     self.push('voice_status', '', media={**current, 'transcription_error': err})
                 return None
             media = self.media.info(media['id']) or dict(media)
-            queued = ChatInput(('[voice message] ' + transcript).rstrip(), media, complete, queued.message_id, persisted=queued.persisted, source=queued.source)
+            queued = ChatInput(('[voice message] ' + transcript).rstrip(), media, complete, queued.message_id,
+                               persisted=queued.persisted, source=queued.source, reply_to=queued.reply_to)
             if not preview:
                 self.push('voice_status', '', media={**media, 'transcription_pending': False})
         if media and not preview:
@@ -205,7 +206,8 @@ class Hub:
                 return None
         if not converted:
             return None
-        events = [{'content': str(r), 'message_id': r.message_id, 'media': r.media, 'persisted': r.persisted, 'source': r.source} for r in converted]
+        events = [{'content': str(r), 'message_id': r.message_id, 'media': r.media, 'persisted': r.persisted,
+                   'source': r.source, 'reply_to': r.reply_to} for r in converted]
 
         def complete(committed):
             try:
@@ -275,7 +277,7 @@ class Hub:
                 return
         self._publish_output(text)
 
-    def finish_media_submission(self, committed, text, media, request_id, source=None, received=None):
+    def finish_media_submission(self, committed, text, media, request_id, source=None, received=None, reply_to=None):
         outcome = settle_submission(
             self.chat, request_id, committed, media, source,
             media_files=self.media,
@@ -293,7 +295,7 @@ class Hub:
             elif outcome.media:
                 self.push(
                     'user', text, media=outcome.media, request_id=request_id, message_id=request_id,
-                    source=source, **({'time': received} if received else {}),
+                    source=source, **({'time': received} if received else {}), **({'reply_to': reply_to} if reply_to else {}),
                 )
 
     def _flush_outputs(self):
@@ -327,13 +329,15 @@ class Hub:
         return item
 
     def input_fn(self, _prompt=''):
+        timeout = 0
         while True:
             with self.cond:
-                text = self.input_coordinator.take()
+                text = self.input_coordinator.take(timeout)
+                timeout = 0
                 self.busy, self.ready = text is not None, True
                 if self.chat is not None:
                     self.chat.user_stop.clear()
-            while text is None:
+            if text is None:
                 if self.stopping or self.stopped:
                     raise EOFError
                 self._flush_autonomy_messages()
@@ -358,7 +362,8 @@ class Hub:
                         self.input_coordinator, self.glance, self.autonomy, self.activity,
                         stopping=lambda: self.stopping or self.stopped, on_claim=lambda: setattr(self, 'busy', True))) is not None:
                     return wake
-                text = self.input_coordinator.take(timeout=0.5)
+                timeout = 0.5
+                continue
             if (item := self._take_chat_input(text)) is not None:
                 return item
 
@@ -409,15 +414,16 @@ class Hub:
         stamp = received or now()
         restored = item.stopped and media and media.get('kind') != 'voice'
         if not restored:
-            item.complete = lambda committed: self.finish_media_submission(committed, text, media, request_id, source, stamp)
+            item.complete = lambda committed: self.finish_media_submission(committed, text, media, request_id, source, stamp, item.reply_to)
         kind = 'media_pending' if media and not restored else 'user'
         self.push(kind, text, request_id=request_id, message_id=request_id, source=source, time=stamp,
+                  **({'reply_to': item.reply_to} if item.reply_to else {}),
                   **({'media': media} if media else {}))
         self.emitted_error_requests.pop(request_id, None)
         self.input_coordinator.accept(request_id, digest)
         self.input_coordinator.enqueue(item)
 
-    def submit(self, text, request_id, media_id=None, *, source=None, received=None, after_media=None):
+    def submit(self, text, request_id, media_id=None, *, source=None, received=None, after_media=None, reply_to=None):
         media_ids = media_id if isinstance(media_id, list) else [media_id] if media_id is not None else []
         if any(not isinstance(m, str) or not MEDIA_ID_PATTERN.fullmatch(m) for m in media_ids):
             return SubmissionReceipt('media')
@@ -425,12 +431,15 @@ class Hub:
         if command and (media_id is not None or after_media is not None):
             return SubmissionReceipt('media_command')
         inputs = self.input_coordinator
-        digest = chat_interactions.submission_digest(text, media_ids)
-        item = ChatInput(text, None, message_id=request_id, persisted=self.chat is not None, source=source, after_media=after_media)
+        digest = chat_interactions.submission_digest(text, media_ids, reply_to)
+        item = ChatInput(text, None, message_id=request_id, persisted=self.chat is not None, source=source,
+                         after_media=after_media, reply_to=reply_to)
         with inputs.admission(item, digest) as rejected:
             if rejected:
                 return SubmissionReceipt(rejected)
             chat, external = self.chat, external_chat_source(source)
+            if reply_to and (command or not chat or not chat_interactions.quote_sources(chat, [{'reply_to': reply_to}])):
+                return SubmissionReceipt('quote')
             media = None
             try:
                 media = self.media.commit_uploads(media_id, request_id, digest)
@@ -442,11 +451,12 @@ class Hub:
                     if blocked:
                         row = {'role': 'user', 'content': text, 'message_id': request_id, 'request_id': request_id,
                                'source': source, 'time': received or now(), 'delivery_rejected': 'blocked', 'submission_digest': digest.hex(),
+                               **({'reply_to': reply_to} if reply_to else {}),
                                **({'media': chat._compact_media(media)} if media else {})}
                         chat.store.append(chat.path, row)
                     elif item.persisted:
                         chat.persist_incoming(text, request_id, media, source, received=received,
-                                              stopped=item.stopped, after_media=after_media)
+                                              stopped=item.stopped, after_media=after_media, reply_to=reply_to)
             except (OSError, ValueError, UserError) as exc:
                 self.media.return_voice_to_draft(media, request_id)
                 return SubmissionReceipt('media_storage' if media_id else 'storage', str(exc) if isinstance(exc, UserError) else '消息没能写入本机记录。')
@@ -480,23 +490,68 @@ class Hub:
             return
         for row in self.chat.store.read_incremental(self.chat.path):
             candidates.difference_update(_media_ids(row.get('media'), *(row.get('attachments') or [])))
-        for mid in candidates:
-            self.media.discard(mid)
+        if candidates:
+            self.media.discard(*candidates)
 
     def publish_virtual_card(self, message_id, card, content=''):
         self.push('message_updated', content or '', message_id=message_id, virtual_card=card)
 
     def publish_recalled(self, row):
-        self.publish_removed([row], recalled=True)
+        return self.publish_removed([row], recalled=True)
 
-    def publish_removed(self, rows, *, recalled=False):
-        for row in rows:
-            self.push('message_recalled' if recalled else 'message_removed',
-                      '[Message recalled]' if recalled else '', message_id=row['message_id'])
-            try:
-                self._remove_unreferenced_media([row.get('media'), *(row.get('attachments') or [])])
-            except (OSError, UserError):
-                pass
+    def publish_edit(self, row):
+        mid, text = row['message_id'], row['content']
+        with self.cond:
+            for event in self.events:
+                if event.get('message_id') == mid and (event.get('edited') or event['kind'] in ('user', 'assistant')):
+                    event['text'] = text
+                    event.pop('activity_texts', None)
+            self.push('message_updated', text, message_id=mid, edited=True, favorite=row.get('favorite', False),
+                      **self._refresh_activities(mid, row))
+
+    def _refresh_activities(self, mid, row):
+        # Match the live notice to the same interaction used by timeline restoration.
+        notices = {e['time']: e for e in self.events if e['kind'] == 'interaction_activity' and e.get('message_id') == mid}
+        if not notices:
+            return {}
+        changes = {}
+        for item in chat_interactions.read_interactions(self.chat):
+            if item.get('message_id') == mid and (notice := notices.get(item['at'])):
+                if activity := chat_interactions.interaction_activity(self.chat, item, row):
+                    changes[notice['id']] = notice['text'] = activity['text']
+        return {'activity_texts': changes}
+
+    def publish_removed(self, rows, *, recalled=False, draft_id=None):
+        ids = {r['message_id'] for r in rows}
+        media = [item for r in rows for item in (r.get('media'), *(r.get('attachments') or []))]
+        media_ids = set(_media_ids(*media))
+        if draft_id:
+            media_ids.add(draft_id)
+        with self.cond:
+            # Replay must not expose retired payloads, even before the client applies the removal.
+            kept = []
+            for event in self.events:
+                if event.get('message_id') in ids and event['kind'] != 'interaction_activity':
+                    if recalled and event['kind'] in ('user', 'assistant'):
+                        stub = {k: event[k] for k in ('id', 'kind', 'time', 'message_id', 'request_id', 'input_message_ids') if k in event}
+                        kept.append({**stub, 'text': '[Message recalled]', 'recalled': True})
+                elif event['kind'] not in ('voice_status', 'media_pending') or event['media'].get('id') not in media_ids:
+                    kept.append(event)
+            self.events = kept
+            if draft_id:
+                self.push('message_removed', '', media_id=draft_id)
+            for row in rows:
+                self.push('message_recalled' if recalled else 'message_removed',
+                          '[Message recalled]' if recalled else '', message_id=row['message_id'],
+                          **self._refresh_activities(row['message_id'], None))
+            if any(r.get('role') == 'user' for r in rows) and (mid := latest_read_message_id(self.chat)):
+                if not any(e['kind'] == 'message_read' and e.get('message_id') == mid for e in kept):
+                    self.push('message_read', '', message_id=mid)
+        try:
+            self._remove_unreferenced_media(media)
+        except (OSError, UserError):
+            self.push('error', MEDIA_WARNING)
+            return MEDIA_WARNING
 
     def approval(self, prompt, *, should_stop=None):
         with self.cond:
@@ -666,7 +721,7 @@ def _restore_submissions(chat, hub):
                 continue
             tracked_voice.add(media['id'])
         item = ChatInput(row.get('content') or '', media, message_id=mid, persisted=True, source=source,
-                         after_media=row.get('after_media'))
+                         after_media=row.get('after_media'), reply_to=row.get('reply_to'))
         item.stopped = row.get('stopped', False)
         hub._enqueue(item, media, row.get('time'), chat_interactions.receipt_digest(row))
     hub.media.discard_unsent_voice(tracked_voice)

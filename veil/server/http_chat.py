@@ -17,7 +17,7 @@ from veil.chat.attachment_utils import (
 )
 from veil.chat.interactions import record_typing_cancelled
 from veil.chat.stickers import StickerError, parse_sticker_text
-from veil.core.agent_types import UserError, identity_text
+from veil.core.agent_types import UserError
 from veil.core.model_settings import SettingsError
 from veil.server import chat_timeline
 from veil.server.chat_translation import translate_bubble
@@ -82,20 +82,25 @@ class ChatRoutes:
         after_media = body.get('after_media')
         if after_media is not None and (not isinstance(after_media, str) or not 0 < len(after_media) <= 100):
             return http_response(400, {'error': 'after_media'})
-        result, message = self.hub.submit(text, request_id, media_id, source=source, after_media=after_media)
+        reply_to = body.get('reply_to')
+        if reply_to is not None and not chat_timeline._valid_id(reply_to):
+            return http_response(400, {'error': 'reply_to'})
+        result, message = self.hub.submit(text, request_id, media_id, source=source, after_media=after_media, reply_to=reply_to)
         if result == 'blocked':
             return http_response(200, {'ok': True, 'delivery_rejected': 'blocked'})
         if result in ('accepted', 'duplicate'):
             if result == 'accepted' and text == '/quit':
                 self.hub.push('notice', '正在保存并退出，稍等几秒，然后可以关掉这个页面。')
             return http_response(200, {'ok': True, 'duplicate': result == 'duplicate'})
+        if result == 'quote':
+            return http_response(409, {'error': 'quote', 'message': '引用已失效，请取消引用后重试。'})
         if result in ('media', 'media_command'):
             return http_response(400, {'error': 'invalid media' if result == 'media' else 'media cannot be sent with a command'})
         storage = result in ('storage', 'media_storage')
         response = {'error': result, **({'message': message} if storage else {})}
         if result != 'storage' and isinstance(media_id, str) and (info := self.hub.media.info(media_id)) and info.get('kind') == 'voice':
             if not storage:
-                info['delivery_error'] = identity_text('{character_name} 正在回复或暂时不可用；录音和识别文字已保留，可以重试发送。', getattr(self.hub.chat, 'cfg', None))
+                info['delivery_error'] = '语音未发送，可删除这条录音后重说。'
             response['media'] = info
         return http_response(500 if storage else 409, response)
 

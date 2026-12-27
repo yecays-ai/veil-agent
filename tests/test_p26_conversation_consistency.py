@@ -414,6 +414,7 @@ class ConversationConsistencyTests(unittest.TestCase):
             run_chat(reopened, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
         self.assertEqual(execute.call_count, 1)
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
+        self.assertEqual(chat_delivery.latest_read_message_id(reopened), self.store.read(reopened.path)[0]['message_id'])
         self.assertEqual(reopened.investigation.read()['request_id'], 'old-request')
 
     def test_failed_retry_updates_only_matching_investigation(self):
@@ -452,6 +453,58 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
         self.assertEqual(chat.investigation.read()['goal'], 'old failed task')
 
+    def test_retry_with_supplement_keeps_read_position_and_original_tool_receipt(self):
+        from veil.core.agent_types import _ToolExecution
+        execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
+        save = _tool_message(('save', 'jot_about_lan', _fact_edit('save once')))
+        steps = iter([save, None, 'wait', 'retried', save, 'regenerated'])
+
+        def model(messages, **kwargs):
+            step = next(steps)
+            if step is None:
+                raise RuntimeError('fixture interrupted')
+            if step == 'wait':
+                self.assertIn('chat:question', str(messages))
+                hub.submit('supplement', 'extra')
+            if step == 'retried':
+                self.assertIn('chat:question, chat:extra', str(messages))
+            return (_text_message(step) if isinstance(step, str) else step), 10, 2, 0
+
+        with patch.object(chat_dispatch, '_execute_tool_call', execute):
+            chat, hub, shown = self.make_chat(model)
+            with self.assertRaises(RequestFailed):
+                chat.send('original', message_id='question')
+            inputs = iter([ChatAction('request_reply', {}), '/quit'])
+            run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+            reopened, _, _ = self.make_chat(model)
+            self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'extra')
+            reopened.send(**chat_delivery.prepare_regeneration(reopened, reopened.history_events[-1]['message_id']))
+        execute.assert_called_once()
+
+    def test_regeneration_preserves_supplement_and_retires_old_bubbles_at_first_delivery(self):
+        prompts = []
+
+        def model(messages, **kwargs):
+            prompts.append(copy.deepcopy(messages))
+            if len(prompts) == 2:
+                hub.submit('later supplement', 'extra')
+            if len(prompts) == 3:
+                return _tool_message(('bubble', 'bubble_up', {'text': 'replacement', 'done': False})), 10, 2, 0
+            if len(prompts) == 4:
+                # Before the turn ends, a fresh reader must see exactly one version.
+                self.assertEqual([r['content'] for r in self.store.read(chat.path) if r['role'] == 'assistant'], ['replacement'])
+            return _text_message('reply ' + str(len(prompts))), 10, 2, 0
+
+        chat, hub, _ = self.make_chat(model)
+        chat.send('original query', message_id='original')
+        chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+        reopened, _, _ = self.make_chat(model)
+        self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'extra')
+        reopened.send(**chat_delivery.prepare_regeneration(reopened, reopened.history_events[-1]['message_id']))
+        self.assertEqual(timeline_texts(prompts[-1][-1]['content']), ['original query', 'later supplement'])
+        self.assertIn('chat:original, chat:extra', str(prompts[-1]))
+        self.assertEqual(sum('later supplement' in str(m) for m in prompts[-1] if m['role'] == 'user'), 1)
+
     def test_repeated_regeneration_checks_all_versions_even_after_restart(self):
         from veil.core.agent_types import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
@@ -467,10 +520,10 @@ class ConversationConsistencyTests(unittest.TestCase):
             for _ in range(2):
                 chat, hub, shown = self.make_chat(model)
                 replaced_reply_id = chat.history_events[-1]['message_id']
-                parent, removed = chat_delivery.prepare_regeneration(chat, replaced_reply_id)
-                self.assertEqual(parent['message_id'], 'original-facts')
-                self.assertEqual(removed, [replaced_reply_id])
-                inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
+                request = chat_delivery.prepare_regeneration(chat, replaced_reply_id)
+                self.assertEqual(request['regeneration_parent_message_id'], 'original-facts')
+                self.assertEqual([r['message_id'] for r in request['replaced_replies']], [replaced_reply_id])
+                inputs = iter([ChatAction('regenerate', request), '/quit'])
                 run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
         self.assertEqual(execute.call_count, 2)
         self.assertEqual([json.loads(c.args[1].function.arguments)['ops'][0]['text'] for c in execute.call_args_list],
@@ -524,8 +577,8 @@ class ConversationConsistencyTests(unittest.TestCase):
         original_parts = prompts[-1][-1]['content']
         user_count = sum(m['role'] == 'user' for m in prompts[-1])
         for _ in range(2):
-            parent, removed = chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id)
-            inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
+            request = chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id)
+            inputs = iter([ChatAction('regenerate', request), '/quit'])
             run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
             sent = prompts[-1]
             self.assertEqual(sent[-1]['content'], original_parts)
@@ -559,8 +612,8 @@ class ConversationConsistencyTests(unittest.TestCase):
                     self.store.append('test/tools.jsonl', {
                         'request_id': chat.turn.reply_request_id, 'call_id': 'uncertain',
                         'tool': 'jot_about_lan', 'state': state, 'detail': 'interrupted during execution'})
-                parent, removed = chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id)
-                inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
+                request = chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id)
+                inputs = iter([ChatAction('regenerate', request), '/quit'])
                 with patch.object(chat_dispatch, '_execute_tool_call', execute):
                     run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
                 execute.assert_not_called()

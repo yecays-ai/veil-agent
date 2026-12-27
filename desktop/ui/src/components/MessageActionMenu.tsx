@@ -121,7 +121,7 @@ export function MessageActionMenu({
     label, icon: <Icon className="lucide-icon" />, action, disabled, danger,
   });
 
-  const actions: Item[] = message.recalled ? [item("删除", Trash2, () => onDelete(message.id), false, true)] : voice
+  const actions: Item[] = message.recalled || message.pendingVoice ? [item("删除", Trash2, () => onDelete(message.id), false, true)] : voice
     ? [
         item("转文字", FileText, () => onToggleTranscript?.(message.id), !onToggleTranscript),
         item(message.bookmarkedByUser ? "取消收藏" : "收藏", Star, () => onToggleBookmark(message.id)),
@@ -150,13 +150,13 @@ export function MessageActionMenu({
 
   if (!message.recalled && !user) actions.splice(2, 0, item("偷看心情", Eye, inspect("mood")));
   if (onRegenerate) actions.splice(actions.length - 1, 0, item("重新生成", RotateCcw, () => onRegenerate(message.id)));
-  if (!message.recalled && user && onRecall) actions.splice(actions.length - 1, 0, item("撤回", Undo, () => onRecall(message.id), !recallAllowed));
+  if (!message.recalled && !message.pendingVoice && user && onRecall) actions.splice(actions.length - 1, 0, item("撤回", Undo, () => onRecall(message.id), !recallAllowed));
 
   return createPortal(
     <div className="chat-action-layer" role="dialog" aria-label="消息操作菜单">
       <button type="button" className="chat-action-backdrop" aria-label="关闭消息操作" onClick={onClose} />
       <div ref={selectedRef} className="chat-action-selected" aria-hidden="true" />
-      <div ref={barRef} className="chat-reaction-bar is-floating" role="group" aria-label="快速表情回应">
+      <div ref={barRef} style={message.pendingVoice ? { display: "none" } : undefined} className="chat-reaction-bar is-floating" role="group" aria-label="快速表情回应">
         {QUICK_EMOJIS.map((emoji) => (
           <button
             key={emoji}

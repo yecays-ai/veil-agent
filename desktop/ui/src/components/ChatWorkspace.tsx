@@ -3,7 +3,7 @@ import type { ChatMessage, NavId, ReasoningEffort, StickerCatalog } from "../typ
 import type { MobilePushState } from "../mobileTransport";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 import type { TimelineSignals, useLiveTimeline } from "../useLiveTimeline";
-import { api, projectEvents, decorateChatMessage, previewChatText, fetchArchive } from "../liveChat";
+import { api, changesQuote, projectEvents, decorateChatMessage, previewChatText, fetchArchive } from "../liveChat";
 import { fetchStickerCatalog } from "../stickerCatalog";
 import { encodeFile, useChatDelivery } from "../useChatDelivery";
 import { TopModelIsland } from "./TopModelIsland";
@@ -137,16 +137,27 @@ export function ChatWorkspace({
     setMessages,
     setQuote,
     quote,
-    name: displayName,
-    userName,
     setError,
     flushReplies,
     syncComposing,
     composerPresence,
   });
   signals.current = { canonical: delivery.acknowledge, error: fail, archive: (events) => {
-    if (events.some((e) => e.kind === "reset")) { ++locateSeq.current; setArchiveContext(null); setJumpTo(null); return; }
-    setArchiveContext((old) => old && projectEvents(old, events.filter((e) => old.some((m) => m.id === e.message_id))));
+    if (events.some((e) => e.kind === "reset")) {
+      ++locateSeq.current;
+      setQuote(null);
+      setArchiveContext(null);
+      setJumpTo(null);
+      return;
+    }
+    for (const e of events.filter(changesQuote)) {
+      setQuote((old) => {
+        if (!old || old.id !== e.message_id) return old;
+        return e.edited ? { ...old, content: previewChatText(e.text) } : null;
+      });
+    }
+    setArchiveContext((old) => old && projectEvents(old, events.filter((e) => e.message_id &&
+      old.some((m) => m.id === e.message_id || (m.quote?.id === e.message_id && changesQuote(e))))));
   } };
 
   useEffect(() => {

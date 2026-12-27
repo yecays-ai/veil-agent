@@ -10,7 +10,7 @@ from typing import Any
 
 from veil import prompts
 from veil.chat import (
-    delivery as chat_delivery, interactions as chat_interactions, reply_cadence as chat_cadence,
+    delivery as chat_delivery, interactions as chat_interactions,
     tool_dispatch as chat_dispatch, tool_schemas as chat_tools,
 )
 from veil.chat.attachment_utils import register_tool_captures, voice_recording
@@ -59,11 +59,17 @@ def _confirm_delivery(chat, turn, request_id, model_messages, shown_thoughts):
             chat.thoughts.confirm_shown(*shown_thoughts)
 
 
-def _refresh_input(chat, context, processing_batch, messages, steered):
-    rec = partial(chat_delivery.record_processing, chat, processing_batch, 'pending') if processing_batch else None
+def _refresh_input(chat, context, messages, steered):
+    def pending(ids, first_new_id):
+        turn = chat.turn
+        turn.input_message_ids = ids
+        turn.processing_batch = turn.processing_batch or first_new_id
+        chat_delivery.record_processing(chat, turn.processing_batch, 'pending', message_ids=ids,
+                                        request_id=turn.recall_request_id, receipt_message_id=ids[-1])
+
     context.refresh_input(
         messages, steered, history=chat.history, background=chat.cfg.background,
-        recall_id=chat.turn.recall_request_id, record_pending=rec,
+        recall_id=chat.turn.recall_request_id, record_pending=pending,
     )
 
 
@@ -103,7 +109,6 @@ class TurnHooks:
     accept_steer: Any
     commit_steer: Any
     finish_steer: Any
-    pending_reply_later: Any
     refresh_input: Any
     confirm_delivery: Any
     record_voice_listen: Any
@@ -131,7 +136,7 @@ class TurnRunSpec:
     step_limits: tuple
 
 
-def start_tool_turn(chat, context, request_id, processing_batch, checkpoint_goal, retry_of_request_id, kind):
+def start_tool_turn(chat, context, request_id, checkpoint_goal, retry_of_request_id, kind):
     """Build an isolated ToolTurn with narrow collaborators; ToolTurn never retains Chat."""
     autonomy = chat.turn.autonomy
     snapshots = TurnSnapshots(
@@ -157,8 +162,7 @@ def start_tool_turn(chat, context, request_id, processing_batch, checkpoint_goal
         accept_steer=partial(chat_delivery.accept_steer, chat),
         commit_steer=partial(chat_delivery.commit_steer, chat),
         finish_steer=partial(chat_delivery.finish_steer, chat),
-        pending_reply_later=partial(chat_cadence.pending_reply_later_context, chat),
-        refresh_input=partial(_refresh_input, chat, context, processing_batch),
+        refresh_input=partial(_refresh_input, chat, context),
         confirm_delivery=partial(_confirm_delivery, chat, chat.turn, request_id),
         record_voice_listen=partial(chat_interactions.record_character_voice_listen, chat),
         remember_trim=partial(_remember_trim, chat),
@@ -205,9 +209,7 @@ class ToolTurn:
         )
         self._execute_tool, self._trace, self._internal_note = hooks.execute_tool, hooks.trace, hooks.internal_note
         self._record_tool_result, self._register_captures = hooks.record_tool_result, hooks.register_captures
-        self._accept_steer, self._commit_steer, self._pending_reply_later = (
-            hooks.accept_steer, hooks.commit_steer, hooks.pending_reply_later,
-        )
+        self._accept_steer, self._commit_steer = hooks.accept_steer, hooks.commit_steer
         self._refresh_input, self._confirm_delivery_fn, self._remember_trim = (
             hooks.refresh_input, hooks.confirm_delivery, hooks.remember_trim,
         )
@@ -224,9 +226,12 @@ class ToolTurn:
             not self.autonomy and bool(self.retry_of_request_id)
             and self.investigation.resumes(self.retry_of_request_id)
         )
+        parent = self.regeneration_parent
+        if self.retry_of_request_id and turn.input_message_ids:
+            parent = turn.input_message_ids[0]
         self.replay_guard = self.investigation.tool_replay_guard(
             autonomy=self.autonomy, checkpoint_resuming=self.checkpoint_resuming, history_events=deps.history_events,
-            regeneration_parent_message_id=self.regeneration_parent, retry_of_request_id=self.retry_of_request_id,
+            regeneration_parent_message_id=parent, retry_of_request_id=self.retry_of_request_id,
             task_id=self.replay_task_id, current_rows=self.replay_rows, model_switched=lambda: self.model_switched,
         )
         turn.trace_request_id, turn.trace_started = self.request_id, time.monotonic()
@@ -320,32 +325,28 @@ class ToolTurn:
         return bool(not self.autonomy and not self.user_stop.is_set() and step + 1 < self.max_steps and self._steer_pending())
 
     def _take_steer(self, steered):
-        if getattr(steered, 'action', None) == 'request_reply':
-            self.turn.force_reply = self.turn.requested_reply = True
-            text = '\n\n'.join(filter(None, (identity_text('{user_name} pressed Request Reply: she wants an actual reply now. reply_later is unavailable.', self.cfg),
-                                             self._pending_reply_later())))
-            self.messages.append({'role': 'system', 'content': text})
+        if self.autonomy:
+            self.hooks.finish_steer(self.request_id)
+            self.turn.trace_started = time.monotonic()
+            if not self.turn.reply_later_batch:
+                self.messages.append({'role': 'system', 'content': identity_text(prompts.text('autonomy.incoming_chat'), self.cfg)})
+            self.turn.reply_later_batch, self.turn.reply_later_called, self.pending_steer = steered.message_id, False, steered
+        incoming = self._accept_steer(steered, self.request_id, defer=self.autonomy)
+        if self.messages[-1].get('role') == 'user':
+            prior, extra = self.messages[-1]['content'], incoming['content']
+            incoming['content'] = (prior + '\n' + extra if self.tools_enabled and isinstance(prior, str) and isinstance(extra, str)
+                                   else [*(prior if isinstance(prior, list) else [{'type': 'text', 'text': prior}]),
+                                         *(extra if isinstance(extra, list) else [{'type': 'text', 'text': extra}])])
+            self.messages[-1] = incoming
         else:
-            if self.autonomy:
-                self.hooks.finish_steer(self.request_id)
-                self.turn.trace_started = time.monotonic()
-                if not self.turn.reply_later_batch:
-                    self.messages.append({'role': 'system', 'content': identity_text(prompts.text('autonomy.incoming_chat'), self.cfg)})
-                self.turn.reply_later_batch, self.turn.reply_later_called, self.pending_steer = steered.message_id, False, steered
-            incoming = self._accept_steer(steered, self.request_id, defer=self.autonomy)
-            if self.messages[-1].get('role') == 'user':
-                prior, extra = self.messages[-1]['content'], incoming['content']
-                incoming['content'] = (prior + '\n' + extra if self.tools_enabled and isinstance(prior, str) and isinstance(extra, str)
-                                       else [*(prior if isinstance(prior, list) else [{'type': 'text', 'text': prior}]),
-                                             *(extra if isinstance(extra, list) else [{'type': 'text', 'text': extra}])])
-                self.messages[-1] = incoming
-            else:
-                self.messages.append(incoming)
-            if not self.autonomy:
-                self._refresh_input(self.messages, steered)
-            if not self.tools_enabled:
-                self.context.refit_plain_input(self.messages, self._degrade_photo)
-                self.turn.projected_heart = self.context.projected_heart
+            self.messages.append(incoming)
+        if not self.autonomy:
+            self._refresh_input(self.messages, steered)
+        elif self.tools_enabled and self.context.role != 'glance':
+            self.context.refresh_quote_targets(self.messages, chat_delivery._steer_events(steered))
+        if not self.tools_enabled:
+            self.context.refit_plain_input(self.messages, self._degrade_photo)
+            self.turn.projected_heart = self.context.projected_heart
         self.turn.reply_displayed, self.steer_sent_boundary = False, len(self.mixed_sent_messages)
 
     def _prepare_model_step(self, messages, model_messages, cfg):
@@ -697,8 +698,9 @@ class ToolTurn:
         classified = (True if cp_name in ('set_my_alarm', 'adjust_my_clock') else sticker_write_requested(args) if cp_name == 'stickers'
                       else isinstance(args, dict) and args.get('action') not in ('list', 'view') if cp_name in ('life_record', 'thought', 'pocket', 'ledger')
                       else args.get('action') in ('start', 'stop') if bg_job else classified)
-        private_print, private_thought = cp_name in PRIVATE_PRINT_TOOLS, cp_name == 'thought'
-        record_inv = not (self.autonomy or private_print or private_thought or bg_job)
+        private_print = cp_name in PRIVATE_PRINT_TOOLS
+        private_result = private_print or bg_job or cp_name in ('thought', 'dig_back')
+        record_inv = not (self.autonomy or private_result)
         side_effect = bool(classified if classified is not None else self.long_tasks.is_side_effect(cp_name))
         replay_se = replay_has_side_effect(cp_name, classified)
         target = self.long_tasks.checkpoint_target(cp_name, args, cp_name if cp_name in INDIVIDUAL_RECEIPT else summary)
@@ -786,7 +788,10 @@ class ToolTurn:
             log_detail = display_detail = private_detail
         elif private_print or bg_job:
             log_detail = display_detail = 'Private printer tool.' if private_print else execution.summary
-        elif private_thought and state == '成功':
+        elif cp_name == 'dig_back':
+            # The live result belongs to this request, never to a searchable copy of the chat.
+            log_detail = display_detail = None
+        elif cp_name == 'thought' and state == '成功':
             log_detail = display_detail = 'Private thought updated or read.'
         else:
             desktop = canonical_name in WINDOWS_DESKTOP_TOOL_NAMES
@@ -798,7 +803,7 @@ class ToolTurn:
                 log_detail = f'{log_detail} {rt}'
             if state != '成功' and execution.failure_detail:
                 log_detail = execution.failure_detail
-        meta = tool_activity_metadata(cp_name, args, raw_result, state, private=private_print or private_thought or private_browser or bg_job)
+        meta = tool_activity_metadata(cp_name, args, raw_result, state, private=private_result or private_browser)
         self._record_tool_result(
             call, execution, result_state, display_detail, self.summaries,
             lambda n, p, st, **m: self.log_tool(

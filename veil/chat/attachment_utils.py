@@ -528,23 +528,14 @@ class MediaFiles:
 
     def discard_unsent_voice(self, keep_ids):
         with self.lock:
-            removed = []
-            for row in list(self.index.values()):
-                if (row.get('kind') == 'voice' and row['id'] in self.startup_media_ids
-                        and row['id'] not in keep_ids and not row.get('delivery_pending')
-                        and row.get('request_id') == 'voice-' + row['id']):
-                    try:
-                        (self.root / row['filename']).unlink(missing_ok=True)
-                        removed.append(row['id'])
-                    except OSError:
-                        logger.warning('Unsent voice recording could not be deleted: %s', row['id'])
-            if removed:
-                for mid in removed:
-                    self.index.pop(mid, None)
+            stale = [mid for mid in self.startup_media_ids - keep_ids if (row := self.index.get(mid))
+                     and row.get('kind') == 'voice' and not row.get('delivery_pending')
+                     and (row.get('request_id') == 'voice-' + mid or not (self.root / row['filename']).exists())]
+            if stale:
                 try:
-                    self.rewrite_index()
+                    self.discard(*stale)
                 except OSError:
-                    logger.warning('Unsent voice index cleanup could not be persisted; it will be retried')
+                    logger.warning('Voice cleanup incomplete; it will be retried on restart')
 
     def info(self, media_id):
         with self.lock:
@@ -736,14 +727,13 @@ class MediaFiles:
             return None
         with self.lock:
             if existing := self.index.get(media_id):
-                if existing.get('request_id') == request_id:
-                    return dict(existing)
-                if existing.get('kind') == 'voice' and existing.get('request_id', '').startswith('voice-'):
-                    row = dict(existing, request_id=request_id, submission_digest=submission_digest.hex(), delivery_pending=True)
-                    row.pop('delivery_error', None)
-                    self._save_row(row)
-                    return dict(row)
-                return None
+                if existing.get('kind') != 'voice' or existing.get('request_id') != 'voice-' + media_id:
+                    return dict(existing) if existing.get('request_id') == request_id else None
+                if existing.get('delivery_error') or existing.get('delivery_pending') or request_id == existing['request_id']:
+                    return None
+                row = dict(existing, request_id=request_id, submission_digest=submission_digest.hex(), delivery_pending=True)
+                self._save_row(row)
+                return dict(row)
             if not (pending := self.pending_media.get(media_id)):
                 return None
             row = {**pending, 'request_id': request_id,
@@ -765,19 +755,21 @@ class MediaFiles:
             self.pending_media_times.pop(media_id, None)
             return dict(row)
 
-    def discard(self, media_id):
+    def discard(self, *media_ids):
         with self.lock:
-            if not (row := self.index.pop(media_id, None)):
-                return
-            try:
-                self.rewrite_index()
-            except OSError:
-                self.index[media_id] = row
-                raise
-        try:
-            (self.root / row['filename']).unlink(missing_ok=True)
-        except OSError:
-            pass
+            failure = None
+            for mid in media_ids:
+                if not (row := self.index.pop(mid, None)):
+                    continue
+                try:
+                    (self.root / row['filename']).unlink(missing_ok=True)
+                except OSError as exc:
+                    if row.get('request_id') == 'voice-' + mid:
+                        self.index[mid] = row
+                    failure = exc
+            self.rewrite_index()
+            if failure:
+                raise failure
 
     def return_voice_to_draft(self, media, request_id):
         if isinstance(media, dict) and media.get('kind') == 'voice':

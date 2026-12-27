@@ -1033,6 +1033,27 @@ class BackgroundFlowTests(Fixture):
             self.assertEqual(feature.run_if_due(force=True), 'skipped')
         self.assertFalse(feature.pending())
 
+    def test_regeneration_hides_the_old_draft_and_retires_it_only_on_success(self):
+        from tests.test_free_reply import _text_message
+        from veil.chat.delivery import prepare_regeneration
+
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        for i, (role, text) in enumerate([('user', 'Friday?'), ('assistant', 'OldPort at noon.')]):
+            self.store.append('fake/chat.jsonl', {'role': role, 'time': f'2026-11-20T10:0{i}:00+08:00',
+                              'message_id': role, 'request_id': 'day', 'content': text})
+        self.model.entries = [{'title': 'Trip', 'text': 'OldPort at noon.', 'messages': [1, 2]}]
+        self.assertEqual(feature.run_if_due(force=True), 'written')
+        model = Mock(return_value=(_text_message('New plan.'), 10, 2, 0))
+        chat = Chat(self.cfg, self.store, feature.budget, model, memory=self.memory)
+        chat.experience = feature
+        with patch.object(self.store, 'remove_records', side_effect=OSError), self.assertRaises(UserError):
+            chat.send(**prepare_regeneration(chat, 'assistant'))
+        self.assertNotIn('OldPort', str(model.call_args.args[0]))
+        self.assertIn('OldPort', str(feature.context()))
+        chat.send(**prepare_regeneration(chat, 'assistant'))
+        self.assertNotIn('OldPort', str(feature.context()))
+        self.assertNotIn('OldPort', self.native.invoke('recall', {'query': 'OldPort'})[0])
+
     def test_deleting_the_assistant_half_of_an_entry_rechecks_its_relationship_evidence(self):
         from test_learned_context import add_note
 

@@ -208,10 +208,6 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         self.assertEqual(turn.memory_refs, ['mem-1', 'mem-2'])
         self.assertEqual(turn.memory_kinds, {'mem-1': 'search', 'mem-2': 'relevant'})
 
-        # Legacy turn_memory_refs fallback on Chat must be retired from delivery.memory_ref_fields
-        fake_legacy = SimpleNamespace(turn_memory_refs=['legacy-id'], turn_memory_kinds={'legacy-id': 'search'})
-        self.assertEqual(chat_delivery.memory_ref_fields(fake_legacy), {'memory_refs': []})
-
     def test_initial_request_does_not_smuggle_chat_or_mutate_turn_memory_refs(self):
         """Counterexample for B: TurnContext must not clear chat.turn.memory_refs or expose initial.chat to ToolTurn."""
         for cls in (TurnContext, ToolTurn):

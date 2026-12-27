@@ -454,6 +454,7 @@ output_cny_per_million = "8"
         report = {'action': 'read', 'message_ids': [*seen, 'user-first', 'unknown']}
         path = '/api/message/action'
         self.assertEqual(self.call(path, report, token='wrong')[0], 403)
+        chat.history_events = []  # A visible tool bubble may precede the end-of-turn history refresh.
         calls = self.model.call_count
         self.assertEqual(self.call(path, report)[0], 200)
         self.assertEqual(self.call(path, report)[0], 200)
@@ -967,7 +968,15 @@ output_cny_per_million = "8"
                    'message_id':'printed', 'request_id':reply['request_id'], 'print_receipt':True}
         self.store.append(chat.path, receipt)
         chat.history, chat.rounds = chat.recent()
-        self.assertEqual(self.call('/api/message/action', {'action':'regenerate','message_id':reply['message_id']})[0], 200)
+        target = {'message_id': reply['message_id']}
+        self.assertEqual(self.call('/api/message/action', dict(target, action='favorite', favorite=True))[0], 200)
+        self.assertEqual(self.call('/api/message/action', dict(target, action='regenerate'))[0], 200)
+        self.assertEqual(self.call('/api/stop', {})[0], 200)
+        self.assertTrue(self.hub.input_coordinator.is_empty())
+        self.assertEqual(len(requests), 1)
+        self.hub.busy = False
+        chat.user_stop.clear()
+        self.assertEqual(self.call('/api/message/action', dict(target, action='regenerate'))[0], 200)
         self._run_one_chat_input(chat)
         self.assertTrue(path.is_file(), 'a regeneration that sends no replacement must keep the old file')
         self.store.append(chat.path, {**receipt, 'message_id':'printed-during-retry',
@@ -985,8 +994,35 @@ output_cny_per_million = "8"
         latest = self.call('/api/events?after=0')[1]['events']
         self.assertTrue(any(e['kind']=='message_removed' and e['message_id']==reply['message_id'] for e in latest))
         self.assertEqual(self.call('/api/message/action', {'action':'delete','message_id':original['message_id']})[0], 200)
-        replayed = next(e for e in self.call('/api/events?after=0')[1]['events'] if e.get('reply_to'))
-        self.assertIsNone(replayed['quote_text'], 'deleted source must not survive in the replay buffer')
+        replayed = self.call('/api/events?after=0')[1]['events']
+        self.assertNotIn('Fictional original', str(replayed))
+        self.assertNotIn('Old reply unique phrase.', str(replayed))
+
+    def test_edit_and_delete_retire_payloads_but_keep_the_original_receipt(self):
+        import sqlite3
+        from veil.brain.learned_context import LearnedContext
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        chat.profile = LearnedContext(self.store.root, self.cfg.id, {'file': 'fictional.json', 'learned': True}, cfg=self.cfg)
+        self._attach_chat(chat)
+        send = {'text': 'original private text', 'request_id': 'submitted'}
+        self.assertEqual(self.call('/api/send', send)[0], 200)
+        self._run_one_chat_input(chat)
+        self.assertEqual(self.call('/api/message/action', {'action': 'favorite', 'message_id': 'submitted', 'favorite': True})[0], 200)
+        with patch.object(chat.profile, 'reverify_relationship_evidence', side_effect=sqlite3.OperationalError):
+            for action in ('edit', 'delete'):
+                payload = {'action': action, 'message_id': 'submitted'}
+                if action == 'edit':
+                    payload['content'] = 'edited private text'
+                status, _ = self.call('/api/message/action', payload)
+                self.assertEqual(status, 200)
+                events = self.call('/api/events?after=0')[1]['events']
+                self.assertNotIn('original private text', str(events))
+                self.assertIn('关系证据复核失败', str(events))
+        self.assertNotIn('edited private text', str(events))
+        self.assertNotIn('private text', str(self.store.read('test/incoming-submissions.jsonl')))
+        self._restart_hub()
+        self.assertTrue(self.call('/api/send', send)[1]['duplicate'])
+        self.assertEqual(self.call('/api/send', {**send, 'text': 'different'})[0], 409)
 
     def test_seven_withdrawals_report_success_only_when_they_land(self):
         from tests.test_free_reply import _text_message, _tool_message
@@ -1839,15 +1875,23 @@ output_cny_per_million = "8"
         raw = b'\x1a\x45\xdf\xa3fictional webm audio'
         media = self.hub.media.save_voice('audio/webm', raw, 'voice.webm')
         self.hub.media.record_voice_result(media['id'], 'hello Peter', '')
-        digest = b'1' * 32
-        committed = self.hub.media.commit_media(media['id'], 'fictional-request', digest)
-        self.hub.finish_media_submission(False, '[voice message] hello Peter', committed,
-                                         'fictional-request')
+        self._attach_chat(Chat(self.cfg, self.store, Budget(self.store), self.model))
+        body = {'text': '[voice message]', 'request_id': 'fictional-request', 'media': {'id': media['id']}}
+        self.assertEqual(self.call('/api/send', body)[0], 200)
+        self.hub._chat_batch(self.hub.input_coordinator.take()).complete(False)
         retained = self.hub.media.info(media['id'])
         self.assertEqual(retained['request_id'], 'voice-' + media['id'])
         self.assertNotIn('submission_digest', retained)
         self.assertEqual(retained['delivery_error'], '语音未发送，可删除这条录音后重说。')
+        for changed in ('voice-resend', retained['request_id']):
+            self.assertEqual(self.call('/api/send', {**body, 'request_id': changed})[0], 400)
         self.assertFalse(any(event['kind'] == 'user' for event in self.hub.snapshot(0)['events']))
+        self.assertEqual(self.call('/api/message/action', {'action': 'delete', 'media_id': media['id']})[0], 200)
+        self.assertNotIn('hello Peter', str(self.hub.snapshot(0)['events']))
+        self.assertNotIn('hello Peter', str(self.store.read('test/incoming-submissions.jsonl')))
+        fresh = self._restart_hub()
+        self.assertTrue(self.call('/api/send', body)[1]['duplicate'])
+        self.assertTrue(fresh.input_coordinator.is_empty())
 
     @contextmanager
     def _during_admission(self, body, *, hold_media=False):
@@ -1879,9 +1923,12 @@ output_cny_per_million = "8"
             self.assertEqual(self.call('/api/send', {**body, 'request_id': 'voice-second'})[0], 409)
             self.assertEqual(self.hub.media.info(media['id'])['request_id'], 'voice-first')
         self.assertEqual(self.hub.input_coordinator.take().message_id, 'voice-first')
+        self.hub.media.finish_voice(media)
+        self.assertTrue(self.call('/api/send', body)[1]['duplicate'])
+        self.assertEqual(self.call('/api/send', {**body, 'request_id': 'voice-second'})[0], 400)
         self.assertTrue(self.hub.input_coordinator.is_empty())
 
-    def test_stop_after_persisting_voice_keeps_recording_retryable(self):
+    def test_stop_after_persisting_voice_leaves_only_an_unsent_recording(self):
         chat = self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         media = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional audio', 'voice.webm')
         persist = chat.persist_incoming

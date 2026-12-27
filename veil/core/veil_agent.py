@@ -320,12 +320,14 @@ class Chat:
         modalities = self.cfg.provider.get('input_modalities')
         return media.get('mime') == 'audio/wav' and isinstance(modalities, list) and 'audio' in modalities
 
-    def persist_incoming(self, text, message_id, media=None, source=None, *, received=None, stopped=False, after_media=None):
+    def persist_incoming(self, text, message_id, media=None, source=None, *, received=None, stopped=False, after_media=None, reply_to=None):
         event = {'role': 'user', 'content': text, 'request_id': message_id, 'message_id': message_id or uuid.uuid4().hex,
                  'time': received or now(), 'state': 'received', 'source': source,
                  **({'media': self._compact_media(media)} if isinstance(media, dict) else {})}
         if after_media:
             event['after_media'] = after_media
+        if reply_to:
+            event['reply_to'] = reply_to
         if stopped:
             event['stopped'] = True
         if media and self.accepts_voice_audio(media):
@@ -551,6 +553,8 @@ class Chat:
             is_glance = bool(self.bg and self.bg.is_glance)
             if is_glance or (not autonomy and not kwargs.get('system_event')):
                 stack.enter_context(self.pending_approvals.grant_for_turn(self.budget, 'glance' if is_glance else 'chat'))
+            if (old := kwargs.get('replaced_replies')) and (omit := getattr(self.memory, 'without_chat_drafts', None)):
+                stack.enter_context(omit({r['message_id'] for r in old}))
             stack.enter_context(self.host_turn.scope(self, text, autonomy, kwargs))
             try:
                 return self._send(text, autonomy=autonomy, **kwargs)
@@ -563,17 +567,23 @@ class Chat:
                     for name in ('confirm_delivery' if self.turn.delivered else 'rollback_recall', 'save_recall_debug'):
                         if cb := getattr(self.memory, name, None):
                             cb(self.turn.recall_request_id)
+                if self.turn.regeneration_replaced_ids:
+                    self.turn.regeneration_replaced_ids = frozenset()
+                    self.history, self.rounds = self.recent()
 
     def _send(self, text, *, autonomy=False, extra_context=None, media=None, message_id=None, persist_user=True,
-              regeneration_parent_message_id=None, force_reply=False, reply_later_batch=None, user_events=None,
+              regeneration_parent_message_id=None, replaced_replies=(), force_reply=False, reply_later_batch=None, user_events=None,
               memory_query=None, transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
-              reply_route=None, reply_origin=None, requested_reply=False):
+              reply_route=None, reply_origin=None, requested_reply=False, retry_batch=None):
         dropped = self._begin_send(
             autonomy, force_reply or requested_reply, reply_later_batch, user_events,
-            regeneration_parent_message_id, reaction_notice=reaction_notice,
+            regeneration_parent_message_id, replaced_replies, reaction_notice=reaction_notice,
         )
         self.turn.requested_reply, self.turn.reply_origin = requested_reply, reply_origin or retry_of_request_id
+        if retry_batch:
+            self.turn.processing_batch = retry_batch['batch_id']
+            self.turn.input_message_ids = tuple(retry_batch['message_ids'])
         self.set_reply_route([None] if autonomy or regeneration_parent_message_id else self.reply_route_for_user(user_events[-1]) if user_events
                              else reply_route if reply_route is not None
                              else self.reply_route_for_request(retry_of_request_id) if retry_of_request_id else [None])
@@ -586,9 +596,8 @@ class Chat:
         if self.memory and opening_turn and self.opening_refresh_needed:
             self.memory.refresh_opening()
             self.opening_refresh_needed = False
-        if self.memory and self.turn.regeneration_parent_message_id:
-            self.memory.release_recall(self.turn.regeneration_release_refs)
-        self.turn.regeneration_release_refs = []
+        if self.memory and replaced_replies:
+            self.memory.release_recall([ref for r in replaced_replies for ref in r.get('memory_refs') or [] if isinstance(ref, str)])
         visible_text = character_chat_batch_text(text, user_events, message_id)
         context = start_request(self, visible_text, opening_turn=opening_turn, autonomy=autonomy, memory_query=memory_query)
         incoming_times, stamp = {}, self.budget.clock()
@@ -654,26 +663,28 @@ class Chat:
             self.expanded_groups, self._saved_chat_expanded_groups = previous_groups
             raise
         self.turn.reply_origin = self.turn.reply_origin or request_id
-        processing_batch = turn = None
+        self.turn.input_message_ids = context.mids
+        turn = None
         try:
             with saving():
                 if not autonomy and persist_user:
                     rows = context.rows
-                    processing_batch = next((r.get('message_id') for r in rows if r.get('message_id')), uuid.uuid4().hex)
+                    ids = self.turn.input_message_ids
+                    self.turn.processing_batch = ids[0] if ids else uuid.uuid4().hex
                     chat_delivery._save_incoming_chat_rows(self, rows, request_id, incoming_times, self.history_events, stamp)
-                    record_processing(self, processing_batch, 'pending', message_ids=[r.get('message_id') for r in rows])
+                    record_processing(self, self.turn.processing_batch, 'pending', message_ids=ids, request_id=request_id)
                     self.turn.persisted = True
             self.turn.recall_request_id = context.bind_recall_request(request_id)
             if self.turn.persisted and callable(on_input_committed):
                 on_input_committed(True)
-            if processing_batch and context.mids:
-                chat_delivery.publish_message_receipt(self, 'message_processing', context.mids[-1])
+            if self.turn.persisted and self.turn.input_message_ids:
+                chat_delivery.publish_message_receipt(self, 'message_processing', self.turn.input_message_ids[-1])
             if not hasattr(self, 'tool_inventory_snapshot'):
                 self.refresh_tool_inventory()
             kind = request_kind(self, autonomy)
             self._log_context(kind, request_id, context)
             self.last_self = stable + '\n' + changing
-            turn = start_tool_turn(self, context, request_id, processing_batch, visible_text, retry_of_request_id, kind)
+            turn = start_tool_turn(self, context, request_id, visible_text, retry_of_request_id, kind)
             reply = turn.run()
             if self.tool_mode:
                 self._capture_work_checkpoint(autonomy)
@@ -692,10 +703,10 @@ class Chat:
                     self.investigation.interrupt(reason, request_id, resuming)
             else:
                 long_tasks.record_paused_task(self, exc, request_id=retry_of_request_id or request_id, text=text)
-            if not self.turn.persisted and context.mids:
+            if persist_user and not self.turn.persisted and context.mids:
                 self.fail_incoming(context.mids, reason=str(exc))
-            if processing_batch:
-                record_processing(self, processing_batch, 'failed', request_id=request_id, reason=str(exc))
+            if self.turn.processing_batch:
+                record_processing(self, self.turn.processing_batch, 'failed', request_id=request_id, reason=str(exc))
             self.history, self.rounds = self.recent()
             raise
         if not autonomy:
@@ -707,30 +718,27 @@ class Chat:
             if not autonomy:
                 turn.interrupt('user_stop')
                 self.history, self.rounds = self.recent()
-                if processing_batch:
-                    state, read_id, _ = self.turn.resolve_outcome('', message_ids=context.mids, stopped=True, require_delivery=True)
+                if self.turn.processing_batch:
+                    state, read_id, _ = self.turn.resolve_outcome('', message_ids=self.turn.input_message_ids, stopped=True, require_delivery=True)
                     record_processing(
-                        self, processing_batch, state, request_id=request_id, read_message_id=read_id,
+                        self, self.turn.processing_batch, state, request_id=request_id, read_message_id=read_id,
                         reason='已停止，未发送新回复。' if state == 'failed' else '',
                     )
             return ''
-        return chat_delivery._publish_send_reply(self, reply, request_id, autonomy, opening_turn, processing_batch, context.mids)
+        return chat_delivery._publish_send_reply(self, reply, request_id, autonomy, opening_turn)
 
-    def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regen_parent_id, *, reaction_notice=None):
-        regen_parent = regen_parent_id if isinstance(regen_parent_id, str) else None
+    def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regen_parent, replaced_replies, *, reaction_notice=None):
         self.turn = TurnState(
-            autonomy=autonomy, force_reply=bool(force_reply), reply_later_batch=reply_later_batch, regeneration_parent_message_id=regen_parent,
-            regeneration_replaced_ids=self.turn.regeneration_replaced_ids if regen_parent else frozenset(),
-            regeneration_release_refs=list(self.turn.regeneration_release_refs) if regen_parent else [])
+            autonomy=autonomy, force_reply=bool(force_reply), reply_later_batch=reply_later_batch,
+            regeneration_parent_message_id=regen_parent,
+            regeneration_replaced_ids=frozenset(r['message_id'] for r in replaced_replies))
         if autonomy and self.bg is not None:
             self.bg.turn = self.turn
-        persisted_ids = [r.get('message_id') for r in (user_events or []) if r.get('persisted')]
-        dropped = None
-        if persisted_ids or not regen_parent:
-            dropped = []
-            self.history, self.rounds = self.recent(reaction_notice=reaction_notice, dropped_groups=dropped)
-        if persisted_ids:
-            kept = [(r, m) for r, m in zip(self.model_history_events, self.history) if r.get('message_id') not in persisted_ids]
+        dropped = []
+        self.history, self.rounds = self.recent(reaction_notice=reaction_notice, dropped_groups=dropped)
+        omitted = self.turn.regeneration_replaced_ids.union(r['message_id'] for r in user_events or [] if r.get('persisted'))
+        if omitted:
+            kept = [(r, m) for r, m in zip(self.model_history_events, self.history) if r.get('message_id') not in omitted]
             self.model_history_events, self.history = [r for r, _ in kept], [m for _, m in kept]
         if not autonomy and self.wait_for_composer is None:
             self.user_stop.clear()

@@ -5,7 +5,7 @@ import { errorMessage } from "./components/uiPrimitives";
 
 type SendSource = "draft" | "action" | "file" | "decision" | "whisper";
 type Decision = { question: string; options: string[] };
-type Submission = { id: string; content: string; confirm: (late: boolean) => void; key?: string; afterMedia?: string };
+type Submission = { id: string; content: string; confirm: (late: boolean) => void; key?: string; afterMedia?: string; replyTo?: string };
 
 // Compare the submitted part as it goes over the wire. Preserve edits to the next draft verbatim.
 function remainingDraft(value: string, original: string) {
@@ -32,8 +32,6 @@ type Owner = {
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
   setQuote: Dispatch<SetStateAction<ChatMessage | null>>;
   quote: ChatMessage | null;
-  name: string;
-  userName: string;
   setError: Dispatch<SetStateAction<string>>;
   flushReplies: { current: () => void };
   syncComposing: (active: boolean, activity?: boolean, renew?: boolean) => void;
@@ -80,8 +78,6 @@ export function useChatDelivery({
   setMessages,
   setQuote,
   quote,
-  name,
-  userName,
   setError,
   flushReplies,
   syncComposing,
@@ -143,11 +139,6 @@ export function useChatDelivery({
     setMessages((old) => old.filter((m) => m.id !== id || !m.pending || (m.media && !m.media.localUrl)));
     releaseUrl(id);
   }
-  const quoted = (text: string, quote: ChatMessage | null) => {
-    if (!quote) return text;
-    const author = quote.sender === "peter" ? name : userName;
-    return `> ${author}：\n> ${quote.content.split("\n").join("\n> ")}\n\n${text}`;
-  };
   function beginSend() {
     lock.current = true;
     setSending(true);
@@ -160,7 +151,7 @@ export function useChatDelivery({
     setSending(false);
     syncComposing(composerPresence());
   }
-  async function deliver(body: { text: string; request_id: string; after_media?: string; media?: { id: string } }) {
+  async function deliver(body: { text: string; request_id: string; reply_to?: string; after_media?: string; media?: { id: string } }) {
     const received = new Promise<void>((resolve) => {
       inFlight.current = { id: body.request_id, resolve };
     });
@@ -170,7 +161,7 @@ export function useChatDelivery({
       inFlight.current = null;
     }
   }
-  async function sendFile(file: File, group: string, accepted: () => void, afterMedia?: string) {
+  async function sendFile(file: File, group: string, accepted: () => void, afterMedia?: string, replyTo?: string) {
     const kind = file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video" : "file";
     let row = fileRequests.current.get(file);
     if (!row) {
@@ -195,7 +186,7 @@ export function useChatDelivery({
         return false;
       }
     }
-    const message = { content: text, id: row.requestId, afterMedia: row.afterMedia, confirm: accepted };
+    const message = { content: text, id: row.requestId, afterMedia: row.afterMedia, replyTo, confirm: accepted };
     return (await sendPart("file", message, row.mediaId)) && row.requestId;
   }
 
@@ -222,27 +213,27 @@ export function useChatDelivery({
         syncComposing(true);
         const group = crypto.randomUUID();
         for (const file of uploads.files) {
-          const accept = () => uploads.accepted(file);
-          const id = await sendFile(file, group, accept, afterMedia);
+          const replyTo = !input && !afterMedia ? selected?.id : undefined;
+          const accept = () => {
+            uploads.accepted(file);
+            if (replyTo) confirm(false);
+          };
+          const id = await sendFile(file, group, accept, afterMedia, replyTo);
           if (!id) return false;
           afterMedia = id;
         }
       }
-      if (!input) {
-        confirm(false);
-        return true;
-      }
+      if (!input) return true;
       const retry = retries.current.get(source);
       const key = typeof input === "string" ? input : JSON.stringify(input);
       // A retry can belong to an older conversation. Only its server event may put it back here.
-      let message: Submission;
-      if (!uploads && retry?.key === key) message = onConfirmed ? { ...retry, confirm } : retry;
-      else {
-        const text = typeof input === "string" ? input : draw(input);
-        const content = quoted(text, selected);
-        message = { id: crypto.randomUUID(), key, afterMedia, content, confirm };
-        if (!content.startsWith("/")) optimistic(message.id, content);
-      }
+      const previous = !uploads && retry?.key === key ? retry : undefined;
+      const content = previous?.content ?? (typeof input === "string" ? input : draw(input));
+      const message: Submission = {
+        id: previous?.id ?? crypto.randomUUID(), content, key, afterMedia: previous?.afterMedia ?? afterMedia,
+        replyTo: selected?.id, confirm,
+      };
+      if (!previous && !content.startsWith("/")) optimistic(message.id, content);
       return await sendPart(source, message);
     } finally {
       endSend();
@@ -254,7 +245,10 @@ export function useChatDelivery({
     const awaitingOriginal = retries.current.get(source)?.id === id;
     retries.current.delete(source);
     try {
-      await deliver({ text: content, request_id: id, after_media: message.afterMedia, media: mediaId ? { id: mediaId } : undefined });
+      await deliver({
+        text: content, request_id: id, after_media: message.afterMedia, reply_to: message.replyTo,
+        media: mediaId ? { id: mediaId } : undefined,
+      });
     } catch (e) {
       removeOptimistic(id);
       sendError.current = { id, text: errorMessage(e) };
@@ -277,17 +271,17 @@ export function useChatDelivery({
     const restore = (value: string) => setText((next) => next ? value + "\n" + next : value);
     const pending = retries.current.get("draft")?.key;
     const remaining = pending ? remainingDraft(value, pending) : undefined;
+    const confirm = (text: string) => (late: boolean) => {
+      if (late) setText((current) => remainingDraft(current, text) ?? current);
+    };
     setText("");
     if (pending && remaining !== undefined) {
-      const confirmed = await send(pending, "draft");
+      const confirmed = await send(pending, "draft", confirm(pending));
       if (!confirmed) return restore(value.trim());
     }
     const text = (remaining ?? value).trim();
     if (!text && !uploads) return;
-    const confirm = (late: boolean) => {
-      if (late) setText((current) => remainingDraft(current, text) ?? current);
-    };
-    if (!(await send(text, "draft", confirm, uploads)) && text) restore(text);
+    if (!(await send(text, "draft", confirm(text), uploads)) && text) restore(text);
   }
 
   function sendSticker(sticker: StickerPayload) {

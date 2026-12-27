@@ -15,8 +15,12 @@ export type TimelineEvent = {
   queued_ids?: string[];
   media_id?: string;
   request_id?: string;
+  input_message_ids?: string[];
+  autonomous?: boolean;
+  activity_texts?: Record<string, string>;
   reply_to?: string;
   quote_text?: string;
+  quote_role?: "assistant" | "user";
   delivery_rejected?: string;
   relationship?: Relationship;
   optional_interaction?: boolean;
@@ -251,8 +255,8 @@ export function decorateChatMessage(
   };
 }
 
-function recalledMessage({ id, timelineId, sender, timestamp, dateKey, sentAt }: ChatMessage): ChatMessage {
-  return { id, timelineId, sender, timestamp, dateKey, sentAt, kind: "text", content: "已撤回这条消息", recalled: true };
+function recalledMessage({ id, timelineId, sender, timestamp, dateKey, sentAt, requestId, inputMessageIds }: ChatMessage): ChatMessage {
+  return { id, timelineId, sender, timestamp, dateKey, sentAt, requestId, inputMessageIds, kind: "text", content: "已撤回这条消息", recalled: true };
 }
 
 const receiptStatus = {
@@ -295,6 +299,8 @@ function applyCard(message: ChatMessage, event: TimelineEvent) {
 }
 
 export const isSubmission = (e: TimelineEvent) => e.kind === "user" || e.kind === "media_pending";
+
+export const changesQuote = (e: TimelineEvent) => e.edited || e.kind === "message_removed" || e.kind === "message_recalled";
 
 export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]): ChatMessage[] {
   const rows = new Map(previous.map((m) => [m.id, m]));
@@ -347,7 +353,17 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       }
       continue;
     }
+    for (const [key, text] of Object.entries(e.activity_texts ?? {})) {
+      const activity = rows.get("event-" + key);
+      if (activity) rows.set(activity.id, { ...activity, content: text });
+    }
     const old = rows.get(id);
+    if (changesQuote(e)) {
+      const preview = e.edited ? previewChatText(e.text).slice(0, 200) : "原消息不可用";
+      for (const row of rows.values()) {
+        if (row.quote?.id === id) rows.set(row.id, { ...row, quote: e.edited ? { ...row.quote, preview } : { preview } });
+      }
+    }
     if (e.kind === "message_removed") {
       rows.delete(id);
       const mediaId = e.media_id || e.media?.id;
@@ -396,6 +412,8 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       msg.content = e.text || "";
     } else if (e.kind === "assistant" && e.request_id) {
       msg.requestId = e.request_id;
+      msg.inputMessageIds = e.input_message_ids;
+      msg.autonomous = e.autonomous;
     }
     if (e.edited) msg.content = e.text;
     msg.content = sealQuotedText(msg.content);
@@ -408,10 +426,10 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
     }
     if (e.reply_to) {
       const quote = rows.get(e.reply_to);
-      msg.quote = {
+      msg.quote = quote?.recalled || (!quote && !e.quote_text) ? { preview: "原消息不可用" } : {
         id: e.reply_to,
-        sender: quote?.sender === "peter" ? "peter" : "user",
-        preview: previewChatText(quote?.content || e.quote_text || "原消息不可用").slice(0, 200),
+        sender: quote?.sender === "peter" || e.quote_role === "assistant" ? "peter" : "user",
+        preview: previewChatText(quote?.content || e.quote_text || "").slice(0, 200),
       };
     }
     if (e.favorite !== undefined) msg.bookmarkedByUser = e.favorite;
@@ -445,6 +463,8 @@ type ArchiveItem = {
   character_favorite_note?: string;
   delivery_rejected?: string;
   reply_to?: string;
+  quote_text?: string;
+  quote_role?: "assistant" | "user";
   media?: ChatMessage["media"];
   attachments?: ChatMessage["attachments"];
   virtual_card?: TimelineEvent["virtual_card"];
@@ -467,6 +487,8 @@ function archiveMessages(items: ArchiveItem[]): ChatMessage[] {
       character_favorite_note: r.character_favorite_note,
       delivery_rejected: r.delivery_rejected,
       reply_to: r.reply_to,
+      quote_text: r.quote_text,
+      quote_role: r.quote_role,
       media: r.media,
       attachments: r.attachments,
       virtual_card: r.virtual_card,

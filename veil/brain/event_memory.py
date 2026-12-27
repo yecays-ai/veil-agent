@@ -339,12 +339,23 @@ class EventMemory:
     def stages(self, event_id=None):
         return brain_events.ordered_stages(self.story.read_events('event-stages', event_id, stage_scope='committed'))
 
+    @staticmethod
+    def _automatic_drafts(db, message_ids, retry_stage=None):
+        for event, removed, revised in brain_events.chat_drafts(db, message_ids, retry_stage):
+            if not is_retired(event) and event.get('memory_id') and not _edit_state(db, event, all_panel_edits=True):
+                yield event, removed, revised
+
+    def chat_draft_ids(self, message_ids):
+        try:
+            with BrainRead(self._db_path) as reader:
+                return {event['memory_id'] for event, _, _ in self._automatic_drafts(reader.connection, message_ids)}
+        except (OSError, sqlite3.Error) as exc:
+            raise UserError('无法核对旧回复关联的经历，已保留原回复。') from exc
+
     def retire_chat_drafts(self, message_ids, *, retry_stage=None):
         def retire(db):
             changed = False
-            for event, removed, revision_changed in brain_events.chat_drafts(db, message_ids, retry_stage):
-                if is_retired(event) or not event.get('memory_id') or _edit_state(db, event, all_panel_edits=True):
-                    continue
+            for event, removed, revision_changed in self._automatic_drafts(db, message_ids, retry_stage):
                 self._rebuild_chat_draft(db, event, removed, revision_changed)
                 changed = True
             return changed

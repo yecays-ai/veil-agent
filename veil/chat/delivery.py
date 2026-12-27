@@ -82,8 +82,9 @@ class TurnState:
     requested_reply: bool = False
     reply_later_batch: Any = None
     regeneration_parent_message_id: Any = None
-    regeneration_replaced_ids: Any = frozenset()
-    regeneration_release_refs: list = field(default_factory=list)
+    regeneration_replaced_ids: frozenset = frozenset()
+    input_message_ids: tuple = ()
+    processing_batch: str | None = None
     reply_route: Any = None
     reply_origin: Any = None
     persisted: bool = False
@@ -254,11 +255,6 @@ def publish_message_receipt(chat, kind, message_id):
         sink(ChatOutput('', message_id=message_id, receipt=kind))
 
 
-def memory_ref_fields(chat_or_turn):
-    turn = chat_or_turn if isinstance(chat_or_turn, TurnState) else getattr(chat_or_turn, 'turn', None)
-    return turn.memory_ref_fields() if isinstance(turn, TurnState) else {'memory_refs': []}
-
-
 def manage_thought(chat, arguments):
     if chat.turn.thought_sources is None:
         chat.turn.thought_sources = chat_interactions.private_note_sources(chat)
@@ -296,68 +292,40 @@ def _quote_target(chat, ref):
     return next((r for r in chat_interactions.chat_rows(chat) if r.get('message_id') == mid and r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')), None)
 
 
-def regeneration_has_reply(chat):
-    return any(chat_interactions.replaceable_reply(r) and r.get('request_id') == chat.turn.recall_request_id for r in chat_interactions.chat_rows(chat))
-
-
 def prepare_regeneration(chat, message_id):
-    rows = chat_interactions.chat_rows(chat)
+    rows = chat_interactions.chat_rows(chat)[chat.session_start:]
     if message_id not in {r.get('message_id') for r in chat.history_events}:
         raise UserError('这条消息不在当前对话中，请重新打开菜单后再试。')
-    if (selected := next((r for r in rows if r.get('message_id') == message_id), None)) is None:
-        raise UserError('找不到这条消息，请重新打开菜单后再试。')
-    rid = selected.get('request_id')
-    if not chat_interactions.replaceable_reply(selected) or not isinstance(rid, str):
+    selected = next((r for r in rows if r.get('message_id') == message_id), None)
+    rid = selected and selected.get('request_id')
+    if not isinstance(rid, str) or not rid or not chat_interactions.replaceable_reply(selected):
         raise UserError(identity_text('这条 {character_name} 回复无法重新生成。', chat.cfg))
-    turn_idx = [i for i, r in enumerate(rows) if chat_interactions.replaceable_reply(r) and r.get('request_id') == rid]
-    has_later_turn = any(
-        (r.get('role') == 'user' or chat_interactions.replaceable_reply(r))
-        and i > max(turn_idx) and r.get('request_id') != rid
-        for i, r in enumerate(rows)
-    ) if turn_idx else False
-    if not turn_idx or has_later_turn:
+    if selected.get('autonomy_run_id'):
+        raise UserError(identity_text('{character_name} 自己主动发的消息无法重新生成。', chat.cfg))
+    replies = [r for r in rows if r.get('request_id') == rid and chat_interactions.replaceable_reply(r)]
+    latest = next(r for r in reversed(rows) if chat_interactions.replaceable_reply(r)
+                  or (r.get('role') == 'user' and not r.get('recalled') and not r.get('virtual_card') and not r.get('virtual_card_event')))
+    if latest.get('request_id') != rid:
         raise UserError(identity_text('只能重新生成最近一轮 {character_name} 回复。', chat.cfg))
-    first, parent_id = min(turn_idx), selected.get('regeneration_parent_message_id')
-    if parent_id is not None:
-        if (ui := next((i for i, r in enumerate(rows[:first]) if r.get('role') == 'user' and r.get('message_id') == parent_id), None)) is None:
-            raise UserError('这轮回复对应的用户消息已删除，无法重新生成。')
-    else:
-        ui = next((i for i in range(first - 1, -1, -1) if rows[i].get('role') == 'user' and rows[i].get('request_id') == rid), None)
-        if ui is None and any(rows[i].get('autonomy_run_id') for i in turn_idx):
-            raise UserError(identity_text('{character_name} 自己主动发的消息无法重新生成。', chat.cfg))
-        ui = ui if ui is not None else next((i for i in range(first - 1, -1, -1) if rows[i].get('role') == 'user'), None)
-    if ui is None:
+
+    users = [r for r in rows if r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')]
+    # A retry can take supplements under a new request ID. Its first input still owns the original effects.
+    input_ids = [mid for r in replies for mid in r.get('input_message_ids', [])]
+    parent_id = selected.get('regeneration_parent_message_id') or (input_ids[0] if input_ids else None)
+    # Older replies identify the original batch by its request and the regenerated version by its parent.
+    parent = next((r for r in users if r['message_id'] == parent_id), None)
+    if parent_id and not parent:
+        raise UserError('这轮回复对应的用户消息已删除，无法重新生成。')
+    requests = {rid, parent.get('request_id') if parent else None} - {None}
+    inputs = [dict(r, persisted=True) for r in users if r['message_id'] in input_ids
+              or r['message_id'] == parent_id or r.get('request_id') in requests]
+    if not inputs:
         raise UserError('找不到这轮回复对应的用户消息。')
-    user = dict(rows[ui])
-    user['user_events'] = [
-        dict(r) for r in rows
-        if r.get('role') == 'user' and (
-            r.get('message_id') == user['message_id']
-            or (user.get('request_id') and r.get('request_id') == user['request_id'])
-        )
-    ]
-    user['content'] = '\n'.join(r['content'] for r in user['user_events'])
-    removed = [rows[i]['message_id'] for i in turn_idx]
-    chat.turn.regeneration_replaced_ids = frozenset(removed)
-    chat.turn.regeneration_release_refs = [ref for i in turn_idx for ref in (rows[i].get('memory_refs') or []) if isinstance(ref, str)]
-    expr_ids = {r['message_id'] for r in user['user_events']}
-    if not any(r.get('message_id') in expr_ids for r in chat.model_history_events):
+    parent_id = parent_id or inputs[0]['message_id']
+    if not any(r.get('message_id') == parent_id for r in chat.model_history_events):
         raise UserError('找不到这轮回复对应的上下文。')
-    omitted = expr_ids | chat.turn.regeneration_replaced_ids
-    kept = [(r, m) for r, m in zip(chat.model_history_events, chat.history) if r.get('message_id') not in omitted]
-    chat.model_history_events, chat.history = [r for r, _ in kept], [m for _, m in kept]
-    return user, removed
-
-
-def finish_regeneration(chat, message_ids):
-    rows, selected = chat_interactions.chat_rows(chat), set(message_ids)
-    indexes = [i for i, r in enumerate(rows) if r['message_id'] in selected]
-    if len(indexes) != len(selected):
-        raise UserError('重新生成的旧回复记录已变化；新回复已保存，旧回复仍保留。')
-    chat.store.remove_records(chat.path, indexes)
-    chat.history, chat.rounds = chat.recent()
-    by_id = {r['message_id']: r for r in rows if r['message_id'] in selected}
-    return [by_id[mid] for mid in message_ids]
+    return dict(text='\n'.join(r['content'] for r in inputs), persist_user=False, user_events=inputs,
+                regeneration_parent_message_id=parent_id, replaced_replies=replies)
 
 
 def publish_own_recall(chat, row):
@@ -375,7 +343,8 @@ def _discard_prepared_message(chat, event):
 def _reply_event(chat, content, request_id, *, mid=None, extra=None):
     parent = chat.turn.regeneration_parent_message_id
     return {'role': 'assistant', 'content': content, 'request_id': request_id, 'origin': 'reply', 'message_id': mid or uuid.uuid4().hex,
-            **memory_ref_fields(chat), **({'regeneration_parent_message_id': parent} if isinstance(parent, str) and parent else {}), **(extra or {})}
+            **chat.turn.memory_ref_fields(), **({'regeneration_parent_message_id': parent} if parent else {}),
+            **({'input_message_ids': list(ids)} if (ids := chat.turn.steered_message_ids or chat.turn.input_message_ids) else {}), **(extra or {})}
 
 
 def append_reply(chat, event):
@@ -391,7 +360,24 @@ def _append_local_reply(chat, event):
     with chat.store.mutex:
         if not event.get('print_receipt') and not external_chat_source(event.get('source')) and chat_interactions.relationship_state(chat)['user']['blocked']:
             event['delivery_rejected'] = 'blocked'
-        chat.store.append(chat.path, event)
+        replaced = chat.turn.regeneration_replaced_ids
+        if not replaced or not event.get('regeneration_parent_message_id') or not chat_interactions.replaceable_reply(event):
+            chat.store.append(chat.path, event)
+            return
+        rows = chat_interactions.chat_rows(chat)
+        indexes = [i for i, row in enumerate(rows) if row['message_id'] in replaced]
+        if len(indexes) != len(replaced):
+            raise UserError('原回复已变化，无法重新生成。')
+        # The first visible bubble and retirement of the old version are one disk commit.
+        try:
+            chat.store.remove_records(chat.path, indexes, append=event)
+        except OSError as exc:
+            raise UserError('重新生成的回复未能保存，请检查本机存储。') from exc
+        chat.turn.regeneration_replaced_ids = frozenset()
+    previous = [rows[i] for i in indexes]
+    chat_interactions.retire_changed_sources(chat, previous)
+    if callable(removed := getattr(chat, 'message_removed', None)):
+        removed(previous)
 
 
 def _save_prepared_message(chat, event, output, *, track=True):
@@ -515,6 +501,7 @@ def _save_incoming_chat_rows(chat, rows, request_id, received, history, stamp=No
         chat.store.append(chat.path, {
             'role': 'user', 'content': row['content'], 'request_id': request_id, 'message_id': mid, 'source': row.get('source'),
             **({'time': t} if (t := received.get(mid) or stamp) else {}),
+            **({'reply_to': row['reply_to']} if row.get('reply_to') else {}),
             **({'media': chat._compact_media(row['media'])} if isinstance(row.get('media'), dict) else {}),
         })
         in_history.add(mid)
@@ -595,8 +582,9 @@ def _commit_private_note(chat, request_id, autonomy, message_ids):
         turn_output(chat, autonomy)(ChatOutput('这次心笺未能保存，聊天回复已保留。', is_error=True))
 
 
-def _publish_send_reply(chat, reply, request_id, autonomy, opening_turn, processing_batch, message_ids):
+def _publish_send_reply(chat, reply, request_id, autonomy, opening_turn):
     turn = chat.turn
+    message_ids = turn.input_message_ids
     with saving():
         if not isinstance(reply, str):
             raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
@@ -633,9 +621,9 @@ def _publish_send_reply(chat, reply, request_id, autonomy, opening_turn, process
         chat.opening_pending = False
     if not autonomy:
         chat.history, chat.rounds = chat.recent()
-        if processing_batch:
+        if turn.processing_batch:
             state, latest_id, _ = turn.resolve_outcome(reply, message_ids=message_ids, stopped=chat.user_stop.is_set())
-            record_processing(chat, processing_batch, state, read_message_id=latest_id)
+            record_processing(chat, turn.processing_batch, state, read_message_id=latest_id)
     return reply
 
 
@@ -967,39 +955,41 @@ def _deliver_message(chat, args, request_id, tool_call_id, capture_payload, *, p
 
 # ── Processing ledger readers ──
 
-def processing_states(chat, records=None):
-    return {
-        row['batch_id']: row.get('state')
-        for row in chat_interactions.processing_records(chat, records)
-        if isinstance(row, dict) and row.get('batch_id')
-    }
-
-
-def failed_chat_batch(chat, request_id, records=None):
-    users = {
-        r['message_id']: r.get('request_id')
-        for r in chat.history_events
-        if r.get('role') == 'user' and not r.get('recalled')
-    }
+def processing_batches(chat, records=None):
     latest = {}
     for row in chat_interactions.processing_records(chat, records):
-        batch = row.get('batch_id')
-        if batch and not batch.startswith('reply_later:'):
-            latest[batch] = {**latest.get(batch, {}), **row}
+        if batch := row.get('batch_id'):
+            latest.setdefault(batch, {}).update(row)
+    return latest
+
+
+def unanswered_chat_batch(chat, request_id, records=None, *, batch_id=None):
+    users = {r['message_id']: r.get('request_id') for r in chat.history_events
+             if r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')}
+    latest = processing_batches(chat, records)
+    if batch_id in latest:
+        latest = {batch_id: latest[batch_id]}
     for batch, row in reversed(latest.items()):
-        mid = next((k for k in (row.get('message_ids') or [batch]) if k in users), None)
-        rid = row.get('request_id')
-        if (mid or (rid and rid in users.values())) and request_id == (users.get(mid) or rid or batch) and row['state'] in ('failed', 'pending'):
-            return {**row, 'request_id': request_id}
+        if batch.startswith('reply_later:') or row['state'] not in ('failed', 'pending', 'silent', 'reply_later'):
+            continue
+        mids = [mid for mid in row.get('message_ids') or [batch] if mid in users]
+        if not mids and not row.get('message_ids') and row.get('request_id'):
+            mids = [mid for mid, rid in users.items() if rid == row['request_id']]
+        if mids and (batch == batch_id or request_id == (users[mids[-1]] or row.get('request_id') or batch)):
+            return {**row, 'message_ids': mids, 'request_id': users[mids[0]] or request_id}
     return None
 
 
 def latest_read_message_id(chat, records=None):
-    rows = chat_interactions.processing_records(chat, records)
-    read_id = next((r.get('read_message_id') for r in reversed(rows) if r.get('read_message_id')), None)
-    if read_id and any(r.get('message_id') == read_id for r in chat.history_events):
-        return read_id
-    return None
+    read = set()
+    for row in processing_batches(chat, records).values():
+        if mid := row.get('read_message_id'):
+            read.add(mid)
+            ids = row.get('message_ids') or []
+            if mid in ids:
+                read.update(ids[:ids.index(mid)])
+    return next((r['message_id'] for r in reversed(chat.history_events) if r.get('message_id') in read
+                 and r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')), None)
 
 
 def unresolved_chat_notice(chat, records=None):
@@ -1007,8 +997,8 @@ def unresolved_chat_notice(chat, records=None):
     if not latest or latest.get('recalled'):
         return None
     rid = latest.get('request_id') or latest['message_id']
-    row = failed_chat_batch(chat, rid, records)
-    if not row:
+    row = unanswered_chat_batch(chat, rid, records)
+    if not row or row['state'] not in ('failed', 'pending'):
         return None
     if row['state'] == 'failed':
         return rid, row.get('reason') or '上一轮未完成回复。'

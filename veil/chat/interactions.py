@@ -8,7 +8,7 @@ import sqlite3
 
 from veil import prompts
 from veil.chat.attachment_utils import media_ids
-from veil.core.agent_types import MESSAGE_ID_RE, UserError, character_can_read_chat, character_chat_text, external_chat_source, identity_text, message_id_for, now, user_name
+from veil.core.agent_types import MESSAGE_ID_RE, UserError, character_can_read_chat, character_chat_text, external_chat_source, identity_text, is_shared_chat_message, message_id_for, now, user_name, whisper_payload
 from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
 from veil.life.life_state import local_time_label
 from veil.prompts import fill
@@ -70,8 +70,11 @@ def _is_voice_row(row):
     return isinstance(media, dict) and (media.get('kind') == 'voice' or str(media.get('mime') or '').startswith('audio/'))
 
 
-def submission_digest(text, ids):
-    return hashlib.sha256(text.encode('utf-8') + b'\0' + ','.join(ids).encode()).digest()
+def submission_digest(text, ids, reply_to=None):
+    payload = text.encode('utf-8') + b'\0' + ','.join(ids).encode()
+    if reply_to:
+        payload += b'\0' + reply_to.encode()
+    return hashlib.sha256(payload).digest()
 
 
 def receipt_digest(row, media_info=None):
@@ -83,11 +86,33 @@ def receipt_digest(row, media_info=None):
             digest = info.get('submission_digest')
     if digest:
         return bytes.fromhex(digest)
-    return submission_digest(row.get('content') or '', media_ids(row.get('media')))
+    return submission_digest(row.get('content') or '', media_ids(row.get('media')), row.get('reply_to'))
 
 
 def chat_rows(chat):
     return [{**row, 'message_id': message_id_for(row)} for row in chat.store.read_incremental(chat.path)]
+
+
+def quote_sources(chat, rows):
+    """Resolve only the quoted messages. Never store a copy of the original text."""
+    refs = {r['reply_to'] for r in rows if r.get('reply_to')}
+    sources = {}
+    if refs:
+        for row in reversed(chat.store.read_incremental(chat.path)):
+            if row.get('role') not in ('user', 'assistant') or not is_shared_chat_message(row):
+                continue
+            mid = message_id_for(row)
+            if mid not in refs:
+                continue
+            content = row.get('content', '')
+            if card := whisper_payload(content):
+                hint = card.get('hint')
+                content = hint if isinstance(hint, str) and hint else '悄悄话'
+            sources[mid] = (row['role'], content[:200])
+            refs.remove(mid)
+            if not refs:
+                break
+    return sources
 
 
 def _find_chat_row(chat, message_id):
@@ -309,7 +334,11 @@ def interaction_activity(chat, event, row=None, *, include_partial=False):
         transcript = kind in ('voice_transcript', 'voice_transcript_read')
         action = '查看了' if transcript else '又听了一遍' if kind == 'voice_replayed' else (
             '完整听了' if kind == 'voice_listened' or event.get('state') == 'played_complete' else '听了部分' if include_partial else '')
-        content = (event.get('transcript_excerpt', '') if character else row.get('content', '')) if row and not row.get('recalled') else ''
+        content = row.get('content', '') if row and not row.get('recalled') else ''
+        if character and content:
+            media = row.get('media') or {}
+            info = chat.voice_info(media.get('id')) if getattr(chat, 'voice_info', None) else None
+            content = (info or media).get('transcript', '')
         quote = _snippet(content)
         when = event.get('voice_time') or (row.get('time') if row else None)
         stamp = local_time_label(when) if when else ''
@@ -366,7 +395,8 @@ def recent_interaction_activity(chat, *, after='', exclude=None, include_partial
     rows = {message_id_for(r): r for r in (chat.store.read_incremental(chat.path) if chat_events is None else chat_events)
             if not r.get('deleted')}
     if not include_character:
-        events = [ev for ev in events if character_can_read_chat(rows.get(ev.get('message_id')) or {})]
+        events = [ev for ev in events if not is_replaced_reply(chat, ev)
+                  and character_can_read_chat(rows.get(ev.get('message_id')) or {})]
     done = {e['message_id'] for e in events if e.get('state') == 'played_complete'} if include_partial else set()
     return [item for e in events[-80:] if (item := interaction_activity(chat, e, rows.get(e.get('message_id')),
                                                                         include_partial=include_partial and e.get('message_id') not in done))]
@@ -447,11 +477,9 @@ def record_character_voice_listen(chat, message_id, media_id, request_id, tool_c
     field = 'read_count' if transcript else 'listen_count'
     kinds = ('voice_transcript_read',) if transcript else ('voice_listened', 'voice_replayed')
     count = 1 + sum(e.get('actor') == 'character' and e.get('kind') in kinds and e.get('message_id') == mid for e in events)
-    info = getattr(chat, 'voice_info', lambda _id: {})(media_id) or {}
-    excerpt = _snippet(info.get('transcript'), 80)
     event = {'kind': kind, 'actor': 'character', 'message_id': mid,
              'request_id': request_id, 'tool_call_id': tool_call_id, field: count,
-             'voice_time': row.get('time', ''), **({'transcript_excerpt': excerpt} if excerpt else {})}
+             'voice_time': row.get('time', '')}
     try:
         event = _append_event(chat, event)
         if callable(cb := getattr(chat, 'interaction_updated', None)):
@@ -548,9 +576,8 @@ def execute_message_interact(chat, raw_arguments):
     return (f'Favorited chat:{mid}.' if fav else f'Removed chat:{mid} from your favorites.'), '成功', 'nudge'
 
 
-
 def replaceable_reply(row):
-    return row.get('role') == 'assistant' and not any(row.get(k) for k in ('print_receipt', 'virtual_card', 'virtual_card_event', 'recalled'))
+    return row.get('role') == 'assistant' and not any(row.get(k) for k in ('print_receipt', 'virtual_card', 'virtual_card_event', 'recalled', 'delivery_rejected'))
 
 
 def is_replaced_reply(chat, row):
@@ -614,6 +641,10 @@ def _evidence_lock(chat):
 
 def _refresh_after_change(chat, rows):
     chat.history, chat.rounds = chat.recent()
+    retire_changed_sources(chat, rows)
+
+
+def retire_changed_sources(chat, rows):
     drafts_changed = False
     if event_memory := getattr(getattr(chat, 'memory', None), 'event_memory', None):
         try:
@@ -630,8 +661,48 @@ def _refresh_after_change(chat, rows):
     if (users or drafts_changed) and (profile := getattr(chat, 'profile', None)):
         try:
             profile.reverify_relationship_evidence()
-        except (OSError, UserError):
+        except (OSError, sqlite3.Error, UserError):
             chat.output('消息已更新，关系证据复核失败。请保留现有数据并检查。')
+
+
+def retire_submissions(chat, rows=(), *, voice_draft=None):
+    # A retry must match the original submission, even after the payload has gone.
+    users = {r['message_id']: r for r in rows if r.get('role') == 'user'}
+    if not users and not voice_draft:
+        return
+    if any(_is_voice_row(r) for r in users.values()):
+        # Older listening receipts copied the transcript into the processing log.
+        stale = [i for i, r in enumerate(processing_records(chat)) if (e := r.get('interaction'))
+                 and e.get('message_id') in users and 'transcript_excerpt' in e]
+        if stale:
+            def redact(_, row):
+                row['interaction'].pop('transcript_excerpt')
+                return row
+            chat.store.rewrite_records(f'{chat.cfg.id}/{PROCESSING_LOG}', stale, redact)
+    path = f'{chat.cfg.id}/incoming-submissions.jsonl'
+    journal = chat.store.read_incremental(path)
+    if voice_draft:
+        users = {r['message_id']: r for r in journal if (r.get('media') or {}).get('id') == voice_draft}
+    indexes, last = [], {}
+    for i, event in enumerate(journal):
+        if (mid := event.get('message_id')) not in users:
+            continue
+        indexes.append(i)
+        last[mid] = i
+        # A rejected bubble owns its receipt even if the journal still contains a failed attempt.
+        if not users[mid].get('delivery_rejected') and (event.get('state') == 'received' or event.get('submission_digest')):
+            users[mid] = event
+    retained = {}
+    for mid, row in users.items():
+        state = 'failed' if voice_draft else 'rejected' if row.get('delivery_rejected') else 'committed'
+        digest = receipt_digest(row).hex()
+        if mid in last:
+            retained[last[mid]] = {'message_id': mid, 'state': state, 'time': row.get('time'), 'submission_digest': digest,
+                                   **({'media': {'kind': 'voice'}} if voice_draft else {})}
+        else:
+            chat.record_incoming_state([mid], state, submission_digest=digest)
+    if indexes:
+        chat.store.rewrite_records(path, indexes, lambda i, _: retained.get(i))
 
 
 def delete_messages(chat, message_ids):
@@ -646,11 +717,8 @@ def delete_messages(chat, message_ids):
         raise UserError('所选消息不在当前对话中，请刷新后重试。')
     if any(r.get('role') not in ('user', 'assistant') for _, r in selected):
         raise UserError('这类消息不能删除。')
-    with _evidence_lock(chat):
-        # The rejected bubble is its only receipt until deletion.
-        for _, row in selected:
-            if row['role'] == 'user' and row.get('delivery_rejected'):
-                chat.record_incoming_state([row['message_id']], 'rejected', submission_digest=receipt_digest(row).hex())
+    with _evidence_lock(chat), chat.store.mutex:
+        retire_submissions(chat, [row for _, row in selected])
         removed = chat.store.remove_records(chat.path, [i for i, _ in selected], preserve_before=chat.session_start)
     _refresh_after_change(chat, removed)
     return [{**r, 'message_id': message_id_for(r)} for r in removed]
@@ -670,7 +738,8 @@ def edit_message(chat, message_id, content):
     if content == row['content']:
         return row
     changes = {'message_id': message_id, 'content': content, 'edited_at': now()}
-    with _evidence_lock(chat):
+    with _evidence_lock(chat), chat.store.mutex:
+        retire_submissions(chat, [row])
         chat.store.update_record(chat.path, idx, changes)
     _refresh_after_change(chat, [row])
     return {**row, **changes}
@@ -705,7 +774,8 @@ def check_recallable(chat, message_id, role='user'):
         raise RecallRejected('这条消息的发送时间无法确认，不能撤回。')
     if not 0 <= datetime.now(timezone.utc).timestamp() - dt.timestamp() <= 120:
         raise RecallRejected('消息只能在发送后两分钟内撤回。')
-    if role == 'user' and any(e.get('role') == 'assistant' and e.get('request_id') == row.get('request_id') for e in chat_rows(chat)):
+    if role == 'user' and any(e.get('role') == 'assistant' and (
+            message_id in e.get('input_message_ids', []) or e.get('request_id') == row.get('request_id')) for e in chat_rows(chat)):
         raise RecallRejected(identity_text('{character_name} 已经处理了这条消息，不能再撤回。', chat.cfg))
     return idx, row
 
@@ -734,6 +804,7 @@ def finish_message_recall(chat, message_id, role, *, qq_message_id=None):
         if match is None:
             return None
         idx, row = match
+        retire_submissions(chat, [row])
         chat.store.update_record(chat.path, idx, {
             'message_id': message_id, 'content': '[Message recalled]', 'recalled': True, 'media': None,
             'attachments': [], 'capture_source': None, 'virtual_card': None, 'virtual_card_event': None, 'reply_to': None,
@@ -817,11 +888,12 @@ def autonomy_message_note(message, facts):
     return f'\n[p.s. you sent this on your own during an autonomous wake{channel}{place}{since}]'
 
 
-
-
 def record_read_receipts(chat, message_ids):
     if not isinstance(message_ids, list) or not 1 <= len(message_ids) <= 100 or any(not isinstance(m, str) or not 1 <= len(m) <= 100 for m in message_ids):
         raise UserError('无效的已读消息。')
-    visible = {r.get('message_id') for r in chat.history_events if r.get('role') == 'assistant' and r.get('origin') == 'reply' and not r.get('recalled') and not r.get('delivery_rejected')}
+    # A tool bubble can already be on screen before the turn refreshes in-memory history.
+    visible = {message_id_for(r) for r in chat.store.read_incremental(chat.path)[chat.session_start:]
+               if r.get('role') == 'assistant' and r.get('origin', 'reply') == 'reply'
+               and not r.get('recalled') and not r.get('delivery_rejected')}
     if new := (set(message_ids) & visible) - read_receipts(chat).keys():
         chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'viewed_message_ids': sorted(new)})

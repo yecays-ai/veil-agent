@@ -623,8 +623,7 @@ output_cny_per_million = "8"
                                      'message_id': 'kept-receipt', 'request_id': row['request_id'],
                                      'print_receipt': True, 'heart_note': 'A heart on the receipt.'})
         chat.history, chat.rounds = chat.recent()
-        user, removed = chat_delivery.prepare_regeneration(chat, row['message_id'])
-        chat.send(user['content'], persist_user=False, regeneration_parent_message_id=user['message_id'])
+        chat.send(**chat_delivery.prepare_regeneration(chat, row['message_id']))
 
         def assert_prior_heart():
             request = str(self.model.call_args)
@@ -635,7 +634,7 @@ output_cny_per_million = "8"
             self.assertIn('An earlier thought from an autonomous wake.', request)
 
         assert_prior_heart()
-        chat_delivery.finish_regeneration(chat, removed)
+        self.assertNotIn(row['message_id'], {r['message_id'] for r in self.store.read(chat.path)})
         chat.send('and now?')
         assert_prior_heart()
 
@@ -1391,7 +1390,7 @@ output_cny_per_million = "8"
         self.model.assert_not_called()
 
     def test_older_dialogue_stays_out_of_unrelated_requests_and_is_searchable(self):
-        from veil.chat.chat_search import search_chat
+        from veil.chat.chat_search import query_chat_history, search_chat
 
         self.cfg.history_rounds = 2
         self.cfg.provider['max_input_tokens'] = 10000
@@ -1424,6 +1423,13 @@ output_cny_per_million = "8"
         self.assertNotIn('blue-anchor', str(first))
         self.assertIn('dig_back', {item['function']['name'] for item in offered})
         self.assertIn('blue-anchor', [item['content'] for item in final if item.get('role') == 'tool'][0])
+        records = self.store.read('test/tools.jsonl')
+        self.assertFalse(any(r.get('detail') for r in records if r['tool'] == 'dig_back'))
+        self.store.append('test/tools.jsonl', {'tool': 'dig_back', 'state': '成功', 'detail': old_text})
+        for tool in ('dig_back', '*'):
+            result, _ = query_chat_history(tool_chat, {'tool': tool}, lambda *args: args[-1])
+            self.assertIn('dig_back', result)
+            self.assertNotIn('blue-anchor', result)
         tools.invoke.assert_not_called()
 
     def test_legacy_qq_history_and_new_en_replay_without_editing_original_rows(self):
