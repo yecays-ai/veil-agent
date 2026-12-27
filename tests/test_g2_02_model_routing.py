@@ -298,7 +298,9 @@ class G202ModelRoutingTests(unittest.TestCase):
         _, _, budget, chat, _ = self._make_chat(harness, authorized=[], real_files=True)
         files = chat.files
         (files.workspace / 'unchanged.txt').write_text('No changes.', encoding='utf-8')
-        self.assertIn('已暂停', chat.send('Find out what changed.'))
+        with self.assertRaisesRegex(RequestFailed, '已暂停'):
+            chat.send('Find out what changed.')
+        self.assertEqual([r['role'] for r in chat.store.read(chat.path)], ['user'])
         self.assertEqual(len(harness.calls), 7)
         self.assertEqual(budget.totals()[2], Decimal(0))
 

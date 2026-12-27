@@ -25,14 +25,18 @@ def _read_reply_later(chat):
     if not pending:
         return saved
     recent = {r.get('message_id') for r in chat.history_events if r.get('role') == 'user' and not r.get('recalled')}
-    if any(r.get('regenerate') for r in pending):
-        latest = {r['message_id'] for r in chat_delivery.latest_reply_group(chat.history_events)}
-        for row in pending:
-            if (target := row.get('regenerate')) and (target not in latest or row['batch_id'] not in recent):
-                row.update(state='cancelled', note='')
-    missing = [r for r in pending if r['state'] == 'pending' and r.get('batch_id') not in recent]
+    missing = [r for r in pending if not r.get('regenerate') and r.get('batch_id') not in recent]
+    replacements = [r for r in pending if r.get('regenerate')]
+    if not missing and not replacements:
+        return saved
+    batches = chat_delivery.processing_batches(chat)
+    for row in replacements:
+        batch_id = row['batch_id']
+        ids = batches.get(batch_id, {}).get('message_ids') or [batch_id]
+        latest = chat_delivery.latest_reply_group(chat.history_events, ids)
+        if batch_id not in recent or ids[0] not in recent or not any(r['message_id'] == row['regenerate'] for r in latest):
+            row.update(state='cancelled', note='')
     if missing:
-        batches = chat_delivery.processing_batches(chat)
         visible = {r.get('message_id') for r in chat.store.read_incremental(chat.path)[chat.session_start:]
                    if r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')}
         for row in missing:
@@ -117,7 +121,7 @@ def reply_later(chat, arguments):
     if sum(x.get('state') == 'pending' for x in rows) >= max_pending:
         return f'At most {max_pending} reply_later reminders may be pending at once.', '被拒绝', 'reply_later'
     turn = chat.turn
-    batch = turn.reply_later_batch or turn.processing_batch or turn.regeneration_parent_message_id or uuid.uuid4().hex
+    batch = turn.processing_batch or turn.reply_later_batch or turn.regeneration_parent_message_id or uuid.uuid4().hex
     if sum(x.get('batch_id') == batch for x in rows) >= max_def:
         return f'The same message batch may be postponed at most {max_def} times.', '被拒绝', 'reply_later'
     rows.append(
@@ -275,7 +279,7 @@ def request_reply(chat, queued, output):
         retry_id = batch['request_id'] if batch else (current_req if resume else None)
         notice = identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg)
         if deferred and deferred.get('regenerate'):
-            request = chat_delivery.prepare_regeneration(chat, deferred['regenerate'])
+            request = chat_delivery.prepare_regeneration(chat, deferred['regenerate'], batch_id=deferred['batch_id'])
         else:
             request = dict(text=identity_text('{user_name} pressed Request Reply.', chat.cfg),
                            persist_user=False, retry_batch=batch, retry_of_request_id=retry_id)
@@ -314,7 +318,7 @@ def reply_later_due(chat, due, output):
     )
     try:
         if target := due.get('regenerate'):
-            request = chat_delivery.prepare_regeneration(chat, target)
+            request = chat_delivery.prepare_regeneration(chat, target, batch_id=batch_id)
         else:
             batch = chat_delivery.unanswered_chat_batch(chat, origin, batch_id=batch_id) if origin else None
             request = dict(text='A reply_later reminder became due.', persist_user=False, retry_batch=batch,

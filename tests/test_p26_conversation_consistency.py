@@ -327,6 +327,23 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'assistant'],
                          ['delivered', 'new answer'])
 
+    def test_supplement_during_second_request_stops_old_tools_but_keeps_first_bubble(self):
+        def model(messages, **kwargs):
+            if not chat.turn.sent_messages:
+                return _tool_message(('first', 'bubble_up', {'text': 'sent', 'done': False})), 10, 2, 0
+            if 'chat:extra' not in str(messages):
+                hub.submit('changed my mind', 'extra')
+                return _tool_message(('fav', 'nudge', {'action': 'favorite', 'favorite': True, 'message_id': 'chat:first'}),
+                                     ('old', 'bubble_up', {'text': 'obsolete', 'done': True})), 10, 2, 0
+            self.assertNotIn('obsolete', str(messages))
+            return _text_message('updated'), 10, 2, 0
+
+        chat, hub, _ = self.make_chat(model)
+        chat.send('first', message_id='first')
+        replies = [r for r in self.store.read(chat.path) if r['role'] == 'assistant']
+        self.assertEqual([(r['content'], r['input_message_ids']) for r in replies], [('sent', ['first']), ('updated', ['extra'])])
+        self.assertEqual({r['tool'] for r in self.store.read('test/tools.jsonl')}, {'bubble_up'})
+
     def test_regenerate_only_the_group_answered_after_interruption(self):
         from veil.chat import interactions
         from veil.core.agent_types import UserError
@@ -551,6 +568,51 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertIn('chat:original, chat:extra', str(prompts[-1]))
         self.assertEqual(sum('later supplement' in str(m) for m in prompts[-1] if m['role'] == 'user'), 1)
 
+    def test_deferred_regeneration_reopens_with_its_supplement_only_once(self):
+        from datetime import datetime, timedelta
+
+        from veil.chat import reply_cadence
+
+        def model(messages, **kwargs):
+            if not chat.turn.regeneration_parent_message_id:
+                return _text_message('initial wording'), 10, 2, 0
+            if 'chat:extra' not in str(messages):
+                hub.submit('a detail', 'extra')
+                return _text_message('obsolete'), 10, 2, 0
+            return _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'finish later'})), 10, 2, 0
+
+        chat, hub, _ = self.make_chat(model)
+        chat.send('question', message_id='source')
+        chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+        reply, prompts = _model_script(_text_message('revised'))
+        reopened, _, shown = self.make_chat(reply)
+        with patch.object(reply_cadence, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=2)
+            due = reopened.claim_due_reply_later()
+            self.assertIsNotNone(due)
+            reply_cadence.reply_later_due(reopened, due, shown.append)
+            self.assertIsNone(reopened.claim_due_reply_later())
+        self.assertNotIn('initial wording', str(prompts))
+        self.assertIn('chat:source, chat:extra', str(prompts))
+        self.assertEqual([r['content'] for r in self.store.read(chat.path)], ['question', 'a detail', 'revised'])
+        self.assertEqual(chat_delivery.latest_read_message_id(reopened), 'extra')
+        self.assertEqual(chat_delivery.processing_batches(reopened)['extra']['state'], 'replied')
+
+    def test_budget_refusal_during_regeneration_keeps_original_across_restart(self):
+        from veil.chat.tool_turn import ToolTurn
+        from veil.core.veil_agent import BudgetExceeded
+
+        model, _ = _model_script(_text_message('original'), _tool_message(('status', 'nudge', {'action': 'relationship_state'})))
+        chat, _, _ = self.make_chat(model)
+        chat.send('question', message_id='source')
+        original = self.store.read(chat.path)
+        with patch.object(ToolTurn, '_reserve_next_step', side_effect=BudgetExceeded('test limit')):
+            with self.assertRaisesRegex(RequestFailed, '剩余预算不足'):
+                chat.send(**chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id))
+        self.assertEqual(self.store.read(chat.path), original)
+        reopened, _, _ = self.make_chat(model)
+        self.assertEqual(reopened.history_events[-1]['content'], 'original')
+
     def test_stop_during_synthesis_does_not_replace_the_original(self):
         voice = Mock()
         model, _ = _model_script(_text_message('original'),
@@ -607,6 +669,7 @@ class ConversationConsistencyTests(unittest.TestCase):
 
     def test_regeneration_keeps_photo_blocks_after_a_print_proof_and_read_receipt(self):
         from pathlib import Path
+
         from veil.core.agent_types import now
         from veil.tools.tools_agent import FilesystemTools
 

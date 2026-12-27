@@ -323,18 +323,23 @@ def _quote_target(chat, ref):
     return next((r for r in chat_interactions.chat_rows(chat) if r.get('message_id') == mid and r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')), None)
 
 
-def latest_reply_group(rows):
+def latest_reply_group(rows, pending_ids=()):
     # A single request can answer another group after an interruption.
-    latest = next((r for r in reversed(rows) if chat_interactions.replaceable_reply(r) or (
-        r.get('role') == 'user' and not r.get('recalled') and not r.get('virtual_card') and not r.get('virtual_card_event')
-    )), None)
-    if not latest or latest['role'] != 'assistant' or not latest.get('request_id') or latest.get('autonomy_run_id'):
+    for latest in reversed(rows):
+        if chat_interactions.replaceable_reply(latest):
+            break
+        if (latest.get('role') == 'user' and latest.get('message_id') not in pending_ids
+                and not latest.get('recalled') and not latest.get('virtual_card') and not latest.get('virtual_card_event')):
+            return []
+    else:
+        return []
+    if not latest.get('request_id') or latest.get('autonomy_run_id'):
         return []
     return [r for r in rows if r.get('request_id') == latest['request_id'] and chat_interactions.replaceable_reply(r)
             and (r.get('input_message_ids') or []) == (latest.get('input_message_ids') or [])]
 
 
-def prepare_regeneration(chat, message_id):
+def prepare_regeneration(chat, message_id, *, batch_id=None):
     rows = chat_interactions.chat_rows(chat)[chat.session_start:]
     if message_id not in {r.get('message_id') for r in chat.history_events}:
         raise UserError('这条消息不在当前对话中，请重新打开菜单后再试。')
@@ -344,13 +349,15 @@ def prepare_regeneration(chat, message_id):
         raise UserError(identity_text('这条 {character_name} 回复无法重新生成。', chat.cfg))
     if selected.get('autonomy_run_id'):
         raise UserError(identity_text('{character_name} 自己主动发的消息无法重新生成。', chat.cfg))
-    replies = latest_reply_group(rows)
+    # A supplement received while regenerating already belongs to the deferred answer.
+    batch = unanswered_chat_batch(chat, None, batch_id=batch_id) if batch_id else None
+    replies = latest_reply_group(rows, batch['message_ids'] if batch else ())
     if selected not in replies:
         raise UserError(identity_text('只能重新生成最近一轮 {character_name} 回复。', chat.cfg))
 
     users = [r for r in rows if r.get('role') == 'user' and not r.get('recalled') and not r.get('delivery_rejected')]
     # A retry can take supplements under a new request ID. Its first input still owns the original effects.
-    input_ids = selected.get('input_message_ids') or []
+    input_ids = batch['message_ids'] if batch else selected.get('input_message_ids') or []
     parent_id = input_ids[0] if input_ids else selected.get('regeneration_parent_message_id')
     # Older replies identify the original batch by its request and the regenerated version by its parent.
     parent = next((r for r in users if r['message_id'] == parent_id), None)
@@ -365,7 +372,7 @@ def prepare_regeneration(chat, message_id):
     if not any(r.get('message_id') == parent_id for r in chat.model_history_events):
         raise UserError('找不到这轮回复对应的上下文。')
     return dict(text='\n'.join(r['content'] for r in inputs), persist_user=False, user_events=inputs,
-                regeneration_parent_message_id=parent_id, replaced_replies=replies)
+                regeneration_parent_message_id=parent_id, replaced_replies=replies, retry_batch=batch)
 
 
 def publish_own_recall(chat, row):
