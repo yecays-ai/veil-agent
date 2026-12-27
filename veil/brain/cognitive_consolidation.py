@@ -576,7 +576,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 if not ready:
                     self.budget.release_not_sent(reservation[0])
 
-        response = self._dispatch_reserved(cfg, messages, reservation, input_bytes=size,
+        response = self._dispatch_reserved(cfg, messages, reservation[0], input_bytes=size,
                                            timeout=current['timeout_seconds'], stopped=stopped)
         if response.get('reason') == 'request_not_sent':
             try:
@@ -588,12 +588,13 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                     state['in_flight']['phase'] = 'not_sent'
                     self._save_state(state)
                 raise
-        elif not response.get('ok') and response.get('dispatched'):
-            self.budget.settle_upper_bound(reservation[0], accounting=f'{COST_CATEGORY}-recovered')
+        elif response.get('dispatched'):
+            if not response.get('ok'):
+                self.budget.settle_upper_bound(reservation[0], accounting=f'{COST_CATEGORY}-recovered')
+            response['cost_cny'] = float(self.budget.settled_amount(reservation[0]))
         return prepared, response
 
-    def _dispatch_reserved(self, cfg, messages, reservation, *, input_bytes, timeout, stopped):
-        request_id, reserved = reservation
+    def _dispatch_reserved(self, cfg, messages, request_id, *, input_bytes, timeout, stopped):
         start = time.monotonic()
         try:
             response, settled = self.budget.dispatch_reserved_model(
@@ -604,7 +605,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         except RequestNotSent:
             return dict(reason='request_not_sent')
         except UsageUnavailable:
-            return dict(reason='invalid_usage', dispatched=True, cost_cny=float(reserved))
+            return dict(reason='invalid_usage', dispatched=True)
         except Exception as exc:
             prefix = 'timeout' if isinstance(exc, (TimeoutError, APITimeoutError)) else 'provider_error'
             kind = type(exc).__name__
@@ -613,15 +614,14 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             except Exception:
                 detail = ''
             reason = f'{prefix}: {kind}: {detail}'[:240] if detail and detail != kind else f'{prefix}: {kind}'
-            return dict(reason=reason, dispatched=True, cost_cny=float(reserved))
+            return dict(reason=reason, dispatched=True)
 
         if not isinstance(cache, CacheUsage):
             cache = CacheUsage(cache, 'reported' if cache is not None else 'unreported')
         usage = dict(dispatched=True, prompt_tokens=prompt, completion_tokens=completion,
                      cached_tokens=cache.tokens, cache_status=cache.status)
         if settled is False:
-            return dict(usage, reason='settlement_conflict', cost_cny=float(reserved))
-        usage['cost_cny'] = float(self.budget.usage_amount(cfg.provider, prompt, completion, cache.tokens or 0))
+            return dict(usage, reason='settlement_conflict')
         if time.monotonic() - start > timeout:
             return dict(usage, reason='timeout')
         if stopped():

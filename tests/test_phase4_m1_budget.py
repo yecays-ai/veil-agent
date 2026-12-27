@@ -241,6 +241,22 @@ class Phase4M1BudgetTests(unittest.TestCase):
         day, _, pending = self.budget.totals()
         self.assertEqual((day, pending), (Decimal('0'), Decimal('0')))
 
+    def test_dream_rejected_payload_uses_the_settlement_in_its_receipt(self):
+        from veil.core.model_client import ProviderHTTPError
+
+        def rejected(*args, **kwargs):
+            raise ProviderHTTPError(422, 'Failed to deserialize the JSON body into the target type: fixture')
+
+        self.cfg.provider.update(base_url='https://api.deepseek.com/v1', model='deepseek-test')
+        dream = CognitiveConsolidator(self.cfg, self.store, self.budget, rejected, now_fn=lambda: self.now)
+        dream.update_settings({'enabled': True, 'daily_budget_cny': 1, 'min_new_items': 1})
+        dream.select_batch = self.dream_batch
+        result = dream.run_once(trigger='scheduled')
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['cost_cny'], 0)
+        self.assertEqual(dream.recent_runs()[0]['cost_cny'], 0)
+        self.assertEqual(self.budget.totals(), (0, 0, 0))
+
     def test_consolidation_provider_error_includes_redacted_root_cause(self):
         def boom(*_a, **_kw):
             raise RuntimeError('upstream 502 with sk-secretkey1234567890abcdef')

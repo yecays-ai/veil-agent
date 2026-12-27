@@ -214,6 +214,12 @@ class WorkspaceRoutes:
         periods = {period: {f'{key}_cny': format_cny(value) for key, value in totals.items()}
                    for period, totals in snapshot['periods'].items()}
         caps = snapshot['category_caps']
+        if consolidation_budget:
+            caps['cognitive_consolidation'] = consolidation_budget['daily_cap_cny']
+        if experience_budget:
+            caps['experience_memory'] = experience_budget['daily_budget_cny']
+        for key in caps:
+            snapshot['category_spend'].setdefault(key, (0, 0))
 
         def amounts(spent, reserved):
             return {'spent_cny': format_cny(spent), 'pending_cny': format_cny(reserved)}

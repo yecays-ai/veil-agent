@@ -14,9 +14,9 @@ from veil.core.agent_types import BudgetExceeded, RequestFailed, RequestNotSent,
 from veil.core import budget_reporting
 from veil.core.facts import (
     CacheUsage, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio, estimate_request_tokens,
-    image_tokens_for_provider, native_token_limits, usage_status_for,
+    image_tokens_for_provider, is_deepseek_official, native_token_limits, usage_status_for,
 )
-from veil.core.model_client import complete_reserved_request
+from veil.core.model_client import complete_reserved_request, invalid_payload
 from veil.core.model_settings import PLAN_PROTOCOL, billing_route_key
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
@@ -256,7 +256,7 @@ class Budget:
         dcap, mcap = self._effective_limits(stamp)
         return dcap - day - pending, mcap - month - pending
 
-    def _require_verified(self):
+    def require_verified(self):
         if ledger_recovery.is_unverified(self.store.root):
             raise BudgetExceeded('费用账本有待核实的记录，已暂停所有付费请求，未发送。请先关闭 VEIL，对照供应商账单后运行 '
                                  '.venv\\Scripts\\python.exe -m veil.system.data_repair ledger-status / ledger-verify。')
@@ -375,12 +375,6 @@ class Budget:
                 raise BudgetExceeded(f'本次请求含预留将超过全程序{label}额度 ¥{cap}，未发送。输入 /cost 查看。')
 
     @synchronized
-    def check_room(self, amount):
-        stamp, (cat, who, _) = self.clock(), self._activity_context()
-        ledger = self._enforce_category_budget(cat, who, amount, stamp=stamp, ledger=self._read_cost_totals())
-        self._enforce_period_budget(ledger, stamp, amount)
-
-    @synchronized
     def settle_stale_glance(self):
         try:
             stamp = datetime.fromisoformat(self.clock())
@@ -467,11 +461,15 @@ class Budget:
         return reserve, request_id in ledger.settles
 
     @synchronized
-    def matching_hold(self, request_id, cfg):
+    def matching_hold(self, request_id, cfg=None):
         if request_id:
             row, settled = self._lookup_reservation(request_id)
-            if not settled and row.get('route_key') == billing_route_key(cfg.provider):
-                return Decimal(row['amount'])
+            if settled:
+                return None
+            # Selection can replace its own hold. Reuse at dispatch also requires the same route and day.
+            if cfg is not None and (row['period'][:10] != self.clock()[:10] or row.get('route_key') != billing_route_key(cfg.provider)):
+                return None
+            return Decimal(row['amount'])
 
     @synchronized
     def reserve(self, cfg, *, accounting=None, category=None, category_daily=None,
@@ -501,7 +499,7 @@ class Budget:
         return self._reserve_amount(character, model, amount, accounting, wake_field=True, **metadata)
 
     def _reserve_amount(self, character, model, amount, accounting, *, category=None, category_daily=None, wake_field=False, **metadata):
-        self._require_verified()
+        self.require_verified()
         stamp, (active, owner, wake) = self.clock(), self._activity_context()
         module = category or active
         category = active if active in ('autonomy', 'glance') else module
@@ -554,9 +552,10 @@ class Budget:
     def settle_upper_bound(self, request_id, accounting='request-usage-unknown'):
         return self.settle_estimate((request_id, None), accounting)
 
-    @synchronized
-    def settle_rejected_payload(self, request_id):
-        return self.settle_estimate((request_id, None), 'provider-rejected-payload', settled_amount=0)
+    def settle_failure(self, request_id, cfg, exc, accounting):
+        if invalid_payload(exc) and is_deepseek_official(cfg.provider):
+            return self.settle_estimate((request_id, None), 'provider-rejected-payload', settled_amount=0)
+        return self.settle_upper_bound(request_id, accounting=accounting)
 
     @synchronized
     def mark_dispatched(self, request_id):
@@ -595,7 +594,8 @@ class Budget:
                 if provider_failure and isinstance(exc, Exception) and not isinstance(exc, (UserError, EOFError)):
                     provider_failure(exc, late=True)
                     return
-                response = None
+                self.settle_failure(request_id, cfg, exc, unknown_accounting)
+                return
             if response is None:
                 self.settle_upper_bound(request_id, accounting=unknown_accounting)
             else:
@@ -605,7 +605,7 @@ class Budget:
 
     @synchronized
     def sent_model_grant_claims(self):
-        self._require_verified()
+        self.require_verified()
         run = self._read_cost_totals()
         return {claim for k, claims in run.dispatches.items() for claim in claims
                 if claim and run.settles.get(k, {}).get('accounting') not in NOT_SENT_ACCOUNTINGS}
@@ -623,8 +623,16 @@ class Budget:
         return count
 
     @synchronized
+    def settled_amount(self, request_id):
+        self.require_verified()
+        row = self._read_cost_totals().settles.get(request_id)
+        if row is None:
+            raise UserError('费用尚未结算，无法核对本次费用。')
+        return Decimal(row['amount'])
+
+    @synchronized
     def confirmed_not_sent(self, request_id):
-        self._require_verified()
+        self.require_verified()
         settled = self._read_cost_totals().settles.get(request_id, {})
         return settled.get('accounting') in NOT_SENT_ACCOUNTINGS
 
@@ -724,13 +732,15 @@ class Budget:
                                          ('modality_tokens', cached.modality_tokens)) if v is not None}
             cached = cached.tokens
         cache_reported = cache_status == 'reported' and cached is not None
+        p = cfg.provider
         if (any(type(n) is not int or n < 0 for n in (prompt, completion))
+                or (prompt == completion == 0 and not p.get('cny_per_call')
+                    and (p.get('input_cny_per_million') or p.get('output_cny_per_million')))
                 or (cache_reported and (type(cached) is not int or cached < 0 or cached > prompt))):
             raise UsageUnavailable('接口未返回有效用量；本次按预留上限结算。')
         cached = cached if cache_reported else 0
         if input_bytes is not None and (type(input_bytes) is not int or input_bytes <= 0):
             raise UserError('输入长度记录无效；本次保留预留费用。')
-        p = cfg.provider
         over_bound = prompt > p['max_input_tokens'] or (
             p.get('protocol') != PLAN_PROTOCOL and completion > cfg.max_output_tokens)
         if over_bound and not tolerate_over_bound:

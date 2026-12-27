@@ -14,6 +14,7 @@ import urllib.request
 from urllib.request import Request, getproxies, urlopen
 import uuid
 
+from veil.core.agent_types import url_request_not_sent
 from veil.core.runtime_env import env_file
 from veil.paths import atomic_write_bytes
 
@@ -69,14 +70,14 @@ def billed_characters(text):
 def _read_bounded(response):
     try:
         if (declared := response.headers.get('Content-Length')) and int(declared) > MAX_RESPONSE_BYTES:
-            raise VoiceError('MiniMax 返回的音频过大。')
+            raise VoiceError('MiniMax 返回的音频过大。', outcome_unknown=True)
     except ValueError:
         pass
     chunks, total = [], 0
     while chunk := response.read(min(65536, MAX_RESPONSE_BYTES + 1 - total)):
         total += len(chunk)
         if total > MAX_RESPONSE_BYTES:
-            raise VoiceError('MiniMax 返回的音频过大。')
+            raise VoiceError('MiniMax 返回的音频过大。', outcome_unknown=True)
         chunks.append(chunk)
     return b''.join(chunks)
 
@@ -101,23 +102,23 @@ class MiniMaxVoice:
         except HTTPError as exc:
             msg = ('MiniMax 鉴权失败，请检查 API Key 和账号区域。' if exc.code in (401, 403) else
                    'MiniMax 额度不足或请求过多。' if exc.code == 429 else f'MiniMax 请求失败（HTTP {exc.code}）。')
-            raise VoiceError(msg) from exc
+            raise VoiceError(msg, outcome_unknown=exc.code >= 500 or exc.code == 408) from exc
         except (TimeoutError, URLError, OSError, http.client.IncompleteRead) as exc:
             raise VoiceError('无法连接 MiniMax，请检查网络和账号区域。', outcome_unknown=True) from exc
         try:
             body = json.loads(raw.decode('utf-8'))
         except (ValueError, UnicodeError) as exc:
-            raise VoiceError('MiniMax 返回了无法读取的音频。') from exc
+            raise VoiceError('MiniMax 返回了无法读取的音频。', outcome_unknown=True) from exc
         code = (body.get('base_resp') or {}).get('status_code') if isinstance(body, dict) else None
         if type(code) is int and code != 0:
             raise VoiceError('MiniMax 鉴权失败，请检查 API Key 和账号区域。' if code == 1004 else
                              'MiniMax 额度不足或请求过多。' if code in (1002, 1039) else f'MiniMax 生成失败（错误码 {code}）。')
         value = (body.get('data') or {}).get('audio') if isinstance(body, dict) else None
         if not isinstance(value, str) or not value or len(value) % 2 or len(value) > MAX_AUDIO_BYTES * 2 or not re.fullmatch(r'[0-9a-fA-F]+', value):
-            raise VoiceError('MiniMax 返回了无效音频。')
+            raise VoiceError('MiniMax 返回了无效音频。', outcome_unknown=True)
         audio = bytes.fromhex(value)
         if not audio or not (audio.startswith(b'ID3') or (len(audio) >= 2 and audio[0] == 0xff and audio[1] & 0xe0 == 0xe0)):
-            raise VoiceError('MiniMax 返回了无效 MP3。')
+            raise VoiceError('MiniMax 返回了无效 MP3。', outcome_unknown=True)
         return audio
 
     def synthesize(self, text):
@@ -131,7 +132,13 @@ class MiniMaxVoice:
         try:
             audio = self._request(text, cfg)
         except VoiceError as exc:
-            self.budget.settle_estimate(res, 'minimax-voice-failed', settled_amount=res[1] if exc.outcome_unknown else Decimal(0))
+            if url_request_not_sent(exc.__cause__):
+                exc.outcome_unknown = False
+                self.budget.release_not_sent(res[0])
+            elif exc.outcome_unknown:
+                self.budget.settle_upper_bound(res[0], accounting='minimax-voice-usage-unknown')
+            else:
+                self.budget.settle_estimate(res, 'minimax-voice-failed', settled_amount=0)
             raise
         except BaseException:
             self.budget.settle_upper_bound(res[0], accounting='minimax-voice-usage-unknown')
