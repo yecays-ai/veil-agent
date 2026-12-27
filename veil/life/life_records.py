@@ -72,6 +72,11 @@ def current_weekly_check(entry, at):
     return {key: value for key, value in entry.items() if key not in ('followup', 'snoozed_until')}
 
 
+def _check_revision(row, expected):
+    if expected is not None and (not row or row.get('revision', 0) != expected):
+        raise ValueError('这条记录已更新，请重新打开后再操作。')
+
+
 def effective(row, today=None):
     """Repeating to-dos show as unchecked once their completion day has passed."""
     if isinstance(row, dict) and row.get('kind') == 'sticky':
@@ -138,6 +143,7 @@ class LifeRecords:
     Peter may edit Lan's records (on_lan_record_changed tells her) but never delete them."""
     def __init__(self, store, character_id, cfg=None):
         self.store,self.cfg=store,cfg
+        self.revision = 0
         self.path=Path(store.root)/character_id/'life-records.json'
         self.checks_path=self.path.with_name('life-daily-checks.jsonl')
         self.reminders_path=self.path.with_name('calendar-reminders.jsonl')
@@ -200,6 +206,7 @@ class LifeRecords:
         with self.store.mutex:
             atomic_write_bytes(self.calendar_settings_path,
                                (json.dumps({'auto_record':enabled})+'\n').encode('utf-8'))
+            self.revision += 1
 
     def _save(self, rows, document=None):
         if document is None:
@@ -209,6 +216,7 @@ class LifeRecords:
 
     def _save_document(self, document):
         atomic_write_bytes(self.path, (json.dumps(document,ensure_ascii=False,indent=2)+'\n').encode('utf-8'))
+        self.revision += 1
 
     def write(self, body, actor, *, auto=False, expected_revision=None, undo_id=None):
         actor = semantic_role(actor)
@@ -227,8 +235,7 @@ class LifeRecords:
             prior = next((r for r in rows if r.get('id') == key), None) if key else None
             if key and not prior:
                 raise ValueError('record not found')
-            if expected_revision is not None and (not prior or prior.get('revision', 0) != expected_revision):
-                raise ValueError('record changed during automatic update')
+            _check_revision(prior, expected_revision)
             original = prior
             recurring = body.get('repeat', (prior or {}).get('repeat')) in ('daily', 'weekly')
             record_id = key or creation
@@ -477,13 +484,14 @@ class LifeRecords:
             except Exception as exc:  # the edit is already saved
                 logging.getLogger(__name__).warning('Life record saved but its notice failed (%s)', type(exc).__name__)
 
-    def delete(self, key, actor='user'):
+    def delete(self, key, actor='user', *, expected_revision=None):
         actor=semantic_role(actor)
         with self.store.mutex:
             document=self._document()
             rows=[identity_fields(row) for row in document['records']]
             row=next((r for r in rows if r.get('id')==key),None)
             if not row: raise ValueError('record not found')
+            _check_revision(row, expected_revision)
             if actor=='character' and row.get('created_by')!='character':
                 raise ValueError(identity_text('{user_name} wrote this record, so you cannot delete it. You may edit it, or ask her to delete it.', self.cfg))
             deletable = ('event', 'note', 'sticky')
@@ -646,6 +654,8 @@ class LifeRecords:
                                      **({'followup': followup} if followup else {}),
                                      **({'snoozed_until': snoozed_until} if snoozed_until else {})},ensure_ascii=False)+'\n')
             handle.flush(); os.fsync(handle.fileno())
+        self.revision += 1
+
     def _catch_up_last_day(self, original, today, checks):
         """The record as last saved is how that day ended. If that day is already over and its log line was
         lost (the save went through but the log could not be written), write it in for that day, with the
@@ -725,6 +735,7 @@ class LifeRecords:
                    if date==day and date in old else old.get(date,people) for date,people in days.items()}
             atomic_write_bytes(self.moods_path,
                                (json.dumps({'days':saved},ensure_ascii=False,indent=2)+'\n').encode('utf-8'))
+            self.revision += 1
             return days.get(day,{})
 
     @staticmethod
@@ -751,6 +762,7 @@ class LifeRecords:
                     if reply['id'] == reply_id and not reply.get('removed_at'):
                         reply['removed_at'] = now()
                         row['replies'] = replies
+                        row['revision'] = row.get('revision', 0) + 1
                         self._save(rows)
                         return
                 break
@@ -765,6 +777,7 @@ class LifeRecords:
                 if row.get('id') == key and row.get('kind') == 'sticky':
                     reply = {'id': secrets.token_hex(12), 'content': content.strip(), 'at': now()}
                     row['replies'] = [*row.get('replies', []), reply]
+                    row['revision'] = row.get('revision', 0) + 1
                     self._save(rows)
                     return reply
         raise ValueError('Sticky note not found.')
@@ -911,7 +924,7 @@ def _desktop_active_task(task, *, read_only, record_id=None):
             'date': task.get('created_at', '')[:10], 'state': task.get('status', 'completed'), 'created_by': 'character',
             'created_at': task.get('created_at', ''), 'updated_by': semantic_role(task.get('updated_by', 'character')),
             'updated_at': task.get('updated_at', ''), 'source': 'long_task_update',
-            'progress': task.get('progress', []), 'read_only': read_only}
+            'revision': task.get('edit_revision', 0), 'progress': task.get('progress', []), 'read_only': read_only}
 
 
 def edit_desktop_record(chat, body):
@@ -970,14 +983,15 @@ def edit_desktop_record(chat, body):
     if isinstance(source_id,str) and source_id.startswith('long-task:'):
         task_id=source_id.split(':',1)[1]
         try:
-            if set(body)-{'id','title','content','state','progress_update'}:
+            if set(body)-{'id','title','content','state','progress_update','expected_revision'}:
                 raise ValueError('invalid long task edit')
             if 'title' in body or 'content' in body:
                 current=chat.long_tasks.read()
                 if not current or current['task_id']!=task_id:
                     raise ValueError('long task is no longer editable')
-                chat.long_tasks.edit_from_desktop(task_id,body.get('title',current['title']),
-                                                      body.get('content',current['goal']))
+                chat.long_tasks.edit_from_desktop(
+                    task_id, body.get('title', current['title']), body.get('content', current['goal']),
+                    expected_revision=body.get('expected_revision', current.get('edit_revision', 0)))
             if 'state' in body:
                 update={'action':'update','task_id':task_id,'status':body['state']}
                 if 'progress_update' in body: update['progress_update']=body['progress_update']
@@ -989,18 +1003,20 @@ def edit_desktop_record(chat, body):
                 current, record_id=source_id, read_only=current['status'] == 'completed')})
         except (ValueError,UserError) as exc:
             return (400,{'error':str(exc)})
+    body = dict(body)
+    expected_revision = body.pop('expected_revision', None)
     if body.get('delete') is True:
         try:
             if set(body)!={'id','delete'} or not isinstance(source_id,str):
                 raise ValueError('invalid delete')
-            chat.life_records.delete(source_id)
+            chat.life_records.delete(source_id, expected_revision=expected_revision)
             return (200, {'ok':True,'deleted':source_id})
         except (OSError,UnicodeError):
             return (500, {'error':'生活记录未能安全删除。'})
         except ValueError as exc:
             return (400, {'error':str(exc)})
     try:
-        row=chat.life_records.write(body,'user')
+        row = chat.life_records.write(body, 'user', expected_revision=expected_revision)
         return (200, {'ok':True,'record':effective(row) if row.get('kind') == 'sticky' else row})
     except (OSError,UnicodeError):
         return (500, {'error':'生活记录未能安全保存。'})

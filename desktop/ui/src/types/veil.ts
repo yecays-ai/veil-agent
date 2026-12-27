@@ -118,6 +118,7 @@ export interface ChatMessage {
   inputMessageIds?: string[];
   autonomous?: boolean;
   approvalId?: number;
+  life?: { id: string; undo?: string };
   deliveryRejected?: string;
   recalled?: boolean;
   bookmarkedByUser?: boolean;

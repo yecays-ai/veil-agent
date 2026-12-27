@@ -79,14 +79,6 @@ function clampPosition(x, y, width, height, area) {
   return { x: Math.round(Math.max(area.x, Math.min(x, area.x + area.width - width))),
     y: Math.round(Math.max(area.y, Math.min(y, area.y + area.height - height))) };
 }
-function detachedViewNames() {
-  return [...detachedWindows].filter(([, win]) => win && !win.isDestroyed()).map(([view]) => view);
-}
-function notifyDetachedViews() {
-  const views = detachedViewNames();
-  for (const win of [chat, ...detachedWindows.values()]) if (win && !win.isDestroyed() && !win.webContents.isLoading())
-    win.webContents.send('view:states', views);
-}
 function restoredWindowBounds(saved, fallback, minimum) {
   const restored = saved && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(saved[key]));
   const bounds = restored ? { ...saved, width: Math.max(minimum.width, Math.round(saved.width)),
@@ -118,18 +110,17 @@ async function createDetachedWindow(view, point) {
   current.on('closed', () => {
     if (detachedWindows.get(view) === current) detachedWindows.delete(view);
     if (!quitting && !mergingViews.has(view)) {
-      settings.detachedViews = (settings.detachedViews || []).filter(item => item !== view); saveSoon(); notifyDetachedViews();
+      settings.detachedViews = (settings.detachedViews || []).filter(item => item !== view); saveSoon();
     }
   });
   await current.loadURL(viewURL(view)); settings.detachedViews = [...new Set([...(settings.detachedViews || []), view])];
-  rememberBounds(); current.showInactive(); notifyDetachedViews(); return true;
+  rememberBounds(); current.showInactive(); return true;
 }
 async function mergeDetachedWindow(view) {
   if (!VIEW_NAMES.has(view)) return false;
   settings.detachedViews = (settings.detachedViews || []).filter(item => item !== view); mergingViews.add(view);
   try { const win = detachedWindows.get(view); if (win && !win.isDestroyed()) win.destroy(); }
   finally { mergingViews.delete(view); await save().catch(() => {}); }
-  notifyDetachedViews();
   if (chat && !chat.isDestroyed()) {
     chat.show(); chat.webContents.send(view === 'activity' ? 'desktop:show-activity' : view === 'more' ? 'desktop:show-settings' : 'desktop:show-view', view);
   }
@@ -174,7 +165,6 @@ async function showChat() {
     current.on('move', rememberBounds);
     current.on('resize', rememberBounds);
     if (!quitting) { current.show(); current.focus(); }
-    notifyDetachedViews();
     for (const view of (Array.isArray(settings.detachedViews) ? settings.detachedViews : []).filter(view => VIEW_NAMES.has(view)))
       await createDetachedWindow(view);
   } catch (error) {
@@ -213,15 +203,6 @@ function notifyApproval(item) {
   return true;
 }
 const showAppearance = () => showDesktopView('more', 'desktop:show-settings');
-async function reconnectChat(event) {
-  if (event && !(fromChat(event) || detachedViewFromEvent(event) === 'chat')) return false;
-  if (connecting) return false;
-  if (chat && !chat.isDestroyed()) chat.destroy();
-  chat = null;
-  agentEndpoint = null;
-  await showChat();
-  return !!chat && !chat.isDestroyed();
-}
 async function endpointRequest(pathname, method = 'GET', body, voiceWake = false) {
   if (!agentEndpoint) throw new Error('Agent 尚未连接。');
   const token = new URL(agentEndpoint.url).searchParams.get('t');
@@ -449,7 +430,6 @@ ipcMain.handle('view:detach', async (event, view, point) => {
   return createDetachedWindow(view, point);
 });
 ipcMain.handle('view:merge', (event, view) => detachedViewFromEvent(event) === view ? mergeDetachedWindow(view) : false);
-ipcMain.handle('approval:open', event => fromChatPage(event) ? openApprovals() : false);
 ipcMain.handle('approval:notify', (event, item) => fromChatPage(event) ? notifyApproval(item) : false);
 ipcMain.handle('view:focus', (event, view, target) => {
   if (!fromChatPage(event) || !VIEW_NAMES.has(view)) return false;
@@ -475,7 +455,6 @@ ipcMain.handle('view:set-pinned', (event, view, pinned) => {
   settings.detachedPinned[view] = val;
   win.setAlwaysOnTop(val);
   saveSoon();
-  win.webContents.send('view:pinned-state', val);
   return val;
 });
 // a notice about a calendar record opens it in whichever window shows the life page.
@@ -495,7 +474,6 @@ ipcMain.handle('view:open-instruction', (event, id) => {
   if (!target) return false;
   target.show(); target.focus(); target.webContents.send('desktop:open-instruction', id); return true;
 });
-ipcMain.handle('view:states', event => fromChatPage(event) ? detachedViewNames() : []);
 ipcMain.handle('window:control', (event, action) => {
   const source = detachedViewFromEvent(event);
   const win = fromChat(event) ? chat : detachedWindows.get(source);
@@ -505,12 +483,6 @@ ipcMain.handle('window:control', (event, action) => {
   else if (action === 'toggle-maximize') { if (win.isMaximized()) win.unmaximize(); else win.maximize(); }
   else if (action !== 'state') return false;
   return win.isMaximized();
-});
-ipcMain.on('desktop:collapse', event => { if (fromChat(event)) chat.minimize(); });
-ipcMain.handle('chat:reconnect', event => reconnectChat(event));
-ipcMain.on('desktop:expand', event => {
-  if (!fromChat(event)) return;
-  if (chat.isMaximized()) chat.unmaximize(); else chat.maximize();
 });
 const voiceWake = createVoiceWake({
   getEndpoint: () => agentEndpoint,

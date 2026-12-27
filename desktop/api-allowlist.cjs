@@ -44,7 +44,7 @@ const CHAT_GET = new Map([
   ]],
   ['/api/peter-page/versions', [noQuery, ['peter', 'my-profile', ...BRAIN_VIEWS]]],
   ['/api/pending-approvals', [noQuery, ['activity', ...CONFIG_VIEWS]]],
-  ['/api/chat/together', [noQuery, ['life']]],
+  ['/api/chat/together', [noQuery, ['life', 'peter', 'my-profile']]],
   ['/api/chat/search', [
     (p, keys) => onlyKeys('q', 'id', 'offset', 'day', 'favorites', 'favorite_owner', 'kind', 'sender')(p, keys)
       && optional(p, 'kind', /^(all|media|files|links|keepsakes)$/)
@@ -147,7 +147,7 @@ const posts = (paths, views) => paths.map(route => [route, views]);
 const CHAT_POST = new Map([
   ...posts([
     '/api/send', '/api/media', '/api/voice', '/api/voice/retry', '/api/approve', '/api/message/action',
-    '/api/chat/translate', '/api/chat/together', '/api/stop', '/api/composing', '/api/request-reply',
+    '/api/chat/translate', '/api/stop', '/api/composing', '/api/request-reply',
     '/api/stickers', '/api/stickers/upload', '/api/voice-style',
   ], MAIN_ONLY),
   ...posts(['/api/activity', '/api/glance', '/api/quiet-hours'], ['activity']),
@@ -160,7 +160,7 @@ const CHAT_POST = new Map([
   ...posts(['/api/pending-approvals'], ['activity', ...CONFIG_VIEWS]),
   ...posts(['/api/instructions'], CONFIG_VIEWS),
   ...posts(['/api/mcp'], ['mcp', ...CONFIG_VIEWS]),
-  ...posts(['/api/life'], ['life']),
+  ...posts(['/api/life', '/api/chat/together'], ['life']),
   ...posts(['/api/wallet', '/api/bookkeeping'], ['bookkeeping', 'me']),
   ...posts(['/api/peter-page'], ['peter', 'my-profile', ...BRAIN_VIEWS]),
   ...posts(['/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle', '/api/brain/consolidation/run'], BRAIN_VIEWS),

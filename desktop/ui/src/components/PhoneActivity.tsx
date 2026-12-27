@@ -104,7 +104,7 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
     <div className="flex-1 flex flex-col min-h-0 px-4 pt-1.5 pb-2">
       <header className="flex items-center gap-1 shrink-0 pb-2.5">
         <button type="button" aria-label="返回桌面" onClick={onBack}
-          className="w-9 h-10 -ml-2 inline-flex items-center justify-center veil-press" style={{ color: "var(--veil-accent)" }}>
+          className="w-9 h-10 -ml-2 inline-flex items-center justify-center veil-press text-accent">
           <ChevronLeft size={22} />
         </button>
         <h1 className="font-editorial text-[22px] font-semibold truncate flex-1">{userName}’s Footprints</h1>

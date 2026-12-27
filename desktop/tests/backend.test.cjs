@@ -269,6 +269,10 @@ test('Peter page API is allowed for the main and detached window', async () => {
   assert.equal(allowed('/api/peter-page', 'GET'), true);
   assert.equal(allowed('/api/peter-page', 'POST'), true);
   assert.equal(allowed('/api/peter-page?x=1', 'GET'), false);
+  for (const view of ['peter', 'my-profile']) {
+    assert.equal(allowed('/api/chat/together', 'GET', view), true);
+    assert.equal(allowed('/api/chat/together', 'POST', view), false);
+  }
   for (const action of ['relationship_state','block','remark','signature','pat_text','pat'])
     assert.equal(allowed('/api/message/action', 'POST', 'peter', { action }), true);
   for (const action of ['react','favorite','delete','recall','card_receive','create_transfer'])

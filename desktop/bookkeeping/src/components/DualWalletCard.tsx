@@ -62,7 +62,6 @@ const SingleCardFace: React.FC<SingleCardFaceProps> = ({
       data-side={wallet.id}
       className="wallet-card-face relative w-full min-h-[224px] rounded-[26px] overflow-hidden shadow-[0_16px_34px_-14px_rgba(58,45,35,0.28)] select-none"
     >
-      {/* Background Layer */}
       <div className={`absolute inset-0 bg-gradient-to-br ${fallbackGradient}`}>
         {hasImage && (
           <img
@@ -73,7 +72,6 @@ const SingleCardFace: React.FC<SingleCardFaceProps> = ({
             className="w-full h-full object-cover"
           />
         )}
-        {/* Warm measured scrim ensuring high contrast without cold starkness */}
         <div
           className={`absolute inset-0 ${
             hasImage
@@ -83,18 +81,14 @@ const SingleCardFace: React.FC<SingleCardFaceProps> = ({
         />
       </div>
 
-      {/* Subtle Spider-Web Corner Filigree */}
       <CornerWebFiligree
         variant={wallet.id}
         className="absolute -top-2 -right-2 w-40 h-40 text-[#FFF8F0]"
       />
 
-      {/* Soft inner warm rim */}
       <div className="pointer-events-none absolute inset-0 rounded-[26px] ring-1 ring-inset ring-[#FFF6EC]/18" />
 
-      {/* Card Content */}
       <div className="relative z-10 flex flex-col justify-between min-h-[224px] px-5 pt-4 pb-5 text-[#FFFDF9]">
-        {/* Top Row: Top-left Flip Capsule & Top-right Background Switcher */}
         <div className="flex items-center justify-between -mx-1.5 -mt-1">
           <button
             type="button"
@@ -120,7 +114,6 @@ const SingleCardFace: React.FC<SingleCardFaceProps> = ({
           </button>
         </div>
 
-        {/* Middle Row: Warm Editorial Serif Balance + Income/Expense */}
         <div className="mt-0.5">
           <div className="flex items-center gap-1.5 text-[11.5px] text-[#FFF8F0]/78 tracking-[0.01em]">
             <span>{wallet.displayName} 的账户余额</span>
@@ -172,7 +165,6 @@ const SingleCardFace: React.FC<SingleCardFaceProps> = ({
           </div>
         </div>
 
-        {/* Bottom Row: Budget Progress with Delicate Spider/Heart Knob + Days Left */}
         <button
           type="button"
           onClick={onOpenBudgetEditor}
@@ -197,7 +189,6 @@ const SingleCardFace: React.FC<SingleCardFaceProps> = ({
             <span className="text-[#FFF8F0]/72">月末剩 {daysLeftInMonth()} 天</span>
           </div>
 
-          {/* Warm Progress Track + Charming Spider/Heart Knob */}
           <div className="relative h-[5px] w-full rounded-full bg-[#FFF8F0]/20 overflow-visible">
             <div
               className={`h-full rounded-full transition-all duration-300 relative ${
@@ -270,7 +261,6 @@ export const DualWalletCard: React.FC<DualWalletCardProps> = ({
         />
       </div>
 
-      {/* Concise dual-face selector beneath card */}
       <div className="mt-2.5 flex items-center justify-center gap-3">
         <button
           type="button"

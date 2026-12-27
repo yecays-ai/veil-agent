@@ -5,7 +5,6 @@ import {
   format,
   MemoryButton,
   MemorySplitPane,
-  muted,
   surface,
   useMemoryRequest,
   useMemoryDraftGuard,
@@ -115,7 +114,7 @@ export function MemoryEventsPanel({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-2 px-6 pb-6">
-      {error && <p role="alert" className="text-xs" style={muted}>{error}</p>}
+      {error && <p role="alert" className="text-xs text-ink-muted">{error}</p>}
       <MemorySplitPane
         mobile={mode === "mobile"}
         selected={!!story}
@@ -124,7 +123,7 @@ export function MemoryEventsPanel({
         emptyText="选择一段经历"
         list={
           <>
-            {loading && <p className="text-xs" style={muted}>读取中…</p>}
+            {loading && <p className="text-xs text-ink-muted">读取中…</p>}
             <input
               type="search"
               className={fieldFull + " mb-2"}
@@ -135,21 +134,21 @@ export function MemoryEventsPanel({
               aria-label="搜索经历"
             />
             {visible.map((e) => (
-              <button key={e.event_id} className="w-full text-left rounded-[18px] p-4" style={surface} onClick={() => { if (canLeave()) void openStory(e.event_id); }}>
+              <button key={e.event_id} className="w-full text-left rounded-[18px] p-4 veil-card-strong text-ink" onClick={() => { if (canLeave()) void openStory(e.event_id); }}>
                 <span className="text-sm">{e.title}</span>
-                <span className="block text-xs mt-1" style={muted}>
+                <span className="block text-xs mt-1 text-ink-muted">
                   {format(e.last_at)}{e.pending_review ? " · 待复核" : ""}
                 </span>
               </button>
             ))}
-            {!loading && !stories.length && !error && <p className="text-sm" style={muted}>暂无共同经历</p>}
+            {!loading && !stories.length && !error && <p className="text-sm text-ink-muted">暂无共同经历</p>}
           </>
         }
       >
         {story && (
           <>
             <h2 className="font-editorial text-[22px]">{story.title}</h2>
-            <p className="text-xs mt-1" style={muted}>
+            <p className="text-xs mt-1 text-ink-muted">
               {format(story.first_at)} {story.last_at && story.last_at !== story.first_at ? "– " + format(story.last_at) : ""}
             </p>
             <p className="text-sm mt-5 leading-7 whitespace-pre-wrap">{story.story || story.summary || story.body || "暂无正文"}</p>
@@ -163,7 +162,7 @@ export function MemoryEventsPanel({
                 ))}
               </div>
             )}
-            {!!pendingNotes.length && <p className="text-xs mt-3" style={muted}>{pendingNotes.join(" · ")}</p>}
+            {!!pendingNotes.length && <p className="text-xs mt-3 text-ink-muted">{pendingNotes.join(" · ")}</p>}
             {([
               ["历史版本", story.versions || []],
               ["认知变化", story.belief_history || []],
@@ -174,7 +173,7 @@ export function MemoryEventsPanel({
                     <summary className="cursor-pointer">{label}（{rows.length}）</summary>
                     {rows.map((row, i) => (
                       <div key={i} className="mt-2 whitespace-pre-wrap">
-                        <small style={muted}>{format(row.at)}</small>
+                        <small className="text-ink-muted">{format(row.at)}</small>
                         <p>{"old_story" in row ? row.old_story : "old_content" in row ? row.old_content : "belief" in row ? row.belief : ""}</p>
                       </div>
                     ))}
@@ -195,7 +194,7 @@ export function MemoryEventsPanel({
               <details className="mt-4 text-sm">
                 <summary className="cursor-pointer">原始来源与证据</summary>
                 {allSources.map((e, i) => (
-                  <p key={i} className="mt-2 whitespace-pre-wrap" style={muted}>
+                  <p key={i} className="mt-2 whitespace-pre-wrap text-ink-muted">
                     {typeof e === "string" ? e : e.quote || e.text || e.summary || e.source_id || ""}
                   </p>
                 ))}
@@ -205,7 +204,7 @@ export function MemoryEventsPanel({
               <div className="mt-5 space-y-3">
                 <h3 className="text-sm font-medium">阶段</h3>
                 {story.stages.map((st) => (
-                  <label key={st.stage_id} className="block p-3 rounded-2xl" style={surface}>
+                  <label key={st.stage_id} className="block p-3 rounded-2xl veil-card-strong text-ink">
                     <span className="flex gap-2 items-center text-xs">
                       <input
                         type="checkbox"

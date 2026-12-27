@@ -214,6 +214,32 @@ window.veilDesktop = new Proxy({
             self.assertEqual(request(route, body)['status'], 404)
         self.assertFalse(any('/api/memory/panel' in path for path in requests[:-3]))
 
+    def test_detached_delete_rechecks_the_memory_that_was_confirmed(self):
+        from playwright.sync_api import expect
+        from test_memory import seed_brain_memory
+
+        fixture = fixtures.EventMemoryTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        seed_brain_memory(fixture.memory, 'shared', 'Earlier version', title='Shared card')
+        _, request, _, _ = self.serve_brain(fixture, 'shared')
+        browser = self.start_browser()
+        detached, _, _ = self.open_page(browser, '', request=request, detached=True)
+        main, _, _ = self.open_page(browser, '', request=request)
+        detached.get_by_role('button').filter(has_text='Shared card').first.click()
+        expect(detached.locator('article').get_by_text('Earlier version', exact=True).last).to_be_visible()
+        self.open_memory(main, 'Shared card').fill('Updated content')
+        main.get_by_role('button', name='保存', exact=True).click()
+        expect(main.locator('article').get_by_text('Updated content', exact=True).last).to_be_visible()
+        detached.once('dialog', lambda dialog: dialog.accept())
+        detached.get_by_role('button', name='删除', exact=True).click()
+        expect(detached.get_by_text('这条记忆已更新，未删除。请重新打开后核对。')).to_be_visible()
+        item, = request('/api/memory/library?id=shared')['data']['items']
+        self.assertEqual(item['body_exact'], 'Updated content')
+        self.assertFalse(item['delete_pending'])
+        self.assertTrue(request('/api/memory/versions', {'id': 'shared'})['data']['versions'])
+        self.assertTrue(request('/api/memory/delete', {'id': 'shared', 'expected_sha256': item['edit_revision']})['ok'])
+
     def test_undo_does_not_save_a_different_line_ending(self):
         from test_memory import seed_brain_memory
 

@@ -1,4 +1,3 @@
-/** Browser counterpart to Electron preload. All requests still pass through the phone gateway. */
 type MobilePushRoute = "chat" | "approval" | `approval=${string}`;
 export type MobilePushState = { enabled: boolean; busy: boolean; available: boolean; message: string };
 type PushListener = (state: MobilePushState) => void;
@@ -11,6 +10,12 @@ type MobileTransport = {
   setPushEnabled: (enabled: boolean) => Promise<void>;
 };
 let installed: MobileTransport | null = null;
+export function chatCovered() {
+  return Array.from(document.querySelectorAll('dialog[open], [aria-modal="true"]')).some((node) => {
+    const style = getComputedStyle(node);
+    return node.getClientRects().length && style.visibility === "visible" && style.opacity !== "0";
+  });
+}
 
 export function installMobileTransport(): MobileTransport | null {
   if (installed || window.veilDesktop) return installed;
@@ -36,15 +41,7 @@ export function installMobileTransport(): MobileTransport | null {
     binding: string | null = null;
   function phoneView() {
     if (!isChat || document.visibilityState !== "visible") return ":other";
-    if (
-      !scroll ||
-      !scroll.clientHeight ||
-      Array.from(document.querySelectorAll('dialog[open], [aria-modal="true"]')).some((node) => {
-        const style = getComputedStyle(node);
-        return node.getClientRects().length && style.visibility === "visible" && style.opacity !== "0";
-      })
-    )
-      return ":chat:";
+    if (!scroll || !scroll.clientHeight || chatCovered()) return ":chat:";
     const bounds = scroll.getBoundingClientRect();
     const seen = Array.from(scroll.querySelectorAll<HTMLElement>("[data-push-event]"))
       .slice(-32)

@@ -1,4 +1,4 @@
-import { useRef, type Dispatch, type SetStateAction } from "react";
+import { useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { ChatMessage, ChatMedia, ChatUploads, StickerPayload } from "./types/veil";
 import { api, encodeWhisper, messageStamp } from "./liveChat";
 import { errorMessage } from "./components/uiPrimitives";
@@ -30,12 +30,28 @@ function draw(decision: Decision) {
   return "[小决定]" + JSON.stringify({ ...decision, result: options[value % options.length] });
 }
 
+export function useChatDraft() {
+  const text = useState("");
+  const files = useState<File[]>([]);
+  const [quote, setQuote] = useState<SelectedQuote | null>(null);
+  const [sending, setSending] = useState(false);
+  const lock = useRef(false);
+  const currentQuote = useRef(quote);
+  currentQuote.current = quote;
+  const retries = useRef(new Map<SendSource, Submission>()),
+    sendError = useRef<{ id: string; text: string } | null>(null),
+    inFlight = useRef<{ id: string; resolve: () => void } | null>(null),
+    localUrls = useRef(new Map<string, string>()),
+    stickerTail = useRef<Promise<unknown> | null>(null);
+  const fileRequests = useRef(
+    new WeakMap<File, { uploadId: string; requestId: string; mediaId?: string; afterMedia?: string }>(),
+  );
+  return { text, files, quote, setQuote, sending, setSending, lock, currentQuote, retries, sendError, inFlight, localUrls, stickerTail, fileRequests };
+}
+
 type Owner = {
-  lock: { current: boolean };
-  setSending: Dispatch<SetStateAction<boolean>>;
+  draft: ReturnType<typeof useChatDraft>;
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
-  setQuote: (value: null) => void;
-  quote: SelectedQuote | null;
   supportsReplyTo?: boolean;
   setError: Dispatch<SetStateAction<string>>;
   flushReplies: { current: () => void };
@@ -50,7 +66,6 @@ export const encodeFile = (file: Blob) =>
     reader.readAsDataURL(file);
   });
 
-// Restore the native-audio contract: PCM WAV before upload, original if browser decoding fails.
 async function voiceWav(blob: Blob) {
   try {
     const rate = 16000;
@@ -76,29 +91,16 @@ async function voiceWav(blob: Blob) {
   }
 }
 
-// Submission owns optimistic rows, canonical acknowledgements and upload ids; the session owns input presence.
 export function useChatDelivery({
-  lock,
-  setSending,
+  draft,
   setMessages,
-  setQuote,
-  quote,
   supportsReplyTo,
   setError,
   flushReplies,
   syncComposing,
   composerPresence,
 }: Owner) {
-  const currentQuote = useRef(quote);
-  currentQuote.current = quote;
-  const retries = useRef(new Map<SendSource, Submission>()),
-    sendError = useRef<{ id: string; text: string } | null>(null),
-    inFlight = useRef<{ id: string; resolve: () => void } | null>(null),
-    localUrls = useRef(new Map<string, string>()),
-    stickerTail = useRef<Promise<unknown> | null>(null);
-  const fileRequests = useRef(
-    new WeakMap<File, { uploadId: string; requestId: string; mediaId?: string; afterMedia?: string }>(),
-  );
+  const { lock, setSending, setQuote, currentQuote, retries, sendError, inFlight, localUrls, stickerTail, fileRequests } = draft;
   function releaseUrl(id: string, delay = 0) {
     const url = localUrls.current.get(id);
     if (!url) return;

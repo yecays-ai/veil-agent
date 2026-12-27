@@ -10,7 +10,6 @@ import {
   VEIL_BUTTON,
   VEIL_INPUT,
   VEIL_INPUT_STYLE,
-  VEIL_MUTED,
   VEIL_PANEL_STYLE,
   draftField,
   errorMessage,
@@ -225,19 +224,19 @@ export function McpToolsView({ mode = "desktop" }: Props) {
   ] as const;
 
   return (
-    <section className="flex-1 min-h-0 flex flex-col overflow-hidden" style={{ color: "var(--veil-ink)" }}>
-      <header className="shrink-0 px-4 md:px-8 pt-5 pb-4 flex items-center justify-between gap-4 flex-wrap" style={{ borderBottom: "1px solid var(--veil-hairline)" }}>
+    <section className="flex-1 min-h-0 flex flex-col overflow-hidden text-ink">
+      <header className="shrink-0 px-4 md:px-8 pt-5 pb-4 flex items-center justify-between gap-4 flex-wrap border-b border-hairline">
         <div className="flex items-baseline gap-3.5 flex-wrap">
           <h1 className="font-editorial text-[26px] font-medium leading-none">工具与 MCP</h1>
           {view && (
-            <span className="font-mono-num text-[12px]" style={VEIL_MUTED}>
+            <span className="font-mono-num text-[12px] text-ink-muted">
               {activeCount} / {services.length} 运行中 · {activeToolsCount} 个工具可用
             </span>
           )}
         </div>
         <div className="flex items-center gap-3">
-          <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full" style={{ backgroundColor: "var(--veil-surface)", border: "1px solid var(--veil-border)" }}>
-            <span className="text-[12.5px]" style={{ color: "var(--veil-ink-secondary)" }}>MCP 服务</span>
+          <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-surface border border-border">
+            <span className="text-[12.5px] text-ink-secondary">MCP 服务</span>
             <HairlineSwitch
               checked={!!view?.enabled}
               disabled={!view || loading || saveTask.busy}
@@ -271,9 +270,9 @@ export function McpToolsView({ mode = "desktop" }: Props) {
       </header>
 
       {[saveTask.error, view?.error].map(
-        (message, index) => message && <p key={index} role="alert" className="px-4 md:px-8 text-sm" style={{ color: "var(--veil-danger)" }}>{message}</p>,
+        (message, index) => message && <p key={index} role="alert" className="px-4 md:px-8 text-sm text-danger">{message}</p>,
       )}
-      {!view && !saveTask.error && <p className="px-4 md:px-8 py-4 text-sm" style={VEIL_MUTED}>读取中…</p>}
+      {!view && !saveTask.error && <p className="px-4 md:px-8 py-4 text-sm text-ink-muted">读取中…</p>}
 
       {view && (
         <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
@@ -281,7 +280,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
             className={`${isMobile ? (mobileDetailOpen ? "hidden" : "flex-1 w-full") : "md:w-[304px] lg:w-[330px] max-md:max-h-[42%] shrink-0 md:border-r max-md:border-b"} flex flex-col min-h-0`}
             style={{ borderColor: "var(--veil-hairline)" }}
           >
-            <div className="px-4 md:px-6 pt-2.5 shrink-0" style={{ borderBottom: "1px solid var(--veil-hairline)" }}>
+            <div className="px-4 md:px-6 pt-2.5 shrink-0 border-b border-hairline">
               <UnderlineTabs tabs={filterTabs} active={filter} onSelect={setFilter} className="flex items-center gap-5" />
             </div>
             <div className="flex-1 overflow-y-auto veil-scroll px-3 py-2.5 space-y-1.5" style={mobilePad}>
@@ -295,7 +294,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                   }}
                 >
                   {!isMobile && selected === s.id && !form && (
-                    <span className="absolute left-0 top-3 bottom-3 w-[2.5px] rounded-full" style={{ backgroundColor: "var(--veil-accent)" }} />
+                    <span className="absolute left-0 top-3 bottom-3 w-[2.5px] rounded-full bg-accent" />
                   )}
                   <button
                     type="button"
@@ -318,7 +317,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                     </span>
                     <span className="min-w-0">
                       <strong className="block font-mono-num text-[13.5px] font-semibold truncate">{s.id}</strong>
-                      <span className="mt-0.5 flex items-center gap-2 text-[11px]" style={{ color: "var(--veil-ink-faint)" }}>
+                      <span className="mt-0.5 flex items-center gap-2 text-[11px] text-ink-faint">
                         <span className="inline-flex items-center gap-1">
                           <span
                             className="w-1.5 h-1.5 rounded-full"
@@ -342,7 +341,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                   </div>
                 </div>
               ))}
-              {!shown.length && <p className="py-8 text-center text-[13.5px]" style={VEIL_MUTED}>暂无服务</p>}
+              {!shown.length && <p className="py-8 text-center text-[13.5px] text-ink-muted">暂无服务</p>}
             </div>
           </aside>
 
@@ -355,8 +354,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                 <button
                   type="button"
                   onClick={() => setMobileDetailOpen(false)}
-                  className="inline-flex items-center gap-1 text-[13.5px] font-medium cursor-pointer -ml-1"
-                  style={{ color: "var(--veil-accent)" }}
+                  className="inline-flex items-center gap-1 text-[13.5px] font-medium cursor-pointer -ml-1 text-accent"
                 >
                   <ChevronLeft className="w-4 h-4" />
                   <span>返回服务列表</span>
@@ -383,21 +381,21 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                   <div className="flex items-center justify-between gap-3">
                     <div>
                       <h2 className="text-lg font-medium">{active.id}</h2>
-                      <p className="text-xs mt-1" style={VEIL_MUTED}>{statusLabel(active, view.enabled)}</p>
+                      <p className="text-xs mt-1 text-ink-muted">{statusLabel(active, view.enabled)}</p>
                     </div>
                     <div className="inline-flex gap-2.5 items-center text-sm">
                       <span style={{ color: "var(--veil-ink-secondary)" }}>启用</span>
                       <HairlineSwitch checked={active.enabled} disabled={switchDisabled} ariaLabel={`启用 ${active.id}`} onChange={() => void toggle(active)} />
                     </div>
                   </div>
-                  {active.error && <p role="alert" className="text-sm" style={{ color: "var(--veil-danger)" }}>{active.error}</p>}
-                  <p className="text-xs" style={VEIL_MUTED}>
+                  {active.error && <p role="alert" className="text-sm text-danger">{active.error}</p>}
+                  <p className="text-xs text-ink-muted">
                     {permissionLabel(active)} · {active.tools?.length || 0} 个工具
                   </p>
                   <h3 className="text-[14px] font-semibold">可用工具</h3>
                   <div className="flex flex-wrap gap-1.5">
                     {(active.tools || []).map((t) => (
-                      <span key={t} className="rounded-full px-2 py-1 text-xs" style={{ background: "var(--veil-surface-muted)" }}>
+                      <span key={t} className="rounded-full px-2 py-1 text-xs bg-surface-muted">
                         {t}
                       </span>
                     ))}
@@ -425,7 +423,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                   )}
                   {active.managed === "nowhere" && (
                     <>
-                      <p className="text-xs" style={VEIL_MUTED}>
+                      <p className="text-xs text-ink-muted">
                         旋复 / 乌有乡 ·{" "}
                         <a href="https://github.com/yuyixuanfu/nowhere" target="_blank" rel="noopener noreferrer">原项目</a> ·{" "}
                         <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener noreferrer">CC BY-NC 4.0</a>
@@ -436,7 +434,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                         </button>
                       )}
                       {journey && (
-                        <section className="space-y-3 rounded-xl p-4" style={VEIL_PANEL_STYLE}>
+                        <section className="space-y-3 rounded-xl p-4 veil-card-strong">
                           <div className="flex justify-between items-center">
                             <h3>乌有乡旅程</h3>
                             <button type="button" aria-label="关闭旅程" onClick={() => setJourney(null)}>
@@ -453,8 +451,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                               viewBox="-180 -90 360 180"
                               role="img"
                               aria-label="本次旅程的经纬度路线"
-                              className="w-full rounded-lg"
-                              style={{ background: "var(--veil-surface-muted)" }}
+                              className="w-full rounded-lg bg-surface-muted"
                             >
                               <polyline
                                 points={journey.state!.path!
@@ -470,7 +467,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                           <h4 className="text-sm font-medium">明信片</h4>
                           {journey.postcards?.length ? (
                             journey.postcards.map((card, i) => (
-                              <div key={i} className="rounded-lg p-3 text-sm" style={{ background: "var(--veil-surface-muted)" }}>
+                              <div key={i} className="rounded-lg p-3 text-sm bg-surface-muted">
                                 <strong>{card.stamp?.place}</strong>
                                 <p className="whitespace-pre-wrap">{card.text}</p>
                               </div>
@@ -501,7 +498,7 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                   )}
                 </>
               ) : (
-                <p className="text-sm" style={VEIL_MUTED}>选择一个服务</p>
+                <p className="text-sm text-ink-muted">选择一个服务</p>
               )}
             </div>
           </div>

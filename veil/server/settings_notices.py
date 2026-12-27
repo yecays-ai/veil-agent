@@ -117,8 +117,14 @@ def post_category_budget(hub, body):
         if hub.stopping or hub.stopped or hub.chat is None:
             return (409, {'error': '服务正在退出。'})
     try:
-        before = hub.activity.snapshot()
-        values = hub.activity.set_budget_limits(body.get('limits'))
+        limits, previous = body.get('limits'), body.get('previous_limits')
+        with hub.activity.lock:
+            before = hub.activity.snapshot()
+            if isinstance(previous, dict) and isinstance(limits, dict) and any(
+                k in before and previous.get(k) != format_cny(before[k]) for k in limits
+            ):
+                return 409, {'error': '预算已在另一端修改，请核对后再保存。'}
+            values = hub.activity.set_budget_limits(limits)
         hub.activity.bind(hub.chat)
     except (UserError, OSError) as exc:
         return (400 if isinstance(exc, UserError) else 500, {'error': str(exc)})

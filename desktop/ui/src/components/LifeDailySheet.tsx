@@ -1,8 +1,8 @@
 import React, { useState } from "react";
 import { ArrowUp, Check, Plus, Repeat, Trash2 } from "lucide-react";
 import { formatChineseDate, getWeekdayLabel, MONTH_CN, parseDateKey } from "./CalendarMonth";
-import { editAllowed, followupLabel, newCreateId, recurring, todoToggleBody, type Kind, type Life, type OwnerFilter, type Row } from "./lifeRecordsModel";
-import { VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
+import { editAllowed, followupLabel, recordTarget, recurring, todoToggleBody, type Kind, type Life, type OwnerFilter, type Row } from "./lifeRecordsModel";
+import { VEIL_ACCENT_STYLE } from "./uiPrimitives";
 
 const CHIPS: readonly (readonly [Kind, string])[] = [
   ["note", "待办"],
@@ -84,7 +84,7 @@ export function LifeDailySheet({
             time: captureKind === "event" ? captureTime : "",
             repeat: captureKind === "note" && captureDaily ? "daily" : "none",
           };
-    if (await action({ ...payload, create_id: newCreateId() })) setCaptureText("");
+    if (await action(payload)) setCaptureText(value => value === captureText ? "" : value);
   }
 
   const placeholder = {
@@ -108,7 +108,7 @@ export function LifeDailySheet({
           <span className="font-editorial text-[52px] leading-[0.86] font-semibold tabular-nums">{String(parsed.day).padStart(2, "0")}</span>
           <div className="pb-0.5">
             <div className="text-[13px] font-medium">{MONTH_CN[parsed.monthIndex]} · {getWeekdayLabel(selected)}</div>
-            <div className="text-[11.5px] mt-0.5 flex items-center gap-1.5" style={VEIL_MUTED}>
+            <div className="text-[11.5px] mt-0.5 flex items-center gap-1.5 text-ink-muted">
               {chatCount > 0 ? (
                 <>
                   <span className="font-mono-num">聊了 {chatCount} 条</span>
@@ -118,8 +118,7 @@ export function LifeDailySheet({
                       <button
                         type="button"
                         onClick={() => onJumpToChatDate(selected)}
-                        className="underline decoration-dotted underline-offset-4 cursor-pointer hover:opacity-80"
-                        style={{ color: "var(--veil-accent)" }}
+                        className="underline decoration-dotted underline-offset-4 cursor-pointer hover:opacity-80 text-accent"
                       >
                         看当天聊天
                       </button>
@@ -156,7 +155,7 @@ export function LifeDailySheet({
               >
                 {mood ? mood.emoji : empty}
               </span>
-              <span className="text-[10.5px]" style={VEIL_MUTED}>{name}</span>
+              <span className="text-[10.5px] text-ink-muted">{name}</span>
             </button>
           ))}
         </div>
@@ -165,30 +164,30 @@ export function LifeDailySheet({
       <div className="py-4 space-y-5 flex-1">
         <div>
           <div className="flex items-center justify-between mb-2">
-            <span className="text-[12px] font-semibold" style={VEIL_MUTED}>当日安排</span>
-            <span className="font-mono-num text-[11px]" style={{ color: "var(--veil-ink-faint)" }}>{daySchedules.length} 项</span>
+            <span className="text-[12px] font-semibold text-ink-muted">当日安排</span>
+            <span className="font-mono-num text-[11px] text-ink-faint">{daySchedules.length} 项</span>
           </div>
           {daySchedules.length === 0 ? (
-            <p className="text-[12.5px]" style={{ color: "var(--veil-ink-faint)" }}>无日程</p>
+            <p className="text-[12.5px] text-ink-faint">无日程</p>
           ) : (
             <div className="relative pl-4 space-y-3">
-              <span className="absolute left-[5px] top-2 bottom-2 w-px" style={{ backgroundColor: "var(--veil-hairline)" }} aria-hidden="true" />
+              <span className="absolute left-[5px] top-2 bottom-2 w-px bg-hairline" aria-hidden="true" />
               {daySchedules.map((sch) => (
                 <div key={sch.id} className="group relative flex items-start justify-between gap-2">
-                  <span className="absolute -left-[14px] top-1.5 w-2 h-2 rounded-full" style={{ backgroundColor: "var(--veil-accent)" }} aria-hidden="true" />
+                  <span className="absolute -left-[14px] top-1.5 w-2 h-2 rounded-full bg-accent" aria-hidden="true" />
                   <button type="button" className="min-w-0 text-left cursor-pointer" onClick={() => onOpenDetail(sch)}>
                     <div className="flex items-baseline gap-2">
-                      <span className="font-mono-num text-[11.5px] font-medium shrink-0" style={{ color: "var(--veil-accent)" }}>{sch.time || "全天"}</span>
+                      <span className="font-mono-num text-[11.5px] font-medium shrink-0 text-accent">{sch.time || "全天"}</span>
                       <span className="text-[13px] leading-snug">{sch.title}</span>
                     </div>
-                    <div className="text-[11px] mt-0.5" style={{ color: "var(--veil-ink-faint)" }}>
+                    <div className="text-[11px] mt-0.5 text-ink-faint">
                       {writer(sch.created_by || sch.owner)}{sch.auto_recorded ? " · 聊天约定" : ""}
                     </div>
                   </button>
                   <button
                     type="button"
                     disabled={!editAllowed(sch) || busy}
-                    onClick={() => { if (window.confirm("删除这条日程？")) void action({ id: sch.id, delete: true }); }}
+                    onClick={() => { if (window.confirm("删除这条日程？")) void action({ ...recordTarget(sch), delete: true }); }}
                     className={trashClass}
                     style={{ color: "var(--veil-ink-faint)" }}
                     aria-label="删除日程"
@@ -201,11 +200,11 @@ export function LifeDailySheet({
           )}
         </div>
 
-        <div className="pt-4" style={{ borderTop: "1px solid var(--veil-hairline)" }}>
+        <div className="pt-4 border-t border-hairline">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-[12px] font-semibold" style={VEIL_MUTED}>待办与日常</span>
-            <span className="font-mono-num text-[11px]" style={{ color: "var(--veil-ink-faint)" }}>
-              <button type="button" onClick={toggleHistory} className="mr-2 cursor-pointer" style={{ color: "var(--veil-accent)" }}>
+            <span className="text-[12px] font-semibold text-ink-muted">待办与日常</span>
+            <span className="font-mono-num text-[11px] text-ink-faint">
+              <button type="button" onClick={toggleHistory} className="mr-2 cursor-pointer text-accent">
                 {filter === "completed" ? "当日" : "历史"}
               </button>
               {dayTodos.filter(todoDone).length}/{dayTodos.length} 已完成
@@ -238,14 +237,14 @@ export function LifeDailySheet({
                   </button>
                   <button type="button" onClick={() => onOpenDetail(todo)} className="flex-1 min-w-0 text-left cursor-pointer">
                     <span className={`text-[13px] truncate ${done ? "line-through opacity-50" : ""}`}>{todo.title}</span>
-                    {followup && <span className="ml-2 text-[11px]" style={VEIL_MUTED}>{followup}</span>}
+                    {followup && <span className="ml-2 text-[11px] text-ink-muted">{followup}</span>}
                   </button>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {recurring(todo) && <Repeat className="w-3 h-3 opacity-50" style={{ color: "var(--veil-ink-faint)" }} />}
+                    {recurring(todo) && <Repeat className="w-3 h-3 opacity-50 text-ink-faint" />}
                     <button
                       type="button"
                       disabled={!editAllowed(todo) || busy}
-                      onClick={() => { if (window.confirm("删除这条待办？")) void action({ id: todo.id, delete: true }); }}
+                      onClick={() => { if (window.confirm("删除这条待办？")) void action({ ...recordTarget(todo), delete: true }); }}
                       className={trashClass}
                       style={{ color: "var(--veil-ink-faint)" }}
                       aria-label="删除待办"
@@ -257,15 +256,15 @@ export function LifeDailySheet({
               );
             })}
           </div>
-          {!!data?.folded && <p className="text-xs" style={VEIL_MUTED}>另有 {data.folded} 条已完成便签已折叠；可从聊天中的原记录打开。</p>}
+          {!!data?.folded && <p className="text-xs text-ink-muted">另有 {data.folded} 条已完成便签已折叠</p>}
         </div>
 
-        <button type="button" onClick={onOpenMore} className="text-[11.5px] cursor-pointer" style={{ color: "var(--veil-accent)" }}>
+        <button type="button" onClick={onOpenMore} className="text-[11.5px] cursor-pointer text-accent">
           更多记录选项
         </button>
       </div>
 
-      <form onSubmit={submitCapture} className="rounded-[20px] p-2.5 space-y-2" style={{ backgroundColor: "var(--veil-surface-muted)", border: "1px solid var(--veil-hairline)" }}>
+      <form onSubmit={submitCapture} className="rounded-[20px] p-2.5 space-y-2 bg-surface-muted border border-hairline">
         <div className="flex items-center gap-1 overflow-x-auto veil-no-scrollbar">
           {CHIPS.map(([id, label]) => {
             const active = captureKind === id;
@@ -289,7 +288,7 @@ export function LifeDailySheet({
 
         {captureKind === "event" && (
           <div className="flex items-center gap-2 px-1">
-            <span className="text-[11px]" style={VEIL_MUTED}>时间</span>
+            <span className="text-[11px] text-ink-muted">时间</span>
             <input type="time" value={captureTime} onChange={(e) => setCaptureTime(e.target.value)} className={miniInputClass} style={strongBg} />
           </div>
         )}

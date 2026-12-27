@@ -13,12 +13,11 @@ const paletteKeys = ["shell-solid", "surface-strong", "surface-muted", "ink", "i
 function bookkeepingRequest(path: unknown, body: unknown) {
   const only = (v: unknown, keys: string[]): v is Record<string, unknown> =>
     !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every((k) => keys.includes(k));
+  const limitKeys = path === "/api/models" ? ["daily_cny", "monthly_cny"] : ["autonomy", "daily_max_runs", "glance"];
   const budget =
-    (path === "/api/models" && only(body, ["limits"]) && only(body.limits, ["daily_cny", "monthly_cny"])) ||
-    (path === "/api/budget/category" &&
-      only(body, ["limits"]) &&
-      only(body.limits, ["autonomy", "daily_max_runs", "glance"])) ||
-    (path === "/api/experience-memory" && only(body, ["daily_budget_cny"])) ||
+    ((path === "/api/models" || path === "/api/budget/category") && only(body, ["limits", "previous_limits"]) &&
+      only(body.limits, limitKeys) && only(body.previous_limits, limitKeys)) ||
+    (path === "/api/experience-memory" && only(body, ["daily_budget_cny", "previous_daily_budget_cny"])) ||
     (path === "/api/brain/consolidation/settings" &&
       only(body, ["values", "expected_revision"]) &&
       only(body.values, ["enabled", "daily_budget_cny", "interval_hours", "max_runs_per_day"]));
@@ -35,16 +34,16 @@ export function BookkeepingView({
   theme,
   userName,
   characterName,
+  revision,
   view = "home",
-  member = "lan",
   onExit,
   phoneShell = false,
 }: {
   theme: ThemeId;
   userName: string;
   characterName: string;
+  revision: number;
   view?: "home" | "wallet" | "api_budget";
-  member?: "lan" | "peter";
   onExit?: () => void;
   phoneShell?: boolean;
 }) {
@@ -78,7 +77,6 @@ export function BookkeepingView({
     const palette = Object.fromEntries(paletteKeys.map((key) => [key, style.getPropertyValue("--veil-" + key).trim()]));
     const { safeTop, safeBottom } = readSafeInsets();
     target.postMessage({ type: "bookkeepingTheme", theme: themeRef.current, memberNames: namesRef.current, palette, safeTop, safeBottom }, TARGET_ORIGIN);
-    target.postMessage({ type: "bookkeepingRefresh", alpha: 0.78, refresh: false }, TARGET_ORIGIN);
   };
 
   useLayoutEffect(() => {
@@ -120,7 +118,11 @@ export function BookkeepingView({
     };
   }, [theme, phoneShell, userName, characterName]);
 
-  const params = new URLSearchParams({ view, member, ...(phoneShell ? { phone: "1" } : {}) });
+  useEffect(() => {
+    if (revision) frame.current?.contentWindow?.postMessage({ type: "bookkeepingRefresh" }, TARGET_ORIGIN);
+  }, [revision]);
+
+  const params = new URLSearchParams({ view, member: "lan", ...(phoneShell ? { phone: "1" } : {}) });
   return (
     <iframe
       ref={frame}

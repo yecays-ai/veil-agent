@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Play, Pause } from "lucide-react";
 import type { ChatMessage, ChatMedia, ChatAttachment } from "../types/veil";
 import { api } from "../liveChat";
-import { errorMessage, useAsyncTask, VEIL_MUTED } from "./uiPrimitives";
+import { errorMessage, useAsyncTask } from "./uiPrimitives";
 import { createPhotoStack } from "./vendor/chat-photo-stack.js";
 import "./vendor/chat-photo-stack.css";
 
@@ -167,15 +167,14 @@ function AttachmentCard({ message, attachment: a }: { message: ChatMessage; atta
     return <LiveMedia message={{ ...message, media: { ...a, kind: "image" } }} />;
   return (
     <section
-      className="rounded-[18px] p-3 max-w-[280px]"
-      style={{ background: "var(--veil-surface-strong)", border: "1px solid var(--veil-hairline)" }}
+      className="rounded-[18px] p-3 max-w-[280px] bg-surface-strong border border-hairline"
     >
       <div className="flex gap-2 justify-between items-baseline">
         <strong className="text-sm break-all">{a.name || "附件"}</strong>
         <span className="text-xs whitespace-nowrap">{a.size >= 1024 ? `${(a.size / 1024).toFixed(1)} KB` : `${a.size} B`}</span>
       </div>
       {a.view === "html" && a.mime === "text/html" ? (
-        <button type="button" disabled={busy} className="text-sm mt-2" style={{ color: "var(--veil-accent)" }} onClick={() => act(false)}>
+        <button type="button" disabled={busy} className="text-sm mt-2 text-accent" onClick={() => act(false)}>
           在浏览器中打开
         </button>
       ) : a.view === "text" && a.mime === "text/plain" ? (
@@ -400,16 +399,14 @@ function LiveMediaItem({
     return (
       <div className="max-w-full" data-voice-transcript-available={Boolean(transcript) || undefined}>
         <div
-          className="inline-flex items-center gap-3 rounded-[18px] px-3 py-2"
-          style={{ backgroundColor: "var(--veil-surface-strong)", border: "1px solid var(--veil-hairline)", color: "var(--veil-ink)" }}
+          className="inline-flex items-center gap-3 rounded-[18px] px-3 py-2 bg-surface-strong border border-hairline text-ink"
         >
           <button
             type="button"
             aria-label={playing ? "暂停语音" : "播放语音"}
             title={playing ? "暂停语音" : "播放语音"}
             disabled={!url || failed}
-            className="w-8 h-8 rounded-full grid place-items-center shrink-0 cursor-pointer disabled:opacity-40"
-            style={{ color: "var(--veil-accent-ink)", backgroundColor: "var(--veil-accent)" }}
+            className="w-8 h-8 rounded-full grid place-items-center shrink-0 cursor-pointer disabled:opacity-40 text-accent-ink bg-accent"
             onClick={() => {
               const el = audio.current;
               if (el) el.paused ? void el.play().catch(() => setFailed(true)) : el.pause();
@@ -422,7 +419,7 @@ function LiveMediaItem({
               <span key={i} className="w-[2px] rounded-full" style={{ height: h, backgroundColor: "var(--veil-accent)", opacity: playing ? 1 : 0.65 }} />
             ))}
           </span>
-          <span data-voice-clock className="text-[11px] tabular-nums whitespace-nowrap" style={VEIL_MUTED}>
+          <span data-voice-clock className="text-[11px] tabular-nums whitespace-nowrap text-ink-muted">
             {remaining === 0 ? "0:00" : formatClock(remaining ?? duration)}
           </span>
           <audio
@@ -441,11 +438,11 @@ function LiveMediaItem({
             onEnded={() => { setPlaying(false); setRemaining(null); reportVoice("played_complete"); }}
             onError={() => setFailed(true)}
           />
-          {media.delivery_error && <span role="status" className="text-[11px]" style={{ color: "var(--veil-danger)" }}>{media.delivery_error}</span>}
-          {failed && <span role="status" className="text-[11px]" style={{ color: "var(--veil-danger)" }}>录音不可用</span>}
+          {media.delivery_error && <span role="status" className="text-[11px] text-danger">{media.delivery_error}</span>}
+          {failed && <span role="status" className="text-[11px] text-danger">录音不可用</span>}
         </div>
         {!compact && showTranscript && (
-          <p className="mt-1.5 text-[13px] leading-relaxed whitespace-pre-wrap" style={{ color: "var(--veil-ink-secondary)" }}>
+          <p className="mt-1.5 text-[13px] leading-relaxed whitespace-pre-wrap text-ink-secondary">
             {transcript || transcriptStatus || (media.transcription_pending ? "正在转写…" : media.transcription_error || "暂无转写")}
           </p>
         )}
@@ -476,7 +473,6 @@ const MIME_BY_EXT: Record<string, string> = {
 };
 const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
-// Preserve the existing upload limits and native media kinds; compress oversized photos only.
 export async function prepareChatFile(file: File): Promise<File> {
   const mime = file.type || MIME_BY_EXT[file.name.toLowerCase().split(".").at(-1) || ""] || "";
   if (!IMAGE_MIMES.has(mime) && !["application/pdf", "video/mp4", "video/webm", "video/quicktime"].includes(mime))

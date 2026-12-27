@@ -3,7 +3,7 @@ import { ContextOverview, type LiveContext } from "./ContextOverview";
 import { RequestStepDetails, type RequestDetail } from "./RequestStepDetails";
 import { WorkbenchRow, workbenchSplitClass, type WorkbenchPaneStatus } from "./WorkbenchInstructionsPane";
 import { api } from "../liveChat";
-import { VEIL_ACCENT_STYLE, VEIL_MUTED, formatShortTime, useAsyncTask } from "./uiPrimitives";
+import { VEIL_ACCENT_STYLE, formatShortTime, useAsyncTask } from "./uiPrimitives";
 
 type RequestSummary = {
   request_id: string;
@@ -72,7 +72,7 @@ export function WorkbenchSnapshotsPane({
 
   return (
     <div hidden={!active} className={active ? "flex-1 flex flex-col min-h-0 overflow-hidden veil-stage-enter" : "hidden"}>
-      {task.error && <p role="alert" className="text-sm px-5 py-2" style={{ color: "var(--veil-danger)" }}>{task.error}</p>}
+      {task.error && <p role="alert" className="text-sm px-5 py-2 text-danger">{task.error}</p>}
       {task.busy && !snapshots.length && <p className="text-sm px-5 py-2">读取中…</p>}
       {readContext && <ContextOverview read={readContext} readOnly={readOnlyContext} />}
       <div className={workbenchSplitClass(isMobile)}>
@@ -90,7 +90,7 @@ export function WorkbenchSnapshotsPane({
               onClick={() => void selectRequest(r.request_id)}
             >
               <strong className="text-[13px]">{r.kind || "请求"} · {formatShortTime(r.created_at)}</strong>
-              <div className="text-xs mt-1" style={VEIL_MUTED}>
+              <div className="text-xs mt-1 text-ink-muted">
                 {r.model} · {r.steps || 1} 次 · 约 {r.estimated_tokens ?? "—"} tokens
               </div>
             </WorkbenchRow>
@@ -99,7 +99,7 @@ export function WorkbenchSnapshotsPane({
         <section className={isMobile ? "space-y-5" : "flex-1 overflow-y-auto veil-scroll px-9 py-7 min-w-0"}>
           <div className="max-w-[780px] space-y-6">
             {!request || !current ? (
-              <p className="text-sm" style={VEIL_MUTED}>选择一轮请求</p>
+              <p className="text-sm text-ink-muted">选择一轮请求</p>
             ) : (
               <>
                 <div className="flex items-center justify-between gap-3">
@@ -124,7 +124,7 @@ export function WorkbenchSnapshotsPane({
                     </div>
                   )}
                 </div>
-                <p className="text-xs mt-1" style={VEIL_MUTED}>
+                <p className="text-xs mt-1 text-ink-muted">
                   {formatShortTime(current.created_at)} · {current.sent === false ? "未发送" : current.sent === true ? "已发起" : "发送状态未记录"} · 约 {current.estimated_tokens ?? "—"} tokens
                 </p>
                 <RequestStepDetails

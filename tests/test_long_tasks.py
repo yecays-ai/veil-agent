@@ -40,6 +40,19 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(edited['progress'][0]['text'], 'Saved evidence.')
         self.assertEqual(self.tasks.read()['updated_by'], 'user')
 
+    def test_life_edits_keep_new_progress_but_reject_a_stale_title(self):
+        from veil.life.life_records import edit_desktop_record
+        task_id = self.create()
+        chat = SimpleNamespace(long_tasks=self.tasks)
+        stale = {'id': 'long-task:' + task_id, 'title': 'Original', 'content': 'Edit', 'expected_revision': 0}
+        self.tasks.invoke('quest_update', {'action': 'update', 'task_id': task_id, 'progress_update': 'Done A'})
+        status, result = edit_desktop_record(chat, dict(stale, title='New plan'))
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result['record']['progress'][0]['text'], 'Done A')
+        chat.long_tasks = LongTaskStore(self.store, 'peter')
+        self.assertEqual(edit_desktop_record(chat, stale)[0], 400)
+        self.assertEqual(chat.long_tasks.read()['title'], 'New plan')
+
     def test_lan_can_complete_from_life_page_without_typing_evidence(self):
         from veil.life.life_records import edit_desktop_record
         task_id = self.create()

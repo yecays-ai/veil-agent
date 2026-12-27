@@ -5,16 +5,8 @@ import { api } from "../liveChat";
 import { PeterAvatar, SparkFlameIcon } from "./icons/VeilIcons";
 import { PROFILE_COVER } from "./VeilWallpaperLayer";
 import { ImageFilePicker, useImageCrop } from "./ImagePicker";
-import {
-  VEIL_ACCENT_STYLE,
-  VEIL_MUTED,
-  VEIL_PANEL_STYLE,
-  errorMessage,
-  useAsyncTask,
-  useStoredString,
-} from "./uiPrimitives";
+import { VEIL_ACCENT_STYLE, VEIL_PANEL_STYLE, errorMessage, useAsyncTask, useStoredString } from "./uiPrimitives";
 
-/** Profiles backed by VEIL’s existing identity and interaction records. */
 type PageSection = { text: string; versions?: { name: string; time: number }[] };
 type PersonaPage = {
   persona: PageSection;
@@ -169,7 +161,7 @@ export function LiveProfileView({
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-[15.5px] font-semibold">{label}</h2>
         {edit !== kind && (
-          <button type="button" className="text-[12px] cursor-pointer" style={{ color: "var(--veil-accent)" }} onClick={() => begin(kind, value)}>
+          <button type="button" className="text-[12px] cursor-pointer text-accent" onClick={() => begin(kind, value)}>
             编辑
           </button>
         )}
@@ -201,7 +193,7 @@ export function LiveProfileView({
           </div>
         </div>
       ) : (
-        <p className="whitespace-pre-wrap text-[13.5px] leading-[1.7]" style={{ color: "var(--veil-ink-secondary)" }}>
+        <p className="whitespace-pre-wrap text-[13.5px] leading-[1.7] text-ink-secondary">
           {value || "还没有填写"}
         </p>
       )}
@@ -332,20 +324,20 @@ export function LiveProfileView({
 
           <div className="mt-3.5 flex items-center gap-2 flex-wrap">
             <h1 className="font-editorial text-[26px] font-medium leading-tight">{displayName}</h1>
-            {displayName !== name && <span className="text-[12px]" style={VEIL_MUTED}>({name})</span>}
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px]" style={{ background: "var(--veil-accent-soft)", color: "var(--veil-accent)" }}>
+            {displayName !== name && <span className="text-[12px] text-ink-muted">({name})</span>}
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-accent-soft text-accent">
               <SparkFlameIcon className="w-3 h-3" active={streakLitToday} />
               {streakDays}
             </span>
           </div>
-          {daysTogether > 0 && <p className="mt-1 text-[12px]" style={VEIL_MUTED}>在一起第 {daysTogether} 天</p>}
-          <p className="mt-2.5 text-[13.5px]" style={{ color: "var(--veil-ink-secondary)" }}>
+          {daysTogether > 0 && <p className="mt-1 text-[12px] text-ink-muted">在一起第 {daysTogether} 天</p>}
+          <p className="mt-2.5 text-[13.5px] text-ink-secondary">
             {side ? side.signature || "还没有签名" : ""}
           </p>
         </div>
 
         {(loadError || task.error) && (
-          <p role="alert" className="px-2 sm:px-5 mt-4 text-[12px]" style={{ color: "var(--veil-danger)" }}>
+          <p role="alert" className="px-2 sm:px-5 mt-4 text-[12px] text-danger">
             {[loadError, task.error].filter(Boolean).join(" · ")}
           </p>
         )}
@@ -390,10 +382,10 @@ export function LiveProfileView({
           )}
 
           {relationship && member === "user" && relationship.character.remark && (
-            <p className="text-[12px]" style={VEIL_MUTED}>{otherName} 给我的备注：{relationship.character.remark}</p>
+            <p className="text-[12px] text-ink-muted">{otherName} 给我的备注：{relationship.character.remark}</p>
           )}
 
-          {!page && !loadError && <p className="text-[13px]" style={VEIL_MUTED}>正在读取…</p>}
+          {!page && !loadError && <p className="text-[13px] text-ink-muted">正在读取…</p>}
         </div>
       </div>
     </div>

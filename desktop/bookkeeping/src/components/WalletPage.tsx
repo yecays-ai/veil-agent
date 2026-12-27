@@ -1,6 +1,6 @@
 import { useMemberNames } from '../ledger/memberNames';
 import {Segmented} from './Segmented';
-import {BottomSheet,sheetPanelClass} from './BottomSheet';
+import {BottomSheet, SheetClose, sheetPanelClass} from './BottomSheet';
 import React, { useState } from 'react';
 import {
   Banknote,
@@ -10,7 +10,6 @@ import {
   Plus,
   Smartphone,
   Sparkles,
-  X,
 } from 'lucide-react';
 import {newId, formatCurrency, formatSignedCurrency } from '../ledger/ledger';
 import {
@@ -20,7 +19,6 @@ import {
   RealAccount,
   WalletProfile,
 } from '../types/ledger';
-import { WarmCategoryIcon } from './HandDrawnIcons';
 import {
   PeterActionSheet,
   PeterSheetActionMode, receiptLabel,
@@ -33,8 +31,7 @@ interface WalletPageProps {
   lanWallet: WalletProfile;
   accounts: RealAccount[];
   peterWalletState: PeterWalletState;
-  todayApiCost: number;
-  dailyApiLimit: number;
+  apiLink?: React.ReactNode;
   onPeterAction: (payload: {
     mode: PeterSheetActionMode;
     amount: number;
@@ -43,7 +40,68 @@ interface WalletPageProps {
   onSelectReceipt: (receipt: PeterReceiptItem) => void;
   onAddAccount: (account: RealAccount) => Promise<boolean>;
   onDeleteAccount:(account: RealAccount)=>Promise<boolean>;
-  onOpenApiBudget: () => void;
+}
+
+const accountKinds = {
+  bank: {name: '银行卡', Icon: CreditCard},
+  wechat: {name: '微信', Icon: Smartphone},
+  alipay: {name: '支付宝', Icon: Smartphone},
+  cash: {name: '现金', Icon: Banknote},
+};
+const inputClass = 'w-full h-11 rounded-[14px] bg-ledger-shell-solid border border-ledger-border px-3.5 text-[13px]';
+
+function AccountEditor({initial, onClose, onAddAccount, onDeleteAccount}:
+  Pick<WalletPageProps, 'onAddAccount' | 'onDeleteAccount'> & {initial: RealAccount; onClose: () => void}) {
+  const [account, setAccount] = useState(initial);
+  const [amount, setAmount] = useState(String(initial.balance));
+  const [saving, setSaving] = useState(false);
+  const isNew = !initial.original;
+  const title = isNew ? '新增账户' : '编辑账户';
+  const fixed = initial.id === 'alipay';
+  const close = () => { if (!saving) onClose(); };
+
+  async function save(remove: boolean) {
+    if (saving || (remove && !confirm('删除此账户？'))) return;
+    if (!remove && (!account.name.trim() || !amount.trim() || !Number.isFinite(Number(amount)))) return;
+    setSaving(true);
+    try {
+      const ok = remove ? await onDeleteAccount(initial) : await onAddAccount({...account, balance: Number(amount)});
+      if (ok) onClose();
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <BottomSheet label={title} onClose={close}>
+      <form className={sheetPanelClass} onSubmit={e => { e.preventDefault(); void save(false); }}>
+        <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3.5" />
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="text-[16px] font-semibold">{title}</h3>
+          <SheetClose onClose={close} />
+        </div>
+        <fieldset className="space-y-2.5" disabled={saving}>
+          <input aria-label="账户名称" required maxLength={24} value={account.name} className={inputClass}
+            onChange={e => setAccount({...account, name: e.target.value})} placeholder="账户名称（如：信用卡、外币卡）" />
+          <select aria-label="账户类型" disabled={fixed} value={account.kind} className={inputClass}
+            onChange={e => setAccount({...account, kind: e.target.value as RealAccount['kind']})}>
+            {Object.entries(accountKinds).map(([id, kind]) => <option key={id} value={id}>{kind.name}</option>)}
+          </select>
+          <label className={inputClass + ' flex items-center gap-1.5'}>
+            <span className="text-sm text-ledger-ink-muted">余额 ¥</span>
+            <input aria-label="余额" required type="number" step=".01" placeholder="0.00" value={amount}
+              onChange={e => setAmount(e.target.value)} className="flex-1 bg-transparent font-serif-num text-[16px]" />
+          </label>
+          <button disabled={!account.name.trim()} type="submit"
+            className="w-full h-11 rounded-[14px] bg-ledger-ink text-ledger-surface-strong text-[13.5px] font-medium">
+            {isNew ? '添加账户' : '保存余额'}
+          </button>
+          {!isNew && !fixed && <button type="button" className="w-full text-[#C8645E] text-sm py-2"
+            onClick={() => void save(true)}>删除账户</button>}
+        </fieldset>
+      </form>
+    </BottomSheet>
+  );
 }
 
 export const WalletPage: React.FC<WalletPageProps> = ({
@@ -52,19 +110,15 @@ export const WalletPage: React.FC<WalletPageProps> = ({
   lanWallet,
   accounts,
   peterWalletState,
-  todayApiCost,
-  dailyApiLimit,
+  apiLink,
   onPeterAction,
   onSelectReceipt,
   onAddAccount,
   onDeleteAccount,
-  onOpenApiBudget,
 }) => {
   const [peterActionMode, setPeterActionMode] = useState<PeterSheetActionMode | null>(null);
   const names = useMemberNames();
   const [editingAccount, setEditingAccount] = useState<RealAccount | null>(null);
-  const [accountBalanceText, setAccountBalanceText] = useState('');
-  const [saving,setSaving]=useState(false);
 
   const totalGap = peterWalletState.goalRemaining;
   const goalProgress =
@@ -73,43 +127,35 @@ export const WalletPage: React.FC<WalletPageProps> = ({
       : 0;
   const isGoalAchieved = peterWalletState.goalAmount > 0 && totalGap === 0;
 
-  const renderAccountIcon = (kind: RealAccount['kind']) => {
-    switch (kind) {
-      case 'bank':
-        return <CreditCard className="w-4 h-4 stroke-[1.8]" />;
-      case 'wechat':
-      case 'alipay':
-        return <Smartphone className="w-4 h-4 stroke-[1.8]" />;
-      case 'cash':
-        return <Banknote className="w-4 h-4 stroke-[1.8]" />;
-    }
-  };
-
-  const openAccountEditor = (acc: RealAccount) => {
-    setEditingAccount(acc);
-    setAccountBalanceText(String(acc.balance));
-  };
-
-  const isNew = !editingAccount?.original;
-  const newAccount=()=>openAccountEditor({id:newId(),name:'',subtitle:'自定义账户',kind:'bank',accentColor:'#95779E',balance:0});
-  const saveAccount=async(e:React.FormEvent)=>{
-    e.preventDefault();if(!editingAccount||saving)return;
-    const balance=Number(accountBalanceText);
-    if(!editingAccount.name.trim()||!accountBalanceText.trim()||!Number.isFinite(balance))return;
-    setSaving(true);try{if(await onAddAccount({...editingAccount,balance}))setEditingAccount(null)}finally{setSaving(false)}
-  };
+  function action(mode: PeterSheetActionMode, label: string) {
+    const pocket = mode === 'reward' || mode === 'expense' || mode === 'fine';
+    const base = pocket ? 'h-9 rounded-full bg-ledger-surface-strong shadow-xs' : 'h-8 px-3.5 rounded-[10px] bg-ledger-shell-solid';
+    return (
+      <button type="button" onClick={() => setPeterActionMode(mode)}
+        disabled={mode === 'withdraw' && peterWalletState.piggyBalance <= 0}
+        className={base + ' border border-ledger-border text-xs font-medium hover:bg-ledger-surface-muted disabled:opacity-40 ' +
+          (mode === 'fine' ? 'text-[#C8645E]' : 'text-ledger-ink')}>
+        {label}
+      </button>
+    );
+  }
+  const newAccount = () => setEditingAccount({
+    id: newId(), name: '', subtitle: '自定义账户', kind: 'bank', accentColor: '#95779E', balance: 0,
+  });
   return (
     <div className={onChangeMember ? 'px-4 pt-2 pb-6 space-y-4' : 'space-y-4'}>
       {onChangeMember && (
-        <Segmented label="钱包成员" className="grid grid-cols-2 gap-1 p-1 rounded-[14px] bg-ledger-surface-muted" buttonClass="h-9 rounded-[11px] text-[12.5px] inline-flex items-center justify-center gap-1.5" value={activeMember}
-          options={[{id:'peter',label:<><MinimalSpiderMark className="w-3.5 h-3.5 text-[#537391]"/>{names.peter} 的小钱包</>},{id:'lan',label:<><SilkHeartMark className="w-3.5 h-3.5 text-[#C8645E]"/>{names.lan} 的账户</>}]} onChange={onChangeMember}/>
-
+        <Segmented label="钱包成员" value={activeMember} onChange={onChangeMember}
+          className="grid grid-cols-2 gap-1 p-1 rounded-[14px] bg-ledger-surface-muted"
+          buttonClass="h-9 rounded-[11px] text-[12.5px] inline-flex items-center justify-center gap-1.5"
+          options={[
+            {id: 'peter', label: <><MinimalSpiderMark className="size-3.5 text-[#537391]" />{names.peter} 的小钱包</>},
+            {id: 'lan', label: <><SilkHeartMark className="size-3.5 text-[#C8645E]" />{names.lan} 的账户</>},
+          ]} />
       )}
 
-      {/* === PETER'S VIRTUAL POCKET WALLET === */}
       {activeMember === 'peter' ? (
         <div className="space-y-4">
-          {/* 1. Peter Pocket Card (Linen Parchment) */}
           <section
             aria-label={names.peter + " 的口袋零花钱"}
             className="rounded-[24px] bookkeeping-linen border border-[#E0D5C5] px-5 pt-4 pb-3.5 shadow-[0_10px_28px_-16px_rgba(61,51,42,0.16)]"
@@ -124,33 +170,13 @@ export const WalletPage: React.FC<WalletPageProps> = ({
               {formatSignedCurrency(peterWalletState.pocketBalance)}
             </div>
 
-            {/* Three Independent Quick Actions: +奖励 / -支出 / -罚款 */}
             <div className="mt-4 grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => setPeterActionMode('reward')}
-                className="h-9 rounded-full bg-ledger-surface-strong border border-ledger-border text-[12px] font-medium text-ledger-ink shadow-[0_1px_2px_rgba(61,51,42,0.04)] hover:bg-ledger-shell-solid active:scale-[0.97] transition-all whitespace-nowrap"
-              >
-                + 奖励
-              </button>
-              <button
-                type="button"
-                onClick={() => setPeterActionMode('expense')}
-                className="h-9 rounded-full bg-ledger-surface-strong border border-ledger-border text-[12px] font-medium text-ledger-ink shadow-[0_1px_2px_rgba(61,51,42,0.04)] hover:bg-ledger-shell-solid active:scale-[0.97] transition-all whitespace-nowrap"
-              >
-                − 支出
-              </button>
-              <button
-                type="button"
-                onClick={() => setPeterActionMode('fine')}
-                className="h-9 rounded-full bg-ledger-surface-strong border border-ledger-border text-[12px] font-medium text-[#C8645E] shadow-[0_1px_2px_rgba(61,51,42,0.04)] hover:bg-[#FAF0EF] active:scale-[0.97] transition-all whitespace-nowrap"
-              >
-                − 罚款
-              </button>
+              {action('reward', '+ 奖励')}
+              {action('expense', '− 支出')}
+              {action('fine', '− 罚款')}
             </div>
           </section>
 
-          {/* 2. 储蓄罐 (Piggy Bank & Goal Progress) */}
           <section aria-label="储蓄罐与目标" className="warm-card rounded-[22px] px-4 py-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
@@ -192,7 +218,6 @@ export const WalletPage: React.FC<WalletPageProps> = ({
               )}
             </div>
 
-            {/* Progress Track */}
             <div className="mt-3 h-[6px] w-full rounded-full bg-ledger-surface-muted overflow-hidden">
               <div
                 className="h-full rounded-full transition-all duration-300"
@@ -203,37 +228,15 @@ export const WalletPage: React.FC<WalletPageProps> = ({
               />
             </div>
 
-            {/* Piggy Bank Actions */}
             <div className="mt-3.5 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPeterActionMode('save')}
-                  className="h-8 px-3.5 rounded-[10px] bg-ledger-shell-solid border border-ledger-border text-[12px] font-medium text-ledger-ink hover:bg-ledger-surface-muted active:scale-95 transition-all whitespace-nowrap"
-                >
-                  存一点
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPeterActionMode('withdraw')}
-                  disabled={peterWalletState.piggyBalance <= 0}
-                  className="h-8 px-3.5 rounded-[10px] bg-ledger-shell-solid border border-ledger-border text-[12px] font-medium text-ledger-ink hover:bg-ledger-surface-muted disabled:opacity-40 active:scale-95 transition-all whitespace-nowrap"
-                >
-                  取一点
-                </button>
+                {action('save', '存一点')}
+                {action('withdraw', '取一点')}
               </div>
-
-              <button
-                type="button"
-                onClick={() => setPeterActionMode('goal')}
-                className="h-8 px-3.5 rounded-[10px] bg-ledger-shell-solid border border-ledger-border text-[12px] font-medium text-ledger-ink hover:bg-ledger-surface-muted active:scale-95 transition-all whitespace-nowrap"
-              >
-                设置目标
-              </button>
+              {action('goal', '设置目标')}
             </div>
           </section>
 
-          {/* 3. 零花钱小票 (Receipt Timeline — Tap to Edit/Delete) */}
           <section
             aria-label="零花钱小票"
             className="bg-ledger-surface-strong rounded-[22px] border border-ledger-border shadow-[0_6px_20px_-14px_rgba(61,51,42,0.14)] px-4 pt-4 pb-2"
@@ -244,7 +247,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
 
             {peterWalletState.receipts.length === 0 ? (
               <div className="py-10 text-center text-[12px] text-ledger-ink-muted">
-                小票还是空的，试试上面的奖励或罚款记一笔
+                暂无小票
               </div>
             ) : (
               <div className="divide-y divide-dashed divide-ledger-surface-muted">
@@ -268,15 +271,8 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                         </div>
                       </div>
 
-                      <div
-                        className={`shrink-0 font-serif-num text-[14.5px] font-semibold tabular-nums pt-0.5 ${
-                          isPlus
-                            ? 'text-[#4E8A74]'
-                            : isMinus
-                            ? 'text-[#C8645E]'
-                            : 'text-ledger-ink'
-                        }`}
-                      >
+                      <div className={'shrink-0 font-serif-num text-[14.5px] font-semibold tabular-nums pt-0.5 ' +
+                        (isPlus ? 'text-[#4E8A74]' : isMinus ? 'text-[#C8645E]' : 'text-ledger-ink')}>
                         {isPlus ? '+' : isMinus ? '−' : ''}¥{formatCurrency(item.amount)}
                       </div>
                     </button>
@@ -287,9 +283,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
           </section>
         </div>
       ) : (
-        /* === LAN'S WALLET (Matched Linen Card Style + Real Accounts) === */
         <div className="space-y-4">
-          {/* Matched Warm Linen Summary Card */}
           <section
             aria-label={names.lan + " 的小钱包"}
             className="rounded-[24px] bookkeeping-linen border border-[#E0D5C5] px-5 pt-4 pb-4 shadow-[0_10px_28px_-16px_rgba(61,51,42,0.16)]"
@@ -305,26 +299,15 @@ export const WalletPage: React.FC<WalletPageProps> = ({
             </div>
 
             <div className="mt-3.5 pt-3 border-t border-[#E3D9CA] flex items-center justify-between text-[11.5px] text-ledger-ink-secondary tabular-nums">
-              <span>
-                本月收入{' '}
-                <strong className="font-medium text-[#4E8A74]">
-                  ¥{formatCurrency(lanWallet.monthlyIncome)}
-                </strong>
-              </span>
-              <span>
-                本月支出{' '}
-                <strong className="font-medium text-ledger-ink">
-                  ¥{formatCurrency(lanWallet.monthlyExpense)}
-                </strong>
-              </span>
+              <span>本月收入 <strong className="font-medium text-[#4E8A74]">¥{formatCurrency(lanWallet.monthlyIncome)}</strong></span>
+              <span>本月支出 <strong className="font-medium">¥{formatCurrency(lanWallet.monthlyExpense)}</strong></span>
             </div>
           </section>
 
-          {/* Real Accounts List */}
           <section aria-label="账户列表">
             <div className="px-1.5 mb-1.5 flex items-center justify-between">
               <span className="text-[11px] font-medium text-ledger-ink-muted">
-                名下账户（点击可校对余额）
+                名下账户
               </span>
               <button
                 type="button"
@@ -337,66 +320,31 @@ export const WalletPage: React.FC<WalletPageProps> = ({
             </div>
 
             <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-ledger-surface-muted">
-              {accounts.map((acc) => (
-                <button
-                  key={acc.id}
-                  type="button"
-                  onClick={() => openAccountEditor(acc)}
-                  className="w-full min-h-[60px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-ledger-shell-solid active:bg-ledger-surface-muted transition-colors"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div
-                      className="w-9 h-9 rounded-[11px] flex items-center justify-center text-[#FFFDF9] shrink-0"
-                      style={{ backgroundColor: acc.accentColor }}
-                    >
-                      {renderAccountIcon(acc.kind)}
+              {accounts.map(acc => {
+                const Icon = accountKinds[acc.kind].Icon;
+                return (
+                  <button key={acc.id} type="button" onClick={() => setEditingAccount(acc)}
+                    className="w-full min-h-[60px] px-4 py-3 flex items-center gap-3 text-left hover:bg-ledger-shell-solid">
+                    <div className="size-9 rounded-[11px] grid place-items-center text-[#FFFDF9] shrink-0"
+                      style={{backgroundColor: acc.accentColor}}>
+                      <Icon className="size-4 stroke-[1.8]" />
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-[13.5px] font-medium text-ledger-ink truncate">
-                        {acc.name}
-                      </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[13.5px] font-medium truncate">{acc.name}</div>
                       <div className="text-[11px] text-ledger-ink-muted truncate">{acc.subtitle}</div>
                     </div>
-                  </div>
-
-                  <div className="flex items-center gap-1 shrink-0">
-                    <span className="font-serif-num text-[15px] font-semibold text-ledger-ink tabular-nums">
-                      ¥{formatCurrency(acc.balance)}
-                    </span>
-                    <ChevronRight className="w-4 h-4 text-ledger-ink-faint stroke-[1.7]" />
-                  </div>
-                </button>
-              ))}
+                    <span className="font-serif-num text-[15px] font-semibold tabular-nums">¥{formatCurrency(acc.balance)}</span>
+                    <ChevronRight className="size-4 text-ledger-ink-faint stroke-[1.7]" />
+                  </button>
+                );
+              })}
             </div>
           </section>
 
-          {/* Quick Jump to API Cost (shown on mobile wallet tab; desktop already has top live API bar) */}
-          {onChangeMember && (
-            <button
-              type="button"
-              onClick={onOpenApiBudget}
-              className="w-full warm-card rounded-[20px] px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-ledger-shell-solid active:scale-[0.995] transition-all"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-[11px] bg-[#F6EEF2] flex items-center justify-center shrink-0">
-                  <WarmCategoryIcon iconId="gem" className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[13.5px] font-medium text-ledger-ink">
-                    {names.peter} API 费用与预算
-                  </div>
-                  <div className="text-[11px] text-ledger-ink-muted tabular-nums">
-                    今日已用 ¥{formatCurrency(todayApiCost)} / 上限 ¥{formatCurrency(dailyApiLimit)}
-                  </div>
-                </div>
-              </div>
-              <ChevronRight className="w-4 h-4 text-ledger-ink-faint stroke-[1.7] shrink-0" />
-            </button>
-          )}
+          {apiLink}
         </div>
       )}
 
-      {/* Peter Action Bottom Sheet */}
       <PeterActionSheet
         mode={peterActionMode}
         currentGoalTitle={peterWalletState.goalTitle}
@@ -407,24 +355,8 @@ export const WalletPage: React.FC<WalletPageProps> = ({
         onConfirm={onPeterAction}
       />
 
-      {editingAccount&&(
-        <BottomSheet label={isNew?'新增账户':'编辑账户'} onClose={()=>setEditingAccount(null)}>
-          <form onSubmit={saveAccount} className={sheetPanelClass}>
-            <div className="w-9 h-1 rounded-full bg-ledger-border mx-auto mb-3.5"/>
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-[16px] font-semibold">{isNew?'新增账户':'编辑账户'}</h3>
-              <button type="button" onClick={()=>setEditingAccount(null)} aria-label="关闭" className="w-9 h-9 rounded-full flex items-center justify-center"><X className="w-4.5 h-4.5"/></button>
-            </div>
-            <div className="space-y-2.5">
-              <input aria-label="账户名称" required maxLength={24} value={editingAccount.name} onChange={e=>setEditingAccount({...editingAccount,name:e.target.value})} placeholder="账户名称（如：信用卡、外币卡）" className="w-full h-11 rounded-[14px] bg-ledger-shell-solid border border-ledger-border px-3.5 text-[13px]"/>
-              <select aria-label="账户类型" disabled={editingAccount.id==='alipay'} value={editingAccount.kind} onChange={e=>setEditingAccount({...editingAccount,kind:e.target.value as RealAccount['kind']})} className="w-full h-11 rounded-[14px] bg-ledger-shell-solid border border-ledger-border px-3.5 text-[13px]"><option value="bank">银行卡</option><option value="wechat">微信</option><option value="alipay">支付宝</option><option value="cash">现金</option></select>
-              <div className="rounded-[14px] bg-ledger-shell-solid border border-ledger-border px-3.5 h-11 flex items-center gap-1.5"><span className="text-[14px] text-ledger-ink-muted">余额 ¥</span><input aria-label="余额" required type="number" step=".01" placeholder="0.00" value={accountBalanceText} onChange={e=>setAccountBalanceText(e.target.value)} className="flex-1 bg-transparent font-serif-num text-[16px]"/></div>
-            </div>
-            <button disabled={saving||!editingAccount.name.trim()} type="submit" className="mt-4 w-full h-11 rounded-[14px] bg-ledger-ink text-ledger-surface-strong text-[13.5px] font-medium">{isNew?'添加账户':'保存余额'}</button>
-            {!isNew&&editingAccount.id!=='alipay'&&<button disabled={saving} type="button" className="w-full text-[#C8645E] text-sm py-2" onClick={async()=>{if(confirm('删除此账户？')&&await onDeleteAccount(editingAccount))setEditingAccount(null)}}>删除账户</button>}
-          </form>
-        </BottomSheet>
-      )}
+      {editingAccount && <AccountEditor initial={editingAccount} onClose={() => setEditingAccount(null)}
+        onAddAccount={onAddAccount} onDeleteAccount={onDeleteAccount} />}
     </div>
   );
 };

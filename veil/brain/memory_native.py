@@ -203,11 +203,15 @@ class NativeMemoryTools:
         result, state, _ = self._trace(args, None, by_lan=True)
         return state == '成功', ('已保存，旧版本已留档。' if state == '成功' else result)
 
-    def panel_delete(self, memory_id):
+    def panel_delete(self, memory_id, *, expected_sha256=''):
         pending = lambda: self.memory._brain_read(lambda r: r.confirmed_delete_pending(memory_id), default=False)
         if not isinstance(memory_id, str) or (not pending() and not self._visible_id(memory_id, include_archive=True)):
             return False, '这条记忆不存在或已经删除。'
-        if self._delete(memory_id):
+        try:
+            self.memory.erase(memory_id, expected_sha256=expected_sha256)
+        except WriteConflict:
+            return False, '这条记忆已更新，未删除。请重新打开后核对。'
+        except Exception:
             return False, ('已确认删除，这条记忆不再参与召回；尚未擦除完，可以重试。' if pending() else '未确认删除，稍后可以重试。')
         return True, '已删除。'
 

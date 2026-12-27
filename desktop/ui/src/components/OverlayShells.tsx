@@ -38,7 +38,7 @@ export function ModalShell({
     >
       <div className="veil-backdrop-enter absolute inset-0 bg-black/26 backdrop-blur-[5px]" style={{ touchAction: "none" }} onClick={onClose} aria-hidden="true" />
       <div
-        className={`veil-pop-enter relative z-10 w-full ${maxWidth} ${panelClassName} overflow-hidden`}
+        className={`veil-pop-enter relative z-10 w-full max-h-[90dvh] overflow-y-auto veil-scroll ${maxWidth} ${panelClassName}`}
         style={{
           backgroundColor: "var(--veil-shell-solid)",
           border: "1px solid var(--veil-border)",
@@ -106,8 +106,7 @@ export function DrawerShell({
             type="button"
             onClick={onClose}
             aria-label={`关闭${title}`}
-            className="inline-flex items-center gap-0.5 px-2 h-9 rounded-full text-[14.5px] font-medium cursor-pointer shrink-0"
-            style={{ color: "var(--veil-accent)" }}
+            className="inline-flex items-center gap-0.5 px-2 h-9 rounded-full text-[14.5px] font-medium cursor-pointer shrink-0 text-accent"
           >
             <ChevronLeft className="w-5 h-5" />
             <span>返回</span>

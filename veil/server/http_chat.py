@@ -65,6 +65,9 @@ class ChatRoutes:
         snapshot = self.hub.snapshot(after, compact=compact, context=context)
         chat = self.hub.chat
         if chat and getattr(chat, 'store', None):
+            if records := getattr(chat, 'life_records', None):
+                snapshot['life_revision'] = records.revision + chat.long_tasks.revision
+            snapshot['ledger_revision'] = getattr(chat, 'ledger_revision', 0)
             snapshot['footprint_revision'] = activity_revision(chat.store.root / chat.cfg.id)
         return http_response(200, snapshot)
 
@@ -249,8 +252,10 @@ class ChatRoutes:
     def _post_chat_archive(self, body):
         if self.hub.chat is None:
             return http_response(503, {'error': '聊天记录还没准备好。'})
-        else:
-            return http_response(*chat_timeline.archive_together(self.hub.chat, body))
+        status, result = chat_timeline.archive_together(self.hub.chat, body)
+        if status == 200:
+            self.hub.push('together_updated', '')
+        return http_response(status, result)
 
     def _post_translate(self, body):
         return http_response(*translate_bubble(body.get('text'), self.hub.config_root, self.hub.data_root))

@@ -150,7 +150,7 @@ export function LeftNavigationRail({
                 className="flex items-center cursor-pointer group focus-visible:outline-none min-w-0"
                 title="VEIL"
               >
-                <span className="w-10 h-10 shrink-0 flex items-center justify-center transition-transform duration-300 group-hover:rotate-12" style={{ color: "var(--veil-accent)" }}>
+                <span className="w-10 h-10 shrink-0 flex items-center justify-center transition-transform duration-300 group-hover:rotate-12 text-accent">
                   <VeilLogoMark className="w-6 h-6" />
                 </span>
                 <span
@@ -214,19 +214,18 @@ export function LeftNavigationRail({
               </span>
               <div className="min-w-0 pl-1.5 pr-2 whitespace-nowrap transition-all duration-300 veil-rail-ease" style={revealStyle(isExpanded)}>
                 <div className="flex items-center gap-1.5 leading-tight">
-                  <span className="text-[13.5px] font-semibold truncate" style={{ color: "var(--veil-ink)" }}>
+                  <span className="text-[13.5px] font-semibold truncate text-ink">
                     {peterName}
                   </span>
                   <span
-                    className="inline-flex items-center gap-0.5 font-mono-num text-[11px] font-medium shrink-0"
-                    style={{ color: "var(--veil-accent)" }}
+                    className="inline-flex items-center gap-0.5 font-mono-num text-[11px] font-medium shrink-0 text-accent"
                     title={streakLitToday ? `今天的火花亮着 · 连续 ${streakDays} 天` : `火花 · ${streakDays} 天`}
                   >
                     <SparkFlameIcon className="w-3 h-3" active={streakLitToday} />
                     <span>{streakDays}</span>
                   </span>
                 </div>
-                <div className="text-[11px] mt-0.5 truncate" style={{ color: "var(--veil-ink-muted)" }}>
+                <div className="text-[11px] mt-0.5 truncate text-ink-muted">
                   在一起第 {daysTogether} 天
                 </div>
               </div>
@@ -335,7 +334,7 @@ export function LeftNavigationRail({
                 className="absolute inset-0 flex items-center justify-between px-2.5 whitespace-nowrap transition-all duration-300 veil-rail-ease"
                 style={revealStyle(isExpanded, -8, true)}
               >
-                <span className="text-[11.5px]" style={{ color: "var(--veil-ink-muted)" }}>
+                <span className="text-[11.5px] text-ink-muted">
                   主题色
                 </span>
                 <div className="flex items-center gap-2">

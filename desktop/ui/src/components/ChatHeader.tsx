@@ -58,8 +58,7 @@ export function ChatHeader({
             type="button"
             aria-label="返回主页"
             onClick={onBackMobile}
-            className="w-9 h-9 -ml-1.5 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer active:scale-92 transition-transform"
-            style={{ color: "var(--veil-ink-secondary)" }}
+            className="w-9 h-9 -ml-1.5 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer active:scale-92 transition-transform text-ink-secondary"
           >
             <ChevronLeft size={22} strokeWidth={2.1} />
           </button>
@@ -105,27 +104,26 @@ export function ChatHeader({
                   {streakLitToday ? "今日已点亮" : "待点亮"}
                 </span>
               </div>
-              <p className="text-[11.5px] mt-1.5 leading-relaxed whitespace-normal" style={VEIL_MUTED}>
+              <p className="text-[11.5px] mt-1.5 leading-relaxed whitespace-normal text-ink-muted">
                 {streakLitToday ? (
-                  <>今天已经聊了 <span className="font-mono-num font-medium" style={{ color: "var(--veil-ink)" }}>{todayMessageCount}</span> 条消息，热力色块已同步落进生活记录日历里。</>
+                  <>今天 <span className="font-mono-num font-medium text-ink">{todayMessageCount}</span> 条消息</>
                 ) : (
-                  <>过零点后火花暂为灰色，今天双方互发消息后会立刻重新点亮。</>
+                  <>今天互发消息后点亮</>
                 )}
               </p>
               {onOpenJournal && (
                 <button
                   type="button"
                   onClick={() => { setSparkOpen(false); onOpenJournal(); }}
-                  className="mt-2.5 text-[11.5px] font-medium underline decoration-dotted underline-offset-4 cursor-pointer"
-                  style={{ color: "var(--veil-accent)" }}
+                  className="mt-2.5 text-[11.5px] font-medium underline decoration-dotted underline-offset-4 cursor-pointer text-accent"
                 >
-                  去生活记录看聊天气候 →
+                  查看日历 →
                 </button>
               )}
             </div>
           )}
 
-          <span className="hidden sm:inline" style={{ color: "var(--veil-ink-faint)" }} aria-hidden="true">·</span>
+          <span className="hidden sm:inline text-ink-faint" aria-hidden="true">·</span>
           <button
             type="button"
             onClick={onToggleAutonomous}
@@ -140,14 +138,13 @@ export function ChatHeader({
       </div>
 
       <div className="hidden lg:flex flex-col items-center pointer-events-none select-none">
-        <div className="flex items-center gap-3 text-[11.5px]" style={VEIL_MUTED}>
-          <span className="w-10 h-px" style={{ backgroundColor: "var(--veil-hairline)" }} />
+        <div className="flex items-center gap-3 text-[11.5px] text-ink-muted">
+          <span className="w-10 h-px bg-hairline" />
           <span className="tracking-wide">
             <button
               type="button"
               onClick={onOpenJournal}
-              className="pointer-events-auto cursor-pointer hover:opacity-80 transition-opacity"
-              style={{ color: "var(--veil-ink-secondary)" }}
+              className="pointer-events-auto cursor-pointer hover:opacity-80 transition-opacity text-ink-secondary"
               title="打开生活记录与纪念日"
             >
               在一起第 <span className="font-mono-num">{daysTogether}</span> 天
@@ -156,13 +153,12 @@ export function ChatHeader({
             <button
               type="button"
               onClick={onOpenLedger}
-              className="pointer-events-auto font-mono-num underline decoration-dotted underline-offset-4 cursor-pointer transition-colors hover:opacity-80"
-              style={{ color: "var(--veil-accent)" }}
+              className="pointer-events-auto font-mono-num underline decoration-dotted underline-offset-4 cursor-pointer transition-colors hover:opacity-80 text-accent"
             >
               {formatCurrency(allowanceBalance)}
             </button>
           </span>
-          <span className="w-10 h-px" style={{ backgroundColor: "var(--veil-hairline)" }} />
+          <span className="w-10 h-px bg-hairline" />
         </div>
       </div>
 

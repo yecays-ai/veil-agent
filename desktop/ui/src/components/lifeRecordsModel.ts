@@ -6,6 +6,7 @@ export type Kind = "event" | "note" | "plan" | "deadline" | "sticky";
 export type OwnerFilter = "all" | "user" | "character";
 export type Row = {
   id: string;
+  revision?: number;
   kind: Kind;
   title: string;
   content: string;
@@ -32,7 +33,6 @@ export type Row = {
 };
 export type RecordDraft = {
   editing: Row | null;
-  createId: string;
   title: string;
   content: string;
   kind: Kind;
@@ -72,7 +72,7 @@ export type Props = {
   revision?: number;
   together?: Together | null;
   onTogetherChange?: (next: Together) => void;
-  targetRecordId?: string;
+  targetRecord?: {id: string};
   favoriteQuoteMessages?: ChatMessage[];
   onJumpToChatMessage?: (messageId: string) => void;
 };
@@ -83,7 +83,6 @@ export const input = "w-full rounded-2xl px-4 py-3 text-sm outline-none";
 export const surface = { background: "var(--veil-surface-strong)", border: "1px solid var(--veil-border)", color: "var(--veil-ink)" };
 export const lifeCard = { backgroundColor: "var(--veil-surface)", border: "1px solid var(--veil-hairline)" };
 
-export const newCreateId = () => crypto.randomUUID().replaceAll("-", "");
 export const recurring = (row: Row) => row.repeat === "daily" || row.repeat === "weekly";
 export const due = (row: Row, day: string) =>
   row.date <= day && (row.repeat === "daily" || (row.repeat === "weekly" && dayDifference(day, row.date) % 7 === 0));
@@ -100,8 +99,12 @@ export function todoCanToggle(row: Row, selected: string, current: string) {
       (selected === current || row.repeat === "weekly" && dayDifference(current, selected) === 1));
 }
 
+export function recordTarget(row: Row) {
+  return { id: row.id, expected_revision: row.revision ?? 0 };
+}
+
 export function todoToggleBody(row: Row, selected: string, done: boolean) {
-  return { id: row.id, state: done ? "active" : "completed",
+  return { ...recordTarget(row), state: done ? "active" : "completed",
     ...(row.repeat === "weekly" ? { occurrence_day: selected } : {}) };
 }
 

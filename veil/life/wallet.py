@@ -68,6 +68,10 @@ def snapshot(chat, rows=None):
     return state
 
 
+def mark_ledger_changed(chat):
+    chat.ledger_revision = getattr(chat, 'ledger_revision', 0) + 1
+
+
 def update(chat, args, *, actor, record_id=None):
     if not isinstance(args, dict):
         raise ToolRejected('Invalid wallet request.')
@@ -115,6 +119,7 @@ def update(chat, args, *, actor, record_id=None):
         if max(abs(state['pocket_cents']), state['savings_cents'], abs(state['pocket_cents'] + state['savings_cents'])) > MAX_CENTS:
             raise ToolRejected('Virtual balance is too large.')
         chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'interaction': event})
+        mark_ledger_changed(chat)
         if action == 'reward' and actor == 'user' and not transfer_message_id(event):
             try:
                 chat.user_notices.add(kind='wallet_reward', notice_id='wallet-' + event['id'])

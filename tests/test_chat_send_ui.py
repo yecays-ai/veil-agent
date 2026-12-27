@@ -92,18 +92,20 @@ LATE_RESULT = r"""async (next, path, fail) => {
 }"""
 
 
-def lose_phone_response(page):
+def lose_phone_response(page, endpoint='/api/send'):
     """The gateway reports a timeout after admission. Hold event receipts for inspection."""
-    page.evaluate("""() => {
+    page.evaluate("""endpoint => {
         const real = window.fetch.bind(window);
+        let lost = false;
         const held = new Promise(resolve => window.releaseReceipts = () => { window.fetch = real; resolve(); });
         window.fetch = async (path, options) => {
             const reply = await real(path, options);
             if (path.startsWith('/api/events')) await held;
-            if (path !== '/api/send' || !reply.ok) return reply;
+            if (lost || path !== endpoint || !options?.body || !reply.ok) return reply;
+            lost = true;
             return new Response('{"error":"Fixture timeout"}', {status:504});
         };
-    }""")
+    }""", endpoint)
 
 
 @unittest.skipUnless(os.environ.get('VEIL_REQUIRE_CHAT_UI') == '1', 'requires a local browser')
@@ -182,17 +184,112 @@ class ChatSendUITests(unittest.TestCase):
             quoted = [m['role'] for m in fixture.model.call_args.args[0] if '[Quoted user chat:source]' in str(m['content'])]
             self.assertEqual(quoted, ['assistant', 'user'])
             action = {'message_id': 'source'}
+            page.get_by_text('original source', exact=True).first.click(button='right')
+            page.get_by_text('编辑', exact=True).first.click()
+            editor = page.get_by_role('dialog', name='消息详情')
+            editor.locator('textarea').fill('stale draft')
             self.assertTrue(request('/api/message/action', dict(action, action='edit', content='changed source'))['ok'])
             expect(page.locator('.veil-quote-block').filter(has_text='changed source')).to_have_count(2)
+            editor.get_by_text('保存修改').click()
+            expect(editor).to_contain_text('消息已在另一端修改')
+            expect(editor.locator('textarea')).to_have_value('stale draft')
+            editor.get_by_text('取消', exact=True).click()
             self.assertTrue(request('/api/message/action', dict(action, action='delete'))['ok'])
             expect(quote).to_contain_text('原消息不可用')
             page.reload()
             expect(page.locator('.veil-quote-block').filter(has_text='原消息不可用')).to_have_count(2)
 
+    def test_live_search_when_desktop_message_is_committed(self):
+        from tests.test_free_reply import _text_message
+        fixture, token, request = self.paired_chat()
+        chat = fixture.hub.chat
+        fixture._attach_chat(chat)
+        fixture.model.return_value = (_text_message('Received'), 100, 20, 0)
+        with chat_browser(fixture, token) as (browser, port, expect):
+            desk = desktop_page(browser, request)
+            phone = browser.new_page(is_mobile=True, has_touch=True)
+            open_phone_chat(phone, port, token)
+            phone.get_by_role('button', name='查找聊天记录').click()
+            search = phone.get_by_role('dialog', name='查找聊天记录')
+            search.locator('input').first.fill('Mango')
+            expect(search).to_contain_text('没有找到匹配的记录')
+            draft = desk.locator('[data-chat-draft]')
+            draft.fill('Mango')
+            draft.press('Enter')
+            expect(desk.get_by_text('Mango', exact=True)).to_be_visible()
+            self.assertTrue(fixture.hub.busy)
+            fixture._run_one_chat_input(chat)
+            expect(search.get_by_text('Mango', exact=True)).to_be_visible()
+            search.get_by_text('Mango', exact=True).click()
+            expect(phone.get_by_text('Mango', exact=True)).to_be_visible()
+
+    def test_open_calendar_sees_character_writes_and_rejects_stale_form(self):
+        from datetime import date
+        fixture, token, request = self.paired_chat()
+        with chat_browser(fixture, token) as (browser, port, expect):
+            desk = desktop_page(browser, request, '?view=life')
+            phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+            phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=life')
+            expect(phone.get_by_role('button', name='自动入历')).to_be_enabled()
+            records = fixture.hub.chat.life_records
+            records.invoke({'action': 'create', 'kind': 'event', 'title': 'Shared outing', 'date': date.today().isoformat()})
+            for page in (desk, phone):
+                page.get_by_text('Shared outing', exact=True).first.click()
+                page.get_by_role('button', name='编辑', exact=True).click()
+            desk.get_by_placeholder('标题', exact=True).fill('New plan')
+            desk.get_by_role('button', name='保存', exact=True).click()
+            expect(desk.get_by_text('New plan', exact=True).first).to_be_visible()
+            form = phone.get_by_role('dialog', name='编辑记录')
+            form.get_by_placeholder('内容', exact=True).fill('Phone draft')
+            form.get_by_role('button', name='保存', exact=True).click()
+            expect(form.get_by_role('alert')).to_contain_text('记录已更新')
+            expect(form.get_by_placeholder('内容', exact=True)).to_have_value('Phone draft')
+            phone.once('dialog', lambda dialog: dialog.accept())
+            with phone.expect_response(lambda res: res.url.endswith('/api/life') and res.request.method == 'POST') as reply:
+                form.get_by_role('button', name='删除', exact=True).click()
+            self.assertEqual(reply.value.status, 400)
+            expect(form.get_by_role('alert')).to_contain_text('记录已更新')
+            self.assertEqual(json.loads(records.invoke({'action': 'list', 'kind': 'event'})[0])[0]['title'], 'New plan')
+            phone.reload()
+            expect(phone.get_by_text('New plan', exact=True).first).to_be_visible()
+
+    def test_lost_create_receipts_keep_one_record_on_retry(self):
+        fixture, token, request = self.paired_chat()
+        with chat_browser(fixture, token) as (browser, port, expect):
+            phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+            open_phone_chat(phone, port, token)
+            lose_phone_response(phone, '/api/message/action')
+            for attempt in range(2):
+                phone.get_by_label('更多功能').click()
+                phone.get_by_text('转账', exact=True).first.click()
+                phone.get_by_label('转账金额').fill('12.10')
+                phone.get_by_role('button', name='转账', exact=True).last.click()
+                if not attempt:
+                    expect(phone.get_by_text('Fixture timeout', exact=False).first).to_be_visible()
+                    phone.get_by_role('button', name='返回主页').click()
+                    phone.locator('[data-app-id="messages"]').first.click()
+                    phone.locator('.imsg-pinned-card').first.click()
+            phone.evaluate('window.releaseReceipts()')
+            expect(phone.get_by_label('转账金额')).to_have_count(0)
+            self.assertEqual(len([r for r in fixture.store.read(fixture.hub.chat.path) if r.get('virtual_card')]), 1)
+
+            phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=life')
+            entry = phone.get_by_placeholder('记一条今日待办…')
+            entry.fill('Fictional note')
+            lose_phone_response(phone, '/api/life')
+            add = phone.get_by_label('添加记录')
+            add.click()
+            expect(phone.get_by_text('Fixture timeout', exact=False).first).to_be_visible()
+            phone.evaluate('window.releaseReceipts()')
+            add.click()
+            expect(entry).to_have_value('')
+            self.assertEqual([r['title'] for r in request('/api/life')['data']['records']], ['Fictional note'])
+
     def test_wallet_on_phone_and_desktop(self):
         from veil.chat.delivery import create_virtual_card, act_on_virtual_card
 
         fixture, token, request = self.paired_chat(name="Mira", user_name="River")
+        fixture._attach_chat(fixture.hub.chat)
 
         def account_balance():
             return next(a['balance_cents'] for a in request('/api/bookkeeping')['data']['accounts']
@@ -228,11 +325,16 @@ class ChatSendUITests(unittest.TestCase):
             expect(page.locator('[data-app-id="bookkeeping"]').first).to_be_visible()
             page.locator('[data-app-id="bookkeeping"]').first.click()
             fr.get_by_text('钱包详情',exact=True).click()
+            other = desktop_page(browser, request, '?view=bookkeeping')
+            other_frame = other.frame_locator('iframe[title="我们的账本"]')
+            balance = other_frame.get_by_role('region', name='双人共享钱包卡')
+            expect(balance).to_contain_text('0.00')
             fr.get_by_role('button',name='新增',exact=True).click()
             fr.get_by_placeholder('账户名称（如：信用卡、外币卡）').fill('Test cash')
             fr.get_by_placeholder('0.00',exact=True).fill('100.50')
             fr.get_by_role('button',name='添加账户').click()
             expect(fr.get_by_text('Test cash',exact=True)).to_be_visible()
+            expect(balance).to_contain_text('100.50')
             account=next(a for a in request('/api/bookkeeping')['data']['accounts'] if a['name']=='Test cash')
             fr.get_by_role('button',name='记一笔').click()
             fr.get_by_placeholder('写一句备注或名称...').fill('Lunch fixture')
@@ -268,6 +370,8 @@ class ChatSendUITests(unittest.TestCase):
             fr.get_by_placeholder('比如：乖乖提醒喝水、哄睡满分...').fill('Reward fixture')
             fr.get_by_role('button',name='确认发奖励').click()
             expect(fr.get_by_text('Reward fixture',exact=True)).to_be_visible()
+            expect(other_frame.get_by_text('Reward fixture', exact=True)).to_be_visible()
+            other.close()
             self.assertEqual(request('/api/wallet')['data']['pocket_cents'],101)
             self.assertFalse(request('/api/bookkeeping')['data']['transactions'])
             card, _ = create_virtual_card(fixture.hub.chat,'user','transfer',{'amount':'1','note':'Transfer fixture'})
@@ -379,6 +483,53 @@ class ChatSendUITests(unittest.TestCase):
             dfr.get_by_text('手机预览', exact=True).click()
             expect(dfr.locator('header')).to_contain_text('2027年1月')
 
+    def test_activity_stays_inside_narrow_and_landscape_windows(self):
+        fixture, token, request = self.paired_chat()
+        path = 'folder/' + 'a' * 300
+        fixture.store.append('test/tools.jsonl', dict(
+            request_id='request', call_id='call', tool=path, path=path, detail=path,
+            time='2026-12-27T15:22:05', state='完成',
+        ))
+
+        with chat_browser(fixture, token) as (browser, port, expect):
+            phone = browser.new_page(viewport={'width': 320, 'height': 568}, is_mobile=True, has_touch=True)
+            phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=activity')
+            desktop = desktop_page(browser, request, '?view=activity&detached=1')
+            for page, width, height in ((phone, 320, 568), (phone, 844, 390), (desktop, 840, 540)):
+                page.set_viewport_size(dict(width=width, height=height))
+                for tab in ('时间线', '终端'):
+                    page.get_by_text(tab, exact=True).first.click()
+                    expect(page.get_by_text(path).first).to_be_visible()
+                    self.assertFalse(page.evaluate("""() => Array.from(document.querySelectorAll('main,main *'))
+                        .some(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1 &&
+                            ['auto','scroll'].includes(getComputedStyle(el).overflowX))"""))
+                self.assertGreater(page.get_by_role('log').bounding_box()['height'], 100)
+
+    def test_detached_favorites_and_phone_push_preserve_draft(self):
+        fixture, token, request = self.paired_chat()
+        with chat_browser(fixture, token) as (browser, port, expect):
+            desktop = desktop_page(browser, request, '?view=chat&detached=1')
+            desktop.set_viewport_size({'width': 420, 'height': 680})
+            desktop.locator('[data-chat-draft]').fill('desk draft')
+            desktop.get_by_label('打开收藏页面').click()
+            expect(desktop.get_by_label('搜索收藏')).to_be_visible()
+            desktop.keyboard.press('Escape')
+            expect(desktop.get_by_label('搜索收藏')).to_have_count(0)
+            expect(desktop.locator('[data-chat-draft]')).to_have_value('desk draft')
+            phone = browser.new_page(viewport={'width': 844, 'height': 390}, is_mobile=True, has_touch=True)
+            phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=chat')
+            phone.locator('[data-chat-draft]').fill('phone draft')
+            phone.get_by_label('打开收藏页面').click()
+            expect(phone.get_by_label('搜索收藏')).to_be_visible()
+            phone.evaluate("location.hash='push-chat'")
+            expect(phone.locator('[data-chat-draft]')).to_have_value('phone draft')
+            phone.get_by_role('button', name='查找聊天记录').click()
+            dialog = phone.get_by_role('dialog', name='查找聊天记录')
+            expect(dialog).to_be_visible()
+            phone.evaluate("location.hash='push-chat'")
+            expect(dialog).to_have_count(0)
+            expect(phone.locator('[data-chat-draft]')).to_have_value('phone draft')
+
     def test_gift_receipts_on_phone_and_desktop(self):
         from veil.chat.delivery import create_virtual_card, card_action
         from veil.server.chat_timeline import bubble_fields
@@ -402,18 +553,36 @@ class ChatSendUITests(unittest.TestCase):
             self.assertEqual(card_action(fixture.hub.chat, json.dumps({'message_id': mid, 'action': action}))[1], '成功')
 
         with chat_browser(fixture, token) as (browser, port, expect):
-            desktop = desktop_page(browser, request, theme='rose')
+            attempts = []
+
+            def fail_once(path, body=None):
+                if body and body.get('action') == 'card_accept':
+                    attempts.append(body['message_id'])
+                    if len(attempts) == 1:
+                        return {'ok': False, 'status': 503, 'data': {'error': 'fixture busy'}}
+                return request(path, body)
+
+            desktop = desktop_page(browser, fail_once, theme='rose')
             mobile = browser.new_page(viewport={'width':430,'height':932},has_touch=True,is_mobile=True)
             open_phone_chat(mobile, port, token)
             for page, mid, action, state in ((desktop, accepted, '领取礼物', '已收下'), (mobile, declined, '退回', '已退回')):
                 page.locator(f'[data-message-id="{mid}"] [data-message-bubble] button').click()
                 dialog = page.get_by_role('dialog', name='礼物详情')
+                content = 'Fictional flower' if mid == accepted else 'Fictional book'
+                expect(dialog.get_by_text(content, exact=True)).to_be_visible()
+                dialog.get_by_role('button', name='关闭').click()
+                for other in (desktop, mobile):
+                    expect(other.locator(f'[data-message-id="{mid}"]')).to_contain_text('待领取')
+                page.locator(f'[data-message-id="{mid}"] [data-message-bubble] button').click()
                 expect(dialog.get_by_role('button', name='领取礼物')).to_be_visible()
                 expect(dialog.get_by_role('button', name='退回')).to_be_visible()
                 dialog.get_by_role('button', name=action).click()
                 if action == '领取礼物':
+                    expect(dialog.get_by_role('alert')).to_contain_text('fixture busy')
+                    dialog.get_by_role('button', name=action).click()
                     expect(dialog.get_by_text('Fictional flower',exact=True)).to_be_visible()
                     dialog.get_by_role('button', name='收好珍藏').click()
+                    expect(page.get_by_text('fixture busy')).to_have_count(0)
                 expect(page.locator(f'[data-message-id="{mid}"]')).to_contain_text(state)
                 page.locator(f'[data-message-id="{mid}"] [data-message-bubble] button').click()
                 expect(dialog.get_by_role('button', name='领取礼物')).to_have_count(0)
@@ -434,6 +603,44 @@ class ChatSendUITests(unittest.TestCase):
                 expect(dialog.get_by_role('button', name='领取礼物')).to_have_count(0)
                 expect(dialog.get_by_role('button', name='退回')).to_have_count(0)
                 dialog.get_by_role('button', name='知道了').click()
+
+            for mid in (accepted, sent_transfer):
+                desktop.locator(f'[data-message-id="{mid}"] [data-message-bubble] button').click(button='right')
+                desktop.get_by_text('收藏', exact=True).last.click()
+                expect(desktop.locator(f'[data-message-id="{mid}"] [aria-label="已收藏"]')).to_be_visible()
+            mobile.get_by_role('button', name='打开收藏页面').click()
+            for term, mid in (('flower', accepted), ('fictional TRANSFER', sent_transfer)):
+                mobile.get_by_label('搜索收藏').fill(term)
+                expect(mobile.locator('[data-favorite-id]')).to_have_count(1)
+                expect(mobile.locator(f'[data-favorite-id="{mid}"]')).to_be_visible()
+        fixture.model.assert_not_called()
+
+    def test_calendar_receipt_opens_then_undo_updates_both_views(self):
+        from datetime import date
+        fixture, token, request = self.paired_chat()
+        chat = fixture.hub.chat
+        undo = 'd' * 24
+        row = chat.life_records.write({'kind': 'event', 'title': 'Fictional outing', 'date': date.today().isoformat()},
+                                      'character', auto=True, undo_id=undo)
+        fixture.hub.push('notice', 'Calendar fixture', life_id=row['id'], calendar_undo_id=undo)
+        with chat_browser(fixture, token) as (browser, port, expect):
+            desk = desktop_page(browser, request)
+            mobile = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+            mobile.set_default_timeout(5500)
+            mobile.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=chat')
+            mobile.get_by_role('button', name='查看', exact=True).click()
+            expect(mobile.get_by_text('Fictional outing', exact=True).first).to_be_visible()
+            toggle = mobile.get_by_role('button', name='自动入历')
+            previous = toggle.get_attribute('aria-pressed')
+            toggle.click()
+            expect(toggle).not_to_have_attribute('aria-pressed', previous)
+            desk.get_by_role('button', name='撤销', exact=True).click()
+            expect(desk.get_by_text('已撤销自动入历', exact=True)).to_be_visible()
+            expect(mobile.get_by_text('Fictional outing', exact=True)).to_have_count(0)
+            mobile.reload()
+            expect(toggle).to_be_visible()
+            expect(toggle).not_to_have_attribute('aria-pressed', previous)
+            expect(mobile.get_by_text('Fictional outing', exact=True)).to_have_count(0)
         fixture.model.assert_not_called()
 
     def test_calendar_chat_activity_uses_four_shades_on_both_views(self):
@@ -816,12 +1023,12 @@ class ChatSendUITests(unittest.TestCase):
             Image.new('RGB', (33, 33), '#3344ff').save(stale, 'PNG')
             picker = wallpaper.locator('input[type=file]')
             picker.set_input_files({'name':'first.png','mimeType':'image/png','buffer':stale.getvalue()})
-            page.wait_for_function('typeof window.releaseFirstEncode === "function"')
+            page.wait_for_function('() => typeof window.releaseFirstEncode === "function"')
             picker.set_input_files({'name':'fixture.png','mimeType':'image/png','buffer':buffer.getvalue()})
             dialog = page.get_by_role('dialog',name='调整背景图片')
             expect(dialog).to_be_visible()
             preview = dialog.locator('img')
-            page.wait_for_function('document.querySelector("dialog img")?.naturalWidth === 80')
+            page.wait_for_function('() => document.querySelector("dialog img")?.naturalWidth === 80')
             page.evaluate('window.releaseFirstEncode()')
             page.wait_for_function('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
             self.assertEqual(preview.evaluate('(e) => e.naturalWidth'), 80)
@@ -833,11 +1040,11 @@ class ChatSendUITests(unittest.TestCase):
             expect(painted).to_be_visible()
             self.assertRegex(painted.evaluate('(e) => getComputedStyle(e).backgroundImage'), r'data:image/(?:webp|jpeg|png)')
             self.assertEqual(painted.evaluate('(e) => getComputedStyle(e).filter'), 'blur(9px)')
-            page.wait_for_function("getComputedStyle(document.documentElement).getPropertyValue('--fixture-chat-marker').trim() === 'passed'")
+            page.wait_for_function("() => getComputedStyle(document.documentElement).getPropertyValue('--fixture-chat-marker').trim() === 'passed'")
             self.assertEqual(page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--fixture-chat-marker').trim()"), 'passed')
             page.reload()
             expect(page.locator('main[data-phone-app="chat"]')).to_have_attribute('data-has-wallpaper','true')
-            page.wait_for_function("getComputedStyle(document.documentElement).getPropertyValue('--fixture-chat-marker').trim() === 'passed'")
+            page.wait_for_function("() => getComputedStyle(document.documentElement).getPropertyValue('--fixture-chat-marker').trim() === 'passed'")
             page.goto(url.replace('view=chat','view=me'))
             expect(page.locator('style#veil-chat-custom-css')).to_have_count(0)
             self.assertEqual(page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--fixture-chat-marker').trim()"), '')

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { StickerPack, StickerPayload } from "../types/veil";
-import { errorMessage, useAsyncTask, VEIL_MUTED } from "./uiPrimitives";
+import { errorMessage, useAsyncTask } from "./uiPrimitives";
 
 type Result = {
   pack?: { id: string };
@@ -187,8 +187,7 @@ export function StickerTray({
                   onBlur={(e) => rename(e.currentTarget, sticker.label, "rename", sticker.id)}
                 />
                 <button
-                  className="absolute top-1 right-1 text-xs cursor-pointer"
-                  style={{ color: "var(--veil-danger)" }}
+                  className="absolute top-1 right-1 text-xs cursor-pointer text-danger"
                   disabled={busy}
                   aria-label={`${pendingDelete === `delete:${sticker.id}` ? "确认删除" : "删除"} ${sticker.label}`}
                   onClick={() => remove("delete", sticker.id)}
@@ -199,14 +198,14 @@ export function StickerTray({
             ) : (
               <button key={sticker.id} type="button" onClick={() => send(sticker)} className="flex flex-col items-center gap-1 p-1.5 rounded-xl cursor-pointer" title={sticker.label}>
                 {sticker.url && <img src={sticker.url} alt={sticker.label} loading="lazy" className="w-14 h-14 object-contain" />}
-                <span className="text-[11px] truncate max-w-full" style={VEIL_MUTED}>{sticker.label}</span>
+                <span className="text-[11px] truncate max-w-full text-ink-muted">{sticker.label}</span>
               </button>
             ),
           )}
         </div>
-        {!pack?.stickers.length && <p className="text-xs text-center py-3" style={VEIL_MUTED}>还没有表情包</p>}
+        {!pack?.stickers.length && <p className="text-xs text-center py-3 text-ink-muted">还没有表情包</p>}
       </div>
-      {notice && <p role="status" className="text-xs shrink-0" style={VEIL_MUTED}>{notice}</p>}
+      {notice && <p role="status" className="text-xs shrink-0 text-ink-muted">{notice}</p>}
     </div>
   );
 }

@@ -5,10 +5,13 @@ import { ChevronDown, Plus, Sparkles, Square, X } from "lucide-react";
 import type { ChatMessage, ChatUploads, ReasoningEffort } from "../types/veil";
 import { RequestReplyStarIcon, SendSoftIcon, TranslateSoftIcon } from "./icons/VeilIcons";
 import { prepareChatFile } from "./LiveMedia";
-import { ComposerDrawer, type DrawerActions, type MobileModelPickerProps, type TrayTab } from "./ComposerDrawer";
+import { ComposerDrawer, type DrawerActions, type TrayTab } from "./ComposerDrawer";
+import type { useChatDraft } from "../useChatDelivery";
+import type { ModelPickerProps } from "./TopModelIsland";
 import { errorMessage, VEIL_ACCENT_STYLE, VEIL_MUTED } from "./uiPrimitives";
 
 interface ChatComposerProps extends DrawerActions {
+  draft: Pick<ReturnType<typeof useChatDraft>, "text" | "files">;
   onSend: (text: string, setText: React.Dispatch<React.SetStateAction<string>>, uploads?: ChatUploads) => Promise<void>;
   onDraftChange: (text: string) => void;
   onSendVoice?: (blob: Blob, duration: number) => Promise<void>;
@@ -25,7 +28,7 @@ interface ChatComposerProps extends DrawerActions {
   isBusy?: boolean;
   compactMobile?: boolean;
   peterName?: string;
-  modelPicker?: MobileModelPickerProps;
+  modelPicker?: ModelPickerProps;
   onOpenChatSettings?: () => void;
 }
 
@@ -40,7 +43,7 @@ function FilePreview({ file, remove }: { file: File; remove: () => void }) {
     return () => URL.revokeObjectURL(next);
   }, [file]);
   return (
-    <div className="relative shrink-0 w-16 h-16 rounded-xl overflow-hidden" style={{ background: "var(--veil-surface-muted)" }}>
+    <div className="relative shrink-0 w-16 h-16 rounded-xl overflow-hidden bg-surface-muted">
       {url ? <img src={url} alt={file.name} className="w-full h-full object-cover" /> : <span className="block text-xs p-1 break-all">{file.name}</span>}
       <button type="button" aria-label={`移除 ${file.name}`} onClick={remove} className="absolute top-0 right-0 rounded-full bg-black/60 text-white w-5 h-5">
         ×
@@ -49,44 +52,11 @@ function FilePreview({ file, remove }: { file: File; remove: () => void }) {
   );
 }
 
-export function ChatComposer({
-  onSend,
-  onDraftChange,
-  onSendVoice,
-  onReplyAction,
-  onTrayOpenChange,
-  showTranslation,
-  onToggleTranslation,
-  reasoningEffort,
-  reasoningEffortOptions,
-  onChangeReasoningEffort,
-  quotedMessage,
-  onClearQuote,
-  disabled,
-  isBusy = false,
-  compactMobile = false,
-  peterName = "角色",
-  modelPicker,
-  onOpenChatSettings,
-  ...drawerActions
-}: ChatComposerProps) {
-  const [text, setText] = useState("");
-  const [files, setFiles] = useState<File[]>([]);
-  const [preparingFiles, setPreparingFiles] = useState(false);
-  const [fileError, setFileError] = useState("");
-  const [keyboardVisible, setKeyboardVisible] = useState(false);
-  const [trayOpen, setTrayOpen] = useState(false);
-  const [trayTab, setTrayTab] = useState<TrayTab>("main");
-  const [depthMenuOpen, setDepthMenuOpen] = useState(false);
+function useVoiceMessage({onSendVoice, onTrayOpenChange, disabled}: ChatComposerProps, closeMenus: () => void) {
   const [voiceSending, setVoiceSending] = useState(false);
   const [voiceError, setVoiceError] = useState("");
   const voiceIntent = useRef<"start" | "send" | null>(null);
   const voiceDuration = useRef(0);
-  const choosingFiles = useRef(false);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const depthRef = useRef<HTMLDivElement>(null);
-  const composerRef = useRef<HTMLDivElement>(null);
-
   const controls = useAudioRecorder((e) => {
     voiceIntent.current = null;
     setVoiceSending(false);
@@ -107,56 +77,45 @@ export function ChatComposer({
     }
   });
   const voiceActive = controls.isRecording || voiceSending;
+  const voiceRecorder = (
+    <div
+      className={`veil-voice-recorder ${voiceActive ? "flex-1 min-w-0" : "shrink-0"}`}
+      data-sending={(voiceSending && !controls.isRecording) || undefined}
+    >
+      <AudioRecorder
+        controls={controls}
+        onMic={() => {
+          if (!controls.isRecording) {
+            if (disabled || voiceSending || voiceIntent.current === "start" || controls.mediaRecorder) return;
+            voiceIntent.current = "start";
+            setVoiceError("");
+            closeMenus();
+            onTrayOpenChange(true);
+            controls.startRecording();
+          } else {
+            voiceIntent.current = "send";
+            voiceDuration.current = controls.recordingTime;
+            setVoiceSending(true);
+            controls.stopRecording();
+          }
+        }}
+        onCancel={() => {
+          voiceIntent.current = null;
+          onTrayOpenChange(false);
+          controls.stopRecording();
+        }}
+      />
+      {voiceSending && !controls.isRecording && <span className="text-sm" role="status">正在发送语音…</span>}
+    </div>
+  );
+  return {voiceRecorder, voiceActive, voiceError, setVoiceError};
+}
 
-  useEffect(() => {
-    if (!compactMobile) return;
-    const update = () => setKeyboardVisible(document.documentElement.classList.contains("phone-draft-keyboard-open"));
-    const observer = new MutationObserver(update);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-    update();
-    return () => observer.disconnect();
-  }, [compactMobile]);
-
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.max(compactMobile ? 24 : 44, Math.min(el.scrollHeight, compactMobile ? 104 : 152))}px`;
-  }, [text, compactMobile, voiceActive]);
-
-  // Match #701 mobile-bridge.js: sync tray/composing BEFORE blur so switching keyboard -> panel never triggers premature reply.
-  const setTrayState = (nextOpen: boolean, nextTab: TrayTab = "main") => {
-    onTrayOpenChange(nextOpen);
-    setTrayOpen(nextOpen);
-    if (nextOpen) setTrayTab(nextTab);
-    else window.setTimeout(() => setTrayTab("main"), 240);
-    if (nextOpen && compactMobile) textareaRef.current?.blur();
-  };
-
-  // Keep iOS soft keyboard open when tapping composer buttons while editing draft (#701 keepDraftFocus).
-  const keepDraftFocus = (e: React.PointerEvent | React.MouseEvent) => {
-    if (compactMobile && e.button === 0 && document.activeElement === textareaRef.current) e.preventDefault();
-  };
-  const focusGuard = { onPointerDown: keepDraftFocus, onMouseDown: keepDraftFocus };
-
-  useEffect(() => {
-    if (!depthMenuOpen && !trayOpen) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (depthRef.current && !depthRef.current.contains(e.target as Node)) setDepthMenuOpen(false);
-      if (trayOpen && composerRef.current && !composerRef.current.contains(e.target as Node)) setTrayState(false);
-    };
-    document.addEventListener("pointerdown", handleOutside);
-    return () => document.removeEventListener("pointerdown", handleOutside);
-  }, [depthMenuOpen, trayOpen, onTrayOpenChange]);
-
-  const canSend = (!!text.trim() || files.length > 0) && !disabled && !voiceActive && !preparingFiles;
-  const submit = () => {
-    if (!canSend) return;
-    setFileError("");
-    const accepted = (file: File) => setFiles((current) => current.filter((item) => item !== file));
-    void onSend(text, setText, files.length ? { files, accepted } : undefined);
-  };
-
+function useFileDraft({draft, onSend}: ChatComposerProps, setTrayTab: (tab: TrayTab) => void) {
+  const { text: [text, setText], files: [files, setFiles] } = draft;
+  const [preparingFiles, setPreparingFiles] = useState(false);
+  const [fileError, setFileError] = useState("");
+  const choosingFiles = useRef(false);
   const chooseFiles = async (selected: File[]) => {
     if (!selected.length || choosingFiles.current) return;
     choosingFiles.current = true;
@@ -182,38 +141,74 @@ export function ChatComposer({
     }
   };
 
-  const voiceRecorder = (
-    <div
-      className={`veil-voice-recorder ${voiceActive ? "flex-1 min-w-0" : "shrink-0"}`}
-      data-sending={(voiceSending && !controls.isRecording) || undefined}
-    >
-      <AudioRecorder
-        controls={controls}
-        onMic={() => {
-          if (!controls.isRecording) {
-            if (disabled || voiceSending || voiceIntent.current === "start" || controls.mediaRecorder) return;
-            voiceIntent.current = "start";
-            setVoiceError("");
-            setTrayOpen(false);
-            setDepthMenuOpen(false);
-            onTrayOpenChange(true);
-            controls.startRecording();
-          } else {
-            voiceIntent.current = "send";
-            voiceDuration.current = controls.recordingTime;
-            setVoiceSending(true);
-            controls.stopRecording();
-          }
-        }}
-        onCancel={() => {
-          voiceIntent.current = null;
-          onTrayOpenChange(false);
-          controls.stopRecording();
-        }}
-      />
-      {voiceSending && !controls.isRecording && <span className="text-sm" role="status">正在发送语音…</span>}
-    </div>
-  );
+  function send() {
+    setFileError("");
+    const accepted = (file: File) => setFiles((current) => current.filter((item) => item !== file));
+    void onSend(text, setText, files.length ? { files, accepted } : undefined);
+  };
+  return {preparingFiles, fileError, chooseFiles, send};
+}
+
+export function ChatComposer(props: ChatComposerProps) {
+  const {
+    draft, onDraftChange, onReplyAction, onTrayOpenChange, showTranslation, onToggleTranslation,
+    reasoningEffort, reasoningEffortOptions, onChangeReasoningEffort, quotedMessage, onClearQuote,
+    disabled, isBusy = false, compactMobile = false, peterName = "角色", modelPicker, onOpenChatSettings,
+  } = props;
+  const { text: [text, setText], files: [files, setFiles] } = draft;
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
+  const [trayOpen, setTrayOpen] = useState(false);
+  const [trayTab, setTrayTab] = useState<TrayTab>("main");
+  const [depthMenuOpen, setDepthMenuOpen] = useState(false);
+  const {voiceRecorder, voiceActive, voiceError, setVoiceError} = useVoiceMessage(props, () => {
+    setTrayOpen(false);
+    setDepthMenuOpen(false);
+  });
+  const {preparingFiles, fileError, chooseFiles, send} = useFileDraft(props, setTrayTab);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const depthRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!compactMobile) return;
+    const update = () => setKeyboardVisible(document.documentElement.classList.contains("phone-draft-keyboard-open"));
+    const observer = new MutationObserver(update);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    update();
+    return () => observer.disconnect();
+  }, [compactMobile]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.max(compactMobile ? 24 : 44, Math.min(el.scrollHeight, compactMobile ? 104 : 152))}px`;
+  }, [text, compactMobile, voiceActive]);
+
+  const setTrayState = (nextOpen: boolean, nextTab: TrayTab = "main") => {
+    onTrayOpenChange(nextOpen);
+    setTrayOpen(nextOpen);
+    if (nextOpen) setTrayTab(nextTab);
+    if (nextOpen && compactMobile) textareaRef.current?.blur();
+  };
+
+  const keepDraftFocus = (e: React.PointerEvent | React.MouseEvent) => {
+    if (compactMobile && e.button === 0 && document.activeElement === textareaRef.current) e.preventDefault();
+  };
+  const focusGuard = { onPointerDown: keepDraftFocus, onMouseDown: keepDraftFocus };
+
+  useEffect(() => {
+    if (!depthMenuOpen && !trayOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (depthRef.current && !depthRef.current.contains(e.target as Node)) setDepthMenuOpen(false);
+      if (trayOpen && composerRef.current && !composerRef.current.contains(e.target as Node)) setTrayState(false);
+    };
+    document.addEventListener("pointerdown", handleOutside);
+    return () => document.removeEventListener("pointerdown", handleOutside);
+  }, [depthMenuOpen, trayOpen, onTrayOpenChange]);
+
+  const canSend = (!!text.trim() || files.length > 0) && !disabled && !voiceActive && !preparingFiles;
+  const submit = () => { if (canSend) send(); };
 
   const trayButton = (
     <button
@@ -294,18 +289,11 @@ export function ChatComposer({
       </button>
       {depthMenuOpen && (
         <div className="veil-pop-enter veil-glass-strong absolute bottom-[calc(100%+10px)] right-0 min-w-[116px] rounded-[16px] p-1 z-40">
-          {reasoningEffortOptions.map((opt) => (
-            <button
-              key={opt || "default"}
-              type="button"
+          {reasoningEffortOptions.map(opt => (
+            <button key={opt || "default"} type="button" aria-pressed={reasoningEffort === opt}
               onClick={() => { onChangeReasoningEffort(opt); setDepthMenuOpen(false); }}
-              className="w-full text-left px-3 py-1.5 rounded-xl text-[12.5px] font-mono-num cursor-pointer hover:bg-black/[0.04]"
-              style={{
-                backgroundColor: reasoningEffort === opt ? "var(--veil-accent-soft)" : "transparent",
-                color: reasoningEffort === opt ? "var(--veil-accent)" : "var(--veil-ink)",
-                fontWeight: reasoningEffort === opt ? 600 : 400,
-              }}
-            >
+              className="w-full text-left px-3 py-1.5 rounded-xl text-[12.5px] font-mono-num cursor-pointer hover:bg-black/5
+                text-ink aria-pressed:bg-accent-soft aria-pressed:text-accent aria-pressed:font-semibold">
               {effortLabel(opt)}
             </button>
           ))}
@@ -354,7 +342,7 @@ export function ChatComposer({
           style={{ ...(compactMobile ? {} : { borderBottom: "1px solid var(--veil-hairline)" }), color: "var(--veil-ink-secondary)" }}
         >
           <div className="min-w-0 flex-1 pl-2.5 py-0.5 border-l-[3px] rounded-r-md" style={{ borderColor: "var(--veil-accent)", backgroundColor: "color-mix(in srgb, var(--veil-accent) 7%, transparent)" }}>
-            <div className="text-[11px] font-semibold truncate" style={{ color: "var(--veil-ink)" }}>
+            <div className="text-[11px] font-semibold truncate text-ink">
               {quotedMessage.sender === "peter" ? peterName : "我"}
             </div>
             <div className="truncate opacity-80">{quotedMessage.content.replace(/^> [^\n]+：\n(?:>[^\n]*(?:\n|$))+\n?/, "")}</div>
@@ -383,7 +371,7 @@ export function ChatComposer({
           ))}
         </div>
       )}
-      {fileError && <div role="alert" className="px-4.5 pt-2 text-[12px]" style={{ color: "var(--veil-danger)" }}>{fileError}</div>}
+      {fileError && <div role="alert" className="px-4.5 pt-2 text-[12px] text-danger">{fileError}</div>}
     </>
   );
 
@@ -412,7 +400,7 @@ export function ChatComposer({
         }}
         aria-label="切换模型"
       >
-        <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--veil-accent)" }} />
+        <Sparkles className="w-3.5 h-3.5 shrink-0 text-accent" />
         <span className="truncate font-medium" style={{ color: trayOpen && trayTab === "models" ? "var(--veil-accent)" : "var(--veil-ink)" }}>
           {compactModelLabel}
         </span>
@@ -425,6 +413,9 @@ export function ChatComposer({
       className={`overflow-hidden transition-[max-height,opacity] duration-220 ease-out ${compactMobile ? "rounded-b-[26px]" : "rounded-b-[24px]"}`}
       inert={!trayOpen}
       aria-hidden={!trayOpen}
+      onTransitionEnd={event => {
+        if (event.target === event.currentTarget && !trayOpen) setTrayTab("main");
+      }}
       style={{
         height: trayOpen && (!compactMobile || (trayTab !== "main" && !keyboardVisible))
           ? panelHeight
@@ -436,16 +427,12 @@ export function ChatComposer({
       }}
     >
       <ComposerDrawer
-        {...drawerActions}
+        {...props}
         trayTab={trayTab}
         setTrayTab={setTrayTab}
         onChooseFiles={(picked) => void chooseFiles(picked)}
         compactMobile={compactMobile}
         peterName={peterName}
-        reasoningEffort={reasoningEffort}
-        reasoningEffortOptions={reasoningEffortOptions}
-        onChangeReasoningEffort={onChangeReasoningEffort}
-        modelPicker={modelPicker}
         onOpenChatSettings={onOpenChatSettings && (() => {
           setTrayState(false);
           onOpenChatSettings();

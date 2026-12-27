@@ -12,6 +12,9 @@ export type TimelineEvent = {
   text: string;
   time: string;
   message_id?: string;
+  life_id?: string;
+  calendar_undo_id?: string;
+  undone?: string;
   queued_ids?: string[];
   media_id?: string;
   request_id?: string;
@@ -53,6 +56,8 @@ export type Snapshot = {
   events: TimelineEvent[];
   started_at: number;
   footprint_revision?: string;
+  life_revision?: number;
+  ledger_revision?: number;
   activity_stats?: ActivityStats;
   busy: boolean;
   message_action_busy?: boolean;
@@ -107,6 +112,7 @@ declare global {
       onShowSettings?: (cb: () => void) => void | (() => void);
       onOpenApprovals?: (cb: (id?: string) => void) => void | (() => void);
       notifyApproval?: (item: unknown) => Promise<unknown>;
+      openLifeRecord?: (id: string) => Promise<boolean>;
       onOpenLifeRecord?: (cb: (id: string) => void) => void | (() => void);
       openInstruction?: (id: string) => Promise<boolean>;
       onOpenInstruction?: (cb: (id: string) => void) => void | (() => void);
@@ -137,6 +143,29 @@ export async function api<T = unknown>(path: string, body?: unknown): Promise<T>
       data: result.data,
     });
   return result.data;
+}
+
+// Keep the same request ID through navigation until the server confirms the write.
+const pendingCreates = new Map<string, {id: string; sending: boolean}>();
+
+export async function createRecord(action: "create_transfer" | "create_gift" | "life", data: Record<string, unknown>) {
+  const key = JSON.stringify([action, data]);
+  const retry = pendingCreates.get(key);
+  const entry = retry ?? { id: crypto.randomUUID().replaceAll("-", ""), sending: false };
+  if (entry.sending) return false;
+  entry.sending = true;
+  pendingCreates.set(key, entry);
+  try {
+    if (action === "life") await api("/api/life", { ...data, create_id: entry.id });
+    else await api("/api/message/action", { action, card: { ...data, client_id: entry.id } });
+    pendingCreates.delete(key);
+    return true;
+  } catch (e) {
+    entry.sending = false;
+    const status = (e as {status?: number})?.status;
+    if (!retry && status && status < 500) pendingCreates.delete(key);
+    throw e;
+  }
 }
 
 // Memory vault and message inspector read the same versioned original file.
@@ -367,6 +396,12 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       }
       continue;
     }
+    if (e.kind === "life_updated" && e.undone) {
+      for (const row of rows.values()) {
+        if (row.life?.undo === e.undone) rows.set(row.id, { ...row, content: "已撤销自动入历", life: undefined });
+      }
+      continue;
+    }
     for (const [key, text] of Object.entries(e.activity_texts ?? {})) {
       const activity = rows.get("event-" + key);
       if (activity) rows.set(activity.id, { ...activity, content: text });
@@ -413,6 +448,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
           content: e.text || "",
           ...messageStamp(new Date(e.time)),
           kind: system ? "system" : "text",
+          ...(e.life_id && { life: { id: e.life_id, undo: e.calendar_undo_id } }),
           ...(e.pat_actor && { pat: { actor: e.pat_actor, body: e.pat_body || "", history: !!e.history } }),
         };
     if (fromUser) {
@@ -511,17 +547,16 @@ function archiveMessages(items: ArchiveItem[]): ChatMessage[] {
   ).map((m) => ({ ...m, timelineId: undefined }));
 }
 
-export async function fetchArchivePage(query: URLSearchParams, offset = 0) {
-  query.set("offset", String(offset));
-  const page = await api<{ items: ArchiveItem[]; more?: boolean; total?: number }>("/api/chat/search?" + query);
-  return { items: archiveMessages(page.items), more: !!page.more, total: page.total };
-}
-
-export async function fetchArchive(query: URLSearchParams, all = false): Promise<ChatMessage[]> {
+export async function fetchArchive(query: URLSearchParams, offset = 0, count = 1) {
   const items: ChatMessage[] = [];
-  for (;;) {
-    const page = await fetchArchivePage(query, items.length);
-    items.push(...page.items);
-    if (!all || !page.more || !page.items.length) return items;
-  }
+  let more = false;
+  let total: number | undefined;
+  do {
+    query.set("offset", String(offset + items.length));
+    const page = await api<{ items: ArchiveItem[]; more?: boolean; total?: number }>("/api/chat/search?" + query);
+    items.push(...archiveMessages(page.items));
+    total = page.total;
+    more = !!page.more && page.items.length > 0;
+  } while (more && items.length < count);
+  return { items, more, total: total ?? items.length };
 }

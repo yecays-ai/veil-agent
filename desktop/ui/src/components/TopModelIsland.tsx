@@ -2,33 +2,89 @@ import { useRef, useState } from "react";
 import { ChevronDown, Check } from "lucide-react";
 import type { VeilModel } from "../types/veil";
 import { ModelBrandIcon } from "./icons/VeilIcons";
-import { useDismiss, VEIL_MUTED } from "./uiPrimitives";
+import { useDismiss } from "./uiPrimitives";
 
-interface TopModelIslandProps {
+export interface ModelPickerProps {
   models: VeilModel[];
+  providerModels: VeilModel[];
   providers: { id: string; name: string }[];
   activeModelId: string;
   onSelectModel: (id: string) => void;
-  selectedProvider: string | null;
+  selectedProvider?: string | null;
   onSelectProvider: (id: string) => void;
 }
 
-export function TopModelIsland({
-  models,
-  providers,
-  activeModelId,
-  onSelectModel,
-  selectedProvider,
-  onSelectProvider,
-}: TopModelIslandProps) {
+interface ChoiceProps {
+  picker: ModelPickerProps;
+  mobile?: boolean;
+  onPicked?: () => void;
+}
+
+export function ProviderChoices({picker, mobile, onPicked}: ChoiceProps) {
+  return picker.providers.map(({id, name}) => {
+    const active = id === picker.selectedProvider;
+    return (
+      <button key={id} type="button" data-provider-id={id}
+        role={mobile ? undefined : "menuitemradio"} aria-checked={mobile ? undefined : active}
+        aria-pressed={mobile ? active : undefined}
+        onClick={() => {
+          picker.onSelectProvider(id);
+          onPicked?.();
+        }}
+        className={mobile
+          ? "px-3 h-7 rounded-full text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer bg-surface-muted " +
+            "border border-transparent text-ink-secondary aria-pressed:border-accent aria-pressed:text-accent aria-pressed:bg-accent-soft"
+          : "w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-[12.5px] whitespace-nowrap " +
+            "cursor-pointer transition-colors hover:bg-black/[0.04] text-ink-secondary aria-checked:text-accent aria-checked:font-medium aria-checked:bg-accent-soft"}>
+        <span className="truncate">{name}</span>
+        {!mobile && active && <Check size={13} strokeWidth={1.8} className="shrink-0" />}
+      </button>
+    );
+  });
+}
+
+export function ModelChoices({picker, mobile, onPicked}: ChoiceProps) {
+  if (!picker.providerModels.length) return <span className="px-3 text-xs whitespace-nowrap text-ink-muted">尚未接入模型</span>;
+  return picker.providerModels.map(model => {
+    const active = model.id === picker.activeModelId;
+    const variant = model.variant === model.shortName ? model.provider : model.variant;
+    return (
+      <button key={model.id} type="button" data-model-id={model.id} aria-pressed={active}
+        onClick={() => {
+          picker.onSelectModel(model.id);
+          onPicked?.();
+        }}
+        title={[model.shortName, variant, model.billingNotice].filter(Boolean).join(" · ")}
+        className={mobile
+          ? "w-full px-3.5 py-2.5 rounded-[14px] flex items-center justify-between gap-2 text-left cursor-pointer " +
+            "bg-surface-strong border border-border text-ink aria-pressed:bg-accent-soft aria-pressed:text-accent"
+          : "group relative flex flex-col items-center justify-center px-3 py-1.5 rounded-2xl transition-all duration-200 " +
+            "cursor-pointer shrink-0 max-w-[172px] veil-focus-ring text-ink-muted aria-pressed:bg-accent-soft aria-pressed:text-ink"}>
+        {mobile ? (
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold truncate">{model.shortName}</div>
+            <div className="text-[11px] truncate text-ink-muted">{variant || model.provider}</div>
+            {model.billingNotice && <p className="text-[11px] leading-relaxed text-ink-muted">{model.billingNotice}</p>}
+          </div>
+        ) : <>
+          <span className="flex items-center justify-center gap-1.5 max-w-full min-w-0 text-[12.5px] font-semibold">
+            <ModelBrandIcon iconKey={model.iconKey} className="size-3.5 shrink-0 group-aria-pressed:text-accent" />
+            <span className="truncate">{model.shortName}</span>
+          </span>
+          <span className="max-w-full truncate text-[11px] mt-0.5 leading-none text-ink-faint group-aria-pressed:text-ink-secondary">
+            {model.billingNotice ? "订阅额度" : variant}
+          </span>
+        </>}
+        {mobile && active && <Check className="size-4 shrink-0" />}
+      </button>
+    );
+  });
+}
+
+export function TopModelIsland(picker: ModelPickerProps) {
   const [open, setOpen] = useState(false);
   const container = useRef<HTMLDivElement>(null);
-  const activeModel = models.find((m) => m.id === activeModelId);
-  const providerId = providers.some((p) => p.id === selectedProvider)
-    ? selectedProvider
-    : activeModel?.providerId || providers[0]?.id;
-  const provider = providers.find((p) => p.id === providerId);
-  const barModels = models.filter((m) => m.providerId === providerId);
+  const provider = picker.providers.find(p => p.id === picker.selectedProvider);
 
   useDismiss(open, () => setOpen(false), container);
 
@@ -46,45 +102,10 @@ export function TopModelIsland({
         ))}
 
         <div data-provider-models className="flex flex-nowrap items-center gap-1 min-w-0 overflow-x-auto veil-no-scrollbar">
-          {barModels.map((model) => {
-            const active = model.id === activeModelId;
-            return (
-              <button
-                key={model.id}
-                type="button"
-                onClick={() => onSelectModel(model.id)}
-                data-model-id={model.id}
-                className="group relative flex flex-col items-center justify-center px-3 py-1.5 rounded-2xl transition-all duration-200 cursor-pointer shrink-0 max-w-[172px] focus-visible:outline-none focus-visible:ring-2 veil-focus-ring"
-                style={{
-                  backgroundColor: active ? "var(--veil-accent-soft)" : "transparent",
-                  color: active ? "var(--veil-ink)" : "var(--veil-ink-muted)",
-                }}
-                aria-pressed={active}
-                title={[model.shortName === model.variant ? model.shortName : `${model.shortName} · ${model.variant}`, model.billingNotice].filter(Boolean).join("\n")}
-              >
-                <span className="flex items-center justify-center gap-1.5 max-w-full min-w-0 text-[12.5px] font-semibold tracking-tight whitespace-nowrap">
-                  <span className="shrink-0" style={{ color: active ? "var(--veil-accent)" : "var(--veil-ink-muted)" }}>
-                    <ModelBrandIcon iconKey={model.iconKey} className="w-3.5 h-3.5" />
-                  </span>
-                  <span className="truncate">{model.shortName}</span>
-                </span>
-                <span
-                  className="max-w-full truncate text-[11px] mt-0.5 leading-none whitespace-nowrap"
-                  style={{ color: active ? "var(--veil-ink-secondary)" : "var(--veil-ink-faint)" }}
-                >
-                  {model.billingNotice ? "订阅额度" : model.variant === model.shortName ? model.provider : model.variant}
-                </span>
-              </button>
-            );
-          })}
-          {!barModels.length && (
-            <span className="px-3 text-xs whitespace-nowrap" style={VEIL_MUTED}>
-              尚未接入模型
-            </span>
-          )}
+          <ModelChoices picker={picker} />
         </div>
 
-        <div className="h-6 w-px mx-1 shrink-0" style={{ backgroundColor: "var(--veil-hairline)" }} aria-hidden="true" />
+        <div className="h-6 w-px mx-1 shrink-0 bg-hairline" aria-hidden="true" />
 
         <div className="relative shrink-0" ref={container}>
           <button
@@ -108,30 +129,7 @@ export function TopModelIsland({
               aria-label="中转站列表"
               className="veil-pop-enter veil-glass-strong absolute right-0 top-[calc(100%+10px)] min-w-[156px] max-w-[260px] max-h-[50vh] overflow-y-auto veil-scroll rounded-[18px] p-1.5"
             >
-              {providers.map((p) => {
-                const selected = p.id === providerId;
-                return (
-                  <button
-                    key={p.id}
-                    role="menuitemradio"
-                    aria-checked={selected}
-                    type="button"
-                    onClick={() => {
-                      onSelectProvider(p.id);
-                      setOpen(false);
-                    }}
-                    className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-[12.5px] whitespace-nowrap cursor-pointer transition-colors hover:bg-black/[0.04]"
-                    style={{
-                      color: selected ? "var(--veil-accent)" : "var(--veil-ink-secondary)",
-                      backgroundColor: selected ? "var(--veil-accent-soft)" : "transparent",
-                      fontWeight: selected ? 500 : 400,
-                    }}
-                  >
-                    <span className="truncate">{p.name}</span>
-                    {selected && <Check size={13} strokeWidth={1.8} className="shrink-0" />}
-                  </button>
-                );
-              })}
+              <ProviderChoices picker={picker} onPicked={() => setOpen(false)} />
             </div>
           )}
         </div>
