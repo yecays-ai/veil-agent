@@ -22,9 +22,9 @@ from veil import prompts
 from veil.brain import dream_batch
 from veil.brain.consolidation_state import (
     DEFAULTS, DREAM_WINDOW, MAX_COMMIT_ATTEMPTS, POLICY_VERSION, _parse_dt, _redact_run_for_log,
-    build_run_record, count_dispatch, inputs_summary_for, load_experience_settings, load_persisted,
+    build_run_record, count_dispatch, finish_batch, inputs_summary_for, load_experience_settings, load_persisted,
     load_state, parse_consolidation_output as parse_consolidation_output,
-    record_failure, record_processed, settings_snapshot, update_settings,
+    record_failure, record_truncation, settings_snapshot, update_settings,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret, redact_text
 from veil.brain.dream_profile import DreamProfile
@@ -547,11 +547,20 @@ class CognitiveConsolidator:
                     return self._finish_run(self._load_state(), run_id='cons-' + uuid.uuid4().hex[:10],
                                             started_at=stamp, finished_at=stamp, trigger=trigger,
                                             status='failed', reason=f'inputs_unavailable:{type(exc).__name__}')
-            if batch['new_count'] < minimum:
-                reason = 'below_minimum' if batch['new_count'] else 'no_new_material'
-                if paused and not batch['new_count']:
+            count = batch['new_count']
+            if count < minimum:
+                if count:
+                    reason = 'below_minimum'
+                elif paused:
                     reason = 'output_truncated_single'
-                return dict(ok=True, status='skipped', reason=reason, new_count=batch['new_count'], min_required=minimum)
+                else:
+                    reason = 'no_new_material'
+                    if continuing:
+                        with self.mutex:
+                            current = self._load_state()
+                            finish_batch(current)
+                            self._save_state(current)
+                return dict(ok=True, status='skipped', reason=reason, new_count=count, min_required=minimum)
             if retry.get('limit'):
                 batch['batch_limit'] = retry['limit']
             if trigger == 'scheduled' and not force and (note := self._previous_night_note(state, batch)):
@@ -584,15 +593,7 @@ class CognitiveConsolidator:
                 status = response.get('status') or 'failed'
                 reason = response.get('reason') or 'unknown'
                 if reason == 'output_truncated':
-                    size = len(inputs['new_memory_ids']) + len(inputs['autonomy_ids'])
-                    retry = state['batch_retry']
-                    retry['limit'] = max(1, size // 2)
-                    if size == 1 and not inputs['anchor_memory_ids']:
-                        item, = prepared['new_memories'] + prepared['autonomy_items']
-                        # A failed manual retry goes behind the other paused items.
-                        blocked = retry.setdefault('blocked', {})
-                        blocked.pop(item['id'], None)
-                        blocked[item['id']] = item['fingerprint']
+                    record_truncation(state, prepared)
                 if status == 'budget_exhausted':
                     state['budget_exhausted_snapshot'] = response['limits']
                 return self._finish_run(state, **run, **usage, status=status, reason=reason,
@@ -634,7 +635,7 @@ class CognitiveConsolidator:
             else:
                 finished_at = self._now()
                 if not profile_changed:
-                    record_processed(state, sent_batch)
+                    finish_batch(state, sent_batch)
                 state.update(pending_commit=None, last_success_at=receipt['started_at'], consecutive_failures=0,
                              cooldown_until='', budget_backoff_streak=0, budget_exhausted_snapshot=None)
                 return self._finish_run(state, **receipt, status='completed', reason='', results=result, batch=sent_batch,

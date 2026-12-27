@@ -154,7 +154,26 @@ def count_dispatch(state, day):
     state.update(day=day, runs_today=(int(state['runs_today'] or 0) if state['day'] == day else 0) + 1)
 
 
-def record_processed(state, batch):
+def record_truncation(state, batch):
+    retry = state['batch_retry']
+    sent = batch['new_memories'] + batch['autonomy_items']
+    retry['limit'] = max(1, len(sent) // 2)
+    if len(sent) == 1 and not batch['anchor_memories']:
+        item, = sent
+        # A failed manual retry goes behind the other paused items.
+        blocked = retry.setdefault('blocked', {})
+        blocked.pop(item['id'], None)
+        blocked[item['id']] = item['fingerprint']
+
+
+def finish_batch(state, batch=None):
+    """End the previous retry on success or when no material remains."""
+    retry = state['batch_retry']
+    retry.pop('limit', None)
+    retry.pop('continuation', None)
+    if batch is None:
+        return
+
     revised_anchors = [m for m in batch['anchor_memories'] if m.get('revised')]
     for item in batch['new_memories'] + revised_anchors:
         state['processed_memories'][item['id']] = item['fingerprint']
@@ -162,12 +181,8 @@ def record_processed(state, batch):
         state['processed_autonomy'][wake['started_at']] = wake['fingerprint']
     inputs = batch['inputs_summary']
     trimmed = inputs.get('trimmed_new_count') or inputs.get('trimmed_auto_count')
-    retry = state['batch_retry']
-    retry.pop('limit', None)
     if trimmed or batch.get('more'):
         retry['continuation'] = True
-    else:
-        retry.pop('continuation', None)
     if blocked := retry.get('blocked'):
         for item in batch['new_memories'] + batch['autonomy_items']:
             blocked.pop(item['id'], None)

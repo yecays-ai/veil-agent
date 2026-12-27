@@ -703,6 +703,32 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertCountEqual(batches[0], batches[1] + batches[2])
         self.assertFalse(restarted._load_state()['batch_retry'])
 
+    def test_empty_backlog_restores_the_minimum_for_unrelated_activity(self):
+        for stop in ('stop', 'length'):
+            with self.subTest(stop=stop):
+                now = ['2026-12-01T23:40:00+08:00']
+                store, cfg, budget, memory, profile, native = self.brain(now)
+                for title in ('Oslo train', 'Quantum lecture', 'Art conference'):
+                    self.hold(native, title, title + ' yesterday.')
+                model = Mock(return_value=('{"cognition_updates":[]}', 120, 20, 0, stop))
+                cons = self.dream(memory, profile, model, now_fn=budget.clock)
+                cons.update_settings({'enabled': True, 'min_new_items': 2, 'max_new_memories': 2, 'max_anchor_memories': 0})
+                first = cons.tick()
+                self.assertEqual(first['status'], 'completed' if stop == 'stop' else 'failed')
+                waiting = {e['memory_id'] for e in native.events.events().values()}
+                if stop == 'stop':
+                    waiting.difference_update(first['inputs']['new_memory_ids'])
+                self.assertEqual(len(waiting), 1 if stop == 'stop' else 3)
+                for mid in waiting:
+                    self.assertTrue(native.panel_delete(mid)[0])
+
+                now[0] = '2026-12-02T23:40:00+08:00'
+                self.assertEqual(self.dream(memory, profile, model, now_fn=budget.clock).tick()['reason'], 'no_new_material')
+                now[0] = '2026-12-03T23:40:00+08:00'
+                store.append(f'{cfg.id}/autonomy.jsonl', dict(started_at=now[0], result='完成', note='A new painting.'))
+                self.assertEqual(self.dream(memory, profile, model, now_fn=budget.clock).tick()['reason'], 'below_minimum')
+                model.assert_called_once()
+
     def test_a_successful_small_batch_releases_space_for_activity_and_new_arrivals(self):
         now = ['2026-12-03T23:41:00+08:00']
         store, cfg, budget, memory, profile, native = self.brain(now)
